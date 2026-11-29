@@ -12,6 +12,7 @@ FIRST_ROLE_ROLLBACK_RESUME=0
 FIRST_ROLE_FORWARD=0
 FIRST_ROLE_FORWARD_RESUME=0
 FIRST_ROLE_RUNTIME_RESTRICTED=0
+FIRST_ROLE_CATALOG_REPAIR_IMAGE=""
 case "${1:-}" in
   --first-database-role-cutover)
     [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --first-database-role-cutover <absolute-env> <absolute-private-plan> <sha256>' >&2; exit 1; }
@@ -28,10 +29,11 @@ case "${1:-}" in
     shift
     ;;
   --resume-first-role-rollback)
-    [ "$#" -eq 2 ] || { echo 'Usage: deploy.sh --resume-first-role-rollback <absolute-env>' >&2; exit 1; }
+    { [ "$#" -eq 2 ] || [ "$#" -eq 3 ]; } || { echo 'Usage: deploy.sh --resume-first-role-rollback <absolute-env> [catalog-repair-image]' >&2; exit 1; }
     case "$2" in /*) ;; *) exit 1;; esac
     FIRST_ROLE_ROLLBACK_RESUME=1
-    shift
+    FIRST_ROLE_CATALOG_REPAIR_IMAGE="${3:-}"
+    set -- "$2"
     ;;
   --system-recovery-owner)
     [ "$#" -eq 4 ] || exit 1
@@ -420,7 +422,12 @@ run_backend() {
     && [ "$#" -eq 2 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-gates.js ]; then
     owner_container_option="--name ${SYSTEM_RECOVERY_GATES_CONTAINER}"
   fi
-  DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
+  control_execution_image="${DEPLOYMENT_TARGET_BACKEND_IMAGE}"
+  if [ "${FIRST_ROLE_ROLLBACK_RESUME}" -eq 1 ] && [ -n "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" ] \
+    && [ "$#" -eq 3 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-control.js ] && [ "$3" = restore-first-role-grants ]; then
+    control_execution_image="${FIRST_ROLE_CATALOG_REPAIR_IMAGE}"
+  fi
+  DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
     docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
@@ -1027,6 +1034,21 @@ recover_first_role_before_mutation() {
 
 resume_first_role_rollback() {
   load_first_role_session || return 1
+  if [ -n "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" ]; then
+    [ "${DEPLOYMENT_PHASE}" = ROLLBACK_STARTED ] || return 1
+    printf '%s\n' "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1
+    docker image inspect "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" | node -e '
+      const [original, repaired, ...rest]=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+      const [source,target,revision]=process.argv.slice(1);
+      const labels=repaired?.Config?.Labels||{};
+      const oldLayers=original?.RootFS?.Layers||[], newLayers=repaired?.RootFS?.Layers||[];
+      if(rest.length||original?.Id!==source||repaired?.Id!==target||oldLayers.length+1!==newLayers.length
+        ||!oldLayers.every((layer,index)=>layer===newLayers[index])
+        ||labels["io.sabalan.first-role.catalog-repair.base"]!==source
+        ||labels["io.sabalan.first-role.catalog-repair.revision"]!==revision)process.exit(1);
+    ' "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" "$(git -C "${OPERATIONS_ROOT}" rev-parse HEAD)" || return 1
+    echo "Using the catalog formatting repair ${FIRST_ROLE_CATALOG_REPAIR_IMAGE} only for the owned ACL restoration."
+  fi
   case "${DEPLOYMENT_PHASE}" in
     MUTATION_STARTED|MIGRATIONS_APPLIED|RELEASE_STARTED|GATES_PASSED|ROLLBACK_STARTED) ;;
     *) recover_first_role_before_mutation; return $? ;;

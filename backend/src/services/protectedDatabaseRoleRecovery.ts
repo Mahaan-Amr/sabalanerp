@@ -277,6 +277,8 @@ export async function changeDormantFirstSplitRuntimeGrants(
   client: Client, before: CutoverCatalogReceipt, staged: CutoverCatalogReceipt, action: 'stage' | 'restore',
   runtimeActivated = false,
 ) {
+  // The first-split receipts were captured with public types visible.
+  await client.query('SET LOCAL search_path = pg_catalog, public');
   const identity = await readIdentity(client, firstSplitRoles, false);
   const withoutTestLogin = staged.roleFlags.map(role => role.name === firstSplitRoles.runtime ? { ...role, login: false } : role);
   const expectedRoles = runtimeActivated ? staged.roleFlags : before.roleFlags;

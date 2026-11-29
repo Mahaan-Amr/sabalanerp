@@ -262,7 +262,7 @@ export const createAccountingLedgerPrismaRepository = (
           financialAccountRequirement: account.financialAccountRequirement,
           dimensionRules: account.dimensionRules,
         }] as const)),
-        dimensionMembers: new Map(dimensionTypes.map((type) => [type.id, new Set(type.members.map(({ id }) => id))] as const)),
+        dimensionMembers: new Map(dimensionTypes.map((type) => [type.id, new Set<string>(type.members.map(({ id }) => id))] as const)),
         partyIds: new Set(parties.map(({ id }) => id)),
         financialAccountIds: new Set(financialAccounts.map(({ id }) => id)),
       };

@@ -26,6 +26,8 @@ const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.Inp
 const object = (value: unknown) => value as Record<string, any>;
 const withService = process.argv.includes('--with-service');
 const legacyService = process.argv.includes('--legacy-service');
+const staleZeroDiscountBase = process.argv.includes('--stale-zero-discount-base');
+assert(!staleZeroDiscountBase || withService, 'Stale zero-discount regression requires a standalone service');
 const directAccounting = process.argv.includes('--direct-accounting');
 const replacement = process.argv.includes('--replacement');
 const draftPermission = process.argv.includes('--draft-permission');
@@ -139,7 +141,7 @@ async function run() {
     meta: { isLayer: false } };
   const data = { contractKind: 'collaboration', projectId, project: { id: projectId, address: project.address, projectName: runId }, customerId: template.customerId,
     customer: { id: template.customerId, firstName: template.customer.firstName, lastName: template.customer.lastName },
-    products: [product], serviceRows: withService ? [{ id: 'qa-independent-cut', title: 'برش توافقی', totalPrice: '1500000' }] : [], discount: { enabled: false, baseSubtotal: '350460000',
+    products: [product], serviceRows: withService ? [{ id: 'qa-independent-cut', title: 'برش توافقی', totalPrice: '1500000' }] : [], discount: { enabled: false, baseSubtotal: staleZeroDiscountBase ? '351000000' : '350460000',
       amount: '0', percent: '0', currency: 'تومان' },
     payment: { currency: 'تومان', totalContractAmount: payable },
     ...(withService && !legacyService ? { monetaryRounding: roundContractPayableTotal(String(payable), 'تومان') } : {}) };
@@ -257,6 +259,21 @@ async function run() {
   }
   const before = await db.salesContract.findUniqueOrThrow({ where: { id: contractId }, include: { items: true, productGraphState: true } });
   const draft = await db.accountingFinancialRecord.findUniqueOrThrow({ where: { id: invoiceId }, include: { invoiceItems: true } });
+  if (staleZeroDiscountBase) {
+    const flag = await db.accountingContractFlag.create({ data: {
+      contractId, sourceFinancialRecordId: invoiceId, category: 'AMOUNT_PRICING', severity: 'BLOCKER',
+      title: 'نیازمند بررسی شواهد مالی', trackingCode: `financial-evidence:${invoiceId}`, createdBy: actorId,
+      evidence: { code: 'FINANCIAL_EVIDENCE_CONFLICT', remediationKind: 'TECHNICAL_SUPPORT',
+        technicalDetail: 'Contract discount base subtotal conflicts with canonical eligible rows' },
+    } });
+    await action({ kind: 'RECHECK_FINANCIAL_EVIDENCE_REVIEW', reviewCaseId: flag.id });
+    const resolved = await db.accountingContractFlag.findUniqueOrThrow({ where: { id: flag.id } });
+    assert.equal(resolved.status, 'RESOLVED');
+    assert.equal(object(resolved.evidence).resolutionMode, 'RECONCILED_BY_EVIDENCE_RECHECK');
+    assert.deepEqual(await db.accountingFinancialRecord.findUniqueOrThrow({
+      where: { id: invoiceId }, include: { invoiceItems: true },
+    }), draft);
+  }
   await action({ kind: 'APPROVE_FINANCIAL_INVOICE', invoiceId,
     systemInvoiceNumber: `QA-SLAB-${randomUUID()}`, systemInvoiceDate: new Date().toISOString().slice(0, 10),
     sepidarAmount: String(payable * 10), idempotencyKey: `${runId}:approve`, correlationId: `${runId}:approve` });
@@ -281,6 +298,12 @@ async function run() {
     assert.equal(version.netAmount.toString(), '358203750');
     assert.equal(object(version.sourceEvidence).financialApproval.payable.serviceAmount, '1500000.000000000000');
     assert.equal(object(version.sourceEvidence).financialApproval.payable.amount, '359703750.000000000000');
+  }
+  if (staleZeroDiscountBase) {
+    const discount = object(version.sourceEvidence).discount;
+    assert.equal(discount.rawBaseSubtotal, '351000000.000000000000');
+    assert.equal(discount.baseSubtotal, '350460000.000000000000');
+    assert.equal(version.discountAmount.toString(), '0');
   }
   const normalization = object(version.sourceEvidence).quantityPrecisionEvidence[0];
   assert.equal(normalization.rawSnapshotAreaSquareMeters, '15.4875');

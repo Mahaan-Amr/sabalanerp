@@ -1071,7 +1071,7 @@ const buildAccountingQuantityPresentations = async (contract: Prisma.SalesContra
 }>) => {
   const presentations = new Map<string, AccountingQuantityPresentation>();
   const optimizerItems = contract.items.filter(item =>
-    String(item.productType || '').toLowerCase() === 'longitudinal' && item.quantity.eq(0));
+    item.productType?.toLowerCase() === 'longitudinal' && item.quantity.eq(0));
   if (!optimizerItems.length) return presentations;
 
   const graphState = contract.productGraphState;
@@ -1117,7 +1117,8 @@ const buildAccountingQuantityPresentations = async (contract: Prisma.SalesContra
       candidate && typeof candidate === 'object' && !Array.isArray(candidate) &&
       String(candidate.rowId ?? candidate.productRowId ?? '') === item.productRowId);
     const graphRow = graphRows.find(row => row.raw.productRowId === item.productRowId);
-    if (!product || !graphRow?.projected || !item.productRowId || graphSchemaVersion === null || !roundingPolicy) {
+    if (!product || !graphRow?.projected || !item.productRowId || !item.productType ||
+        graphSchemaVersion === null || !roundingPolicy) {
       presentations.set(item.id, { status: 'REVIEW_REQUIRED' });
       continue;
     }

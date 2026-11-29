@@ -8,6 +8,7 @@ import { stringify } from "csv-stringify/sync";
 import * as XLSX from "xlsx";
 import { prisma } from "@/lib/prisma";
 import { createSession, destroySession, requireAdmin } from "@/lib/auth";
+import { persistProductImport } from "@/lib/product-import";
 import { assertInquiryWritable } from "@/lib/recovery";
 import {
   createUserSchema,
@@ -63,8 +64,8 @@ function cellToString(value: unknown) {
   return String(value).trim();
 }
 
-function getImportMessage(created: number, updated: number, skipped: number, errors: string[]) {
-  const summary = `${formatCount(created)} محصول ایجاد شد، ${formatCount(updated)} محصول بروزرسانی شد، ${formatCount(skipped)} ردیف رد شد.`;
+function getImportMessage(created: number, updated: number, unchanged: number, skipped: number, errors: string[]) {
+  const summary = `${formatCount(created)} محصول ایجاد شد، ${formatCount(updated)} محصول بروزرسانی شد، ${formatCount(unchanged)} محصول بدون تغییر بود، ${formatCount(skipped)} ردیف رد شد.`;
   if (!errors.length) {
     return summary;
   }
@@ -157,38 +158,18 @@ function validateImportRow(row: RawImportRow, seenRowNumbers: Set<string>) {
 }
 
 async function importProductRows(rows: RawImportRow[]) {
-  let created = 0;
-  let updated = 0;
-  let skipped = 0;
+  const products = [];
   const errors: string[] = [];
   const seenRowNumbers = new Set<string>();
 
   for (const row of rows) {
     const validated = validateImportRow(row, seenRowNumbers);
-    if (!validated.ok) {
-      skipped += 1;
-      errors.push(validated.error);
-      continue;
-    }
-
-    const existing = await prisma.product.findUnique({
-      where: { rowNumber: validated.data.rowNumber },
-      select: { id: true },
-    });
-
-    if (existing) {
-      await prisma.product.update({
-        where: { rowNumber: validated.data.rowNumber },
-        data: validated.data,
-      });
-      updated += 1;
-    } else {
-      await prisma.product.create({ data: validated.data });
-      created += 1;
-    }
+    if (validated.ok) products.push(validated.data);
+    else errors.push(validated.error);
   }
 
-  return { created, updated, skipped, errors };
+  const result = await persistProductImport(prisma, products);
+  return { ...result, skipped: errors.length, errors };
 }
 
 export async function loginAction(
@@ -381,7 +362,7 @@ export async function importProductsAction(
 
   return {
     ok: true,
-    message: getImportMessage(result.created, result.updated, result.skipped, result.errors),
+    message: getImportMessage(result.created, result.updated, result.unchanged, result.skipped, result.errors),
   };
 }
 

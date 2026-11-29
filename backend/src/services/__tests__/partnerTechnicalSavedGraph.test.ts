@@ -82,12 +82,14 @@ test('pending input remains invalid even with an otherwise unchanged validated g
   if (!result.ok) assert.equal(result.error.code, 'INVALID_PAYLOAD');
 });
 
-test('Prisma save boundary has a bounded deadline and locks operations before recovery; saved reads use SHARE', async () => {
+test('Prisma technical saves and reads take the shared rollout fence before the recovery lock', async () => {
   for (const operation of ['save', 'readSaved'] as const) {
     const queries: string[] = []; let timeout: number | undefined;
-    const tx = { $queryRaw: async (parts: TemplateStringsArray) => { queries.push(parts.join('?')); return []; },
-      partnerOperationsControl: { findUnique: async () => null },
-      salesContractEditSession: { findUnique: async () => ({ ownerUserId: 'actor' }) } };
+    const tx = { $queryRaw: async (parts: TemplateStringsArray) => {
+      const query = parts.join('?');
+      queries.push(query);
+      return query.includes('convert_to') ? [{ ownerUserId: 'actor', recovery: null }] : [];
+    } };
     const service = createPrismaPartnerTechnicalSaveService({ actorId: 'actor',
       database: { $transaction: async (work: any, options: any) => { timeout = options.timeout; return work(tx); } } as any,
       authorize: async () => ({ ok: false, error: partnerError('FORBIDDEN') }),
@@ -95,11 +97,10 @@ test('Prisma save boundary has a bounded deadline and locks operations before re
     const access = { schemaVersion: 1 as const, recoveryId: 'recovery', browserSessionId: 'browser', leaseToken: 'lease', baseRevision: 0 };
     const result = operation === 'save' ? await service.save({ ...access, expectedRecoveryRevision: 0,
       idempotencyKey: 'key', draft: fixture().draft }) : await service.readSaved({ ...access, recoveryRevision: 1 });
-    assert.equal(result.ok, false);
+    assert.equal(result.ok ? null : result.error.code, 'FORBIDDEN');
     assert.equal(timeout, 20_000);
-    assert.match(queries[0], /partner_operations_controls/);
-    assert.match(queries[0], operation === 'save' ? /FOR UPDATE/ : /FOR SHARE/);
+    assert.match(queries[0], /partner_operations_controls[\s\S]+FOR SHARE/);
     assert.match(queries[1], /sales_contract_edit_sessions.*FOR UPDATE/);
-    assert.equal(queries.length, 2);
+    assert.equal(queries.length, 3);
   }
 });

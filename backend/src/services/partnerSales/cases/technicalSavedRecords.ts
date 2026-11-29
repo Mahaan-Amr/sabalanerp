@@ -46,11 +46,12 @@ export async function decodeTechnicalSavedSnapshot(value: unknown): Promise<Tech
     const view = PartnerTechnicalSavedViewSchema.parse({ ...rawView, graphHash: rawView.graphHash ?? graphHash });
     if (view.graphHash !== graphHash) return undefined;
     const identities = payload.identities.map(item => ({ productRowId: item.productRowId, identity: InquiryIdentitySchema.parse(item.identity) }));
+    const rowIds = new Set(view.rows.map(item => item.configurationRef.productRowId));
+    const identityIds = new Set(identities.map(item => item.productRowId));
     if (draft.inputRevision !== view.inputRevision || graph.rows.length !== view.rows.length || identities.length < graph.rows.length ||
-        new Set(identities.map(item => item.productRowId)).size !== identities.length ||
-        graph.rows.some(row => !view.rows.some(item => item.configurationRef.productRowId === row.productRowId) ||
-          !identities.some(item => item.productRowId === row.productRowId)) ||
-        (view.pricingSubjects ?? []).some(subject => !identities.some(item => item.productRowId === subject.configurationRef.productRowId))) return undefined;
+        identityIds.size !== identities.length ||
+        graph.rows.some(row => !rowIds.has(row.productRowId) || !identityIds.has(row.productRowId)) ||
+        (view.pricingSubjects ?? []).some(subject => !identityIds.has(subject.configurationRef.productRowId))) return undefined;
     if (JSON.stringify((payload.serviceRows ?? []).map(({serviceRowId, quantity, unit}) => ({serviceRowId, quantity, unit}))) !== JSON.stringify(view.serviceRows ?? [])) return undefined;
     return { version: 1, sessionId: payload.sessionId, view, draft, graph, context: payload.context, identities, ...(payload.serviceRows ? { serviceRows: payload.serviceRows } : {}) };
   } catch { return undefined; }

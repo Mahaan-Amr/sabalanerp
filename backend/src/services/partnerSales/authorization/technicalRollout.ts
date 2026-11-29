@@ -24,14 +24,17 @@ export async function lockPartnerOperationsControlForRead(tx: Prisma.Transaction
  * surfaces. Direct conversion bypasses it completely; older profiles retain
  * their named-cohort eligibility until migrated. */
 export async function authorizePartnerTechnicalRollout(tx: Prisma.TransactionClient, profileId: string,
-  operation: 'READ' | 'MUTATE' | 'CONTROL' | 'COMMITTED_FULFILLMENT' | 'READ_COMMITTED_FULFILLMENT'): Promise<Result<void>> {
+  operation: 'READ' | 'MUTATE' | 'RECOVERY_MUTATE' | 'CONTROL' | 'COMMITTED_FULFILLMENT' | 'READ_COMMITTED_FULFILLMENT'): Promise<Result<void>> {
   const direct = tx.partnerConversionDisposition && await tx.partnerConversionDisposition.findFirst({ where: {
     profileId, sourceType: 'PARTNER_ACTIVATION', disposition: 'DIRECT_V4',
   }, select: { id: true } });
   // Direct conversion is the complete availability decision. It must not
   // depend on the existence or value of a legacy global rollout row.
   if (direct) return { ok: true, value: undefined };
-  const control = operation === 'READ' || operation === 'READ_COMMITTED_FULFILLMENT'
+  // Recoveries already hold the shared control fence from their owning
+  // transaction. Do not upgrade it while holding the session or Profile.
+  const recoveryMutation = operation === 'RECOVERY_MUTATE';
+  const control = operation === 'READ' || operation === 'READ_COMMITTED_FULFILLMENT' || recoveryMutation
     ? await tx.partnerOperationsControl.findUnique({ where: { id: PARTNER_OPERATIONS_CONTROL_ID },
       select: { cohortId: true, operationalPaused: true } })
     : await lockPartnerOperationsControl(tx);
@@ -47,7 +50,8 @@ export async function authorizePartnerTechnicalRollout(tx: Prisma.TransactionCli
   if (memberships.length !== 1) return { ok: false, error: partnerError('COHORT_NOT_READY') };
   if (operation === 'READ') return { ok: true, value: undefined };
   const cohortId = memberships[0].cohortId;
-  await tx.$queryRaw`SELECT id FROM partner_release_cohorts WHERE id = ${cohortId} FOR UPDATE`;
+  if (recoveryMutation) await tx.$queryRaw`SELECT id FROM partner_release_cohorts WHERE id = ${cohortId} FOR SHARE`;
+  else await tx.$queryRaw`SELECT id FROM partner_release_cohorts WHERE id = ${cohortId} FOR UPDATE`;
   const cohort = await tx.partnerReleaseCohort.findUnique({ where: { id: cohortId },
     select: { activationEnabled: true, operationalPaused: true } });
   if (!cohort?.activationEnabled) return { ok: false, error: partnerError('COHORT_NOT_READY') };

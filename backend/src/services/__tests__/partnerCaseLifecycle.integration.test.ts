@@ -1587,7 +1587,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
       const loadingProbe = await promisify(execFile)(process.execPath, ['backend/node_modules/tsx/dist/cli.mjs',
         'backend/src/services/__tests__/partnerLoadingHttpProbe.ts'], { timeout: 120_000, env: { ...process.env,
           DATABASE_URL: temporary.databaseUrl, PARTNER_TEST_ACTOR_ID: actorId, PARTNER_TEST_OWNER: JSON.stringify(expected) } });
-      if (lockOrderOnly) {
+      if (lockOrderOnly || process.env.PARTNER_LOADING_HTTP_ONLY === '1') {
         console.log(loadingProbe.stdout.trim());
         return;
       }

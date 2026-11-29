@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient, type GuardDriverQueueTurn } from '@prisma/client';
 import type { RevisionRef } from '@sabalanerp/partner-sales-contracts';
 import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
 import { appendQueueEvent, GuardQueueConflictError, GuardQueueValidationError } from './guardDriverQueue';
@@ -64,19 +64,28 @@ export async function retirePersonalLoadingDraft(
   const loading = await tx.logisticsLoading.findUniqueOrThrow({ where: { id: loadingId }, include: { guardQueueTurns: true } });
   if (!loading.guardQueueTurns.some(turn => turn.driverSource === 'PERSONAL_PICKUP')) return false;
   if (loading.status !== 'DRAFT') throw new GuardQueueConflictError('وضعیت بارگیری تغییر کرده است. صفحه را به‌روز کنید.');
-  await tx.logisticsAllocationDraft.deleteMany({ where: { loadingId } });
   const at = new Date();
-  for (const turn of loading.guardQueueTurns.filter(turn => turn.status === 'RESERVED_FOR_LOADING')) {
-    const personal = turn.driverSource === 'PERSONAL_PICKUP';
-    const updated = await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: personal
-      ? { status: 'CLOSED_WITHOUT_LOADING', closedAt: at, closedBy: actorId, closureReason: reason }
-      : { status: 'AVAILABLE_FOR_LOADING', loadingId: null, reservedAt: null, reservedBy: null } });
-    await appendQueueEvent(tx, { turnId: turn.id, eventType: personal ? 'CLOSED_WITHOUT_LOADING' : 'RESERVATION_RELEASED',
-      fromStatus: turn.status, toStatus: updated.status, actorId, reason, payload: { loadingId } });
-  }
+  await releaseLoadingDraftReservations(tx, {
+    loadingId, turns: loading.guardQueueTurns, actorId, reason, at,
+  });
   await tx.logisticsLoading.update({ where: { id: loadingId }, data: { status: 'CANCELLED', cancelledAt: at,
     cancelledBy: actorId, cancellationReason: reason } });
   return true;
+}
+
+export async function releaseLoadingDraftReservations(tx: Prisma.TransactionClient, input: {
+  loadingId: string; turns: GuardDriverQueueTurn[]; actorId: string; reason: string; at: Date; source?: unknown;
+}) {
+  await tx.logisticsAllocationDraft.deleteMany({ where: { loadingId: input.loadingId } });
+  for (const turn of input.turns.filter(turn => turn.status === 'RESERVED_FOR_LOADING').sort((a, b) => a.id.localeCompare(b.id))) {
+    const personal = turn.driverSource === 'PERSONAL_PICKUP';
+    const updated = await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: personal
+      ? { status: 'CLOSED_WITHOUT_LOADING', closedAt: input.at, closedBy: input.actorId, closureReason: input.reason }
+      : { status: 'AVAILABLE_FOR_LOADING', loadingId: null, reservedAt: null, reservedBy: null } });
+    await appendQueueEvent(tx, { turnId: turn.id, eventType: personal ? 'CLOSED_WITHOUT_LOADING' : 'RESERVATION_RELEASED',
+      fromStatus: turn.status, toStatus: updated.status, actorId: input.actorId, reason: input.reason,
+      payload: { loadingId: input.loadingId, ...(input.source ? { source: input.source } : {}) } });
+  }
 }
 
 /** Resolve only the contracts/cases of positive saved allocation rows, never a customer's contract list. */

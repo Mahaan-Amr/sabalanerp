@@ -143,6 +143,35 @@ test('Logistics cancellation keeps its required reason, focus, and pending prote
   expect(submissions).toBe(1);
 });
 
+test('Partner loading drafts offer delete and cancel through the shared confirmation', async ({ page }) => {
+  await loginAsAdmin(page);
+  await mockAvailability(page);
+  const draft = { ...loading, sourceKind: 'PARTNER_CASE' };
+  let rows = [draft];
+  await page.route('**/api/logistics/loadings', route => route.fulfill({ json: { success: true, data: rows } }));
+  await page.route(`**/api/logistics/loadings/${draft.id}`, route => {
+    expect(route.request().method()).toBe('DELETE');
+    rows = [];
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.goto('/dashboard/logistics/loadings');
+  const row = page.getByRole('row').filter({ hasText: loadingReference });
+  const menu = row.getByRole('button', { name: 'اقدامات بیشتر' });
+  await menu.click();
+  await expect(page.getByText('نهایی‌سازی', { exact: true })).toHaveCount(0);
+  await page.getByText('لغو بارگیری', { exact: true }).click();
+  const cancel = page.getByRole('dialog', { name: `لغو ${loadingReference}` });
+  await expect(cancel.getByRole('textbox', { name: 'دلیل لغو' })).toBeVisible();
+  await expect(cancel.getByRole('button', { name: 'تأیید و اجرا' })).toBeDisabled();
+  await cancel.getByRole('button', { name: 'انصراف' }).click();
+  await menu.click();
+  await page.getByText('حذف پیش‌نویس', { exact: true }).click();
+  const remove = page.getByRole('dialog', { name: `حذف ${loadingReference}` });
+  await expect(remove).toContainText('حذف پیش‌نویس قابل بازگشت نیست.');
+  await remove.getByRole('button', { name: 'تأیید و اجرا' }).click();
+  await expect(row).toHaveCount(0);
+});
+
 test('Logistics detail preserves lifecycle warnings, item quantities, and print content', async ({ page }) => {
   await loginAsAdmin(page);
   await mockAvailability(page);

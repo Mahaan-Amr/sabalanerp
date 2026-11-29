@@ -792,7 +792,7 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
     }
   }
   await tx.accountingAuditLog.create({
-    data,
+    data: { ...data, beforeState: data.beforeState || undefined, afterState: data.afterState || undefined },
     select: { id: true },
   });
 };
@@ -2469,6 +2469,21 @@ const saveInvoiceDraft = async (command: AccountingActionRequest, actor: Actor) 
   return actionResponse('APPLIED', 'اطلاعات پیش‌نویس ذخیره شد', { contractId: record.contractId || undefined, financialRecordIds: [record.id] });
 };
 
+async function runFinancialRecordTransaction<T>(
+  work: (tx: Prisma.TransactionClient) => Promise<T>,
+  options?: { timeout: number },
+): Promise<T> {
+  try {
+    return await prisma.$transaction(work, options);
+  } catch (error) {
+    // Dashboard revision buckets are shared across contracts. Retry only after
+    // PostgreSQL has rolled back a transaction that lost a lock conflict.
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError)
+      || (error.code !== 'P2034' && !(error.code === 'P2010' && error.meta?.code === '40P01'))) throw error;
+    return prisma.$transaction(work, options);
+  }
+}
+
 const createInvoiceCandidate = async (command: AccountingActionRequest, actor: Actor, periodId: string, notificationHook?: AccountingActionNotificationHook) => {
   if (!command.contractId) throw new Error('contractId is required');
   const contractId = command.contractId;
@@ -2497,7 +2512,7 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
   const vatAmount = amount.mul(vatRate).div(100);
   const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
 
-  const record = await measureAccountingReadPhase('draftTransaction', () => prisma.$transaction(async (tx) => {
+  const record = await measureAccountingReadPhase('draftTransaction', () => runFinancialRecordTransaction(async (tx) => {
     await measureAccountingReadPhase('draftLockAndEligibility', () =>
       assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_INVOICE', contract.commercialRevision));
     // The commercial gate holds the contract row lock. Check again under that
@@ -2644,7 +2659,7 @@ const createReplacementInvoiceCandidate = async (command: AccountingActionReques
   const vatAmount = amount.mul(vatRate).div(100);
   const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
 
-  const record = await prisma.$transaction(async (tx) => {
+  const record = await runFinancialRecordTransaction(async (tx) => {
     await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_REPLACEMENT_INVOICE', contract.commercialRevision);
     const invoice = await tx.accountingFinancialRecord.create({
       data: {
@@ -3098,7 +3113,7 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
   const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
   const metadata = { invoiceRecordId: sourceInvoice.id, dueDate: dueDate.toISOString() };
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runFinancialRecordTransaction(async (tx) => {
     await lockAccountingContract(tx, contract.id);
     await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_RECEIVABLE', contract.commercialRevision);
     const currentSourceInvoice = await tx.accountingFinancialRecord.findFirst({
@@ -4243,7 +4258,9 @@ const deleteDraftAccountingRecord = async (command: AccountingActionRequest, act
   const recordId = command.recordId || command.invoiceId;
   if (!recordId) throw new Error('شناسه پیش‌نویس رکورد مالی الزامی است.');
 
-  const result = await prisma.$transaction(tx => deleteDraftAccountingRecordInTransaction(tx, command, actor));
+  // Older drafts may contain full graph histories that have to survive deletion in the audit.
+  const result = await runFinancialRecordTransaction(tx => deleteDraftAccountingRecordInTransaction(tx, command, actor),
+    { timeout: 30_000 });
   return actionResponse('APPLIED', 'پیش‌نویس رکورد مالی حذف شد. پس از تکمیل اصلاح مبدأ، پیش‌فاکتور تازه ایجاد کنید.',
     { contractId: result.contractId || undefined, financialRecordIds: [result.id] });
 };
@@ -4315,7 +4332,7 @@ export async function deleteDraftAccountingRecordInTransaction(tx: Prisma.Transa
 
     await tx.accountingInvoiceCandidateItem.deleteMany({ where: { invoiceId: before.id } });
     await tx.accountingTaxRecord.deleteMany({ where: { invoiceRecordId: before.id } });
-    await tx.accountingFinancialRecord.delete({ where: { id: before.id } });
+    await tx.accountingFinancialRecord.delete({ where: { id: before.id }, select: { id: true } });
 
     await audit(tx, {
       action: 'DELETE_DRAFT_ACCOUNTING_RECORD',

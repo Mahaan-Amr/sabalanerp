@@ -34,8 +34,11 @@ function runTriggerScenario(setup, scenario) {
 
     CREATE TABLE accounting_financial_records
       (LIKE public.accounting_financial_records INCLUDING DEFAULTS);
+    ALTER TABLE accounting_financial_records ADD PRIMARY KEY (id);
     CREATE TABLE accounting_invoice_candidate_items
       (LIKE public.accounting_invoice_candidate_items INCLUDING ALL);
+    ALTER TABLE accounting_invoice_candidate_items ADD FOREIGN KEY ("invoiceId")
+      REFERENCES accounting_financial_records(id) ON DELETE CASCADE;
     CREATE TABLE accounting_dashboard_change_versions
       (LIKE public.accounting_dashboard_change_versions INCLUDING ALL);
     CREATE TABLE sales_contracts (id text PRIMARY KEY, "partnerCaseId" text, "partnerKind" text);
@@ -71,6 +74,7 @@ function runTriggerScenario(setup, scenario) {
     GRANT USAGE ON SCHEMA ${schema} TO sabalan_application_runtime;
     GRANT SELECT ON accounting_financial_records, sales_contracts, partner_sale_cases
       TO sabalan_application_runtime;
+    GRANT DELETE ON accounting_financial_records TO sabalan_application_runtime;
     GRANT SELECT, INSERT, UPDATE, DELETE ON accounting_invoice_candidate_items, contract_items,
       payments, payment_installments
       TO sabalan_application_runtime;
@@ -113,6 +117,22 @@ test('bulk invoice line inserts advance a shared revision bucket with one databa
       WHERE relid = 'accounting_dashboard_change_versions'::regclass;
       IF writes IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION 'Expected one revision update for the shared bucket, got %', writes;
+      END IF;
+    END;
+    $test$;
+
+    DELETE FROM accounting_invoice_candidate_items WHERE "invoiceId" = 'ordinary-invoice';
+
+    DO $test$
+    DECLARE revision_after_delete bigint;
+    DECLARE writes bigint;
+    BEGIN
+      SELECT revision INTO revision_after_delete FROM accounting_dashboard_change_versions
+      WHERE scope = 'ordinary:workspace' AND bucket = 1;
+      SELECT n_tup_upd INTO writes FROM pg_stat_xact_user_tables
+      WHERE relid = 'accounting_dashboard_change_versions'::regclass;
+      IF revision_after_delete IS DISTINCT FROM 14 OR writes IS DISTINCT FROM 2 THEN
+        RAISE EXCEPTION 'Expected one more revision update for the deleted batch, got % writes', writes;
       END IF;
     END;
     $test$;
@@ -263,6 +283,30 @@ test('invoice line updates and deletes still invalidate their previous and new o
         {"scope":"partner:owner-a:workspace","bucket":1,"revision":2}
       ]'::jsonb THEN
         RAISE EXCEPTION 'Unexpected dashboard revisions after upsert and delete: %', observed;
+      END IF;
+    END;
+    $test$;
+  `);
+});
+
+test('cascading invoice line deletion keeps the missing-parent fallback', () => {
+  runTriggerScenario(mixedOwners, `
+    INSERT INTO accounting_invoice_candidate_items (id, "invoiceId", description, "updatedAt")
+    VALUES ('fixture-line-14', 'partner-direct', 'fixture', now()),
+      ('fixture-line-20', 'partner-direct', 'fixture', now());
+
+    DELETE FROM accounting_financial_records WHERE id = 'partner-direct';
+
+    DO $test$
+    DECLARE observed jsonb;
+    BEGIN
+      SELECT jsonb_agg(to_jsonb(v) ORDER BY scope, bucket)
+        INTO observed FROM accounting_dashboard_change_versions AS v;
+      IF observed IS DISTINCT FROM '[
+        {"scope":"ordinary:workspace","bucket":1,"revision":2},
+        {"scope":"partner:owner-a:workspace","bucket":1,"revision":2}
+      ]'::jsonb THEN
+        RAISE EXCEPTION 'Unexpected dashboard revisions after cascading delete: %', observed;
       END IF;
     END;
     $test$;

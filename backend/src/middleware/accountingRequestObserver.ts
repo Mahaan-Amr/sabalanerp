@@ -113,11 +113,11 @@ type AccountingApiRecord = {
 const requestFailures = new WeakMap<ServerResponse, Pick<AccountingApiRecord, 'code' | 'trackingId'> | undefined>();
 const methods = new Set(['GET', 'HEAD', 'OPTIONS', 'POST', 'PATCH', 'PUT', 'DELETE']);
 
-export function reportAccountingRequestFailure(response: ServerResponse, error: unknown, trackingId?: string) {
+export function reportAccountingRequestFailure(response: ServerResponse, error: unknown, trackingId?: string, status = 500) {
   if (!requestFailures.has(response)) return;
   const previous = requestFailures.get(response);
   const code = databaseFailure(error) ?? previous?.code;
-  if (!response.headersSent) response.setHeader('X-Accounting-Outcome', outcomeFor(500, code));
+  if (!response.headersSent) response.setHeader('X-Accounting-Outcome', outcomeFor(status, code));
   const safeTrackingId = trackingId && /^ACC-[0-9A-Z]+$/.test(trackingId) ? trackingId : previous?.trackingId;
   requestFailures.set(response, { code, trackingId: safeTrackingId });
 }

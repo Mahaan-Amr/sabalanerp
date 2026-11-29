@@ -404,7 +404,8 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       if (await tx.accountingCustomerOpeningReview.findUnique({ where: { profileId: profile.id } })
         || await tx.accountingCustomerOpenItem.findFirst({ where: { profileId: profile.id, sourceKind: 'OPENING' } })) return fail('OPENING_ALREADY_RECORDED', 'مانده افتتاحیه قبلاً ثبت شده؛ از اصلاح مستند استفاده کنید.');
       if (period.status !== 'OPEN' || input.occurredAt < period.startsAt || input.occurredAt > period.endsAt) return fail('PERIOD_NOT_OPEN', 'دوره مالی برای تاریخ مبنا باز نیست.');
-      const snapshot = await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: profile.id, bookId: resolved.book!.id, basisAt: input.occurredAt });
+      const snapshot = await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: profile.id, bookId: resolved.book!.id,
+        basisAt: input.occurredAt, approvedSepidarSnapshotHash: nativeExecution ? input.openingReview.expectedSnapshotHash : undefined });
       const transfers = reconcileCustomerOpening(snapshot, input.amountRials, input.openingReview);
       if (!input.counterAccountId || [rule.receivableAccountId, rule.customerAdvanceAccountId].includes(input.counterAccountId)) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه معتبر و متفاوت انتخاب کنید.');
       const counterpart = await tx.accountingLedgerAccount.findUnique({ where: { id: input.counterAccountId }, include: { dimensionRules: true } });
@@ -455,6 +456,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: input.openingReview, voucherIds, itemLinks,
           ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
           ...(nativeExecution ? { sepidarExecution: nativeExecution } : {}),
+          ...(snapshot.excludedPostApprovalContract ? { excludedPostApprovalContract: snapshot.excludedPostApprovalContract } : {}),
         }, (_key, value) => typeof value === 'bigint' ? value.toString() : value)),
         // The opening review's admission trigger binds its reviewer to the approved accountant.
         idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: input.actor.id } });

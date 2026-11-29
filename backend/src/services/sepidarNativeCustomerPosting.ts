@@ -74,7 +74,7 @@ export async function createSepidarNativeCustomerPostingGateway(database: Prisma
           totalRials: openingReview.totalRials.toString(), transferRials: openingReview.transferRials.toString() } };
       }
       const reproduced = await readSepidarCustomerOpeningPreparation(tx, sourceRow, { actor, basisAt: basis, bookId,
-        counterAccountId, periodId: command.periodId, postingRuleId: command.postingRuleId });
+        counterAccountId, periodId: command.periodId, postingRuleId: command.postingRuleId }, command.openingReview?.expectedSnapshotHash);
       if (!isDeepStrictEqual(reproduced.manifestLine, line)) return reject();
       return { bookId, openingSnapshotHash: reproduced.command.openingReview?.expectedSnapshotHash, openingSources: [] };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }),

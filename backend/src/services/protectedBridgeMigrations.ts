@@ -40,6 +40,9 @@ const sepidarChequeAnchorsName = '20261125142000_sepidar_opening_cheque_anchors'
 const projectReturnVersionImmutabilityName = '20261125180000_project_return_version_immutability';
 const sepidarChequeRuntimeName = '20261127121000_sepidar_cheque_anchor_runtime_permissions';
 const sepidarChequeBatchName = '20261127120000_sepidar_cheque_batch_admission';
+const projectReturnInvoicePdfName = '20261129090000_project_return_invoice_pdf';
+const dashboardInvoiceLineBatchName = '20261129120000_accounting_dashboard_invoice_line_insert_batch';
+const dashboardContractChildBatchName = '20261129121000_accounting_dashboard_contract_child_insert_batch';
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
   'sepidar_customer_opening_register_manifest', 'sepidar_customer_opening_runtime_admitted',
@@ -47,6 +50,15 @@ const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission',
 const sepidarChequeBatchTables = ['sepidar_cheque_batch_admissions'];
 const sepidarChequeBatchFunctions = ['sepidar_cheque_batch_register', 'sepidar_opening_cheques_runtime_admitted'];
 const nextReleaseCatalog = {
+  [projectReturnInvoicePdfName]: { tables: ['project_return_invoice_pdfs'], functions: [] },
+  [dashboardInvoiceLineBatchName]: {
+    tables: ['accounting_invoice_candidate_items', 'accounting_dashboard_change_versions'],
+    functions: ['mark_accounting_dashboard_invoice_item_batch'],
+  },
+  [dashboardContractChildBatchName]: {
+    tables: ['contract_items', 'payments', 'payment_installments', 'accounting_dashboard_change_versions'],
+    functions: ['mark_accounting_dashboard_contract_child_inserts', 'mark_accounting_dashboard_installment_inserts'],
+  },
   [sepidarChequeRuntimeName]: { tables: ['accounting_sepidar_opening_cheques'], functions: [] },
   [sepidarChequeBatchName]: { tables: sepidarChequeBatchTables, functions: sepidarChequeBatchFunctions },
   [neutralNormalSideName]: { tables: [], functions: [] },
@@ -224,10 +236,13 @@ const currentRelease = {
   '20261126100000_project_return_sepidar_revisions': ['085560fc59159493457236ac7822a70880fc08ccf99ccb31dac3456003e8a8a3', 2],
   [sepidarChequeBatchName]: ['a8749d73a0a48d272a7c47fb663c0b3580f59fc9ff1f9a895e9a335423972185', 10],
   [sepidarChequeRuntimeName]: ['4d7ded44bbb6319e9df0fa8bfae431ab8cb13f4f24ab961a1c9efac886b48e5c', 2],
+  [projectReturnInvoicePdfName]: ['b356bff6c02634336a037d6a5347ed6bf00567947ff55e77df5c0c17446089fa', 1],
+  [dashboardInvoiceLineBatchName]: ['36a546a005749b03713965e8db4ab813310a23cd4d3f6e2ab69e98fa0626a497', 2],
+  [dashboardContractChildBatchName]: ['eca95f5733e8ff5fb3a9dab53a85f7a6aeba8591949e43e71ad041dc6827af21', 3],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

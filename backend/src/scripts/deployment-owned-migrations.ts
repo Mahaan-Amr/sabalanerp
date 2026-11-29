@@ -12,13 +12,13 @@ const required = (key: string) => {
 
 async function main() {
   const verifyCurrent = process.argv.length === 3 && process.argv[2] === '--verify-current';
-  if (!verifyCurrent && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
-  const authority = verifyCurrent ? null : {
-    owner: Object.freeze({ deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'),
-      leaseToken: required('DEPLOYMENT_LEASE_TOKEN') }),
-    migrations: await import('../services/protectedBridgeMigrations'),
+  const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
+  if (!verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
+  const owner = verifyCurrent || verifyPlan ? null : {
+    deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
-  if (authority) await authority.migrations.assertProtectedBridgeMigrationAuthority(prisma, authority.owner);
+  const migrations = verifyCurrent ? null : await import('../services/protectedBridgeMigrations');
+  if (owner && migrations) await migrations.assertProtectedBridgeMigrationAuthority(prisma, owner);
   const directory = path.resolve(__dirname, '../../prisma/migrations');
   const files = new Map(fs.readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => {
     if (!/^\d{14}_[a-zA-Z0-9_]+$/.test(entry.name)) fail('PROTECTED_MIGRATION_SOURCE_NAME_INVALID');
@@ -36,12 +36,11 @@ async function main() {
     applied.add(row.name);
   }
   const pending = [...files].filter(([name]) => !applied.has(name)).sort(([a], [b]) => a.localeCompare(b));
-  if (!authority) {
+  if (!migrations) {
     if (pending.length) fail('PROTECTED_MIGRATION_CURRENT_LEDGER_INCOMPLETE');
     console.log(JSON.stringify({ protectedMigrationLedgerCurrent: true, appliedCount: applied.size }));
     return;
   }
-  const { owner, migrations } = authority;
   const { protectedCurrentReleaseNames, compileProtectedCurrentRelease, applyProtectedCurrentRelease,
     assertProtectedBridgeMigrationAuthority } = migrations;
   // The entire pinned current release is compiled before the first DDL.
@@ -53,6 +52,10 @@ async function main() {
     if (!bytes) fail('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
     return [name, bytes!] as const;
   }));
+  if (!owner) {
+    console.log(JSON.stringify({ protectedMigrationPlanVerified: true, pending: pending.map(([name]) => name) }));
+    return;
+  }
   const result = await applyProtectedCurrentRelease(prisma, owner, release, applied);
   console.log(JSON.stringify({ protectedCurrentRelease: result }));
   await assertProtectedBridgeMigrationAuthority(prisma, owner);

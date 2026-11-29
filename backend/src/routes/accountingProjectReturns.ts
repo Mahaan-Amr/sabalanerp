@@ -1,11 +1,12 @@
 import { Prisma } from '@prisma/client';
 import express from 'express';
 import { prisma } from '../lib/prisma';
+import { issueProjectReturnInvoicePdf } from '../services/projectReturnInvoicePdf';
 import { StoneReturnAllocationError } from '../services/stoneReturnAllocationRules';
 import { openProjectReturnCorrection, returnProjectReturnCorrection } from '../services/projectReturnCorrections';
 import { changeProjectReturnOperation, readProjectReturnOperationalState } from '../services/projectReturnOperations';
 import { getProjectReturnSepidarInvoices, saveProjectReturnSepidarInvoices } from '../services/projectReturnSepidarInvoices';
-import { projectReturnId } from '../services/projectReturnReceipts';
+import { ProjectReturnReceiptError, projectReturnId } from '../services/projectReturnReceipts';
 import {
   listProjectReturnAllocationReviews, readProjectReturnAllocationReview, saveProjectReturnAllocationDraft,
 } from '../services/projectReturnAllocations';
@@ -40,6 +41,20 @@ router.put('/:id/allocations', ...accountingStoneReturnsEdit, stoneReturnEndpoin
   ...await saveProjectReturnAllocationDraft(prisma, req.params.id, req.user!.id, req.body),
   canAllocate: true,
 })));
+router.post('/:id/allocations/:draftId/invoice-pdf', ...accountingStoneReturnsView, async (req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const document = await issueProjectReturnInvoicePdf(prisma,
+      projectReturnId(req.params.id, 'پرونده'), projectReturnId(req.params.draftId, 'پیش‌نویس'));
+    res.type('application/pdf').set('Content-Disposition', `inline; filename="${document.number}.pdf"`).send(Buffer.from(document.bytes));
+  } catch (error) {
+    if (error instanceof StoneReturnAllocationError || error instanceof ProjectReturnReceiptError) {
+      res.status(error.status).json({ success: false, error: error.message });
+      return;
+    }
+    next(error);
+  }
+});
 const sepidarPath = '/:id/allocations/:draftId/sepidar-reference';
 router.get(sepidarPath, ...accountingStoneReturnsEdit, stoneReturnEndpoint(req =>
   getProjectReturnSepidarInvoices(prisma, req.params.id, projectReturnId(req.params.draftId, 'پیش‌نویس'))));

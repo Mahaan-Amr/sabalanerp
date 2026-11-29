@@ -90,6 +90,7 @@ export type ProjectReturnAllocationReview = {
 type AllocationList = {
   items: Array<ProjectReturnReceipt & {
     allocationStatus: ProjectReturnAllocationStatus;
+    invoicePdfDraftId?: string | null;
     sepidarReference?: { draftId: string; registered: boolean } | null;
   }>;
   nextCursor: string | null;
@@ -114,6 +115,9 @@ export function projectReturnSepidarApi(caseId: string) {
 export const projectReturnAllocationApi = {
   list: async (after?: string) =>
     (await api.get<Envelope<AllocationList>>(path, { params: { after } })).data.data,
+  invoicePdf: async (caseId: string, draftId: string) =>
+    (await api.post<Blob>(`${path}/${encodeURIComponent(caseId)}/allocations/${encodeURIComponent(draftId)}/invoice-pdf`,
+      undefined, { responseType: 'blob' })).data,
   review: async (id: string) =>
     (await api.get<Envelope<ProjectReturnAllocationReview>>(`${path}/${encodeURIComponent(id)}`)).data.data,
   openCorrection: async (legacyReceiptId: string) =>

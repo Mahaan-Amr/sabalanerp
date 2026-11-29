@@ -13363,9 +13363,19 @@ model ProjectReturnAllocationDraft {
   version     ProjectReturnVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
 
   sepidarRevisions ProjectReturnSepidarRevision[]
+  invoicePdf       ProjectReturnInvoicePdf?
 
   @@unique([versionId, number])
   @@map("project_return_allocation_drafts")
+}
+
+model ProjectReturnInvoicePdf {
+  draftId    String                       @id
+  issuedAt   DateTime
+  bytes      Bytes
+  draft      ProjectReturnAllocationDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
+
+  @@map("project_return_invoice_pdfs")
 }
 
 model ProjectReturnSepidarRevision {

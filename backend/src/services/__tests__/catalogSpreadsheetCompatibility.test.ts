@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { PrismaClient } from '@prisma/client';
 import XLSX from 'xlsx';
-import { buildCatalogPlan, buildExportWorkbook, buildTemplateWorkbook } from '../catalogExcelSync';
+import { applyCatalogPlan, buildCatalogPlan, buildExportWorkbook, buildTemplateWorkbook } from '../catalogExcelSync';
 
 test('catalog spreadsheet export uses the maintained SheetJS build and preserves text product codes', () => {
   assert.equal(XLSX.version, '0.20.3');
@@ -62,6 +62,34 @@ test('maintained SheetJS build supports the production catalog import and export
     });
     assert.equal(rows[1][0], '0010810450100');
     assert.equal(exported.Sheets['محصولات'].A2.t, 's');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('applying a catalog spreadsheet leaves identical service rows untouched', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sabalan-xlsx-'));
+  const uploadPath = path.join(directory, 'services.xlsx');
+  fs.writeFileSync(uploadPath, buildTemplateWorkbook('services'));
+  const service = {
+    id: 'service-1', code: 'SVC-001', namePersian: 'خدمت نمونه',
+    name: '', description: null, isActive: true,
+  };
+  const writes: unknown[] = [];
+  const model = {
+    findMany: async () => [service],
+    update: async (args: unknown) => writes.push(args),
+    updateMany: async (args: unknown) => writes.push(args),
+  };
+  const prisma = {
+    service: model,
+    $transaction: async (run: (tx: { service: typeof model }) => Promise<unknown>) => run({ service: model }),
+  } as unknown as PrismaClient;
+
+  try {
+    const plan = await buildCatalogPlan(prisma, 'services', uploadPath);
+    await applyCatalogPlan(prisma, plan.importId);
+    assert.deepEqual(writes, []);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

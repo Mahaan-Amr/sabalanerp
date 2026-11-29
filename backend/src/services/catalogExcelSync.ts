@@ -1,4 +1,4 @@
-import { parseOperationMinimum, authorizeOperationMinimumChange } from './operationMinimumPermission';
+import { parseOperationMinimum, authorizeOperationMinimumChange, canEditOperationMinimum } from './operationMinimumPermission';
 import crypto from 'crypto';
 import fs from 'fs';
 import XLSX from 'xlsx';
@@ -584,58 +584,81 @@ export const applyCatalogPlan = async (prisma: PrismaClient, importId: string, a
   const { catalog, removals } = stored.plan;
   const rows = stored.parsedRows;
 
-  if (catalog === 'products') {
-    const existing = await prisma.product.findMany({ select: { code: true } });
-    const existingKeys = new Set(existing.map((item) => normalizeText(item.code)));
-    await prisma.$transaction(async (tx) => {
-      for (const row of rows) {
-        const data = { ...row.data, deletedAt: null };
-        if (existingKeys.has(normalizeText(row.key))) {
-          await tx.product.update({ where: { code: row.key }, data });
-        } else {
-          await tx.product.create({ data: { ...data, images: [] } as any });
+  await prisma.$transaction(async (tx) => {
+    const productCatalog = catalog === 'products';
+    const model = productCatalog ? tx.product : prismaModel(tx, catalog);
+    const existing = productCatalog
+      ? await tx.product.findMany({ include: { _count: { select: { contractItems: true, deliveryProducts: true } } } })
+      : await model.findMany();
+    const keyFor = (item: any) => normalizeText(productCatalog ? item.code : existingKey(catalog, item));
+    const existingMap = new Map<string, any>(existing.map((item: any) => [keyFor(item), item]));
+    const creates: Record<string, any>[] = [];
+    let minimumPermission: Promise<boolean> | undefined;
+    const updates = new Map<string, { ids: string[]; data: Record<string, any> }>();
+    const queueUpdate = (id: string, data: Record<string, any>) => {
+      if (!Object.keys(data).length) return;
+      const key = JSON.stringify(data);
+      const group = updates.get(key);
+      if (group) group.ids.push(id);
+      else updates.set(key, { ids: [id], data });
+    };
+
+    for (const row of rows) {
+      const current = existingMap.get(normalizeText(row.key));
+      const data: Record<string, any> = productCatalog ? { ...row.data, deletedAt: null } : { ...row.data };
+      if (productCatalog && row.uploadedKey) {
+        const uploadedProduct = existingMap.get(normalizeText(row.uploadedKey));
+        if (uploadedProduct && current && uploadedProduct.id !== current.id) {
+          throw new Error(`کد محصول بارگذاری‌شده (${row.uploadedKey}) و کد تولیدشده (${row.key}) به دو محصول متفاوت اشاره می‌کنند`);
         }
       }
-      for (const removal of removals) {
-        if (removal.action === 'hardDelete') await tx.product.delete({ where: { code: removal.key } });
-        else await tx.product.update({
-          where: { code: removal.key },
-          data: {
-            isActive: false,
-            isAvailable: false,
-            availableInLongitudinalContracts: false,
-            availableInStairContracts: false,
-            availableInSlabContracts: false,
-            availableInVolumetricContracts: false,
-            deletedAt: new Date()
-          }
+      if (Object.prototype.hasOwnProperty.call(data, 'minimumQuantity')) {
+        if (!actor) throw new Error('مجوز تغییر حداقل مقدار برای اعمال فایل اکسل بررسی نشده است.');
+        const minimum = await authorizeOperationMinimumChange(actor, data.minimumQuantity?.toString() ?? null,
+          current?.minimumQuantity ?? null, () => minimumPermission ??= canEditOperationMinimum(actor, tx));
+        if (minimum ? minimum.eq(current?.minimumQuantity ?? 0) : !current?.minimumQuantity || current.minimumQuantity.isZero()) delete data.minimumQuantity;
+        else data.minimumQuantity = minimum;
+      }
+      if (!current) creates.push(productCatalog ? { ...data, images: [] } : data);
+      else queueUpdate(current.id, Object.fromEntries(
+        Object.entries(compareData(current, data)).map(([field, { to }]) => [field, to]),
+      ));
+    }
+
+    const deleteIds: string[] = [];
+    const removedAt = new Date();
+    for (const removal of removals) {
+      const current = existingMap.get(normalizeText(removal.key));
+      if (!current) continue;
+      if (!productCatalog) {
+        if (current.isActive) queueUpdate(current.id, { isActive: false });
+        continue;
+      }
+      const referenced = current._count.contractItems > 0 || current._count.deliveryProducts > 0;
+      if (removal.action === 'hardDelete' && !referenced) deleteIds.push(current.id);
+      else if (!current.deletedAt || current.isActive || current.isAvailable
+        || current.availableInLongitudinalContracts || current.availableInStairContracts
+        || current.availableInSlabContracts || current.availableInVolumetricContracts) {
+        queueUpdate(current.id, {
+          isActive: false,
+          isAvailable: false,
+          availableInLongitudinalContracts: false,
+          availableInStairContracts: false,
+          availableInSlabContracts: false,
+          availableInVolumetricContracts: false,
+          deletedAt: removedAt,
         });
       }
-    }, { timeout: 20000 });
-  } else {
-    const model = prismaModel(prisma, catalog);
-    const existing = await model.findMany();
-    const existingMap = new Map(existing.map((item: any) => [normalizeText(existingKey(catalog, item)), item]));
-    await prisma.$transaction(async (tx) => {
-      const txModel = prismaModel(tx, catalog);
-      for (const row of rows) {
-        const current = existingMap.get(normalizeText(row.key)) as any;
-        const data = { ...row.data };
-        if (Object.prototype.hasOwnProperty.call(row.data, 'minimumQuantity')) {
-          if (!actor) throw new Error('مجوز تغییر حداقل مقدار برای اعمال فایل اکسل بررسی نشده است.');
-          const minimum = await authorizeOperationMinimumChange(actor, row.data.minimumQuantity?.toString() ?? null, current?.minimumQuantity ?? null);
-          if (minimum ? minimum.eq(current?.minimumQuantity ?? 0) : !current?.minimumQuantity || current.minimumQuantity.isZero()) delete data.minimumQuantity;
-          else data.minimumQuantity = minimum;
-        }
-        if (current) await txModel.update({ where: { id: current.id }, data });
-        else await txModel.create({ data });
-      }
-      for (const removal of removals) {
-        const current = existingMap.get(normalizeText(removal.key)) as any;
-        if (current) await txModel.update({ where: { id: current.id }, data: { isActive: false } });
-      }
-    }, { timeout: 20000 });
-  }
+    }
+
+    for (let offset = 0; offset < creates.length; offset += 500) {
+      await model.createMany({ data: creates.slice(offset, offset + 500) });
+    }
+    for (const { ids, data } of updates.values()) {
+      await model.updateMany({ where: { id: { in: ids } }, data });
+    }
+    if (deleteIds.length) await tx.product.deleteMany({ where: { id: { in: deleteIds } } });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 20000 });
 
   plans.delete(importId);
   return stored.plan;

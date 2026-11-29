@@ -698,7 +698,20 @@ run_sepidar_opening_controller() {
 retire_sepidar_opening_credential() {
   sepidar_owner_directory="${REPO_ROOT}/.deploy-state/sepidar-opening-owner"
   if [ -e "${sepidar_owner_directory}" ] || [ -L "${sepidar_owner_directory}" ]; then
-    node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" retire "${REPO_ROOT}"
+    sepidar_credential_runner="${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs"
+    sepidar_original_id="$(node "${sepidar_credential_runner}" identify "${REPO_ROOT}")" || return 1
+    [ -n "${sepidar_original_id}" ] || return 0
+    if [ -n "${ADVISORY_PID}" ]; then
+      [ "${DEPLOYMENT_ID}" = "${sepidar_original_id}" ] && prove_first_role_advisory || return 1
+      node "${sepidar_credential_runner}" retire "${REPO_ROOT}"
+    else
+      (
+        DEPLOYMENT_ID="${sepidar_original_id}"
+        try_acquire_advisory || exit 1
+        trap 'kill "${ADVISORY_PID}" 2>/dev/null || true; wait "${ADVISORY_PID}" 2>/dev/null || true; release_advisory_database_session' EXIT
+        prove_first_role_advisory && node "${sepidar_credential_runner}" retire "${REPO_ROOT}"
+      )
+    fi
   fi
 }
 

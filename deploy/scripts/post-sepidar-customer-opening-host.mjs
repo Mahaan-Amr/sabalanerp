@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { assertFirstRoleHostLock } from './first-role-cutover-host-environment.mjs';
@@ -81,7 +81,12 @@ try {
   const networks = Object.keys(backend.NetworkSettings.Networks);
   requireProof(networks.length === 1 && id.test(networks[0]) && Object.hasOwn(postgres.NetworkSettings.Networks, networks[0]));
   const [network] = JSON.parse(docker(['network', 'inspect', networks[0]]));
-  requireProof(network.Internal === true && backend.Image === qualification.candidateImage
+  requireProof(network.Name === 'sabalanerp_app_network' && network.Driver === 'bridge'
+    && network.Labels?.['com.docker.compose.project'] === 'sabalanerp'
+    && network.Labels?.['com.docker.compose.network'] === 'app_network'
+    && backend.NetworkSettings.Networks[network.Name]?.NetworkID === network.Id
+    && postgres.NetworkSettings.Networks[network.Name]?.NetworkID === network.Id
+    && backend.Image === qualification.candidateImage
     && environment(backend, 'APP_COMMIT') === manifest.buildCommit && environment(backend, 'DEPLOYMENT_RELEASE_ID') === manifest.releaseId);
   const databaseUrl = environment(backend, 'DATABASE_URL');
   const db = new URL(databaseUrl);
@@ -92,12 +97,13 @@ try {
     deploymentId: manifest.deploymentId, buildCommit: manifest.buildCommit, manifestSha256, execution: 'native-protected-host' });
   const temporary = mkdtempSync('/run/sabalan-post-sepidar-');
   const envFile = path.join(temporary, 'database.env');
+  const worker = 'sabalan-sepidar-57-' + randomUUID();
   try {
     writeFileSync(envFile, 'DATABASE_URL=' + databaseUrl + '\n', { flag: 'wx', mode: 0o400 });
     const receipt = '/sepidar-post-receipts/' + manifest.releaseId + '-' + Date.now() + '.jsonl';
     assertFirstRoleHostLock(root);
     noMaintenance();
-    const result = docker(['run', '--rm', '-i', '--pull', 'never', '--network', network.Name, '--user', '0:0', '--read-only',
+    const result = docker(['run', '--rm', '--name', worker, '-i', '--pull', 'never', '--network', network.Id, '--user', '0:0', '--read-only',
       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,nosuid,nodev,size=32m',
       '--label', 'io.sabalan.sepidar-opening-release=' + manifest.releaseId, '--env-file', envFile,
       '--env', 'NODE_ENV=production', '--env', 'BACKEND_RUNTIME_ROLE=control', '--env', 'DEPLOYMENT_RELEASE_ID=' + manifest.releaseId,
@@ -107,8 +113,15 @@ try {
       '--qualification-sha256', qualificationSha256, ...(action === 'apply' ? ['--apply', '--receipt', receipt] : [])], auth, 900_000);
     process.stdout.write(JSON.stringify(JSON.parse(result)) + '\n');
   } finally {
-    try { unlinkSync(envFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    rmdirSync(temporary);
+    try {
+      if (docker(['ps', '-aq', '--filter', 'name=^/' + worker + '$'])) {
+        docker(['rm', '-f', worker], undefined, 60_000);
+      }
+      requireProof(!docker(['ps', '-aq', '--filter', 'name=^/' + worker + '$']));
+    } finally {
+      try { unlinkSync(envFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      rmdirSync(temporary);
+    }
   }
 } catch {
   process.stderr.write('SEPIDAR_57_NATIVE_HOST_PROOF_REFUSED\n');

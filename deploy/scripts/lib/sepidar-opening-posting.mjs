@@ -38,13 +38,18 @@ function verifyBatch({ envelope, approver, qualification, preparedRows, accounti
   return payload;
 }
 
-function verifiedReview(workspace, line, payload) {
+function verifiedReview(workspace, line, payload, manifestSha256) {
   const review = workspace.openingReview;
   if (!review) return null;
   const evidence = review.evidence?.sepidarAdmission;
+  const execution = review.evidence?.sepidarExecution;
+  const enrolledExecutor = payload.authority && review.createdBy === 'system:sepidar-opening'
+    && execution?.execution === 'native-protected-host' && execution.authorizedBy === line.actorId
+    && execution.authority === payload.authority.authority && execution.releaseId === payload.releaseId
+    && execution.deploymentId === payload.deploymentId && execution.manifestSha256 === manifestSha256;
   const vouchers = review.evidence?.voucherIds;
   if (!review.id || review.idempotencyKey !== line.idempotencyKey || review.commandHash !== line.commandHash
-    || review.createdBy !== line.actorId || review.basisAt !== payload.basisAt || review.totalRials !== line.totalRials
+    || (!enrolledExecutor && review.createdBy !== line.actorId) || review.basisAt !== payload.basisAt || review.totalRials !== line.totalRials
     || review.transferRials !== line.totalRials || evidence?.sourcePackageHash !== payload.sourcePackageHash
     || evidence.sourceVoucherItemId !== line.sourceVoucherItemId || evidence.counterAccountId !== payload.counterAccountId
     || !Array.isArray(vouchers) || vouchers.length !== (line.totalRials === '0' ? 0 : 1)
@@ -93,11 +98,12 @@ export async function postApprovedSepidarOpeningBatch({ evidence, hostProof, gat
 }
 
 async function postVerifiedBatch({ evidence, payload, gateway, record, apply, now }) {
+  const manifestSha256 = evidence.accountingAdmission?.manifestSha256;
   const planned = [];
   for (const { manifestLine: line, requestBody } of evidence.preparedRows) {
     const current = await gateway.readWorkspace(line, requestBody);
     if (current.bookId !== payload.bookId) closed();
-    const review = verifiedReview(current, line, payload);
+    const review = verifiedReview(current, line, payload, manifestSha256);
     if (!review && (current.openingSnapshotHash !== requestBody.openingReview.expectedSnapshotHash
       || current.openingSources?.length !== 0)) closed();
     planned.push({ line, requestBody, review });
@@ -130,7 +136,7 @@ async function postVerifiedBatch({ evidence, payload, gateway, record, apply, no
       if (Date.parse(payload.expiresAt) <= now()) closed();
       await record({ status: 'ATTEMPTING', idempotencyKey: line.idempotencyKey });
       const posted = await gateway.postOperation(line, requestBody);
-      receipt = verifiedReview(await gateway.readWorkspace(line, requestBody), line, payload);
+      receipt = verifiedReview(await gateway.readWorkspace(line, requestBody), line, payload, manifestSha256);
       if (!receipt || posted.openingReviewId !== receipt.openingReviewId || posted.voucherId !== receipt.voucherId) closed();
     }
     if (receipt) net += BigInt(line.totalRials);

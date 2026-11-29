@@ -102,11 +102,19 @@ test('native posting verifies host proof, previews every destination, and reconc
   const records = [];
   const account = line => '/api/accounting/ledger/customer-accounts/' + encodeURIComponent(line.destinationKey);
   const simulatedResponse = async (...args) => (await (await f.args.request(...args)).json()).data;
+  const execution = { authorizedBy: 'accountant', execution: 'native-protected-host', authority: authority.authority,
+    releaseId: hostProof.releaseId, deploymentId: hostProof.deploymentId, manifestSha256 };
   const args = { evidence: { ...evidence, accountingAuthority: authority, accountingAdmission: { manifestText, manifestSha256 } },
-    hostProof, now: f.args.now, record: async row => records.push(row), apply: true,
-    execution: { authorizedBy: 'accountant', execution: 'native-protected-host' },
+    hostProof, now: f.args.now, record: async row => records.push(row), apply: true, execution,
     gateway: {
-      readWorkspace: async line => simulatedResponse(account(line)),
+      async readWorkspace(line) {
+        const workspace = await simulatedResponse(account(line));
+        if (workspace.openingReview) {
+          workspace.openingReview.createdBy = 'system:sepidar-opening';
+          workspace.openingReview.evidence.sepidarExecution = execution;
+        }
+        return workspace;
+      },
       readFiscalYear: async () => 'year',
       readTrialBalance: async () => simulatedResponse('/api/accounting/ledger/trial-balance?bookId=book&fiscalYearId=year'),
       postOperation: async (line, body) => simulatedResponse(account(line) + '/operations', {
@@ -118,7 +126,7 @@ test('native posting verifies host proof, previews every destination, and reconc
   f.workspaces[1].openingSnapshotHash = 'f'.repeat(64);
   await assert.rejects(postApprovedSepidarOpeningBatch(args), /SEPIDAR_OPENING_POSTING_REJECTED/);
   assert.equal(f.calls.some(([method]) => method === 'POST'), false);
-  assert.deepEqual(records, [{ status: 'AUTHORITY', authorizedBy: 'accountant', execution: 'native-protected-host' }]);
+  assert.deepEqual(records, [{ status: 'AUTHORITY', ...execution }]);
   f.workspaces[1].openingSnapshotHash = 'd'.repeat(64);
   f.loseNextReply();
   await assert.rejects(postApprovedSepidarOpeningBatch(args), /connection closed/);

@@ -346,6 +346,8 @@ export type SepidarNativeOpeningExecution = {
   manifestSha256: string;
 };
 
+const sepidarOpeningExecutorId = 'system:sepidar-opening';
+
 export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation,
   nativeExecution?: SepidarNativeOpeningExecution) {
   if (!['OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
@@ -360,6 +362,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     || !/^[a-f0-9]{64}$/.test(nativeExecution.manifestSha256))) {
     return fail('SEPIDAR_OPENING_EVIDENCE_INVALID', 'مدرک منشأ انتقال افتتاحیه سپیدار معتبر نیست.', 400);
   }
+  const executor = nativeExecution ? { ...input.actor, id: sepidarOpeningExecutorId } : input.actor;
   if (sepidar && (input.kind !== 'OPENING' || typeof sepidar.sourcePackageHash !== 'string' || !/^[0-9a-f]{64}$/.test(sepidar.sourcePackageHash)
     || typeof sepidar.sourceCustomerId !== 'string' || !sourceId.test(sepidar.sourceCustomerId)
     || typeof sepidar.sourceVoucherItemId !== 'string' || !sourceId.test(sepidar.sourceVoucherItemId)
@@ -375,14 +378,16 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     if (sepidar) {
       const prior = await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (prior) {
-        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || prior.createdBy !== input.actor.id) {
+        const priorExecution = (prior.evidence as { sepidarExecution?: SepidarNativeOpeningExecution }).sepidarExecution;
+        const authorized = priorExecution?.authorizedBy === input.actor.id && prior.createdBy === sepidarOpeningExecutorId;
+        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || (!authorized && prior.createdBy !== input.actor.id)) {
           return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
         }
         const evidence = prior.evidence as { voucherIds: string[] };
         return { profileId: prior.profileId, voucherId: evidence.voucherIds[0] ?? null, openingReviewId: prior.id };
       }
     }
-    const profile = await ensureCustomerWorkspaceProfile(tx, id, input.actor, input.occurredAt);
+    const profile = await ensureCustomerWorkspaceProfile(tx, id, executor, input.occurredAt);
     const [period, rule] = await Promise.all([
       tx.accountingPostingPeriod.findUnique({ where: { id: input.periodId }, include: { fiscalYear: true } }),
       tx.accountingCustomerPostingRule.findUnique({ where: { id: input.postingRuleId } }),
@@ -436,9 +441,9 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
           rawAmountBeforeRounding: transfer.transferRials.toString(), roundingRuleVersion: IRR_ROUNDING_RULE_V1, evidence: lineEvidence });
         const draft = await app.createManualDraft({ bookId: resolved.book!.id, fiscalYearId: period.fiscalYearId, periodId: period.id,
           idempotencyKey: `${input.idempotencyKey}:${transfer.key}`, correlationId: input.idempotencyKey, description: input.reason.trim(),
-          documentDate: input.occurredAt, occurredAt: input.occurredAt, source: lineEvidence, actor: input.actor,
+          documentDate: input.occurredAt, occurredAt: input.occurredAt, source: lineEvidence, actor: executor,
           lines: [line(rule.receivableAccountId, debit, profile.accountingPartyId), line(counterpart.id, !debit, counterpart.partyRequirement === 'REQUIRED' ? profile.accountingPartyId : undefined)] });
-        const posted = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason.trim() });
+        const posted = await app.postVoucher({ voucherId: draft.id, actor: executor, reason: input.reason.trim() });
         voucherIds.push(posted.id);
         const item = await tx.accountingCustomerOpenItem.create({ data: { profileId: profile.id, contractId: transfer.contractId, sourceKind: 'OPENING',
           description: transfer.reference, kind: transfer.kind, originalRials: transfer.transferRials.toString(), ledgerVoucherId: posted.id,
@@ -451,9 +456,9 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
           ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
           ...(nativeExecution ? { sepidarExecution: nativeExecution } : {}),
         }, (_key, value) => typeof value === 'bigint' ? value.toString() : value)),
-        idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: input.actor.id } });
-      await createAccountingLedgerPrismaRepository(tx, true).appendAudit({ action: 'CUSTOMER_OPENING_REVIEWED', result: 'SUCCEEDED', actorId: input.actor.id,
-        effectiveProfile: input.actor.profile, entityType: 'CUSTOMER_OPENING', entityId: review.id, correlationId: input.idempotencyKey,
+        idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: executor.id } });
+      await createAccountingLedgerPrismaRepository(tx, true).appendAudit({ action: 'CUSTOMER_OPENING_REVIEWED', result: 'SUCCEEDED', actorId: executor.id,
+        effectiveProfile: executor.profile, entityType: 'CUSTOMER_OPENING', entityId: review.id, correlationId: input.idempotencyKey,
         reason: input.reason.trim(), payloadHash: hash, sessionContext: nativeExecution });
       return { profileId: profile.id, voucherId: voucherIds[0] ?? null, openingReviewId: review.id };
     }

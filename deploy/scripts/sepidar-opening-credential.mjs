@@ -146,6 +146,7 @@ function readRecord(directory) {
   }
   const record = JSON.parse(read(recordName, 1024));
   requireProof(record.format === format && id.test(record.deploymentId ?? '') && id.test(record.network ?? '')
+    && id.test(record.releaseId ?? '') && /^[a-f0-9]{40}$/.test(record.buildCommit ?? '') && digest.test(record.leaseTokenSha256 ?? '')
     && databaseName.test(record.database ?? '') && /^[0-9]{1,20}$/.test(record.systemId ?? '')
     && /^[0-9]{1,10}$/.test(record.roleOid ?? '') && digest.test(record.verifierSha256 ?? ''), 'RECOVERY_UNVERIFIED');
   return record;
@@ -172,16 +173,26 @@ function retire(repository, directory) {
   if (!record) return;
   const target = postgresContainer(repository, record);
   const exact = exactIdentity(record);
+  const ownership = [
+    'IF NOT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = \'advisory\' AND l.granted AND l.mode = \'ExclusiveLock\' AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1 AND a.datname = \'postgres\' AND a.usename = session_user AND a.application_name = ' + literal('sabalan-lock-' + record.deploymentId) + ") THEN RAISE EXCEPTION 'advisory fence'; END IF;",
+    'PERFORM 1 FROM public.deployment_operations o WHERE o.id = ' + literal(record.deploymentId)
+      + ' AND o."releaseId" = ' + literal(record.releaseId) + ' AND o."targetCommit" = ' + literal(record.buildCommit)
+      + " AND o.\"activeKey\" = 'production' AND encode(sha256(convert_to(o.\"leaseToken\", 'UTF8')), 'hex') = " + literal(record.leaseTokenSha256)
+      + "; IF NOT FOUND THEN RAISE EXCEPTION 'credential release owner'; END IF;",
+  ].join('\n');
   const owns = 'principal.rolcanlogin AND principal.rolconnlimit = 1 AND principal.rolvaliduntil IS NOT NULL AND '
     + "encode(sha256(convert_to(principal.rolpassword, 'UTF8')), 'hex') = " + literal(record.verifierSha256);
-  const reset = 'IF NOT (' + dormant + ') THEN IF (' + owns + ') IS DISTINCT FROM true THEN '
+  const reset = 'IF NOT (' + dormant + ') THEN ' + ownership + ' IF (' + owns + ') IS DISTINCT FROM true THEN '
     + "RAISE EXCEPTION 'credential ownership'; END IF; "
     + 'ALTER ROLE ' + role + " NOLOGIN PASSWORD NULL CONNECTION LIMIT -1 VALID UNTIL '-infinity'; END IF;";
   admin(target, transaction(exact, reset));
   // NOLOGIN is committed before terminating existing connections, so no replacements can enter.
-  const readback = 'IF NOT (' + dormant + ") OR EXISTS (SELECT FROM pg_stat_activity WHERE usesysid = principal.oid) THEN RAISE EXCEPTION 'credential still in use'; END IF;";
-  admin(target, "SET statement_timeout TO '8s'; SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usesysid::text = "
-    + literal(record.roleOid) + ';\n' + transaction(exact + readback));
+  const connected = 'EXISTS (SELECT FROM pg_stat_activity WHERE usesysid = principal.oid)';
+  const disconnect = 'IF NOT (' + dormant + ") THEN RAISE EXCEPTION 'credential still active'; END IF; IF " + connected + ' THEN '
+    + ownership + ' PERFORM pg_terminate_backend(pid, 3000) FROM pg_stat_activity WHERE usesysid = principal.oid; END IF;'
+    + ' PERFORM pg_stat_clear_snapshot();'
+    + ' IF ' + connected + " THEN RAISE EXCEPTION 'credential still in use'; END IF;";
+  admin(target, transaction(exact, disconnect));
   unlinkSync(path.join(directory, recordName));
   syncDirectory(directory);
 }
@@ -204,7 +215,8 @@ function enroll(repository, directory, args) {
   const identity = JSON.parse(admin(container, transaction(checks, '', 'SELECT ' + principalIdentity + ';')));
   const password = Buffer.from(randomBytes(32).toString('base64url'), 'ascii');
   const verifier = credentialVerifier(password);
-  const record = { format, deploymentId, ...target, ...identity, verifierSha256: sha256(verifier) };
+  const record = { format, deploymentId, releaseId, buildCommit: qualification.buildCommit,
+    leaseTokenSha256: sha256(leaseToken), ...target, ...identity, verifierSha256: sha256(verifier) };
   try {
     publishRecord(directory, record);
     const change = "EXECUTE format('ALTER ROLE " + role + " LOGIN CONNECTION LIMIT 1 PASSWORD %L VALID UNTIL %L', "
@@ -229,9 +241,10 @@ function enroll(repository, directory, args) {
 
 try {
   const [command, repository, ...args] = process.argv.slice(2);
-  requireProof((command === 'enroll' && args.length === 4) || (command === 'retire' && args.length === 0));
+  requireProof((command === 'enroll' && args.length === 4) || (['identify', 'retire'].includes(command) && args.length === 0));
   const directory = verifyHostLock(repository);
-  if (command === 'retire') retire(repository, directory);
+  if (command === 'identify') process.stdout.write(readRecord(directory)?.deploymentId ?? '');
+  else if (command === 'retire') retire(repository, directory);
   else process.stdout.write(enroll(repository, directory, args));
 } catch (error) {
   const message = /^SEPIDAR_OPENING_CREDENTIAL_[A-Z_]+$/.test(error.message) ? error.message : 'SEPIDAR_OPENING_CREDENTIAL_REJECTED';

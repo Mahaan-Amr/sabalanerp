@@ -109,7 +109,7 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
         const compiled = compileOrReuseTechnicalSavedGraph(command.draft, evidence.value.context, previous);
         if (!compiled.ok) return compiled;
         const graph = compiled.value.graph;
-        const graphRows = new Map(graph.rows.map(row => [row.productRowId, row]));
+        const graphRows = new Map<string, typeof graph.rows[number]>(graph.rows.map(row => [row.productRowId, row]));
         if (services.value.some(service => graphRows.has(service.serviceRowId))) return { ok: false, error: partnerError('INVALID_PAYLOAD') };
         const graphHash = await canonicalHash({ purpose: 'PARTNER_CASE_GRAPH', schemaVersion: 1, graph });
         const identities = evidence.value.identities;

@@ -53,3 +53,23 @@ test('concurrent exports return the generation whose hash was retained', async (
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('a denied final publication does not retain a hash or return rendered bytes', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'accounting-artifact-'));
+  let access = true;
+  let saved = false;
+  try {
+    await assert.rejects(retainOfficialReportArtifact({
+      root, snapshotId: 'authorization-race', format: 'xlsx', existingHash: null,
+      render: async () => { access = false; return Buffer.from('sensitive report'); },
+      recordHash: async hash => {
+        if (!access) throw new Error('permission revoked');
+        saved = true;
+        return hash;
+      },
+    }), /permission revoked/);
+    assert.equal(saved, false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -2506,6 +2506,8 @@ router.post('/applications/:id/sms/:purpose/:referenceId/delivery/refresh', requ
   });
   const views = refreshed.map((attempt) => ({
     id: attempt.id, createdAt: attempt.createdAt,
+    dispatchQueuedAt: attempt.dispatchQueuedAt,
+    dispatchStartedAt: attempt.dispatchStartedAt,
     providerDeliveryState: attempt.providerDeliveryState as CandidateSmsDeliveryState,
   }));
   await audit(req.params.id, 'CANDIDATE_SMS_DELIVERY_REFRESHED', req, {

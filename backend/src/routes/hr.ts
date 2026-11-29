@@ -1,3 +1,4 @@
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { saveRestPolicy, assignRestPolicy } from '../services/attendanceRestPolicy';
 import { correctPersonnelIdentity, identityUserSelect, personnelIdentityVersion, PersonnelIdentityError } from '../services/hrPersonnelIdentity';
 import { prisma } from '../lib/prisma';
@@ -2531,4 +2532,3 @@ router.post('/migration/apply', adminAccess, async (req: WorkspaceRequest, res) 
 });
 
 export default router;
-import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';

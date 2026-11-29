@@ -14,6 +14,8 @@ export type CandidateSmsAttemptView = {
   id: string;
   providerDeliveryState: CandidateSmsDeliveryState;
   createdAt: Date;
+  dispatchQueuedAt?: Date | null;
+  dispatchStartedAt?: Date | null;
 };
 
 export type CandidateSmsPurpose = 'INVITATION' | 'CORRECTION' | 'OFFER';
@@ -70,17 +72,19 @@ export const candidateSmsRetryEligibility = (
   if (summary.deliveredAttemptId) return { allowed: false, reason: 'DELIVERED', availableAt: null };
   const latest = newestFirst(attempts)[0];
   if (!latest) return { allowed: true, reason: 'NO_ATTEMPT', availableAt: null };
-  const cooldownAt = new Date(latest.createdAt.getTime() + CANDIDATE_SMS_RETRY_COOLDOWN_MS);
+  if (latest.dispatchQueuedAt) return { allowed: false, reason: 'PENDING', availableAt: null };
+  const startedAt = latest.dispatchStartedAt ?? latest.createdAt;
+  const cooldownAt = new Date(startedAt.getTime() + CANDIDATE_SMS_RETRY_COOLDOWN_MS);
   if (cooldownAt > now) return { allowed: false, reason: 'COOLDOWN', availableAt: cooldownAt };
   if (latest.providerDeliveryState === 'PENDING') {
-    const recoveryAt = new Date(latest.createdAt.getTime() + CANDIDATE_SMS_REPORT_WINDOW_MS);
+    const recoveryAt = new Date(startedAt.getTime() + CANDIDATE_SMS_REPORT_WINDOW_MS);
     return recoveryAt <= now
       ? { allowed: true, reason: 'UNKNOWN_AFTER_REPORT_WINDOW', availableAt: null }
       : { allowed: false, reason: 'PENDING', availableAt: recoveryAt };
   }
   if (latest.providerDeliveryState === 'FAILED') return { allowed: true, reason: 'FAILED', availableAt: null };
   if (['ACCEPTED', 'UNKNOWN'].includes(latest.providerDeliveryState)) {
-    const reportWindowAt = new Date(latest.createdAt.getTime() + CANDIDATE_SMS_REPORT_WINDOW_MS);
+    const reportWindowAt = new Date(startedAt.getTime() + CANDIDATE_SMS_REPORT_WINDOW_MS);
     return reportWindowAt <= now
       ? { allowed: true, reason: 'UNKNOWN_AFTER_REPORT_WINDOW', availableAt: null }
       : { allowed: false, reason: 'REPORT_WINDOW_ACTIVE', availableAt: reportWindowAt };
@@ -108,6 +112,8 @@ export const claimCandidateSmsAttempt = async (input: {
     const eligibility = candidateSmsRetryEligibility(attempts.map((attempt) => ({
       id: attempt.id,
       createdAt: attempt.createdAt,
+      dispatchQueuedAt: attempt.dispatchQueuedAt,
+      dispatchStartedAt: attempt.dispatchStartedAt,
       providerDeliveryState: attempt.providerDeliveryState as CandidateSmsDeliveryState,
     })), now);
     if (!eligibility.allowed) {

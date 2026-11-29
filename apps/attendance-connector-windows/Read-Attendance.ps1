@@ -110,6 +110,11 @@ try {
     }
     if (-not $queueDurable) { Start-Sleep -Milliseconds 1000; continue }
     try {
+      if ($pending.Count -gt 1) {
+        $ordered = @($pending.ToArray() | Sort-Object { ([DateTimeOffset]$_.occurredAt).UtcTicks })
+        $pending.Clear()
+        $pending.AddRange($ordered)
+      }
       # Drain at most 100 scans before reading the device again, acknowledging at most 20 at a time.
       # Empty batches are authenticated heartbeats. Persist before sending and after each ACK.
       for ($sent = 0; $sent -lt 5; $sent++) {

@@ -611,6 +611,21 @@ export class ContractItemSynchronizationError extends Error {
   }
 }
 
+/** Match equal rows by value, including repeated identical terms. */
+function matchContractRelations<Stored extends { id: string }, Incoming>(
+  stored: Stored[], incoming: Incoming[], keyOf: (row: Stored | Incoming) => string,
+) {
+  const remaining = new Map<string, string[]>();
+  for (const row of stored) {
+    const key = keyOf(row);
+    const ids = remaining.get(key);
+    if (ids) ids.push(row.id);
+    else remaining.set(key, [row.id]);
+  }
+  const create = incoming.filter(row => !remaining.get(keyOf(row))?.pop());
+  return { create, remove: [...remaining.values()].flat() };
+}
+
 const toDecimalNumber = (value: unknown, fallback = 0): number => {
   const parsed = parseFloat(String(value ?? ''));
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -1263,18 +1278,6 @@ export async function updateContract(
       ...productSemanticRepair.evidence
     ];
     if (relations) {
-      await tx.deliveryProduct.deleteMany({
-        where: {
-          delivery: { contractId }
-        }
-      });
-      await tx.delivery.deleteMany({ where: { contractId } });
-      await tx.paymentInstallment.deleteMany({
-        where: {
-          payment: { contractId }
-        }
-      });
-      await tx.payment.deleteMany({ where: { contractId } });
       await synchronizeContractItems(tx, contractId, relations.items || [], calculationPolicy,
         transactionCorrection && !transactionContract.partnerKind
           ? { correctionId: transactionCorrection.id, retiredAt: new Date(), actorId: userId,
@@ -1283,48 +1286,69 @@ export async function updateContract(
             reason: transactionCorrection.accountantNote || 'Approved accounting contract correction' }
           : undefined);
 
-      const deliveryProducts: Prisma.DeliveryProductCreateManyInput[] = [];
-      const deliveries = (relations.deliveries || []).map(delivery => {
-        const id = randomUUID();
-        for (const product of delivery.products || []) {
-          deliveryProducts.push({
-            deliveryId: id,
-            productId: product.productId,
-            productRowId: product.productRowId || null,
-            quantity: persistContractQuantityAtPolicyScale(product.quantity, calculationPolicy),
-            notes: product.notes || null,
-          });
-        }
-        return {
-          id, contractId,
-          deliveryDate: toNullableDate(delivery.deliveryDate) || new Date(),
-          deliveryAddress: delivery.deliveryAddress || '',
-          driver: delivery.driver || null,
-          vehicle: delivery.vehicle || null,
-          notes: delivery.notes || null,
-        };
-      });
-      if (deliveries.length) {
-        await tx.delivery.createMany({ data: deliveries });
-        if (deliveryProducts.length) await tx.deliveryProduct.createMany({ data: deliveryProducts });
+      const [savedDeliveries, savedPayments] = await Promise.all([
+        tx.delivery.findMany({ where: { contractId }, include: { products: true }, orderBy: { id: 'asc' } }),
+        tx.payment.findMany({ where: { contractId }, orderBy: { id: 'asc' } }),
+      ]);
+      const deliveryKey = (delivery: typeof savedDeliveries[number] | typeof deliveries[number]) => JSON.stringify([
+        delivery.deliveryDate, delivery.deliveryAddress, delivery.driver, delivery.vehicle, delivery.notes,
+        delivery.products.map(product => JSON.stringify([
+          product.productId, product.productRowId, product.quantity.toString(), product.notes,
+        ])).sort(),
+      ]);
+      const deliveries = (relations.deliveries || []).map(delivery => ({
+        deliveryDate: toNullableDate(delivery.deliveryDate) || new Date(),
+        deliveryAddress: delivery.deliveryAddress || '',
+        driver: delivery.driver || null,
+        vehicle: delivery.vehicle || null,
+        notes: delivery.notes || null,
+        products: (delivery.products || []).map(product => ({
+          productId: product.productId,
+          productRowId: product.productRowId || null,
+          quantity: persistContractQuantityAtPolicyScale(product.quantity, calculationPolicy),
+          notes: product.notes || null,
+        })),
+      }));
+      const deliveryChanges = matchContractRelations(savedDeliveries, deliveries, deliveryKey);
+      if (deliveryChanges.remove.length) {
+        await tx.deliveryProduct.deleteMany({ where: { deliveryId: { in: deliveryChanges.remove } } });
+        await tx.delivery.deleteMany({ where: { id: { in: deliveryChanges.remove } } });
+      }
+      if (deliveryChanges.create.length) {
+        const parents = deliveryChanges.create.map(({ products, ...delivery }) => ({
+          row: { ...delivery, id: randomUUID(), contractId }, products,
+        }));
+        await tx.delivery.createMany({ data: parents.map(parent => parent.row) });
+        const products = parents.flatMap(parent => parent.products.map(product => ({ ...product, deliveryId: parent.row.id })));
+        if (products.length) await tx.deliveryProduct.createMany({ data: products });
       }
 
-      if (relations.payments?.length) {
-        await tx.payment.createMany({ data: relations.payments.map(payment => ({
-          contractId,
-          paymentMethod: payment.paymentMethod,
-          totalAmount: toDecimalNumber(payment.totalAmount),
-          currency: payment.currency || 'تومان',
-          status: payment.status || 'PENDING',
-          paymentDate: toNullableDate(payment.paymentDate),
-          checkNumber: payment.checkNumber || null,
-          checkOwnerName: payment.checkOwnerName || null,
-          handoverDate: toNullableDate(payment.handoverDate),
-          cashType: payment.cashType || null,
-          nationalCode: payment.nationalCode || null,
-          notes: payment.notes || null,
-        })) });
+      const payments = (relations.payments || []).map(payment => ({
+        paymentMethod: payment.paymentMethod,
+        totalAmount: new Prisma.Decimal(toDecimalNumber(payment.totalAmount)).toDecimalPlaces(2),
+        currency: payment.currency || 'تومان',
+        status: payment.status || 'PENDING',
+        paymentDate: toNullableDate(payment.paymentDate),
+        checkNumber: payment.checkNumber || null,
+        checkOwnerName: payment.checkOwnerName || null,
+        handoverDate: toNullableDate(payment.handoverDate),
+        cashType: payment.cashType || null,
+        nationalCode: payment.nationalCode || null,
+        notes: payment.notes || null,
+      }));
+      const paymentKey = (payment: typeof payments[number] | typeof savedPayments[number]) => JSON.stringify([
+        payment.paymentMethod, payment.totalAmount.toString(), payment.currency, payment.status,
+        payment.paymentDate, payment.checkNumber, payment.checkOwnerName, payment.handoverDate,
+        payment.cashType, payment.nationalCode, payment.notes,
+      ]);
+      const paymentChanges = matchContractRelations(savedPayments, payments, paymentKey);
+      if (paymentChanges.remove.length) {
+        await tx.paymentInstallment.deleteMany({ where: { paymentId: { in: paymentChanges.remove } } });
+        await tx.payment.deleteMany({ where: { id: { in: paymentChanges.remove } } });
       }
+      if (paymentChanges.create.length) await tx.payment.createMany({
+        data: paymentChanges.create.map(payment => ({ ...payment, contractId })),
+      });
     }
 
     if (transactionCorrection && transactionContract.partnerKind) {

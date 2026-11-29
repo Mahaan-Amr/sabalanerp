@@ -94,3 +94,31 @@ test('applying a catalog spreadsheet leaves identical service rows untouched', a
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('catalog apply removes distinct legacy stored codes that normalize identically', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sabalan-xlsx-'));
+  const uploadPath = path.join(directory, 'products.xlsx');
+  fs.writeFileSync(uploadPath, buildTemplateWorkbook('products'));
+  const existing = [
+    { id: 'ascii', code: '771', namePersian: 'Ascii code', _count: { contractItems: 0, deliveryProducts: 0 } },
+    { id: 'persian', code: '۷۷۱', namePersian: 'Persian code', _count: { contractItems: 0, deliveryProducts: 0 } },
+  ];
+  const deletions: string[] = [];
+  const product = {
+    findMany: async () => existing,
+    createMany: async () => ({ count: 1 }),
+    deleteMany: async ({ where }: { where: { id: { in: string[] } } }) => {
+      deletions.push(...where.id.in);
+      return { count: where.id.in.length };
+    },
+  };
+  const prisma = { product, $transaction: async (run: (tx: { product: typeof product }) => Promise<unknown>) => run({ product }) } as unknown as PrismaClient;
+  try {
+    const plan = await buildCatalogPlan(prisma, 'products', uploadPath);
+    assert.equal(plan.summary.removals, 2);
+    await applyCatalogPlan(prisma, plan.importId);
+    assert.deepEqual(deletions.sort(), ['ascii', 'persian']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

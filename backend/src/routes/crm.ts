@@ -1,3 +1,4 @@
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { customerActivityCategorySchema, recordCustomerActivityCategory } from '../services/customerActivityCategory';
 import { readPartnerCustomerCrm, mutatePartnerCustomerCrm, readPartnerCustomerContractFinance, authorizePartnerCrmContractsRead } from '../services/partnerCustomerCrm';
 import { readCustomerBuyerItems } from '../services/customerBuyerItems';
@@ -3188,4 +3189,3 @@ router.get('/dashboard', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPA
 });
 
 export default router;
-import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';

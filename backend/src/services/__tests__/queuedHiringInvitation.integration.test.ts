@@ -20,6 +20,7 @@ test('concurrent invitation workers send once and persist their outcome after th
       await owner.$executeRawUnsafe(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING ALL)`);
     }
     await owner.$executeRawUnsafe(`ALTER TABLE "${schema}"."hr_candidate_sms_attempts" ADD COLUMN IF NOT EXISTS "dispatchQueuedAt" TIMESTAMP(3)`);
+    await owner.$executeRawUnsafe(`ALTER TABLE "${schema}"."hr_candidate_sms_attempts" ADD COLUMN IF NOT EXISTS "dispatchStartedAt" TIMESTAMP(3)`);
     await owner.$executeRawUnsafe(`CREATE TYPE "${schema}"."HrApplicationStage" AS ENUM ('RECEIVED', 'CLOSED')`);
     await owner.$executeRawUnsafe(`CREATE TABLE "${schema}".hr_job_applications (
       id text PRIMARY KEY, stage "${schema}"."HrApplicationStage" NOT NULL, "archivedAt" TIMESTAMP(3))`);

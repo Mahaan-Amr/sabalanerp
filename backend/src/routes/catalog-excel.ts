@@ -1,3 +1,4 @@
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { prisma } from '../lib/prisma';
 import express, { Response } from 'express';
 import multer from 'multer';
@@ -110,4 +111,3 @@ router.post(
 );
 
 export default router;
-import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';

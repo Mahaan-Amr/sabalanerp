@@ -8865,6 +8865,7 @@ model HrCandidateSmsAttempt {
   providerMessageId     String?
   providerDeliveryState String           @default("PENDING")
   dispatchQueuedAt      DateTime?
+  dispatchStartedAt     DateTime?
   providerDeliveryAt    DateTime?
   providerLastCheckedAt DateTime?
   providerDeliveryCode  Int?

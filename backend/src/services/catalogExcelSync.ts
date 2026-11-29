@@ -477,6 +477,26 @@ const cleanupPlans = () => {
   }
 };
 
+function indexCatalogKeys<T>(items: T[], keyFor: (item: T) => string) {
+  const exact = new Map<string, T>();
+  const normalized = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyFor(item);
+    exact.set(key, item);
+    const normalizedKey = normalizeText(key);
+    const matches = normalized.get(normalizedKey);
+    if (matches) matches.push(item);
+    else normalized.set(normalizedKey, [item]);
+  }
+  return {
+    exact,
+    ambiguous: (key: string) => !exact.has(key) && (normalized.get(normalizeText(key))?.length ?? 0) > 1,
+    resolve: (key: string) => exact.get(key) ?? normalized.get(normalizeText(key))?.[0],
+  };
+}
+
+const ambiguousKeyError = (key: string) => `کد ${key} با بیش از یک قلم کاتالوگ مطابقت دارد؛ کد دقیق را وارد کنید.`;
+
 export const buildCatalogPlan = async (prisma: PrismaClient, catalog: CatalogKey, filePath: string): Promise<CatalogSyncPlan> => {
   cleanupPlans();
   const workbook = XLSX.readFile(filePath);
@@ -496,12 +516,17 @@ export const buildCatalogPlan = async (prisma: PrismaClient, catalog: CatalogKey
     const existing = await prisma.product.findMany({
       include: { _count: { select: { contractItems: true, deliveryProducts: true } } }
     });
-    const existingMap = new Map(existing.map((item) => [normalizeText(item.code), item]));
+    const existingKeys = indexCatalogKeys(existing, item => item.code);
     const incomingKeys = new Set(parsed.rows.map((row) => normalizeText(row.key)));
     for (const row of parsed.rows) {
-      if (row.uploadedKey && normalizeText(row.uploadedKey) !== normalizeText(row.key)) {
-        const uploadedProduct = existingMap.get(normalizeText(row.uploadedKey));
-        const generatedProduct = existingMap.get(normalizeText(row.key));
+      const ambiguous = [row.key, row.uploadedKey].find(key => key && existingKeys.ambiguous(key));
+      if (ambiguous) {
+        errors.push({ row: row.rowNumber, key: row.key, error: ambiguousKeyError(ambiguous) });
+        continue;
+      }
+      if (row.uploadedKey && row.uploadedKey !== row.key) {
+        const uploadedProduct = existingKeys.resolve(row.uploadedKey);
+        const generatedProduct = existingKeys.resolve(row.key);
         if (uploadedProduct && generatedProduct && uploadedProduct.id !== generatedProduct.id) {
           errors.push({
             row: row.rowNumber,
@@ -511,7 +536,7 @@ export const buildCatalogPlan = async (prisma: PrismaClient, catalog: CatalogKey
           continue;
         }
       }
-      const current = existingMap.get(normalizeText(row.key));
+      const current = existingKeys.resolve(row.key);
       if (!current) creates.push({ key: row.key, rowNumber: row.rowNumber, label: row.label, data: row.data });
       else {
         const changes = compareData(current, { ...row.data, deletedAt: null });
@@ -530,10 +555,14 @@ export const buildCatalogPlan = async (prisma: PrismaClient, catalog: CatalogKey
     }
   } else {
     const existing = await prismaModel(prisma, catalog).findMany();
-    const existingMap: Map<string, any> = new Map(existing.map((item: any) => [normalizeText(existingKey(catalog, item)), item]));
+    const existingKeys = indexCatalogKeys<any>(existing, item => existingKey(catalog, item));
     const incomingKeys = new Set(parsed.rows.map((row) => normalizeText(row.key)));
     for (const row of parsed.rows) {
-      const current = existingMap.get(normalizeText(row.key));
+      if (existingKeys.ambiguous(row.key)) {
+        errors.push({ row: row.rowNumber, key: row.key, error: ambiguousKeyError(row.key) });
+        continue;
+      }
+      const current = existingKeys.resolve(row.key);
       if (!current) creates.push({ key: row.key, rowNumber: row.rowNumber, label: row.label, data: row.data });
       else {
         const changes = compareData(current, row.data);
@@ -590,8 +619,7 @@ export const applyCatalogPlan = async (prisma: PrismaClient, importId: string, a
     const existing = productCatalog
       ? await tx.product.findMany({ include: { _count: { select: { contractItems: true, deliveryProducts: true } } } })
       : await model.findMany();
-    const keyFor = (item: any) => normalizeText(productCatalog ? item.code : existingKey(catalog, item));
-    const existingMap = new Map<string, any>(existing.map((item: any) => [keyFor(item), item]));
+    const existingKeys = indexCatalogKeys<any>(existing, item => productCatalog ? item.code : existingKey(catalog, item));
     const creates: Record<string, any>[] = [];
     let minimumPermission: Promise<boolean> | undefined;
     const updates = new Map<string, { ids: string[]; data: Record<string, any> }>();
@@ -604,10 +632,12 @@ export const applyCatalogPlan = async (prisma: PrismaClient, importId: string, a
     };
 
     for (const row of rows) {
-      const current = existingMap.get(normalizeText(row.key));
+      const ambiguous = [row.key, productCatalog ? row.uploadedKey : undefined].find(key => key && existingKeys.ambiguous(key));
+      if (ambiguous) throw new Error(ambiguousKeyError(ambiguous));
+      const current = existingKeys.resolve(row.key);
       const data: Record<string, any> = productCatalog ? { ...row.data, deletedAt: null } : { ...row.data };
       if (productCatalog && row.uploadedKey) {
-        const uploadedProduct = existingMap.get(normalizeText(row.uploadedKey));
+        const uploadedProduct = existingKeys.resolve(row.uploadedKey);
         if (uploadedProduct && current && uploadedProduct.id !== current.id) {
           throw new Error(`کد محصول بارگذاری‌شده (${row.uploadedKey}) و کد تولیدشده (${row.key}) به دو محصول متفاوت اشاره می‌کنند`);
         }
@@ -628,7 +658,7 @@ export const applyCatalogPlan = async (prisma: PrismaClient, importId: string, a
     const deleteIds: string[] = [];
     const removedAt = new Date();
     for (const removal of removals) {
-      const current = existingMap.get(normalizeText(removal.key));
+      const current = existingKeys.exact.get(removal.key);
       if (!current) continue;
       if (!productCatalog) {
         if (current.isActive) queueUpdate(current.id, { isActive: false });

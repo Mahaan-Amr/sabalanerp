@@ -20,6 +20,7 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
   let planId: string | undefined;
   let personnelId: string | undefined;
   let secondPersonnelId: string | undefined;
+  let backlogPersonnelId: string | undefined;
   const app = express(); app.use(express.json()); app.use('/api/attendance-device', router); app.use('/api/security', securityRouter); app.use('/api/hr', hrRouter);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -293,6 +294,38 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
     await prisma.securityPersonnel.update({ where: { userId: viewer.id }, data: { isActive: false } });
     assert.equal((await call('/confirm', { intervals: [] }, undefined, viewerCookie)).status, 403);
 
+    const backlogPerson = await prisma.personnel.create({ data: { firstName: 'Backlog', lastName: key } });
+    backlogPersonnelId = backlogPerson.id;
+    const observedAt = new Date();
+    const backlogStart = new Date(observedAt.getTime() - 110_000);
+    const rosterDate = new Date(securityDateKeyFromInstant(backlogStart) + 'T00:00:00Z');
+    await prisma.securityAttendanceRosterMembership.create({
+      data: { personnelId: backlogPerson.id, effectiveFrom: rosterDate, createdBy: admin.id },
+    });
+    await prisma.attendanceTerminal.update({ where: { id: second.id }, data: { mode: 'ACTIVE', activatedAt: backlogStart } });
+    await prisma.attendanceTerminalPeriod.updateMany({
+      where: { terminalId: second.id }, data: { mode: 'ACTIVE', startsAt: backlogStart },
+    });
+    await prisma.attendanceTerminalMapping.create({ data: {
+      terminalId: second.id, deviceCode: 'MAPPED-BACKLOG', personnelId: backlogPerson.id,
+      nameSnapshot: 'Backlog', initialState: 'OUTSIDE', effectiveFrom: backlogStart, createdBy: admin.id,
+    } });
+    const mappedPath = `/connector/${second.id}/punches`;
+    const mappedBody = {
+      readOk: true, clockSample: { offsetMs: 0, uncertaintyMs: 100, measuredAt: observedAt.toISOString() },
+      punches: Array.from({ length: 100 }, (_, index) => ({
+        deviceCode: 'MAPPED-BACKLOG', occurredAt: new Date(backlogStart.getTime() + 1000 * (index + 1)).toISOString(),
+        verifyMode: 1, inOutRaw: 255,
+      })).reverse(),
+    };
+    const mappedResponse = await call(mappedPath, mappedBody, second.token);
+    assert.equal(mappedResponse.status, 200);
+    const mapped = (await mappedResponse.json() as { data: { accepted: { eventKey: string; status: string }[] } }).data.accepted;
+    assert.equal(mapped.length, 100);
+    assert.ok(mapped.some(row => row.status === 'APPLIED'), 'the fixture takes the active movement path');
+    assert.deepEqual((await (await call(mappedPath, mappedBody, second.token)).json() as { data: { accepted: unknown } }).data.accepted, mapped);
+    assert.equal(await prisma.attendancePunch.count({ where: { terminalId: second.id, deviceCode: 'MAPPED-BACKLOG' } }), 100);
+
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     try {
@@ -317,6 +350,11 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
       if (secondPersonnelId) {
         await prisma.attendanceRecord.deleteMany({ where: { personnelId: secondPersonnelId } });
         await prisma.personnel.delete({ where: { id: secondPersonnelId } });
+      }
+      if (backlogPersonnelId) {
+        await prisma.attendanceRecord.deleteMany({ where: { personnelId: backlogPersonnelId } });
+        await prisma.securityAttendanceRosterMembership.deleteMany({ where: { personnelId: backlogPersonnelId } });
+        await prisma.personnel.delete({ where: { id: backlogPersonnelId } });
       }
       if (shiftId) await prisma.shift.delete({ where: { id: shiftId } });
       await prisma.user.deleteMany({ where: { id: { in: users } } });

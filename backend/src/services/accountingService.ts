@@ -1,3 +1,4 @@
+import { observeInteractiveWrite } from '../middleware/writeRequestObserver';
 import { reconcilePartnerFinancialRealization } from './partnerSales/accounting/commercialRealization';
 import { readPartnerInvoiceSource } from './partnerSales/accounting/invoiceSource';
 import { lockPartnerFinancialVoidSource } from './partnerSales/accounting/financialVoidSource';
@@ -2473,14 +2474,15 @@ async function runFinancialRecordTransaction<T>(
   work: (tx: Prisma.TransactionClient) => Promise<T>,
   options?: { timeout: number },
 ): Promise<T> {
+  const run = () => observeInteractiveWrite<T>(execute => prisma.$transaction(execute, options), work);
   try {
-    return await prisma.$transaction(work, options);
+    return await run();
   } catch (error) {
     // Dashboard revision buckets are shared across contracts. Retry only after
     // PostgreSQL has rolled back a transaction that lost a lock conflict.
     if (!(error instanceof Prisma.PrismaClientKnownRequestError)
       || (error.code !== 'P2034' && !(error.code === 'P2010' && error.meta?.code === '40P01'))) throw error;
-    return prisma.$transaction(work, options);
+    return run();
   }
 }
 

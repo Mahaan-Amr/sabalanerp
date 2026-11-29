@@ -9,6 +9,7 @@ import { historicalPurchase } from './historical';
 import crypto from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
+import { measureWriteLock, observeInteractiveWrite } from '../../middleware/writeRequestObserver';
 import { publishNotificationEvent } from '../notificationService';
 import { accessFor, assertCapability, canReadDocument, redact, type Actor, type Access } from './access';
 import { Decimal, PurchasingError, add, sub, gt, min, max, quantity, optionalQuantity, proportionalQuantity, money, text, required, date, label, receiptProgress, exchangeProgress, orderProgress, type Doc, type JsonObject } from './domain';
@@ -325,7 +326,7 @@ export async function executePurchasingInTransaction(tx: Tx, actor: Actor, key: 
 
     await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
     // Serialize retries for this actor and key before touching any operational graph.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([actor.id, key])}, 68208143))`;
+    await measureWriteLock(() => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([actor.id, key])}, 68208143))`);
     const prior = await tx.purchasingCommand.findUnique({ where: { actorId_key: { actorId: actor.id, key } } });
     const a = await accessFor(tx, actor);
     if (!prior && (['ACCEPT', 'REJECT', 'RETURN', 'RETURN_ACCEPTED', 'EXCHANGE', 'ASSIGN', 'QUOTE', 'PRICE', 'CANCEL', 'CLOSE_REMAINDER', 'RESOLVE_CHANGE', 'LINK_EXISTING'].includes(type) || type === 'REQUEST' && input.documentId) && (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1)) throw new PurchasingError('VERSION_REQUIRED', 'نسخه پرونده مشخص نیست؛ اطلاعات تازه را دریافت و دوباره ثبت کنید.', 409);
@@ -345,7 +346,7 @@ export async function executePurchasingInTransaction(tx: Tx, actor: Actor, key: 
     // for its source, if any. Copying an existing inquiry still reads the shared graph.
     const freshInquiry = type === 'INQUIRY_START' && Array.isArray(input.lines) &&
       !input.lines.some(line => line?.copyFromInquiryId);
-    if (!freshInquiry) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sabalan-purchasing-v1'))`;
+    if (!freshInquiry) await measureWriteLock(() => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sabalan-purchasing-v1'))`);
     let result: unknown;
     if (type === 'SUPPLIER') result = { supplier: await supplierCommand(tx, actor, a, input) };
     else {
@@ -370,5 +371,6 @@ export async function executePurchasingInTransaction(tx: Tx, actor: Actor, key: 
 }
 
 export async function executePurchasing(actor: Actor, key: string, type: string, input: JsonObject) {
-  return prisma.$transaction(tx => executePurchasingInTransaction(tx, actor, key, type, input), { timeout: 15000, maxWait: 5000 });
+  return observeInteractiveWrite(work => prisma.$transaction(work, { timeout: 15000, maxWait: 5000 }),
+    tx => executePurchasingInTransaction(tx, actor, key, type, input));
 }

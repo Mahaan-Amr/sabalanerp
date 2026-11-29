@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import {
   hasRetainedFirstRoleCutoverEvidence, readRetainedFirstRoleCutoverEvidence, retainFirstRoleCutoverEvidence,
-  archiveFirstRoleOpenIntent, readFirstRoleRollbackGateProof, readFirstRoleRollbackPublicProof,
+  archiveFirstRoleOpenIntent, readFirstRoleGateProof, readFirstRolePublicProof, readFirstRoleRollbackGateProof, readFirstRoleRollbackPublicProof,
   retainFirstRoleOpenIntent, validateFirstRoleCutoverBinding,
 } from '../firstRoleCutoverEvidence';
 import { mandatoryReleaseDeploymentGateNames } from '../deploymentGates';
@@ -36,6 +36,49 @@ test('first-role binding pins the catalogs, migration ledger and both environmen
   assert.throws(() => validateFirstRoleCutoverBinding({ ...valid, extra: true }));
   assert.throws(() => validateFirstRoleCutoverBinding({ ...valid, stagedSha256: 'not-a-digest' }));
   assert.throws(() => validateFirstRoleCutoverBinding({ ...valid, afterEnvironmentSha256: valid.beforeEnvironmentSha256 }));
+});
+
+test('forward publication requires the restricted runtime, all release gates and its own both-origin evidence', { skip: !process.getuid }, async () => {
+  const { root, input } = await fixture();
+  try {
+    await mkdir(input.coordinationDir);
+    await mkdir(input.reportDir);
+    const identities = { deploymentId: input.deploymentId, releaseId: 'role-release', targetCommit: '1'.repeat(40) };
+    const checkpointSha256 = 'a'.repeat(64);
+    const actionRecordedAt = '2020-01-01T00:01:00.000Z';
+    const gateReport = {
+      ...identities, format: 'sabalan-deployment-report', version: 1, mode: 'RELEASE',
+      createdAt: '2020-01-01T00:01:01.000Z',
+      gates: mandatoryReleaseDeploymentGateNames.map(name => ({ name, passed: true, details: name === 'backend-readiness'
+        ? { firstRoleRuntime: 'restored', authenticatedRuntimeSessions: true, firstRoleRuntimeAddress: '172.20.0.8' }
+        : name === 'checkpoint-manifest' ? { checksum: checkpointSha256, releaseId: identities.releaseId, remoteReadBack: true } : {} })),
+    };
+    const checkpoint = { ...identities, coordinationDir: input.coordinationDir, checkpointSha256, actionRecordedAt, outcome: 'COMPLETED' as const };
+    const gateFile = path.join(input.coordinationDir, 'deployment-report.json');
+    await writeFile(gateFile, JSON.stringify(gateReport), { mode: 0o600 });
+    await assert.rejects(readFirstRoleGateProof(checkpoint), /missing or changed/);
+    gateReport.gates.find(gate => gate.name === 'backend-readiness')!.details.firstRoleRuntime = 'restricted';
+    await writeFile(gateFile, JSON.stringify(gateReport));
+    const { reportSha256 } = await readFirstRoleGateProof(checkpoint);
+    const intent = { ...identities, reportSha256, outcome: 'COMPLETED' };
+    const intentFile = await retainFirstRoleOpenIntent(input.reportDir, intent, false);
+    const publicProof = {
+      ...identities, format: 'sabalan-first-role-forward-public/v1', observedAt: new Date().toISOString(),
+      intentSha256: createHash('sha256').update(`${JSON.stringify(intent)}\n`).digest('hex'),
+      origins: ['app.example.test', 'inquiry.example.test'].map(host => ({ origin: `https://${host}`, httpStatus: 200, tlsVerified: true })),
+    };
+    const proof = { ...identities, reportDir: input.reportDir, intentFile, openedAfter: actionRecordedAt,
+      expectedHosts: ['app.example.test', 'inquiry.example.test'] as [string, string], outcome: 'COMPLETED' as const };
+    const proofPath = path.join(input.reportDir, `first-role-forward-public-${identities.deploymentId}.json`);
+    await writeFile(proofPath, JSON.stringify(publicProof), { mode: 0o600 });
+    assert.match(await readFirstRolePublicProof(proof), /^[a-f0-9]{64}$/);
+    await assert.rejects(readFirstRolePublicProof({ ...proof, outcome: 'ROLLED_BACK' }), { code: 'ENOENT' });
+    publicProof.origins[1].tlsVerified = false;
+    await writeFile(proofPath, JSON.stringify(publicProof));
+    await assert.rejects(readFirstRolePublicProof(proof), /missing or changed/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('cutover recovery reads its original catalog bytes from both retained copies', { skip: !process.getuid }, async () => {

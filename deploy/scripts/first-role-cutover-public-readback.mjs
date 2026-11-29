@@ -7,7 +7,7 @@ import { assertFirstRoleHostLock, readFirstRolePrivateFile } from './first-role-
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const hostname = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
-const reject = () => { throw new Error('FIRST_ROLE_ROLLBACK_PUBLIC_READBACK_FAILED'); };
+const reject = () => { throw new Error('FIRST_ROLE_PUBLIC_READBACK_FAILED'); };
 
 export function checkFirstRolePublicOrigins(hosts, observe = origin => execFileSync('curl', [
   '--disable', '--noproxy', '*', '--proto', '=https', '--connect-timeout', '5', '--max-time', '12', '--silent', '--show-error',
@@ -21,22 +21,30 @@ export function checkFirstRolePublicOrigins(hosts, observe = origin => execFileS
   });
 }
 
+export function firstRolePublicEvidenceKind(phase, outcome) {
+  const kind = phase === 'GATES_PASSED' && outcome === 'COMPLETED' ? 'forward'
+    : phase === 'ROLLBACK_STARTED' && outcome === 'ROLLED_BACK' ? 'rollback' : null;
+  if (!kind) reject();
+  return { prefix: `first-role-${kind}-public`, format: `sabalan-first-role-${kind}-public/v1` };
+}
+
 function capture(root, reportDir, hosts) {
   assertFirstRoleHostLock(root);
   const load = file => readFirstRolePrivateFile(path.join(reportDir, file)).bytes;
   const { purpose, phase, deploymentId, releaseId, targetCommit } = JSON.parse(load('active-deployment-session.json'));
-  if (purpose !== 'first-database-role-cutover' || phase !== 'ROLLBACK_STARTED' || !/^[A-Za-z0-9_-]{1,160}$/.test(deploymentId)) reject();
+  if (purpose !== 'first-database-role-cutover' || !/^[A-Za-z0-9_-]{1,160}$/.test(deploymentId)) reject();
   const intentFile = 'first-role-cutover-open-intent.json';
   const intent = load(intentFile);
   const opening = JSON.parse(intent);
-  if (opening.outcome !== 'ROLLED_BACK' || opening.deploymentId !== deploymentId || opening.releaseId !== releaseId
+  const kind = firstRolePublicEvidenceKind(phase, opening.outcome);
+  if (opening.deploymentId !== deploymentId || opening.releaseId !== releaseId
     || opening.targetCommit !== targetCommit) reject();
   const origins = checkFirstRolePublicOrigins(hosts);
   assertFirstRoleHostLock(root);
   if (!load(intentFile).equals(intent)) reject();
-  const proof = { format: 'sabalan-first-role-rollback-public/v1', deploymentId, releaseId, targetCommit, intentSha256: hash(intent),
+  const proof = { format: kind.format, deploymentId, releaseId, targetCommit, intentSha256: hash(intent),
     observedAt: new Date().toISOString(), origins };
-  const output = path.join(reportDir, `first-role-rollback-public-${deploymentId}.json`);
+  const output = path.join(reportDir, `${kind.prefix}-${deploymentId}.json`);
   try {
     lstatSync(output);
     // Custody of an existing proof is validated before a controller retry.
@@ -45,7 +53,6 @@ function capture(root, reportDir, hosts) {
       || previous.targetCommit !== targetCommit || JSON.stringify(previous.origins) !== JSON.stringify(origins)) reject();
     const age = Date.now() - Date.parse(previous.observedAt);
     if (!Number.isFinite(age) || age < 0) reject();
-    if (age <= 45_000) return;
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const tmp = mkdtempSync(path.join(reportDir, '.first-role-public-'));
   const staged = path.join(tmp, 'readback.json');
@@ -67,7 +74,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const [root, reportDir, ...hosts] = process.argv.slice(2);
     capture(root, reportDir, hosts);
   } catch {
-    console.error('The exact restored release could not be read back on both public HTTPS origins.');
+    console.error('The exact first-role release could not be read back on both public HTTPS origins.');
     process.exitCode = 1;
   }
 }

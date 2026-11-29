@@ -13,6 +13,7 @@ import { attributeCustomerOpening } from '../services/accountingCustomerOpeningA
 import { importBankStatementFilePrisma, resolveBankFileExceptionPrisma } from '../services/accountingBankFileImport';
 import { resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
 import { listCustomerWorkspaceAccounts, readCustomerWorkspace, readCustomerWorkspaceContext, readCustomerAllocationCommandStatus, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../services/accountingCustomerWorkspace';
+import { customerCommandArray, parseCustomerAccountOperation, signedRials, validDate, wholeRials } from '../services/parseCustomerAccountOperation';
 import { cancelCustomerAllocationIntent, prepareAdmittedCustomerAllocationIntent, readCustomerAllocationIntent, readCustomerAllocationIntentByCommand, reconcileCustomerAllocationIntent } from '../services/accountingCustomerAllocationIntent';
 import { requireCustomerSourceSharesWithin } from '../services/customerSemanticCompatibility';
 import {
@@ -111,34 +112,6 @@ const serialize = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, it
   typeof item === 'bigint' ? item.toString() : item
 )));
 
-const normalizeDigits = (value: unknown) => String(value ?? '')
-  .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-  .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
-
-const wholeRials = (value: unknown) => {
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ بزرگ را به‌صورت رشته عدد صحیح ارسال کنید.', 400);
-  const normalized = normalizeDigits(value).trim();
-  if (!/^\d+$/.test(normalized)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ ریال باید عدد صحیح و بدون اعشار باشد.', 400);
-  return BigInt(normalized);
-};
-const signedRials = (value: unknown) => {
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ بزرگ را به‌صورت رشته عدد صحیح ارسال کنید.', 400);
-  const normalized = normalizeDigits(value).trim();
-  if (!/^-?\d+$/.test(normalized)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ اصلاح ریال باید عدد صحیح باشد.', 400);
-  return BigInt(normalized);
-};
-
-const customerCommandArray = (value: unknown, label: string): any[] => {
-  if (!Array.isArray(value) || value.some(item => item == null)) throw new AccountingLedgerError('INVALID_CUSTOMER_COMMAND', `${label} باید فهرست معتبر باشد.`, 400);
-  return value;
-};
-
-const validDate = (value: unknown, label: string) => {
-  const date = new Date(String(value ?? ''));
-  if (Number.isNaN(date.getTime())) throw new AccountingLedgerError('INVALID_DATE', `${label} معتبر نیست.`, 400);
-  return date;
-};
-
 const run = (handler: (req: WorkspaceRequest) => Promise<unknown>) => async (req: WorkspaceRequest, res: Response) => {
   try {
     res.json({ success: true, data: serialize(await handler(req)) });
@@ -236,26 +209,7 @@ router.get('/customer-accounts/:id', ...viewAccess, run(async req => {
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id)));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => req.body.kind === 'REFUND' ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, {
-  kind: req.body.kind, amountRials: signedRials(req.body.amountRials), expectedBalanceRials: req.body.expectedBalanceRials == null ? undefined : signedRials(req.body.expectedBalanceRials),
-  periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), counterAccountId: req.body.counterAccountId,
-  financialAccountId: req.body.financialAccountId, bankLedgerId: req.body.bankLedgerId, receiptId: req.body.receiptId, creditItemId: req.body.creditItemId,
-  occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'), reason: String(req.body.reason || ''), reference: String(req.body.reference || ''),
-  confirmed: req.body.confirmed === true, idempotencyKey: String(req.body.idempotencyKey || ''), actor: actorOf(req),
-  openingReview: req.body.openingReview == null ? undefined : {
-    expectedSnapshotHash: String(req.body.openingReview.expectedSnapshotHash || ''), identityConfirmed: req.body.openingReview.identityConfirmed === true,
-    sepidarEvidence: req.body.openingReview.sepidarEvidence == null ? undefined : {
-      sourcePackageHash: String(req.body.openingReview.sepidarEvidence.sourcePackageHash ?? ''),
-      sourceCustomerId: String(req.body.openingReview.sepidarEvidence.sourceCustomerId ?? ''),
-      sourceVoucherItemId: String(req.body.openingReview.sepidarEvidence.sourceVoucherItemId ?? ''),
-    },
-    totalConfirmed: req.body.openingReview.totalConfirmed === true, lines: customerCommandArray(req.body.openingReview.lines, 'ریز افتتاحیه').map(line => ({
-      key: String(line.key || ''), kind: line.kind, amountRials: wholeRials(line.amountRials), reference: String(line.reference || ''),
-      financialRecordId: line.financialRecordId, contractId: line.contractId,
-      existingSourceIds: customerCommandArray(line.existingSourceIds, 'منشأ موجود').map(id => String(id)),
-    })),
-  },
-})));
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => req.body.kind === 'REFUND' ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
 const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordCustomerWorkspaceTreasury>[2] => ({
   kind: req.body.kind, amountRials: wholeRials(req.body.amountRials || '0'), occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'),
   periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), financialAccountId: req.body.financialAccountId,

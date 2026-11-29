@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import { canonicalGoPayload } from './customer-allocation-go-manifest.mjs';
-import { postSepidarOpeningBatch } from './sepidar-opening-posting.mjs';
+import { postApprovedSepidarOpeningBatch, postSepidarOpeningBatch } from './sepidar-opening-posting.mjs';
 
 function fixture() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -88,4 +88,49 @@ test('a clearing balance inconsistent with the committed cohort stops posting', 
   f.changeClearing();
   await assert.rejects(postSepidarOpeningBatch({ ...f.args, apply: true }), /SEPIDAR_OPENING_POSTING_REJECTED/);
   assert.equal(f.calls.some(([method]) => method === 'POST'), false);
+});
+
+test('native posting verifies host proof, previews every destination, and reconciles a retry', async () => {
+  const f = fixture();
+  const { envelope, ...evidence } = f.args.evidence;
+  const authority = { authority: 'sabalan-accounting-ticket:SUP-20261128-A98D35' };
+  const payload = { ...envelope.payload, authority, deploymentId: 'deployment', releaseId: 'release' };
+  const manifestText = canonicalGoPayload(payload);
+  const manifestSha256 = createHash('sha256').update(manifestText).digest('hex');
+  const hostProof = { format: 'sabalan-sepidar-57-native-posting-authority/v1', execution: 'native-protected-host',
+    releaseId: 'release', deploymentId: 'deployment', buildCommit: payload.buildCommit, manifestSha256 };
+  const records = [];
+  const account = line => '/api/accounting/ledger/customer-accounts/' + encodeURIComponent(line.destinationKey);
+  const simulatedResponse = async (...args) => (await (await f.args.request(...args)).json()).data;
+  const execution = { authorizedBy: 'accountant', execution: 'native-protected-host', authority: authority.authority,
+    executedBy: 'system:sepidar-opening', releaseId: hostProof.releaseId, deploymentId: hostProof.deploymentId, manifestSha256 };
+  const args = { evidence: { ...evidence, accountingAuthority: authority, accountingAdmission: { manifestText, manifestSha256 } },
+    hostProof, now: f.args.now, record: async row => records.push(row), apply: true, execution,
+    gateway: {
+      async readWorkspace(line) {
+        const workspace = await simulatedResponse(account(line));
+        if (workspace.openingReview) {
+          workspace.openingReview.evidence.sepidarExecution = execution;
+        }
+        return workspace;
+      },
+      readFiscalYear: async () => 'year',
+      readTrialBalance: async () => simulatedResponse('/api/accounting/ledger/trial-balance?bookId=book&fiscalYearId=year'),
+      postOperation: async (line, body) => simulatedResponse(account(line) + '/operations', {
+        method: 'POST', body: JSON.stringify(body),
+      }),
+    } };
+  await assert.rejects(postApprovedSepidarOpeningBatch({ ...args, hostProof: { ...hostProof, manifestSha256: 'f'.repeat(64) } }),
+    /SEPIDAR_OPENING_POSTING_REJECTED/);
+  f.workspaces[1].openingSnapshotHash = 'f'.repeat(64);
+  await assert.rejects(postApprovedSepidarOpeningBatch(args), /SEPIDAR_OPENING_POSTING_REJECTED/);
+  assert.equal(f.calls.some(([method]) => method === 'POST'), false);
+  assert.deepEqual(records, [{ status: 'AUTHORITY', ...execution }]);
+  f.workspaces[1].openingSnapshotHash = 'd'.repeat(64);
+  f.loseNextReply();
+  await assert.rejects(postApprovedSepidarOpeningBatch(args), /connection closed/);
+  const report = await postApprovedSepidarOpeningBatch(args);
+  assert.equal(report.verifiedCount, 2);
+  assert.equal(report.verifiedClearingBalanceRials, '14');
+  assert.deepEqual(f.calls.filter(([method]) => method === 'POST'), [['POST', 0], ['POST', 1]]);
 });

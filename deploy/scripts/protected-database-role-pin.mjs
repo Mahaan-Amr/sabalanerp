@@ -72,7 +72,7 @@ export function preflightFirstDatabaseRoleSplit(before, after, runningRuntimeUrl
   return { beforePin, afterPin: databaseRoleIdentity(after), runtimeRole };
 }
 
-function inspectContainers(args) {
+export function inspectContainers(args) {
   if (new Set(args).size !== args.length || args.some(id => !/^[a-f0-9]{12,64}$/.test(id))) changed();
   const rows = JSON.parse(execFileSync('docker', ['container', 'inspect', ...args], { stdio: ['ignore', 'pipe', 'ignore'] }));
   if (rows.length !== args.length || rows.some((container, i) => !container.Id.startsWith(args[i]))) changed();
@@ -120,7 +120,7 @@ export function preflightFirstDatabaseRoleSplitRelease(before, after, rows) {
   };
 }
 
-function writePin(file, pin) {
+export function writePin(file, pin) {
   const fd = openSync(file, 'wx', 0o400);
   try {
     writeFileSync(fd, pin + '\n');

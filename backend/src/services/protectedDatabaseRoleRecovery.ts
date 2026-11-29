@@ -131,12 +131,19 @@ async function readIdentity(client: Client, roles: RoleSplit, requireRuntimeLogi
   if (!identity?.admitted || roles.runtime === roles.controller || [roles.runtime, roles.controller].includes(identity.control)) {
     fail('The protected recovery connection does not own the database under its authenticated control role.');
   }
+  // A retired Sepidar enrollment login has an explicit expiry. For a passwordless
+  // NOLOGIN role this is equivalent to the original migration's unset expiry.
   const { rows: attributes } = await client.query(`
     WITH sepidar_schema AS (
       SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p
         WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY($4::text[])) AS present
     )
-    SELECT r.rolname AS name, r.rolcanlogin AS login, r.rolconnlimit AS "connectionLimit", r.rolvaliduntil::text AS "validUntil",
+    SELECT r.rolname AS name, r.rolcanlogin AS login, r.rolconnlimit AS "connectionLimit",
+      CASE
+        WHEN r.rolname = $3 AND NOT r.rolcanlogin AND auth.rolpassword IS NULL
+          AND r.rolvaliduntil = '-infinity'::timestamptz THEN NULL
+        ELSE r.rolvaliduntil::text
+      END AS "validUntil",
       sepidar_schema.present AS "hasSepidar",
       NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolinherit OR r.rolreplication OR r.rolbypassrls)
       AND r.rolconfig IS NULL AND (r.rolcanlogin OR auth.rolpassword IS NULL)
@@ -270,6 +277,8 @@ export async function changeDormantFirstSplitRuntimeGrants(
   client: Client, before: CutoverCatalogReceipt, staged: CutoverCatalogReceipt, action: 'stage' | 'restore',
   runtimeActivated = false,
 ) {
+  // The first-split receipts were captured with public types visible.
+  await client.query('SET LOCAL search_path = pg_catalog, public');
   const identity = await readIdentity(client, firstSplitRoles, false);
   const withoutTestLogin = staged.roleFlags.map(role => role.name === firstSplitRoles.runtime ? { ...role, login: false } : role);
   const expectedRoles = runtimeActivated ? staged.roleFlags : before.roleFlags;
@@ -485,9 +494,13 @@ export async function changeOwnedFirstSplitRuntimeGrants(input: {
         (SELECT system_identifier::text FROM pg_control_system()) AS "systemIdentifier",
         NOT EXISTS (SELECT FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()
           AND (datname = current_database() OR usename IN ($1, $2, $3)))
-        AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database = current_database()) AS drained
-    `, [firstSplitRoles.runtime, firstSplitRoles.controller, sepidarController]);
-    if (!database?.drained || database.name !== verified.sourceDatabase.name || database.oid !== verified.sourceDatabase.oid
+        AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database = current_database()) AS drained,
+        EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+            AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1
+            AND a.datname = 'postgres' AND a.application_name = $4) AS advisory
+    `, [firstSplitRoles.runtime, firstSplitRoles.controller, sepidarController, `sabalan-lock-${session.deploymentId}`]);
+    if (!database?.drained || !database.advisory || database.name !== verified.sourceDatabase.name || database.oid !== verified.sourceDatabase.oid
       || database.systemIdentifier !== verified.sourceDatabase.systemIdentifier) {
       return fail('The first-split database is not the drained checkpoint source.');
     }

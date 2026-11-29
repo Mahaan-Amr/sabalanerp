@@ -1,6 +1,7 @@
 import { customerActivityCategorySchema, recordCustomerActivityCategory } from './customerActivityCategory';
 import { requireManagedCrmOperation } from './crmOperationAuthority';
 import { createAuditedPartnerAuthorization } from './partnerSales/authorization/audited';
+import { lockPartnerProfiles, lockPartnerUsers } from './partnerSales/authorization/locks';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { PrismaClient } from '@prisma/client';
@@ -48,17 +49,22 @@ export async function updateAdminPartnerCustomerCard(database: PrismaClient, act
   if (!parsed.success) throw new CustomerManagementError(400, 'INVALID_CUSTOMER_CARD', parsed.error.issues[0]?.message || 'اطلاعات کارت مشتری نامعتبر است.');
   if (operation === 'EDIT' && !parsed.data.activityCategory) throw new CustomerManagementError(400, 'INVALID_CUSTOMER_CARD', 'دسته‌بندی فعالیت مشتری الزامی است.');
   return database.$transaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM users WHERE id = ${actorId} FOR UPDATE`;
+    const initial = await tx.crmCustomer.findUnique({ where: { id: customerId }, select: { partnerOwnerProfileId: true, ownerUserId: true } });
+    let ownerId = initial?.ownerUserId;
+    if (initial?.partnerOwnerProfileId) {
+      await lockPartnerProfiles(tx, [initial.partnerOwnerProfileId]);
+      await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${customerId} FOR UPDATE`;
+      const binding = await tx.crmCustomer.findUnique({ where: { id: customerId },
+        select: { ownerUserId: true, partnerOwnerProfileId: true } });
+      ownerId = binding?.partnerOwnerProfileId === initial.partnerOwnerProfileId ? binding.ownerUserId : undefined;
+    }
+    await lockPartnerUsers(tx, [actorId, ownerId]);
     const actor = await tx.user.findUnique({ where: { id: actorId }, select: { role: true, isActive: true } });
     const partnerActor = await tx.partnerProfile.findUnique({ where: { userId: actorId }, select: { id: true, state: true } });
     if (!actor?.isActive || (mode === 'admin' ? actor.role !== 'ADMIN' || Boolean(partnerActor) : !partnerActor || partnerActor.state !== 'ACTIVE')) {
       throw new CustomerManagementError(403, 'ADMIN_CUSTOMER_CARD_REQUIRED', 'مدیریت کارت مشتری همکار فقط برای Admin مجاز است.');
     }
-    const initial = await tx.crmCustomer.findUnique({ where: { id: customerId }, select: { partnerOwnerProfileId: true } });
     if (!initial?.partnerOwnerProfileId) throw new CustomerManagementError(404, 'PARTNER_CUSTOMER_NOT_FOUND', 'مشتری همکار یافت نشد.');
-    // Same Profile-before-Customer order as Partner commands and transfers.
-    await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${initial.partnerOwnerProfileId} FOR UPDATE`;
-    await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${customerId} FOR UPDATE`;
     const customer = await tx.crmCustomer.findUniqueOrThrow({ where: { id: customerId }, include: { phoneNumbers: true, contacts: true, projectAddresses: true } });
     if (customer.cardDeletedAt) throw new CustomerManagementError(404, 'CUSTOMER_NOT_FOUND', 'کارت مشتری حذف شده است.');
     if (customer.partnerOwnerProfileId !== initial.partnerOwnerProfileId) throw new CustomerManagementError(409, 'CUSTOMER_CARD_STALE', 'مالک مشتری تغییر کرده است؛ اطلاعات را دوباره دریافت کنید.');

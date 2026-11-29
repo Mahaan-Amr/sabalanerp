@@ -8,6 +8,7 @@ import { readAuthorizationDecisionByCorrelation } from '../effectiveAuthorizatio
 import { revokeScopedAction } from '../effectiveAuthorization/scopedActions';
 import { createAuditedPartnerAuthorization } from '../partnerSales/authorization/audited';
 import { createPrismaPartnerInquiryService, type PartnerInquiryDependencies } from '../partnerSales/inquiries/service';
+import { createPartnerCrmService } from '../partnerSales/crm/service';
 import { canReadPartnerNotification, resolvePartnerNotificationAction } from '../partnerSales/notifications/access';
 import { dispatchPartnerInquiryEvents, inquiryNotificationAccess } from '../partnerSales/notifications/inquiryDelivery';
 import { createPrismaPartnerProfileStore } from '../partnerSales/profiles/prismaStore';
@@ -82,6 +83,62 @@ async function requireTwoBlockedSessions(database: PrismaClient) {
   } while (Date.now() < deadline);
   assert.fail('Inquiry command and delivery did not both enter a PostgreSQL lock wait');
 }
+
+test('Partner CRM and inquiry delivery acquire a seller profile before its user and preserve one delivery', async () => {
+  const source = new URL(process.env.CONTRACT_RECOVERY_TEST_DATABASE_URL ?? '');
+  source.searchParams.set('connection_limit', '4');
+  const temporary = await createPartnerLifecycleDatabase({ repositoryRoot: path.resolve(process.cwd()), sourceDatabaseUrl: source.toString() });
+  const database = temporary.client();
+  try {
+    await seed(database);
+    const crm = createPartnerCrmService({ database, actorId: partner,
+      authorize: (tx, input) => createAuditedPartnerAuthorization(tx, { actorId: partner, purpose: 'CRM', channel: 'API' },
+        { correlationId: input.correlationId, reason: input.reason }, input.target).authorize(input.action, input.root),
+      notifyTransfer: async () => undefined,
+    });
+    let signalProfileLock!: () => void;
+    const locked = new Promise<void>(resolve => { signalProfileLock = resolve; });
+    let releaseProfile!: () => void;
+    const release = new Promise<void>(resolve => { releaseProfile = resolve; });
+    const dispatch = dispatchPartnerInquiryEvents(database, [deliveredEvent], { ...inquiryNotificationAccess,
+      async lockAndAuthorize(tx, notice) {
+        await tx.$executeRaw`SET LOCAL deadlock_timeout = '100ms'`;
+        await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${profile} FOR UPDATE`;
+        signalProfileLock();
+        await release;
+        return inquiryNotificationAccess.lockAndAuthorize(tx, notice);
+      },
+    });
+    let listing: ReturnType<typeof crm.listCustomers> | undefined;
+    try {
+      await Promise.race([locked, dispatch]);
+      listing = crm.listCustomers({ correlationId: 'crm-inquiry-race' });
+      const deadline = Date.now() + 3000;
+      let waiting = false;
+      do {
+        const [row] = await database.$queryRaw<Array<{ waiting: boolean }>>`
+          SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND wait_event_type = 'Lock' AND query LIKE '%partner_profiles%FOR UPDATE%') AS waiting`;
+        waiting = row.waiting;
+        if (!waiting) await delay(15);
+      } while (!waiting && Date.now() < deadline);
+      assert.ok(waiting, 'CRM did not reach the profile lock held by inquiry delivery');
+      releaseProfile();
+      const [result] = await Promise.all([listing, dispatch]);
+      assert.ok(result.ok, JSON.stringify(result));
+      await dispatchPartnerInquiryEvents(database, [deliveredEvent, deliveredEvent]);
+      const delivery = await database.partnerInquiryNotificationDelivery.findUniqueOrThrow({ where: { eventId: deliveredEvent } });
+      assert.deepEqual({ attempts: delivery.attempts, status: delivery.status }, { attempts: 1, status: 'DELIVERED' });
+      assert.equal(await database.notification.count({ where: { userId: responder, event: { resourceId: deliveredEvent } } }), 1);
+    } finally {
+      releaseProfile();
+      await Promise.allSettled([listing, dispatch]);
+    }
+  } finally {
+    await database.$disconnect();
+    await temporary.cleanup();
+  }
+});
 
 test('profile termination serializes with response and notification delivery and keeps the command receipt', async () => {
   const source = new URL(process.env.CONTRACT_RECOVERY_TEST_DATABASE_URL ?? '');

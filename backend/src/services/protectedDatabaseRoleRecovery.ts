@@ -485,9 +485,13 @@ export async function changeOwnedFirstSplitRuntimeGrants(input: {
         (SELECT system_identifier::text FROM pg_control_system()) AS "systemIdentifier",
         NOT EXISTS (SELECT FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()
           AND (datname = current_database() OR usename IN ($1, $2, $3)))
-        AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database = current_database()) AS drained
-    `, [firstSplitRoles.runtime, firstSplitRoles.controller, sepidarController]);
-    if (!database?.drained || database.name !== verified.sourceDatabase.name || database.oid !== verified.sourceDatabase.oid
+        AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database = current_database()) AS drained,
+        EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+            AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1
+            AND a.datname = 'postgres' AND a.application_name = $4) AS advisory
+    `, [firstSplitRoles.runtime, firstSplitRoles.controller, sepidarController, `sabalan-lock-${session.deploymentId}`]);
+    if (!database?.drained || !database.advisory || database.name !== verified.sourceDatabase.name || database.oid !== verified.sourceDatabase.oid
       || database.systemIdentifier !== verified.sourceDatabase.systemIdentifier) {
       return fail('The first-split database is not the drained checkpoint source.');
     }

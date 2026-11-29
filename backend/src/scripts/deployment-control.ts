@@ -27,7 +27,7 @@ import {
 } from '../services/firstRoleCutoverEvidence';
 import { changeOwnedFirstSplitRuntimeGrants } from '../services/protectedDatabaseRoleRecovery';
 import { checkpointMetadataTransport, readCanonicalCheckpointMetadata } from '../services/deploymentCheckpointMetadataIdentity';
-import { archiveFirstRoleOpenIntent, readFirstRoleRollbackGateProof, readFirstRoleRollbackPublicProof,
+import { archiveFirstRoleOpenIntent, readFirstRoleGateProof, readFirstRolePublicProof,
   retainFirstRoleOpenIntent } from '../services/firstRoleCutoverEvidence';
 
 const REPORT_DIR = process.env.DEPLOYMENT_REPORT_DIR || '/app/deployment-reports';
@@ -106,7 +106,7 @@ const readSession = async (allowArchivedRoleJournal = false): Promise<Session> =
     let entries = await validateDeploymentHostJournal(JOURNAL_PATH);
     if (allowArchivedRoleJournal && !entries.length && /^[A-Za-z0-9_-]{1,160}$/.test(session.deploymentId)) {
       entries = await validateDeploymentHostJournal(terminalJournalPath(session));
-      if (entries.at(-1)?.event !== 'deployment-finished' || entries.at(-1)?.phase !== 'ROLLED_BACK') {
+      if (entries.at(-1)?.event !== 'deployment-finished' || !['ROLLED_BACK', 'COMPLETED'].includes(entries.at(-1)?.phase ?? '')) {
         throw new Error('First-role terminal journal is unavailable.');
       }
     }
@@ -293,94 +293,125 @@ const main = async () => {
     return;
   }
 
-  const confirmRoleRollback = command === 'confirm-first-role-rollback';
-  const session = await readSession(confirmRoleRollback);
+  const confirmRolePublication = command === 'confirm-first-role-rollback' || command === 'confirm-first-role-forward';
+  const forwardRolePublication = command === 'open-first-role-forward' || command === 'confirm-first-role-forward';
+  const session = await readSession(confirmRolePublication);
   if (session.purpose === firstRoleCutoverPurpose && ['bootstrap-enable', 'maintenance-off', 'finish'].includes(command || '')) {
     throw new Error('First-role cutover requires its dedicated terminal owner.');
   }
-  if (command === 'reopen-first-role-rollback' || confirmRoleRollback) {
-    if (session.purpose !== firstRoleCutoverPurpose || session.phase !== 'ROLLBACK_STARTED' || !session.firstRoleCutover
+  if (command === 'reopen-first-role-rollback' || confirmRolePublication || forwardRolePublication) {
+    const phase = forwardRolePublication ? 'GATES_PASSED' : 'ROLLBACK_STARTED';
+    const aclPhase = forwardRolePublication ? 'MUTATION_STARTED' : 'ROLLBACK_STARTED';
+    const action = forwardRolePublication ? 'activate' : 'restore';
+    const outcome = forwardRolePublication ? 'COMPLETED' : 'ROLLED_BACK';
+    const openingEvent = forwardRolePublication ? 'first-role-forward-traffic-open-intent' : 'first-role-rollback-traffic-open-intent';
+    if (session.purpose !== firstRoleCutoverPurpose || session.phase !== phase || !session.firstRoleCutover
       || session.leaseToken !== required('DEPLOYMENT_LEASE_TOKEN') || session.deploymentId !== required('DEPLOYMENT_ID')
       || session.controlImage !== required('DEPLOYMENT_CONTROL_IMAGE') || session.releaseId !== required('DEPLOYMENT_RELEASE_ID')) {
-      throw new Error('Rollback publication requires the original first-role cutover owner.');
+      throw new Error('Publication requires the original first-role cutover owner.');
     }
     const activeEntries = await validateDeploymentHostJournal(JOURNAL_PATH);
-    const entries = activeEntries.length || !confirmRoleRollback ? activeEntries : await validateDeploymentHostJournal(terminalJournalPath(session));
-    const restoration = entries.slice().reverse().find(entry => entry.event === 'first-role-cutover-acl'
-      && entry.phase === 'ROLLBACK_STARTED' && entry.details?.action === 'restore');
+    const entries = activeEntries.length || !confirmRolePublication ? activeEntries : await validateDeploymentHostJournal(terminalJournalPath(session));
+    const acl = entries.slice().reverse().find(entry => entry.event === 'first-role-cutover-acl'
+      && entry.phase === aclPhase && entry.details?.action === action);
     const checkpoint = readCanonicalCheckpointMetadata(JSON.parse(await fs.promises.readFile(
       path.join(RECOVERY_COORDINATION_DIR, 'deployment-checkpoint.json'), 'utf8')));
     const { metadata } = checkpoint;
     const operation = await prisma.deploymentOperation.findUnique({ where: { id: session.deploymentId } });
     const receipt = (operation?.reportJson as Record<string, unknown> | null)?.firstRoleCutoverAcl;
-    if (!restoration || restoration.deploymentId !== session.deploymentId || !operation
+    if (!acl || acl.deploymentId !== session.deploymentId || !operation
       || operation.leaseToken !== session.leaseToken || operation.releaseId !== session.releaseId
       || operation.targetCommit !== session.targetCommit || operation.owner !== session.owner
       || !operation.checkpointJson || typeof operation.checkpointJson !== 'object' || Array.isArray(operation.checkpointJson)
       || checkpointMetadataTransport(operation.checkpointJson).canonicalMetadataSha256 !== checkpoint.sha256
       || metadata.deploymentId !== session.deploymentId || metadata.releaseId !== session.releaseId
-      || metadata.targetCommit !== session.targetCommit || metadata.localVerified !== true || metadata.remoteVerified !== true
-      || restoration.details?.checkpointSha256 !== metadata.checksum || canonical(receipt) !== canonical(restoration.details)) {
-      throw new Error('The recorded rollback and checkpoint do not prove the first-role recovery.');
+      || metadata.targetCommit !== session.targetCommit || metadata.captureMethod !== 'PROTECTED_MAINTENANCE_COMPLETE'
+      || metadata.localVerified !== true || metadata.remoteVerified !== true || metadata.localRestoreVerified !== true
+      || metadata.manifestReadable !== true
+      || acl.details?.checkpointSha256 !== metadata.checksum || canonical(receipt) !== canonical(acl.details)) {
+      throw new Error('The recorded role change and checkpoint do not prove first-role publication.');
     }
-    const active = operation.phase === 'ROLLBACK_STARTED' && operation.activeKey === 'production'
+    const active = operation.phase === phase && operation.activeKey === 'production'
       && operation.leaseExpiresAt.getTime() > Date.now();
-    const finished = confirmRoleRollback && operation.phase === 'ROLLED_BACK' && operation.activeKey === null
+    const finished = confirmRolePublication && operation.phase === outcome && operation.activeKey === null
       && operation.completedAt !== null;
     const marker = await readDeploymentMaintenance(RECOVERY_COORDINATION_DIR);
-    if ((!active && !finished) || (marker && (confirmRoleRollback || marker.deploymentId !== session.deploymentId
+    if ((!active && !finished) || (marker && (confirmRolePublication || marker.deploymentId !== session.deploymentId
       || marker.releaseId !== session.releaseId))) {
-      throw new Error('Rollback publication does not own the maintenance boundary.');
+      throw new Error('Publication does not own the maintenance boundary.');
     }
-    const { reportSha256, runtimeAddress } = await readFirstRoleRollbackGateProof({
+    const { reportSha256, runtimeAddress, report } = await readFirstRoleGateProof({
       coordinationDir: RECOVERY_COORDINATION_DIR, deploymentId: session.deploymentId, releaseId: session.releaseId,
-      targetCommit: session.targetCommit, checkpointSha256: metadata.checksum!, restoreRecordedAt: restoration.at,
+      targetCommit: session.targetCommit, checkpointSha256: metadata.checksum!, actionRecordedAt: acl.at, outcome,
     });
+    if (forwardRolePublication) {
+      const saved = { ...operation.reportJson as Record<string, unknown> };
+      delete saved.firstRoleCutoverAcl;
+      if (canonical(saved) !== canonical(report)) throw new Error('The forward gate report differs from its database copy.');
+    }
     const [runtimeProof] = await prisma.$queryRaw<Array<{ admitted: boolean }>>`
-      SELECT count(*) > 0 AND bool_and(usename = session_user::text)
+      SELECT count(*) > 0 AND bool_and(usename = CASE WHEN ${forwardRolePublication}
+        THEN 'sabalan_application_runtime' ELSE session_user::text END)
         AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname = 'sabalan_application_runtime'
-          AND NOT rolcanlogin AND rolpassword IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE usename = 'sabalan_application_runtime') AS admitted
+          AND rolcanlogin = ${forwardRolePublication}
+          AND CASE WHEN ${forwardRolePublication}
+            THEN encode(sha256(convert_to(rolpassword, 'UTF8')), 'hex') = ${String(acl.details?.verifierSha256 ?? '')}
+            ELSE rolpassword IS NULL END)
+        AND (${forwardRolePublication} OR NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_stat_activity WHERE usename = 'sabalan_application_runtime'))
+        AND EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+            AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1
+            AND a.datname = 'postgres' AND a.application_name = ${`sabalan-lock-${session.deploymentId}`}) AS admitted
       FROM pg_catalog.pg_stat_activity
       WHERE client_addr = CAST(${runtimeAddress} AS inet) AND datname = current_database() AND backend_type = 'client backend'
     `;
-    if (!runtimeProof?.admitted) throw new Error('The recovered backend no longer proves the original connection.');
+    if (!runtimeProof?.admitted) throw new Error('The backend no longer proves its authorized database connection.');
     const intentFile = await retainFirstRoleOpenIntent(REPORT_DIR, {
-      deploymentId: session.deploymentId, releaseId: session.releaseId, outcome: 'ROLLED_BACK',
-      targetCommit: session.targetCommit, checkpointSha256: metadata.checksum!, reportSha256, restorationHash: restoration.hash,
+      deploymentId: session.deploymentId, releaseId: session.releaseId, outcome,
+      targetCommit: session.targetCommit, checkpointSha256: metadata.checksum!, reportSha256,
+      ...(forwardRolePublication ? { activationHash: acl.hash } : { restorationHash: acl.hash }),
     }, !marker, finished);
-    if (confirmRoleRollback) {
-      const opening = entries.slice().reverse().find(entry => entry.event === 'first-role-rollback-traffic-open-intent'
+    if (confirmRolePublication) {
+      const opening = entries.slice().reverse().find(entry => entry.event === openingEvent
         && entry.deploymentId === session.deploymentId && entry.details?.reportSha256 === reportSha256);
-      if (!opening) throw new Error('First-role rollback opening was not recorded.');
-      const proofSha256 = await readFirstRoleRollbackPublicProof({
+      if (!opening) throw new Error('First-role traffic opening was not recorded.');
+      const proofSha256 = await readFirstRolePublicProof({
         reportDir: REPORT_DIR, intentFile, deploymentId: session.deploymentId, releaseId: session.releaseId,
-        targetCommit: session.targetCommit, openedAfter: opening.at, allowStale: finished,
+        targetCommit: session.targetCommit, openedAfter: opening.at, allowStale: finished, outcome,
         expectedHosts: [required('DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST'), required('DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST')],
       });
       const completion = entries.at(-1);
       if (completion?.event === 'deployment-finished') {
-        if (!finished || completion.phase !== 'ROLLED_BACK' || completion.details?.proofSha256 !== proofSha256) {
-          throw new Error('First-role rollback terminal evidence changed.');
+        if (!finished || completion.phase !== outcome || completion.details?.proofSha256 !== proofSha256) {
+          throw new Error('First-role terminal evidence changed.');
         }
       } else {
-        if (active) await finishDeployment(store, { ...session, phase: 'ROLLED_BACK', now: new Date() });
-        await journal({ ...session, phase: 'ROLLED_BACK' }, 'deployment-finished', { proofSha256, reportSha256 });
+        if (active) {
+          const now = new Date();
+          const completed = await prisma.deploymentOperation.updateMany({
+            where: { id: session.deploymentId, activeKey: 'production', leaseToken: session.leaseToken,
+              releaseId: session.releaseId, phase, leaseExpiresAt: { gt: now } },
+            data: { phase: outcome, activeKey: null, completedAt: now },
+          });
+          if (completed.count !== 1) throw new Error('First-role publication lost its original database lease.');
+        }
+        await journal({ ...session, phase: outcome }, 'deployment-finished', { proofSha256, reportSha256 });
       }
       if (activeEntries.length) {
         await fs.promises.rename(JOURNAL_PATH, terminalJournalPath(session));
       }
       await archiveFirstRoleOpenIntent(intentFile, session.deploymentId);
       await fs.promises.rm(SESSION_PATH);
-      console.log(JSON.stringify({ ok: true, outcome: 'ROLLED_BACK', proofSha256 }));
+      console.log(JSON.stringify({ ok: true, outcome, proofSha256 }));
       return;
     }
     await heartbeatDeployment(store, { ...session, now: new Date(), leaseMs: LEASE_MS });
     if (marker) {
-      await journal(session, 'first-role-rollback-traffic-open-intent', { reportSha256 });
+      await journal(session, openingEvent, { reportSha256 });
       await deactivateDeploymentMaintenance(RECOVERY_COORDINATION_DIR, session.deploymentId);
     }
-    console.log(JSON.stringify({ ok: true, outcome: 'FIRST_ROLE_ROLLBACK_AWAITING_PUBLIC_READBACK', reportSha256 }));
+    console.log(JSON.stringify({ ok: true, outcome: 'FIRST_ROLE_AWAITING_PUBLIC_READBACK', reportSha256 }));
   } else if (command === 'stage-first-role-grants' || command === 'activate-first-role-login' || command === 'restore-first-role-grants') {
     if (session.purpose !== firstRoleCutoverPurpose || !session.firstRoleCutover) {
       throw new Error('Role grants require the dedicated first-role cutover session.');
@@ -515,7 +546,17 @@ const main = async () => {
     await writeSession(session);
     await journal(session, 'phase-transition');
     console.log(JSON.stringify({ ok: true, deployment }));
-  } else if (command === 'maintenance-on') {
+  } else if (command === 'maintenance-on' || command === 'reclose-first-role-forward') {
+    if (command === 'reclose-first-role-forward') {
+      const active = await store.findActive();
+      if (session.purpose !== firstRoleCutoverPurpose || session.phase !== 'GATES_PASSED'
+        || session.leaseToken !== required('DEPLOYMENT_LEASE_TOKEN') || session.deploymentId !== required('DEPLOYMENT_ID')
+        || session.controlImage !== required('DEPLOYMENT_CONTROL_IMAGE')
+        || active?.deploymentId !== session.deploymentId || active.leaseToken !== session.leaseToken
+        || active.phase !== 'GATES_PASSED' || active.leaseExpiresAt.getTime() <= Date.now()) {
+        throw new Error('First-role publication reclosure requires its live original owner.');
+      }
+    }
     const maintenance = await activateDeploymentMaintenance(RECOVERY_COORDINATION_DIR, {
       deploymentId: session.deploymentId,
       releaseId: session.releaseId,

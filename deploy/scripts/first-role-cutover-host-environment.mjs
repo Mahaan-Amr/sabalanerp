@@ -17,13 +17,13 @@ function privateDirectory(directory) {
     && st.uid === process.getuid() && (st.mode & 0o022) === 0);
 }
 
-export function readFirstRolePrivateFile(file) {
+export function readFirstRolePrivateFile(file, maximum = limit) {
   privateDirectory(path.dirname(file));
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd, { bigint: true });
     check(before.isFile() && before.nlink === 1n && before.uid === BigInt(process.getuid())
-      && (before.mode & 0o077n) === 0n && before.size > 0n && before.size <= BigInt(limit));
+      && (before.mode & 0o077n) === 0n && before.size > 0n && before.size <= BigInt(maximum));
     const bytes = readFileSync(fd);
     const pin = st => [st.dev, st.ino, st.mode, st.uid, st.gid, st.nlink, st.size, st.ctimeNs, st.mtimeNs];
     check(BigInt(bytes.length) === before.size && isDeepStrictEqual(pin(before), pin(fstatSync(fd, { bigint: true })))

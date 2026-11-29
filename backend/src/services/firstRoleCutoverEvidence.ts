@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { isIP } from 'node:net';
 import path from 'node:path';
-import { completeRollbackDeploymentGateReport } from './deploymentGates';
+import { completeReleaseDeploymentGateReport, completeRollbackDeploymentGateReport } from './deploymentGates';
 
 export const firstRoleCutoverPurpose = 'first-database-role-cutover';
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -56,25 +56,31 @@ export function readFirstRoleCutoverCredential(file: string) {
   return readPrivateFile(file, 43);
 }
 
-export async function readFirstRoleRollbackGateProof(input: {
+export async function readFirstRoleGateProof(input: {
   coordinationDir: string; deploymentId: string; releaseId: string; targetCommit: string;
-  checkpointSha256: string; restoreRecordedAt: string;
+  checkpointSha256: string; actionRecordedAt: string; outcome: 'COMPLETED' | 'ROLLED_BACK';
 }) {
+  const forward = input.outcome === 'COMPLETED';
   const bytes = await readPrivateFile(path.join(input.coordinationDir, 'deployment-report.json'), catalogLimit);
   const report = JSON.parse(bytes.toString('utf8'));
-  if (!completeRollbackDeploymentGateReport(report)
+  if (!(forward ? completeReleaseDeploymentGateReport(report) : completeRollbackDeploymentGateReport(report))
     || report.deploymentId !== input.deploymentId || report.releaseId !== input.releaseId
     || report.targetCommit !== input.targetCommit || !Number.isFinite(Date.parse(report.createdAt))
-    || !Number.isFinite(Date.parse(input.restoreRecordedAt))
-    || Date.parse(report.createdAt) < Date.parse(input.restoreRecordedAt)
+    || !Number.isFinite(Date.parse(input.actionRecordedAt))
+    || Date.parse(report.createdAt) < Date.parse(input.actionRecordedAt)
     || Date.parse(report.createdAt) > Date.now()) return unavailable();
   const readiness = report.gates.find((gate: { name: string }) => gate.name === 'backend-readiness').details;
   const checkpoint = report.gates.find((gate: { name: string }) => gate.name === 'checkpoint-manifest').details;
-  if (readiness?.firstRoleRuntime !== 'restored' || readiness?.authenticatedRuntimeSessions !== true
+  if (readiness?.firstRoleRuntime !== (forward ? 'restricted' : 'restored') || readiness?.authenticatedRuntimeSessions !== true
     || typeof readiness?.firstRoleRuntimeAddress !== 'string' || !isIP(readiness.firstRoleRuntimeAddress)
     || checkpoint?.checksum !== input.checkpointSha256 || checkpoint?.releaseId !== input.releaseId
     || checkpoint?.remoteReadBack !== true) return unavailable();
-  return { reportSha256: digest(bytes), runtimeAddress: readiness.firstRoleRuntimeAddress as string };
+  return { reportSha256: digest(bytes), runtimeAddress: readiness.firstRoleRuntimeAddress as string, report };
+}
+
+export async function readFirstRoleRollbackGateProof(input: Omit<Parameters<typeof readFirstRoleGateProof>[0],
+  'outcome' | 'actionRecordedAt'> & { restoreRecordedAt: string }) {
+  return readFirstRoleGateProof({ ...input, actionRecordedAt: input.restoreRecordedAt, outcome: 'ROLLED_BACK' });
 }
 
 export const firstRoleOpenIntentName = 'first-role-cutover-open-intent.json';
@@ -128,18 +134,20 @@ export async function archiveFirstRoleOpenIntent(file: string, deploymentId: str
   try { await directory.sync(); } finally { await directory.close(); }
 }
 
-export async function readFirstRoleRollbackPublicProof(input: {
+export async function readFirstRolePublicProof(input: {
   reportDir: string; intentFile: string; deploymentId: string; releaseId: string; targetCommit: string;
   openedAfter: string; expectedHosts: [string, string]; allowStale?: boolean;
+  outcome: 'COMPLETED' | 'ROLLED_BACK';
 }) {
   if (!deploymentIdPattern.test(input.deploymentId) || input.expectedHosts[0] === input.expectedHosts[1]
     || input.expectedHosts.some(host => !/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(host))) return unavailable();
-  const bytes = await readPrivateFile(path.join(input.reportDir, `first-role-rollback-public-${input.deploymentId}.json`), 16_384);
+  const kind = input.outcome === 'COMPLETED' ? 'forward' : 'rollback';
+  const bytes = await readPrivateFile(path.join(input.reportDir, `first-role-${kind}-public-${input.deploymentId}.json`), 16_384);
   const proof = JSON.parse(bytes.toString('utf8'));
   const observedAt = Date.parse(proof?.observedAt);
   const openedAfter = Date.parse(input.openedAfter);
   const age = Date.now() - observedAt;
-  if (proof?.format !== 'sabalan-first-role-rollback-public/v1' || proof.deploymentId !== input.deploymentId
+  if (proof?.format !== `sabalan-first-role-${kind}-public/v1` || proof.deploymentId !== input.deploymentId
     || proof.releaseId !== input.releaseId || proof.targetCommit !== input.targetCommit
     || proof.intentSha256 !== digest(await readPrivateFile(input.intentFile, 16_384))
     || !Number.isFinite(observedAt) || !Number.isFinite(openedAfter) || observedAt < openedAfter || age < 0
@@ -147,6 +155,10 @@ export async function readFirstRoleRollbackPublicProof(input: {
     || input.expectedHosts.some((host, index) => proof.origins[index]?.origin !== `https://${host}`
       || proof.origins[index].httpStatus !== 200 || proof.origins[index].tlsVerified !== true)) return unavailable();
   return digest(bytes);
+}
+
+export async function readFirstRoleRollbackPublicProof(input: Omit<Parameters<typeof readFirstRolePublicProof>[0], 'outcome'>) {
+  return readFirstRolePublicProof({ ...input, outcome: 'ROLLED_BACK' });
 }
 
 function requireCatalogDigests(catalogs: Catalogs, binding: FirstRoleCutoverBinding) {

@@ -49,7 +49,7 @@ function reviewedEvidence(update = () => {}) {
   return { bytes, pinned };
 }
 
-function release(evidence, { match = 56, checkpointConflict = false } = {}) {
+function release(evidence, { match = 56, checkpointConflict = false, previous } = {}) {
   const checkpoint = { deploymentId: 'deployment', releaseId: 'release', targetCommit: 'c'.repeat(40),
     checksum: checkpointSha256, sourceDatabase: { name: 'fixture', oid: '10', systemIdentifier: '20' } };
   let receipt;
@@ -63,6 +63,7 @@ function release(evidence, { match = 56, checkpointConflict = false } = {}) {
       hashCheckpoint: () => checkpointConflict ? 'e'.repeat(64) : checkpointMetadataSha256,
       verifyMaintenance: async () => true,
       client: { async query(sql, params) {
+        if (sql.includes("WHERE phase = 'COMPLETED'")) return { rows: previous ? [previous] : [] };
         if (sql.includes('FROM public.deployment_operations')) return { rows: [{ checkpoint, receipt }] };
         if (sql.includes('pg_control_system')) return { rows: [{ name: 'fixture', oid: '10', systemIdentifier: '20', drained: true }] };
         if (sql.includes('FOR UPDATE OF ap, profile')) {
@@ -70,9 +71,9 @@ function release(evidence, { match = 56, checkpointConflict = false } = {}) {
           assert.match(sql, /profile\."activeFrom"\s*=\s*change\."profileActiveFrom"/);
           assert.match(sql, /min\(role\."effectiveFrom"\)/);
           assert.equal(JSON.parse(params[0])[0].destinationKey, 'profile-0');
-          assert.equal(params[1], Boolean(receipt));
+          assert.equal(params[1], Boolean(receipt || previous));
           return { rows: Array.from({ length: match }, (_, i) => ({ id: `party-${i}`,
-            beforeUpdatedAt: receipt ? '2026-11-29T12:00:00.000000' : '2026-11-05T12:00:00.000000' })) };
+            beforeUpdatedAt: receipt || previous ? '2026-11-29T12:00:00.000000' : '2026-11-05T12:00:00.000000' })) };
         }
         if (sql.includes('UPDATE public.accounting_parties')) {
           writes += 1;
@@ -91,6 +92,7 @@ function release(evidence, { match = 56, checkpointConflict = false } = {}) {
     writes: () => writes,
     rolledBack: () => rolledBack,
     receipt: () => receipt,
+    checkpoint,
   };
 }
 
@@ -102,6 +104,28 @@ test('the protected date release records the 56 exact changes and verifies a rep
   assert.equal(owner.receipt().checkpointMetadataSha256, checkpointMetadataSha256);
   assert.equal((await owner.run()).replay, true);
   assert.equal(owner.writes(), 1);
+});
+
+test('a subsequent release verifies the completed prior receipt and carries it forward without editing party dates', async () => {
+  const evidence = reviewedEvidence();
+  const first = release(evidence);
+  await first.run();
+  const legacy = { deploymentId: 'previous-deployment', releaseId: 'previous-release',
+    targetCommit: 'f'.repeat(40), owner: 'previous-owner' };
+  const previous = { id: legacy.deploymentId, releaseId: legacy.releaseId, targetCommit: legacy.targetCommit, owner: legacy.owner,
+    checkpoint: { ...first.checkpoint, ...legacy, localVerified: true, remoteVerified: true, restoreVerified: true, manifestReadable: true },
+    receipt: { ...first.receipt(), ...legacy } };
+  const next = release(evidence, { previous });
+  assert.equal((await next.run()).replay, true);
+  assert.equal(next.writes(), 0);
+  assert.equal(next.receipt().deploymentId, 'deployment');
+  assert.deepEqual(next.receipt().rows, previous.receipt.rows);
+  const drifted = structuredClone(previous);
+  drifted.receipt.rows[0].afterUpdatedAt = '2026-11-29T13:00:00.000000';
+  const refused = release(evidence, { previous: drifted });
+  await assert.rejects(refused.run(), { message: 'SEPIDAR_OPENING_PARTY_DATE_RELEASE_REFUSED' });
+  assert.equal(refused.writes(), 0);
+  assert.equal(refused.receipt(), undefined);
 });
 
 test('a different profile in the reviewed plan refuses to open a transaction', async () => {

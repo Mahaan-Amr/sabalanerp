@@ -163,13 +163,14 @@ const validatePhoneNumbersPayload = (phoneNumbers: unknown): string | null => {
 const hasFeaturePermission = async (
   user: any,
   features: string[],
-  requiredPermission: 'view' | 'edit' | 'admin'
+  requiredPermission: 'view' | 'edit' | 'admin',
+  database: Prisma.TransactionClient = prisma,
 ): Promise<boolean> => {
   if (!user) return false;
   for (const feature of features) {
     const workspace = FEATURE_WORKSPACE_MAP[feature as keyof typeof FEATURE_WORKSPACE_MAP];
     if (!workspace) continue;
-    const access = await resolveNarrowFeatureAccess(prisma, {
+    const access = await resolveNarrowFeatureAccess(database, {
       userId: user.id,
       role: user.role,
       workspace,
@@ -181,11 +182,12 @@ const hasFeaturePermission = async (
   return false;
 };
 
-const canAssignCustomerOwner = async (req: any): Promise<boolean> =>
+const canAssignCustomerOwner = async (req: any, database: Prisma.TransactionClient = prisma): Promise<boolean> =>
   hasFeaturePermission(
     req.user,
     [FEATURES.CRM_CUSTOMERS_ASSIGN_OWNER, FEATURES.SALES_CUSTOMERS_ASSIGN_OWNER],
-    'edit'
+    'edit',
+    database
   );
 
 const canManageCrmPipeline = async (req: any): Promise<boolean> => {
@@ -527,11 +529,14 @@ const customerSuggestionSelect = {
   }
 } as const;
 
+const customerOwnershipSelect = { id: true, ownerUserId: true, partnerOwnerProfileId: true } as const;
+
 const ensureOwnershipOrDeny = async (
   req: any,
   res: Response,
-  customer: { id: string; ownerUserId: string | null } | null,
-  context: string
+  customer: Prisma.CrmCustomerGetPayload<{ select: typeof customerOwnershipSelect }> | null,
+  context: string,
+  database: Prisma.TransactionClient = prisma
 ) => {
   if (!customer) {
     res.status(404).json({
@@ -541,8 +546,7 @@ const ensureOwnershipOrDeny = async (
     return false;
   }
 
-  const partnerCard = await prisma.crmCustomer.findUnique({ where: { id: customer.id }, select: { partnerOwnerProfileId: true } });
-  if (partnerCard?.partnerOwnerProfileId) {
+  if (customer.partnerOwnerProfileId) {
     res.status(403).json({ success: false, error: 'تغییر مشتری همکار باید از مسیر مجاز مدیریت کارت انجام شود.' });
     return false;
   }
@@ -550,7 +554,7 @@ const ensureOwnershipOrDeny = async (
   if (
     isOwnerScopedUser(req) &&
     customer.ownerUserId !== req.user.id &&
-    !(await canAssignCustomerOwner(req))
+    !(await canAssignCustomerOwner(req, database))
   ) {
     console.warn('[crm-customer-owner-deny]', {
       userId: req.user?.id,
@@ -1584,7 +1588,7 @@ router.put('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUST
 
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: req.params.id },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'update_customer'))) return;
 
@@ -1646,8 +1650,11 @@ router.put('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUST
 
     const updatedCustomer = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${req.params.id} FOR UPDATE`;
-      const current = await tx.crmCustomer.findUniqueOrThrow({ where: { id: req.params.id } });
-      if (!(await ensureOwnershipOrDeny(req, res, current, 'update_customer'))) return null;
+      const current = await tx.crmCustomer.findUnique({
+        where: { id: req.params.id },
+        select: { ...customerOwnershipSelect, activityCategory: true },
+      });
+      if (!(await ensureOwnershipOrDeny(req, res, current, 'update_customer', tx)) || !current) return null;
       const updated = await tx.crmCustomer.update({
         where: { id: req.params.id },
         data: { ...updateData, activityCategory: bodyPayload.activityCategory, updatedBy: req.user.id },
@@ -1793,7 +1800,7 @@ router.post('/customers/:customerId/project-addresses', protect, requireAnyFeatu
     // Check if customer exists
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'create_project_address'))) return;
 
@@ -1870,7 +1877,7 @@ router.put('/customers/:customerId/project-addresses/:projectId', protect, requi
     // Check if customer exists
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'update_project_address'))) return;
 
@@ -1925,7 +1932,7 @@ router.delete('/customers/:customerId/project-addresses/:projectId', protect, re
 
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'delete_project_address'))) return;
 
@@ -1994,7 +2001,7 @@ router.post('/customers/:customerId/phone-numbers', protect, requireAnyFeatureAc
     // Check if customer exists
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'create_phone_number'))) return;
 
@@ -2061,7 +2068,7 @@ router.put('/customers/:customerId/phone-numbers/:phoneId', protect, requireAnyF
 
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'update_phone_number'))) return;
 
@@ -2116,7 +2123,7 @@ router.delete('/customers/:customerId/phone-numbers/:phoneId', protect, requireA
 
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'delete_phone_number'))) return;
 
@@ -2277,7 +2284,7 @@ router.post('/customers/:customerId/contacts', protect, requireAnyFeatureAccess(
     // Check if customer exists
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'create_contact'))) return;
 
@@ -2342,7 +2349,7 @@ router.put('/customers/:customerId/contacts/:contactId', protect, requireAnyFeat
 
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true }
+      select: customerOwnershipSelect
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'update_contact'))) return;
 
@@ -2413,7 +2420,7 @@ router.delete('/customers/:customerId/contacts/:contactId', protect, requireAnyF
 
     const customer = await prisma.crmCustomer.findUnique({
       where: { id: customerId },
-      select: { id: true, ownerUserId: true, primaryContactId: true }
+      select: { ...customerOwnershipSelect, primaryContactId: true }
     });
     if (!(await ensureOwnershipOrDeny(req, res, customer, 'delete_contact'))) return;
 
@@ -2550,7 +2557,7 @@ router.post('/leads', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_
     } = req.body;
 
     if (customerId) {
-      const customer = await prisma.crmCustomer.findUnique({ where: { id: customerId }, select: { id: true, ownerUserId: true } });
+      const customer = await prisma.crmCustomer.findUnique({ where: { id: customerId }, select: customerOwnershipSelect });
       if (!await ensureOwnershipOrDeny(req, res, customer, 'lead-create')) return;
     }
     const lead = await prisma.crmLead.create({

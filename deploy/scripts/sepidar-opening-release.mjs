@@ -41,16 +41,16 @@ export function sepidarControllerConnection(connectionString, database) {
 
 async function runController(input, prepareOnly) {
   const { deploymentId, releaseId, leaseToken, approvalKeySha256, qualificationSha256,
-    candidateImage, retainedImage, database, scope = 'customers' } = input;
+    candidateImage, retainedImage, database, scope = 'customers', managedControllerUrl } = input;
   requireRelease([deploymentId, releaseId, leaseToken].every(value => typeof value === 'string' && value.length)
     && scopes.includes(scope) && validApprovalKey(scope, approvalKeySha256) && qualificationSha256?.match(sha256)
     && candidateImage?.match(imageId) && retainedImage?.match(imageId));
   const accounting57 = scope === 'approved-57-customers';
+  requireRelease(!accounting57 || !prepareOnly);
   const authority = accounting57 ? undefined : privateDirectoryReader('/sepidar-opening-authority');
   const read = privateDirectoryReader('/sepidar-opening-evidence');
-  const controllerUrl = accounting57 ? input.controllerUrl : JSON.parse(authority('database.json', 16 * 1024)).controllerUrl;
+  const controllerUrl = accounting57 ? managedControllerUrl : JSON.parse(authority('database.json', 16 * 1024)).controllerUrl;
   const connectionString = sepidarControllerConnection(controllerUrl, database);
-  requireRelease(!accounting57 || !prepareOnly);
   const reader = scope === 'cheques' ? readSepidarChequeOpeningEvidence : readSepidarOpeningEvidence;
   const describe = scope === 'cheques'
     ? (await import('/app/dist/services/sepidarOpeningChequeApplication.js')).describeSepidarOpeningChequeBatch : undefined;
@@ -62,6 +62,14 @@ async function runController(input, prepareOnly) {
     && qualification.buildCommit === readFileSync('/app/.allocation-build-commit', 'utf8').trim()
     && qualification.migrationSha256 === migrationCatalogSha256('/app/prisma/migrations'));
   const { default: pg } = await import('pg');
+  if (accounting57) {
+    const incorrectUrl = new URL(connectionString);
+    incorrectUrl.password = 'invalid-sepidar-opening-credential';
+    const probe = new pg.Client({ connectionString: incorrectUrl.href, connectionTimeoutMillis: 5_000 });
+    let denied = false;
+    try { await probe.connect(); } catch (error) { denied = error.code === '28P01'; } finally { await probe.end(); }
+    requireRelease(denied);
+  }
   const client = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000,
     statement_timeout: 10_000, lock_timeout: 5_000, query_timeout: 15_000 });
   try {
@@ -71,7 +79,10 @@ async function runController(input, prepareOnly) {
       WHERE rolname = session_user AND rolname = current_user AND rolname = 'sabalan_sepidar_opening_controller'
         AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolinherit OR rolreplication OR rolbypassrls)
         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE roleid = principal.oid OR member = principal.oid)
-    `);
+        AND (NOT $1::boolean OR (rolconnlimit = 1 AND rolvaliduntil > clock_timestamp()
+          AND rolvaliduntil <= clock_timestamp() + interval '90 seconds'
+          AND current_database() = $2::text AND inet_server_port() = 5432))
+    `, [accounting57, database]);
     requireRelease(rows.length === 1);
     if (prepareOnly) {
       const { rows: releases } = await client.query('SELECT * FROM public.sepidar_customer_opening_lock($1, $2, $3)',
@@ -98,6 +109,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         && sha256.test(qualificationSha256));
       const read = privateDirectoryReader(evidenceDirectory);
       const accounting57 = scope === 'approved-57-customers';
+      requireRelease(!accounting57 || authorityDirectory === '');
       const authority = accounting57 ? undefined : privateDirectoryReader(authorityDirectory);
       const { network, database } = sepidarOpeningTarget(input);
       if (authority) sepidarControllerConnection(JSON.parse(authority('database.json', 16 * 1024)).controllerUrl, database);

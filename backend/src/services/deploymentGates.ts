@@ -17,7 +17,7 @@ export const mandatoryReleaseDeploymentGateNames = [
 const mandatoryRollbackDeploymentGateNames = mandatoryReleaseDeploymentGateNames.filter(name =>
   name !== 'migration-history' && name !== 'shipment-statement-runtime-state' && name !== 'contract-financial-evidence');
 
-function completeDeploymentGateReport(report: unknown, mode: 'RELEASE' | 'ROLLBACK', mandatoryNames: readonly string[]) {
+function completeDeploymentGateReport(report: unknown, mode: 'RELEASE' | 'ROLLBACK' | 'PREVIOUS_UNCHANGED', mandatoryNames: readonly string[]) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) return false;
   const row = report as Record<string, unknown>;
   if (row.format !== 'sabalan-deployment-report' || row.version !== 1 || row.mode !== mode
@@ -34,6 +34,9 @@ export const completeReleaseDeploymentGateReport = (report: unknown) =>
 
 export const completeRollbackDeploymentGateReport = (report: unknown) =>
   completeDeploymentGateReport(report, 'ROLLBACK', mandatoryRollbackDeploymentGateNames);
+
+export const completePreviousUnchangedDeploymentGateReport = (report: unknown) =>
+  completeDeploymentGateReport(report, 'PREVIOUS_UNCHANGED', mandatoryRollbackDeploymentGateNames.filter(name => name !== 'checkpoint-manifest'));
 
 /** Earlier qualification gates allow private readiness startup only. They do
  * not assert that the later protected deployment passed its production gates. */

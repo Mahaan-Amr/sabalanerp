@@ -671,6 +671,13 @@ run_sepidar_opening_controller() {
       "${sepidar_candidate_id}" node /app/operations/deploy/scripts/sepidar-opening-release.mjs "${sepidar_stage}"
 }
 
+retire_sepidar_opening_credential() {
+  sepidar_owner_directory="${REPO_ROOT}/.deploy-state/sepidar-opening-owner"
+  if [ -e "${sepidar_owner_directory}" ] || [ -L "${sepidar_owner_directory}" ]; then
+    node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" retire "${REPO_ROOT}"
+  fi
+}
+
 control() {
   case "${1:-}" in prepare|maintenance-on) preserved_clamav_guard identity || return 1;; maintenance-off) preserved_clamav_guard health || return 1;; esac
   case "${1:-}" in
@@ -1198,7 +1205,7 @@ recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
-  if [ "${SESSION_PREPARED}" -eq 1 ] && ! node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" retire "${REPO_ROOT}"; then
+  if [ "${SESSION_PREPARED}" -eq 1 ] && ! retire_sepidar_opening_credential; then
     echo 'The original Sepidar controller login has not been proven retired. Protected recovery is retained.' >&2
     cleanup_locks
     exit "${exit_code}"
@@ -1489,7 +1496,7 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
-node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" retire "${REPO_ROOT}" || exit 1
+retire_sepidar_opening_credential || exit 1
 if [ -e "${SYSTEM_RECOVERY_BACKUP_INTENT}" ] || [ -L "${SYSTEM_RECOVERY_BACKUP_INTENT}" ]; then
   echo 'An unresolved System Recovery backup owns the protected boundary. Preserve its intent and journal for controlled recovery.' >&2
   exit 1

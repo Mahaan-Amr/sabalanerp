@@ -2443,24 +2443,43 @@ router.post('/migration/apply', adminAccess, async (req: WorkspaceRequest, res) 
     if (baseline > new Date()) throw new Error('تاریخ مبنای مهاجرت نمی‌تواند در آینده باشد.');
     const departmentIds = Array.isArray(req.body.confirmedDepartmentIds) ? req.body.confirmedDepartmentIds.map(textValue) : [];
     const result = await prisma.$transaction(async (tx) => {
-      let unitsCreated = 0;
-      for (const departmentId of departmentIds) {
-        const department = await tx.department.findUnique({ where: { id: departmentId } }); if (!department) continue;
-        const existing = await tx.hrOrganizationalUnit.findUnique({ where: { legacyDepartmentId: department.id } });
-        if (!existing) {
-          await tx.hrOrganizationalUnit.create({ data: { code: `LEGACY-${department.id.slice(-8).toUpperCase()}`, name: department.namePersian || department.name, type: 'DEPARTMENT', legacyDepartmentId: department.id, isActive: department.isActive, createdBy: actorId(req) } });
-          unitsCreated += 1;
-        }
-      }
+      const [departments, existingUnits] = await Promise.all([
+        tx.department.findMany({ where: { id: { in: departmentIds } } }),
+        tx.hrOrganizationalUnit.findMany({ where: { legacyDepartmentId: { in: departmentIds } }, select: { legacyDepartmentId: true } }),
+      ]);
+      const migratedDepartments = new Set(existingUnits.map(unit => unit.legacyDepartmentId));
+      const units = departments.filter(department => !migratedDepartments.has(department.id)).map(department => ({
+        code: `LEGACY-${department.id.slice(-8).toUpperCase()}`, name: department.namePersian || department.name,
+        type: 'DEPARTMENT' as const, legacyDepartmentId: department.id, isActive: department.isActive, createdBy: actorId(req),
+      }));
+      const unitsCreated = units.length ? (await tx.hrOrganizationalUnit.createMany({ data: units })).count : 0;
       const personnel = await tx.personnel.findMany({ where: { isActive: true }, select: { id: true } });
-      let relationshipsCreated = 0;
+      const personnelIds = personnel.map(person => person.id);
+      const [reconciliations, existingRelationships] = await Promise.all([
+        tx.hrReconciliationRecord.findMany({
+          where: { sourceType: 'PERSONNEL', sourceId: { in: personnelIds } },
+          select: { id: true, sourceId: true, attentionFlags: { where: { flagCode: 'POSSIBLE_DUPLICATE_IDENTITY', isActive: true }, select: { flagCode: true } } },
+        }),
+        tx.hrEmploymentRelationship.findMany({
+          where: { OR: [
+            { sourceSystem: 'LEGACY_PERSONNEL', sourceId: { in: personnelIds } },
+            { personnelId: { in: personnelIds }, ...overlaps(baseline, null) },
+          ] },
+          select: { sourceSystem: true, sourceId: true, personnelId: true, effectiveFrom: true, effectiveTo: true },
+        }),
+      ]);
+      const reconciliationByPerson = new Map(reconciliations.map(record => [record.sourceId, record]));
+      const migratedPeople = new Set(existingRelationships.filter(row => row.sourceSystem === 'LEGACY_PERSONNEL').map(row => row.sourceId));
+      const effectiveEnd = overlaps(baseline, null).effectiveFrom.lte;
+      const activeRelationships = new Set(existingRelationships
+        .filter(row => row.effectiveFrom <= effectiveEnd && (!row.effectiveTo || row.effectiveTo >= baseline))
+        .map(row => row.personnelId));
+      const relationships: Prisma.HrEmploymentRelationshipCreateManyInput[] = [];
       let relationshipsSkipped = 0;
       let relationshipsBlocked = 0;
+      const migratedAt = new Date();
       for (const person of personnel) {
-        const reconciliation = await tx.hrReconciliationRecord.findUnique({
-          where: { sourceType_sourceId: { sourceType: 'PERSONNEL', sourceId: person.id } },
-          select: { id: true, attentionFlags: { where: { flagCode: 'POSSIBLE_DUPLICATE_IDENTITY', isActive: true }, select: { flagCode: true } } },
-        });
+        const reconciliation = reconciliationByPerson.get(person.id);
         if (reconciliation) {
           try {
             assertAutomatedHrMigrationOperationAllowed({
@@ -2472,15 +2491,14 @@ router.post('/migration/apply', adminAccess, async (req: WorkspaceRequest, res) 
             continue;
           }
         }
-        const existing = await tx.hrEmploymentRelationship.findUnique({ where: { sourceSystem_sourceId: { sourceSystem: 'LEGACY_PERSONNEL', sourceId: person.id } } });
-        const currentRelationship = await tx.hrEmploymentRelationship.findFirst({ where: { personnelId: person.id, ...overlaps(baseline, null) } });
-        if (!existing && !currentRelationship) {
-          await tx.hrEmploymentRelationship.create({ data: { personnelId: person.id, status: 'ACTIVE', effectiveFrom: baseline, startDateVerified: false, sourceSystem: 'LEGACY_PERSONNEL', sourceId: person.id, migratedAt: new Date(), createdBy: actorId(req) } });
-          relationshipsCreated += 1;
+        if (!migratedPeople.has(person.id) && !activeRelationships.has(person.id)) {
+          relationships.push({ personnelId: person.id, status: 'ACTIVE', effectiveFrom: baseline, startDateVerified: false,
+            sourceSystem: 'LEGACY_PERSONNEL', sourceId: person.id, migratedAt, createdBy: actorId(req) });
         } else {
           relationshipsSkipped += 1;
         }
       }
+      const relationshipsCreated = relationships.length ? (await tx.hrEmploymentRelationship.createMany({ data: relationships })).count : 0;
       return { unitsCreated, relationshipsCreated, relationshipsSkipped, relationshipsBlocked };
     });
     res.json({ success: true, data: result, message: 'مهاجرت کنترل‌شده انجام شد؛ موارد فاقد تخصیص اصلی همچنان برای تکمیل HR علامت‌گذاری می‌شوند.' });

@@ -105,15 +105,30 @@ export const revokeSessions = async (db: Db, params: {
   reason: string;
   exceptSessionId?: string;
   sessionId?: string;
+}) => revokeMatchingSessions(db, {
+  userId: params.userId,
+  ...(params.sessionId ? { id: params.sessionId } : {}),
+  ...(params.exceptSessionId ? { id: { not: params.exceptSessionId } } : {}),
+}, params);
+
+export const revokeUsersSessions = async (db: Prisma.TransactionClient, params: {
+  userIds: string[];
+  actorId: string;
+  reason: string;
+}) => params.userIds.length
+  ? revokeMatchingSessions(db, { userId: { in: params.userIds } }, params)
+  : 0;
+
+const revokeMatchingSessions = async (db: Db, scope: Prisma.AuthSessionWhereInput, params: {
+  actorId?: string | null;
+  reason: string;
 }) => {
   const now = new Date();
   const where: Prisma.AuthSessionWhereInput = {
-    userId: params.userId,
+    ...scope,
     revokedAt: null,
-    ...(params.sessionId ? { id: params.sessionId } : {}),
-    ...(params.exceptSessionId ? { id: { not: params.exceptSessionId } } : {}),
   };
-  const targets = await db.authSession.findMany({ where, select: { id: true } });
+  const targets = await db.authSession.findMany({ where, select: { id: true, userId: true } });
   if (!targets.length) return 0;
   await db.authSession.updateMany({
     where: { id: { in: targets.map((item) => item.id) } },
@@ -121,7 +136,7 @@ export const revokeSessions = async (db: Db, params: {
   });
   await db.authenticationEvent.createMany({
     data: targets.map((item) => ({
-      type: 'SESSION_REVOKED', userId: params.userId, actorId: params.actorId || null,
+      type: 'SESSION_REVOKED', userId: item.userId, actorId: params.actorId || null,
       sessionIdSnapshot: item.id, reason: params.reason,
     })),
   });

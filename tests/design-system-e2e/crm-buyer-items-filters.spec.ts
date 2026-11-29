@@ -10,7 +10,7 @@ test('buyer-items counts stay in one row and the advanced price thumbs can be dr
   const rows = [100, 500, 900].map((price, index) => ({
     id: String(index), name: `سنگ ${index + 1}`, productKey: String(index), contract,
     squareMeters: '1', linearMeters: null, pieceCount: null, mandatory: false,
-    totalToman: String(price), beforeToman: String(price), afterToman: null, mandatoryPercentage: null,
+    baseRatePerSquareMeterToman: '50', totalToman: String(price), beforeToman: String(price), afterToman: null, mandatoryPercentage: null,
   }));
   await page.route('**/api/crm/customers/buyer-items-test/buyer-items', route =>
     route.fulfill({ json: { success: true, data: { customerName: 'مشتری آزمایشی', rows } } }));
@@ -18,6 +18,8 @@ test('buyer-items counts stay in one row and the advanced price thumbs can be dr
 
   const search = page.getByRole('searchbox', { name: 'جستجو' });
   await expect(search).toBeVisible();
+  await expect(page.getByText('قیمت پایه هر مترمربع (تومان)', { exact: true }).filter({ visible: true })).toHaveCount(3);
+  await expect(page.getByText('۵۰', { exact: true }).filter({ visible: true })).toHaveCount(3);
   const stats = page.locator('dl[aria-label="شاخص‌های کلیدی"]');
   const metricTops = await stats.locator(':scope > div').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().top));
   expect(metricTops).toHaveLength(3);

@@ -7,7 +7,7 @@ test('buyer items retain repeat purchases in different contract states and compa
   const product = { namePersian: 'نام کاتالوگ' };
   const contractData = { products: [
     { rowId: 'row-1', stoneName: 'نام قرارداد', productType: 'longitudinal', length: 250, lengthUnit: 'cm',
-      quantity: 4, squareMeters: '3.25', currency: 'IRR' },
+      quantity: 4, squareMeters: '3.25', currency: 'IRR', pricePerSquareMeter: '367.5' },
   ] };
   const base = {
     createdAt: new Date('2026-11-25T08:00:00Z'), currency: 'ریال', commercialFlowVersion: 0,
@@ -40,6 +40,8 @@ test('buyer items retain repeat purchases in different contract states and compa
   assert.deepEqual([result[0].name, result[0].squareMeters, result[0].linearMeters, result[0].pieceCount],
     ['نام قرارداد', '3.25', '10', '4']);
   assert.deepEqual([result[0].beforeToman, result[0].afterToman, result[0].totalToman], ['100', '120', '150']);
+  assert.equal(result[0].baseRatePerSquareMeterToman, '36.75');
+  assert.equal(result[1].baseRatePerSquareMeterToman, null);
   assert.deepEqual([result[1].squareMeters, result[1].linearMeters, result[1].pieceCount, result[1].beforeToman],
     ['7.5', null, null, null]);
 });

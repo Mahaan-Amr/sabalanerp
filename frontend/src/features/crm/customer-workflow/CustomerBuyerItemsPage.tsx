@@ -14,6 +14,7 @@ type Contract = ContractLifecyclePresentation & { id: string; number: string; da
 type BuyerItem = {
   id: string; name: string; productKey: string; contract: Contract;
   squareMeters: string | null; linearMeters: string | null; pieceCount: string | null;
+  baseRatePerSquareMeterToman: string | null;
   totalToman: string | null; beforeToman: string | null; afterToman: string | null;
   mandatory: boolean | null; mandatoryPercentage: string | null;
 };
@@ -81,6 +82,9 @@ const columns: ErpColumn<BuyerItem>[] = [
     cell: row => <bdi className="tabular-nums">{measure(row.linearMeters)}</bdi> },
   { id: 'count', header: 'تعداد', align: 'end', sortValue: row => row.pieceCount === null ? null : Number(row.pieceCount),
     cell: row => <bdi className="tabular-nums">{measure(row.pieceCount)}</bdi> },
+  { id: 'baseRate', header: 'قیمت پایه هر مترمربع (تومان)', align: 'end',
+    sortValue: row => row.baseRatePerSquareMeterToman == null ? null : Number(row.baseRatePerSquareMeterToman),
+    cell: row => <bdi className="tabular-nums">{money(row.baseRatePerSquareMeterToman ?? null)}</bdi> },
   { id: 'mandatory', header: 'مبلغ سنگ و حکمی (تومان)', sortValue: row => priceAmount(row) === null ? null : Number(priceAmount(row)),
     cell: row => <div className="space-y-1.5">
       <ErpBadge tone={row.mandatory ? 'warning' : 'neutral'}>

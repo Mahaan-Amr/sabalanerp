@@ -1,6 +1,7 @@
 import { DispatchPickupVerificationError, processPickupVerification, requirePickupVerification } from '../services/dispatchPickupVerification';
 import smsService from '../services/smsService';
 import { reportAccountingRequestFailure } from '../middleware/accountingRequestObserver';
+import { databaseWriteFailure, reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { isDispatchDocumentQueueState, readDispatchDocumentQueueSummary } from '../services/dispatchDocuments/queueSummary';
 import { prisma } from '../lib/prisma';
 import { createSalesInvoiceRouter } from '../services/salesDispatchInvoice/routes';
@@ -2081,9 +2082,12 @@ export const createAccountingActionHandler = (
         });
       }
       const trackingId = `ACC-${Date.now().toString(36).toUpperCase()}`;
-      const status = error.message === 'DUTY_LEGACY_ACCOUNTING_CORRECTION_WRITER_RETIRED' ? 410 : 400;
+      const databaseFailure = databaseWriteFailure(error);
+      const status = error.message === 'DUTY_LEGACY_ACCOUNTING_CORRECTION_WRITER_RETIRED' ? 410
+        : databaseFailure ? 503 : 400;
+      reportWriteRequestFailure(res, error);
       reportAccountingRequestFailure(res, error, trackingId, status);
-      console.error('Accounting action rejected:', { trackingId, error });
+      console.error('Accounting action rejected:', databaseFailure ? { trackingId, code: databaseFailure } : { trackingId, error });
       res.status(status).json({
         success: false,
         message: error.message === 'DUTY_LEGACY_ACCOUNTING_CORRECTION_WRITER_RETIRED'

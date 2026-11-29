@@ -187,11 +187,15 @@ ALLOCATION_AUTHORITY_DIR="${DEPLOYMENT_CUSTOMER_ALLOCATION_AUTHORITY_DIR:-}"
 ALLOCATION_APPROVER_SHA256="${DEPLOYMENT_CUSTOMER_ALLOCATION_APPROVER_SHA256:-}"
 ALLOCATION_RELEASE_SCRIPT="${OPERATIONS_ROOT}/deploy/scripts/customer-allocation-release.mjs"
 SEPIDAR_OPENING_SCOPE="${DEPLOYMENT_SEPIDAR_OPENING_SCOPE:-customers}"
-case "${SEPIDAR_OPENING_SCOPE}" in customers|cheques) ;; *) echo 'Invalid Sepidar opening scope.' >&2; exit 1 ;; esac
+case "${SEPIDAR_OPENING_SCOPE}" in customers|cheques|approved-57-customers) ;; *) echo 'Invalid Sepidar opening scope.' >&2; exit 1 ;; esac
 SEPIDAR_OPENING_RELEASE_SCRIPT="${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-release.mjs"
 SEPIDAR_OPENING_EVIDENCE_DIR="${DEPLOYMENT_SEPIDAR_OPENING_EVIDENCE_DIR:-}"
 SEPIDAR_OPENING_AUTHORITY_DIR="${DEPLOYMENT_SEPIDAR_OPENING_AUTHORITY_DIR:-}"
 SEPIDAR_OPENING_APPROVER_SHA256="${DEPLOYMENT_SEPIDAR_OPENING_APPROVER_SHA256:-}"
+if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+  [ -z "${SEPIDAR_OPENING_APPROVER_SHA256}" ] || { echo 'The approved 57-customer scope uses its recorded accounting authority.' >&2; exit 1; }
+  SEPIDAR_OPENING_APPROVER_SHA256=none
+fi
 SEPIDAR_OPENING_QUALIFICATION_SHA256="${DEPLOYMENT_SEPIDAR_OPENING_QUALIFICATION_SHA256:-}"
 allocation_predecessor=""
 if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
@@ -2295,17 +2299,24 @@ if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ]; then
   assert_original_legacy_still_stopped || exit 1
   assert_qa_remote_checkpoint_mount || exit 1
   control heartbeat || exit 1
-  sepidar_opening_request="$(run_original_owned_with_heartbeat run_sepidar_opening_controller request)" || exit 1
-  printf '%s\n' "${sepidar_opening_request}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" publish-request "${SEPIDAR_OPENING_EVIDENCE_DIR}" || exit 1
-  unset sepidar_opening_request
-  remaining="$(remaining_mutation_seconds)" || exit 1
-  wait_for_cutover_approval "${SEPIDAR_OPENING_EVIDENCE_DIR}/decision.json" "${remaining}" "independently signed Sepidar opening decision" || exit 1
-  remaining_mutation_seconds >/dev/null || exit 1
-  verify_public_maintenance || exit 1
-  assert_original_legacy_still_stopped || exit 1
-  assert_qa_remote_checkpoint_mount || exit 1
-  control heartbeat || exit 1
-  sepidar_opening_receipt="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
+  if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    admission="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
+    sepidar_opening_receipt="$(printf '%s\n' "${admission}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" \
+      publish-accounting-admission "${SEPIDAR_OPENING_EVIDENCE_DIR}")" || exit 1
+    unset admission
+  else
+    sepidar_opening_request="$(run_original_owned_with_heartbeat run_sepidar_opening_controller request)" || exit 1
+    printf '%s\n' "${sepidar_opening_request}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" publish-request "${SEPIDAR_OPENING_EVIDENCE_DIR}" || exit 1
+    unset sepidar_opening_request
+    remaining="$(remaining_mutation_seconds)" || exit 1
+    wait_for_cutover_approval "${SEPIDAR_OPENING_EVIDENCE_DIR}/decision.json" "${remaining}" "independently signed Sepidar opening decision" || exit 1
+    remaining_mutation_seconds >/dev/null || exit 1
+    verify_public_maintenance || exit 1
+    assert_original_legacy_still_stopped || exit 1
+    assert_qa_remote_checkpoint_mount || exit 1
+    control heartbeat || exit 1
+    sepidar_opening_receipt="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
+  fi
   case "${sepidar_opening_receipt}" in
     ''|*[!a-f0-9]*) echo 'Sepidar opening enrollment receipt is invalid.' >&2; exit 1 ;;
   esac

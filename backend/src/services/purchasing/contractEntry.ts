@@ -3,24 +3,32 @@ import { randomUUID } from 'node:crypto';
 import {ordinaryPurchaseDemands} from './ordinaryDemand';
 import { prisma } from '../../lib/prisma';
 import { accessFor, assertCapability, canReadDocument, canManagePersonalInquiry, redact, type Actor, type Access } from './access';
-import { contractSource } from './source';
+import { contractSource, contractSources } from './source';
 import { asDoc, createDocument, document, hash, json, updateDocument, type Tx } from './repository';
 import { add, sub, max, min, gt, quantity, optionalQuantity, proportionalQuantity, optionalLeadDays,money, text, required, date, label, PurchasingError, type Doc, type JsonObject } from './domain';
 
 // Contract entry uses stable row identity; repeated catalog products are never matched by position/name.
-export async function contractPurchaseSource(tx: Tx, access: Access, contractId: string, rowId: string) {
-  const identity = await tx.salesContract.findUnique({ where: { id: contractId }, select: { partnerCaseId: true } });
-  const matches = identity?.partnerCaseId ? [] : await tx.contractItem.findMany({ where: { contractId, retiredAt: null, OR: [{ id: rowId }, { productRowId: rowId }] }, select: { id: true } });
-  if (!identity?.partnerCaseId && matches.length !== 1) throw new PurchasingError('PURCHASE_ROW_IDENTITY_REQUIRED', 'ارتباط این ردیف با قلم قرارداد قابل تأیید نیست؛ از مسئول فروش برای بررسی شناسه ردیف پیگیری کنید.', 409);
-  const source = await contractSource(tx, access, contractId, identity?.partnerCaseId ? rowId : matches[0].id);
-  const rows = ((source.contract.contractData as JsonObject | null)?.products || []) as JsonObject[];
-  const row = rows.find(r => r.rowId === rowId || r.rowId === ('productRowId' in source.item ? source.item.productRowId : null));
-  const demand=identity?.partnerCaseId?null:ordinaryPurchaseDemands(source.contract).get(source.item.id);
-  const technical = demand?.technical||Object.fromEntries(['productType', 'preparedKind', 'length', 'lengthUnit', 'width', 'widthUnit', 'diameterOrWidth', 'thicknessValue', 'stairPartType'].map(key => [key, row?.[key] ?? null]));
-  const stone = demand?.description||source.item.description || source.item.product.namePersian || source.item.product.name;
-  return { productId:'productId' in source.item?source.item.productId:null,productCode:'code' in source.item.product?source.item.product.code:null,contractId, itemId: source.item.id, sourceRowId: rowId, customerId: source.contract.customerId, contractNumber: source.contract.contractNumber, stone, unit: source.item.unit, quantity: source.item.quantity.toFixed(), sourceVersion: source.sourceVersion, technical,
-    specKey: hash({ productId: 'productId' in source.item ? source.item.productId : null, stone, unit: source.item.unit, technical }) };
+export async function contractPurchaseSources(tx: Tx, access: Access, contractId: string, rowIds: string[]) {
+  const sources = await contractSources(tx, access, contractId, rowIds, { acceptStableRowId: true });
+  return sources.map((source, index) => {
+    const rowId = rowIds[index];
+    const rows = ((source.contract.contractData as JsonObject | null)?.products || []) as JsonObject[];
+    const row = rows.find(r => r.rowId === rowId || r.rowId === ('productRowId' in source.item ? source.item.productRowId : null));
+    const technical = source.demand?.technical || Object.fromEntries(['productType', 'preparedKind', 'length', 'lengthUnit', 'width', 'widthUnit', 'diameterOrWidth', 'thicknessValue', 'stairPartType'].map(key => [key, row?.[key] ?? null]));
+    const stone = source.demand?.description || source.item.description || source.item.product.namePersian || source.item.product.name;
+    const productId = 'productId' in source.item ? source.item.productId : null;
+    return { productId, productCode: 'code' in source.item.product ? source.item.product.code : null,
+      contractId, itemId: source.item.id, sourceRowId: rowId, customerId: source.contract.customerId,
+      contractNumber: source.contract.contractNumber, stone, unit: source.item.unit,
+      quantity: source.item.quantity.toFixed(), sourceVersion: source.sourceVersion, technical,
+      specKey: hash({ productId, stone, unit: source.item.unit, technical }) };
+  });
 }
+export async function contractPurchaseSource(tx: Tx, access: Access, contractId: string, rowId: string) {
+  const [source] = await contractPurchaseSources(tx, access, contractId, [rowId]);
+  return source;
+}
+
 export const offerValid = (offer: JsonObject) => offer.status === 'VALID' && (!offer.validUntil || new Date(`${offer.validUntil}T23:59:59.999+03:30`).getTime() >= Date.now());
 function currentOffer(doc: Doc, id: string) {
   if(doc.status!=='OPEN')throw new PurchasingError('INQUIRY_CLOSED','این استعلام لغو یا بسته شده است؛ پیشنهاد دیگری انتخاب کنید.');
@@ -50,36 +58,50 @@ function independentInquirySource(input: JsonObject, reason: 'stock' | 'prospect
     stone, unit, quantity: q, technical, productId, needName: text(input.needName), reason,
     specKey: hash({ productId, stone, unit, technical }) };
 }
+export async function inquiryOwner(tx: Tx, actor: Actor, access: Access, ownerId: string) {
+  const owner = await tx.user.findUnique({ where: { id: ownerId }, select: { id: true, role: true, isActive: true } });
+  assertCapability(Boolean(owner?.isActive && ((await accessFor(tx, owner)).buyer || owner.id === actor.id && access.seller)),
+    'مسئول پیگیری باید خود فروشنده یا کاربر فعال دارای اختیار خرید باشد.');
+  return owner!;
+}
+
+export async function prepareInquiryLine(tx: Tx, actor: Actor, access: Access, input: JsonObject,
+  context?: { owner: { id: string }; group: Doc; source?: JsonObject }) {
+  assertCapability(access.requester);
+  const reason = input.reason === 'stock' ? 'stock' : input.reason === 'prospect' ? 'prospect' : input.reason==='market'?'market':'contract';
+  const q = optionalQuantity(input.quantity);
+  let source: JsonObject = context?.source ?? (reason === 'contract'
+    ? await contractPurchaseSource(tx, access, required(input.contractId, 'contractId', 'قرارداد'), required(input.rowId, 'rowId', 'ردیف قرارداد'))
+    : input.productId?await catalogInquirySource(tx,input,reason,q):reason==='market'?(()=>{throw new PurchasingError('CATALOG_PRODUCT_REQUIRED','برای استعلام مستقل، کالا را از کاتالوگ انتخاب کنید.',400,'productId');})():independentInquirySource(input, reason, q));
+  if (input.copyFromInquiryId && reason !== 'contract') {
+    const prior = await document(tx, input.copyFromInquiryId, 'INQUIRY');
+    assertCapability(await canReadDocument(tx, access, prior));
+    if(source.productId&&source.productId!==prior.data.productId)throw new PurchasingError('CATALOG_SOURCE_MISMATCH','استعلام قبلی باید متعلق به همین کالای انتخاب‌شده باشد.');
+    source = { ...source,productId:prior.data.productId||null,quoteScope:prior.data.quoteScope||'specific', stone: prior.data.stone, unit: prior.data.unit, technical: prior.data.technical,
+      specKey: prior.data.specKey };
+  }
+  if (q && source.quantity && gt(q, source.quantity)) throw new PurchasingError('QUANTITY_EXCEEDED', 'مقدار استعلام از مقدار همین ردیف قرارداد بیشتر است.', 400, 'quantity');
+  const owner = context?.owner ?? await inquiryOwner(tx, actor, access, required(input.ownerId, 'ownerId', 'مسئول خرید'));
+  if (input.groupId) {
+    const group = context?.group ?? await document(tx, input.groupId, 'INQUIRY_CASE');
+    if (!context) assertCapability(await canReadDocument(tx, access, group));
+    if (group.ownerId !== owner.id || group.contractId !== source.contractId) throw new PurchasingError('INQUIRY_GROUP_MISMATCH', 'اقلام استعلام باید مربوط به یک مبدأ و مسئول پیگیری باشند.');
+  }
+  let purchase: JsonObject = {};
+  if (reason === 'contract' && input.raw === true) {
+    const stone=required(input.purchaseStone,'purchaseStone','قلم خرید خام'),unit=required(input.purchaseUnit,'purchaseUnit','واحد قلم خرید');
+    const technical={dimensions:text(input.purchaseDimensions),raw:true};
+    purchase={finalSource:source,sourceSpecKey:source.specKey,stone,unit,technical,specKey:hash({productId:null,stone,unit,technical}),quantity:optionalQuantity(input.purchaseQuantity),needQuantity:q};
+  }
+  const data: JsonObject = { ...source, reason, quantity: q, ...purchase, raw: input.raw === true,
+    offers: [], selection: [], converted: [], notes: text(input.notes) };
+  return { data, refs: { parentId: input.groupId || null, contractId: source.contractId, customerId: source.customerId, ownerId: owner.id } };
+}
+
 export async function inquiryCommand(tx: Tx, actor: Actor, access: Access, type: string, input: JsonObject): Promise<Doc> {
   if (type === 'INQUIRY_CREATE') {
-    assertCapability(access.requester);
-    const reason = input.reason === 'stock' ? 'stock' : input.reason === 'prospect' ? 'prospect' : input.reason==='market'?'market':'contract';
-    const q = optionalQuantity(input.quantity);
-    let source:JsonObject = reason === 'contract'
-      ? await contractPurchaseSource(tx, access, required(input.contractId, 'contractId', 'قرارداد'), required(input.rowId, 'rowId', 'ردیف قرارداد'))
-      : input.productId?await catalogInquirySource(tx,input,reason,q):reason==='market'?(()=>{throw new PurchasingError('CATALOG_PRODUCT_REQUIRED','برای استعلام مستقل، کالا را از کاتالوگ انتخاب کنید.',400,'productId');})():independentInquirySource(input, reason, q);
-    if (input.copyFromInquiryId && reason !== 'contract') {
-      const prior = await document(tx, input.copyFromInquiryId, 'INQUIRY');
-      assertCapability(await canReadDocument(tx, access, prior));
-      if(source.productId&&source.productId!==prior.data.productId)throw new PurchasingError('CATALOG_SOURCE_MISMATCH','استعلام قبلی باید متعلق به همین کالای انتخاب‌شده باشد.');
-      source = { ...source,productId:prior.data.productId||null,quoteScope:prior.data.quoteScope||'specific', stone: prior.data.stone, unit: prior.data.unit, technical: prior.data.technical,
-        specKey: prior.data.specKey };
-    }
-    if (q && source.quantity && gt(q, source.quantity)) throw new PurchasingError('QUANTITY_EXCEEDED', 'مقدار استعلام از مقدار همین ردیف قرارداد بیشتر است.', 400, 'quantity');
-    const owner = await tx.user.findUnique({ where: { id: required(input.ownerId, 'ownerId', 'مسئول خرید') }, select: { id: true, role: true, isActive: true } });
-    assertCapability(Boolean(owner?.isActive && ((await accessFor(tx, owner)).buyer || owner.id===actor.id && access.seller)), 'مسئول پیگیری باید خود فروشنده یا کاربر فعال دارای اختیار خرید باشد.');
-    if (input.groupId) {
-      const group = await document(tx, input.groupId, 'INQUIRY_CASE');
-      assertCapability(await canReadDocument(tx, access, group));
-      if (group.ownerId !== owner!.id || group.contractId !== source.contractId) throw new PurchasingError('INQUIRY_GROUP_MISMATCH', 'اقلام استعلام باید مربوط به یک مبدأ و مسئول پیگیری باشند.');
-    }
-    let purchase: JsonObject = {};
-    if (reason === 'contract' && input.raw === true) {
-      const stone=required(input.purchaseStone,'purchaseStone','قلم خرید خام'),unit=required(input.purchaseUnit,'purchaseUnit','واحد قلم خرید');
-      const technical={dimensions:text(input.purchaseDimensions),raw:true};
-      purchase={finalSource:source,sourceSpecKey:source.specKey,stone,unit,technical,specKey:hash({productId:null,stone,unit,technical}),quantity:optionalQuantity(input.purchaseQuantity),needQuantity:q};
-    }
-    return createDocument(tx, actor.id, 'INQUIRY', { ...source, reason, quantity: q, ...purchase, raw:input.raw===true, offers: [], selection: [], converted: [], notes: text(input.notes) }, { parentId: input.groupId || null, contractId: source.contractId, customerId: source.customerId, ownerId: owner!.id });
+    const { data, refs } = await prepareInquiryLine(tx, actor, access, input);
+    return createDocument(tx, actor.id, 'INQUIRY', data, refs);
   }
   const inquiry = await document(tx, required(input.documentId, 'documentId', 'استعلام'), 'INQUIRY');
   assertCapability(await canReadDocument(tx, access, inquiry));

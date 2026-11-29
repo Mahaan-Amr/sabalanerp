@@ -102,6 +102,7 @@ router.post(
       const plan = await applyCatalogPlan(prisma, String(req.body.importId || ''), req.user);
       return res.json({ success: true, data: plan });
     } catch (error: any) {
+      reportWriteRequestFailure(res, error);
       console.error('Catalog apply failed:', error);
       return res.status(400).json({ success: false, error: error.message || 'خطا در اعمال فایل اکسل' });
     }
@@ -109,3 +110,4 @@ router.post(
 );
 
 export default router;
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';

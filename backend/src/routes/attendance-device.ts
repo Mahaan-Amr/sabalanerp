@@ -7,6 +7,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { parseSecurityBusinessDate, securityDateKeyFromInstant } from '../utils/securityBusinessDate';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, protect } from '../middleware/auth';
+import { databaseWriteFailure, reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { attendanceCapabilities, attendanceDeviceManage, attendanceDeviceReview, attendanceDeviceView } from '../middleware/attendanceDeviceAccess';
 import { AttendanceDeviceError, confirmIntervals, deviceAudit, ingestPunches, lockAttendance, newTerminalToken, requireReason, resolvePunch, tokenHash, validatePunch, reviewFingerprint, isReviewHandoverRequired, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../services/attendanceDevice';
 
@@ -22,8 +23,9 @@ const run = (handler: (req: AuthRequest, db: Prisma.TransactionClient) => Promis
     }, { isolationLevel: 'Serializable', timeout: connector ? 8000 : 30000, ...(connector ? { maxWait: 1000 } : {}) });
     res.json({ success: true, data });
   } catch (e) {
-    if (connector && e instanceof Prisma.PrismaClientKnownRequestError &&
-      (e.code === 'P2028' || e.code === 'P2024' || e.code === 'P2010' && e.meta?.code === '55P03')) {
+    reportWriteRequestFailure(res, e);
+    const failure = databaseWriteFailure(e);
+    if (failure === 'P2028' || failure === 'P2024' || failure === '55P03' || failure === '57014') {
       res.status(503).json({ success: false, error: 'دریافت موقتاً در انتظار است؛ دوباره تلاش کنید.' });
       return;
     }

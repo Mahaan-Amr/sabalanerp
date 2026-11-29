@@ -1670,6 +1670,7 @@ router.put('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUST
       data: updatedCustomer
     });
   } catch (error) {
+    reportWriteRequestFailure(res, error);
     console.error('Update CRM customer error:', error);
     res.status(500).json({
       success: false,
@@ -3187,3 +3188,4 @@ router.get('/dashboard', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPA
 });
 
 export default router;
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';

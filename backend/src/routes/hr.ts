@@ -186,6 +186,7 @@ const isValidIranianNationalCode = (value: string) => {
 const actorId = (req: WorkspaceRequest) => req.user!.id;
 const badRequest = (res: Response, error: unknown) => res.status(400).json({ success: false, error: error instanceof Error ? error.message : 'اطلاعات واردشده معتبر نیست.' });
 const handleError = (res: Response, error: unknown, context: string) => {
+  reportWriteRequestFailure(res, error);
   console.error(context, error);
   if (error instanceof PersonnelIdentityError) return res.status(error.status).json({ success: false, code: error.code, error: error.message });
   if (error instanceof FoundationVersionConflictError) {
@@ -1106,6 +1107,10 @@ router.delete('/foundation/:entityType/:id/permanent', requireFoundationPermanen
         entityType, entityId: entity.id, code: entity.code, codeOccurrence: entity.codeOccurrence,
         displayName: snapshot.name, snapshotJson: jsonValue(snapshot), capturedAt, capturedByUserId: actorId(req),
       } });
+      const historicalRows = (rows: { id: string; at: Date }[]) => JSON.stringify(
+        rows.map(row => ({ id: row.id, snapshot: jsonValue(snapshotAt(row.at)) })),
+      );
+      const detachedAt = new Date();
       if (entityType === 'POSITION') {
         const [assignments, applications, requests, capacityChanges] = await Promise.all([
           tx.hrEmploymentAssignment.findMany({ where: { positionId: entity.id }, select: { id: true, effectiveFrom: true } }),
@@ -1113,14 +1118,34 @@ router.delete('/foundation/:entityType/:id/permanent', requireFoundationPermanen
           tx.hrRecruitmentRequest.findMany({ where: { positionId: entity.id }, select: { id: true, effectiveFrom: true } }),
           tx.hrPositionCapacityChange.findMany({ where: { positionId: entity.id }, select: { id: true, effectiveAt: true } }),
         ]);
-        for (const row of assignments) await tx.hrEmploymentAssignment.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.effectiveFrom)) } });
-        for (const row of applications) await tx.hrJobApplication.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.createdAt)) } });
-        for (const row of requests) await tx.hrRecruitmentRequest.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.effectiveFrom)) } });
-        for (const row of capacityChanges) await tx.hrPositionCapacityChange.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.effectiveAt)) } });
+        if (assignments.length) await tx.$executeRaw`
+          UPDATE hr_employment_assignments AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(assignments.map(row => ({ id: row.id, at: row.effectiveFrom })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
+        if (applications.length) await tx.$executeRaw`
+          UPDATE hr_job_applications AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(applications.map(row => ({ id: row.id, at: row.createdAt })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
+        if (requests.length) await tx.$executeRaw`
+          UPDATE hr_recruitment_requests AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(requests.map(row => ({ id: row.id, at: row.effectiveFrom })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
+        if (capacityChanges.length) await tx.$executeRaw`
+          UPDATE hr_position_capacity_changes AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot
+          FROM jsonb_to_recordset(${historicalRows(capacityChanges.map(row => ({ id: row.id, at: row.effectiveAt })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
         await tx.hrRecruitmentEvaluationPositionEligibility.deleteMany({ where: { positionId: entity.id } });
       } else if (entityType === 'ORGANIZATIONAL_UNIT') {
         const assignments = await tx.hrEmploymentAssignment.findMany({ where: { organizationalUnitId: entity.id }, select: { id: true, effectiveFrom: true } });
-        for (const row of assignments) await tx.hrEmploymentAssignment.update({ where: { id: row.id }, data: { organizationalUnitId: null, organizationalUnitSnapshot: jsonValue(snapshotAt(row.effectiveFrom)) } });
+        if (assignments.length) await tx.$executeRaw`
+          UPDATE hr_employment_assignments AS target
+          SET "organizationalUnitId" = NULL, "organizationalUnitSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(assignments.map(row => ({ id: row.id, at: row.effectiveFrom })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
       }
       await tx.hrFoundationLifecycleVersion.deleteMany({ where: { entityType, entityId: entity.id } });
       await releaseFoundationCodeOccurrence(tx, {
@@ -2506,3 +2531,4 @@ router.post('/migration/apply', adminAccess, async (req: WorkspaceRequest, res) 
 });
 
 export default router;
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';

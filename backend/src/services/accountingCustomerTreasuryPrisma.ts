@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient, type AccountingBankImportMapping, type AccountingBankStatementLine } from '@prisma/client';
 
 const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds: string[]) => {
   const items = await tx.accountingCustomerOpenItem.findMany({ where: { id: { in: openItemIds } }, select: { contractId: true } });
@@ -1544,14 +1544,11 @@ type BankStatementLineInput = {
   bookedAt: Date; amountRials: bigint; direction: 'INBOUND' | 'OUTBOUND'; description: string; evidence: unknown;
 };
 
-export const importBankStatementLineWithTx = async (tx: Prisma.TransactionClient, input: BankStatementLineInput,
-  options: { allowOverlappingFileOccurrence?: boolean } = {}) => {
+export const normalizeBankStatementLine = (input: BankStatementLineInput, mapping?: AccountingBankImportMapping | null) => {
   let normalized = { sourceIdentity: input.sourceIdentity, bookedAt: input.bookedAt, amountRials: input.amountRials,
     direction: input.direction, description: input.description };
   let mappingId: string | undefined;
   if (input.adapterType !== 'MANUAL') {
-    const mapping = await tx.accountingBankImportMapping.findUnique({ where: { financialAccountId_adapterType_version: {
-      financialAccountId: input.financialAccountId, adapterType: input.adapterType, version: input.mappingVersion } } });
     const rawRecord = input.evidence && typeof input.evidence === 'object' && !Array.isArray(input.evidence)
       ? (input.evidence as Record<string, unknown>).rawRecord : null;
     const columns = mapping?.columnMapping as { sourceIdentityField?: string; bookedAtField?: string; amountField?: string;
@@ -1577,22 +1574,41 @@ export const importBankStatementLineWithTx = async (tx: Prisma.TransactionClient
   if (normalized.amountRials <= 0n || !normalized.sourceIdentity || !normalized.description || !['INBOUND', 'OUTBOUND'].includes(normalized.direction)) {
     throw new AccountingCustomerTreasuryError('INVALID_BANK_LINE_AMOUNT', 'مبلغ ردیف بانکی باید مثبت و جهت آن معتبر باشد.', 400);
   }
-  const sourceHash = hashCustomerTreasuryEvidence(input.evidence);
+  return { financialAccountId: input.financialAccountId, adapterType: input.adapterType,
+    mappingVersion: input.mappingVersion, mappingId, ...normalized,
+    amountRials: normalized.amountRials.toString(), evidence: json(input.evidence),
+    sourceHash: hashCustomerTreasuryEvidence(input.evidence) };
+};
+
+type NormalizedBankLine = ReturnType<typeof normalizeBankStatementLine>;
+type ComparableBankLine = Pick<AccountingBankStatementLine, 'bookedAt' | 'direction' | 'description' | 'adapterType' | 'mappingVersion' | 'sourceHash'>
+  & { amountRials: Prisma.Decimal.Value };
+
+export const assertBankStatementLineMatches = (prior: ComparableBankLine, normalized: NormalizedBankLine,
+  allowOverlappingFileOccurrence = false) => {
+  if (prior.bookedAt.getTime() !== normalized.bookedAt.getTime() || !new Prisma.Decimal(prior.amountRials).eq(normalized.amountRials)
+    || prior.direction !== normalized.direction || prior.description !== normalized.description
+    || (!allowOverlappingFileOccurrence && (prior.adapterType !== normalized.adapterType
+      || prior.mappingVersion !== normalized.mappingVersion || prior.sourceHash !== normalized.sourceHash))) {
+    throw new AccountingCustomerTreasuryError('BANK_SOURCE_IDENTITY_CONFLICT', 'شناسه منبع ردیف بانکی با محتوای متفاوت تکرار شده است.', 409);
+  }
+};
+
+export const importBankStatementLineWithTx = async (tx: Prisma.TransactionClient, input: BankStatementLineInput) => {
+  const mapping = input.adapterType === 'MANUAL' ? null : await tx.accountingBankImportMapping.findUnique({
+    where: { financialAccountId_adapterType_version: {
+      financialAccountId: input.financialAccountId, adapterType: input.adapterType, version: input.mappingVersion,
+    } },
+  });
+  const normalized = normalizeBankStatementLine(input, mapping);
   const prior = await tx.accountingBankStatementLine.findUnique({ where: { financialAccountId_sourceIdentity: {
     financialAccountId: input.financialAccountId, sourceIdentity: normalized.sourceIdentity,
   } } });
   if (prior) {
-    if (prior.bookedAt.getTime() !== normalized.bookedAt.getTime() || toBigInt(prior.amountRials) !== normalized.amountRials
-      || prior.direction !== normalized.direction || prior.description !== normalized.description
-      || (!options.allowOverlappingFileOccurrence && (prior.adapterType !== input.adapterType
-        || prior.mappingVersion !== input.mappingVersion || prior.sourceHash !== sourceHash))) {
-      throw new AccountingCustomerTreasuryError('BANK_SOURCE_IDENTITY_CONFLICT', 'شناسه منبع ردیف بانکی با محتوای متفاوت تکرار شده است.', 409);
-    }
+    assertBankStatementLineMatches(prior, normalized);
     return prior;
   }
-  return tx.accountingBankStatementLine.create({ data: { financialAccountId: input.financialAccountId,
-    adapterType: input.adapterType, mappingVersion: input.mappingVersion, mappingId, ...normalized,
-    amountRials: normalized.amountRials.toString(), evidence: json(input.evidence), sourceHash } });
+  return tx.accountingBankStatementLine.create({ data: normalized });
 };
 
 export const importBankStatementLinePrisma = async (database: PrismaClient, input: BankStatementLineInput) =>

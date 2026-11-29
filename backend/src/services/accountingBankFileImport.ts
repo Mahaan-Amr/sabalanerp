@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
-import { importBankStatementLineWithTx } from './accountingCustomerTreasuryPrisma';
+import { assertBankStatementLineMatches, normalizeBankStatementLine } from './accountingCustomerTreasuryPrisma';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 
 type AdapterType = 'CSV' | 'XLSX';
@@ -97,29 +97,76 @@ export const importBankStatementFilePrisma = async (database: PrismaClient, inpu
     } });
     if (prior) return { id: prior.id, fileHash: prior.fileHash, outputHash: prior.outputHash,
       totalRows: prior.totalRows, imported: prior.imported, rejected: prior.rejected, results: prior.results };
-    const results: Array<{ rowNumber: number; rowHash: string; status: 'IMPORTED' | 'REJECTED'; lineId?: string;
-      exceptionId?: string; reason?: string }> = [];
-    for (const row of rows) {
+    type NormalizedLine = ReturnType<typeof normalizeBankStatementLine>;
+    const normalizedRows = rows.map(row => {
       const rowHash = createHash('sha256').update(JSON.stringify(row.rawRecord)).digest('hex');
       try {
-        const line = await importBankStatementLineWithTx(tx, {
+        const line = normalizeBankStatementLine({
           financialAccountId: input.financialAccountId, adapterType: input.adapterType, mappingVersion: input.mappingVersion,
           sourceIdentity: '', bookedAt: new Date(0), amountRials: 0n, direction: 'INBOUND', description: '',
           evidence: { fileHash, rowNumber: row.rowNumber, rawRecord: row.rawRecord },
-        }, { allowOverlappingFileOccurrence: true });
-        results.push({ rowNumber: row.rowNumber, rowHash, status: 'IMPORTED', lineId: line.id });
+        }, mapping);
+        return { rowNumber: row.rowNumber, rowHash, line };
       } catch (error) {
         if (!(error instanceof AccountingCustomerTreasuryError)) throw error;
-        const exception = await tx.accountingExceptionCase.upsert({ where: { sourceType_sourceId_sourceVersion_code: {
-          sourceType: 'BANK_STATEMENT_FILE', sourceId: `${input.financialAccountId}:${fileHash}:${row.rowNumber}`,
-          sourceVersion: input.mappingVersion, code: error.code,
-        } }, create: { sourceType: 'BANK_STATEMENT_FILE', sourceId: `${input.financialAccountId}:${fileHash}:${row.rowNumber}`,
-          sourceVersion: input.mappingVersion, code: error.code, evidenceHash: rowHash,
-          messagePersian: `ردیف ${row.rowNumber}: ${error.message}`, assignedProfile: 'ACCOUNTANT',
-          assignedUserId: input.actorId }, update: {} });
-        results.push({ rowNumber: row.rowNumber, rowHash, status: 'REJECTED', exceptionId: exception.id, reason: error.message });
+        return { rowNumber: row.rowNumber, rowHash, error };
       }
+    });
+    const keys = [...new Set(normalizedRows.flatMap(row => row.line ? [row.line.sourceIdentity] : []))];
+    const existing = keys.length ? await tx.accountingBankStatementLine.findMany({
+      where: { financialAccountId: input.financialAccountId, sourceIdentity: { in: keys } },
+      select: { id: true, sourceIdentity: true, bookedAt: true, amountRials: true, direction: true,
+        description: true, adapterType: true, mappingVersion: true, sourceHash: true },
+    }) : [];
+    const existingByKey = new Map(existing.map(line => [line.sourceIdentity, line]));
+    const newByKey = new Map<string, NormalizedLine>();
+    const outcomes = normalizedRows.map(({ rowNumber, rowHash, line, error }) => {
+      if (!line) return { rowNumber, rowHash, error };
+      // Within a file, the first valid occurrence owns the immutable evidence.
+      const previous = existingByKey.get(line.sourceIdentity) ?? newByKey.get(line.sourceIdentity);
+      if (!previous) newByKey.set(line.sourceIdentity, line);
+      else {
+        try {
+          assertBankStatementLineMatches(previous, line, true);
+        } catch (conflict) {
+          if (!(conflict instanceof AccountingCustomerTreasuryError)) throw conflict;
+          return { rowNumber, rowHash, error: conflict };
+        }
+      }
+      return { rowNumber, rowHash, sourceIdentity: line.sourceIdentity };
+    });
+    const inserted = newByKey.size ? await tx.accountingBankStatementLine.createManyAndReturn({
+      data: [...newByKey.values()], select: { id: true, sourceIdentity: true },
+    }) : [];
+    const lineIds = new Map([...existing, ...inserted].map(line => [line.sourceIdentity, line.id]));
+
+    const sourceIdFor = (rowNumber: number) => [input.financialAccountId, fileHash, rowNumber].join(':');
+    const rejectedRows = outcomes.flatMap(({ rowNumber, rowHash, error }) => error ? [{
+      sourceId: sourceIdFor(rowNumber), code: error.code, evidenceHash: rowHash,
+      messagePersian: 'ردیف ' + rowNumber + ': ' + error.message,
+    }] : []);
+    const exceptionScope = { sourceType: 'BANK_STATEMENT_FILE', sourceVersion: input.mappingVersion };
+    if (rejectedRows.length) {
+      await tx.accountingExceptionCase.createMany({
+        data: rejectedRows.map(row => ({ ...exceptionScope, ...row, assignedProfile: 'ACCOUNTANT', assignedUserId: input.actorId })),
+        skipDuplicates: true,
+      });
     }
+    const exceptions = rejectedRows.length ? await tx.accountingExceptionCase.findMany({
+      where: { ...exceptionScope, sourceId: { in: rejectedRows.map(row => row.sourceId) } },
+      select: { id: true, sourceId: true, code: true },
+    }) : [];
+    const exceptionIds = new Map(exceptions.map(row => [JSON.stringify([row.sourceId, row.code]), row.id]));
+    const results = outcomes.map(({ rowNumber, rowHash, sourceIdentity, error }) => {
+      if (sourceIdentity !== undefined) {
+        const lineId = lineIds.get(sourceIdentity);
+        if (!lineId) throw new Error('Bank file result is missing its statement line');
+        return { rowNumber, rowHash, status: 'IMPORTED', lineId };
+      }
+      const exceptionId = error && exceptionIds.get(JSON.stringify([sourceIdFor(rowNumber), error.code]));
+      if (!error || !exceptionId) throw new Error('Bank file result is missing its exception');
+      return { rowNumber, rowHash, status: 'REJECTED', exceptionId, reason: error.message };
+    });
     const saved = await tx.accountingBankFileImportRun.create({ data: { ...identity, mappingEvidenceHash: mapping.evidenceHash,
       outputHash: createHash('sha256').update(JSON.stringify(results)).digest('hex'), totalRows: rows.length,
       imported: results.filter((item) => item.status === 'IMPORTED').length,

@@ -9,7 +9,7 @@ test('concurrent invitation workers send once and persist their outcome after th
   const url = new URL(process.env.CONTRACT_RECOVERY_TEST_DATABASE_URL || '');
   assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname) && url.pathname === '/sabalanerp'
     && url.port === '55432', 'Existing local Docker database required');
-  const schema = 'qa_hiring_sms_' + randomUUID().replaceAll('-', '');
+  const schema = 'qa_hiring_sms_' + randomUUID().replace(/-/g, '');
   const owner = new PrismaClient({ datasources: { db: { url: url.toString() } } });
   url.searchParams.set('schema', schema);
   const db = new PrismaClient({ datasources: { db: { url: url.toString() } } });

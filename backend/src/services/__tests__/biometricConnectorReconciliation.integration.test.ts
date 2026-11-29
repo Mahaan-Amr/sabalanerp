@@ -8,7 +8,7 @@ test('reconciliation keeps each stale challenge and its audit atomic and leaves 
   const url = new URL(process.env.CONTRACT_RECOVERY_TEST_DATABASE_URL || '');
   assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname) && url.pathname === '/sabalanerp'
     && url.port === '55432', 'Existing local Docker database required');
-  const schema = 'qa_biometric_reconcile_' + randomUUID().replaceAll('-', '');
+  const schema = 'qa_biometric_reconcile_' + randomUUID().replace(/-/g, '');
   const owner = new PrismaClient({ datasources: { db: { url: url.toString() } } });
   url.searchParams.set('schema', schema);
   const db = new PrismaClient({ datasources: { db: { url: url.toString() } } });

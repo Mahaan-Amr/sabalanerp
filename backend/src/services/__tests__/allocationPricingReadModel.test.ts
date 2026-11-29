@@ -21,6 +21,7 @@ const event = {
     productRowId: 'stable-row-1', unit: 'm2' },
 };
 const tx = {
+  dispatchCommercialPricing: { findUnique: async () => null },
   dispatchStatementAdjustment: { findMany: async () => [] },
   salesInvoiceCorrection: { findMany: async () => [] },
   logisticsAllocationRevision: { findUnique: async () => null },

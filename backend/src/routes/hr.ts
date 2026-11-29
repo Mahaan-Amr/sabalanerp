@@ -1,3 +1,4 @@
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { saveRestPolicy, assignRestPolicy } from '../services/attendanceRestPolicy';
 import { correctPersonnelIdentity, identityUserSelect, personnelIdentityVersion, PersonnelIdentityError } from '../services/hrPersonnelIdentity';
 import { prisma } from '../lib/prisma';
@@ -186,6 +187,7 @@ const isValidIranianNationalCode = (value: string) => {
 const actorId = (req: WorkspaceRequest) => req.user!.id;
 const badRequest = (res: Response, error: unknown) => res.status(400).json({ success: false, error: error instanceof Error ? error.message : 'اطلاعات واردشده معتبر نیست.' });
 const handleError = (res: Response, error: unknown, context: string) => {
+  reportWriteRequestFailure(res, error);
   console.error(context, error);
   if (error instanceof PersonnelIdentityError) return res.status(error.status).json({ success: false, code: error.code, error: error.message });
   if (error instanceof FoundationVersionConflictError) {
@@ -1106,6 +1108,10 @@ router.delete('/foundation/:entityType/:id/permanent', requireFoundationPermanen
         entityType, entityId: entity.id, code: entity.code, codeOccurrence: entity.codeOccurrence,
         displayName: snapshot.name, snapshotJson: jsonValue(snapshot), capturedAt, capturedByUserId: actorId(req),
       } });
+      const historicalRows = (rows: { id: string; at: Date }[]) => JSON.stringify(
+        rows.map(row => ({ id: row.id, snapshot: jsonValue(snapshotAt(row.at)) })),
+      );
+      const detachedAt = new Date();
       if (entityType === 'POSITION') {
         const [assignments, applications, requests, capacityChanges] = await Promise.all([
           tx.hrEmploymentAssignment.findMany({ where: { positionId: entity.id }, select: { id: true, effectiveFrom: true } }),
@@ -1113,14 +1119,34 @@ router.delete('/foundation/:entityType/:id/permanent', requireFoundationPermanen
           tx.hrRecruitmentRequest.findMany({ where: { positionId: entity.id }, select: { id: true, effectiveFrom: true } }),
           tx.hrPositionCapacityChange.findMany({ where: { positionId: entity.id }, select: { id: true, effectiveAt: true } }),
         ]);
-        for (const row of assignments) await tx.hrEmploymentAssignment.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.effectiveFrom)) } });
-        for (const row of applications) await tx.hrJobApplication.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.createdAt)) } });
-        for (const row of requests) await tx.hrRecruitmentRequest.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.effectiveFrom)) } });
-        for (const row of capacityChanges) await tx.hrPositionCapacityChange.update({ where: { id: row.id }, data: { positionId: null, positionSnapshot: jsonValue(snapshotAt(row.effectiveAt)) } });
+        if (assignments.length) await tx.$executeRaw`
+          UPDATE hr_employment_assignments AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(assignments.map(row => ({ id: row.id, at: row.effectiveFrom })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
+        if (applications.length) await tx.$executeRaw`
+          UPDATE hr_job_applications AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(applications.map(row => ({ id: row.id, at: row.createdAt })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
+        if (requests.length) await tx.$executeRaw`
+          UPDATE hr_recruitment_requests AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(requests.map(row => ({ id: row.id, at: row.effectiveFrom })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
+        if (capacityChanges.length) await tx.$executeRaw`
+          UPDATE hr_position_capacity_changes AS target
+          SET "positionId" = NULL, "positionSnapshot" = evidence.snapshot
+          FROM jsonb_to_recordset(${historicalRows(capacityChanges.map(row => ({ id: row.id, at: row.effectiveAt })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
         await tx.hrRecruitmentEvaluationPositionEligibility.deleteMany({ where: { positionId: entity.id } });
       } else if (entityType === 'ORGANIZATIONAL_UNIT') {
         const assignments = await tx.hrEmploymentAssignment.findMany({ where: { organizationalUnitId: entity.id }, select: { id: true, effectiveFrom: true } });
-        for (const row of assignments) await tx.hrEmploymentAssignment.update({ where: { id: row.id }, data: { organizationalUnitId: null, organizationalUnitSnapshot: jsonValue(snapshotAt(row.effectiveFrom)) } });
+        if (assignments.length) await tx.$executeRaw`
+          UPDATE hr_employment_assignments AS target
+          SET "organizationalUnitId" = NULL, "organizationalUnitSnapshot" = evidence.snapshot, "updatedAt" = ${detachedAt}
+          FROM jsonb_to_recordset(${historicalRows(assignments.map(row => ({ id: row.id, at: row.effectiveFrom })))}::jsonb) AS evidence(id text, snapshot jsonb)
+          WHERE target.id = evidence.id`;
       }
       await tx.hrFoundationLifecycleVersion.deleteMany({ where: { entityType, entityId: entity.id } });
       await releaseFoundationCodeOccurrence(tx, {
@@ -2443,24 +2469,43 @@ router.post('/migration/apply', adminAccess, async (req: WorkspaceRequest, res) 
     if (baseline > new Date()) throw new Error('تاریخ مبنای مهاجرت نمی‌تواند در آینده باشد.');
     const departmentIds = Array.isArray(req.body.confirmedDepartmentIds) ? req.body.confirmedDepartmentIds.map(textValue) : [];
     const result = await prisma.$transaction(async (tx) => {
-      let unitsCreated = 0;
-      for (const departmentId of departmentIds) {
-        const department = await tx.department.findUnique({ where: { id: departmentId } }); if (!department) continue;
-        const existing = await tx.hrOrganizationalUnit.findUnique({ where: { legacyDepartmentId: department.id } });
-        if (!existing) {
-          await tx.hrOrganizationalUnit.create({ data: { code: `LEGACY-${department.id.slice(-8).toUpperCase()}`, name: department.namePersian || department.name, type: 'DEPARTMENT', legacyDepartmentId: department.id, isActive: department.isActive, createdBy: actorId(req) } });
-          unitsCreated += 1;
-        }
-      }
+      const [departments, existingUnits] = await Promise.all([
+        tx.department.findMany({ where: { id: { in: departmentIds } } }),
+        tx.hrOrganizationalUnit.findMany({ where: { legacyDepartmentId: { in: departmentIds } }, select: { legacyDepartmentId: true } }),
+      ]);
+      const migratedDepartments = new Set(existingUnits.map(unit => unit.legacyDepartmentId));
+      const units = departments.filter(department => !migratedDepartments.has(department.id)).map(department => ({
+        code: `LEGACY-${department.id.slice(-8).toUpperCase()}`, name: department.namePersian || department.name,
+        type: 'DEPARTMENT' as const, legacyDepartmentId: department.id, isActive: department.isActive, createdBy: actorId(req),
+      }));
+      const unitsCreated = units.length ? (await tx.hrOrganizationalUnit.createMany({ data: units })).count : 0;
       const personnel = await tx.personnel.findMany({ where: { isActive: true }, select: { id: true } });
-      let relationshipsCreated = 0;
+      const personnelIds = personnel.map(person => person.id);
+      const [reconciliations, existingRelationships] = await Promise.all([
+        tx.hrReconciliationRecord.findMany({
+          where: { sourceType: 'PERSONNEL', sourceId: { in: personnelIds } },
+          select: { id: true, sourceId: true, attentionFlags: { where: { flagCode: 'POSSIBLE_DUPLICATE_IDENTITY', isActive: true }, select: { flagCode: true } } },
+        }),
+        tx.hrEmploymentRelationship.findMany({
+          where: { OR: [
+            { sourceSystem: 'LEGACY_PERSONNEL', sourceId: { in: personnelIds } },
+            { personnelId: { in: personnelIds }, ...overlaps(baseline, null) },
+          ] },
+          select: { sourceSystem: true, sourceId: true, personnelId: true, effectiveFrom: true, effectiveTo: true },
+        }),
+      ]);
+      const reconciliationByPerson = new Map(reconciliations.map(record => [record.sourceId, record]));
+      const migratedPeople = new Set(existingRelationships.filter(row => row.sourceSystem === 'LEGACY_PERSONNEL').map(row => row.sourceId));
+      const effectiveEnd = overlaps(baseline, null).effectiveFrom.lte;
+      const activeRelationships = new Set(existingRelationships
+        .filter(row => row.effectiveFrom <= effectiveEnd && (!row.effectiveTo || row.effectiveTo >= baseline))
+        .map(row => row.personnelId));
+      const relationships: Prisma.HrEmploymentRelationshipCreateManyInput[] = [];
       let relationshipsSkipped = 0;
       let relationshipsBlocked = 0;
+      const migratedAt = new Date();
       for (const person of personnel) {
-        const reconciliation = await tx.hrReconciliationRecord.findUnique({
-          where: { sourceType_sourceId: { sourceType: 'PERSONNEL', sourceId: person.id } },
-          select: { id: true, attentionFlags: { where: { flagCode: 'POSSIBLE_DUPLICATE_IDENTITY', isActive: true }, select: { flagCode: true } } },
-        });
+        const reconciliation = reconciliationByPerson.get(person.id);
         if (reconciliation) {
           try {
             assertAutomatedHrMigrationOperationAllowed({
@@ -2472,15 +2517,14 @@ router.post('/migration/apply', adminAccess, async (req: WorkspaceRequest, res) 
             continue;
           }
         }
-        const existing = await tx.hrEmploymentRelationship.findUnique({ where: { sourceSystem_sourceId: { sourceSystem: 'LEGACY_PERSONNEL', sourceId: person.id } } });
-        const currentRelationship = await tx.hrEmploymentRelationship.findFirst({ where: { personnelId: person.id, ...overlaps(baseline, null) } });
-        if (!existing && !currentRelationship) {
-          await tx.hrEmploymentRelationship.create({ data: { personnelId: person.id, status: 'ACTIVE', effectiveFrom: baseline, startDateVerified: false, sourceSystem: 'LEGACY_PERSONNEL', sourceId: person.id, migratedAt: new Date(), createdBy: actorId(req) } });
-          relationshipsCreated += 1;
+        if (!migratedPeople.has(person.id) && !activeRelationships.has(person.id)) {
+          relationships.push({ personnelId: person.id, status: 'ACTIVE', effectiveFrom: baseline, startDateVerified: false,
+            sourceSystem: 'LEGACY_PERSONNEL', sourceId: person.id, migratedAt, createdBy: actorId(req) });
         } else {
           relationshipsSkipped += 1;
         }
       }
+      const relationshipsCreated = relationships.length ? (await tx.hrEmploymentRelationship.createMany({ data: relationships })).count : 0;
       return { unitsCreated, relationshipsCreated, relationshipsSkipped, relationshipsBlocked };
     });
     res.json({ success: true, data: result, message: 'مهاجرت کنترل‌شده انجام شد؛ موارد فاقد تخصیص اصلی همچنان برای تکمیل HR علامت‌گذاری می‌شوند.' });

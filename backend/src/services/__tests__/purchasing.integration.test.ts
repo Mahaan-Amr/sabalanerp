@@ -508,4 +508,54 @@ async function execute() {
   } catch (error) { if (error !== rollback) throw error; }
   console.log(`Purchasing integration: ${checks} checks passed; transaction rolled back.`);
 }
-void execute().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => database.$disconnect());
+async function freshInquiryWithBusyAllocationGraph() {
+  let release!: () => void;
+  const finished = new Promise<void>(resolve => { release = resolve; });
+  let acquired!: () => void;
+  const locked = new Promise<void>(resolve => { acquired = resolve; });
+  const allocationTransaction = database.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sabalan-purchasing-v1'))`;
+    acquired();
+    await finished;
+  }, { timeout: 20_000 });
+  try {
+    await Promise.race([locked, allocationTransaction]);
+    await assert.rejects(database.$transaction(async tx => {
+      const creator = await tx.user.findFirstOrThrow({ where: { role: 'ADMIN', isActive: true } });
+      const token = randomUUID();
+      const owner = await tx.user.create({ data: {
+        username: `qa-inquiry-owner-${token}`, email: `qa-inquiry-owner-${token}@example.invalid`,
+        firstName: 'آزمایش', lastName: 'خرید', password: 'unused', role: 'MANAGER',
+      } });
+      const input = {
+        reason: 'stock',
+        ownerId: owner.id,
+        lines: Array.from({ length: 100 }, (_, index) => ({ stone: `سنگ ${index}`, unit: 'تن', quantity: '1' })),
+      };
+      const receipt = await run(tx, creator, token, 'INQUIRY_START', input) as { id: string };
+      assert.deepEqual(await run(tx, creator, token, 'INQUIRY_START', input), receipt);
+      const group = await document(tx, receipt.id);
+      const lines = await tx.purchasingDocument.findMany({ where: { parentId: group.id }, orderBy: { number: 'asc' } });
+      assert.equal(lines.length, 100);
+      assert.equal(new Set(lines.map(line => line.number)).size, 100);
+      assert.deepEqual(group.data.lineIds, lines.map(line => line.id));
+      const ids = lines.map(line => line.id);
+      assert.equal(await tx.purchasingEvent.count({ where: { documentId: { in: ids }, previousHash: null, action: 'CREATED' } }), 100);
+      const duties = await tx.crossWorkspaceDuty.findMany({
+        where: { sourceType: 'PURCHASING_INQUIRY', sourceId: { in: ids }, currentAssigneeUserId: owner.id },
+        select: { id: true },
+      });
+      const dutyIds = duties.map(duty => duty.id);
+      assert.equal(dutyIds.length, 100);
+      assert.equal(await tx.crossWorkspaceDutyAssignmentHistory.count({ where: { dutyId: { in: dutyIds }, sequence: 1, assignedUserId: owner.id } }), 100);
+      assert.equal(await tx.crossWorkspaceDutyAuditVersion.count({ where: { dutyId: { in: dutyIds }, version: 1, eventCode: 'ASSIGNED' } }), 100);
+      throw rollback;
+    }, { timeout: 15_000 }), error => error === rollback);
+  } finally {
+    release();
+    await allocationTransaction;
+  }
+}
+
+void execute().then(freshInquiryWithBusyAllocationGraph)
+  .catch(error => { console.error(error); process.exitCode = 1; }).finally(() => database.$disconnect());

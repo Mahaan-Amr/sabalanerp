@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { recordCustomerActivityCategory } from '../../customerActivityCategory';
+import { lockPartnerProfiles, lockPartnerUsers } from '../authorization/locks';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { DuplicateCustomerMatchSchema, PartnerCommandSchema, canonicalHash, partnerError,
   type DuplicateCustomerMatch, type PartnerActionV2, type PermissionContext, type Result } from '@sabalanerp/partner-sales-contracts';
@@ -26,14 +27,24 @@ const displayName = (customer: { firstName: string; lastName: string; companyNam
 const personType = (customerType: string): 'NATURAL' | 'LEGAL' =>
   ['Company', 'Government', 'Legal', 'حقوقی', 'دولتی'].includes(customerType) ? 'LEGAL' : 'NATURAL';
 
-async function currentProfile(tx: Prisma.TransactionClient, actorId: string, mutation: boolean) {
-  await tx.$queryRaw`SELECT id FROM users WHERE id = ${actorId} FOR UPDATE`;
+async function currentProfile(tx: Prisma.TransactionClient, actorId: string, mutation: boolean, customerId?: string) {
+  const binding = await tx.partnerProfile.findUnique({ where: { userId: actorId }, select: { id: true } });
+  if (!binding) return null;
+  const customer = customerId ? await tx.crmCustomer.findUnique({ where: { id: customerId },
+    select: { partnerOwnerProfileId: true, ownerUserId: true } }) : null;
+  await lockPartnerProfiles(tx, [binding.id, customer?.partnerOwnerProfileId]);
+  if (customerId) await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${customerId} FOR UPDATE`;
+  await lockPartnerUsers(tx, [actorId, customer?.ownerUserId]);
   const actor = await tx.user.findUnique({ where: { id: actorId }, select: { isActive: true,
     partnerProfile: { select: { id: true, userId: true, state: true, revision: true } } } });
   const profile = actor?.partnerProfile;
-  if (!actor?.isActive || !profile || profile.state === 'PENDING' ||
+  if (!actor?.isActive || profile?.id !== binding.id || profile.state === 'PENDING' ||
       (mutation && profile.state !== 'ACTIVE')) return null;
-  await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${profile.id} FOR UPDATE`;
+  if (customerId) {
+    const locked = await tx.crmCustomer.findUnique({ where: { id: customerId },
+      select: { partnerOwnerProfileId: true, ownerUserId: true } });
+    if (locked?.ownerUserId !== customer?.ownerUserId || locked?.partnerOwnerProfileId !== customer?.partnerOwnerProfileId) return null;
+  }
   return profile;
 }
 
@@ -680,7 +691,11 @@ export function createPartnerCrmService(dependencies: { database: PrismaClient; 
       if (!parsed.success || !await validatePayloadHash(parsed.data)) return { ok: false as const, error: partnerError('INVALID_PAYLOAD') };
       const command = parsed.data, operation = 'PARTNER_CUSTOMER_TRANSFER_REQUEST';
       return database.$transaction(async tx => {
-        const profile = await currentProfile(tx, dependencies.actorId, true);
+        const matchedCustomer = await tx.partnerDuplicateCustomerMatch.findFirst({
+          where: { id: command.matchReference, requesterProfile: { userId: dependencies.actorId } },
+          select: { customerId: true },
+        });
+        const profile = await currentProfile(tx, dependencies.actorId, true, matchedCustomer?.customerId);
         if (!profile) return { ok: false as const, error: partnerError('NOT_FOUND') };
         const replay = await priorOutcome(tx, dependencies.actorId, operation, command.matchReference,
           command.idempotencyKey, command.payloadHash); if (replay) return replay;
@@ -689,10 +704,10 @@ export function createPartnerCrmService(dependencies: { database: PrismaClient; 
         await tx.$queryRaw`SELECT id FROM partner_duplicate_customer_matches WHERE id = ${command.matchReference} FOR UPDATE`;
         const match = await tx.partnerDuplicateCustomerMatch.findUnique({ where: { id: command.matchReference } });
         const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
-        if (!match || match.requesterProfileId !== profile.id || match.expiresAt <= clock.now) {
+        if (!match || match.customerId !== matchedCustomer?.customerId ||
+            match.requesterProfileId !== profile.id || match.expiresAt <= clock.now) {
           return { ok: false as const, error: partnerError('NOT_FOUND') };
         }
-        await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${match.customerId} FOR UPDATE`;
         const customer = await tx.crmCustomer.findUnique({ where: { id: match.customerId }, select: { id: true,
           partnerOwnerProfileId: true, ownerUserId: true, isActive: true } });
         if (!customer?.isActive || !customer.ownerUserId ||

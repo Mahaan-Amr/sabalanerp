@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PrismaClient, Prisma } from '@prisma/client';
@@ -1162,6 +1163,46 @@ test('deferred pair guard keeps rejecting missing stone bindings even with a ser
     await assert.rejects(()=>tx.$executeRawUnsafe('SET CONSTRAINTS partner_exact_pair IMMEDIATE'),/no row binding/);
     await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT missing_stone_binding');
     await tx.$executeRawUnsafe('RELEASE SAVEPOINT missing_stone_binding');
+  });
+});
+
+test('deferred service pairing matches reordered frozen economies and rejects mismatched identities and quantities', async () => {
+  const migration = readFileSync(path.resolve(__dirname,
+    '../../../prisma/migrations/20261129122000_partner_service_pair_identity_join/migration.sql'), 'utf8');
+  await fixture(async (tx, ids) => {
+    await tx.$executeRawUnsafe(migration);
+    const graph = parseCanonicalProductGraph({ ...graphFor('unused'), rows: [], catalogSnapshots: [] });
+    const retail = Array.from({ length: 400 }, (_, index) => ({
+      productRowId: `service-${index}`, productType: 'service', quantity: '2.5', unit: 'meter', retailUnitPrice: '150',
+    }));
+    const wholesale = retail.map(({ productRowId, productType, quantity, unit }) => ({
+      productRowId, productType, quantity, unit, wholesaleUnitPrice: '100', configurationHash,
+    })).reverse();
+    for (const scenario of ['reordered', 'wrong-quantity', 'duplicate-id'] as const) {
+      await tx.$executeRaw`SAVEPOINT service_pair_scenario`;
+      try {
+        const caseId = `${ids.caseId}-${scenario}`;
+        await tx.partnerSaleCase.create({ data: { id: caseId, caseNumber: caseId, profileId: ids.profileId,
+          customerId: ids.customerId, headRevision: 1, integrityHash: configurationHash, state: 'DRAFT',
+          pricingState: 'READY_TO_FINALIZE' } });
+        const products = wholesale.map((product, index) => index !== 0 ? product : {
+          ...product,
+          ...(scenario === 'wrong-quantity' ? { quantity: '3' } : {}),
+          ...(scenario === 'duplicate-id' ? { productRowId: wholesale[1].productRowId } : {}),
+        });
+        await tx.partnerCaseRevision.create({ data: { caseId, revision: 1, integrityHash: configurationHash,
+          graphHash: configurationHash, graph: JSON.parse(JSON.stringify(graph)), partySnapshots: {},
+          wholesaleEnvelope: { status: 'PRICED', products }, retailEnvelope: { products: retail },
+          paymentEvidence: {}, customerContent: {}, internalProjection: {}, customerProjection: {},
+          actorId: ids.partnerId, commandId: caseId } });
+        const check = () => tx.$executeRaw`SET CONSTRAINTS partner_exact_pair IMMEDIATE`;
+        if (scenario === 'reordered') await check();
+        else await assert.rejects(check, scenario === 'wrong-quantity' ? /valid catalog rate evidence/ : /match unique frozen economics/);
+      } finally {
+        await tx.$executeRaw`ROLLBACK TO SAVEPOINT service_pair_scenario`;
+        await tx.$executeRaw`RELEASE SAVEPOINT service_pair_scenario`;
+      }
+    }
   });
 });
 

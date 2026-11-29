@@ -61,6 +61,29 @@ async function run() {
     assert.equal(afterRejectedSave.totalAmount?.toString(), edited.totalAmount?.toString());
     const graph = await tx.salesContractProductGraphState.findUnique({ where: { contractId: created.id } });
     assert.equal((graph?.graph as any).rows[0].commercial.legacySnapshot.meta.isLayer, false);
+    const originalDelivery = await tx.delivery.findFirstOrThrow({ where: { contractId: created.id }, include: { products: true } });
+    const originalPayment = await tx.payment.create({ data: { contractId: created.id, paymentMethod: 'CASH', totalAmount: 1,
+      currency: 'تومان', installments: { create: { installmentNumber: 1, amount: 1, dueDate: new Date('2026-10-01') } } },
+      include: { installments: true } });
+    const items = await tx.contractItem.findMany({ where: { contractId: created.id } });
+    const relations = {
+      items: items.map(item => ({ ...item, quantity: Number(item.quantity), unitPrice: Number(item.unitPrice), totalPrice: Number(item.totalPrice),
+        mandatoryPercentage: item.mandatoryPercentage == null ? null : Number(item.mandatoryPercentage),
+        originalTotalPrice: item.originalTotalPrice == null ? null : Number(item.originalTotalPrice) })),
+      deliveries: [{ ...originalDelivery, deliveryDate: originalDelivery.deliveryDate.toISOString(),
+        products: originalDelivery.products.map(row => ({ ...row, quantity: Number(row.quantity) })) }],
+      payments: [{ ...originalPayment, totalAmount: Number(originalPayment.totalAmount),
+        paymentDate: undefined, handoverDate: undefined }],
+    };
+    await updateContract(created.id, { _relations: relations }, reference.createdBy, client);
+    assert.equal(await tx.deliveryProduct.count({ where: { id: originalDelivery.products[0].id } }), 1);
+    assert.equal(await tx.paymentInstallment.count({ where: { id: originalPayment.installments[0].id } }), 1);
+    await updateContract(created.id, { _relations: {
+      ...relations, deliveries: relations.deliveries.map(row => ({ ...row, deliveryAddress: 'Changed address' })),
+    } }, reference.createdBy, client);
+    assert.equal(await tx.delivery.count({ where: { contractId: created.id, deliveryAddress: 'Changed address' } }), 1);
+    assert.equal(await tx.delivery.count({ where: { id: originalDelivery.id } }), 0);
+    assert.equal(await tx.paymentInstallment.count({ where: { id: originalPayment.installments[0].id } }), 1);
     const financialCountBefore = await tx.accountingFinancialRecord.count({ where: { contractId: created.id } });
     assert.equal(financialCountBefore, 0);
     const explicitlyReenteredData = structuredClone(staleDiscountData);

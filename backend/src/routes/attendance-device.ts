@@ -7,39 +7,91 @@ import { timingSafeEqual } from 'node:crypto';
 import { parseSecurityBusinessDate, securityDateKeyFromInstant } from '../utils/securityBusinessDate';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, protect } from '../middleware/auth';
+import { databaseWriteFailure, measureWriteLock, observeInteractiveWrite, reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { attendanceCapabilities, attendanceDeviceManage, attendanceDeviceReview, attendanceDeviceView } from '../middleware/attendanceDeviceAccess';
-import { AttendanceDeviceError, confirmIntervals, deviceAudit, ingestPunch, lockAttendance, newTerminalToken, requireReason, resolvePunch, tokenHash, validatePunch, reviewFingerprint, isReviewHandoverRequired, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../services/attendanceDevice';
+import { AttendanceDeviceError, confirmIntervals, deviceAudit, ingestPunches, lockAttendance, newTerminalToken, requireReason, resolvePunch, tokenHash, validatePunch, reviewFingerprint, isReviewHandoverRequired, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../services/attendanceDevice';
 
 import { previewAttendanceCorrection, applyAttendanceCorrection, confirmUnknownExit } from '../services/attendanceCorrection';
 
 const router = express.Router();
-const run = (handler: (req: AuthRequest, db: Prisma.TransactionClient) => Promise<unknown>) => async (req: AuthRequest, res: Response) => {
+const attendanceTransaction = <T>(handler: (db: Prisma.TransactionClient) => Promise<T>, deadline?: number) => {
+  const remaining = deadline === undefined ? 30_000 : Math.floor(deadline - performance.now());
+  if (remaining < 250) throw new AttendanceDeviceError('دریافت موقتاً در انتظار است؛ دوباره تلاش کنید.', 503);
+  return observeInteractiveWrite<T>(work => prisma.$transaction(work, {
+    isolationLevel: 'Serializable', timeout: remaining, ...(deadline === undefined ? {} : { maxWait: Math.min(1_000, remaining) }),
+  }), async db => {
+    if (deadline !== undefined) {
+      const lockBudget = Math.max(1, Math.min(2_000, Math.floor(deadline - performance.now())));
+      await db.$executeRaw`SELECT set_config('lock_timeout', ${lockBudget + 'ms'}, true)`;
+    }
+    await measureWriteLock(() => lockAttendance(db));
+    return handler(db);
+  });
+};
+
+const respond = (handler: (req: AuthRequest, res: Response) => Promise<unknown>) => async (req: AuthRequest, res: Response) => {
   try {
-    const data = await prisma.$transaction(async db => { await lockAttendance(db); return handler(req, db); }, { isolationLevel: 'Serializable', timeout: 30000 });
-    res.json({ success: true, data });
+    const data = await handler(req, res);
+    if (!res.destroyed) res.json({ success: true, data });
   } catch (e) {
+    if (res.destroyed) return;
+    reportWriteRequestFailure(res, e);
+    const failure = databaseWriteFailure(e);
+    if (failure === 'P2028' || failure === 'P2024' || failure === '55P03' || failure === '57014') {
+      res.status(503).json({ success: false, error: 'دریافت موقتاً در انتظار است؛ دوباره تلاش کنید.' });
+      return;
+    }
     const status = e instanceof AttendanceDeviceError ? e.status : e instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(e.code) ? 409 : 400;
     res.status(status).json({ success: false, error: e instanceof AttendanceDeviceError ? e.message : status === 409 ? 'اطلاعات هم‌زمان تغییر کرد؛ دوباره تلاش کنید.' : 'عملیات حضور و غیاب انجام نشد.' });
   }
 };
+const run = (handler: (req: AuthRequest, db: Prisma.TransactionClient) => Promise<unknown>) =>
+  respond(req => attendanceTransaction(db => handler(req, db)));
 const safeTerminal = <T extends { tokenHash: string }>(terminal: T) => { const { tokenHash: _secret, ...safe } = terminal; return safe; };
 
 // No browser session is accepted as a machine credential. Scope is one terminal.
-router.post('/connector/:terminalId/punches', run(async (req, db) => {
+router.post('/connector/:terminalId/punches', respond(async (req, res) => {
+  const deadline = performance.now() + 8_000;
   const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
-  const terminal = await db.attendanceTerminal.findUnique({ where: { id: req.params.terminalId } });
-  if (!token || !terminal || !timingSafeEqual(Buffer.from(tokenHash(token)), Buffer.from(terminal.tokenHash))) throw new AttendanceDeviceError('اعتبار دریافت‌کننده معتبر نیست.', 401);
-  if (!Array.isArray(req.body.punches) || req.body.punches.length > 100) throw new AttendanceDeviceError('حداکثر ۱۰۰ رویداد در هر درخواست مجاز است.');
+  if (!token) throw new AttendanceDeviceError('اعتبار دریافت‌کننده معتبر نیست.', 401);
+  const credential = Buffer.from(tokenHash(token));
+  const punches = req.body.punches;
   const now = new Date();
-  req.body.punches.forEach((p: any) => validatePunch(p, now, 300000));
   let clockAllowed = true;
-  try { await recordDeviceClockSample(db, terminal.id, terminal.createdBy, req.body.clockSample, now); }
-  catch (error) { if (!(error instanceof AttendanceDeviceError)) throw error; clockAllowed = false; }
+  let sorted: Parameters<typeof ingestPunches>[2] = [];
+  const accepted: Awaited<ReturnType<typeof ingestPunches>> = [];
+  let mode: string | undefined;
 
-  const result: Awaited<ReturnType<typeof ingestPunch>>[] = [];
-  for (const punch of [...req.body.punches].sort((a, b) => new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime())) result.push(await ingestPunch(db, terminal.id, punch, now, clockAllowed));
-  await db.attendanceTerminal.update({ where: { id: terminal.id }, data: { lastSeenAt: now, ...(req.body.readOk === true ? { lastReadAt: now } : {}), ...(result.length ? { lastReceivedAt: now } : {}), lastError: req.body.readOk === true ? null : 'خواندن دستگاه تأیید نشده است' } });
-  return { accepted: result.map(p => ({ eventKey: p.eventKey, status: p.status })), mode: terminal.mode };
+  // Legacy connectors remove their local queue only after a complete acknowledgement.
+  // Durable chunks allow a replay of the original request to finish remaining work.
+  const chunkSize = 20;
+  for (let offset = 0; offset === 0 || offset < sorted.length; offset += chunkSize) {
+    if (req.aborted || res.destroyed) return;
+    const result = await attendanceTransaction(async db => {
+      const terminal = await db.attendanceTerminal.findUnique({ where: { id: req.params.terminalId } });
+      if (!terminal || !timingSafeEqual(credential, Buffer.from(terminal.tokenHash))) {
+        throw new AttendanceDeviceError('اعتبار دریافت‌کننده معتبر نیست.', 401);
+      }
+      if (offset === 0) {
+        if (!Array.isArray(punches) || punches.length > 100) throw new AttendanceDeviceError('حداکثر ۱۰۰ رویداد در هر درخواست مجاز است.');
+        punches.forEach(punch => validatePunch(punch, now, 300000));
+        sorted = [...punches].sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+        try { await recordDeviceClockSample(db, terminal.id, terminal.createdBy, req.body.clockSample, now); }
+        catch (error) { if (!(error instanceof AttendanceDeviceError)) throw error; clockAllowed = false; }
+      }
+      const batch = await ingestPunches(db, terminal, sorted.slice(offset, offset + chunkSize), now, clockAllowed);
+      if (offset === 0) await db.attendanceTerminal.update({
+        where: { id: terminal.id },
+        data: { lastSeenAt: now, ...(req.body.readOk === true ? { lastReadAt: now } : {}),
+          ...(batch.length ? { lastReceivedAt: now } : {}),
+          lastError: req.body.readOk === true ? null : 'خواندن دستگاه تأیید نشده است' },
+      });
+      return { batch, mode: terminal.mode };
+    }, deadline);
+    accepted.push(...result.batch.map(({ eventKey, status }) => ({ eventKey, status })));
+    mode = result.mode;
+  }
+  return { accepted, mode };
 }));
 router.get('/summary', protect, attendanceDeviceView, async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');

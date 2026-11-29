@@ -321,19 +321,21 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       const status = input.action === 'REJECT' ? 'REJECTED' as const : 'RETURNED' as const;
       await tx.accountingDispatchCandidate.update({ where: { id: candidate.id }, data: { status, dispositionAt: at, dispositionBy: input.actorId, dispositionReason: input.reason } });
       await tx.accountingDispatchWorkItem.update({ where: { candidateId: candidate.id }, data: { status: 'COMPLETED', completedAt: at } });
-      for (const line of candidate.allocationRevision.lines) {
-        const evidence = { id: `${candidate.id}:${line.id}`, ...shipmentSourceForAllocationLine(line),
+      const released = candidate.allocationRevision.lines.map(line => {
+        const source = shipmentSourceForAllocationLine(line);
+        const evidence = { id: `${candidate.id}:${line.id}`, ...source,
           productRowId: line.productRowId, unit: line.unit,
           kind: 'ALLOCATION_RELEASED' as const, quantity: exactQuantityText(line.quantity), effectiveAt: at.toISOString(),
           recordedAt: at.toISOString(), sourceType: 'ACCOUNTING_CANDIDATE_DISPOSITION', sourceId: `${candidate.id}:${line.id}`,
           sourceVersion: 1, integrityHash: '', metadata: { revisionId: candidate.allocationRevisionId,
             candidateId: candidate.id, revisionLineId: line.id } };
         evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
-        await tx.shipmentQuantityEvidence.create({ data: { ...shipmentSourceForAllocationLine(line),
+        return { ...source,
           productRowId: evidence.productRowId, unit: evidence.unit, kind: evidence.kind, quantity: line.quantity,
           effectiveAt: at, recordedAt: at, sourceType: evidence.sourceType, sourceId: evidence.sourceId, sourceVersion: 1,
-          integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) } });
-      }
+          integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) };
+      });
+      if (released.length) await tx.shipmentQuantityEvidence.createMany({ data: released });
       await refreshProjectionContracts(tx, candidate.allocationRevision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
       const result = { candidateId: candidate.id, status, waybill: null };

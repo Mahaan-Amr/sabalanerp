@@ -110,14 +110,24 @@ try {
     }
     if (-not $queueDurable) { Start-Sleep -Milliseconds 1000; continue }
     try {
-      # Empty batches are authenticated heartbeats. Persist before sending and after ACK.
-      $batch = @($pending.ToArray() | Select-Object -First 100)
-      $body = @{ punches = $batch; readOk = $readOk }
-      if ($clockSample -and ([DateTime]::UtcNow-$clockReadAt).TotalSeconds -lt 90) { $body.clockSample = $clockSample }
-      $payload = $body | ConvertTo-Json -Depth 5 -Compress
-      $result = Invoke-RestMethod -Uri ($settings.ErpUrl.TrimEnd('/') + '/api/attendance-device/connector/' + $settings.TerminalId + '/punches') -Method Post -ContentType 'application/json' -Headers @{ Authorization = 'Bearer ' + $settings.Token } -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -TimeoutSec 10
-      if (-not $result.success -or @($result.data.accepted).Count -ne $batch.Count) { throw 'Batch not fully acknowledged.' }
-      if ($batch.Count -gt 0) { $pending.RemoveRange(0,$batch.Count); Save-Queue }
+      if ($pending.Count -gt 1) {
+        $ordered = @($pending.ToArray() | Sort-Object { ([DateTimeOffset]$_.occurredAt).UtcTicks })
+        $pending.Clear()
+        $pending.AddRange($ordered)
+      }
+      # Drain at most 100 scans before reading the device again, acknowledging at most 20 at a time.
+      # Empty batches are authenticated heartbeats. Persist before sending and after each ACK.
+      for ($sent = 0; $sent -lt 5; $sent++) {
+        $batchSize = [Math]::Min(20, $pending.Count)
+        $batch = @($pending.GetRange(0, $batchSize).ToArray())
+        $body = @{ punches = $batch; readOk = $readOk }
+        if ($clockSample -and ([DateTime]::UtcNow-$clockReadAt).TotalSeconds -lt 90) { $body.clockSample = $clockSample }
+        $payload = $body | ConvertTo-Json -Depth 5 -Compress
+        $result = Invoke-RestMethod -Uri ($settings.ErpUrl.TrimEnd('/') + '/api/attendance-device/connector/' + $settings.TerminalId + '/punches') -Method Post -ContentType 'application/json' -Headers @{ Authorization = 'Bearer ' + $settings.Token } -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -TimeoutSec 10
+        if (-not $result.success -or @($result.data.accepted).Count -ne $batch.Count) { throw 'Batch not fully acknowledged.' }
+        if ($batch.Count -gt 0) { $pending.RemoveRange(0,$batch.Count); Save-Queue }
+        if ($pending.Count -eq 0) { break }
+      }
     } catch { Write-Warning 'ERP delivery unavailable; queue retained for retry.' }
     Start-Sleep -Milliseconds 1000
   }

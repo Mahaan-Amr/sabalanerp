@@ -1,4 +1,4 @@
-import { Prisma, AttendanceRestAssignment } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { parseSecurityBusinessDate, securityDateKey, securityDateKeyFromInstant } from '../utils/securityBusinessDate';
 
 export const restEffectiveDate = (value: unknown, now = new Date()) => {
@@ -26,11 +26,23 @@ export async function assignRestPolicy(db: Prisma.TransactionClient, input: { ef
   const people = await db.personnel.findMany({ where: { id: { in: personnelIds }, isActive: true }, select: { id: true } });
   if (people.length !== personnelIds.length) throw new Error('یک یا چند پرونده پرسنلی فعال در دسترس نیست.');
   if (await db.attendanceRestAssignment.count({ where: { personnelId: { in: personnelIds }, effectiveFrom } })) throw new Error('برای یک یا چند نفر در این تاریخ تخصیص ثبت شده است؛ تاریخ تازه‌ای انتخاب کنید.');
-  const rows: AttendanceRestAssignment[] = [];
-  for (const personnelId of personnelIds) {
-    const row = await db.attendanceRestAssignment.create({ data: { personnelId, effectiveFrom, hasRest: input.hasRest, reason, createdBy: actorId } });
-    await db.hrPersonnelAudit.create({ data: { personnelId, actorUserId: actorId, eventType: 'ATTENDANCE_REST_ASSIGNED', sourceCategory: 'WORK_SCHEDULE', reason, payloadJson: { assignmentId: row.id, effectiveDate: securityDateKey(effectiveFrom), hasRest: row.hasRest } } });
-    rows.push(row);
-  }
+  const hasRest = input.hasRest;
+  await db.attendanceRestAssignment.createMany({
+    data: personnelIds.map(personnelId => ({ personnelId, effectiveFrom, hasRest, reason, createdBy: actorId })),
+  });
+  const saved = await db.attendanceRestAssignment.findMany({ where: { personnelId: { in: personnelIds }, effectiveFrom } });
+  const byPerson = new Map(saved.map(row => [row.personnelId, row]));
+  const rows = personnelIds.map(personnelId => {
+    const row = byPerson.get(personnelId);
+    if (!row) throw new Error('ثبت تخصیص استراحت به‌طور کامل انجام نشد.');
+    return row;
+  });
+  await db.hrPersonnelAudit.createMany({
+    data: rows.map(row => ({
+      personnelId: row.personnelId, actorUserId: actorId, eventType: 'ATTENDANCE_REST_ASSIGNED',
+      sourceCategory: 'WORK_SCHEDULE', reason,
+      payloadJson: { assignmentId: row.id, effectiveDate: securityDateKey(effectiveFrom), hasRest: row.hasRest },
+    })),
+  });
   return rows;
 }

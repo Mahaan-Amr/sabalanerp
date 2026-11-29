@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Response } from 'express';
-import { createSupportDurableUpload, prepareSupportTicketStorage, assertSupportStoredArtifact } from '../services/supportFileRuntime';
+import { createSupportDurableUpload, prepareSupportTicketStorage, assertSupportStoredArtifact, verifySupportStoredArtifact } from '../services/supportFileRuntime';
 import { lockSupportTicket, lockSupportStoredFile } from '../services/supportTicketStorage';
 import { body, validationResult } from 'express-validator';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -562,14 +562,20 @@ router.post(
       workspace: reportedWorkspace,
     });
     const referenceCode = `SUP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const verifiedAttachments: { attachment: StagedAttachment; recheck: () => Promise<void> }[] = [];
+    for (const attachment of validStagedAttachments) {
+      if (attachment.expiresAt < Date.now()) throw Error('SUPPORT_STAGED_ARTIFACT_EXPIRED');
+      const recheck = await verifySupportStoredArtifact(attachment.storageName, attachment.sha256, attachment.size);
+      verifiedAttachments.push({ attachment, recheck });
+    }
     const ticket = await prisma.$transaction(async (tx) => {
       // The janitor uses these same locks and re-reads SQL references afterward.
       for (const storageName of [...new Set(validStagedAttachments.map(item => item.storageName))].sort()) {
         await lockSupportStoredFile(tx, storageName);
       }
-      for (const attachment of validStagedAttachments) {
+      for (const { attachment, recheck } of verifiedAttachments) {
         if (attachment.expiresAt < Date.now()) throw Error('SUPPORT_STAGED_ARTIFACT_EXPIRED');
-        await assertSupportStoredArtifact(attachment.storageName, attachment.sha256, attachment.size);
+        await recheck();
       }
       const created = await tx.supportTicket.create({
         data: {

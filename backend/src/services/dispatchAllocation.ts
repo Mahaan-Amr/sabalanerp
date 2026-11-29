@@ -338,67 +338,71 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
 }) => {
   const revision = await tx.logisticsAllocationRevision.create({ data: input.revisionData });
   if (input.afterRevisionCreated) await input.afterRevisionCreated(revision);
-  const pricedLines: Array<{
-    allocationRevisionLineId: string; contractId: string; contractItemId: string;
-    productRowId: string; quantity: string; unit: string;
-  }> = [];
-  const partnerPricedLines: PartnerPricedRevisionLine[] = [];
-  for (const line of input.rows) {
+  const revisionLines = input.rows.map(line => {
+    const data = { revisionId: revision.id, productRowId: line.productRowId,
+      quantity: line.quantity, unit: line.unit };
     if ('sourceKind' in line) {
       const lineSnapshot = stableValue({ revisionId: revision.id, sourceKind: line.sourceKind,
         owner: { caseId: line.partnerCaseId, revision: line.partnerCaseRevision, integrityHash: line.partnerIntegrityHash },
         deliveryId: line.partnerDeliveryId, lineageId: line.partnerLineageId, productRowId: line.productRowId,
         quantity: exactQuantityText(line.quantity), unit: line.unit, snapshot: line.snapshot });
-      const revisionLine = await tx.logisticsAllocationRevisionLine.create({ data: { revisionId: revision.id,
-        sourceKind: 'PARTNER_CASE', sourceContractId: null, sourceContractItemId: null, productId: null,
+      return { line, data: { ...data, sourceKind: 'PARTNER_CASE' as const,
+        sourceContractId: null, sourceContractItemId: null, productId: null,
         partnerCaseId: line.partnerCaseId, partnerCaseRevision: line.partnerCaseRevision,
         partnerIntegrityHash: line.partnerIntegrityHash, partnerDeliveryId: line.partnerDeliveryId,
-        partnerLineageId: line.partnerLineageId, productRowId: line.productRowId,
-        quantity: line.quantity, unit: line.unit, snapshot: json(line.snapshot), integrityHash: digest(lineSnapshot) } });
-      partnerPricedLines.push({ sourceKind: 'PARTNER_CASE', caseId: line.partnerCaseId,
-        internalRecordId: String(input.revisionData.partnerInternalRecordId), allocationRevisionLineId: revisionLine.id,
-        productRowId: line.productRowId, quantity: exactQuantityText(line.quantity), unit: line.unit });
-      const evidence = { id: revisionLine.id, sourceKind: 'PARTNER_CASE' as const, contractId: null, contractItemId: null,
-        partnerCaseId: line.partnerCaseId, partnerLineageId: line.partnerLineageId,
-        partnerCaseRevision: line.partnerCaseRevision, partnerIntegrityHash: line.partnerIntegrityHash,
-        productRowId: line.productRowId, unit: line.unit, kind: 'ALLOCATION_FINALIZED' as const,
-        quantity: exactQuantityText(line.quantity), effectiveAt: input.finalizedAt.toISOString(), recordedAt: input.finalizedAt.toISOString(),
-        sourceType: 'PARTNER_LOGISTICS_ALLOCATION_REVISION', sourceId: revisionLine.id, sourceVersion: 1,
-        integrityHash: '', metadata: { loadingId: input.revisionData.loadingId, revisionId: revision.id,
-          deliveryId: line.partnerDeliveryId } };
-      evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
-      await tx.shipmentQuantityEvidence.create({ data: { sourceKind: 'PARTNER_CASE', contractId: null, contractItemId: null,
-        partnerCaseId: line.partnerCaseId, partnerLineageId: line.partnerLineageId,
-        partnerCaseRevision: line.partnerCaseRevision, partnerIntegrityHash: line.partnerIntegrityHash,
-        productRowId: line.productRowId, unit: line.unit, kind: evidence.kind, quantity: line.quantity,
-        effectiveAt: input.finalizedAt, recordedAt: input.finalizedAt, sourceType: evidence.sourceType,
-        sourceId: evidence.sourceId, sourceVersion: 1, integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) } });
-      continue;
+        partnerLineageId: line.partnerLineageId, snapshot: json(line.snapshot), integrityHash: digest(lineSnapshot) } };
     }
     const lineSnapshot = stableValue({ revisionId: revision.id, contractId: line.sourceContractId,
       contractItemId: line.sourceContractItemId, productRowId: line.productRowId, productId: line.productId,
       quantity: exactQuantityText(line.quantity), unit: line.unit, snapshot: line.snapshot });
-    const revisionLine = await tx.logisticsAllocationRevisionLine.create({ data: {
-      revisionId: revision.id, sourceContractId: line.sourceContractId, sourceContractItemId: line.sourceContractItemId,
-      productRowId: line.productRowId, productId: line.productId, quantity: line.quantity, unit: line.unit,
-      snapshot: json(line.snapshot || {}), integrityHash: digest(lineSnapshot),
-    } });
-    pricedLines.push({ allocationRevisionLineId: revisionLine.id, contractId: line.sourceContractId,
-      contractItemId: line.sourceContractItemId, productRowId: line.productRowId,
-      quantity: exactQuantityText(line.quantity), unit: line.unit });
-    const evidence = { id: revisionLine.id, contractId: line.sourceContractId, contractItemId: line.sourceContractItemId,
-      productRowId: line.productRowId, unit: line.unit, kind: 'ALLOCATION_FINALIZED' as const,
-      quantity: exactQuantityText(line.quantity), effectiveAt: input.finalizedAt.toISOString(), recordedAt: input.finalizedAt.toISOString(),
-      sourceType: 'LOGISTICS_ALLOCATION_REVISION', sourceId: revisionLine.id, sourceVersion: 1, integrityHash: '',
-      metadata: { loadingId: input.revisionData.loadingId, revisionId: revision.id,
-        loadingLineId: input.loadingLines.get(line.sourceContractItemId) || null } };
-    evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
-    await tx.shipmentQuantityEvidence.create({ data: { contractId: evidence.contractId,
-      contractItemId: evidence.contractItemId, productRowId: evidence.productRowId, unit: evidence.unit,
-      kind: evidence.kind, quantity: line.quantity, effectiveAt: input.finalizedAt, recordedAt: input.finalizedAt,
-      sourceType: evidence.sourceType, sourceId: evidence.sourceId, sourceVersion: 1,
-      integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) } });
-  }
+    return { line, data: { ...data, sourceContractId: line.sourceContractId,
+      sourceContractItemId: line.sourceContractItemId, productId: line.productId,
+      snapshot: json(line.snapshot || {}), integrityHash: digest(lineSnapshot) } };
+  });
+  const inserted = revisionLines.length ? await tx.logisticsAllocationRevisionLine.createManyAndReturn({
+    data: revisionLines.map(({ data }) => data), select: { id: true, integrityHash: true },
+  }) : [];
+  const lineIds = new Map(inserted.map(row => [row.integrityHash, row.id]));
+  const pricedLines: Array<{
+    allocationRevisionLineId: string; contractId: string; contractItemId: string;
+    productRowId: string; quantity: string; unit: string;
+  }> = [];
+  const partnerPricedLines: PartnerPricedRevisionLine[] = [];
+  const shipmentEvidence = revisionLines.map(({ line, data }): Prisma.ShipmentQuantityEvidenceCreateManyInput => {
+    const revisionLineId = lineIds.get(data.integrityHash);
+    if (!revisionLineId) throw new Error('Shipment evidence is missing its allocation revision line');
+    const quantity = exactQuantityText(line.quantity);
+    const evidenceBase = {
+      id: revisionLineId, productRowId: line.productRowId, unit: line.unit, kind: 'ALLOCATION_FINALIZED' as const,
+      quantity, effectiveAt: input.finalizedAt.toISOString(), recordedAt: input.finalizedAt.toISOString(),
+      sourceId: revisionLineId, sourceVersion: 1, integrityHash: '',
+    };
+    const writeBase = {
+      productRowId: line.productRowId, unit: line.unit, kind: evidenceBase.kind, quantity: line.quantity,
+      effectiveAt: input.finalizedAt, recordedAt: input.finalizedAt, sourceId: revisionLineId, sourceVersion: 1,
+    };
+    if ('sourceKind' in line) {
+      partnerPricedLines.push({ sourceKind: 'PARTNER_CASE', caseId: line.partnerCaseId,
+        internalRecordId: String(input.revisionData.partnerInternalRecordId), allocationRevisionLineId: revisionLineId,
+        productRowId: line.productRowId, quantity, unit: line.unit });
+      const source = { sourceKind: 'PARTNER_CASE' as const, contractId: null, contractItemId: null,
+        partnerCaseId: line.partnerCaseId, partnerLineageId: line.partnerLineageId,
+        partnerCaseRevision: line.partnerCaseRevision, partnerIntegrityHash: line.partnerIntegrityHash };
+      const sourceType = 'PARTNER_LOGISTICS_ALLOCATION_REVISION';
+      const metadata = { loadingId: input.revisionData.loadingId, revisionId: revision.id, deliveryId: line.partnerDeliveryId };
+      return { ...writeBase, ...source, sourceType, metadata: json(metadata),
+        integrityHash: shipmentQuantityEvidenceIntegrityHash({ ...evidenceBase, ...source, sourceType, metadata }) };
+    }
+    pricedLines.push({ allocationRevisionLineId: revisionLineId, contractId: line.sourceContractId,
+      contractItemId: line.sourceContractItemId, productRowId: line.productRowId, quantity, unit: line.unit });
+    const source = { contractId: line.sourceContractId, contractItemId: line.sourceContractItemId };
+    const sourceType = 'LOGISTICS_ALLOCATION_REVISION';
+    const metadata = { loadingId: input.revisionData.loadingId, revisionId: revision.id,
+      loadingLineId: input.loadingLines.get(line.sourceContractItemId) || null };
+    return { ...writeBase, ...source, sourceType, metadata: json(metadata),
+      integrityHash: shipmentQuantityEvidenceIntegrityHash({ ...evidenceBase, ...source, sourceType, metadata }) };
+  });
+  if (shipmentEvidence.length) await tx.shipmentQuantityEvidence.createMany({ data: shipmentEvidence });
   let pricingBinding: PricingBindingResult;
   if (input.partnerPricing) {
     const pricing = input.partnerPricing;
@@ -1147,19 +1151,20 @@ export const createSuccessorAllocationRevision = async (prisma: Database, input:
       stalePricingTransfer, documentPath: pricingBinding.path, pricingVersionIds: pricingBinding.pricingVersionIds,
       pricedEventIntegrityHashes: pricingBinding.eventIntegrityHashes }),
     afterRevisionCreated: stalePricingTransfer ? async (revision) => {
-      for (const line of predecessorLines) {
+      const released = predecessorLines.map(line => {
         const release = { id: `${revision.id}:${line.id}`, contractId: line.sourceContractId,
           contractItemId: line.sourceContractItemId, productRowId: line.productRowId, unit: line.unit,
           kind: 'ALLOCATION_RELEASED' as const, quantity: exactQuantityText(line.quantity), effectiveAt: now.toISOString(),
           recordedAt: now.toISOString(), sourceType: 'STALE_ALLOCATION_SUCCESSOR', sourceId: `${revision.id}:${line.id}`,
           sourceVersion: 1, integrityHash: '', metadata: { predecessorRevisionId: predecessor.id, successorRevisionId: revision.id } };
         release.integrityHash = shipmentQuantityEvidenceIntegrityHash(release);
-        await tx.shipmentQuantityEvidence.create({ data: { contractId: release.contractId,
+        return { contractId: release.contractId,
           contractItemId: release.contractItemId, productRowId: release.productRowId, unit: release.unit,
           kind: release.kind, quantity: line.quantity, effectiveAt: now, recordedAt: now,
           sourceType: release.sourceType, sourceId: release.sourceId, sourceVersion: 1,
-          integrityHash: release.integrityHash, metadata: json(release.metadata) } });
-      }
+          integrityHash: release.integrityHash, metadata: json(release.metadata) };
+      });
+      if (released.length) await tx.shipmentQuantityEvidence.createMany({ data: released });
     } : undefined,
   });
   await refreshProjectionContracts(tx, [
@@ -1533,7 +1538,7 @@ export const decideAccountingDispatchCandidate = async (prisma: Database, input:
   } });
   await tx.accountingDispatchWorkItem.update({ where: { candidateId: candidate.id }, data: { status: 'COMPLETED', completedAt: now } });
   if (input.action !== 'ACCEPT') {
-    for (const line of candidate.allocationRevision.lines) {
+    const released = candidate.allocationRevision.lines.map(line => {
       const source = line.sourceKind === 'PARTNER_CASE' && line.partnerCaseId && line.partnerLineageId &&
         line.partnerCaseRevision && line.partnerIntegrityHash && line.sourceContractId === null && line.sourceContractItemId === null
         ? { sourceKind: 'PARTNER_CASE' as const, contractId: null, contractItemId: null,
@@ -1549,13 +1554,12 @@ export const decideAccountingDispatchCandidate = async (prisma: Database, input:
         integrityHash: '', metadata: { revisionId: candidate.allocationRevisionId, candidateId: candidate.id, revisionLineId: line.id },
       };
       evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
-      await tx.shipmentQuantityEvidence.create({ data: {
-        contractId: evidence.contractId, contractItemId: evidence.contractItemId, productRowId: evidence.productRowId,
+      return { ...source, productRowId: evidence.productRowId,
         unit: evidence.unit, kind: evidence.kind, quantity: line.quantity, effectiveAt: now, recordedAt: now,
         sourceType: evidence.sourceType, sourceId: evidence.sourceId, sourceVersion: 1,
-        integrityHash: evidence.integrityHash, metadata: json(evidence.metadata),
-      } });
-    }
+        integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) };
+    });
+    if (released.length) await tx.shipmentQuantityEvidence.createMany({ data: released });
     await refreshProjectionContracts(tx, candidate.allocationRevision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
       .map(ordinaryAllocationLine).map(line => line.sourceContractId));
   }

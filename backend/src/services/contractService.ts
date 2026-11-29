@@ -611,6 +611,21 @@ export class ContractItemSynchronizationError extends Error {
   }
 }
 
+/** Match equal rows by value, including repeated identical terms. */
+function matchContractRelations<Stored extends { id: string }, Incoming>(
+  stored: Stored[], incoming: Incoming[], keyOf: (row: Stored | Incoming) => string,
+) {
+  const remaining = new Map<string, string[]>();
+  for (const row of stored) {
+    const key = keyOf(row);
+    const ids = remaining.get(key);
+    if (ids) ids.push(row.id);
+    else remaining.set(key, [row.id]);
+  }
+  const create = incoming.filter(row => !remaining.get(keyOf(row))?.pop());
+  return { create, remove: [...remaining.values()].flat() };
+}
+
 const toDecimalNumber = (value: unknown, fallback = 0): number => {
   const parsed = parseFloat(String(value ?? ''));
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -669,6 +684,39 @@ const contractItemWriteData = (
   stairPartType: item.stairPartType || null,
 });
 
+type ContractItemWriteData = ReturnType<typeof contractItemWriteData>;
+
+async function updateChangedContractItems(
+  tx: Prisma.TransactionClient, items: { id: string; data: ContractItemWriteData }[],
+) {
+  for (let offset = 0; offset < items.length; offset += 500) {
+    const batch = items.slice(offset, offset + 500);
+    if (batch.length === 1) {
+      await tx.contractItem.update({ where: { id: batch[0].id }, data: batch[0].data });
+      continue;
+    }
+    const values = batch.map(({ id, data }) => Prisma.sql`(
+      ${id}::text, ${data.productId}::text, ${data.productType}::text,
+      ${data.quantity}::numeric, ${data.unitPrice}::numeric, ${data.totalPrice}::numeric,
+      ${data.description}::text, ${data.isMandatory}::boolean, ${data.mandatoryPercentage}::numeric,
+      ${data.originalTotalPrice}::numeric, ${data.stairSystemId}::text, ${data.stairPartType}::text
+    )`);
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "contract_items" AS item
+      SET "productId" = batch.product_id, "productType" = batch.product_type,
+          "quantity" = batch.quantity, "unitPrice" = batch.unit_price, "totalPrice" = batch.total_price,
+          "description" = batch.description, "isMandatory" = batch.is_mandatory,
+          "mandatoryPercentage" = batch.mandatory_percentage, "originalTotalPrice" = batch.original_total_price,
+          "stairSystemId" = batch.stair_system_id, "stairPartType" = batch.stair_part_type, "updatedAt" = ${new Date()}
+      FROM (VALUES ${Prisma.join(values)}) AS batch(
+        id, product_id, product_type, quantity, unit_price, total_price, description,
+        is_mandatory, mandatory_percentage, original_total_price, stair_system_id, stair_part_type
+      )
+      WHERE item.id = batch.id
+    `);
+  }
+}
+
 export const synchronizeContractItems = async (
   tx: Prisma.TransactionClient,
   contractId: string,
@@ -700,6 +748,9 @@ export const synchronizeContractItems = async (
     where: { contractId },
     select: {
       id: true, productRowId: true, retiredAt: true,
+      productId: true, productType: true, quantity: true, unitPrice: true, totalPrice: true,
+      description: true, isMandatory: true, mandatoryPercentage: true, originalTotalPrice: true,
+      stairSystemId: true, stairPartType: true,
       _count: { select: { logisticsLoadingLines: true, logisticsLoadingDriverAllocations: true, logisticsLoadingCorrections: true } },
       shipmentQuantityEvidence: { select: { kind: true } },
     },
@@ -708,6 +759,8 @@ export const synchronizeContractItems = async (
     existingItems.flatMap(item => item.productRowId ? [[item.productRowId, item] as const] : []),
   );
 
+  const changed: { id: string; data: ContractItemWriteData }[] = [];
+  const added: Prisma.ContractItemCreateManyInput[] = [];
   for (const item of items) {
     const productRowId = item.productRowId!.trim();
     const existing = existingByProductRowId.get(productRowId);
@@ -721,11 +774,21 @@ export const synchronizeContractItems = async (
     }
     const data = contractItemWriteData({ ...item, productRowId }, calculationPolicy);
     if (existing) {
-      await tx.contractItem.update({ where: { id: existing.id }, data });
+      if ((Object.keys(data) as (keyof ContractItemWriteData)[]).some(field => {
+        const current = existing[field];
+        const next = data[field];
+        return current instanceof Prisma.Decimal
+          ? next == null || !current.eq(field === 'mandatoryPercentage'
+            ? new Prisma.Decimal(String(next)).toDecimalPlaces(2)
+            : String(next))
+          : current !== next;
+      })) changed.push({ id: existing.id, data });
     } else {
-      await tx.contractItem.create({ data: { contractId, ...data } });
+      added.push({ contractId, ...data });
     }
   }
+  await updateChangedContractItems(tx, changed);
+  if (added.length) await tx.contractItem.createMany({ data: added });
 
   const retainedProductRowIds = new Set(productRowIds);
   for (const existing of existingItems) {
@@ -1089,7 +1152,7 @@ export async function updateContract(
   const relations = data._relations;
 
   // Update contract and relation snapshots atomically.
-  const updatedContract = await client.$transaction(async (tx) => {
+  const saveEdit = (data: UpdateContractData) => client.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`
       SELECT "id" FROM "sales_contracts" WHERE "id" = ${contractId} FOR UPDATE
     `);
@@ -1215,18 +1278,6 @@ export async function updateContract(
       ...productSemanticRepair.evidence
     ];
     if (relations) {
-      await tx.deliveryProduct.deleteMany({
-        where: {
-          delivery: { contractId }
-        }
-      });
-      await tx.delivery.deleteMany({ where: { contractId } });
-      await tx.paymentInstallment.deleteMany({
-        where: {
-          payment: { contractId }
-        }
-      });
-      await tx.payment.deleteMany({ where: { contractId } });
       await synchronizeContractItems(tx, contractId, relations.items || [], calculationPolicy,
         transactionCorrection && !transactionContract.partnerKind
           ? { correctionId: transactionCorrection.id, retiredAt: new Date(), actorId: userId,
@@ -1235,47 +1286,69 @@ export async function updateContract(
             reason: transactionCorrection.accountantNote || 'Approved accounting contract correction' }
           : undefined);
 
-      for (const delivery of relations.deliveries || []) {
-        await tx.delivery.create({
-          data: {
-            contractId,
-            deliveryDate: toNullableDate(delivery.deliveryDate) || new Date(),
-            deliveryAddress: delivery.deliveryAddress || '',
-            driver: delivery.driver || null,
-            vehicle: delivery.vehicle || null,
-            notes: delivery.notes || null,
-            products: {
-              create: (delivery.products || []).map((product) => ({
-                productId: product.productId,
-                productRowId: product.productRowId || null,
-                quantity: persistContractQuantityAtPolicyScale(product.quantity, calculationPolicy),
-                notes: product.notes || null
-              }))
-            }
-          }
-        });
+      const [savedDeliveries, savedPayments] = await Promise.all([
+        tx.delivery.findMany({ where: { contractId }, include: { products: true }, orderBy: { id: 'asc' } }),
+        tx.payment.findMany({ where: { contractId }, orderBy: { id: 'asc' } }),
+      ]);
+      const deliveryKey = (delivery: typeof savedDeliveries[number] | typeof deliveries[number]) => JSON.stringify([
+        delivery.deliveryDate, delivery.deliveryAddress, delivery.driver, delivery.vehicle, delivery.notes,
+        delivery.products.map(product => JSON.stringify([
+          product.productId, product.productRowId, product.quantity.toString(), product.notes,
+        ])).sort(),
+      ]);
+      const deliveries = (relations.deliveries || []).map(delivery => ({
+        deliveryDate: toNullableDate(delivery.deliveryDate) || new Date(),
+        deliveryAddress: delivery.deliveryAddress || '',
+        driver: delivery.driver || null,
+        vehicle: delivery.vehicle || null,
+        notes: delivery.notes || null,
+        products: (delivery.products || []).map(product => ({
+          productId: product.productId,
+          productRowId: product.productRowId || null,
+          quantity: persistContractQuantityAtPolicyScale(product.quantity, calculationPolicy),
+          notes: product.notes || null,
+        })),
+      }));
+      const deliveryChanges = matchContractRelations(savedDeliveries, deliveries, deliveryKey);
+      if (deliveryChanges.remove.length) {
+        await tx.deliveryProduct.deleteMany({ where: { deliveryId: { in: deliveryChanges.remove } } });
+        await tx.delivery.deleteMany({ where: { id: { in: deliveryChanges.remove } } });
+      }
+      if (deliveryChanges.create.length) {
+        const parents = deliveryChanges.create.map(({ products, ...delivery }) => ({
+          row: { ...delivery, id: randomUUID(), contractId }, products,
+        }));
+        await tx.delivery.createMany({ data: parents.map(parent => parent.row) });
+        const products = parents.flatMap(parent => parent.products.map(product => ({ ...product, deliveryId: parent.row.id })));
+        if (products.length) await tx.deliveryProduct.createMany({ data: products });
       }
 
-      if (relations.payments?.length) {
-        for (const payment of relations.payments) {
-          await tx.payment.create({
-            data: {
-              contractId,
-              paymentMethod: payment.paymentMethod,
-              totalAmount: toDecimalNumber(payment.totalAmount),
-              currency: payment.currency || 'تومان',
-              status: payment.status || 'PENDING',
-              paymentDate: toNullableDate(payment.paymentDate),
-              checkNumber: payment.checkNumber || null,
-              checkOwnerName: payment.checkOwnerName || null,
-              handoverDate: toNullableDate(payment.handoverDate),
-              cashType: payment.cashType || null,
-              nationalCode: payment.nationalCode || null,
-              notes: payment.notes || null
-            }
-          });
-        }
+      const payments = (relations.payments || []).map(payment => ({
+        paymentMethod: payment.paymentMethod,
+        totalAmount: new Prisma.Decimal(toDecimalNumber(payment.totalAmount)).toDecimalPlaces(2),
+        currency: payment.currency || 'تومان',
+        status: payment.status || 'PENDING',
+        paymentDate: toNullableDate(payment.paymentDate),
+        checkNumber: payment.checkNumber || null,
+        checkOwnerName: payment.checkOwnerName || null,
+        handoverDate: toNullableDate(payment.handoverDate),
+        cashType: payment.cashType || null,
+        nationalCode: payment.nationalCode || null,
+        notes: payment.notes || null,
+      }));
+      const paymentKey = (payment: typeof payments[number] | typeof savedPayments[number]) => JSON.stringify([
+        payment.paymentMethod, payment.totalAmount.toString(), payment.currency, payment.status,
+        payment.paymentDate, payment.checkNumber, payment.checkOwnerName, payment.handoverDate,
+        payment.cashType, payment.nationalCode, payment.notes,
+      ]);
+      const paymentChanges = matchContractRelations(savedPayments, payments, paymentKey);
+      if (paymentChanges.remove.length) {
+        await tx.paymentInstallment.deleteMany({ where: { paymentId: { in: paymentChanges.remove } } });
+        await tx.payment.deleteMany({ where: { id: { in: paymentChanges.remove } } });
       }
+      if (paymentChanges.create.length) await tx.payment.createMany({
+        data: paymentChanges.create.map(payment => ({ ...payment, contractId })),
+      });
     }
 
     if (transactionCorrection && transactionContract.partnerKind) {
@@ -1421,7 +1494,15 @@ export async function updateContract(
     return persistedContract;
   }, CONTRACT_SAVE_TRANSACTION_OPTIONS);
 
-  return updatedContract;
+  try {
+    return await saveEdit({ ...data });
+  } catch (error) {
+    // Separate contracts can still touch the same dashboard buckets in different
+    // statements. The full edit can be retried after PostgreSQL rolls it back.
+    if (!isOrdinaryCommercialFlow(contract) || !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+      !(error.code === 'P2034' || error.code === 'P2010' && error.meta?.code === '40P01')) throw error;
+    return saveEdit({ ...data });
+  }
 }
 
 /**

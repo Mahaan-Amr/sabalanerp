@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { constants, mkdirSync } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { Request, RequestHandler } from 'express';
 import { RuntimeWorkBoundary } from './runtimeWorkBoundary';
@@ -81,27 +82,49 @@ export function createSupportDurableUpload(options: Parameters<typeof createDura
     discardUnreferenced: (request, file) => file ? original(request).discardUnreferenced(request, file) : Promise.resolve('ABSENT'),
   };
 }
-export async function assertSupportStoredArtifact(name: string, sha256: string, size: number) {
+const sameStagedFile = (verified: BigIntStats, current: BigIntStats) =>
+  current.isFile() && current.dev === verified.dev && current.ino === verified.ino
+  && current.size === verified.size && current.mtimeNs === verified.mtimeNs && current.ctimeNs === verified.ctimeNs;
+
+/** Verify bytes before opening the ticket transaction. Recheck identity under the janitor lock. */
+export async function verifySupportStoredArtifact(name: string, sha256: string, size: number) {
   const bound = owner(), key = storageKey(name), target = path.join(supportTicketStorageDirectory(), key);
-  let bytes: Buffer;
   if (bound) {
     const read = await bound.files.readSettledDigest(key, 25 * 1024 * 1024);
     if (!read.head || read.head.operation !== 'PUT' || read.byteLength !== size || read.sha256 !== sha256) {
       throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
     }
-    return;
-  } else {
-    const handle = await fs.open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const before = await handle.stat(), named = await fs.lstat(target);
-      if (!before.isFile() || !named.isFile() || before.ino !== named.ino || before.size > 25 * 1024 * 1024) throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
-      bytes = await handle.readFile();
-      const after = await handle.stat(), current = await fs.lstat(target);
-      if (after.ino !== before.ino || after.size !== before.size || after.mtimeMs !== before.mtimeMs
-        || current.ino !== before.ino || current.dev !== before.dev) throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
-    } finally { await handle.close(); }
+    const version = read.head.versionSha256;
+    return async () => {
+      const current = await bound.files.inspect(key);
+      if (current?.versionSha256 !== version) throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
+    };
   }
-  if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256) throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
+  const handle = await fs.open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!sameStagedFile(before, await fs.lstat(target, { bigint: true }))
+      || before.size !== BigInt(size) || before.size > 25n * 1024n * 1024n) {
+      throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
+    }
+    const bytes = await handle.readFile();
+    if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256
+      || !sameStagedFile(before, await handle.stat({ bigint: true }))) {
+      throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
+    }
+    const recheck = async () => {
+      const current = await fs.lstat(target, { bigint: true });
+      if (!sameStagedFile(before, current)) throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
+    };
+    await recheck();
+    return recheck;
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function assertSupportStoredArtifact(name: string, sha256: string, size: number) {
+  await verifySupportStoredArtifact(name, sha256, size);
 }
 /** Live deletion only. Immutable content/deletion ancestry and independent backups remain recoverable. */
 export async function removeSupportStoredFile(name: string): Promise<boolean> {

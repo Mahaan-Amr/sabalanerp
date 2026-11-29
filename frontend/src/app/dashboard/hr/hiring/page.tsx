@@ -273,6 +273,8 @@ export default function HiringCasesPage() {
       const delivery = response.data.data.invitationDelivery;
       if (delivery?.status === "SENT") {
         setCreateOutcome({ kind: "success", title: `پرونده ${createdCandidate.firstName} ${createdCandidate.lastName} ساخته شد و پیامک دعوت با موفقیت ارسال شد.${delivery.debugOtp ? ` کد محیط آزمایشی: ${delivery.debugOtp}` : ""}` });
+      } else if (delivery?.status === "QUEUED") {
+        setCreateOutcome({ kind: "success", title: "پرونده و برنامه ارزیابی ثبت شد. پیامک دعوت در صف ارسال است." });
       } else if (delivery?.status === "FAILED") {
         setCreateOutcome({ kind: "error", title: `پرونده و برنامه ارزیابی ثبت شد، اما ارسال پیامک ناموفق بود. از داخل پرونده دوباره ارسال کنید.${delivery.error ? ` ${delivery.error}` : ""}` });
       } else if (delivery?.status === "UNKNOWN") {

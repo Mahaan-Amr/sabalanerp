@@ -6,6 +6,7 @@ import { partnerCardContactSchema, partnerCardProjectSchema, customerCardVersion
 import { readManagedCrmOperations } from './crmOperationAuthority';
 import { CustomerManagementError } from './crmCustomerManagement';
 import { createAuditedPartnerAuthorization } from './partnerSales/authorization/audited';
+import { lockPartnerProfiles, lockPartnerUsers } from './partnerSales/authorization/locks';
 import { PartnerReportingService } from './partnerSales/reporting/service';
 import { createPrismaPartnerReportingSource, createPrismaPartnerReportExportStore } from './partnerSales/reporting/prisma';
 
@@ -103,13 +104,15 @@ export async function mutatePartnerCustomerCrm(tx: Prisma.TransactionClient, act
   if ((input.operation !== 'create' && !input.id) || (input.operation === 'create' && input.id)) throw new CustomerManagementError(400, 'INVALID_CRM_COMMAND', 'شناسه عملیات نامعتبر است.');
   const initial = await tx.crmCustomer.findUnique({ where: { id: customerId }, select: { partnerOwnerProfileId: true } });
   if (!initial?.partnerOwnerProfileId) throw new CustomerManagementError(404, 'CUSTOMER_NOT_FOUND', 'مشتری یافت نشد.');
-  await tx.$queryRaw`SELECT id FROM users WHERE id = ${actorId} FOR UPDATE`;
-  await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${initial.partnerOwnerProfileId} FOR UPDATE`;
+  await lockPartnerProfiles(tx, [initial.partnerOwnerProfileId]);
   await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${customerId} FOR UPDATE`;
+  const binding = await tx.crmCustomer.findUnique({ where: { id: customerId },
+    select: { cardDeletedAt: true, ownerUserId: true, partnerOwnerProfileId: true } });
+  if (!binding || binding.cardDeletedAt || binding.partnerOwnerProfileId !== initial.partnerOwnerProfileId) throw new CustomerManagementError(409, 'CUSTOMER_CARD_STALE', 'مالکیت یا وضعیت مشتری تغییر کرده است.');
+  await lockPartnerUsers(tx, [actorId, binding.ownerUserId]);
   await authorize(tx, actorId, customerId, 'CUSTOMER_WRITE');
   if (!await (await customerOperations(tx, actorId, customerId)).has(`crm_${input.resource}_${input.operation}`)) throw new CustomerManagementError(403, 'CRM_OPERATION_FORBIDDEN', 'مجوز این عملیات فعال نیست.');
   const customer = await tx.crmCustomer.findUniqueOrThrow({ where: { id: customerId }, include });
-  if (customer.cardDeletedAt || customer.partnerOwnerProfileId !== initial.partnerOwnerProfileId) throw new CustomerManagementError(409, 'CUSTOMER_CARD_STALE', 'مالکیت یا وضعیت مشتری تغییر کرده است.');
   if (input.expectedRevision !== customer.partnerRevision || input.expectedCrmVersion !== version(customer)) throw new CustomerManagementError(409, 'CUSTOMER_CARD_STALE', 'اطلاعات همزمان تغییر کرده است؛ اطلاعات را دوباره دریافت کنید.');
   const existing = (input.resource === 'project_addresses' ? customer.projectAddresses : input.resource === 'contacts' ? customer.contacts : customer.leads).find(row => row.id === input.id);
   if (input.operation !== 'create' && (!existing || ('isActive' in existing && !existing.isActive))) throw new CustomerManagementError(404, 'CRM_CHILD_NOT_FOUND', 'رکورد متعلق به این مشتری نیست یا حذف شده است.');

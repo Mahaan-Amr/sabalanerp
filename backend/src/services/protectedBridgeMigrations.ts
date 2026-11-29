@@ -43,6 +43,10 @@ const sepidarChequeBatchName = '20261127120000_sepidar_cheque_batch_admission';
 const projectReturnInvoicePdfName = '20261129090000_project_return_invoice_pdf';
 const dashboardInvoiceLineBatchName = '20261129120000_accounting_dashboard_invoice_line_insert_batch';
 const dashboardContractChildBatchName = '20261129121000_accounting_dashboard_contract_child_insert_batch';
+const dashboardContractChildUpdateDeleteName = '20261129122000_accounting_dashboard_contract_child_update_delete_batch';
+const partnerServicePairIdentityName = '20261129122000_partner_service_pair_identity_join';
+const performanceRetentionScheduleName = '20261129123000_performance_retention_assessment_schedule';
+const queueHiringInvitationSmsName = '20261129123000_queue_hiring_invitation_sms';
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
   'sepidar_customer_opening_register_manifest', 'sepidar_customer_opening_runtime_admitted',
@@ -59,6 +63,14 @@ const nextReleaseCatalog = {
     tables: ['contract_items', 'payments', 'payment_installments', 'accounting_dashboard_change_versions'],
     functions: ['mark_accounting_dashboard_contract_child_inserts', 'mark_accounting_dashboard_installment_inserts'],
   },
+  [dashboardContractChildUpdateDeleteName]: {
+    tables: ['contract_items', 'payments', 'payment_installments', 'accounting_dashboard_change_versions'],
+    functions: ['accounting_dashboard_contract_child_owner', 'mark_accounting_dashboard_contract_child_updates',
+      'mark_accounting_dashboard_contract_child_deletes'],
+  },
+  [partnerServicePairIdentityName]: { tables: [], functions: ['partner_check_pair'] },
+  [performanceRetentionScheduleName]: { tables: ['performance_retention_assessment_schedule'], functions: [] },
+  [queueHiringInvitationSmsName]: { tables: ['hr_candidate_sms_attempts'], functions: [] },
   [sepidarChequeRuntimeName]: { tables: ['accounting_sepidar_opening_cheques'], functions: [] },
   [sepidarChequeBatchName]: { tables: sepidarChequeBatchTables, functions: sepidarChequeBatchFunctions },
   [neutralNormalSideName]: { tables: [], functions: [] },
@@ -239,10 +251,14 @@ const currentRelease = {
   [projectReturnInvoicePdfName]: ['b356bff6c02634336a037d6a5347ed6bf00567947ff55e77df5c0c17446089fa', 1],
   [dashboardInvoiceLineBatchName]: ['36a546a005749b03713965e8db4ab813310a23cd4d3f6e2ab69e98fa0626a497', 2],
   [dashboardContractChildBatchName]: ['eca95f5733e8ff5fb3a9dab53a85f7a6aeba8591949e43e71ad041dc6827af21', 3],
+  [dashboardContractChildUpdateDeleteName]: ['ef99bda07f903dee4abcfa82638954b282022fcdcf587891a794a2ae327b2c28', 7],
+  [partnerServicePairIdentityName]: ['463dfc050f817e7a8dafec117dbc44c916ced05c3ee84b56a2637db63caac052', 1],
+  [performanceRetentionScheduleName]: ['34f66a225dbfa203ec2494568fc31369e77a184bc25aa70d2c83930c32412244', 4],
+  [queueHiringInvitationSmsName]: ['6cfc22e5c557b30b4f2245dc4ff1f650c1c7d61bc57126e216a3895b156062d8', 2],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

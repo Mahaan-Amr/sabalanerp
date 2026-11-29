@@ -884,7 +884,15 @@ const getPolicyContent = async <T extends PerformancePolicyContent>(
 
 type AcceptedResultPayload = { exactScore: string; measurementTo?: string; trace?: unknown };
 
+const currentEmploymentJoin = Prisma.sql`
+  JOIN hr_employment_relationships e ON e.id = s."employmentRelationshipId"
+    AND e.status IN ('ACTIVE', 'SUSPENDED')`;
+
 const listCurrentPerformanceSubjects = async (tx: Prisma.TransactionClient, subjectIds?: string[]) => {
+  if (subjectIds) return tx.$queryRaw<Array<{ id: string; personnelId: string | null }>>`
+    SELECT s.id, s."personnelId" FROM performance_subjects s ${currentEmploymentJoin}
+    WHERE s."identityDetachedAt" IS NULL AND s.id = ANY(${subjectIds})
+    ORDER BY s.id`;
   const relationships = await tx.hrEmploymentRelationship.findMany({
     where: { status: { in: ['ACTIVE', 'SUSPENDED'] } },
     select: { id: true, personnelId: true },
@@ -893,7 +901,6 @@ const listCurrentPerformanceSubjects = async (tx: Prisma.TransactionClient, subj
     where: {
       employmentRelationshipId: { in: relationships.map(({ id }) => id) },
       identityDetachedAt: null,
-      ...(subjectIds ? { id: { in: subjectIds } } : {}),
     },
     select: { id: true, personnelId: true },
     orderBy: { id: 'asc' },
@@ -1591,25 +1598,41 @@ const recomputeAllProjections = async (tx: Prisma.TransactionClient, input: {
 
 export const recomputePerformanceProjectionsInTransaction = recomputeAllProjections;
 
+const projectionReconciliationLimit = 20;
+
+function findProjectionReconciliationCandidates(client: Prisma.TransactionClient, subjectIds?: readonly string[]) {
+  const missingScope = subjectIds ? Prisma.sql`AND s.id = ANY(${subjectIds})` : Prisma.empty;
+  const staleScope = subjectIds ? Prisma.sql`AND p."subjectId" = ANY(${subjectIds})` : Prisma.empty;
+  return client.$queryRaw<Array<{ id: string }>>`
+    SELECT s.id FROM performance_subjects s ${currentEmploymentJoin}
+    LEFT JOIN performance_current_level_projections p ON p."subjectId" = s.id
+    WHERE s."identityDetachedAt" IS NULL AND p.id IS NULL ${missingScope}
+    UNION ALL
+    SELECT p."subjectId" AS id FROM performance_current_level_projections p
+    WHERE NOT EXISTS (
+      SELECT 1 FROM performance_subjects s ${currentEmploymentJoin}
+      WHERE s.id = p."subjectId" AND s."identityDetachedAt" IS NULL
+    ) ${staleScope}
+    ORDER BY id LIMIT ${projectionReconciliationLimit}`;
+}
+
 export const reconcilePerformanceProjectionSubjects = async (client: PrismaClient, input: {
   now: Date;
   actorUserId: string | null;
   keyring?: PerformanceVaultKey;
 }) => {
+  const candidates = await findProjectionReconciliationCandidates(client);
+  if (candidates.length === 0) return null;
   const keyring = input.keyring ?? performanceVaultKeyFromEnvironment();
   return asTx(client, async (tx) => {
-    const subjects = await listCurrentPerformanceSubjects(tx);
-    const projections = await tx.performanceCurrentLevelProjection.findMany({ select: { subjectId: true } });
-    const subjectIds = new Set(subjects.map(({ id }) => id));
-    const projectionIds = new Set(projections.map(({ subjectId }) => subjectId));
-    const populationChanged = subjectIds.size !== projectionIds.size
-      || [...subjectIds].some((id) => !projectionIds.has(id));
-    if (!populationChanged) return null;
+    const subjectIds = (await findProjectionReconciliationCandidates(tx, candidates.map(({ id }) => id))).map(({ id }) => id);
+    if (subjectIds.length === 0) return null;
     return recomputeAllProjections(tx, {
       now: input.now,
       actorUserId: input.actorUserId,
       reason: 'تغییر رابطه استخدامی و تطبیق جمعیت سطح جاری',
       keyring,
+      subjectIds,
     });
   });
 };

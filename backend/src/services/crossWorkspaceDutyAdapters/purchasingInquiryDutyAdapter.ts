@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { CrossWorkspaceDutySourceAdapter } from './types';
 import type { Tx } from '../purchasing/repository';
 
@@ -16,12 +18,37 @@ export async function syncPurchasingInquiryDutyDefinitions(db: any, actorId = 'S
   const values = { destinationWorkspaceCode: definition.destinationWorkspaceCode, destinationFeatureCode: 'PURCHASING_INQUIRY_REVIEW', allowedFieldsJson: [...definition.allowedFields], allowedEvidenceJson: [], allowedActionCodesJson: [], responseSchemaJson: asJson(definition.responseSchema), isActive: true };
   return [await db.crossWorkspaceDutyEnvelope.upsert({ where: { code_version: { code: definition.envelopeCode, version: 1 } }, update: values, create: { ...values, code: definition.envelopeCode, version: 1, createdByUserId: actorId } })];
 }
-export async function createPurchasingInquiryDuty(tx: Tx, doc: {id: string; ownerId: string; creatorId: string}, actorId: string) {
-  if (doc.ownerId === doc.creatorId) return;
-  await syncPurchasingInquiryDutyDefinitions(tx, actorId);
-  const duty = await tx.crossWorkspaceDuty.create({ data: { stableKey: `PURCHASING_INQUIRY:${doc.id}`, sourceType: 'PURCHASING_INQUIRY', sourceId: doc.id, sourceActionCode: definition.sourceActionCode, sourceVersion: 1, envelopeCode: definition.envelopeCode, envelopeVersion: 1, destinationWorkspaceCode: definition.destinationWorkspaceCode, destinationQueueCode: definition.sourceActionCode, currentAssigneeUserId: doc.ownerId, sourceActorUserId: actorId, createdByUserId: actorId } });
-  await tx.crossWorkspaceDutyAssignmentHistory.create({ data: { dutyId: duty.id, sequence: 1, assignedUserId: doc.ownerId, destinationWorkspaceCode: definition.destinationWorkspaceCode, destinationQueueCode: definition.sourceActionCode, changedByUserId: actorId, policyVersion: 1 } });
-  await tx.crossWorkspaceDutyAuditVersion.create({ data: { dutyId: duty.id, version: 1, eventCode: 'ASSIGNED', actorUserId: actorId, sourceVersion: 1, envelopeVersion: 1, policyVersion: 1, afterJson: asJson({ status: 'OPEN', currentAssigneeUserId: doc.ownerId }) } });
+export async function createPurchasingInquiryDuties(tx: Tx, docs: { id: string; ownerId: string; creatorId: string }[], actorId: string) {
+  const assignments = docs.filter(doc => doc.ownerId !== doc.creatorId);
+  if (!assignments.length) return;
+  const envelope = await tx.crossWorkspaceDutyEnvelope.findUnique({
+    where: { code_version: { code: definition.envelopeCode, version: definition.envelopeVersion } },
+  });
+  if (!envelope?.isActive || envelope.destinationWorkspaceCode !== definition.destinationWorkspaceCode
+    || envelope.destinationFeatureCode !== definition.sourceActionCode
+    || !isDeepStrictEqual(envelope.allowedFieldsJson, [...definition.allowedFields])
+    || !isDeepStrictEqual(envelope.allowedEvidenceJson, definition.allowedEvidence)
+    || !isDeepStrictEqual(envelope.allowedActionCodesJson, definition.allowedActionCodes)
+    || !isDeepStrictEqual(envelope.responseSchemaJson, definition.responseSchema)) {
+    await syncPurchasingInquiryDutyDefinitions(tx, actorId);
+  }
+  const duties = assignments.map(doc => ({
+    id: randomUUID(), stableKey: `PURCHASING_INQUIRY:${doc.id}`, sourceType: 'PURCHASING_INQUIRY',
+    sourceId: doc.id, sourceActionCode: definition.sourceActionCode, sourceVersion: 1,
+    envelopeCode: definition.envelopeCode, envelopeVersion: 1, destinationWorkspaceCode: definition.destinationWorkspaceCode,
+    destinationQueueCode: definition.sourceActionCode, currentAssigneeUserId: doc.ownerId,
+    sourceActorUserId: actorId, createdByUserId: actorId,
+  }));
+  await tx.crossWorkspaceDuty.createMany({ data: duties });
+  await tx.crossWorkspaceDutyAssignmentHistory.createMany({ data: duties.map(duty => ({
+    dutyId: duty.id, sequence: 1, assignedUserId: duty.currentAssigneeUserId,
+    destinationWorkspaceCode: duty.destinationWorkspaceCode, destinationQueueCode: duty.destinationQueueCode,
+    changedByUserId: actorId, policyVersion: 1,
+  })) });
+  await tx.crossWorkspaceDutyAuditVersion.createMany({ data: duties.map(duty => ({
+    dutyId: duty.id, version: 1, eventCode: 'ASSIGNED', actorUserId: actorId, sourceVersion: 1,
+    envelopeVersion: 1, policyVersion: 1, afterJson: asJson({ status: 'OPEN', currentAssigneeUserId: duty.currentAssigneeUserId }),
+  })) });
 }
 export async function closePurchasingInquiryDuty(tx: Tx, id: string, actorId: string, status: 'COMPLETED' | 'CANCELLED') {
   const duty = await tx.crossWorkspaceDuty.findFirst({ where: { sourceType: 'PURCHASING_INQUIRY', sourceId: id, status: 'OPEN' } });

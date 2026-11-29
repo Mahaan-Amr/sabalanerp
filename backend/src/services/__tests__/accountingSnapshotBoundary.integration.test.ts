@@ -93,7 +93,12 @@ const run = async () => {
       title: 'Recursive accounting snapshot QA',
       titlePersian: 'آزمون مرز Snapshot حسابداری',
       content: source.content,
-      status: ContractStatus.APPROVED,
+      status: ContractStatus.SIGNED,
+      commercialFlowVersion: 1,
+      commercialRevision: 3,
+      salesApprovalRevision: 3,
+      customerAcceptanceRevision: 3,
+      commercialExpiresAt: new Date('2099-01-01'),
       customerId: source.customerId,
       departmentId: source.departmentId,
       createdBy: source.createdBy,
@@ -208,14 +213,20 @@ const run = async () => {
   contractId = created.id;
   const actor = { userId: source.createdBy, role: 'ADMIN' };
 
-  const initial = await executeAccountingAction({
-    kind: 'CREATE_INVOICE',
-    contractId,
-    mode: 'FROM_CONTRACT_TOTAL',
-    idempotencyKey: `${token}:initial`,
+  const createDraft = (request: string) => executeAccountingAction({
+    kind: 'CREATE_INVOICE', contractId: created.id, mode: 'FROM_CONTRACT_TOTAL',
+    idempotencyKey: [token, request].join(':'),
   }, actor);
+  const [initial, concurrent] = await Promise.all([createDraft('initial'), createDraft('concurrent')]);
   const initialId = record(initial.affected).financialRecordIds?.[0];
   assert(initialId);
+  assert.deepEqual(record(concurrent.affected).financialRecordIds, [initialId]);
+  assert.deepEqual(record((await createDraft('initial')).affected).financialRecordIds, [initialId]);
+  assert.equal(await prisma.accountingAuditLog.count({ where: { contractId, action: 'CREATE_INVOICE' } }), 1);
+  const realization = await prisma.salesReportingEvent.findMany({ where: { contractId, eventType: 'REALIZED' } });
+  assert.equal(realization.length, 1);
+  assert.equal(String(realization[0].amount), String(created.totalAmount));
+  assert.equal(realization[0].sellerId, created.responsibleSellerId);
   const initialRecord = await prisma.accountingFinancialRecord.findUniqueOrThrow({ where: { id: initialId } });
   assertBoundedSnapshot(initialRecord.sourceSnapshot);
   assert.equal(Object.prototype.hasOwnProperty.call(record(initialRecord.sourceSnapshot), 'partnerCaseId'), false);

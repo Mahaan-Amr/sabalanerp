@@ -1,5 +1,6 @@
 import { partnerContractWasDeleted } from '../cases/operationalDeletion';
 import { lockPartnerProfileAndInquiry } from '../inquiries/locks';
+import { lockPartnerProfiles, lockPartnerUsers } from './locks';
 import type { Prisma } from '@prisma/client';
 import { partnerError, type PartnerAction, type PartnerActionV2, type PartnerAuthorizationV2Port,
   type PermissionContext, type Result } from '@sabalanerp/partner-sales-contracts';
@@ -63,49 +64,53 @@ export function prismaAuthorizationSource<Action extends PartnerActionV2>(tx: Pr
       profileId = sale && (!sale.customerContractId || !await partnerContractWasDeleted(tx, sale.customerContractId)) ? sale.profileId : null;
     }
     if (root.kind === 'CUSTOMER') {
+      const select = { ownerUserId: true, partnerOwnerProfileId: true, partnerRevision: true, isActive: true } as const;
+      const where = { id: root.id };
+      const candidate = await tx.crmCustomer.findUnique({ where, select });
+      const transferId = target && 'customerTransferId' in target ? target.customerTransferId : undefined;
+      const destinationId = target && 'directTransferProfileId' in target ? target.directTransferProfileId : undefined;
+      const transferBinding = transferId ? await tx.partnerCustomerTransfer.findFirst({
+        where: { id: transferId, customerId: root.id }, select: { fromProfileId: true, toProfileId: true },
+      }) : null;
+      const sellerProfile = !transferId && !destinationId && candidate?.ownerUserId
+        ? await tx.partnerProfile.findUnique({ where: { userId: candidate.ownerUserId }, select: { id: true } })
+        : null;
+      await lockPartnerProfiles(tx, [candidate?.partnerOwnerProfileId, sellerProfile?.id,
+        transferBinding?.fromProfileId, transferBinding?.toProfileId, destinationId]);
       await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${root.id} FOR UPDATE`;
-      const customer = await tx.crmCustomer.findUnique({ where: { id: root.id }, select: {
-        ownerUserId: true, partnerRevision: true, isActive: true } });
-      if (customer?.isActive && customer.ownerUserId && target && 'customerTransferId' in target) {
-        await tx.$queryRaw`SELECT id FROM partner_customer_transfers WHERE id = ${target.customerTransferId} FOR UPDATE`;
-        const transfer = await tx.partnerCustomerTransfer.findUnique({ where: { id: target.customerTransferId }, select: {
-          customerId: true, fromOwnerUserId: true, fromProfileId: true, toProfileId: true, revision: true, status: true,
+      const customer = await tx.crmCustomer.findUnique({ where, select });
+      const currentOwnerId = customer?.isActive && customer.ownerUserId === candidate?.ownerUserId &&
+        customer.partnerOwnerProfileId === candidate?.partnerOwnerProfileId ? customer.ownerUserId : null;
+      if (customer && currentOwnerId && transferId && transferBinding) {
+        const transfer = await tx.partnerCustomerTransfer.findUnique({ where: { id: transferId }, select: {
+          customerId: true, fromOwnerUserId: true, fromProfileId: true, toProfileId: true, revision: true,
           fromProfile: { select: { state: true, revision: true } }, toProfile: { select: { userId: true } },
         } });
-        if (transfer?.customerId === root.id) {
-          for (const id of [...new Set([transfer.fromProfileId, transfer.toProfileId]
-            .filter((item): item is string => Boolean(item)))].sort()) {
-            await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${id} FOR UPDATE`;
-          }
-          for (const id of [...new Set([actorId, transfer.fromOwnerUserId, transfer.toProfile.userId])].sort()) {
-            await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
-          }
-          const owner = await tx.user.findUnique({ where: { id: transfer.fromOwnerUserId }, select: {
-            isActive: true, departmentId: true } });
+        if (transfer?.customerId === root.id && transfer.fromProfileId === transferBinding.fromProfileId &&
+            transfer.toProfileId === transferBinding.toProfileId) {
+          await lockPartnerUsers(tx, [actorId, transfer.fromOwnerUserId, transfer.toProfile.userId]);
+          await tx.$queryRaw`SELECT id FROM partner_customer_transfers WHERE id = ${transferId} FOR UPDATE`;
+          const owner = await tx.user.findUnique({ where: { id: transfer.fromOwnerUserId }, select: { departmentId: true } });
           if (owner) resource = { root, partnerSellerId: transfer.fromOwnerUserId,
             partnerStatus: transfer.fromProfile?.state ?? 'ACTIVE',
             lifecycleRevision: transfer.fromProfile?.revision ?? customer.partnerRevision ?? transfer.revision,
             ...(owner.departmentId ? { departmentId: owner.departmentId } : {}) };
         }
-        profileId = null;
-      } else if (customer?.isActive && customer.ownerUserId && target && 'directTransferProfileId' in target) {
-        const owner = await tx.user.findUnique({ where: { id: customer.ownerUserId }, select: { departmentId: true } });
-        if (owner) resource = { root, partnerSellerId: customer.ownerUserId, partnerStatus: 'ACTIVE',
+      } else if (customer && currentOwnerId && destinationId) {
+        const destination = await tx.partnerProfile.findUnique({ where: { id: destinationId }, select: { userId: true } });
+        await lockPartnerUsers(tx, [actorId, currentOwnerId, destination?.userId]);
+        const owner = await tx.user.findUnique({ where: { id: currentOwnerId }, select: { departmentId: true } });
+        if (owner) resource = { root, partnerSellerId: currentOwnerId, partnerStatus: 'ACTIVE',
           lifecycleRevision: customer.partnerRevision ?? 1, ...(owner.departmentId ? { departmentId: owner.departmentId } : {}) };
-      } else if (customer?.isActive && customer.ownerUserId) {
-        profileId = (await tx.partnerProfile.findUnique({ where: { userId: customer.ownerUserId }, select: { id: true } }))?.id ?? null;
+      } else if (customer && currentOwnerId && !transferId && sellerProfile && (!customer.partnerOwnerProfileId || customer.partnerOwnerProfileId === sellerProfile.id)) {
+        profileId = sellerProfile.id;
       }
     }
     if (profileId) {
-      if (lockResources && root.kind !== 'INQUIRY') await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${profileId} FOR UPDATE`;
+      if (lockResources && root.kind !== 'INQUIRY' && root.kind !== 'CUSTOMER') await lockPartnerProfiles(tx, [profileId]);
       const profile = await tx.partnerProfile.findUnique({ where: { id: profileId }, select: { userId: true, state: true, revision: true } });
       if (profile) {
-        if (lockResources) {
-          // Commands lock root/profile before Users. Sorting the two User ids
-          // prevents actor/owner lock inversion across profiles.
-          const userIds = [...new Set([actorId, profile.userId])].sort();
-          for (const id of userIds) await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
-        }
+        if (lockResources) await lockPartnerUsers(tx, [actorId, profile.userId]);
         const owner = await tx.user.findUnique({ where: { id: profile.userId }, select: { departmentId: true } });
         resource = { root, partnerSellerId: profile.userId, partnerStatus: profile.state, lifecycleRevision: profile.revision,
           ...(owner?.departmentId ? { departmentId: owner.departmentId } : {}) };

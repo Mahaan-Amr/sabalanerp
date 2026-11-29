@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { canonicalHash, partnerError, type PartnerTechnicalCheckpoint, type PartnerTechnicalRecoveryAccess } from '@sabalanerp/partner-sales-contracts';
 import { createPartnerTechnicalRecoveryService } from '../partnerSales/cases/technicalRecovery';
-import { createPartnerTechnicalSaveService } from '../partnerSales/cases/technicalSave';
+import { createPartnerTechnicalSaveService, createPrismaPartnerTechnicalSaveService } from '../partnerSales/cases/technicalSave';
 import { createPartnerTechnicalCatalogFixtures } from '@sabalanerp/partner-sales-contracts/testing';
 import { createPartnerTechnicalRecoveryAuthority } from '../partnerSales/authorization/technicalRecovery';
 import { createPartnerTechnicalEvidenceResolver } from '../partnerSales/cases/technicalEvidence';
 import { compilePartnerTechnicalGraph } from '../partnerSales/cases/technicalGraph';
 import { createSavedTechnicalConfigurationResolver, resolveSavedTechnicalConfiguration } from '../partnerSales/inquiries/adapters';
+import { createPartnerLifecycleDatabase } from './partnerCaseLifecycleDatabase';
 
 function localDatabaseUrl(): string {
   const value = process.env.CONTRACT_RECOVERY_TEST_DATABASE_URL;
@@ -473,6 +476,83 @@ function preparedSaveSetup(tx: Prisma.TransactionClient, actorId: string, access
       }] } };
     return { dependencies, service, command };
 }
+
+test('two legacy-cohort Partners save deep technical histories concurrently and replay past receipts', async () => {
+  const url = new URL(localDatabaseUrl());
+  url.searchParams.set('connection_limit', '4');
+  const temporary = await createPartnerLifecycleDatabase({ repositoryRoot: path.resolve(__dirname, '../../../..'),
+    sourceDatabaseUrl: url.toString() });
+  const database = temporary.client();
+  let releaseEvidence!: () => void;
+  const evidenceReleased = new Promise<void>(resolve => { releaseEvidence = resolve; });
+  let pending: Promise<unknown> = Promise.resolve();
+  try {
+    await database.effectiveAuthorizationState.create({ data: { id: 1, revision: 1 } });
+    await database.partnerReleaseCohort.create({ data: { id: 'deep-cohort', name: 'Deep technical fixture', activationEnabled: true } });
+    await database.partnerOperationsControl.create({ data: { id: 'partner-operations', cohortId: 'deep-cohort' } });
+    const actors = ['deep-actor-a', 'deep-actor-b'];
+    let entered = 0;
+    const setup = async (actorId: string) => {
+      const access: PartnerTechnicalRecoveryAccess = { schemaVersion: 1, recoveryId: actorId, baseRevision: 0,
+        browserSessionId: 'test-browser', leaseToken: randomUUID() };
+      await database.user.create({ data: { id: actorId, username: actorId, email: `${actorId}@example.invalid`,
+        password: 'not-a-login', firstName: 'Fixture', lastName: 'Technical', role: 'USER' } });
+      await database.partnerProfile.create({ data: { id: actorId, userId: actorId, state: 'ACTIVE' } });
+      await database.partnerCohortMembership.create({ data: { profileId: actorId, cohortId: 'deep-cohort',
+        actorId, eligibilityEvidence: {} } });
+      await database.salesContractEditSession.create({ data: { draftId: actorId, ownerUserId: actorId, baseRevision: 0,
+        browserSessionId: access.browserSessionId, leaseToken: access.leaseToken, schemaVersion: 2, purpose: 'PARTNER_TECHNICAL' } });
+      const { dependencies, command } = preparedSaveSetup(database, actorId, access);
+      const service = createPrismaPartnerTechnicalSaveService({ database, actorId,
+        authorize: createPartnerTechnicalRecoveryAuthority({ actorId, correlationId: actorId }),
+        resolveEvidence: async (_tx, input) => {
+          if (input.draft.inputRevision === 20) {
+            entered += 1;
+            await evidenceReleased;
+          }
+          const evidence = await dependencies.resolveEvidence();
+          return { ...evidence, value: { ...evidence.value, identities: input.draft.rows.map(row => ({
+            ...evidence.value.identities[0], productRowId: row.productRowId,
+          })) } };
+        },
+      });
+      const request = (revision: number) => ({ ...command, expectedRecoveryRevision: revision - 1,
+        idempotencyKey: `deep-save-${revision}`, draft: { ...command.draft, inputRevision: revision,
+          rows: Array.from({ length: 20 }, (_, index) => ({ ...command.draft.rows[0], productRowId: `technical-row-${index}` })) } });
+      for (let revision = 1; revision < 20; revision += 1) {
+        const saved = await service.save(request(revision));
+        assert.ok(saved.ok, JSON.stringify(saved));
+      }
+      return { service, request };
+    };
+    const prepared: Awaited<ReturnType<typeof setup>>[] = [];
+    for (const actor of actors) prepared.push(await setup(actor));
+    const saves = Promise.all(prepared.map(({ service, request }) => service.save(request(20))));
+    pending = saves;
+    const deadline = Date.now() + 3000;
+    await Promise.race([saves, (async () => {
+      while (entered < actors.length && Date.now() < deadline) await delay(15);
+      assert.equal(entered, actors.length, 'both technical saves must resolve evidence before either commits');
+    })()]);
+    releaseEvidence();
+    for (const saved of await saves) {
+      assert.ok(saved.ok, JSON.stringify(saved));
+      assert.equal(saved.value.recoveryRevision, 20);
+      assert.equal(saved.value.rows.length, 20);
+    }
+    for (const { service, request } of prepared) {
+      const replay = await service.save(request(1));
+      assert.ok(replay.ok, JSON.stringify(replay));
+      assert.equal(replay.value.replayed, true);
+      assert.equal(replay.value.recoveryRevision, 1);
+    }
+  } finally {
+    releaseEvidence();
+    await pending.catch(() => undefined);
+    await database.$disconnect();
+    await temporary.cleanup();
+  }
+});
 
 test('validated technical save returns exact canonical configuration references and reloads without disclosing its private graph', async () => {
   await fixture(async (tx, actorId, access) => {

@@ -238,12 +238,15 @@ const run = async () => {
   const protectedRead = await listFinancialRecords({ contractId, page: 1, pageSize: 50 });
   assert.equal(protectedRead.items.some(item => item.id === initialId), false,
     'nested incomplete Partner evidence remains outside ordinary Accounting');
+
+  // Force a pricing evidence conflict after the ordinary provenance guard so
+  // this fixture never produces an immutable financial approval.
   await prisma.accountingFinancialRecord.update({ where: { id: initialId }, data: {
-    sourceSnapshot: historicalSnapshot as Prisma.InputJsonValue,
+    sourceSnapshot: { ...historicalSnapshot, id: `${token}:different-contract` } as Prisma.InputJsonValue,
   } });
 
-  try {
-    await executeAccountingAction({
+  await assert.rejects(
+    executeAccountingAction({
       kind: 'APPROVE_FINANCIAL_INVOICE',
       invoiceId: initialId,
       systemInvoiceNumber: `${token}:system-invoice`,
@@ -260,17 +263,14 @@ const run = async () => {
         feature: 'accounting_records_approve_void',
         featurePermission: 'edit',
       },
-    });
-  } catch (error) {
-    assert.notEqual((error as Error).message,
-      'منبع صورتحساب همکار معتبر نیست؛ بررسی پرونده در حسابداری لازم است.');
-    assert.equal((error as { code?: string }).code, 'FINANCIAL_EVIDENCE_CONFLICT',
-      'the inherited pricing fixture may fail later, but ordinary provenance must pass the Partner guard');
-  }
+    }),
+    { code: 'FINANCIAL_EVIDENCE_CONFLICT', technicalDetail: 'Invoice candidate source identities conflict with contract' },
+  );
 
   await prisma.accountingFinancialRecord.update({
     where: { id: initialId },
     data: {
+      sourceSnapshot: historicalSnapshot as Prisma.InputJsonValue,
       status: AccountingRecordStatus.VOIDED,
       financiallyApprovedAt: new Date(),
       financiallyApprovedBy: source.createdBy,

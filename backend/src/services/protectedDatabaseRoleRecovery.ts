@@ -131,12 +131,19 @@ async function readIdentity(client: Client, roles: RoleSplit, requireRuntimeLogi
   if (!identity?.admitted || roles.runtime === roles.controller || [roles.runtime, roles.controller].includes(identity.control)) {
     fail('The protected recovery connection does not own the database under its authenticated control role.');
   }
+  // A retired Sepidar enrollment login has an explicit expiry. For a passwordless
+  // NOLOGIN role this is equivalent to the original migration's unset expiry.
   const { rows: attributes } = await client.query(`
     WITH sepidar_schema AS (
       SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p
         WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY($4::text[])) AS present
     )
-    SELECT r.rolname AS name, r.rolcanlogin AS login, r.rolconnlimit AS "connectionLimit", r.rolvaliduntil::text AS "validUntil",
+    SELECT r.rolname AS name, r.rolcanlogin AS login, r.rolconnlimit AS "connectionLimit",
+      CASE
+        WHEN r.rolname = $3 AND NOT r.rolcanlogin AND auth.rolpassword IS NULL
+          AND r.rolvaliduntil = '-infinity'::timestamptz THEN NULL
+        ELSE r.rolvaliduntil::text
+      END AS "validUntil",
       sepidar_schema.present AS "hasSepidar",
       NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolinherit OR r.rolreplication OR r.rolbypassrls)
       AND r.rolconfig IS NULL AND (r.rolcanlogin OR auth.rolpassword IS NULL)

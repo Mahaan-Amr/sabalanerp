@@ -90,14 +90,14 @@ function exactIdentity(record) {
 function leaseChecks({ deploymentId, releaseId, leaseToken, buildCommit }) {
   return [
     'IF NOT (' + dormant + ") OR EXISTS (SELECT FROM pg_stat_activity WHERE usesysid = principal.oid) THEN RAISE EXCEPTION 'credential preimage'; END IF;",
-    'IF principal.rolsuper OR principal.rolcreatedb OR principal.rolcreaterole OR principal.rolinherit OR principal.rolreplication OR principal.rolbypassrls OR principal.rolconfig IS NOT NULL',
+    'IF principal.rolsuper OR principal.rolcreatedb OR principal.rolcreaterole OR principal.rolinherit OR principal.rolreplication OR principal.rolbypassrls',
     'OR EXISTS (SELECT FROM pg_auth_members WHERE member = principal.oid OR roleid = principal.oid)',
     'OR EXISTS (SELECT FROM pg_db_role_setting WHERE setrole = principal.oid)',
     "OR EXISTS (SELECT FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass AND refobjid = principal.oid AND deptype = 'o')",
     "OR NOT has_database_privilege(principal.oid, current_database(), 'CONNECT') OR has_database_privilege(principal.oid, current_database(), 'CREATE')",
     "OR NOT has_schema_privilege(principal.oid, 'public', 'USAGE') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND has_schema_privilege(principal.oid, n.oid, 'CREATE'))",
     "OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND (has_table_privilege(principal.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') OR has_any_column_privilege(principal.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))",
-    "OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname !~ '^pg_' AND c.relkind = 'S' AND has_sequence_privilege(principal.oid, c.oid, 'USAGE, SELECT, UPDATE'))",
+    "OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname !~ '^pg_' AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(principal.oid, c.oid, 'USAGE, SELECT, UPDATE') ELSE false END)",
     "OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname !~ '^pg_' AND p.prosecdef AND has_function_privilege(principal.oid, p.oid, 'EXECUTE') AND p.oid <> ALL (array_remove(ARRAY[to_regprocedure('public.sepidar_customer_opening_lock(text,text,text)'), to_regprocedure('public.sepidar_customer_opening_register_manifest(text,text,text,text,text)'), to_regprocedure('public.sepidar_cheque_batch_register(text,text,text,text,text)')], NULL)))",
     "OR NOT has_function_privilege(principal.oid, 'public.sepidar_customer_opening_lock(text,text,text)', 'EXECUTE')",
     "OR NOT has_function_privilege(principal.oid, 'public.sepidar_customer_opening_register_manifest(text,text,text,text,text)', 'EXECUTE') THEN RAISE EXCEPTION 'controller grants'; END IF;",
@@ -134,12 +134,17 @@ function syncDirectory(directory) {
 }
 
 function readRecord(directory) {
+  try { lstatSync(directory); } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const read = privateDirectoryReader(directory);
   const file = path.join(directory, recordName);
   try { lstatSync(file); } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
-  const record = JSON.parse(privateDirectoryReader(directory)(recordName, 1024));
+  const record = JSON.parse(read(recordName, 1024));
   requireProof(record.format === format && id.test(record.deploymentId ?? '') && id.test(record.network ?? '')
     && databaseName.test(record.database ?? '') && /^[0-9]{1,20}$/.test(record.systemId ?? '')
     && /^[0-9]{1,10}$/.test(record.roleOid ?? '') && digest.test(record.verifierSha256 ?? ''), 'RECOVERY_UNVERIFIED');

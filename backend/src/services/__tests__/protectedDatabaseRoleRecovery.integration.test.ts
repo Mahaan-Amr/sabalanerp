@@ -127,6 +127,16 @@ for (const scope of ['none', 'customers', 'cheques']) test(`protected staging re
       gate.grants.push({ grantee: roles.runtime, privilege: 'EXECUTE', grantable: false, grantor: captured.control });
       await assert.rejects(applyProtectedDatabaseRoles(urlFor(stage), roles, broadened, source), /grants differ/);
     }
+    if (testOwnsSepidarRole) {
+      assert.equal(captured.roles.find(role => role.name === sepidar)?.validUntil, null);
+      await admin.query('ALTER ROLE ' + sepidar + " LOGIN PASSWORD '" + randomBytes(24).toString('hex') + "' VALID UNTIL '-infinity'");
+      await assert.rejects(applyProtectedDatabaseRoles(urlFor(stage), roles, captured, source), /snapshot identity/);
+      await admin.query('ALTER ROLE ' + sepidar + ' NOLOGIN');
+      await assert.rejects(applyProtectedDatabaseRoles(urlFor(stage), roles, captured, source), /unsupported attributes/);
+      await admin.query('ALTER ROLE ' + sepidar + ' PASSWORD NULL');
+      const retired = await captureProtectedDatabaseRoles(urlFor(source), roles, async () => {});
+      assert.deepEqual(retired.roles, captured.roles);
+    }
     await applyProtectedDatabaseRoles(urlFor(stage), roles, captured, source);
     const privateStage = new Client({ connectionString: runtimeUrl.toString() });
     try {

@@ -8,7 +8,7 @@ import securityRouter from '../../routes/security';
 import hrRouter from '../../routes/hr';
 import { securityDateKeyFromInstant, securityNowTime } from '../../utils/securityBusinessDate';
 import { createAuthoritativeSession, SESSION_COOKIE } from '../identitySessionService';
-import { reviewFingerprint } from '../attendanceDevice';
+import { lockAttendance, reviewFingerprint } from '../attendanceDevice';
 
 if (!process.env.DATABASE_URL?.includes('@127.0.0.1:55432/sabalanerp?')) throw new Error('Local Compose database only.');
 
@@ -45,6 +45,42 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
     const first = await call(`/connector/${terminal.id}/punches`, payload, terminal.token); assert.equal(first.status, 200);
     const replay = await call(`/connector/${terminal.id}/punches`, payload, terminal.token); assert.equal(replay.status, 200);
     assert.equal(await prisma.attendancePunch.count({ where: { terminalId: terminal.id } }), 1);
+    const backlog = {
+      punches: Array.from({ length: 99 }, (_, index) => ({
+        ...payload.punches[0], deviceCode: `BACKLOG-${index}`,
+      })).concat(payload.punches[0]),
+      readOk: true,
+    };
+    // Discard the first acknowledgement and replay the whole terminal queue.
+    const path = `/connector/${second.id}/punches`;
+    const sendBacklog = () => fetch(base + path, {
+      signal: AbortSignal.timeout(10_000), method: 'POST', body: JSON.stringify(backlog),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${second.token}` },
+    });
+    let releaseCorrection!: () => void;
+    const correctionFinished = new Promise<void>(resolve => { releaseCorrection = resolve; });
+    let correctionLocked!: () => void;
+    const correctionReady = new Promise<void>(resolve => { correctionLocked = resolve; });
+    const correction = prisma.$transaction(async tx => {
+      await lockAttendance(tx);
+      correctionLocked();
+      await correctionFinished;
+    }, { timeout: 15_000 });
+    try {
+      await Promise.race([correctionReady, correction]);
+      assert.equal((await sendBacklog()).status, 503);
+    } finally {
+      releaseCorrection();
+      await correction;
+    }
+    assert.equal((await sendBacklog()).status, 200);
+    const backlogReplay = await sendBacklog();
+    assert.equal(backlogReplay.status, 200);
+    const accepted = (await backlogReplay.json() as { data: { accepted: { eventKey: string; status: string }[] } }).data.accepted;
+    assert.equal(accepted.length, 100);
+    assert.ok(accepted.every(punch => punch.status === 'UNMATCHED'));
+    assert.equal(new Set(accepted.map(punch => punch.eventKey)).size, 100);
+    assert.equal(await prisma.attendancePunch.count({ where: { terminalId: second.id } }), 100);
     const listed = (await (await call('/state', undefined, undefined, cookie)).json() as { data: any }).data;
     assert.equal(listed.terminals.find((t: any) => t.id === terminal.id).tokenHash, undefined);
     assert.equal(listed.terminals.find((t: any) => t.id === terminal.id).token, undefined);

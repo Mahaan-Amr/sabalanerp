@@ -8,16 +8,25 @@ import { parseSecurityBusinessDate, securityDateKeyFromInstant } from '../utils/
 import { prisma } from '../lib/prisma';
 import { AuthRequest, protect } from '../middleware/auth';
 import { attendanceCapabilities, attendanceDeviceManage, attendanceDeviceReview, attendanceDeviceView } from '../middleware/attendanceDeviceAccess';
-import { AttendanceDeviceError, confirmIntervals, deviceAudit, ingestPunch, lockAttendance, newTerminalToken, requireReason, resolvePunch, tokenHash, validatePunch, reviewFingerprint, isReviewHandoverRequired, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../services/attendanceDevice';
+import { AttendanceDeviceError, confirmIntervals, deviceAudit, ingestPunches, lockAttendance, newTerminalToken, requireReason, resolvePunch, tokenHash, validatePunch, reviewFingerprint, isReviewHandoverRequired, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../services/attendanceDevice';
 
 import { previewAttendanceCorrection, applyAttendanceCorrection, confirmUnknownExit } from '../services/attendanceCorrection';
 
 const router = express.Router();
-const run = (handler: (req: AuthRequest, db: Prisma.TransactionClient) => Promise<unknown>) => async (req: AuthRequest, res: Response) => {
+const run = (handler: (req: AuthRequest, db: Prisma.TransactionClient) => Promise<unknown>, connector = false) => async (req: AuthRequest, res: Response) => {
   try {
-    const data = await prisma.$transaction(async db => { await lockAttendance(db); return handler(req, db); }, { isolationLevel: 'Serializable', timeout: 30000 });
+    const data = await prisma.$transaction(async db => {
+      if (connector) await db.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+      await lockAttendance(db);
+      return handler(req, db);
+    }, { isolationLevel: 'Serializable', timeout: connector ? 8000 : 30000, ...(connector ? { maxWait: 1000 } : {}) });
     res.json({ success: true, data });
   } catch (e) {
+    if (connector && e instanceof Prisma.PrismaClientKnownRequestError &&
+      (e.code === 'P2028' || e.code === 'P2024' || e.code === 'P2010' && e.meta?.code === '55P03')) {
+      res.status(503).json({ success: false, error: 'دریافت موقتاً در انتظار است؛ دوباره تلاش کنید.' });
+      return;
+    }
     const status = e instanceof AttendanceDeviceError ? e.status : e instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(e.code) ? 409 : 400;
     res.status(status).json({ success: false, error: e instanceof AttendanceDeviceError ? e.message : status === 409 ? 'اطلاعات هم‌زمان تغییر کرد؛ دوباره تلاش کنید.' : 'عملیات حضور و غیاب انجام نشد.' });
   }
@@ -36,11 +45,10 @@ router.post('/connector/:terminalId/punches', run(async (req, db) => {
   try { await recordDeviceClockSample(db, terminal.id, terminal.createdBy, req.body.clockSample, now); }
   catch (error) { if (!(error instanceof AttendanceDeviceError)) throw error; clockAllowed = false; }
 
-  const result: Awaited<ReturnType<typeof ingestPunch>>[] = [];
-  for (const punch of [...req.body.punches].sort((a, b) => new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime())) result.push(await ingestPunch(db, terminal.id, punch, now, clockAllowed));
+  const result = await ingestPunches(db, terminal, req.body.punches, now, clockAllowed);
   await db.attendanceTerminal.update({ where: { id: terminal.id }, data: { lastSeenAt: now, ...(req.body.readOk === true ? { lastReadAt: now } : {}), ...(result.length ? { lastReceivedAt: now } : {}), lastError: req.body.readOk === true ? null : 'خواندن دستگاه تأیید نشده است' } });
   return { accepted: result.map(p => ({ eventKey: p.eventKey, status: p.status })), mode: terminal.mode };
-}));
+}, true));
 router.get('/summary', protect, attendanceDeviceView, async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {

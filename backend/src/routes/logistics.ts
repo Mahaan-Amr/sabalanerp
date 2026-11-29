@@ -14,7 +14,7 @@ import { GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCur
 import { cancelFinalizedOrdinaryLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { allocateLoadingNumber } from '../services/logisticsLoadingNumber';
-import { createPartnerCaseLoading, readPartnerCaseLoading, findLoadablePartnerDeliveries, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
+import { createPartnerCaseLoading, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
 import { randomUUID } from 'node:crypto';
 import { partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
 import { ordinaryContractDispatchEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
@@ -1217,8 +1217,11 @@ router.put('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Resp
 
 router.delete('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Response) => {
   try {
-    const existing = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id, sourceKind: 'SALES_CONTRACT' } });
+    const existing = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ success: false, error: 'Loading not found' });
+    if (existing.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
+      loadingId: existing.id, actorId: req.user.id, action: 'DELETE_DRAFT', correlationId: req.get('X-Correlation-Id') || randomUUID(),
+    }));
     if (existing.status !== EDITABLE_STATUS) return res.status(400).json({ success: false, error: 'Only draft loadings can be deleted' });
 
     await prisma.$transaction(async (tx) => {
@@ -1320,12 +1323,15 @@ router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ success: false, error: 'Validation failed', details: errors.array() });
 
-    const loading = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id, sourceKind: 'SALES_CONTRACT' },
+    const loading = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id },
       include: { _count: { select: { canonicalAllocationRevisions: true } } },
     });
     if (!loading) return res.status(404).json({ success: false, error: 'Loading not found' });
     const reason = String(req.body.reason || '').trim();
     if (!reason) return res.status(400).json({ success: false, error: 'دلیل لغو لازم است.' });
+    if (loading.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
+      loadingId: loading.id, actorId: req.user.id, action: 'CANCEL_DRAFT', reason, correlationId: req.get('X-Correlation-Id') || randomUUID(),
+    }));
     if (loading._count.canonicalAllocationRevisions > 0) {
       const id = await cancelFinalizedOrdinaryLoading(prisma, { loadingId: loading.id, reason, actorId: req.user.id, expectedDocumentIds: req.body.expectedDocumentIds });
       return res.json({ success: true, data: await loadLoading(id) });

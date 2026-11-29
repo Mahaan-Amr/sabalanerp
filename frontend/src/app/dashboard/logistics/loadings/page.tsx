@@ -70,9 +70,9 @@ export default function LogisticsLoadingsPage() {
   const may = (action: string) => actionAvailability[action]?.enabled === true;
   const canFinalize = (row: any) =>
     row.sourceKind !== "PARTNER_CASE" && may("FINALIZE_LOADING") && row.status === "DRAFT";
-  const canDelete = (row: any) => row.sourceKind !== "PARTNER_CASE" && may("EDIT_LOADING") && row.status === "DRAFT";
+  const canDelete = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
   const canCancel = (row: any) =>
-    row.sourceKind !== "PARTNER_CASE" && may("CANCEL_LOADING") && row.status !== "CANCELLED";
+    may("CANCEL_LOADING") && (row.sourceKind === "PARTNER_CASE" ? row.status === "DRAFT" : row.status !== "CANCELLED");
   const canEdit = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
 
   const load = async () => {

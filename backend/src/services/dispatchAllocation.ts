@@ -1,4 +1,4 @@
-import { personalPickupDisplayContext } from './personalLoadingPickup';
+import { personalPickupDisplayContext, releaseLoadingDraftReservations } from './personalLoadingPickup';
 import { requirePickupVerification } from './dispatchPickupVerification';
 import { LOADING_CANCELLATION_DUTY } from './crossWorkspaceDutyAdapters/loadingCancellationDutyCode';
 import { exactQuantityText, ExactQuantityDecimal } from './exactQuantity';
@@ -502,6 +502,58 @@ const appendAudit = async (tx: Tx, input: {
       payload, actorId: input.actorId, recordedAt, previousHash: previous?.eventHash || null }),
   } });
 };
+
+export function retirePartnerLoadingDraft(prisma: Database, input: PartnerLoadingActor & {
+  loadingId: string;
+  action: 'DELETE_DRAFT' | 'CANCEL_DRAFT';
+}): Promise<Result<{ loadingId: string }>> {
+  const reason = input.action === 'DELETE_DRAFT' ? 'حذف پیش‌نویس بارگیری' : input.reason?.trim();
+  if (!reason || !validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success) {
+    return Promise.resolve(partnerFailure('INVALID_PAYLOAD'));
+  }
+  return retryDispatchCutoverContention(prisma, () => serializable(prisma, async tx => {
+    const source = await preparePartnerLoadingQueueChange(tx, { ...input, reason }, input.action);
+    if (!source.ok) return source;
+    if (source.value.sourceKind !== 'PARTNER_CASE') return partnerFailure('NOT_FOUND');
+    await assertCanonicalDispatchCommandAllowed(tx, { partnerLocksHeld: true });
+    const turns = await tx.guardDriverQueueTurn.findMany({ where: { loadingId: input.loadingId } });
+    await lockKeys(tx, [...turns.map(turn => `GUARD_QUEUE:${turn.id}`), `LOGISTICS_LOADING:${input.loadingId}`]);
+    await lockQueueTurns(tx, turns.map(turn => turn.id));
+    const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, include: {
+      _count: { select: { canonicalAllocationRevisions: true, allocationBatches: true, salesDispatchInvoices: true,
+        sepidarInvoices: true, securityVehicleMovements: true, driverQueueTurns: true, driverAssignments: true,
+        driverRequests: true, lines: true, corrections: true } },
+    } });
+    if (!loading) return partnerFailure('NOT_FOUND');
+    if (loading.status !== 'DRAFT' || loading.finalizedAt || loading.cancelledAt || loading.sepidarLoadingReference ||
+        Object.values(loading._count).some(count => count > 0) ||
+        turns.some(turn => !['RESERVED_FOR_LOADING', 'CLOSED_WITHOUT_LOADING'].includes(turn.status))) {
+      return partnerFailure('STATE_CONFLICT');
+    }
+    const at = new Date();
+    await releaseLoadingDraftReservations(tx, { loadingId: loading.id, turns, actorId: input.actorId, reason, at, source: source.value });
+    // Guard uses the retained loading to enforce Case access on its audit history.
+    const retain = input.action === 'CANCEL_DRAFT' || turns.length > 0 ||
+      Boolean(await tx.guardDriverQueueEvent.findFirst({
+        where: { payload: { path: ['loadingId'], equals: loading.id } }, select: { id: true },
+      }));
+    if (retain) {
+      await tx.logisticsLoading.update({ where: { id: loading.id }, data: {
+        status: 'CANCELLED', cancelledAt: at, cancelledBy: input.actorId, cancellationReason: reason,
+      } });
+    } else {
+      await tx.logisticsLoading.delete({ where: { id: loading.id } });
+    }
+    await appendAudit(tx, { aggregateType: 'LOGISTICS_LOADING', aggregateId: loading.id,
+      eventType: input.action === 'DELETE_DRAFT' ? 'LOADING_DRAFT_DELETED' : 'LOADING_DRAFT_CANCELLED',
+      actorId: input.actorId, recordedAt: at,
+      payload: { source: source.value, reason, retained: retain, correlationId: input.correlationId } });
+    return { ok: true, value: { loadingId: loading.id } } as const;
+  })).catch(error => {
+    if (error instanceof DispatchCutoverBusyError || error instanceof PilotSafetyPauseError) return partnerFailure('STATE_CONFLICT');
+    throw error;
+  });
+}
 
 const revokeActiveExitAuthorization = async (tx: Tx, input: {
   waybillId: string; actorId: string; reason: string; eventType: string; at: Date; effectiveAuthority: unknown;

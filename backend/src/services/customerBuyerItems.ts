@@ -14,7 +14,7 @@ const select = {
   productGraphState: { select: { graph: true } },
   items: { where: { retiredAt: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: {
     id: true, productRowId: true, productId: true, productType: true, quantity: true,
-    totalPrice: true, originalTotalPrice: true, isMandatory: true, mandatoryPercentage: true,
+    unitPrice: true, totalPrice: true, originalTotalPrice: true, isMandatory: true, mandatoryPercentage: true,
     product: { select: { namePersian: true } },
   } },
 } satisfies Prisma.SalesContractSelect;
@@ -47,6 +47,9 @@ const toToman = (value: unknown, currency: string) => {
 };
 const hasUnit = (unit: unknown, options: string[]) =>
   typeof unit === 'string' && options.includes(unit.toLowerCase().replace(/[\s‌]/g, ''));
+const squareMeterUnit = (unit: unknown) => hasUnit(unit, ['squaremeter', 'm²', 'm2', 'مترمربع']);
+const materialPricedByArea = (type: string | undefined, unit: unknown) =>
+  type === 'longitudinal' || type === 'stair' || type === 'slab' || squareMeterUnit(unit);
 const inMeters = (value: unknown, unit: unknown) => {
   const length = amount(value);
   if (hasUnit(unit, ['m', 'meter', 'متر'])) return length;
@@ -59,7 +62,7 @@ function measurements(input: { type?: string; unit?: unknown; quantity?: unknown
   area?: unknown; length?: unknown; lengthUnit?: unknown }) {
   const quantity = amount(input.quantity);
   const count = amount(input.count) ?? (hasUnit(input.unit, ['count', 'piece', 'عدد', 'قطعه']) ? quantity : null);
-  const area = amount(input.area) ?? (hasUnit(input.unit, ['squaremeter', 'm²', 'm2', 'مترمربع']) ? quantity : null);
+  const area = amount(input.area) ?? (squareMeterUnit(input.unit) ? quantity : null);
   const length = inMeters(input.length, input.lengthUnit);
   const linear = hasUnit(input.unit, ['meter', 'linearmeter', 'm', 'متر', 'مترطول']) ? quantity : null;
   const linearMeters = linear ?? (input.type === 'longitudinal' ? length?.mul(count?.gt(0) ? count : 1) ?? null : null);
@@ -102,6 +105,10 @@ function ordinaryItems(contract: Contract) {
     const after = base && markup ? base.plus(markup) : null;
     const type = str(graphRow.productType, row.productType, item.productType);
     const unit = row.unit;
+    const baseRate = materialPricedByArea(type, calculation.unit ?? row.preparedUnit ?? unit)
+      ? amount(commercial.baseRateToman) ?? toToman(firstAmount(row.pricePerSquareMeter, row.unitPrice), legacyCurrency)
+        ?? toToman(item.unitPrice, contract.currency)
+      : null;
     return {
       id: item.id, productKey: item.productId,
       name: str(graphRow.contractualTitle, row.name, row.stoneName, item.product.namePersian) ?? 'محصول بدون نام',
@@ -112,6 +119,7 @@ function ordinaryItems(contract: Contract) {
         length: firstAmount(commercial.requestedLengthMeters, row.lengthMeters, row.length),
         lengthUnit: commercial.requestedLengthMeters != null || row.lengthMeters != null ? 'm' : row.lengthUnit,
       }),
+      baseRatePerSquareMeterToman: asString(baseRate),
       totalToman: asString(amount(commercial.totalAmountToman) ?? toToman(item.totalPrice, contract.currency)),
       mandatory: enabled, mandatoryPercentage: asString(percentage),
       beforeToman: asString(base), afterToman: asString(after),
@@ -149,6 +157,8 @@ async function partnerItems(tx: Db, contract: Contract, actorId: string, correla
       name: row.description, contract: contractInfo(contract, output.contractDate, current.row.state),
       ...measurements({ type: row.productType, unit: row.unit, quantity: row.quantity, count: row.count,
         area: row.areaSquareMeters, length: row.lengthMeters, lengthUnit: 'm' }),
+      baseRatePerSquareMeterToman: materialPricedByArea(row.productType, row.unit)
+        ? asString(toToman(details?.materialRate, currency)) : null,
       totalToman: asString(toToman(lineTotal, currency)),
       mandatory: enabled ? true : details?.materialAmount !== undefined ? false : null,
       mandatoryPercentage: asString(enabled ? firstAmount(details?.mandatory[0]?.percentage, calculation.mandatoryPercentage) : null),

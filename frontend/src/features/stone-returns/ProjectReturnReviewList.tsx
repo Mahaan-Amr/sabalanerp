@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { FaEye, FaFileInvoice, FaSync } from 'react-icons/fa';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { FaDownload, FaEye, FaFileInvoice, FaFilePdf, FaSync } from 'react-icons/fa';
 import { ErpButton, ErpEmptyState, ErpInlineState, ErpListPage, ErpStatus } from '@/components/erp';
 import SepidarDispatchInvoices from '@/features/accounting/SepidarDispatchInvoices';
 import { userFacingError } from '@/features/dispatch/userFacingError';
@@ -20,6 +20,42 @@ export function ProjectReturnReviewList() {
   const [retry, setRetry] = useState(0);
   const [sepidar, setSepidar] = useState<{ caseId: string; draftId: string } | null>(null);
   const [notice, setNotice] = useState('');
+  const [pdfError, setPdfError] = useState('');
+  const pdfPending = useRef(false);
+  const [loadingPdf, setLoadingPdf] = useState(false);
+
+  const openInvoice = async (caseId: string, draftId: string, download: boolean) => {
+    if (pdfPending.current) return;
+    setPdfError('');
+    const preview = download ? null : window.open('', '_blank');
+    if (!download && !preview) {
+      setPdfError('مرورگر پنجرهٔ مشاهدهٔ صورتحساب را مسدود کرد.');
+      return;
+    }
+    if (preview) preview.opener = null;
+    pdfPending.current = true;
+    setLoadingPdf(true);
+    try {
+      const file = await projectReturnAllocationApi.invoicePdf(caseId, draftId);
+      const url = URL.createObjectURL(file);
+      if (preview) preview.location.href = url;
+      else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `PR-${draftId}.pdf`;
+        link.click();
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (reason) {
+      preview?.close();
+      const payload = (reason as { response?: { data?: unknown } })?.response?.data;
+      const body = payload instanceof Blob ? await payload.text().then(value => JSON.parse(value)).catch(() => null) : null;
+      setPdfError(typeof body?.error === 'string' ? body.error : userFacingError(reason, 'دریافت صورتحساب مرجوعی ناموفق بود.'));
+    } finally {
+      pdfPending.current = false;
+      setLoadingPdf(false);
+    }
+  };
   const sepidarCaseId = sepidar?.caseId;
   const sepidarApi = useMemo(() => sepidarCaseId ? projectReturnSepidarApi(sepidarCaseId) : null, [sepidarCaseId]);
 
@@ -54,10 +90,16 @@ export function ProjectReturnReviewList() {
     rowActionMode="menu"
     rowActions={row => {
       const reference = row.sepidarReference;
+      const pdfDraftId = row.invoicePdfDraftId;
       return [{
         label: page?.canAllocate && isProjectReturnAllocationEditable(row.allocationStatus) ? 'رسیدگی' : 'مشاهده پرونده',
         href: projectReturnReviewHref(row.id), icon: FaEye, tone: 'primary',
-      }, ...(page?.canAllocate && row.allocationStatus === 'ALLOCATION_COMPLETE' && reference ? [{
+      }, ...(row.allocationStatus === 'ALLOCATION_COMPLETE' && pdfDraftId ? [
+        { label: 'مشاهده صورتحساب برگشت', icon: FaFilePdf, disabled: loadingPdf,
+          onClick: () => void openInvoice(row.id, pdfDraftId, false) },
+        { label: 'دانلود PDF صورتحساب برگشت', icon: FaDownload, disabled: loadingPdf,
+          onClick: () => void openInvoice(row.id, pdfDraftId, true) },
+      ] : []), ...(page?.canAllocate && row.allocationStatus === 'ALLOCATION_COMPLETE' && reference ? [{
         label: reference.registered ? 'اصلاح فاکتور سپیدار' : 'ثبت فاکتور سپیدار',
         icon: FaFileInvoice, tone: 'neutral' as const,
         onClick: () => { setNotice(''); setSepidar({ caseId: row.id, draftId: reference.draftId }); },
@@ -80,6 +122,7 @@ export function ProjectReturnReviewList() {
       onClick={() => setAfter(page.nextCursor ?? undefined)} /> : null}
   >
     {error && <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />}
+    {pdfError && <ErpInlineState kind="error" title={pdfError} />}
     {notice && <ErpInlineState kind="success" title={notice} />}
     {sepidar && sepidarApi && <SepidarDispatchInvoices key={sepidar.draftId} loadingId={sepidar.draftId}
       subject="return" contracts={[]} api={sepidarApi} blocked={false} onError={handleSepidarError}

@@ -46,9 +46,9 @@ export async function listProjectReturnAllocationReviews(tx: Tx, after?: string)
     const draft = latestDrafts.get(receipt.version.id);
     const status = allocationStatus(receipt, draft ? presentDraft(draft) : null);
     const invoices = draft?.sepidarRevisions[0]?.invoices;
-    return { ...receipt, allocationStatus: status,
-      sepidarReference: draft && status === 'ALLOCATION_COMPLETE' && receipt.version.submittedAt
-        ? { draftId: draft.id, registered: Array.isArray(invoices) && invoices.length > 0 } : null };
+    const completeDraftId = draft && status === 'ALLOCATION_COMPLETE' && receipt.version.submittedAt ? draft.id : null;
+    return { ...receipt, allocationStatus: status, invoicePdfDraftId: completeDraftId,
+      sepidarReference: completeDraftId ? { draftId: completeDraftId, registered: Array.isArray(invoices) && invoices.length > 0 } : null };
   }) };
 }
 

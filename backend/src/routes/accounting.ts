@@ -2081,8 +2081,10 @@ export const createAccountingActionHandler = (
         });
       }
       const trackingId = `ACC-${Date.now().toString(36).toUpperCase()}`;
+      const status = error.message === 'DUTY_LEGACY_ACCOUNTING_CORRECTION_WRITER_RETIRED' ? 410 : 400;
+      reportAccountingRequestFailure(res, error, trackingId, status);
       console.error('Accounting action rejected:', { trackingId, error });
-      res.status(error.message === 'DUTY_LEGACY_ACCOUNTING_CORRECTION_WRITER_RETIRED' ? 410 : 400).json({
+      res.status(status).json({
         success: false,
         message: error.message === 'DUTY_LEGACY_ACCOUNTING_CORRECTION_WRITER_RETIRED'
           ? 'این عملیات از مسیر جدید درخواست اصلاح حسابداری انجام می‌شود.'

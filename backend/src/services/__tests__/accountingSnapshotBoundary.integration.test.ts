@@ -40,6 +40,9 @@ const assertBoundedSnapshot = (value: unknown) => {
   assert(Array.isArray(snapshot.payments) && snapshot.payments.length === 1);
   assert(Array.isArray(snapshot.payments[0].installments) && snapshot.payments[0].installments.length === 1);
   assert(record(snapshot.productGraphState).graph);
+  assert.equal(record(snapshot.productGraphState).inputHash, `${token}:input`);
+  assert.equal(record(snapshot.productGraphState).resultHash, `${token}:result`);
+  assert.equal(Object.prototype.hasOwnProperty.call(snapshot, 'productGraphAudits'), false);
   assert(Array.isArray(contractData.products) && contractData.products.length > 0);
   assert.deepEqual(contractData.approvedPricingEvidence, {
     approvalId: `${token}:pricing-approval`,
@@ -71,7 +74,7 @@ const run = async () => {
     where: {
       status: { in: [ContractStatus.APPROVED, ContractStatus.SIGNED, ContractStatus.PRINTED] },
       items: { some: {} },
-      productGraphState: { isNot: null },
+      productGraphState: { is: { revision: { gt: 0 } } },
     },
     include: { items: true, productGraphState: true },
     orderBy: { createdAt: 'desc' },
@@ -80,6 +83,10 @@ const run = async () => {
 
   const sourceData = record(source.contractData);
   const sourceCustomer = record(sourceData.customer);
+  const graphState = source.productGraphState!;
+  const graphAuditCommandId = `${token}:graph-writer`;
+  const historicalGraphAuditId = `${token}:historical-graph-writer`;
+  const historicalGraph = { priorGraphEvidence: 'x'.repeat(1_000_000) };
   const created = await prisma.salesContract.create({
     data: {
       contractNumber: `QA-${token}`,
@@ -135,14 +142,35 @@ const run = async () => {
       },
       productGraphState: {
         create: {
-          schemaVersion: source.productGraphState!.schemaVersion,
-          revision: source.productGraphState!.revision,
-          graph: source.productGraphState!.graph as Prisma.InputJsonValue,
-          policySnapshot: source.productGraphState!.policySnapshot as Prisma.InputJsonValue,
+          schemaVersion: graphState.schemaVersion,
+          revision: graphState.revision,
+          graph: graphState.graph as Prisma.InputJsonValue,
+          policySnapshot: graphState.policySnapshot as Prisma.InputJsonValue,
           inputHash: `${token}:input`,
           resultHash: `${token}:result`,
-          totalAmountToman: source.productGraphState!.totalAmountToman,
+          totalAmountToman: graphState.totalAmountToman,
         },
+      },
+      productGraphAudits: {
+        create: [{
+          commandId: historicalGraphAuditId,
+          actorId: source.createdBy,
+          baseRevision: Math.max(0, graphState.revision - 2),
+          resultRevision: graphState.revision - 1,
+          command: { kind: 'canonical-wizard-save', writerVersion: 1 },
+          resultGraph: historicalGraph,
+          inputHash: `${token}:previous-input`,
+          resultHash: `${token}:previous-result`,
+        }, {
+          commandId: graphAuditCommandId,
+          actorId: source.createdBy,
+          baseRevision: graphState.revision - 1,
+          resultRevision: graphState.revision,
+          command: { kind: 'canonical-wizard-save', writerVersion: 1 },
+          resultGraph: graphState.graph as Prisma.InputJsonValue,
+          inputHash: `${token}:input`,
+          resultHash: `${token}:result`,
+        }],
       },
       deliveries: {
         create: {
@@ -191,6 +219,11 @@ const run = async () => {
   const initialRecord = await prisma.accountingFinancialRecord.findUniqueOrThrow({ where: { id: initialId } });
   assertBoundedSnapshot(initialRecord.sourceSnapshot);
   assert.equal(Object.prototype.hasOwnProperty.call(record(initialRecord.sourceSnapshot), 'partnerCaseId'), false);
+  const creationAudit = await prisma.accountingAuditLog.findFirstOrThrow({
+    where: { recordId: initialId, action: 'CREATE_INVOICE' },
+    select: { afterState: true },
+  });
+  assert.deepEqual(record(creationAudit.afterState).sourceSnapshot, initialRecord.sourceSnapshot);
 
   const historicalSnapshot = { ...record(initialRecord.sourceSnapshot), partnerCaseId: null };
   await prisma.accountingFinancialRecord.update({ where: { id: initialId }, data: {
@@ -205,12 +238,15 @@ const run = async () => {
   const protectedRead = await listFinancialRecords({ contractId, page: 1, pageSize: 50 });
   assert.equal(protectedRead.items.some(item => item.id === initialId), false,
     'nested incomplete Partner evidence remains outside ordinary Accounting');
+
+  // Force a pricing evidence conflict after the ordinary provenance guard so
+  // this fixture never produces an immutable financial approval.
   await prisma.accountingFinancialRecord.update({ where: { id: initialId }, data: {
-    sourceSnapshot: historicalSnapshot as Prisma.InputJsonValue,
+    sourceSnapshot: { ...historicalSnapshot, id: `${token}:different-contract` } as Prisma.InputJsonValue,
   } });
 
-  try {
-    await executeAccountingAction({
+  await assert.rejects(
+    executeAccountingAction({
       kind: 'APPROVE_FINANCIAL_INVOICE',
       invoiceId: initialId,
       systemInvoiceNumber: `${token}:system-invoice`,
@@ -227,17 +263,14 @@ const run = async () => {
         feature: 'accounting_records_approve_void',
         featurePermission: 'edit',
       },
-    });
-  } catch (error) {
-    assert.notEqual((error as Error).message,
-      'منبع صورتحساب همکار معتبر نیست؛ بررسی پرونده در حسابداری لازم است.');
-    assert.equal((error as { code?: string }).code, 'FINANCIAL_EVIDENCE_CONFLICT',
-      'the inherited pricing fixture may fail later, but ordinary provenance must pass the Partner guard');
-  }
+    }),
+    { code: 'FINANCIAL_EVIDENCE_CONFLICT', technicalDetail: 'Invoice candidate source identities conflict with contract' },
+  );
 
   await prisma.accountingFinancialRecord.update({
     where: { id: initialId },
     data: {
+      sourceSnapshot: historicalSnapshot as Prisma.InputJsonValue,
       status: AccountingRecordStatus.VOIDED,
       financiallyApprovedAt: new Date(),
       financiallyApprovedBy: source.createdBy,
@@ -286,6 +319,17 @@ const run = async () => {
     },
   });
   assertBoundedSnapshot(receivableRecord.sourceSnapshot);
+
+  const graphAudit = await prisma.salesContractProductGraphAudit.findUniqueOrThrow({
+    where: { commandId: graphAuditCommandId },
+  });
+  assert.deepEqual(graphAudit.resultGraph, graphState.graph);
+  assert.equal(graphAudit.resultRevision, graphState.revision);
+  assert.equal(graphAudit.resultHash, `${token}:result`);
+  const previousGraphAudit = await prisma.salesContractProductGraphAudit.findUniqueOrThrow({
+    where: { commandId: historicalGraphAuditId },
+  });
+  assert.deepEqual(previousGraphAudit.resultGraph, historicalGraph);
 };
 
 run()

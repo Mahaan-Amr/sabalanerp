@@ -776,7 +776,12 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
       assert.equal(result.status, 200);
       return result.data.items.find((item: { id: string }) => item.id === pricingCase.data.id);
     };
+    const requestInvoicePdf = (id: string) => fetch(`${origin}${pricingPath}/allocations/${id}/invoice-pdf`, {
+      method: 'POST', headers: { Cookie: `${SESSION_COOKIE}=${session.token}` }, signal: AbortSignal.timeout(45_000),
+    });
     assert.equal((await rowFromList()).sepidarReference, null);
+    assert.equal((await rowFromList()).invoicePdfDraftId, null);
+    assert.equal((await requestInvoicePdf(partialPrice.data.draft.id)).status, 409);
     assert.equal((await call(`${pricingPath}/allocations/${partialPrice.data.draft.id}/sepidar-reference`)).status, 409);
     const allocatedPrice = await writeShares(3, shares);
     assert.equal(allocatedPrice.status, 200, JSON.stringify(allocatedPrice));
@@ -790,12 +795,24 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const { draftId } = (await rowFromList()).sepidarReference;
     const referencePath = `${pricingPath}/allocations/${draftId}/sepidar-reference`;
     assert.deepEqual((await call(referencePath)).data, { expectedVersion: null, invoices: [], totalRial: '129600000' });
+    assert.equal((await rowFromList()).invoicePdfDraftId, draftId);
+    const pdfResponse = await requestInvoicePdf(draftId);
+    assert.equal(pdfResponse.status, 200);
+    assert.equal(pdfResponse.headers.get('content-type'), 'application/pdf');
+    assert.equal(pdfResponse.headers.get('content-disposition'), `inline; filename="PR-${draftId}.pdf"`);
+    const pdf = Buffer.from(await pdfResponse.arrayBuffer());
+    assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+    assert.equal(await db.projectReturnInvoicePdf.count({ where: { draftId } }), 1);
+
     const invoices = [{ number: '۵۱۳', amountRial: '129600000' }];
     assert.equal((await call(referencePath, { invoices: [{ ...invoices[0], amountRial: '1' }] })).status, 409);
     const registration = await call(referencePath, { invoices });
     assert.equal(registration.status, 200, JSON.stringify(registration));
     assert.deepEqual((await call(referencePath)).data.invoices, [{ number: '513', amountRial: '129600000' }]);
     assert.equal((await rowFromList()).sepidarReference.registered, true);
+    const reopenedPdf = await requestInvoicePdf(draftId);
+    assert.equal(reopenedPdf.status, 200);
+    assert.deepEqual(Buffer.from(await reopenedPdf.arrayBuffer()), pdf);
     assert.equal((await call(referencePath, { invoices })).code, 'SEPIDAR_REFERENCE_STALE');
     const correction = { invoices: [{ ...invoices[0], number: '514' }], expectedVersion: registration.data.auditEntry.id };
     assert.equal((await call(referencePath, correction)).status, 400);
@@ -803,6 +820,7 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal((await call(`${pricingPath}/finalize`, {})).status, 409);
     assert.equal((await writeShares(4, shares)).status, 200);
     assert.equal((await call(referencePath)).code, 'SEPIDAR_REFERENCE_STALE');
+    assert.equal((await requestInvoicePdf(draftId)).status, 409);
     assert.equal((await rowFromList()).sepidarReference.registered, false);
   } finally {
     try {

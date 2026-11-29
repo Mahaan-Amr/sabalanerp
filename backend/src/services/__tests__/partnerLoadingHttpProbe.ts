@@ -164,7 +164,14 @@ async function main() {
       assert.equal(releaseEvents.some(event => (event.payload as { removedAllocationDraftCount?: number }).removedAllocationDraftCount === 1), true,
         'the release audit records removal of the prior allocation draft');
       assert.notEqual(otherDraft.body.data.id, allocated.body.data.id);
-      assert.equal((await request(releasePath, 'POST', { ...release, loadingId: secondLoadingId })).status, 200);
+      const deleted = await request(`/loadings/${secondLoadingId}`, 'DELETE');
+      assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+      assert.equal((await prisma.logisticsLoading.findUniqueOrThrow({ where: { id: secondLoadingId } })).status, 'CANCELLED',
+        'deleting a draft with Guard history retires it without orphaning the history');
+      assert.equal(await prisma.logisticsAllocationDraft.count({ where: { loadingId: secondLoadingId } }), 0);
+      const freed = await prisma.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: turnId } });
+      assert.equal(freed.status, 'AVAILABLE_FOR_LOADING');
+      assert.equal(freed.loadingId, null);
       await prisma.workspacePermission.create({ data: { userId: outsiderId, workspace: 'security', permissionLevel: 'edit' } });
       const guardHistory = () => request(`/api/security/canonical-driver-queue/${turnId}/events`, 'GET', undefined, outsider.token);
       const privateHistory = await guardHistory();
@@ -221,6 +228,40 @@ async function main() {
         assert.equal(closed.status, 200, JSON.stringify(closed.body));
         assert.equal(closed.body.data.status, 'CLOSED_WITHOUT_LOADING');
       } finally { await prisma.partnerOperationsControl.update({ where: { id: 'partner-operations' }, data: { operationalPaused: false } }); }
+
+      const cancelled = await request(`/loadings/${loadingId}/cancel`, 'POST', { reason: 'انصراف از پیش‌نویس همکار' });
+      assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+      const cancelledRecord = await prisma.logisticsLoading.findUniqueOrThrow({ where: { id: loadingId } });
+      assert.equal(cancelledRecord.status, 'CANCELLED');
+      assert.equal(cancelledRecord.cancelledBy, actorId);
+      assert.equal(cancelledRecord.cancellationReason, 'انصراف از پیش‌نویس همکار');
+      assert.equal((await request(`/loadings/${loadingId}`, 'DELETE')).status, 409,
+        'a retained cancellation cannot be deleted as a draft');
+      assert.equal((await prisma.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: turnId } })).status, 'CLOSED_WITHOUT_LOADING');
+
+      const emptyDraft = await request('/loadings', 'POST', payload, session.token, `${expected.caseId}-empty-loading`);
+      assert.equal(emptyDraft.status, 201, JSON.stringify(emptyDraft.body));
+      const emptyId = emptyDraft.body.data.loadingId;
+      assert.equal((await request(`/loadings/${emptyId}`, 'DELETE')).status, 200);
+      assert.equal(await prisma.logisticsLoading.findUnique({ where: { id: emptyId } }), null);
+
+      const personalDraft = await request('/loadings', 'POST', payload, session.token, `${expected.caseId}-personal-loading`);
+      assert.equal(personalDraft.status, 201, JSON.stringify(personalDraft.body));
+      const personalId = personalDraft.body.data.loadingId;
+      const transport = await request(`/loadings/${personalId}/transport`, 'PUT', { mode: 'PERSONAL', expected });
+      assert.equal(transport.status, 200, JSON.stringify(transport.body));
+      assert.equal((await request(`/loadings/${personalId}`, 'DELETE')).status, 200);
+      assert.equal((await prisma.logisticsLoading.findUniqueOrThrow({ where: { id: personalId } })).status, 'CANCELLED');
+      const personalTurn = await prisma.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: transport.body.data.turn.id } });
+      assert.equal(personalTurn.status, 'CLOSED_WITHOUT_LOADING');
+      assert.equal(personalTurn.loadingId, personalId);
+      for (const [aggregateId, eventType] of [[loadingId, 'LOADING_DRAFT_CANCELLED'],
+        [secondLoadingId, 'LOADING_DRAFT_DELETED'], [emptyId, 'LOADING_DRAFT_DELETED'], [personalId, 'LOADING_DRAFT_DELETED']]) {
+        const audit = await prisma.dispatchLifecycleAudit.findFirst({ where: { aggregateId, eventType } });
+        assert.equal(audit?.actorId, actorId);
+        assert.ok(audit?.previousHash, 'draft retirement retains the creation audit chain');
+      }
+      console.log('Partner loading HTTP probe passed draft cancellation, deletion, reservation release, and audit retention');
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

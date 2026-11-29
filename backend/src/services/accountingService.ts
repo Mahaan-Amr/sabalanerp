@@ -754,16 +754,22 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
   afterState?: Prisma.InputJsonValue;
   note?: string | null;
 }) => {
+  const financialCreation = ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE', 'CREATE_RECEIVABLE'].includes(data.action);
+  const reconcileRealization = financialCreation
+    || ['VOID_ACCOUNTING_RECORD', 'VOID_ACCOUNTING_RECEIVABLE', 'DELETE_DRAFT_ACCOUNTING_RECORD'].includes(data.action);
+  const stored = data.recordId && (data.contractId || reconcileRealization)
+    ? await tx.accountingFinancialRecord.findUnique({
+      where: { id: data.recordId }, select: { sourceKind: true, sourceId: true },
+    })
+    : null;
   if (data.contractId) {
-    const source = data.recordId ? await tx.accountingFinancialRecord.findUnique({ where: { id: data.recordId }, select: { sourceKind: true } }) : null;
-    if (source?.sourceKind !== 'PARTNER_INTERNAL_RECORD') await assertOrdinaryAccountingCommercialGate(tx, data.contractId, data.action);
-    const financialCreation = ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE', 'CREATE_RECEIVABLE'].includes(data.action);
+    if (stored?.sourceKind !== 'PARTNER_INTERNAL_RECORD') await assertOrdinaryAccountingCommercialGate(tx, data.contractId, data.action);
     if (financialCreation) {
       await tx.salesContract.updateMany({ where: { id: data.contractId, commercialFlowVersion: 1,
         partnerCaseId: null, partnerKind: null, firstFinancialRecordAt: null },
       data: { firstFinancialRecordAt: new Date() } });
     }
-    if (financialCreation || ['VOID_ACCOUNTING_RECORD', 'VOID_ACCOUNTING_RECEIVABLE', 'DELETE_DRAFT_ACCOUNTING_RECORD'].includes(data.action)) {
+    if (reconcileRealization) {
       await reconcileOrdinaryFinancialRealization(tx as Prisma.TransactionClient, {
         contractId: data.contractId, actorId: data.actorId,
         sourceKey: `${data.action}:${data.action === 'VOID_ACCOUNTING_RECEIVABLE' ? data.entityId : data.recordId || data.entityId}`,
@@ -772,9 +778,8 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
       });
     }
   }
-  if (data.recordId && ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE', 'CREATE_RECEIVABLE', 'VOID_ACCOUNTING_RECORD', 'VOID_ACCOUNTING_RECEIVABLE', 'DELETE_DRAFT_ACCOUNTING_RECORD'].includes(data.action)) {
+  if (data.recordId && reconcileRealization) {
     // A deleted draft is identified through its retained audit before-state.
-    const stored = await tx.accountingFinancialRecord.findUnique({ where: { id: data.recordId }, select: { sourceKind: true, sourceId: true } });
     const before = data.beforeState as Record<string, unknown> | undefined;
     const sourceKind = stored?.sourceKind ?? before?.sourceKind;
     const sourceId = stored?.sourceId ?? before?.sourceId;
@@ -787,11 +792,8 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
     }
   }
   await tx.accountingAuditLog.create({
-    data: {
-      ...data,
-      beforeState: data.beforeState ? toJsonValue(data.beforeState) : undefined,
-      afterState: data.afterState ? toJsonValue(data.afterState) : undefined
-    }
+    data: { ...data, beforeState: data.beforeState || undefined, afterState: data.afterState || undefined },
+    select: { id: true },
   });
 };
 
@@ -1053,7 +1055,6 @@ const getAccountingInclude = () => ({
   customer: true,
   items: { where: { retiredAt: null }, include: { product: true } },
   productGraphState: true,
-  productGraphAudits: { orderBy: { resultRevision: 'desc' as const } },
   deliveries: { include: { products: true } },
   payments: { include: { installments: true } }
 });
@@ -1065,8 +1066,23 @@ type AccountingQuantityPresentation = {
   evidenceOrigin?: string;
 };
 
-const buildAccountingQuantityPresentations = (contract: any) => {
+const buildAccountingQuantityPresentations = async (contract: Prisma.SalesContractGetPayload<{
+  include: ReturnType<typeof getAccountingInclude>;
+}>) => {
   const presentations = new Map<string, AccountingQuantityPresentation>();
+  const optimizerItems = contract.items.filter(item =>
+    item.productType?.toLowerCase() === 'longitudinal' && item.quantity.eq(0));
+  if (!optimizerItems.length) return presentations;
+
+  const graphState = contract.productGraphState;
+  const graphAudit = graphState ? await prisma.salesContractProductGraphAudit.findUnique({
+    where: {
+      contractId_resultRevision: { contractId: contract.id, resultRevision: graphState.revision },
+      inputHash: graphState.inputHash,
+      resultHash: graphState.resultHash,
+    },
+    select: { commandId: true, command: true },
+  }) : null;
   const data = contract.contractData && typeof contract.contractData === 'object' && !Array.isArray(contract.contractData)
     ? contract.contractData as Record<string, unknown>
     : {};
@@ -1076,14 +1092,10 @@ const buildAccountingQuantityPresentations = (contract: any) => {
   let roundingPolicy: string | null = null;
   let quantityPolicyProvenance: ReturnType<typeof optimizerQuantityPolicyProvenanceFromAudit> = null;
   try {
-    if (contract.productGraphState?.graph) {
-      const graph = parseCanonicalProductGraph(contract.productGraphState.graph);
+    if (graphState?.graph) {
+      const graph = parseCanonicalProductGraph(graphState.graph);
       graphSchemaVersion = graph.schemaVersion;
       roundingPolicy = graph.calculationPolicy.rounding;
-      const graphAudit = Array.isArray(contract.productGraphAudits)
-        ? contract.productGraphAudits.find((audit: any) => audit.resultRevision === contract.productGraphState.revision &&
-            audit.inputHash === contract.productGraphState.inputHash && audit.resultHash === contract.productGraphState.resultHash)
-        : null;
       quantityPolicyProvenance = optimizerQuantityPolicyProvenanceFromAudit({
         graphSchemaVersion,
         roundingPolicy,
@@ -1100,13 +1112,13 @@ const buildAccountingQuantityPresentations = (contract: any) => {
     graphRows = [];
   }
 
-  for (const item of contract.items || []) {
-    if (String(item.productType || '').toLowerCase() !== 'longitudinal' || !new Prisma.Decimal(item.quantity).eq(0)) continue;
+  for (const item of optimizerItems) {
     const product = products.find((candidate: any) =>
       candidate && typeof candidate === 'object' && !Array.isArray(candidate) &&
       String(candidate.rowId ?? candidate.productRowId ?? '') === item.productRowId);
     const graphRow = graphRows.find(row => row.raw.productRowId === item.productRowId);
-    if (!product || !graphRow?.projected || !item.productRowId || graphSchemaVersion === null || !roundingPolicy) {
+    if (!product || !graphRow?.projected || !item.productRowId || !item.productType ||
+        graphSchemaVersion === null || !roundingPolicy) {
       presentations.set(item.id, { status: 'REVIEW_REQUIRED' });
       continue;
     }
@@ -2045,7 +2057,7 @@ export const getAccountingContractDetail = async (contractId: string) => {
   });
 
   if (!contract) throw new Error('Contract not found');
-  const quantityPresentations = buildAccountingQuantityPresentations(contract);
+  const quantityPresentations = await buildAccountingQuantityPresentations(contract);
   const [enriched] = await attachAccountingCollections([contract]);
   const row = await buildContractRow(enriched, settings);
   const [financialRecords, receivables, paymentEvents, tax, auditTrail, correctionRequests, flags, lifecycleRequests, voidCases] = await Promise.all([
@@ -2457,12 +2469,31 @@ const saveInvoiceDraft = async (command: AccountingActionRequest, actor: Actor) 
   return actionResponse('APPLIED', 'اطلاعات پیش‌نویس ذخیره شد', { contractId: record.contractId || undefined, financialRecordIds: [record.id] });
 };
 
+async function runFinancialRecordTransaction<T>(
+  work: (tx: Prisma.TransactionClient) => Promise<T>,
+  options?: { timeout: number },
+): Promise<T> {
+  try {
+    return await prisma.$transaction(work, options);
+  } catch (error) {
+    // Dashboard revision buckets are shared across contracts. Retry only after
+    // PostgreSQL has rolled back a transaction that lost a lock conflict.
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError)
+      || (error.code !== 'P2034' && !(error.code === 'P2010' && error.meta?.code === '40P01'))) throw error;
+    return prisma.$transaction(work, options);
+  }
+}
+
 const createInvoiceCandidate = async (command: AccountingActionRequest, actor: Actor, periodId: string, notificationHook?: AccountingActionNotificationHook) => {
   if (!command.contractId) throw new Error('contractId is required');
-  const contract = await ensureEligibleContract(command.contractId);
+  const contractId = command.contractId;
+  const contract = await measureAccountingReadPhase('draftSource', () => ensureEligibleContract(contractId));
   const settings = await getDefaultSettings();
   const idempotencyKey = command.idempotencyKey || `invoice-candidate:${contract.id}:${command.mode || 'FROM_CONTRACT_TOTAL'}`;
-  const existing = await prisma.accountingFinancialRecord.findUnique({ where: { idempotencyKey } });
+  const existing = await prisma.accountingFinancialRecord.findUnique({
+    where: { idempotencyKey },
+    select: { id: true, contractId: true },
+  });
   if (existing) {
     if (existing.contractId !== contract.id) throw new Error('Invoice idempotency key belongs to another contract');
     return actionResponse('APPLIED', 'پیش‌نویس صورتحساب قبلا ایجاد شده است', { financialRecordIds: [existing.id], contractId: contract.id });
@@ -2479,25 +2510,34 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
   const missingFields = getTaxMissingFields(contract, settings);
   const vatRate = settings.defaultVatRate || new Prisma.Decimal(0);
   const vatAmount = amount.mul(vatRate).div(100);
+  const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
 
-  const record = await prisma.$transaction(async (tx) => {
-    await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_INVOICE', contract.commercialRevision);
+  const record = await measureAccountingReadPhase('draftTransaction', () => runFinancialRecordTransaction(async (tx) => {
+    await measureAccountingReadPhase('draftLockAndEligibility', () =>
+      assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_INVOICE', contract.commercialRevision));
     // The commercial gate holds the contract row lock. Check again under that
     // lock so retries with different identities cannot create another full draft.
-    const replay = await tx.accountingFinancialRecord.findUnique({ where: { idempotencyKey } });
+    const replay = await measureAccountingReadPhase('draftReplay', () => tx.accountingFinancialRecord.findUnique({
+      where: { idempotencyKey },
+      select: { id: true, contractId: true },
+    }));
     if (replay) {
       if (replay.contractId !== contract.id) throw new Error('Invoice idempotency key belongs to another contract');
       return replay;
     }
     if (!command.mode || command.mode === 'FROM_CONTRACT_TOTAL') {
-      const draft = await tx.accountingFinancialRecord.findFirst({ where: {
-        contractId: contract.id, kind: FinancialRecordKind.INVOICE_CANDIDATE,
-        status: AccountingRecordStatus.DRAFT, sourceKind: AccountingSourceKind.SALES_CONTRACT,
-        metadata: { path: ['mode'], equals: 'FROM_CONTRACT_TOTAL' },
-      }, orderBy: { createdAt: 'asc' } });
+      const draft = await measureAccountingReadPhase('draftReplay', () => tx.accountingFinancialRecord.findFirst({
+        where: {
+          contractId: contract.id, kind: FinancialRecordKind.INVOICE_CANDIDATE,
+          status: AccountingRecordStatus.DRAFT, sourceKind: AccountingSourceKind.SALES_CONTRACT,
+          metadata: { path: ['mode'], equals: 'FROM_CONTRACT_TOTAL' },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      }));
       if (draft) return draft;
     }
-    const invoice = await tx.accountingFinancialRecord.create({
+    const invoice = await measureAccountingReadPhase('draftInvoiceInsert', () => tx.accountingFinancialRecord.create({
       data: {
         kind: FinancialRecordKind.INVOICE_CANDIDATE,
         status: AccountingRecordStatus.DRAFT,
@@ -2508,7 +2548,7 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
         periodId,
         amount,
         currency: DEFAULT_CURRENCY,
-        sourceSnapshot: toJsonValue(buildAccountingContractSourceSnapshot(contract)),
+        sourceSnapshot,
         metadata: {
           mode: command.mode || 'FROM_CONTRACT_TOTAL',
           issueDate: command.issueDate || new Date().toISOString(),
@@ -2517,10 +2557,10 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
         idempotencyKey,
         createdBy: actor.userId
       }
-    });
+    }));
 
     if (selectedItems.length > 0) {
-      await tx.accountingInvoiceCandidateItem.createMany({
+      await measureAccountingReadPhase('draftLineInsert', () => tx.accountingInvoiceCandidateItem.createMany({
         data: selectedItems.map((item) => ({
           invoiceId: invoice.id,
           contractItemId: item.id,
@@ -2531,10 +2571,10 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
           totalPrice: toRialDecimal(item.totalPrice, contract.currency),
           taxRate: vatRate
         }))
-      });
+      }));
     }
 
-    await tx.accountingTaxRecord.create({
+    await measureAccountingReadPhase('draftTaxInsert', () => tx.accountingTaxRecord.create({
       data: {
         invoiceRecordId: invoice.id,
         contractId: contract.id,
@@ -2546,9 +2586,9 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
         missingFields,
         createdBy: actor.userId
       }
-    });
+    }));
 
-    await audit(tx, {
+    await measureAccountingReadPhase('draftAudit', () => audit(tx, {
       action: 'CREATE_INVOICE',
       actorId: actor.userId,
       contractId: contract.id,
@@ -2557,11 +2597,12 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
       entityId: invoice.id,
       afterState: toJsonValue(invoice),
       note: command.note || null
-    });
+    }));
 
-    await publishAccountingActionWithinTransaction(notificationHook, tx, command.kind, contract, invoice.id);
+    await measureAccountingReadPhase('draftNotification', () =>
+      publishAccountingActionWithinTransaction(notificationHook, tx, command.kind, contract, invoice.id));
     return invoice;
-  });
+  }));
 
   return actionResponse('APPLIED', 'پیش‌نویس صورتحساب ایجاد شد', { contractId: contract.id, financialRecordIds: [record.id] });
 };
@@ -2575,7 +2616,10 @@ const createReplacementInvoiceCandidate = async (command: AccountingActionReques
   const settings = await getDefaultSettings();
   const amount = toRialDecimal(getContractAmount(contract), contract.currency);
   const idempotencyKey = command.idempotencyKey || `replacement-invoice:${contract.id}:${command.correctionRequestId}`;
-  const existing = await prisma.accountingFinancialRecord.findUnique({ where: { idempotencyKey } });
+  const existing = await prisma.accountingFinancialRecord.findUnique({
+    where: { idempotencyKey },
+    select: { id: true },
+  });
   if (existing) return actionResponse('APPLIED', 'Replacement invoice draft already exists', { financialRecordIds: [existing.id], contractId: contract.id });
 
   const correction = await prisma.accountingCorrectionRequest.findUnique({ where: { id: command.correctionRequestId } });
@@ -2584,7 +2628,10 @@ const createReplacementInvoiceCandidate = async (command: AccountingActionReques
     throw new Error('Replacement invoices can only be created after sales saves the correction');
   }
 
-  const sourceRecord = await prisma.accountingFinancialRecord.findUnique({ where: { id: command.replacesRecordId } });
+  const sourceRecord = await prisma.accountingFinancialRecord.findUnique({
+    where: { id: command.replacesRecordId },
+    select: { id: true, contractId: true, financiallyApprovedAt: true, status: true, amount: true },
+  });
   if (!sourceRecord || sourceRecord.contractId !== contract.id) throw new Error('Source financial record not found for this contract');
   if (!sourceRecord.financiallyApprovedAt) throw new Error('Replacement requires a financially approved source invoice');
   if (sourceRecord.status !== AccountingRecordStatus.VOIDED) throw new Error('Source invoice must be voided before creating a replacement');
@@ -2600,7 +2647,8 @@ const createReplacementInvoiceCandidate = async (command: AccountingActionReques
         path: ['correctionRequestId'],
         equals: correction.id
       }
-    }
+    },
+    select: { id: true },
   });
   if (duplicateReplacement) {
     return actionResponse('APPLIED', 'Replacement invoice draft already exists', { financialRecordIds: [duplicateReplacement.id], contractId: contract.id });
@@ -2609,8 +2657,9 @@ const createReplacementInvoiceCandidate = async (command: AccountingActionReques
   const missingFields = getTaxMissingFields(contract, settings);
   const vatRate = settings.defaultVatRate || new Prisma.Decimal(0);
   const vatAmount = amount.mul(vatRate).div(100);
+  const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
 
-  const record = await prisma.$transaction(async (tx) => {
+  const record = await runFinancialRecordTransaction(async (tx) => {
     await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_REPLACEMENT_INVOICE', contract.commercialRevision);
     const invoice = await tx.accountingFinancialRecord.create({
       data: {
@@ -2623,7 +2672,7 @@ const createReplacementInvoiceCandidate = async (command: AccountingActionReques
         periodId,
         amount,
         currency: DEFAULT_CURRENCY,
-        sourceSnapshot: toJsonValue(buildAccountingContractSourceSnapshot(contract)),
+        sourceSnapshot,
         metadata: {
           mode: 'REPLACEMENT_AFTER_CORRECTION',
           correctionRequestId: correction.id,
@@ -3040,31 +3089,37 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
           id: command.invoiceId || command.recordId,
           contractId: contract.id,
           ...issuedInvoiceWhere
-        }
+        },
+        select: { id: true, amount: true },
       })
     : await prisma.accountingFinancialRecord.findFirst({
         where: {
           contractId: contract.id,
           ...issuedInvoiceWhere
         },
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, amount: true },
       });
   if (!sourceInvoice) {
     throw new Error('A financially approved issued invoice is required before creating receivables');
   }
-  const amount = command.amount != null ? toDecimal(command.amount) : sourceInvoice?.amount || getContractAmount(contract);
-  const idempotencyKey = command.idempotencyKey || `receivable:${contract.id}:${sourceInvoice?.id || 'contract'}`;
-  const existingRecord = await prisma.accountingFinancialRecord.findUnique({ where: { idempotencyKey } });
+  const amount = command.amount != null ? toDecimal(command.amount) : sourceInvoice.amount;
+  const idempotencyKey = command.idempotencyKey || `receivable:${contract.id}:${sourceInvoice.id}`;
+  const existingRecord = await prisma.accountingFinancialRecord.findUnique({
+    where: { idempotencyKey },
+    select: { id: true },
+  });
   if (existingRecord) return actionResponse('APPLIED', 'دریافتنی قبلا ایجاد شده است', { financialRecordIds: [existingRecord.id], contractId: contract.id });
+  const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
+  const metadata = { invoiceRecordId: sourceInvoice.id, dueDate: dueDate.toISOString() };
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runFinancialRecordTransaction(async (tx) => {
     await lockAccountingContract(tx, contract.id);
     await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_RECEIVABLE', contract.commercialRevision);
-    const currentSourceInvoice = await tx.accountingFinancialRecord.findFirst({ where: {
-      id: sourceInvoice.id,
-      contractId: contract.id,
-      ...issuedInvoiceWhere,
-    } });
+    const currentSourceInvoice = await tx.accountingFinancialRecord.findFirst({
+      where: { id: sourceInvoice.id, contractId: contract.id, ...issuedInvoiceWhere },
+      select: { id: true },
+    });
     if (!currentSourceInvoice) {
       throw accountingVoidInputError('فاکتور صادرشده دیگر قابل استفاده نیست. صفحه را تازه‌سازی و فاکتور دیگری انتخاب کنید.');
     }
@@ -3080,17 +3135,18 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
         periodId,
         amount,
         currency: DEFAULT_CURRENCY,
-        sourceSnapshot: toJsonValue(buildAccountingContractSourceSnapshot(contract)),
-        metadata: { invoiceRecordId: sourceInvoice?.id, dueDate: dueDate.toISOString() },
+        sourceSnapshot,
+        metadata,
         idempotencyKey,
         createdBy: actor.userId
-      }
+      },
+      select: { id: true },
     });
 
     const receivable = await tx.accountingReceivable.create({
       data: {
         contractId: contract.id,
-        invoiceRecordId: sourceInvoice?.id || record.id,
+        invoiceRecordId: sourceInvoice.id,
         customerId: contract.customerId,
         originalAmount: amount,
         remainingAmount: amount,
@@ -3100,9 +3156,11 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
       }
     });
 
-    await tx.accountingFinancialRecord.update({ where: { id: record.id }, data: {
-      metadata: { ...metadataObject(record.metadata), receivableId: receivable.id },
-    } });
+    await tx.accountingFinancialRecord.update({
+      where: { id: record.id },
+      data: { metadata: { ...metadata, receivableId: receivable.id } },
+      select: { id: true },
+    });
 
     await audit(tx, {
       action: 'CREATE_RECEIVABLE',
@@ -4200,7 +4258,9 @@ const deleteDraftAccountingRecord = async (command: AccountingActionRequest, act
   const recordId = command.recordId || command.invoiceId;
   if (!recordId) throw new Error('شناسه پیش‌نویس رکورد مالی الزامی است.');
 
-  const result = await prisma.$transaction(tx => deleteDraftAccountingRecordInTransaction(tx, command, actor));
+  // Older drafts may contain full graph histories that have to survive deletion in the audit.
+  const result = await runFinancialRecordTransaction(tx => deleteDraftAccountingRecordInTransaction(tx, command, actor),
+    { timeout: 30_000 });
   return actionResponse('APPLIED', 'پیش‌نویس رکورد مالی حذف شد. پس از تکمیل اصلاح مبدأ، پیش‌فاکتور تازه ایجاد کنید.',
     { contractId: result.contractId || undefined, financialRecordIds: [result.id] });
 };
@@ -4272,7 +4332,7 @@ export async function deleteDraftAccountingRecordInTransaction(tx: Prisma.Transa
 
     await tx.accountingInvoiceCandidateItem.deleteMany({ where: { invoiceId: before.id } });
     await tx.accountingTaxRecord.deleteMany({ where: { invoiceRecordId: before.id } });
-    await tx.accountingFinancialRecord.delete({ where: { id: before.id } });
+    await tx.accountingFinancialRecord.delete({ where: { id: before.id }, select: { id: true } });
 
     await audit(tx, {
       action: 'DELETE_DRAFT_ACCOUNTING_RECORD',

@@ -754,16 +754,22 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
   afterState?: Prisma.InputJsonValue;
   note?: string | null;
 }) => {
+  const financialCreation = ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE', 'CREATE_RECEIVABLE'].includes(data.action);
+  const reconcileRealization = financialCreation
+    || ['VOID_ACCOUNTING_RECORD', 'VOID_ACCOUNTING_RECEIVABLE', 'DELETE_DRAFT_ACCOUNTING_RECORD'].includes(data.action);
+  const stored = data.recordId && (data.contractId || reconcileRealization)
+    ? await tx.accountingFinancialRecord.findUnique({
+      where: { id: data.recordId }, select: { sourceKind: true, sourceId: true },
+    })
+    : null;
   if (data.contractId) {
-    const source = data.recordId ? await tx.accountingFinancialRecord.findUnique({ where: { id: data.recordId }, select: { sourceKind: true } }) : null;
-    if (source?.sourceKind !== 'PARTNER_INTERNAL_RECORD') await assertOrdinaryAccountingCommercialGate(tx, data.contractId, data.action);
-    const financialCreation = ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE', 'CREATE_RECEIVABLE'].includes(data.action);
+    if (stored?.sourceKind !== 'PARTNER_INTERNAL_RECORD') await assertOrdinaryAccountingCommercialGate(tx, data.contractId, data.action);
     if (financialCreation) {
       await tx.salesContract.updateMany({ where: { id: data.contractId, commercialFlowVersion: 1,
         partnerCaseId: null, partnerKind: null, firstFinancialRecordAt: null },
       data: { firstFinancialRecordAt: new Date() } });
     }
-    if (financialCreation || ['VOID_ACCOUNTING_RECORD', 'VOID_ACCOUNTING_RECEIVABLE', 'DELETE_DRAFT_ACCOUNTING_RECORD'].includes(data.action)) {
+    if (reconcileRealization) {
       await reconcileOrdinaryFinancialRealization(tx as Prisma.TransactionClient, {
         contractId: data.contractId, actorId: data.actorId,
         sourceKey: `${data.action}:${data.action === 'VOID_ACCOUNTING_RECEIVABLE' ? data.entityId : data.recordId || data.entityId}`,
@@ -772,9 +778,8 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
       });
     }
   }
-  if (data.recordId && ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE', 'CREATE_RECEIVABLE', 'VOID_ACCOUNTING_RECORD', 'VOID_ACCOUNTING_RECEIVABLE', 'DELETE_DRAFT_ACCOUNTING_RECORD'].includes(data.action)) {
+  if (data.recordId && reconcileRealization) {
     // A deleted draft is identified through its retained audit before-state.
-    const stored = await tx.accountingFinancialRecord.findUnique({ where: { id: data.recordId }, select: { sourceKind: true, sourceId: true } });
     const before = data.beforeState as Record<string, unknown> | undefined;
     const sourceKind = stored?.sourceKind ?? before?.sourceKind;
     const sourceId = stored?.sourceId ?? before?.sourceId;
@@ -787,11 +792,8 @@ const audit = async (tx: Prisma.TransactionClient | PrismaClient, data: {
     }
   }
   await tx.accountingAuditLog.create({
-    data: {
-      ...data,
-      beforeState: data.beforeState ? toJsonValue(data.beforeState) : undefined,
-      afterState: data.afterState ? toJsonValue(data.afterState) : undefined
-    }
+    data,
+    select: { id: true },
   });
 };
 

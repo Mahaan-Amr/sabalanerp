@@ -41,6 +41,7 @@ export function accountingOperationalRoute(url: string | undefined, method?: str
   const target = url ?? '';
   const [pathname] = target.split('?', 1);
   const path = pathname.replace(/\/$/, '').toLowerCase();
+  if (method === 'POST' && (path === '/api/accounting/actions' || path === '/api/partner/accounting/enqueue')) return path;
   const route = accountingRoutes.find(([pattern]) => pattern.test(path))?.[1];
   if (method !== 'GET') return route;
 

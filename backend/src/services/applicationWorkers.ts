@@ -7,7 +7,7 @@ import {assertRuntimeControlAdmission} from './runtimeControlOwnership';
 import type {RealtimeNotificationPublisher} from './notificationService';
 import {startBiometricStagedCaptureMaintenance} from './biometricStagedCaptureMaintenance';
 import {startAuthenticationRetentionCleanup} from './authenticationRetentionService';
-import {startHiringInvitationDeliveryPolling} from './hrHiringDeliveryPollingService';
+import {startHiringInvitationDeliveryPolling,startQueuedHiringInvitations} from './hrHiringDeliveryPollingService';
 import {startPersonnelErasureRecovery} from './hrPersonnelErasureRecovery';
 import {startSystemRecoveryMaintenance} from './systemRecoveryLifecycle';
 import {startNotificationOutboxDelivery} from './notificationService';
@@ -31,6 +31,7 @@ async function startAll(database:PrismaClient,publish:RealtimeNotificationPublis
  try{
   stops.push(startAuthenticationRetentionCleanup(database));
   stops.push(startHiringInvitationDeliveryPolling(database));
+  stops.push(startQueuedHiringInvitations(database));
   stops.push(startPersonnelErasureRecovery(database));
   stops.push(startSystemRecoveryMaintenance(database));
   stops.push(startNotificationOutboxDelivery(database,publish));

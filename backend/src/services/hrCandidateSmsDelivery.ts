@@ -134,7 +134,7 @@ export const claimCandidateSmsAttempt = async (input: {
 }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
 export const finalizeCandidateSmsAttempt = async (input: {
-  prisma: PrismaClient;
+  prisma: PrismaClient | Prisma.TransactionClient;
   attemptId: string;
   success: boolean;
   messageId?: number | string | null;

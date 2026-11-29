@@ -263,69 +263,27 @@ const createApplicantInvitation = async (
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const otp = generateApplicantOtp();
     try {
-      const invitation = await db.hrCandidateInvitation.create({ data: {
+      const data = {
         applicationId,
         mobileSnapshot: mobile,
         otpHash: applicantOtpHash(mobile, otp),
         otpCiphertext: encryptApplicantOtp(mobile, otp),
         expiresAt: plusDays(ACCESS_TTL_DAYS),
-        createdBy
-      }});
+        createdBy,
+      };
+      if (db === prisma) return { invitation: await db.hrCandidateInvitation.create({ data }), otp };
+      // A unique violation would abort an enclosing PostgreSQL transaction.
+      const inserted = await db.hrCandidateInvitation.createMany({ data, skipDuplicates: true });
+      if (!inserted.count) continue;
+      const invitation = await db.hrCandidateInvitation.findUniqueOrThrow({
+        where: { mobileSnapshot_otpHash: { mobileSnapshot: mobile, otpHash: data.otpHash } },
+      });
       return { invitation, otp };
     } catch (error: any) {
       if (error?.code !== 'P2002') throw error;
     }
   }
   throw new Error('تولید کد ورود یکتا ناموفق بود؛ دوباره تلاش کنید.');
-};
-
-const automaticallySendApplicantInvitation = async (
-  applicationId: string,
-  mobile: string,
-  createdBy: string,
-) => {
-  const { invitation, otp } = await createApplicantInvitation(applicationId, mobile, createdBy);
-  const attempt = await claimCandidateSmsAttempt({
-    prisma, applicationId, purpose: 'INVITATION', referenceId: invitation.id,
-    initiatedByUserId: createdBy,
-  });
-  try {
-    const sms = await hrHiringSmsGateway.sendInvitation({ phoneNumber: mobile, code: otp });
-    await finalizeCandidateSmsAttempt({ prisma, attemptId: attempt.id, ...sms });
-    if (!sms.success) {
-      return { status: 'FAILED' as const, invitationId: invitation.id, attemptId: attempt.id, error: sms.error || 'ارسال پیامک دعوت ناموفق بود.' };
-    }
-    const overlapExpiresAt = new Date(Date.now() + 30 * 60_000);
-    await prisma.$transaction([
-      prisma.hrCandidateInvitation.update({ where: { id: invitation.id }, data: {
-        providerMessageId: sms.messageId ? String(sms.messageId) : null,
-        providerDeliveryState: sms.messageId ? 'ACCEPTED' : 'UNKNOWN',
-        providerLastCheckedAt: new Date(),
-      } }),
-      prisma.hrCandidateInvitation.updateMany({
-        where: { applicationId, id: { not: invitation.id }, revokedAt: null, overlapExpiresAt: null, expiresAt: { gt: new Date() } },
-        data: { overlapExpiresAt },
-      }),
-      prisma.hrCandidateAccessThrottle.deleteMany({
-        where: { subjectKind: 'PHONE', subjectHash: applicantSubjectHash('PHONE', mobile) },
-      }),
-    ]);
-    return {
-      status: sms.messageId ? 'SENT' as const : 'UNKNOWN' as const,
-      invitationId: invitation.id,
-      attemptId: attempt.id,
-      expiresAt: invitation.expiresAt,
-      providerMessageId: sms.messageId ? String(sms.messageId) : null,
-      overlapExpiresAt,
-      debugOtp: process.env.SMS_IR_ENVIRONMENT === 'sandbox' ? otp : undefined,
-    };
-  } catch (error) {
-    await finalizeCandidateSmsAttempt({
-      prisma, attemptId: attempt.id, success: false,
-      error: error instanceof Error ? error.message : 'نتیجه ارسال پیامک مشخص نیست.',
-    });
-    return { status: 'UNKNOWN' as const, invitationId: invitation.id, error: error instanceof Error ? error.message : 'نتیجه ارسال پیامک مشخص نیست.' };
-  }
 };
 
 const resolveOfferAccessCode = async (
@@ -2397,7 +2355,7 @@ router.post('/applications', requireActionPermission('MANAGE_RECRUITMENT_CASE'),
       where: { candidateId: resolvedCandidate.id, positionId: position.id, stage: { not: 'CLOSED' } },
       select: { id: true },
     });
-    if (duplicateApplication) return { duplicateApplication, application: null, candidateId: resolvedCandidate.id, planId: null };
+    if (duplicateApplication) return { duplicateApplication, application: null, invitationDelivery: { status: 'NOT_REQUESTED' as const } };
     const application = await tx.hrJobApplication.create({ data: { candidateId: resolvedCandidate.id, positionId: position.id, createdBy: actorId(req) } });
     const template = await tx.hrRecruitmentChecklistTemplate.findFirst({
       where: { isActive: true, scopeType: 'POSITION', scopeId: position.id }, include: { items: { orderBy: { sortOrder: 'asc' } } }, orderBy: { version: 'desc' }
@@ -2441,32 +2399,33 @@ router.post('/applications', requireActionPermission('MANAGE_RECRUITMENT_CASE'),
         } });
       }
     }
+    await auditWithDatabase(tx, application.id, 'APPLICATION_CREATED', req, {
+      candidateId: resolvedCandidate.id, positionId: position.id,
+    });
+    let invitationDelivery: { status: 'NOT_REQUESTED' }
+      | { status: 'QUEUED'; invitationId: string; attemptId: string } = { status: 'NOT_REQUESTED' };
+    if (planId && formalAssessmentCommand) {
+      await auditWithDatabase(tx, application.id, 'FORMAL_ASSESSMENT_PLAN_FINALIZED', req, {
+        planId, version: 1, explicitlyNoAssessment: formalAssessmentCommand.explicitlyNoAssessment,
+      });
+      const { invitation } = await createApplicantInvitation(application.id, mobile, actorId(req), tx);
+      const attempt = await tx.hrCandidateSmsAttempt.create({ data: {
+        applicationId: application.id, purpose: 'INVITATION', referenceId: invitation.id,
+        attemptNumber: 1, initiatedByUserId: actorId(req), dispatchQueuedAt: new Date(),
+      } });
+      invitationDelivery = { status: 'QUEUED', invitationId: invitation.id, attemptId: attempt.id };
+      await auditWithDatabase(tx, application.id, 'CANDIDATE_INVITATION_QUEUED', req, invitationDelivery);
+    }
     return {
       duplicateApplication: null,
       application: await tx.hrJobApplication.findUniqueOrThrow({ where: { id: application.id }, include: applicationInclude }),
-      candidateId: resolvedCandidate.id,
-      planId,
+      invitationDelivery,
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   if (transactionResult.duplicateApplication) {
     return res.status(409).json({ success: false, error: 'برای این متقاضی و جایگاه پرونده باز وجود دارد.', data: { applicationId: transactionResult.duplicateApplication.id } });
   }
-  const row = transactionResult.application!;
-  await audit(row.id, 'APPLICATION_CREATED', req, { candidateId: transactionResult.candidateId, positionId: position.id });
-  if (transactionResult.planId) {
-    await audit(row.id, 'FORMAL_ASSESSMENT_PLAN_FINALIZED', req, {
-      planId: transactionResult.planId,
-      version: 1,
-      explicitlyNoAssessment: formalAssessmentCommand!.explicitlyNoAssessment,
-    });
-  }
-  const invitationDelivery = transactionResult.planId
-    ? await automaticallySendApplicantInvitation(row.id, mobile, actorId(req))
-    : { status: 'NOT_REQUESTED' as const };
-  if (transactionResult.planId) {
-    await audit(row.id, `CANDIDATE_INVITATION_${invitationDelivery.status}`, req, invitationDelivery);
-  }
-  res.status(201).json({ success: true, data: { ...row, invitationDelivery } });
+  res.status(201).json({ success: true, data: { ...transactionResult.application, invitationDelivery: transactionResult.invitationDelivery } });
 }));
 
 router.post('/applications/:id/invitations', requireActionPermission('MANAGE_RECRUITMENT_CASE'), asyncHandler(async (req: AuthRequest, res: Response) => {

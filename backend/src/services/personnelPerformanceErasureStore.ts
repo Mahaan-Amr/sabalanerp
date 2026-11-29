@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PerformanceRetentionState, type PrismaClient } from '@prisma/client';
 import { activeHrActionPermissionsForUser } from './hrAuthorizationService';
 import { canonicalPerformanceHash } from './personnelPerformancePolicy';
 import { performanceVaultKeyFromEnvironment, persistPerformancePayload, readPerformancePayload } from './personnelPerformancePayloadStore';
@@ -19,6 +19,8 @@ import {
 type Client = PrismaClient | Prisma.TransactionClient;
 const SYSTEM_ABSENCE_EVIDENCE = canonicalPerformanceHash({ schemaVersion: 1, architecture: 'NO_PERFORMANCE_COPY_ADAPTER', version: 1 });
 const retryDelayMs = 15 * 60 * 1000;
+const assessmentPageSize = 10;
+const operationPageSize = 20;
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 const erasureError = (message: string, code: string, status = 409) => Object.assign(new Error(message), { code, status });
@@ -133,10 +135,35 @@ export const preparePerformanceErasureOperations = async (client: Client, now = 
   const bulkThreshold = configuredBulkThreshold ?? approvedBulkThreshold();
   const evaluations = await client.performanceEvaluation.findMany({ select: { id: true }, orderBy: { id: 'asc' } });
   for (const evaluation of evaluations) await assessPerformanceEvaluationRetention(client, { actorUserId: null, evaluationId: evaluation.id });
+  return prepareAssessedPerformanceErasure(client, now, bulkThreshold);
+};
+
+const eligibleUnpreparedRetentionStates = (now: Date) => Prisma.sql`
+    FROM performance_retention_states s
+    WHERE s."aggregateType" = 'EVALUATION'
+      AND s.status = 'PENDING_COPY_AND_RECONSTRUCTION_REVIEW' AND s."deleteAfter" <= ${now}
+      AND NOT EXISTS (
+        SELECT 1 FROM performance_retention_states newer
+        WHERE newer."aggregateType" = s."aggregateType" AND newer."aggregateId" = s."aggregateId"
+          AND newer.version > s.version
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM performance_erasure_operations o WHERE o."retentionStateId" = s.id
+      )`;
+
+async function prepareAssessedPerformanceErasure(client: Client, now: Date, bulkThreshold: number, background = false) {
+  if (background) {
+    const [row] = await client.$queryRaw<Array<{ due: boolean }>>`
+      SELECT EXISTS (SELECT 1 ${eligibleUnpreparedRetentionStates(now)}) AS due`;
+    if (!row.due) return [];
+  }
   return runPerformanceSerializableTransaction(client, async (tx) => {
-    const candidates = await tx.performanceRetentionState.findMany({ where: {
-      status: 'PENDING_COPY_AND_RECONSTRUCTION_REVIEW', deleteAfter: { lte: now },
-    }, orderBy: [{ aggregateType: 'asc' }, { aggregateId: 'asc' }, { version: 'desc' }] });
+    const candidates = background
+      ? await tx.$queryRaw<PerformanceRetentionState[]>`
+        SELECT s.* ${eligibleUnpreparedRetentionStates(now)} ORDER BY s."aggregateId"`
+      : await tx.performanceRetentionState.findMany({ where: {
+        status: 'PENDING_COPY_AND_RECONSTRUCTION_REVIEW', deleteAfter: { lte: now },
+      }, orderBy: [{ aggregateType: 'asc' }, { aggregateId: 'asc' }, { version: 'desc' }] });
     const newestByAggregate = new Map<string, typeof candidates[number]>();
     for (const row of candidates) {
       const key = `${row.aggregateType}:${row.aggregateId}`;
@@ -151,7 +178,7 @@ export const preparePerformanceErasureOperations = async (client: Client, now = 
       scopeHash: string;
     }> = [];
     for (const state of newest) {
-      const existing = await tx.performanceErasureOperation.findUnique({ where: { retentionStateId: state.id } });
+      const existing = background ? null : await tx.performanceErasureOperation.findUnique({ where: { retentionStateId: state.id } });
       if (existing) { discovered.push(await refreshOperationStatus(tx, existing.id, now)); continue; }
       if (state.aggregateType !== 'EVALUATION') continue;
       const scope = await discoverGraph(tx, state.aggregateId);
@@ -195,7 +222,7 @@ export const preparePerformanceErasureOperations = async (client: Client, now = 
     }
     return discovered;
   });
-};
+}
 
 export const approvePerformanceErasureImpact = async (client: Client, input: { actorUserId: string; policyVersionId: string }) =>
   runPerformanceSerializableTransaction(client, async (tx) => {
@@ -348,15 +375,57 @@ export const executePerformanceErasureOperation = async (client: Client, operati
   }
 };
 
+async function advanceRetentionAssessment(client: PrismaClient, now: Date, bulkThreshold: number) {
+  const leaseToken = randomUUID();
+  const day = now.toISOString().slice(0, 10);
+  const [lease] = await client.$queryRaw<Array<{ lastEvaluationId: string | null }>>`
+    UPDATE performance_retention_assessment_schedule
+    SET "assessmentDay" = CASE WHEN "completedAt" IS NOT NULL OR "assessmentDay" IS NULL
+          THEN ${day}::date ELSE "assessmentDay" END,
+        "lastEvaluationId" = CASE WHEN "completedAt" IS NOT NULL THEN NULL ELSE "lastEvaluationId" END,
+        "completedAt" = NULL,
+        "leaseToken" = ${leaseToken}, "leaseExpiresAt" = clock_timestamp() + interval '10 minutes'
+    WHERE id = 1 AND ("completedAt" IS NULL OR "assessmentDay" < ${day}::date)
+      AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" <= clock_timestamp())
+    RETURNING "lastEvaluationId"`;
+  if (!lease) return 0;
+  try {
+    const evaluations = await client.performanceEvaluation.findMany({
+      where: lease.lastEvaluationId ? { id: { gt: lease.lastEvaluationId } } : {},
+      select: { id: true }, orderBy: { id: 'asc' }, take: assessmentPageSize,
+    });
+    for (const { id } of evaluations) {
+      await assessPerformanceEvaluationRetention(client, { actorUserId: null, evaluationId: id });
+    }
+    const lastId = evaluations.at(-1)?.id ?? lease.lastEvaluationId;
+    const finished = evaluations.length < assessmentPageSize;
+    // The initial impact approval must still cover the complete eligible
+    // population. Run it only after finishing the durable assessment sweep.
+    const prepared = finished ? await prepareAssessedPerformanceErasure(client, now, bulkThreshold, true) : [];
+    await client.$executeRaw`
+      UPDATE performance_retention_assessment_schedule
+      SET "lastEvaluationId" = ${lastId}, "completedAt" = CASE WHEN ${finished} THEN clock_timestamp() ELSE NULL END,
+          "leaseToken" = NULL, "leaseExpiresAt" = NULL
+      WHERE id = 1 AND "leaseToken" = ${leaseToken}`;
+    return prepared.length;
+  } catch (error) {
+    await client.$executeRaw`
+      UPDATE performance_retention_assessment_schedule SET "leaseToken" = NULL, "leaseExpiresAt" = NULL
+      WHERE id = 1 AND "leaseToken" = ${leaseToken}`;
+    throw error;
+  }
+}
+
 export const runDailyPerformanceErasure = async (client: PrismaClient, now = new Date()) => {
-  const prepared = await preparePerformanceErasureOperations(client, now);
+  const prepared = await advanceRetentionAssessment(client, now, approvedBulkThreshold());
   const retryable = await client.performanceErasureOperation.findMany({ where: { status: { in: ['READY', 'RUNNING', 'PARTIAL_RESTRICTED'] },
-    OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }] }, orderBy: { createdAt: 'asc' } });
+    OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: operationPageSize });
   const executed: Array<Awaited<ReturnType<typeof executePerformanceErasureOperation>>> = [];
   for (const operation of retryable) executed.push(await executePerformanceErasureOperation(client, operation.id, now));
-  const pendingCopies = await client.performanceErasureOperation.findMany({ where: { status: 'LIVE_ERASED_BACKUP_PENDING' } });
+  const pendingCopies = await client.performanceErasureOperation.findMany({ where: { status: 'LIVE_ERASED_BACKUP_PENDING' },
+    orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }], take: operationPageSize });
   for (const operation of pendingCopies) await runPerformanceSerializableTransaction(client, (tx) => refreshOperationStatus(tx, operation.id, now));
-  return { prepared: prepared.length, executed };
+  return { prepared, executed };
 };
 
 export const listPerformanceErasureOperations = async (client: Client, actorUserId: string) => {

@@ -35,7 +35,10 @@ import { StatusBadge, dateFa, loadingDriversName } from "../logistics-ui";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 
-const loadingHref = (row: { id: string; sourceKind?: string }, edit = false) => (row.sourceKind === "PARTNER_CASE" || edit) ? `/dashboard/logistics/loadings/new?draftId=${encodeURIComponent(row.id)}` : `/dashboard/logistics/loadings/${encodeURIComponent(row.id)}`;
+const loadingHref = (row: { id: string; sourceKind?: string; status?: string }, edit = false) =>
+  edit || (row.sourceKind === "PARTNER_CASE" && row.status === "DRAFT")
+    ? `/dashboard/logistics/loadings/new?draftId=${encodeURIComponent(row.id)}`
+    : `/dashboard/logistics/loadings/${encodeURIComponent(row.id)}`;
 
 const actionLabel = (action: "finalize" | "delete" | "cancel" | "print") =>
   ({
@@ -70,9 +73,9 @@ export default function LogisticsLoadingsPage() {
   const may = (action: string) => actionAvailability[action]?.enabled === true;
   const canFinalize = (row: any) =>
     row.sourceKind !== "PARTNER_CASE" && may("FINALIZE_LOADING") && row.status === "DRAFT";
-  const canDelete = (row: any) => row.sourceKind !== "PARTNER_CASE" && may("EDIT_LOADING") && row.status === "DRAFT";
+  const canDelete = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
   const canCancel = (row: any) =>
-    row.sourceKind !== "PARTNER_CASE" && may("CANCEL_LOADING") && row.status !== "CANCELLED";
+    may("CANCEL_LOADING") && (row.sourceKind === "PARTNER_CASE" ? row.status === "DRAFT" : row.status !== "CANCELLED");
   const canEdit = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
 
   const load = async () => {

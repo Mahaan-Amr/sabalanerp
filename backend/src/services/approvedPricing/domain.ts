@@ -10,6 +10,7 @@ import {
 } from '../optimizerDerivedQuantityEvidence';
 import {
   contractDiscountEligibilityEvidence,
+  hasConflictingDiscountEvidence,
   hasConflictingDiscountOrNonProductAdjustmentEvidence,
   isExplicitZeroDiscountInput,
   isContractRowDiscountEligible,
@@ -417,12 +418,31 @@ const validateContractPricingContext = (source: ApprovedPricingSource, currency:
   return { data, products, customer, destination, payment };
 };
 
+const canRecheckZeroDiscountWithServices = (data: Record<string, unknown>, mode: string) => {
+  // Full invoices verify the signed payable including these rows and then verify
+  // the draft invoice amount below. Selected-item invoices have a different scope.
+  if (mode === 'FROM_SELECTED_ITEMS' || hasConflictingDiscountEvidence(data) ||
+      !Array.isArray(data.serviceRows) || data.serviceRows.length === 0) return false;
+  try {
+    return data.serviceRows.every(raw => {
+      const service = record(raw, 'Contract service row');
+      const total = new Prisma.Decimal(money(service.totalPrice, 'Contract service amount'));
+      return total.gte(0) && (service.amount === undefined ||
+        total.eq(money(service.amount, 'Contract service amount witness')));
+    });
+  } catch (error) {
+    if (error instanceof ApprovedPricingEvidenceError) return false;
+    throw error;
+  }
+};
+
 const validateContractDiscountEvidence = (
   data: Record<string, unknown>,
   payment: Record<string, unknown>,
   currency: string,
   contractEligibleBase: Prisma.Decimal,
   completeGrossTotal: string,
+  mode: string,
   reconcileExplicitZeroEligibility = false,
 ) => {
   const hasDiscountField = Object.prototype.hasOwnProperty.call(data, 'discount');
@@ -507,9 +527,10 @@ const validateContractDiscountEvidence = (
     }
   }
   if (!contractEligibleBase.eq(discountBase)) {
+    const reconcilesWithoutServices = !hasConflictingDiscountOrNonProductAdjustmentEvidence(data) &&
+      money(payment.totalContractAmount, 'Contract payable total') === money(completeGrossTotal, 'Canonical gross total');
     if (!isExplicitZeroDiscountInput(data.discount) ||
-        hasConflictingDiscountOrNonProductAdjustmentEvidence(data) ||
-        money(payment.totalContractAmount, 'Contract payable total') !== money(completeGrossTotal, 'Canonical gross total')) {
+        (!reconcilesWithoutServices && !canRecheckZeroDiscountWithServices(data, mode))) {
       throw new ApprovedPricingEvidenceError('Contract discount base subtotal conflicts with canonical eligible rows');
     }
     return {
@@ -620,7 +641,7 @@ export const buildApprovedPricingVersion = (
   })), { allowLegacyMissingNonLayer: isLegacyNoDiscountShape });
   const contractEligibleBase = discountEligibility.eligibleBase;
   const { discount, discountBase, discountPercent, contractDiscountAmount, discountValue } =
-    validateContractDiscountEvidence(data, payment, currency, contractEligibleBase, graph.totalAmountToman,
+    validateContractDiscountEvidence(data, payment, currency, contractEligibleBase, graph.totalAmountToman, mode,
       isExplicitZeroNoDiscount && discountEligibility.normalizedNonLayerProductRowIds.length > 0);
   if (discountValue.gt(contractEligibleBase)) throw new ApprovedPricingEvidenceError('Contract discount exceeds eligible pricing');
 

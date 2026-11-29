@@ -1,31 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { loginAsAdmin, assertNoHorizontalOverflow, setTheme } from './support/design-system';
-
-// UI-only fixtures; real authorization/financial/exit behavior is covered by the PostgreSQL integration suite.
-async function mockUiIdentity(page: Page) {
-  let loggedIn = false;
-  const user = { id: 'personal-ui-actor', username: 'personal-ui', email: 'personal-ui@example.invalid',
-    firstName: 'آزمون', lastName: 'بارگیری', role: 'ADMIN', isActive: true };
-  const session = { id: 'personal-ui-session' };
-  await page.route('**/api/**', route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/auth/login') {
-      loggedIn = true;
-      return route.fulfill({ json: { success: true, data: { user }, session } });
-    }
-    if (path === '/api/auth/me') return route.fulfill({ status: loggedIn ? 200 : 401,
-      json: loggedIn ? { success: true, data: user, session } : { success: false } });
-    if (path === '/api/workspace-permissions/user-workspaces') return route.fulfill({ json: { success: true,
-      data: ['logistics', 'security', 'accounting', 'sales', 'hr', 'crm', 'inventory', 'purchasing', 'bi']
-        .map(workspace => ({ workspace, permission: 'admin' })) } });
-    return route.fulfill({ json: { success: true, data: [], badge: null } });
-  });
-}
 
 const pickupContext = { contracts: [{ id: 'selected-contract', number: '100101' }], partners: [{ caseId: 'selected-case', name: 'همکار انتخاب‌شده' }] };
 
 test('personal pickup selects a passenger car without manual identity and clears quantity on switching', async ({ page }, testInfo) => {
-  await mockUiIdentity(page);
   await loginAsAdmin(page);
   let personal = false;
   const ordinaryDriver = { id: 'ordinary-turn', source: 'EXTERNAL', firstName: 'راننده عادی', lastName: 'آزمون', vehicleType: 'کامیون', queueStatus: 'ENTERED_LOADING_AREA' };
@@ -68,42 +46,110 @@ test('personal pickup selects a passenger car without manual identity and clears
   await expect(personalButton).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Partner loading reports finalization after losing the successful response', async ({ page }) => {
-  await mockUiIdentity(page);
+test('Partner loading follows the shared wizard and recovers a lost finalization response', async ({ page }) => {
   await loginAsAdmin(page);
   const id = 'partner-pickup-finalize';
   const turnId = 'partner-pickup-turn';
+  const owner = { caseId: 'fixture-case', revision: 1, integrityHash: 'fixture-hash' };
+  const deliveryId = 'fixture-delivery';
+  const customer = { id: 'fixture-customer', customerName: 'مشتری نمونه', loadableProjectCount: 1 };
+  const project = { id: `partner:${owner.caseId}:${deliveryId}`, customerId: customer.id, projectName: 'پروژه نمونه',
+    sourceKind: 'PARTNER_CASE', owner, deliveryId, date: '2026-11-29', contractNumber: '100001', remainingCount: 1 };
+  const row = { productRowId: 'fixture-row', description: 'سنگ نمونه', unit: 'm', plannedQuantity: '2' };
   const draft = {
-    loadingId: id, loadingNumber: '9002', contractNumber: 'fixture-contract', status: 'DRAFT', personalTurnId: turnId,
-    source: {
-      sourceKind: 'PARTNER_CASE',
-      owner: { caseId: 'fixture-case', revision: 1, integrityHash: 'fixture-hash' },
-      recipient: { displayName: 'مشتری نمونه', destination: 'نشانی نمونه' },
-      rows: [{ productRowId: 'fixture-row', description: 'سنگ نمونه', unit: 'count', plannedQuantity: '2' }],
-    },
-    allocations: [{ queueTurnId: turnId, reservationActive: true, lines: [{ productRowId: 'fixture-row', quantity: '1' }] }],
+    loadingId: id, loadingNumber: '9002', contractNumber: project.contractNumber, status: 'DRAFT',
+    personalTurnId: null as string | null, selectedRowIds: [] as string[], notes: '',
+    source: { sourceKind: 'PARTNER_CASE', owner, deliveryId, plannedDate: project.date,
+      recipient: { customerId: customer.id, displayName: customer.customerName, destination: project.projectName }, rows: [row] },
+    remainingRows: [{ productRowId: row.productRowId, quantity: '2' }],
+    allocations: [] as { queueTurnId: string; reservationActive: boolean; lines: { productRowId: string; quantity: string }[] }[],
   };
   let finalized = false;
+  const detail = {
+    loadingDate: '2026-11-29T10:00:00Z', finalizedAt: '2026-11-29T10:12:00Z',
+    drivers: [{ firstName: 'راننده شخصی', vehicleType: 'سواری', vehiclePlate: null, phone: null }],
+    lines: [{ id: row.productRowId, name: row.description, unit: row.unit, quantity: '1.25' }],
+  };
   await page.route('**/api/logistics/**', route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/customers')) return route.fulfill({ json: { success: true, data: [customer] } });
+    if (path.endsWith('/projects')) return route.fulfill({ json: { success: true, data: [project] } });
+    if (path.endsWith('/loadings')) {
+      expect(route.request().postDataJSON()).toMatchObject({ sourceKind: 'PARTNER_CASE', expected: owner, deliveryId });
+      return route.fulfill({ json: { success: true, data: { loadingId: id } } });
+    }
     if (path.endsWith(`/loadings/${id}`)) return route.fulfill({ json: { success: true,
-      data: { ...draft, status: finalized ? 'FINALIZED' : 'DRAFT' } } });
+      data: { ...draft, status: finalized ? 'FINALIZED' : 'DRAFT', detail: finalized ? detail : null } } });
+    if (path.endsWith('/sales-invoices')) return route.fulfill({ json: { success: true, data: {
+      ready: false, blockedReason: null, invoices: [{ id: 'partner-invoice', number: '11', status: 'ISSUED' }],
+    } } });
     if (path.endsWith('/drivers')) return route.fulfill({ json: { success: true, data: [] } });
-    if (path.endsWith(`/canonical-allocations/${turnId}`)) return route.fulfill({ status: finalized ? 409 : 200,
-      json: { success: !finalized } });
+    if (path.endsWith('/transport')) {
+      expect(route.request().postDataJSON()).toEqual({ mode: 'PERSONAL', expected: owner });
+      draft.personalTurnId = turnId;
+      return route.fulfill({ json: { success: true, data: { turn: { id: turnId } } } });
+    }
+    if (path.endsWith('/partner-draft')) {
+      const payload = route.request().postDataJSON();
+      expect(payload.expected).toEqual(owner);
+      draft.selectedRowIds = payload.rowIds;
+      draft.notes = payload.notes;
+      draft.allocations = payload.allocations.map((allocation: (typeof draft.allocations)[number]) => ({ ...allocation, reservationActive: true }));
+      return route.fulfill({ json: { success: true, data: { loadingId: id } } });
+    }
     if (path.endsWith(`/loadings/${id}/finalize`)) {
+      expect(route.request().postDataJSON()).toMatchObject({ expected: owner });
+      expect(draft.selectedRowIds).toEqual([row.productRowId]);
+      expect(draft.allocations[0].lines).toEqual([{ sourceKind: 'PARTNER_CASE', productRowId: row.productRowId, quantity: '1.25', unit: 'm', pieceCount: '1' }]);
+      expect(draft.notes).toBe('یادداشت نمونه');
       finalized = true;
       return route.abort('connectionreset');
     }
     return route.fallback();
   });
+  await page.goto('/dashboard/logistics/loadings/new');
+  const next = page.getByRole('button', { name: 'بعدی', exact: true });
+  await page.getByRole('button', { name: /مشتری نمونه/ }).click();
+  await page.getByRole('button', { name: /پروژه نمونه/ }).click();
+  await expect(page.getByRole('heading', { name: 'انتخاب ردیف‌های قرارداد' })).toBeVisible();
+  await next.click();
+  await expect(page.getByText('حداقل یک ردیف از قراردادها را انتخاب کنید.')).toBeVisible();
+  await page.getByRole('checkbox', { name: /انتخاب سنگ نمونه/ }).check();
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'انتخاب رانندگان آماده بارگیری' })).toBeVisible();
+  await next.click();
+  await expect(page.getByText('حداقل یک راننده وارد محوطه بارگیری را انتخاب کنید.')).toBeVisible();
+  await page.getByRole('button', { name: 'راننده شخصی', exact: true }).click();
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'مقداردهی بر اساس راننده' })).toBeVisible();
+  await page.getByRole('button', { name: 'مقدار مستقیم', exact: true }).click();
+  await page.getByRole('textbox', { name: 'مقدار مستقیم', exact: true }).fill('نامعتبر');
+  await page.getByRole('button', { name: 'خط راس', exact: true }).click();
+  await page.getByRole('textbox', { name: 'خط راس', exact: true }).fill('۱٫۲۵');
+  await page.getByRole('textbox', { name: 'تعداد', exact: true }).fill('۲');
+  await next.click();
+  await expect(page.getByText('مقدار بارگیری از مانده تحویل بیشتر است.')).toBeVisible();
+  await page.getByRole('textbox', { name: 'تعداد', exact: true }).fill('۱');
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'بازبینی و نهایی‌سازی' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'یادداشت' }).fill('یادداشت نمونه');
+  await page.getByRole('button', { name: 'نهایی‌سازی', exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/logistics/loadings/${id}`);
+  await expect(page.getByRole('heading', { name: 'وضعیت بارگیری' })).toBeVisible();
+  await expect(page.getByText('راننده شخصی', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'دانلود فاکتور', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'اقلام بارگیری', exact: true }).click();
+  await expect(page.getByText('سنگ نمونه', { exact: true })).toBeVisible();
+  await expect(page.getByText('۱٫۲۵ متر طول', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'برگه چاپی', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'برگه بارگیری سبلان' })).toBeVisible();
+  await page.getByRole('button', { name: 'مراحل ارسال', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'مراحل ارسال', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.goto(`/dashboard/logistics/loadings/new?draftId=${id}`);
-  await page.getByRole('button', { name: 'نهایی‌سازی بارگیری', exact: true }).click();
-  await expect(page.getByText('بارگیری نهایی شد.', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(`/dashboard/logistics/loadings/${id}`);
 });
 
 test('personal pickup Guard exit shows selected customer, Partner and contract without a plate or admission', async ({ page }, testInfo) => {
-  await mockUiIdentity(page);
   await loginAsAdmin(page);
   let exited = false;
   await page.route('**/api/security/exit-desk/authorizations**', route => {

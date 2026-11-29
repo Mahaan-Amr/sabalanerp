@@ -128,55 +128,7 @@ export function CompactUnitSwitch({
   );
 }
 
-export function CompactSwitch({
-  checked,
-  onChange,
-  label,
-  disabled = false
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <ErpPressable
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      title={`${label}: ${checked ? 'روشن' : 'خاموش'}`}
-      dir="ltr"
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cx(
-        'relative h-11 !min-h-11 w-[51px] shrink-0 border-transparent !bg-transparent p-0',
-        disabled && 'cursor-not-allowed opacity-40'
-      )}
-    >
-      <span
-        data-switch-track
-        aria-hidden="true"
-        className={cx(
-          'absolute left-0 top-1/2 h-[31px] w-[51px] -translate-y-1/2 rounded-full border transition-colors',
-          checked
-            ? 'border-[var(--sds-accent)] bg-[var(--sds-accent)]'
-            : 'border-[var(--sds-border-strong)] bg-[var(--sds-surface-subtle)]'
-        )}
-      >
-        <span
-          data-switch-thumb
-          className={cx(
-            'absolute left-px top-px h-[27px] w-[27px] rounded-full shadow-sm transition-[transform,background-color]',
-            checked
-              ? 'translate-x-5 bg-[var(--sds-text-inverse)]'
-              : 'translate-x-0 bg-[var(--sds-text-secondary)]'
-          )}
-        />
-      </span>
-    </ErpPressable>
-  );
-}
+export { CompactSwitch } from '@/components/erp';
 
 export const AutoGrowingDescription = React.forwardRef<
   HTMLTextAreaElement,

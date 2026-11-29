@@ -10,6 +10,7 @@ test('projects a readable internal-driver summary from immutable allocation evid
       admissionSnapshot: {
         driver: { firstName: 'ماهان', lastName: 'امیریان' },
         plate: { plate: 'CUT-c843c6ba' },
+        vehicle: { vehicleType: 'کامیون', vin: 'private' },
       },
     },
   }), {
@@ -17,6 +18,7 @@ test('projects a readable internal-driver summary from immutable allocation evid
     driverSource: 'INTERNAL',
     loadingNumber: 'L-20260920-0001',
     plate: 'CUT-c843c6ba',
+    vehicleType: 'کامیون',
     customerName: 'محمد صابری',
     projectName: 'صابری',
     projectAddress: 'کودیان',
@@ -35,6 +37,7 @@ test('fails closed for malformed snapshots without leaking the source object', (
     driverSource: null,
     loadingNumber: null,
     plate: null,
+    vehicleType: null,
     customerName: null,
     projectName: null,
     projectAddress: null,

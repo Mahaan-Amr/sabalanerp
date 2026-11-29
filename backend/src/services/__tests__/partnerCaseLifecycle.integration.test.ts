@@ -1311,6 +1311,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
   const ids = idsFor(`partner-delivery-source-${temporary.runId}`);
   const actorId = `${ids.caseId}-manager`;
   try {
+    await database.accountingDispatchContinuity.create({ data: { id: 'company' } });
     if (process.env.PERSONAL_PICKUP_ACCEPTANCE === '1') {
       const types = await database.$queryRaw<Array<{ enumlabel: string }>>`SELECT enumlabel FROM pg_enum WHERE enumtypid = '"GuardDriverSource"'::regtype`;
       if (!types.some(row => row.enumlabel === 'PERSONAL_PICKUP')) {
@@ -1485,7 +1486,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
       const loadingProbe = await promisify(execFile)(process.execPath, ['backend/node_modules/tsx/dist/cli.mjs',
         'backend/src/services/__tests__/partnerLoadingHttpProbe.ts'], { timeout: 120_000, env: { ...process.env,
           DATABASE_URL: temporary.databaseUrl, PARTNER_TEST_ACTOR_ID: actorId, PARTNER_TEST_OWNER: JSON.stringify(expected) } });
-      if (lockOrderOnly) {
+      if (lockOrderOnly || process.env.PARTNER_LOADING_HTTP_ONLY === '1') {
         console.log(loadingProbe.stdout.trim());
         return;
       }

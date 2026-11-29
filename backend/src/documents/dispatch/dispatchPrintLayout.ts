@@ -13,31 +13,38 @@ const field = (label: string, value: string) => `<div><strong>${label}</strong> 
 export const printSection = (title: string, html: string, className = '') =>
   `<section class="${className}"><h2>${title}</h2>${html}</section>`;
 const grid = (html: string) => `<div class="grid">${html}</div>`;
+export const shipmentSeller = { name: 'سنگ سبلان', address: 'بلوار دکتر حسابی', phone: '07191010900' };
 export const shipmentSignature = '<section class="signature">امضای تحویل‌گیرنده</section>';
 
 export function shipmentHeader(input: {
-  title: string; number: string; numberLabel: string; loadingNumber: string; date: string; logo?: string;
+  title: string; number: string; numberLabel: string; loadingNumber: string; date: string; logo?: string; sellerBrand?: string;
 }) {
-  return `<header><img src="${escapePrint(input.logo ?? getPrintTemplateLogoDataUri())}" alt="">
+  const brand = input.sellerBrand === undefined
+    ? `<img src="${escapePrint(input.logo ?? getPrintTemplateLogoDataUri())}" alt="">`
+    : `<strong class="seller-brand">${escapePrint(input.sellerBrand)}</strong>`;
+  return `<header>${brand}
     <h1>${input.title}</h1><div class="meta">${field(input.numberLabel, ltr(input.number))}
     ${input.loadingNumber ? field('شماره بارگیری', ltr(input.loadingNumber)) : ''}
     ${field('تاریخ صدور', escapePrint(input.date))}</div></header>`;
 }
 
-export function shipmentParties(name: string, contracts: DispatchContractContact[], invoice: boolean, counterparty?: string) {
+export function shipmentParties(name: string, contracts: DispatchContractContact[], invoice: boolean, counterparty?: string,
+  retail?: { seller: typeof shipmentSeller; buyerAddress?: string }) {
   const contacts: DispatchContractContact[] = contracts.length ? contracts : [{ contractNumber: '', project: '', address: '', customerPhone: '', manager: '', managerPhone: '' }];
   const distinctSellers = new Set(contacts.map(contact => JSON.stringify([contact.sellerName || '', contact.sellerPhone || ''])));
   const sellerFields = (contact: DispatchContractContact) =>
     field('کارشناس فروش', escapePrint(contact.sellerName || '_')) + field('تلفن فروشنده', ltr(contact.sellerPhone || ''));
-  const company = field('نام', 'سنگ سبلان') + field('نشانی', 'بلوار دکتر حسابی')
-    + field('تلفن ثابت', ltr('07191010900'));
-  const sender = distinctSellers.size === 1 ? grid(company + sellerFields(contacts[0]))
+  const company = field('نام', shipmentSeller.name) + field('نشانی', shipmentSeller.address)
+    + field('تلفن ثابت', ltr(shipmentSeller.phone));
+  const sender = retail ? grid(field('نام', escapePrint(retail.seller.name)) +
+    field('نشانی', escapePrint(retail.seller.address || '_')) + field('تلفن فروشنده', ltr(retail.seller.phone)))
+    : distinctSellers.size === 1 ? grid(company + sellerFields(contacts[0]))
     : grid(company) + contacts.map(contact =>
       grid(field('قرارداد', ltr(contact.contractNumber)) + sellerFields(contact))).join('');
   const phoneNumbers = [...new Set(contacts.map(contact => contact.customerPhone).filter(Boolean))];
   const buyer = field('خریدار', escapePrint(name))
     + field('تلفن مشتری', phoneNumbers.length ? phoneNumbers.map(ltr).join('، ') : ltr(''))
-    + field('طرف‌حساب', escapePrint(counterparty || name));
+    + (retail ? field('نشانی خریدار', escapePrint(retail.buyerAddress || '_')) : field('طرف‌حساب', escapePrint(counterparty || name)));
   const project = (contact: DispatchContractContact) =>
     field('پروژه', escapePrint(contact.project || '_')) + field('مدیر پروژه', escapePrint(contact.manager || '_'))
     + field('تلفن مدیر پروژه', ltr(contact.managerPhone))
@@ -52,17 +59,25 @@ export function shipmentParties(name: string, contracts: DispatchContractContact
   return printSection(invoice ? 'مشخصات فروشنده' : 'مشخصات فرستنده', sender, 'contact-section') + parties;
 }
 
-export function shipmentTerms(contractNumbers: string[]) {
+function shipmentContractReference(contractNumbers: string[], formatNumber: (number: string) => string) {
   const numbers = [...new Set(contractNumbers.map(number => number.trim()).filter(number => number && number !== 'ثبت نشده'))];
   const contract = numbers.length > 1 ? 'قراردادهای شمارهٔ' : 'قرارداد شمارهٔ';
-  const reference = numbers.length ? `${contract} ${numbers.map(ltr).join('، ')}` : 'قرارداد';
-  return printSection('توضیحات', `<ul class="shipment-terms">
-    <li>قیمت اقلام و نحوهٔ تسویه طبق ${reference} مورد تأیید می‌باشد.</li>
-    <li>هزینهٔ ارسال بار بر عهدهٔ خریدار می‌باشد.</li>
-    <li>تحویل‌گیرندهٔ گرامی و رسیدکنندهٔ فاکتورهای ارسالی به پروژه، به‌عنوان نمایندهٔ قانونی خریدار محسوب می‌شوند.</li>
-    <li>خریدار گرامی، لطفاً قبل از تخلیهٔ بار از کیفیت، سالم بودن و متراژ سنگ تحویلی اطمینان حاصل فرمایید. تمامی سفارشات فوق تا تسویه‌حساب نهایی نزد خریدار به امانت می‌باشد.</li>
-    <li>قرارداد فروش صادرشده صرفاً در صورت تسویهٔ کامل مبلغ توسط خریدار دارای اعتبار می‌باشد، در غیر این صورت فاقد اعتبار است.</li>
-  </ul>`, 'terms-section');
+  return numbers.length ? `${contract} ${numbers.map(formatNumber).join('، ')}` : 'قرارداد';
+}
+
+export function shipmentTermsText(contractNumbers: string[], formatNumber = printDigits) {
+  return [
+    `قیمت اقلام و نحوهٔ تسویه طبق ${shipmentContractReference(contractNumbers, formatNumber)} مورد تأیید می‌باشد.`,
+    'هزینهٔ ارسال بار بر عهدهٔ خریدار می‌باشد.',
+    'تحویل‌گیرندهٔ گرامی و رسیدکنندهٔ فاکتورهای ارسالی به پروژه، به‌عنوان نمایندهٔ قانونی خریدار محسوب می‌شوند.',
+    'خریدار گرامی، لطفاً قبل از تخلیهٔ بار از کیفیت، سالم بودن و متراژ سنگ تحویلی اطمینان حاصل فرمایید. تمامی سفارشات فوق تا تسویه‌حساب نهایی نزد خریدار به امانت می‌باشد.',
+    'قرارداد فروش صادرشده صرفاً در صورت تسویهٔ کامل مبلغ توسط خریدار دارای اعتبار می‌باشد، در غیر این صورت فاقد اعتبار است.',
+  ];
+}
+
+export function shipmentTerms(contractNumbers: string[]) {
+  const terms = shipmentTermsText(contractNumbers, ltr);
+  return printSection('توضیحات', `<ul class="shipment-terms">${terms.map(term => `<li>${term}</li>`).join('')}</ul>`, 'terms-section');
 }
 
 export function shipmentTable(heads: string[], rows: string[][]) {
@@ -107,7 +122,7 @@ export function shipmentUnitLabel(unit: string) {
 
 const measurementTokens = new Map([['cm', 'سانتی‌متر'], ['mm', 'میلی‌متر'], ['m', 'متر'],
   ['m2', 'متر مربع'], ['m²', 'متر مربع'], ['kg', 'کیلوگرم']]);
-const localizeMeasurementText = (value: string) =>
+export const localizeMeasurementText = (value: string) =>
   value.replace(/([0-9۰-۹])\s*(cm|mm|m²|m2|m|kg)(?![a-zA-Z0-9])/gi,
     (_, digit: string, unit: string) => `${digit} ${measurementTokens.get(unit.toLowerCase())}`);
 
@@ -141,7 +156,8 @@ export function loadedProductMeasurements(
   if (shipmentUnitLabel(line.unit) !== 'متر طول') return { length, width, ...loaded };
 
   const meters = new Decimal(line.quantity);
-  const widthMeters = positiveMeasurement(line.width) ?? positiveMeasurement(width);
+  // The print row has already converted catalog dimensions to metres.
+  const widthMeters = positiveMeasurement(saved?.width) ?? positiveMeasurement(line.width);
   // A counted contract row has a unit length. An uncounted longitudinal
   // row can put its total contracted metres in the same length field.
   const fixedLength = positiveMeasurement(saved?.count) ? positiveMeasurement(length) : undefined;
@@ -166,6 +182,7 @@ export function shipmentHtml(title: string, content: string, fonts = renderYekan
     body { margin: 0; font: 12px/1.65 'Yekan Bakh', Tahoma, sans-serif; color: #111827 }
     header { display: flex; align-items: center; justify-content: space-between; gap: 3mm; margin-bottom: 2mm }
     header img { width: 38mm }
+    header .seller-brand { width: 38mm; overflow-wrap: anywhere }
     header h1 { font-size: 20px; margin: 0; text-align: center }
     section, .meta { border: 1px solid #d1d5db; border-radius: 8px }
     section { margin-bottom: 2mm }

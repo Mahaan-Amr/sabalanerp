@@ -1,8 +1,15 @@
+import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
+import { listDispatchFinancialFollowups } from '../services/dispatchFinancialFollowup';
+import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispatchDuty, readSellerDispatchDuty, sellerDispatchLoadingContext, sellerDispatchLoadingParts, sellerDispatchSource } from '../services/sellerDispatchWork';
+import { readSellerDispatchInvoicePdf } from '../services/salesDispatchInvoice/sellerAccess';
+import { buyerInvoiceResendAvailableAt, resendBuyerInvoiceCodeByInvoice } from '../services/salesDispatchInvoice/buyerConfirmation';
 import { DispatchPickupVerificationError, processPickupVerification, requirePickupVerification } from '../services/dispatchPickupVerification';
 import smsService from '../services/smsService';
 import { reportAccountingRequestFailure } from '../middleware/accountingRequestObserver';
 import { isDispatchDocumentQueueState, readDispatchDocumentQueueSummary } from '../services/dispatchDocuments/queueSummary';
 import { prisma } from '../lib/prisma';
+import { AccountingDispatchContinuityError, mayManageAccountingDispatchContinuity,
+  readAccountingDispatchContinuity, setAccountingDispatchContinuity } from '../services/accountingDispatchContinuity';
 import { createSalesInvoiceRouter } from '../services/salesDispatchInvoice/routes';
 import { createSalesInvoiceService } from '../services/salesDispatchInvoice/service';
 import { SalesInvoiceError } from '../services/salesDispatchInvoice/source';
@@ -116,6 +123,28 @@ import accountingReplacementRouter from './accountingReplacement';
 import { accountingStoneReturnsRouter } from './stoneReturns';
 
 const router = express.Router();
+router.get('/dispatch-continuity', protect, async (req: AuthRequest, res: Response, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    if (!await mayManageAccountingDispatchContinuity(prisma, req.user!.id)) return res.sendStatus(403);
+    const state = await readAccountingDispatchContinuity(prisma);
+    return res.json({ data: { enabled: Boolean(state.activatedAt), revision: state.revision } });
+  } catch (error) { next(error); }
+});
+router.put('/dispatch-continuity', protect, async (req: AuthRequest, res: Response, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const { enabled, expectedRevision } = req.body ?? {};
+  if (typeof enabled !== 'boolean' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    return res.status(400).json({ error: 'وضعیت حالت نبود حسابدار معتبر نیست.' });
+  }
+  try {
+    const state = await setAccountingDispatchContinuity(prisma, { actorId: req.user!.id, enabled, expectedRevision });
+    return res.json({ data: { enabled: Boolean(state.activatedAt), revision: state.revision } });
+  } catch (error) {
+    if (error instanceof AccountingDispatchContinuityError) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
 router.use('/stone-returns', accountingStoneReturnsRouter);
 router.use('/ledger', accountingLedgerRouter);
 router.use('/period-end', accountingPeriodEndRouter);
@@ -320,7 +349,7 @@ const dispatchError = (res: Response, error: unknown) => {
   if (error instanceof DispatchPickupVerificationError) return res.status(409).json({ success: false, error: error.message });
   const documentStatus = dispatchDocumentHttpStatus(error);
   if (documentStatus) return res.status(documentStatus).json({ success: false, error: (error as Error).message });
-  if (error instanceof PilotSafetyPauseError || error instanceof DispatchAllocationConflictError || error instanceof DispatchRecoveryConflictError) return res.status(409).json({ success: false, error: error.message });
+  if (error instanceof PilotSafetyPauseError || error instanceof DispatchAllocationConflictError || error instanceof DispatchCommercialPricingError || error instanceof DispatchRecoveryConflictError) return res.status(409).json({ success: false, error: error.message });
   if (error instanceof DispatchAllocationValidationError || error instanceof DispatchRecoveryValidationError) return res.status(400).json({ success: false, error: error.message });
   reportAccountingRequestFailure(res, error);
   return res.status(500).json({ success: false, error: 'Accounting dispatch command failed.' });
@@ -381,12 +410,17 @@ router.get('/loadings/:loadingId/issue-dispatch-documents/:commandId', accountin
   }
 });
 
-router.post('/loadings/:loadingId/issue-dispatch-documents', accountingDispatchEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
+const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try {
     const loadingId = req.params.loadingId;
     const invoices = createSalesInvoiceService(prisma, undefined, dispatchDocuments.documentStorage);
-    const context = { actorId: req.user!.id, workspace: 'accounting' as const };
+    const context = { actorId: req.user!.id, workspace: 'accounting' as const, sellerDelegation };
+    if (!sellerDelegation && await hasOpenSellerDispatchDuty(prisma, loadingId))
+      return res.status(409).json({ success: false, error: 'ابتدا بارگیری را از صف فروشنده به حسابداری برگردانید.' });
     const { commandId, recovery } = req.body ?? {};
+    if (sellerDelegation && recovery !== undefined) return res.sendStatus(403);
+    const presentReceipt = (invoice: { id: string; number: string }) => sellerDelegation ? { id: invoice.id } : invoice;
+
     if (commandId !== undefined && !validLoadingIssueCommandId(commandId)) {
       return res.status(400).json({ success: false, error: 'شناسه فرمان صدور معتبر نیست.' });
     }
@@ -399,7 +433,7 @@ router.post('/loadings/:loadingId/issue-dispatch-documents', accountingDispatchE
     )).digest('hex') } : undefined;
     if (command) {
       const invoice = await invoices.loadingIssueReceipt(context, loadingId, command.id, command.fingerprint);
-      if (invoice) return res.json({ success: true, data: { status: 'ISSUED', commandId, invoice } });
+      if (invoice) return res.json({ success: true, data: { status: 'ISSUED', commandId, invoice: presentReceipt(invoice) } });
     }
     const invoiceState = await invoices.list(context, loadingId);
     if (invoiceState.invoices.some(invoice => invoice.status === 'INVALIDATED')) {
@@ -437,7 +471,7 @@ router.post('/loadings/:loadingId/issue-dispatch-documents', accountingDispatchE
         const result = await decideAccountingDispatchCandidate(prisma, { candidateId, action: 'ACCEPT', idempotencyKey,
           actorId: req.user!.id, effectiveAuthority: { actorRole: req.user!.role, workspace: req.workspace,
             workspacePermission: req.workspacePermission, feature: FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE,
-            featurePermission: req.featurePermission } });
+            featurePermission: req.featurePermission, sellerDelegation } });
         if (!result || typeof result !== 'object' || !('status' in result) || result.status !== 'ACCEPTED') {
           throw new LoadingDocumentIssuanceError('بارنامه یکی از راننده‌ها صادر نشد؛ وضعیت پرونده را بررسی کنید.');
         }
@@ -450,12 +484,12 @@ router.post('/loadings/:loadingId/issue-dispatch-documents', accountingDispatchE
           throw new LoadingDocumentIssuanceError('بارنامه معتبر راننده برای بازسازی پیدا نشد.');
         }
         await reconstructLegacyWaybill(prisma, { waybillId: candidate.waybills[0].id, actorId: req.user!.id,
-          reason: 'ساخت نسخه بازسازی‌شده برای بارنامه قدیمی فاقد فایل' });
+          sellerDelegation, reason: 'ساخت نسخه بازسازی‌شده برای بارنامه قدیمی فاقد فایل' });
       },
       issueInvoice: idempotencyKey => invoices.issue({ ...context, requireDispatchDocumentGate: true,
         expectedRevisionIds: parts.map(part => part.revisionId), expectedWaybillId: recoveredWaybillId }, loadingId, idempotencyKey, command),
     });
-    return res.json({ success: true, data: { status: 'ISSUED', commandId, invoice } });
+    return res.json({ success: true, data: { status: 'ISSUED', commandId, invoice: presentReceipt(invoice) } });
   } catch (error) {
     if (error instanceof LoadingDocumentIssuanceError) return res.status(409).json({ success: false, error: error.message });
     if (error instanceof LegacyWaybillReconstructionError) return res.status(409).json({ success: false, error: error.message });
@@ -463,6 +497,97 @@ router.post('/loadings/:loadingId/issue-dispatch-documents', accountingDispatchE
     if (error instanceof SalesInvoiceError) return res.status(error.status).json({ success: false, error: error.message });
     return dispatchError(res, error);
   }
+};
+router.post('/loadings/:loadingId/issue-dispatch-documents', accountingDispatchEdit, issueDispatchDocumentsHandler(false));
+router.post('/seller-loadings/:loadingId/issue-dispatch-documents', protect, issueDispatchDocumentsHandler(true));
+
+router.get('/seller-loadings/:loadingId', protect, async (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const data = await prisma.$transaction(async tx => {
+      const actorId = req.user!.id;
+      const duty = await readSellerDispatchDuty(tx, actorId, req.params.loadingId);
+      if (!duty) return null;
+      const { loading: allowed, canAct } = duty;
+      const invoice = await tx.salesDispatchInvoice.findFirst({ where: { loadingId: allowed.id, voidedAt: null },
+        select: { id: true, number: true, partnerCustomerInvoice: { select: { number: true } },
+          buyerConfirmation: { select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, codeGeneration: true, lastRequestedAt: true,
+            initialSmsIntent: { select: { status: true } } } } } });
+      const confirmation = invoice?.buyerConfirmation;
+      return { loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
+        invoice: invoice && (!allowed.partnerCaseId || invoice.partnerCustomerInvoice)
+          ? { id: invoice.id, number: (invoice.partnerCustomerInvoice?.number ?? invoice.number).toString(),
+            buyer: confirmation ? {
+              status: confirmation.decidedAt ? (confirmation.discrepancy ? 'DISCREPANCY' : 'CONFIRMED')
+                : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
+              smsStatus: confirmation.initialSmsIntent.status,
+              resendAvailableAt: buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
+            } : null } : null,
+        context: sellerDispatchLoadingContext(allowed),
+        parts: sellerDispatchLoadingParts(allowed),
+      };
+    });
+    return data ? res.json({ data }) : res.sendStatus(404);
+  } catch (error) { return dispatchError(res, error); }
+});
+router.get('/seller-loadings/:loadingId/invoices/:invoiceId/pdf', protect, async (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const document = await prisma.$transaction(async tx => {
+      const duty = await readSellerDispatchDuty(tx, req.user!.id, req.params.loadingId);
+      if (!duty) return null;
+      return readSellerDispatchInvoicePdf(tx, {
+        where: { loadingId: duty.loading.id, voidedAt: null }, partner: Boolean(duty.loading.partnerCaseId),
+      }, req.params.invoiceId);
+    });
+    if (!document) return res.sendStatus(404);
+    return res.type('application/pdf').attachment(`dispatch-invoice-${document.number}.pdf`).send(document.pdf);
+  } catch (error) { return dispatchError(res, error); }
+});
+router.post('/seller-loadings/:loadingId/invoices/:invoiceId/buyer-code/resend', protect, async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const duty = await readSellerDispatchDuty(tx, req.user!.id, req.params.loadingId, { lock: true });
+      if (!duty) return 'FORBIDDEN';
+      return await resendBuyerInvoiceCodeByInvoice(tx, req.params.invoiceId, duty.loading.id, req.user!.id)
+        ? 'QUEUED' : 'UNAVAILABLE';
+    });
+    if (result === 'FORBIDDEN') return res.sendStatus(404);
+    if (result === 'UNAVAILABLE') return res.status(409).json({ error: 'ارسال مجدد در این لحظه ممکن نیست. وضعیت تأیید خریدار و مهلت ارسال کد را بررسی کنید.' });
+    return res.json({ data: { queued: true } });
+  } catch (error) { return dispatchError(res, error); }
+});
+router.post('/seller-loadings/:loadingId/candidates/:candidateId/pickup/:command', protect, async (req: AuthRequest, res: Response) => {
+  const { loadingId, candidateId, command } = req.params;
+  if (command !== 'send' && command !== 'verify') return res.sendStatus(404);
+  const actorId = req.user!.id;
+  try {
+    const result = await processPickupVerification(prisma, { candidateId, actorId, command: command === 'send' ? 'SEND' : 'VERIFY',
+      code: req.body?.code, secret: process.env.DISPATCH_CONFIRMATION_OTP_SECRET || '',
+      authorizePartnerCase: async () => true,
+      authorizeLoading: async (tx, currentLoadingId) =>
+        currentLoadingId === loadingId && Boolean((await authorizeSellerDispatch(tx, actorId, loadingId, { lock: true }))?.revisions
+          .some(revision => revision.candidate?.id === candidateId)),
+      sendSms: async (phoneNumber, code, dispatchNumber) =>
+        (await smsService.sendDispatchConfirmationOtp({ phoneNumber, code, dispatchNumber })).success,
+    });
+    return result.denied ? res.sendStatus(403) : res.json({ data: { verified: result.verified } });
+  } catch (error) { return dispatchError(res, error); }
+});
+router.post('/loadings/:loadingId/return-seller-duty', accountingDispatchEdit, async (req: AuthRequest, res: Response) => {
+  try {
+    const actorId = req.user!.id;
+    const ok = await prisma.$transaction(async tx => {
+      const loading = await tx.logisticsLoading.findUnique({ where: { id: req.params.loadingId }, select: { id: true, partnerCaseId: true } });
+      if (!loading) return false;
+      if (loading.partnerCaseId && !(await createAuditedPartnerAuthorization(tx, { actorId, purpose: 'ACCOUNTING', channel: 'API' },
+        { correlationId: randomUUID(), reason: 'بازگشت وظیفه صدور اسناد به حسابداری' })
+        .authorize('ACCOUNTING_WRITE', { kind: 'CASE', id: loading.partnerCaseId })).ok) return false;
+      await closeSellerDispatchDuties(tx, actorId, 'CANCELLED', loading.id);
+      return true;
+    });
+    return ok ? res.json({ success: true }) : res.sendStatus(404);
+  } catch (error) { return dispatchError(res, error); }
 });
 
 router.post('/loadings/:loadingId/print-documents', accountingDispatchView, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
@@ -597,6 +722,14 @@ const dispatchSearchStatusLabels: Record<string, string> = {
   RETURNED: 'برای اصلاح بازگردانده‌شده',
   CANCELLED: 'بارگیری لغوشده',
 };
+
+router.get('/dispatch-financial-followups', accountingDispatchView, async (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const data = await readPartnerSnapshot(prisma, tx => listDispatchFinancialFollowups(tx, req.user!.id));
+    return res.json({ data });
+  } catch (error) { return dispatchError(res, error); }
+});
 
 router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthRequest, res: Response) => {
   const loadingId = typeof req.query.loadingId === 'string' ? req.query.loadingId.trim() : undefined;
@@ -734,6 +867,10 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
       };
       // Only a contract-number search needs line snapshots beyond the returned page.
       const searchLines = search.length ? await readLines(candidates) : undefined;
+      const sellerDelegated = new Set((await tx.crossWorkspaceDuty.findMany({
+        where: { sourceType: sellerDispatchSource, status: 'OPEN', sourceId: { in: authorizedLoadingIds } },
+        select: { sourceId: true },
+      })).map(duty => duty.sourceId));
       const ordered = candidates.map(candidate => {
         const owner = ownerById.get(candidate.id);
         const { allocationRevision, waybills, ...candidateData } = candidate;
@@ -759,6 +896,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
           waybills: waybills.map(({ _count, ...waybill }) => ({
             ...waybill, number: waybill.number.toString(), hasWaybillArtifact: _count.documentArtifacts === 1,
           })),
+          sellerDelegated: sellerDelegated.has(allocationRevision.loadingId),
           canManage: Boolean(owner && canManageOwner(owner)) };
       }).sort((left, right) => right.lastActivityAt.getTime() - left.lastActivityAt.getTime()
         || right.createdAt.getTime() - left.createdAt.getTime() || left.id.localeCompare(right.id));
@@ -986,6 +1124,10 @@ router.post('/dispatch-candidates/:id/pickup-verification/:command', accountingD
 
 router.post('/dispatch-candidates/:id/decision', accountingDispatchEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try {
+    const candidate = await prisma.accountingDispatchCandidate.findUnique({ where: { id: req.params.id },
+      select: { allocationRevision: { select: { loadingId: true } } } });
+    if (candidate && await hasOpenSellerDispatchDuty(prisma, candidate.allocationRevision.loadingId))
+      return res.status(409).json({ success: false, error: 'ابتدا بارگیری را از صف فروشنده به حسابداری برگردانید.' });
     const data = await decideAccountingDispatchCandidate(prisma, {
       candidateId: req.params.id, action: req.body.action, reason: req.body.reason,
       idempotencyKey: String(req.get('Idempotency-Key') || req.body.idempotencyKey || ''), actorId: req.user!.id,

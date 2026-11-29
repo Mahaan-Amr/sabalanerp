@@ -8,7 +8,9 @@ import { FEATURE_PERMISSIONS, FEATURES, requireNarrowFeatureAccess } from '../mi
 import { DeterministicBiometricSimulator } from '../services/biometricSimulator';
 import { ProtectedTemplateVault } from '../services/biometricTemplateVault';
 import { DispatchConfirmationConflictError, DispatchConfirmationService, DispatchConfirmationValidationError } from '../services/dispatchConfirmation';
+import { SalesInvoiceError } from '../services/salesDispatchInvoice/source';
 import smsService from '../services/smsService';
+import { listLocalDispatchSms, localDispatchSmsInboxEnabled } from '../services/localDispatchSmsInbox';
 import { BiometricConnector } from '../services/biometricProtocol';
 import { createHmac, randomUUID } from 'node:crypto';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
@@ -18,6 +20,14 @@ import { authorizeHrUser } from '../services/hrAuthorizationService';
 import { BiometricWorkstationGateway, BiometricWorkstationNotRegisteredError, readBiometricWorkstationConfig } from '../services/biometricWorkstationGateway';
 
 const router = express.Router();
+
+router.get('/sandbox/sms-inbox', (req: AuthRequest, res, next) =>
+  localDispatchSmsInboxEnabled() ? next() : res.sendStatus(404), protect, (req: AuthRequest, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.user?.role !== 'ADMIN') return res.sendStatus(403);
+  return res.json({ data: listLocalDispatchSms() });
+});
+
 const subjectKey = (req: AuthRequest) => req.path.startsWith('/external-drivers/') ? `external:${req.params.personnelId}` : req.params.personnelId;
 const simulatorEnabled = () => process.env.NODE_ENV !== 'production' && process.env.BIOMETRIC_CONNECTOR_MODE === 'simulator';
 const workstationGateway = () => {
@@ -40,8 +50,8 @@ const service = () => {
   return new DispatchConfirmationService(prisma, { connector: simulatorAllowed ? new DeterministicBiometricSimulator() : unavailableConnector,
     vault: templateVault(),
     otpSecret: process.env.DISPATCH_CONFIRMATION_OTP_SECRET || '',
-    sendOtp: async ({ phone, code, dispatchNumber }) => {
-      const result = await smsService.sendDispatchConfirmationOtp({ phoneNumber: phone, code, dispatchNumber });
+    sendOtp: async ({ phone, code, dispatchNumber, expiresAt }) => {
+      const result = await smsService.sendDispatchConfirmationOtp({ phoneNumber: phone, code, dispatchNumber, expiresAt });
       if (!result.success) throw new Error(result.error || 'OTP delivery failed');
     } });
 };
@@ -61,6 +71,7 @@ const biometricErrorText = (message: string) => ({
   'The internal driver is not currently eligible for biometric confirmation.': 'راننده داخلی در حال حاضر مجوز فعال برای ثبت یا تأیید بیومتریک ندارد.',
 } as Record<string, string>)[message] || message;
 const handle = (res: Response, error: unknown) => {
+  if (error instanceof SalesInvoiceError) return res.status(error.status).json({ success: false, error: error.message });
   if (error instanceof BiometricWorkstationNotRegisteredError) return res.status(409).json({ success: false, code: error.code, error: error.message });
   if (error instanceof DispatchConfirmationValidationError) return res.status(400).json({ success: false, error: biometricErrorText(error.message) });
   if (error instanceof DispatchConfirmationConflictError || error instanceof PilotSafetyPauseError) return res.status(409).json({ success: false, error: biometricErrorText(error.message) });
@@ -188,6 +199,24 @@ router.get('/enrollments/:enrollmentId/images/:finger', hrManage, async (req: Au
 router.post('/waybills/:waybillId/sessions', accountingManage, async (req: AuthRequest, res) => {
   try { return res.status(201).json({ success: true, data: await service().startSession({ waybillId: req.params.waybillId, actorId: req.user!.id, workstationId: req.body.workstationId }) }); }
   catch (error) { return handle(res, error); }
+});
+router.post('/seller/waybills/:waybillId/sessions', protect, async (req: AuthRequest, res) => {
+  try {
+    const result = await service().startSession({ waybillId: req.params.waybillId, actorId: req.user!.id,
+      workstationId: 'SELLER-DISPATCH-WEB', sellerDelegation: true });
+    return res.json({ data: { id: result.id, status: result.status, method: result.method,
+      authorization: 'authorization' in result ? result.authorization : undefined } });
+  } catch (error) { return handle(res, error); }
+});
+router.post('/seller/sessions/:sessionId/otp/resend', protect, async (req: AuthRequest, res) => {
+  try { return res.json({ data: await service().resendOtp(req.params.sessionId, req.user!.id) }); }
+  catch (error) { return handle(res, error); }
+});
+router.post('/seller/sessions/:sessionId/otp/verify', protect, async (req: AuthRequest, res) => {
+  try {
+    return res.json({ data: await service().verifyOtp({ sessionId: req.params.sessionId, code: req.body?.code,
+      actorId: req.user!.id, sellerDelegation: true }) });
+  } catch (error) { return handle(res, error); }
 });
 router.post('/sessions/:sessionId/biometric-attempts', accountingManage, async (req: AuthRequest, res) => {
   try {

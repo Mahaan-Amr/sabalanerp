@@ -5,6 +5,7 @@ import { casePdfContent, readCasePdfConfirmation } from '../services/partnerSale
 import { partnerCustomerPrintDetails, readPartnerPrintCodes } from '../utils/partnerProductPrint';
 import { readPartnerCommercialState } from '../services/partnerSales/cases/commercialLifecycle';
 import { prisma } from '../lib/prisma';
+import { readSellerDispatchInvoicePdf, sellerDispatchInvoiceScope } from '../services/salesDispatchInvoice/sellerAccess';
 import { reactivateOrdinaryContract, readOrdinaryReactivationActions, OrdinaryContractReactivationError } from '../services/ordinaryContractReactivation';
 import { isOrdinaryCommercialFlow, commercialDeadlinePassed, isCommerciallyFinal, renewOrdinaryContract, readCommercialExpiryDays, lockOrdinaryContract, canManageCommercialSettings } from '../services/ordinaryContractLifecycle';
 import express, { Response, NextFunction } from 'express';
@@ -98,6 +99,33 @@ const sendUnexpectedSalesFailure = (
 };
 
 const router = express.Router();
+router.get('/contracts/:id/dispatch-invoices', protect, async (req: any, res: Response, next: NextFunction) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const invoices = await prisma.$transaction(async tx => {
+      const scope = await sellerDispatchInvoiceScope(tx, req.user.id, req.params.id);
+      if (!scope) return null;
+      const rows = await tx.salesDispatchInvoice.findMany({ where: scope.where, take: 100,
+        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }], select: { id: true, number: true, issuedAt: true,
+          loading: { select: { loadingNumber: true } }, partnerCustomerInvoice: { select: { number: true } } } });
+      return rows.map(row => ({ id: row.id, number: (row.partnerCustomerInvoice?.number ?? row.number).toString(),
+        issuedAt: row.issuedAt, loadingNumber: row.loading.loadingNumber }));
+    }, { isolationLevel: 'RepeatableRead' });
+    return invoices ? res.json({ data: invoices }) : res.sendStatus(404);
+  } catch (error) { return next(error); }
+});
+router.get('/contracts/:id/dispatch-invoices/:invoiceId/pdf', protect, async (req: any, res: Response, next: NextFunction) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const document = await prisma.$transaction(async tx => {
+      const scope = await sellerDispatchInvoiceScope(tx, req.user.id, req.params.id);
+      return scope ? readSellerDispatchInvoicePdf(tx, scope, req.params.invoiceId) : null;
+    }, { isolationLevel: 'RepeatableRead' });
+    if (!document) return res.sendStatus(404);
+    res.set('Content-Disposition', `inline; filename="dispatch-invoice-${document.number}.pdf"`);
+    return res.type('application/pdf').send(document.pdf);
+  } catch (error) { return next(error); }
+});
 router.use((req: any, res: Response, next) => {
   const originalJson = res.json.bind(res);
   res.json = ((payload: unknown) => {

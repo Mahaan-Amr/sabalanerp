@@ -71,6 +71,7 @@ export interface DispatchDocumentRepository {
     intentFingerprint: string;
     actorId?: string;
     correlationId?: string;
+    sellerDelegation?: boolean;
   }): Promise<unknown | null>;
   allocateWaybillNumber(): Promise<string>;
   acceptAndIssue(input: {

@@ -1,3 +1,4 @@
+import { readAccountingDispatchContinuity } from '../../accountingDispatchContinuity';
 import { AccountingDispatchCandidateStatus, Prisma } from '@prisma/client';
 import { FulfillmentViewSchema } from '@sabalanerp/partner-sales-contracts';
 import { ExactQuantityDecimal } from '../../exactQuantity';
@@ -6,7 +7,7 @@ import { hasPartnerDraftFinancialApproval } from '../accounting/draftApproval';
 import { authorizePartnerTechnicalRollout } from '../authorization/technicalRollout';
 import { readCurrentPartnerCaseViews } from '../cases/lifecycle';
 import { partnerPredecessorIsFrozen } from '../corrections/mutationFreeze';
-import { PartnerQuantityEvidenceConflictError, readPartnerShipmentQuantityProjection, synchronizePartnerContractedQuantities } from './quantityStore';
+import { PartnerQuantityEvidenceConflictError, readPartnerRepairQuantityProjection, readPartnerShipmentQuantityProjection, synchronizePartnerContractedQuantities } from './quantityStore';
 import { readPartnerDraftManagerApproval } from './draftManagerApproval';
 import { hasEffectivePartnerLoadingRevision, isFinalPartnerLoadingContract } from './effectiveRevision';
 
@@ -41,10 +42,12 @@ export async function synchronizeCorrectedPartnerDraftQuantities(tx: Prisma.Tran
  * draft request. Selection reads existing quantity evidence only. */
 export async function readLoadablePartnerDraftDeliveries(tx: Prisma.TransactionClient, caseId: string) {
   const draftCase = await readPartnerDraftCase(tx, caseId);
+  const absence = Boolean((await readAccountingDispatchContinuity(tx)).activatedAt);
   if (!draftCase || !(await authorizePartnerTechnicalRollout(tx, draftCase.row.profileId, 'COMMITTED_FULFILLMENT')).ok ||
       await partnerPredecessorIsFrozen(tx, caseId, draftCase.view.owner.revision) ||
-      !await hasPartnerDraftAuthority(tx, draftCase)) return [];
-  const projection = await readPartnerShipmentQuantityProjection(tx, caseId).catch(error => {
+      (!absence && !await hasPartnerDraftAuthority(tx, draftCase))) return [];
+  const projection = await (absence ? readPartnerRepairQuantityProjection(tx, draftCase.view)
+    : readPartnerShipmentQuantityProjection(tx, caseId)).catch(error => {
     if (error instanceof PartnerQuantityEvidenceConflictError) return null;
     throw error;
   });
@@ -59,13 +62,16 @@ export async function readLoadablePartnerDraftDeliveries(tx: Prisma.TransactionC
   });
   const usedByRow = new Map(used.map(row => [JSON.stringify([row.partnerDeliveryId, row.productRowId]), row._sum.quantity]));
   return draftCase.view.deliveries.flatMap(delivery => {
-    const remainingCount = delivery.items.filter(item => {
+    const remainingRows = delivery.items.flatMap(item => {
       const balance = balances.get(item.productRowId);
       const allocated = new ExactQuantityDecimal(usedByRow.get(JSON.stringify([delivery.deliveryId, item.productRowId])) ?? 0);
-      return balance?.health === 'CURRENT' && balance.quantities && !allocated.lt(0) &&
-        new ExactQuantityDecimal(balance.quantities.availableToLoad).gt(0) && new ExactQuantityDecimal(item.quantity).gt(allocated);
-    }).length;
-    return remainingCount ? [{ ...delivery, owner: draftCase.view.owner, remainingCount,
+      if (balance?.health !== 'CURRENT' || !balance.quantities || allocated.lt(0)) return [];
+      const available = new ExactQuantityDecimal(balance.quantities.availableToLoad);
+      const deliveryRemaining = new ExactQuantityDecimal(item.quantity).sub(allocated);
+      const quantity = available.lt(deliveryRemaining) ? available : deliveryRemaining;
+      return quantity.gt(0) ? [{ productRowId: item.productRowId, quantity: quantity.toFixed() }] : [];
+    });
+    return remainingRows.length ? [{ ...delivery, owner: draftCase.view.owner, remainingCount: remainingRows.length, remainingRows,
       contractNumber: draftCase.contract.contractNumber, customerId: draftCase.contract.customerId }] : [];
   });
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { FaClock, FaExclamationTriangle, FaInbox, FaSync, FaUserCheck, FaUserShield } from 'react-icons/fa';
+import { FaClock, FaExclamationTriangle, FaInbox, FaSync, FaTruck, FaUserCheck, FaUserShield } from 'react-icons/fa';
 import {
   ErpBadge,
   ErpButton,
@@ -185,7 +185,20 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
         />
       ) : (
         <div className={metricPresentation === "neumorphic" ? "space-y-3" : "grid grid-cols-1 gap-3 lg:grid-cols-2"}>
-          {duties.map((duty) => (
+          {duties.map((duty) => duty.sourceActionCode === 'SELLER_DISPATCH_REVIEW' && duty.detailAvailable ? (
+            <ErpCard key={duty.id} className="flex flex-col justify-between gap-4 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <h2 className="sds-text-primary break-words text-base font-semibold">{duty.fields.title}</h2>
+                  {duty.fields.description && <p className="sds-text-secondary text-sm">{duty.fields.description}</p>}
+                </div>
+                <ErpBadge tone={duty.status === 'OPEN' ? 'info' : 'neutral'}>{statusLabel[duty.status]}</ErpBadge>
+              </div>
+              <div className="flex justify-end">
+                <ErpButton label="مشاهده بارگیری" icon={FaTruck} href={destinationDutyHref(workspace, duty)} />
+              </div>
+            </ErpCard>
+          ) : (
             <ErpCard key={duty.id} className={metricPresentation === "neumorphic" ? "flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center" : "flex min-h-44 flex-col justify-between gap-4 p-4"}>
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">

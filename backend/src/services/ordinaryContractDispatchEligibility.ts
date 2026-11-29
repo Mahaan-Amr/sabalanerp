@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { isCommerciallyFinal, isOrdinaryCommercialFlow } from './ordinaryContractLifecycle';
 import { activeCreditForContract, activeManagerApproval, hasFinancialDispatchApproval, ordinaryContract, rials } from './contractDispatchCredit';
 import { hasSpecialCustomerCreditAuthorization } from './specialCustomerCreditPolicy';
+import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
 
 type Db = PrismaClient | Prisma.TransactionClient;
 type Obligation = { original: Prisma.Decimal.Value; applied: Prisma.Decimal.Value };
@@ -65,6 +66,13 @@ export const ordinaryContractDispatchEligible = async (db: Db, contract: any): P
   return (await actualContractReceiptsRials(db, contract)).plus(await activeCreditForContract(db, contract)).gte(amount);
 };
 
+export async function ordinaryLoadingEligible(db: Db, contract: Parameters<typeof ordinaryContractDispatchEligible>[1]) {
+  if (!contract.partnerKind && !contract.partnerCaseId && isCommerciallyFinal(contract) &&
+      (!contract.commercialExpiresAt || contract.commercialExpiresAt > new Date() || contract.firstFinancialRecordAt) &&
+      (await readAccountingDispatchContinuity(db)).activatedAt) return true;
+  return ordinaryContractDispatchEligible(db, contract);
+}
+
 /** Lock the same contract rows as receipt writers before the final dispatch decision. */
 export const assertOrdinaryContractsDispatchEligible = async (db: Db, contractIds: Array<string | null | undefined>,
   Conflict: new (message: string) => Error = Error) => {
@@ -73,7 +81,7 @@ export const assertOrdinaryContractsDispatchEligible = async (db: Db, contractId
   await db.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
   const contracts = await db.salesContract.findMany({ where: { id: { in: ids } } });
   for (const contract of contracts) {
-    if (!await ordinaryContractDispatchEligible(db, contract)) {
+    if (!await ordinaryLoadingEligible(db, contract)) {
       throw new Conflict('ارسال به قرارداد قطعی و تأیید مالی، مجوز مدیر یا پوشش کامل دریافت و اعتبار فروشنده نیاز دارد.');
     }
   }
@@ -85,6 +93,6 @@ export const ordinaryDispatchSourcesEligible = async (db: Db, contractIds: Array
   if (!ids.length) return true;
   const contracts = await db.salesContract.findMany({ where: { id: { in: ids } } });
   if (contracts.length !== ids.length) return false;
-  for (const contract of contracts) if (!await ordinaryContractDispatchEligible(db, contract)) return false;
+  for (const contract of contracts) if (!await ordinaryLoadingEligible(db, contract)) return false;
   return true;
 };

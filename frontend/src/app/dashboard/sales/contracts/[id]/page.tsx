@@ -1,4 +1,5 @@
 "use client";
+import SellerDispatchInvoices from '@/features/sales/SellerDispatchInvoices';
 import { ContractPurchaseAction } from '@/features/purchasing/ContractPurchaseAction';
 import { ContractConfirmationResend } from '@/features/sales/ContractConfirmationResend';
 import { useSmsSuccess } from '@/features/sales/useSmsSuccess';
@@ -895,6 +896,7 @@ export default function ContractDetailPage() {
         onDownload={() => void handleDownloadPdf()}
         onPrint={() => void handlePrintContract()}
       />
+      <SellerDispatchInvoices key={contract.id} contractId={contract.id} />
       <ContractCancellationNotice contractId={contract.id} />
       </>
     );
@@ -1148,6 +1150,8 @@ export default function ContractDetailPage() {
                 )}
               </ErpSection>
             )}
+
+            {detailSection === 'summary' && <SellerDispatchInvoices key={contract.id} contractId={contract.id} />}
 
             {detailSection === 'summary' && !contract.partnerKind && !contract.partnerCaseId && <ErpSection title="مجوز ارسال و ضمانت فروشنده">
               <ContractDispatchCreditPanel contractId={contractId} refreshKey={contract.updatedAt} onChanged={() => void loadContract()} />

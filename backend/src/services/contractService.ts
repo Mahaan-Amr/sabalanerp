@@ -259,12 +259,20 @@ const normalizeNewContractNoDiscountEvidence = (
   }, 1, CURRENT_CONTRACT_PRODUCT_POLICY_V3, true);
   if (!plan.ok) throw new ContractProductGraphValidationError(plan.conflicts, contractData);
   if (!shouldNormalize) return contractData;
-  const projection = projectCanonicalProductGraph(plan.graph, 'accounting');
-  const productByRowId = new Map(productRecordsFrom(contractData).map(product => [
+  return withCanonicalNoDiscountEvidence(data, currency, projectCanonicalProductGraph(plan.graph, 'accounting').products);
+};
+
+const withCanonicalNoDiscountEvidence = (
+  data: Record<string, unknown>,
+  currency: string,
+  rows: Parameters<typeof contractDiscountEligibleBase>[1],
+) => {
+  const submittedDiscount = data.discount;
+  const productByRowId = new Map(productRecordsFrom(data).map(product => [
     String(product.rowId ?? product.productRowId ?? ''),
     product,
   ]));
-  const baseSubtotal = contractDiscountEligibleBase(productByRowId, projection.products);
+  const baseSubtotal = contractDiscountEligibleBase(productByRowId, rows);
   const payment = data.payment && typeof data.payment === 'object' && !Array.isArray(data.payment)
     ? data.payment as Record<string, unknown>
     : null;
@@ -1185,7 +1193,13 @@ export async function updateContract(
       totalAmount: data.totalAmount ?? transactionContract.totalAmount, contractData: nextContractData },
       (existingGraph?.revision ?? 0) + 1, calculationPolicy, true);
     if (!preparedGraph.ok) throw new ContractProductGraphValidationError(preparedGraph.conflicts, nextContractData);
-    assertContractDiscountReadyForSave(nextContractData, projectCanonicalProductGraph(preparedGraph.graph, 'accounting').products);
+    const accountingRows = projectCanonicalProductGraph(preparedGraph.graph, 'accounting').products;
+    assertContractDiscountReadyForSave(nextContractData, accountingRows);
+    if (data.contractData && isExplicitZeroDiscountInput(nextContractData.discount)) {
+      nextContractData = withCanonicalNoDiscountEvidence(
+        nextContractData, data.currency || transactionContract.currency || 'تومان', accountingRows,
+      );
+    }
     if (transactionContract.status === 'DRAFT' && !transactionFinancialRecord) {
       const monetary = sealContractPayableTotal(preparedGraph.reconciliation.canonicalTotalAmountToman,
         nextContractData, data.totalAmount ?? transactionContract.totalAmount, data.currency || transactionContract.currency || 'تومان');

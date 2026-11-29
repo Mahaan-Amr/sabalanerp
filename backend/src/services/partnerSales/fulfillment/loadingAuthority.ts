@@ -18,7 +18,7 @@ export class PartnerLoadingCommandError extends Error {
 /** Caller owns the operations and Case locks. Case grants do not replace the
  * current workspace and narrow feature authority of the operational action. */
 export async function authorizePartnerLoading(tx: Prisma.TransactionClient, input: PartnerLoadingActor,
-  caseId: string, operation: 'READ' | 'DISCOVER_CREATE' | 'CREATE' | 'ALLOCATE' | 'FINALIZE' | 'RESERVE' | 'RELEASE' | 'GUARD_READ' | 'GUARD_RELEASE') {
+  caseId: string, operation: 'READ' | 'DISCOVER_CREATE' | 'CREATE' | 'ALLOCATE' | 'FINALIZE' | 'RESERVE' | 'RELEASE' | 'DELETE_DRAFT' | 'CANCEL_DRAFT' | 'GUARD_READ' | 'GUARD_RELEASE') {
   if (!validPartnerLoadingActor(input)) return { ok: false as const, error: partnerError('INVALID_PAYLOAD') };
   const write = operation !== 'READ' && operation !== 'GUARD_READ';
   const binding = { actorId: input.actorId, purpose: 'FULFILLMENT', channel: 'API' } as const;
@@ -36,7 +36,7 @@ export async function authorizePartnerLoading(tx: Prisma.TransactionClient, inpu
   const workspaceName = operation === 'GUARD_READ' || operation === 'GUARD_RELEASE' ? 'security' : 'logistics';
   const workspace = effective.workspaces.find(row => row.workspace === workspaceName)?.permission;
   const feature = { READ: 'logistics_loadings_view', CREATE: 'logistics_loadings_create', DISCOVER_CREATE: 'logistics_loadings_create',
-    ALLOCATE: 'logistics_loadings_edit',
+    ALLOCATE: 'logistics_loadings_edit', DELETE_DRAFT: 'logistics_loadings_edit', CANCEL_DRAFT: 'logistics_loadings_cancel',
     FINALIZE: 'logistics_loadings_finalize',
     RESERVE: 'logistics_drivers_manage', RELEASE: 'logistics_drivers_manage', GUARD_READ: null, GUARD_RELEASE: null }[operation];
   if (!(write ? ['edit', 'admin'] : ['view', 'edit', 'admin']).includes(workspace || '') ||

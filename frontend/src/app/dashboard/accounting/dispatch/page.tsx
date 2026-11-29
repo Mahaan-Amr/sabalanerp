@@ -1,5 +1,6 @@
 "use client";
 
+import DispatchFinancialFollowups from '@/features/accounting/DispatchFinancialFollowups';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FaBan, FaEye, FaFileAlt, FaFileInvoiceDollar, FaFingerprint, FaListAlt, FaTruck, FaRedo, FaReply, FaSync, FaWrench } from "react-icons/fa";
 import {
@@ -57,7 +58,7 @@ const lostDispatchIdentity = (error: unknown) => errorStatus(error) === 401 || e
 const dispatchAccessDenied = (error: unknown) => lostDispatchIdentity(error) || errorStatus(error) === 403;
 const dispatchDeniedNotice = { kind: "error", text: "دسترسی به اطلاعات ارسال مجاز نیست." } as const;
 const loadingIssueKey = (actorId: string, loadingId: string) => JSON.stringify([actorId, loadingId]);
-type DispatchSection = "candidates" | "confirmation" | "cases";
+type DispatchSection = "candidates" | "confirmation" | "cases" | "financial";
 type ReasonAction = {
   type: "reject" | "void" | "replace" | "revoke" | "reconstruct";
   id: string;
@@ -710,6 +711,15 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
       { label: "جزئیات اقلام و اسناد بارگیری", icon: FaFileAlt, onClick: () => showCandidate(candidate.id) },
       ...referenceAction(candidate),
     ];
+    if (candidate.sellerDelegated && canManage) {
+      actions.push({ label: "بازگرداندن به صف حسابداری", icon: FaReply, disabled: actionsBlocked,
+        onClick: () => void runDispatch(
+          () => accountingAPI.returnSellerDispatchDuty(candidate.loadingId),
+          "رسیدگی به بارگیری به حسابداری برگشت.",
+          { loadingId: candidate.loadingId },
+        ) });
+      return actions;
+    }
     if (["REJECTED", "RETURNED"].includes(candidate.status) && candidate.loadingId) {
       actions.push({ label: "پیگیری بارگیری در لجستیک", icon: FaTruck, href: `/dashboard/logistics/loadings/${encodeURIComponent(candidate.loadingId)}` });
     }
@@ -791,9 +801,11 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
             { value: "candidates", label: "صدور بارنامه" },
             { value: "confirmation", label: "تأیید راننده" },
             { value: "cases", label: "پرونده‌های ارسال" },
+            { value: "financial", label: "ثبت مالی معوق" },
           ]}
         />
       {dispatchNotice && <ErpInlineState kind={dispatchNotice.kind} title={dispatchNotice.text} />}
+      {section === "financial" && <DispatchFinancialFollowups refreshKey={caseRefresh} />}
       {section === "candidates" && <>
         <ErpFilters layout="wide-search" showLabels filters={visibleFilters(candidateRows)} />
         <ErpListContent rows={visibleCandidates} rowKey={row => row.id} mobileLayout="table"

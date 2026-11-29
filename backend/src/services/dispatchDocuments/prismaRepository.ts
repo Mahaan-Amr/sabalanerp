@@ -1,3 +1,4 @@
+import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { requirePickupVerification } from '../dispatchPickupVerification';
 import { exactQuantityText } from '../exactQuantity';
 import { createHash, randomUUID } from 'node:crypto';
@@ -172,12 +173,14 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       if (input.actorId && input.correlationId && ['CANDIDATE', 'WAYBILL'].includes(input.scope)) {
         const candidate = input.scope === 'CANDIDATE'
           ? await tx.accountingDispatchCandidate.findUnique({ where: { id: input.scopeId }, select: {
-            allocationRevision: { select: { sourceKind: true, partnerCaseId: true } },
+            allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true } },
           } })
           : (await tx.accountingDispatchWaybill.findUnique({ where: { id: input.scopeId }, select: {
-            candidate: { select: { allocationRevision: { select: { sourceKind: true, partnerCaseId: true } } } },
+            candidate: { select: { allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true } } } },
           } }))?.candidate;
-        if (candidate?.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
+        if (input.sellerDelegation && (!candidate || !await authorizeSellerDispatch(tx, input.actorId, candidate.allocationRevision.loadingId, { lock: true })))
+          return partnerAuthorizationDenied;
+        if (!input.sellerDelegation && candidate?.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
           actorId: input.actorId, correlationId: input.correlationId,
           partnerCaseId: candidate.allocationRevision.partnerCaseId,
         })) return partnerAuthorizationDenied;
@@ -195,10 +198,13 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
     const result = await runSerializableDispatchOperation(this.prisma, async (tx) => {
       await lock(tx, [`ACCOUNTING_DISPATCH_CANDIDATE:${input.candidateId}`]);
       const candidate = await tx.accountingDispatchCandidate.findUnique({ where: { id: input.candidateId }, include: {
-        workItem: true, allocationRevision: { select: { sourceKind: true, partnerCaseId: true, queueTurn: { select: { driverSource: true } } } },
+        workItem: true, allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true, queueTurn: { select: { driverSource: true } } } },
       } });
       if (!candidate) throw new DispatchDocumentValidationError('Accounting dispatch candidate was not found.');
-      if (candidate.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
+      const sellerDelegation = record(input.authority).sellerDelegation === true;
+      if (sellerDelegation && !await authorizeSellerDispatch(tx, input.actorId, candidate.allocationRevision.loadingId, { lock: true }))
+        return partnerAuthorizationDenied;
+      if (!sellerDelegation && candidate.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
         actorId: input.actorId, correlationId: input.correlationId,
         partnerCaseId: candidate.allocationRevision.partnerCaseId,
       })) return partnerAuthorizationDenied;

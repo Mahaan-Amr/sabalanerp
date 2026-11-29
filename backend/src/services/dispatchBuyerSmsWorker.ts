@@ -3,6 +3,7 @@ import { DispatchBuyerSmsStatus, PrismaClient } from '@prisma/client';
 import smsService from './smsService';
 import { PhysicalGateExitService } from './physicalGateExit';
 import { getRecoveryRuntimeState } from './recoveryRuntime';
+import { sendBuyerInvoiceConfirmation } from './salesDispatchInvoice/buyerConfirmation';
 
 const POLL_INTERVAL_MS = 15_000;
 const STALE_SENDING_MS = 5 * 60_000;
@@ -26,9 +27,18 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
     });
   }
   const ready = await prisma.dispatchBuyerSmsIntent.findMany({ where: { status: { in: [DispatchBuyerSmsStatus.PENDING, DispatchBuyerSmsStatus.RETRY] },
-    availableAt: { lte: now }, phoneNumber: { not: null } }, orderBy: [{ availableAt: 'asc' }, { createdAt: 'asc' }], take: 50 });
+    availableAt: { lte: now }, OR: [{ phoneNumber: { not: null } },
+      { invoiceConfirmation: { is: { codeExpiresAt: { gt: now }, decidedAt: null, invoice: { voidedAt: null } } } }] }, orderBy: [{ availableAt: 'asc' }, { createdAt: 'asc' }], take: 50 });
   const service = new PhysicalGateExitService(prisma, { now: () => now, sendBuyerSms: async (message) => {
-    const result = await smsService.sendDispatchExitNotice(message);
+    const confirmation = await prisma.salesInvoiceBuyerConfirmation.findUnique({
+      where: { initialSmsIntentId: message.intentId },
+      include: { invoice: { select: { number: true, voidedAt: true,
+        partnerCustomerInvoice: { select: { number: true } } } } },
+    });
+    const result = confirmation && !confirmation.invoice.voidedAt && !confirmation.decidedAt && confirmation.codeExpiresAt > now
+      ? await sendBuyerInvoiceConfirmation(confirmation,
+        (confirmation.invoice.partnerCustomerInvoice?.number ?? confirmation.invoice.number).toString())
+      : await smsService.sendDispatchExitNotice(message);
     if (result.success) return { outcome: 'SENT', providerMessageId: String(result.messageId || `sandbox:${message.idempotencyKey}`) };
     const detail = result.error || 'SMS.ir rejected the dispatch exit notice.';
     const ambiguous = result.failureKind === 'NETWORK'

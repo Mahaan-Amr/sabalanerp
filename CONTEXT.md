@@ -2,6 +2,14 @@
 
 Sabalan ERP manages stone inventory, sales contracts, and related pricing data for Sabalan Stone. This glossary defines project-specific business terms so the product and code use the same language.
 
+**اقلام خریدار**:
+ردیف‌های جداگانهٔ محصول در قراردادهای یک مشتری، در هر وضعیت قرارداد. هر قلم به قرارداد مبدأ خود تعلق دارد و نام محصول، مقدارهای ثبت‌شدهٔ آن به مترمربع، مترطول یا تعداد، و مبلغ همان ردیف را دارد.
+_Avoid_: یکی‌دانستن قلم خریدار با قرارداد قطعی یا کالای تحویل‌شده، یا ادغام خریدهای تکراری یک محصول
+
+**مبلغ سنگ پیش و پس از حکمی**:
+مبلغ اصل سنگ برای مقدار ثبت‌شدهٔ قلم، پیش و پس از اعمال افزایش حکمی همان قلم. هزینه‌های برش و پرداخت سنگ و تخفیف کل قرارداد جزو این مقایسه نیستند.
+_Avoid_: مقایسهٔ مبلغ اصل سنگ با مبلغ شامل خدمات یا استفاده از نرخ روز
+
 **متراژ دقیق اسلب در حسابداری و ارسال**:
 مساحت نهایی اسلب که با همان مقدار دقیق توافق‌شده در تأیید مالی، رزرو بارگیری و کنترل ماندهٔ ارسال استفاده می‌شود؛ دقت نمایش، تعداد قطعات و مساحت مصرف سنگ مادر مفاهیم مستقلی هستند و مبلغ توافق‌شده با تغییر نمایش متراژ تغییر نمی‌کند.
 _Avoid_: گردکردن متراژ برای عبور از تأیید مالی، بازقیمت‌گذاری قرارداد از روی مقدار نمایشی، یا یکی‌دانستن مساحت نهایی سفارش با مصرف سنگ مادر
@@ -522,6 +530,12 @@ _Avoid_: customer balance, customer activity, a journal entry, waiting for payme
 **Customer Accounting Balance**:
 The Customer's derived balance from posted accounting entries and their effective settlements, optionally filtered by Contract and other permitted Accounting Dimensions. It is never an editable field on the Customer Accounting Profile.
 _Avoid_: CRM credit estimate, Contract total, draft invoice amount, a separately maintained counter, or a balance changed without posted evidence
+
+**Sepidar Opening Transfer**:
+A reviewed movement of customer balances and cheque carrying positions at a Fiscal Year boundary from a specific Sepidar source into the Primary Accounting Book. Each transferred amount has a source identity and remains distinguishable from transactions that took place afterward.
+
+**Opening Transfer Clearing Account**:
+The dedicated ledger account approved by Accounting to balance staged transfer entries while the full opening is reconciled. Its balance is traceable to the outstanding portion of that transfer.
 
 **Customer Accounting Activity**:
 The drillable posted invoices, advances, receipts, checks, returns, reversals, corrections, and settlements attributed to one Customer Accounting Profile. Draft operational records remain visible in their own workflow but do not enter this activity as posted truth.

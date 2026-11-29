@@ -397,7 +397,8 @@ start_release_services() {
 run_backend() {
   # The marker writer uses the host journal and filesystem only. It must
   # still be able to close public traffic if a later pin check fails.
-  if [ "$#" -ne 3 ] || [ "$1" != node ] || [ "$2" != dist/scripts/deployment-control.js ] || [ "$3" != maintenance-on ]; then
+  if [ "$#" -ne 3 ] || [ "$1" != node ] || [ "$2" != dist/scripts/deployment-control.js ] \
+    || { [ "$3" != maintenance-on ] && [ "$3" != reclose-first-role-forward ]; }; then
     verify_database_role_pin || return 1
   fi
   legacy_control_files=""
@@ -865,12 +866,20 @@ confirm_first_role_forward_traffic() {
   DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST="$(env_value DOMAIN)" || return 1
   DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST="$(env_value INQUIRY_DOMAIN)" || return 1
   export DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST
-  [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] && prove_first_role_advisory && verify_first_role_runtime || return 1
+  [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] || return 1
   role_report_dir="${SESSION_HOST_PATH%/*}"
-  node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-rollback-host.mjs" verify-restricted-environment \
-    "${REPO_ROOT}" "${role_report_dir}" "${ENV_FILE}" || return 1
+  if ! prove_first_role_advisory || ! verify_first_role_runtime \
+    || ! node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-rollback-host.mjs" verify-restricted-environment \
+      "${REPO_ROOT}" "${role_report_dir}" "${ENV_FILE}"; then
+    hold_unconfirmed_first_role_traffic || return 1
+    return 1
+  fi
   if [ -f "${role_report_dir}/first-role-forward-public-${DEPLOYMENT_ID}.json" ] \
     && control confirm-first-role-forward; then return 0; fi
+  if [ -n "${mutation_started_at:-}" ] && ! remaining_mutation_seconds >/dev/null; then
+    hold_unconfirmed_first_role_traffic || return 1
+    return 1
+  fi
   if ! control open-first-role-forward; then
     control reclose-first-role-forward && verify_public_maintenance || true
     return 1
@@ -883,6 +892,12 @@ confirm_first_role_forward_traffic() {
   if prove_first_role_advisory && verify_first_role_runtime && control confirm-first-role-forward; then return 0; fi
   control reclose-first-role-forward && verify_public_maintenance || return 1
   return 1
+}
+
+hold_unconfirmed_first_role_traffic() {
+  if [ -e "${SESSION_HOST_PATH%/*}/first-role-cutover-open-intent.json" ]; then
+    control reclose-first-role-forward && verify_public_maintenance || return 1
+  fi
 }
 
 complete_first_role_forward() {
@@ -919,10 +934,13 @@ load_first_role_session() {
   DEPLOYMENT_RELEASE_ID="$(session_value releaseId)" || return 1
   DEPLOYMENT_OWNER="$(session_value owner)" || return 1
   DEPLOYMENT_TARGET_COMMIT="$(session_value targetCommit)" || return 1
+  APP_COMMIT="${DEPLOYMENT_TARGET_COMMIT}"
   DEPLOYMENT_TARGET_BACKEND_IMAGE="$(session_value controlImage)" || return 1
   DEPLOYMENT_LEASE_TOKEN="$(session_value leaseToken)" || return 1
   role_original_release="$(session_value firstRoleRuntime.releaseId)" || return 1
   role_original_browser="$(session_value firstRoleRuntime.browserBuildId)" || return 1
+  DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID="${role_original_release}"
+  DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID="${role_original_browser}"
   for value in "${role_original_release}" "${role_original_browser}"; do
     printf '%s\n' "${value}" | grep -Eq '^[A-Za-z0-9_-]{1,160}$' || return 1
   done
@@ -944,7 +962,8 @@ load_first_role_session() {
   DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(session_value rollbackReleaseSet.inquiry)" || return 1
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(session_value rollbackReleaseSet.nginx)" || return 1
   DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(session_value rollbackReleaseSet.postgres)" || return 1
-  export DEPLOYMENT_MODE DEPLOYMENT_ID DEPLOYMENT_RELEASE_ID DEPLOYMENT_OWNER DEPLOYMENT_TARGET_COMMIT
+  export DEPLOYMENT_MODE DEPLOYMENT_ID DEPLOYMENT_RELEASE_ID DEPLOYMENT_OWNER DEPLOYMENT_TARGET_COMMIT APP_COMMIT
+  export DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID
   export DEPLOYMENT_TARGET_BACKEND_IMAGE DEPLOYMENT_LEASE_TOKEN DEPLOYMENT_PHASE DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX
   export DEPLOYMENT_PREVIOUS_BACKEND_IMAGE DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE
   export DEPLOYMENT_PREVIOUS_NGINX_IMAGE DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE
@@ -961,14 +980,44 @@ resume_first_role_forward_publication() {
   load_first_role_session || return 1
   [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] || return 1
   FIRST_ROLE_RUNTIME_RESTRICTED=1
-  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
-  try_acquire_advisory || return 1
+  if ! verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || ! try_acquire_advisory; then
+    hold_unconfirmed_first_role_traffic || return 1
+    return 1
+  fi
   confirm_first_role_forward_traffic
+}
+
+recover_first_role_before_mutation() {
+  case "${DEPLOYMENT_PHASE}" in
+    LEASE_ACQUIRED|MAINTENANCE_REQUESTED|TRAFFIC_BLOCKED|SERVICES_DRAINED|LOCAL_CHECKPOINT_VERIFIED|REMOTE_CHECKPOINT_VERIFIED) ;;
+    *) return 1 ;;
+  esac
+  [ "${LEGACY_BACKEND_SIGNAL_PENDING}" -eq 0 ] || return 1
+  if [ -z "${ADVISORY_PID}" ]; then try_acquire_advisory || return 1; fi
+  prove_first_role_advisory && control heartbeat && control maintenance-on && verify_public_maintenance || return 1
+  FIRST_ROLE_RUNTIME_RESTRICTED=0
+  verify_database_role_pin && run_original_owned_with_heartbeat start_first_role_runtime 300 \
+    && verify_first_role_runtime || return 1
+  unset DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
+  DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend_timed_with_heartbeat 300 node dist/scripts/deployment-gates.js \
+    && verify_public_maintenance && prove_first_role_advisory && control reopen-first-role-before-mutation || return 1
+  for role_domain in "$(env_value DOMAIN)" "$(env_value INQUIRY_DOMAIN)"; do
+    if [ "$(curl --disable --noproxy '*' --proto '=https' --connect-timeout 5 --max-time 12 -sS -o /dev/null -w '%{http_code}' -- "https://${role_domain}/")" != 200 ]; then
+      control maintenance-on && verify_public_maintenance || return 1
+      return 1
+    fi
+  done
+  if DEPLOYMENT_PHASE=ABORTED control finish; then return 0; fi
+  control maintenance-on && verify_public_maintenance || return 1
+  return 1
 }
 
 resume_first_role_rollback() {
   load_first_role_session || return 1
-  case "${DEPLOYMENT_PHASE}" in MUTATION_STARTED|MIGRATIONS_APPLIED|RELEASE_STARTED|GATES_PASSED|ROLLBACK_STARTED) ;; *) return 1;; esac
+  case "${DEPLOYMENT_PHASE}" in
+    MUTATION_STARTED|MIGRATIONS_APPLIED|RELEASE_STARTED|GATES_PASSED|ROLLBACK_STARTED) ;;
+    *) recover_first_role_before_mutation; return $? ;;
+  esac
   FIRST_ROLE_RUNTIME_RESTRICTED=0
   role_report_dir="${SESSION_HOST_PATH%/*}"
   role_canonical_env="${ENV_FILE}"
@@ -1368,6 +1417,8 @@ recover_failure() {
     elif [ "$(session_value phase 2>/dev/null || true)" = PREFLIGHT ] && [ "${MAINTENANCE_ACTIVE}" -eq 0 ] \
       && control cancel-preflight; then
       echo 'The first-role preflight was cancelled before maintenance.' >&2
+    elif [ "${MUTATION_STARTED}" -eq 0 ] && resume_first_role_rollback; then
+      echo 'The unchanged runtime passed gates and the first-role operation was aborted before mutation.' >&2
     else
       echo 'The first-role cutover retains its checkpoint, ownership journal and public boundary for controlled recovery.' >&2
     fi

@@ -13,6 +13,7 @@ import {
   type DeploymentPhase,
 } from '../services/deploymentControl';
 import { appendDeploymentHostJournal, validateDeploymentHostJournal } from '../services/deploymentHostJournal';
+import { completePreviousUnchangedDeploymentGateReport } from '../services/deploymentGates';
 import {
   activateDeploymentMaintenance,
   deactivateDeploymentMaintenance,
@@ -296,7 +297,12 @@ const main = async () => {
   const confirmRolePublication = command === 'confirm-first-role-rollback' || command === 'confirm-first-role-forward';
   const forwardRolePublication = command === 'open-first-role-forward' || command === 'confirm-first-role-forward';
   const session = await readSession(confirmRolePublication);
-  if (session.purpose === firstRoleCutoverPurpose && ['bootstrap-enable', 'maintenance-off', 'finish'].includes(command || '')) {
+  const firstRolePremutation = session.purpose === firstRoleCutoverPurpose && [
+    'LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED', 'SERVICES_DRAINED',
+    'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED',
+  ].includes(session.phase);
+  if (session.purpose === firstRoleCutoverPurpose && ['bootstrap-enable', 'maintenance-off', 'finish'].includes(command || '')
+    && !(command === 'finish' && firstRolePremutation && process.env.DEPLOYMENT_PHASE === 'ABORTED')) {
     throw new Error('First-role cutover requires its dedicated terminal owner.');
   }
   if (command === 'reopen-first-role-rollback' || confirmRolePublication || forwardRolePublication) {
@@ -553,8 +559,8 @@ const main = async () => {
         || session.leaseToken !== required('DEPLOYMENT_LEASE_TOKEN') || session.deploymentId !== required('DEPLOYMENT_ID')
         || session.controlImage !== required('DEPLOYMENT_CONTROL_IMAGE')
         || active?.deploymentId !== session.deploymentId || active.leaseToken !== session.leaseToken
-        || active.phase !== 'GATES_PASSED' || active.leaseExpiresAt.getTime() <= Date.now()) {
-        throw new Error('First-role publication reclosure requires its live original owner.');
+        || active.phase !== 'GATES_PASSED') {
+        throw new Error('First-role publication reclosure requires the original database owner.');
       }
     }
     const maintenance = await activateDeploymentMaintenance(RECOVERY_COORDINATION_DIR, {
@@ -565,7 +571,23 @@ const main = async () => {
     });
     await journal(session, 'maintenance-activated');
     console.log(JSON.stringify({ ok: true, maintenance }));
-  } else if (command === 'maintenance-off') {
+  } else if (command === 'maintenance-off' || command === 'reopen-first-role-before-mutation') {
+    if (command === 'reopen-first-role-before-mutation') {
+      const active = await store.findActive();
+      const entries = await validateDeploymentHostJournal(JOURNAL_PATH);
+      const marker = await readDeploymentMaintenance(RECOVERY_COORDINATION_DIR);
+      const report = JSON.parse(await fs.promises.readFile(path.join(RECOVERY_COORDINATION_DIR, 'deployment-report.json'), 'utf8'));
+      if (!firstRolePremutation || session.deploymentId !== required('DEPLOYMENT_ID')
+        || session.leaseToken !== required('DEPLOYMENT_LEASE_TOKEN') || session.releaseId !== required('DEPLOYMENT_RELEASE_ID')
+        || active?.deploymentId !== session.deploymentId || active.leaseToken !== session.leaseToken
+        || active.phase !== session.phase || active.leaseExpiresAt.getTime() <= Date.now()
+        || marker?.deploymentId !== session.deploymentId || marker.releaseId !== session.releaseId
+        || entries.some(entry => entry.phase === 'MUTATION_STARTED' || entry.event === 'first-role-cutover-acl')
+        || report.deploymentId !== session.deploymentId || report.releaseId !== session.releaseId
+        || report.targetCommit !== session.targetCommit || !completePreviousUnchangedDeploymentGateReport(report)) {
+        throw new Error('The unchanged first-role runtime is unproven. Maintenance is retained.');
+      }
+    }
     await journal(session, 'maintenance-deactivation-requested');
     await deactivateDeploymentMaintenance(RECOVERY_COORDINATION_DIR, session.deploymentId);
     console.log(JSON.stringify({ ok: true }));

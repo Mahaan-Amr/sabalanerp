@@ -196,10 +196,16 @@ export const createAccountingLedgerPrismaRepository = (
       throw new Error('تراکنش حسابداری پس از تلاش مجدد کامل نشد.');
     },
 
-    getPostingContext: async ({ bookId, fiscalYearId, periodId, documentDate }): Promise<PostingContext> => {
+    getPostingContext: async ({ bookId, fiscalYearId, periodId, documentDate, lines }): Promise<PostingContext> => {
       // Posting and period-state transitions take the same transaction-scoped
       // lock, so neither can cross a hard-close boundary after validating it.
       if (transactional) await database.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${periodId}))`;
+      const accountIds = [...new Set(lines.map(line => line.accountId))];
+      const partyIds = [...new Set(lines.flatMap(line => line.partyId ? [line.partyId] : []))];
+      const financialAccountIds = [...new Set(lines.flatMap(line => line.financialAccountId ? [line.financialAccountId] : []))];
+      const dimensions = lines.flatMap(line => line.dimensions);
+      const typeIds = [...new Set(dimensions.map(dimension => dimension.typeId))];
+      const memberIds = [...new Set(dimensions.map(dimension => dimension.memberId))];
       const [book, fiscalYear, period, accounts, dimensionTypes, parties, financialAccounts] = await Promise.all([
         database.accountingBook.findUnique({ where: { id: bookId }, select: { id: true, baseCurrency: true } }),
         database.accountingFiscalYear.findUnique({ where: { id: fiscalYearId }, select: { id: true, bookId: true, status: true } }),
@@ -207,31 +213,38 @@ export const createAccountingLedgerPrismaRepository = (
           where: { id: periodId },
           select: { id: true, fiscalYearId: true, status: true, startsAt: true, endsAt: true },
         }),
-        database.accountingLedgerAccount.findMany({
-          where: { bookId },
-          include: { dimensionRules: { select: { dimensionTypeId: true, requirement: true } } },
-        }),
-        database.accountingDimensionType.findMany({
-          where: { bookId },
+        accountIds.length ? database.accountingLedgerAccount.findMany({
+          where: { bookId, id: { in: accountIds } },
+          select: {
+            id: true, retiredAt: true, effectiveFrom: true, effectiveTo: true, level: true,
+            currencyBehavior: true, partyRequirement: true, financialAccountRequirement: true,
+            dimensionRules: { select: { dimensionTypeId: true, requirement: true } },
+          },
+        }) : [],
+        typeIds.length ? database.accountingDimensionType.findMany({
+          where: { bookId, id: { in: typeIds } },
           select: {
             id: true,
             members: {
               where: {
+                id: { in: memberIds },
                 effectiveFrom: { lte: documentDate },
                 OR: [{ effectiveTo: null }, { effectiveTo: { gte: documentDate } }],
               },
               select: { id: true },
             },
           },
-        }),
-        database.accountingParty.findMany({
-          where: { legalEntity: { books: { some: { id: bookId } } }, activeFrom: { lte: documentDate }, OR: [{ activeTo: null }, { activeTo: { gte: documentDate } }] },
+        }) : [],
+        partyIds.length ? database.accountingParty.findMany({
+          where: { id: { in: partyIds }, legalEntity: { books: { some: { id: bookId } } },
+            activeFrom: { lte: documentDate }, OR: [{ activeTo: null }, { activeTo: { gte: documentDate } }] },
           select: { id: true },
-        }),
-        database.accountingFinancialAccount.findMany({
-          where: { legalEntity: { books: { some: { id: bookId } } }, activeFrom: { lte: documentDate }, OR: [{ activeTo: null }, { activeTo: { gte: documentDate } }] },
+        }) : [],
+        financialAccountIds.length ? database.accountingFinancialAccount.findMany({
+          where: { id: { in: financialAccountIds }, legalEntity: { books: { some: { id: bookId } } },
+            activeFrom: { lte: documentDate }, OR: [{ activeTo: null }, { activeTo: { gte: documentDate } }] },
           select: { id: true },
-        }),
+        }) : [],
       ]);
       if (!book || !fiscalYear || !period) throw new Error('بستر ثبت حسابداری کامل نیست.');
       return {
@@ -248,8 +261,8 @@ export const createAccountingLedgerPrismaRepository = (
           partyRequirement: account.partyRequirement,
           financialAccountRequirement: account.financialAccountRequirement,
           dimensionRules: account.dimensionRules,
-        }])),
-        dimensionMembers: new Map(dimensionTypes.map((type) => [type.id, new Set(type.members.map(({ id }) => id))])),
+        }] as const)),
+        dimensionMembers: new Map(dimensionTypes.map((type) => [type.id, new Set(type.members.map(({ id }) => id))] as const)),
         partyIds: new Set(parties.map(({ id }) => id)),
         financialAccountIds: new Set(financialAccounts.map(({ id }) => id)),
       };

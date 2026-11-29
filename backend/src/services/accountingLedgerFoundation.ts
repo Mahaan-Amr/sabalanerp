@@ -82,7 +82,10 @@ export type DraftVoucherPersistence = Omit<
 
 export interface AccountingLedgerRepository {
   transaction<T>(operation: (repository: AccountingLedgerRepository) => Promise<T>): Promise<T>;
-  getPostingContext(input: { bookId: string; fiscalYearId: string; periodId: string; documentDate: Date }): Promise<PostingContext>;
+  getPostingContext(input: {
+    bookId: string; fiscalYearId: string; periodId: string; documentDate: Date;
+    lines: ReadonlyArray<Pick<LedgerLineInput, 'accountId' | 'partyId' | 'financialAccountId' | 'dimensions'>>;
+  }): Promise<PostingContext>;
   findVoucherByIdempotencyKey(key: string): Promise<LedgerVoucherRecord | null>;
   findVoucherBySource(input: { bookId: string; type: string; id: string; version: number }): Promise<LedgerVoucherRecord | null>;
   createDraftVoucher(input: DraftVoucherPersistence): Promise<LedgerVoucherRecord>;
@@ -507,7 +510,8 @@ export const createAccountingLedgerApplication = (
       || await tx.requiresCustomerAccountCorrection?.(original.id)) {
       throw new AccountingLedgerError('CUSTOMER_ACCOUNT_CORRECTION_REQUIRED', 'این سند متعلق به پرونده مالی مشتری است؛ اصلاح را از همان پرونده انجام دهید تا مانده و سوابق تسویه هماهنگ بمانند.', 409);
     }
-    const context = await tx.getPostingContext({ bookId: original.bookId, ...target });
+    // A reversal copies previously posted lines and checks only the target posting scope.
+    const context = await tx.getPostingContext({ bookId: original.bookId, ...target, lines: [] });
     assertContext(context, { ...original, ...target, actor: input.actor, override: input.override } as unknown as ManualDraftCommand);
     const reversalLines = original.lines.map((line) => ({ ...line, debitRials: line.creditRials, creditRials: line.debitRials }));
     const reversalDebit = reversalLines.reduce((total, line) => total + line.debitRials, 0n);

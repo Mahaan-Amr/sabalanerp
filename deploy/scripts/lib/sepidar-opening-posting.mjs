@@ -1,20 +1,28 @@
-import { verify } from 'node:crypto';
+import { createHash, verify } from 'node:crypto';
 import { canonicalGoPayload } from './customer-allocation-go-manifest.mjs';
 
 const closed = () => { throw new Error('SEPIDAR_OPENING_POSTING_REJECTED'); };
 const hex = /^[a-f0-9]{64}$/;
 const id = /^[a-zA-Z0-9_:-]+$/;
 
-function verifyBatch({ envelope, approver, qualification, preparedRows }, now) {
-  const payload = envelope?.payload;
+function verifyBatch({ envelope, approver, qualification, preparedRows, accountingAuthority, accountingAdmission }, now) {
+  let payload;
+  if (accountingAuthority) {
+    const text = accountingAdmission?.manifestText;
+    if (typeof text !== 'string' || createHash('sha256').update(text).digest('hex') !== accountingAdmission.manifestSha256) closed();
+    payload = JSON.parse(text);
+    if (canonicalGoPayload(payload) !== text || canonicalGoPayload(payload.authority) !== canonicalGoPayload(accountingAuthority)) closed();
+  } else {
+    payload = envelope?.payload;
+    if (!payload || payload.keyId !== approver?.keyId || approver.publicKey?.asymmetricKeyType !== 'ed25519'
+      || !/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature ?? '')
+      || !verify(null, Buffer.from(canonicalGoPayload(payload)), approver.publicKey, Buffer.from(envelope.signature, 'base64'))) closed();
+  }
   if (!payload || payload.format !== 'sepidar-customer-opening-approval-v1' || payload.decision !== 'GO'
-    || payload.keyId !== approver?.keyId || approver.publicKey?.asymmetricKeyType !== 'ed25519'
     || !/^[a-f0-9]{40}$/.test(payload.buildCommit ?? '') || !hex.test(payload.checkpointHash ?? '')
-    || !/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature ?? '')
     || !Number.isFinite(Date.parse(payload.issuedAt)) || Date.parse(payload.issuedAt) > now
     || !(Date.parse(payload.expiresAt) > now)
     || Object.entries(qualification).some(([key, expected]) => canonicalGoPayload(payload[key]) !== canonicalGoPayload(expected))
-    || !verify(null, Buffer.from(canonicalGoPayload(payload)), approver.publicKey, Buffer.from(envelope.signature, 'base64'))
     || !Array.isArray(preparedRows) || !preparedRows.length || preparedRows.length !== payload.commands?.length) closed();
   for (const [index, row] of preparedRows.entries()) {
     const line = row.manifestLine;

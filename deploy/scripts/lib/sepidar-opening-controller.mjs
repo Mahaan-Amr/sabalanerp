@@ -1,6 +1,7 @@
 import { readSepidarOpeningChequeBatchEvidence, verifySepidarOpeningChequeBatchApproval } from './sepidar-opening-cheque-approval.mjs';
 import { createHash, createPublicKey } from 'node:crypto';
 import { verifySepidarOpeningApproval } from './sepidar-opening-approval.mjs';
+import { assertSepidar57AccountingBatch, buildSepidar57AccountingManifest } from './sepidar-57-accounting-approval.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const rejectedEvidence = () => { throw new Error('SEPIDAR_OPENING_EVIDENCE_REJECTED'); };
@@ -33,7 +34,7 @@ export function readSepidarChequeOpeningEvidence(read, { approvalKeySha256, qual
 }
 
 /** Resolve the verified preparation and signed decision without exposing any customer data. */
-export function readSepidarOpeningEvidence(read, { approvalKeySha256, qualificationSha256, prepareOnly }, readAuthority = read) {
+export function readSepidarOpeningEvidence(read, { approvalKeySha256, qualificationSha256, prepareOnly, accounting57 }, readAuthority = read) {
   const source = read('source.json', limit);
   const preparationBytes = read('preparation.json', limit);
   const accountingBytes = read('accounting-approval.json', limit);
@@ -71,6 +72,16 @@ export function readSepidarOpeningEvidence(read, { approvalKeySha256, qualificat
   if (prepared.preparedNetRials !== total.toString() || prepared.clearingNetRials !== (-total).toString()
     || accounting.clearingNetRials !== prepared.clearingNetRials) rejectedEvidence();
 
+  const qualification = {
+    buildCommit, migrationSha256, candidateImage, retainedImage, qualificationHash,
+    bookId, counterAccountId, basisAt, sourcePackageHash, accountingApprovalHash: sha256(accountingBytes), commands,
+  };
+  if (accounting57) {
+    if (approvalKeySha256 !== 'none') rejectedEvidence();
+    const accountingAuthority = assertSepidar57AccountingBatch({ source, preparation: preparationBytes, accounting: accountingBytes,
+      dateApproval: read('accountant-reply.json', limit), qualification });
+    return { qualification, preparedRows: prepared.prepared, accountingAuthority };
+  }
   const key = JSON.parse(readAuthority('approver.json', 16 * 1024));
   if (typeof key.publicKeyPem !== 'string' || sha256(key.publicKeyPem) !== approvalKeySha256) rejectedEvidence();
   const publicKey = createPublicKey(key.publicKeyPem);
@@ -79,10 +90,7 @@ export function readSepidarOpeningEvidence(read, { approvalKeySha256, qualificat
     approver: { publicKey, keyId: key.keyId },
     preparedRows: prepared.prepared,
     ...(prepareOnly ? {} : { envelope: JSON.parse(read('decision.json', limit)) }),
-    qualification: {
-      buildCommit, migrationSha256, candidateImage, retainedImage, qualificationHash,
-      bookId, counterAccountId, basisAt, sourcePackageHash, accountingApprovalHash: sha256(accountingBytes), commands,
-    },
+    qualification,
   };
 }
 
@@ -91,7 +99,10 @@ export function readSepidarOpeningEvidence(read, { approvalKeySha256, qualificat
  * protected release controller. Qualification is independently measured by
  * the caller before entering this transaction.
  */
-export async function enrollSepidarOpening({ client, deploymentId, releaseId, leaseToken, qualification, envelope, approver, scope = 'customers' }) {
+export async function enrollSepidarOpening({ client, deploymentId, releaseId, leaseToken, qualification, envelope, approver,
+  accountingAuthority, scope = 'customers' }) {
+  if (!['cheques', 'customers', 'approved-57-customers'].includes(scope)
+    || Boolean(accountingAuthority) !== (scope === 'approved-57-customers')) rejectedEvidence();
   await client.query('BEGIN');
   try {
     const { rows } = await client.query(
@@ -104,7 +115,8 @@ export async function enrollSepidarOpening({ client, deploymentId, releaseId, le
     if (qualification.buildCommit !== deployment.build_commit) throw new Error('SEPIDAR_OPENING_DEPLOYMENT_NOT_QUALIFIED');
     const isChequeBatch = scope === 'cheques';
     const verifyApproval = isChequeBatch ? verifySepidarOpeningChequeBatchApproval : verifySepidarOpeningApproval;
-    const approval = verifyApproval(envelope, {
+    const approval = accountingAuthority ? buildSepidar57AccountingManifest({ qualification, authority: accountingAuthority,
+      deploymentId, releaseId, deployment }) : verifyApproval(envelope, {
       ...qualification,
       deploymentId,
       releaseId,
@@ -123,7 +135,7 @@ export async function enrollSepidarOpening({ client, deploymentId, releaseId, le
       [deploymentId, releaseId, leaseToken, approval.manifestText, approval.manifestSha256],
     );
     await client.query('COMMIT');
-    return { manifestSha256: approval.manifestSha256 };
+    return { manifestSha256: approval.manifestSha256, ...(accountingAuthority ? { manifestText: approval.manifestText } : {}) };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

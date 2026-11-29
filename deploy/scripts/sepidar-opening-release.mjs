@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrationCatalogSha256 } from './customer-allocation-release.mjs';
@@ -10,6 +11,8 @@ const imageId = /^sha256:[a-f0-9]{64}$/;
 function requireRelease(condition) {
   if (!condition) throw new Error('SEPIDAR_OPENING_RELEASE_REJECTED');
 }
+const scopes = ['customers', 'cheques', 'approved-57-customers'];
+const validApprovalKey = (scope, key) => scope === 'approved-57-customers' ? key === 'none' : sha256.test(key ?? '');
 
 export function sepidarOpeningTarget(rendered) {
   const { backend, deployment, postgres } = rendered.services;
@@ -40,18 +43,19 @@ async function runController(input, prepareOnly) {
   const { deploymentId, releaseId, leaseToken, approvalKeySha256, qualificationSha256,
     candidateImage, retainedImage, database, scope = 'customers' } = input;
   requireRelease([deploymentId, releaseId, leaseToken].every(value => typeof value === 'string' && value.length)
-    && approvalKeySha256?.match(sha256) && qualificationSha256?.match(sha256)
+    && scopes.includes(scope) && validApprovalKey(scope, approvalKeySha256) && qualificationSha256?.match(sha256)
     && candidateImage?.match(imageId) && retainedImage?.match(imageId));
   const authority = privateDirectoryReader('/sepidar-opening-authority');
   const read = privateDirectoryReader('/sepidar-opening-evidence');
   const { controllerUrl } = JSON.parse(authority('database.json', 16 * 1024));
   const connectionString = sepidarControllerConnection(controllerUrl, database);
-  requireRelease(['customers', 'cheques'].includes(scope));
+  const accounting57 = scope === 'approved-57-customers';
+  requireRelease(!accounting57 || !prepareOnly);
   const reader = scope === 'cheques' ? readSepidarChequeOpeningEvidence : readSepidarOpeningEvidence;
   const describe = scope === 'cheques'
     ? (await import('/app/dist/services/sepidarOpeningChequeApplication.js')).describeSepidarOpeningChequeBatch : undefined;
   if (scope === 'cheques') requireRelease(typeof describe === 'function');
-  const evidence = reader(read, { approvalKeySha256, qualificationSha256, prepareOnly, describe },
+  const evidence = reader(read, { approvalKeySha256, qualificationSha256, prepareOnly, describe, accounting57 },
     name => authority(name, 16 * 1024));
   const { qualification } = evidence;
   requireRelease(qualification.candidateImage === candidateImage && qualification.retainedImage === retainedImage
@@ -76,7 +80,8 @@ async function runController(input, prepareOnly) {
       return JSON.stringify({ format: scope === 'cheques' ? 'sepidar-opening-cheque-batch-approval-v1' : 'sepidar-customer-opening-approval-v1', decision: 'GO',
         ...qualification, deploymentId, releaseId, keyId: evidence.approver.keyId, checkpointHash: releases[0].checkpoint_hash });
     }
-    return (await enrollSepidarOpening({ client, deploymentId, releaseId, leaseToken, scope, ...evidence })).manifestSha256;
+    const admitted = await enrollSepidarOpening({ client, deploymentId, releaseId, leaseToken, scope, ...evidence });
+    return accounting57 ? JSON.stringify(admitted) : admitted.manifestSha256;
   } finally {
     await client.end();
   }
@@ -89,14 +94,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (mode === 'preflight' && (args.length === 4 || args.length === 5)) {
       const [evidenceDirectory, authorityDirectory, approvalKeySha256, qualificationSha256, scope = 'customers'] = args;
       requireRelease([evidenceDirectory, authorityDirectory].every(directory => !/[,\r\n]/.test(directory))
-        && evidenceDirectory !== authorityDirectory && sha256.test(approvalKeySha256) && sha256.test(qualificationSha256));
+        && evidenceDirectory !== authorityDirectory && scopes.includes(scope) && validApprovalKey(scope, approvalKeySha256)
+        && sha256.test(qualificationSha256));
       const read = privateDirectoryReader(evidenceDirectory);
       const authority = privateDirectoryReader(authorityDirectory);
       const { network, database } = sepidarOpeningTarget(input);
       sepidarControllerConnection(JSON.parse(authority('database.json', 16 * 1024)).controllerUrl, database);
-      requireRelease(['customers', 'cheques'].includes(scope));
       const reader = scope === 'cheques' ? readSepidarChequeOpeningEvidence : readSepidarOpeningEvidence;
-      reader(read, { approvalKeySha256, qualificationSha256, prepareOnly: true },
+      reader(read, { approvalKeySha256, qualificationSha256, prepareOnly: true, accounting57: scope === 'approved-57-customers' },
         name => authority(name, 16 * 1024));
       process.stdout.write(network);
     } else if (mode === 'input' && (args.length === 4 || args.length === 5)) {
@@ -110,6 +115,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (mode === 'publish-request' && args.length === 1) {
       privateDirectoryReader(args[0]);
       writeFileSync(resolve(args[0], 'request.json'), JSON.stringify(input) + '\n', { flag: 'wx', mode: 0o600 });
+    } else if (mode === 'publish-accounting-admission' && args.length === 1) {
+      privateDirectoryReader(args[0]);
+      requireRelease(typeof input.manifestText === 'string' && input.manifestText.length <= 1024 * 1024
+        && createHash('sha256').update(input.manifestText).digest('hex') === input.manifestSha256);
+      const fd = openSync(resolve(args[0], 'accounting-admission.json'), 'wx', 0o600);
+      try { writeFileSync(fd, JSON.stringify(input) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
+      process.stdout.write(input.manifestSha256);
     } else {
       requireRelease(false);
     }

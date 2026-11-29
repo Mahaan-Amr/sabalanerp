@@ -28,6 +28,13 @@ test('persisted drafts realize once; last valid record reverses and later creati
   assert.equal(events.length, 0, 'digital/paper signature must not realize the new flow');
   const reconcile = (sourceKey: string) => reconcileOrdinaryFinancialRealization(tx, { contractId: contract.id, actorId: 'accountant', sourceKey });
   await reconcile('unsaved'); assert.equal(events.length, 0);
+  contract.status = 'APPROVED';
+  contract.signatures = { reactivation: { revision: 1, reportingSuspended: 'true' } };
+  valid = 1;
+  await reconcile('historical-suspension');
+  assert.equal(events.length, 0, 'a historical suspension still blocks realization before commercial finality');
+  contract.status = 'SIGNED';
+  delete contract.signatures;
   valid = 1; await reconcile('created-draft'); await reconcile('created-draft');
   assert.equal(events.length, 1); assert.equal(events[0].eventType, 'REALIZED');
   valid = 2; await reconcile('created-second'); assert.equal(events.length, 1);

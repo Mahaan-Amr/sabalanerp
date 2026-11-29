@@ -32,7 +32,7 @@ export const snapshotRealizedSale = async (
   actorId: string,
   effectiveAt = new Date(),
   trigger: 'COMMERCIAL' | 'FINANCIAL_RECORD' = 'COMMERCIAL'
-) => {
+): Promise<SalesContract> => {
   const contract = await tx.salesContract.findUnique({ where: { id: contractId } });
   if (!contract) throw new Error('Contract not found');
   if (isOrdinaryCommercialFlow(contract) && trigger !== 'FINANCIAL_RECORD') return contract;
@@ -95,19 +95,23 @@ export const reconcileOrdinaryFinancialRealization = async (
   } });
   if (!contract || !isOrdinaryCommercialFlow(contract)) return;
   const [original] = contract.reportingEvents;
-  const suspended = (contract.signatures as any)?.reactivation?.reportingSuspended === true;
-  const reactivated = typeof (contract.signatures as any)?.reactivation?.revision === 'number';
+  const reactivation = (contract.signatures as any)?.reactivation;
+  const suspended = reactivation?.reportingSuspended === true;
+  const reactivated = typeof reactivation?.revision === 'number';
   // Adoption never rewrites a realization earned under the historical commercial trigger.
   if (original && (original.metadata as any)?.trigger !== 'FINANCIAL_RECORD' && !reactivated) return;
   if (contract.realizedAt && !original && !reactivated) return;
-  if (suspended && !isCommerciallyFinal(contract)) return;
+  const awaitingCommercialFinality = Boolean(reactivation?.reportingSuspended) && !isCommerciallyFinal(contract);
+  if (suspended && awaitingCommercialFinality) return;
   const valid = await countValidOrdinaryFinancialRecords(tx, input.contractId);
   const effectiveAt = input.effectiveAt || new Date();
   if (suspended && valid > 0) await tx.salesContract.update({ where: { id: contract.id }, data: {
     signatures: { ...((contract.signatures as any) || {}), reactivation: {
       ...((contract.signatures as any)?.reactivation || {}), reportingSuspended: false, reportingRestoredAt: effectiveAt.toISOString() } } }, select: { id: true } });
   if (!contract.realizedAt) {
-    if (valid > 0) await persistRealizedSale(tx, contract, input.actorId, effectiveAt, 'FINANCIAL_RECORD', { id: true });
+    if (valid > 0 && !awaitingCommercialFinality) {
+      await persistRealizedSale(tx, contract, input.actorId, effectiveAt, 'FINANCIAL_RECORD', { id: true });
+    }
     return;
   }
   const totals = await tx.salesReportingEvent.aggregate({ where: { contractId: input.contractId }, _sum: { amount: true } });

@@ -86,15 +86,30 @@ const auditSnapshotExport = async (req: WorkspaceRequest, snapshot: { id: string
   }));
 };
 
-const frozenExport = (snapshotId: string, format: 'pdf' | 'xlsx', render: () => Promise<Buffer>) => prisma.$transaction(async (tx) => {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'official-report:' + snapshotId + ':' + format}, 0))`;
-  const stored = await tx.accountingOfficialReportSnapshot.findUniqueOrThrow({ where: { id: snapshotId } });
+const frozenExport = (
+  snapshot: { id: string; pdfHash: string | null; excelHash: string | null },
+  format: 'pdf' | 'xlsx',
+  render: () => Promise<Buffer>,
+) => {
+  const snapshotId = snapshot.id;
   const field = format === 'pdf' ? 'pdfHash' : 'excelHash';
-  return retainOfficialReportArtifact({ snapshotId, format, existingHash: stored[field],
+  return retainOfficialReportArtifact({ snapshotId, format, existingHash: snapshot[field],
     root: ACCOUNTING_OFFICIAL_REPORT_ROOT, files: versionedAccountingReportFiles(), render,
-    recordHash: async (hash) => { await tx.accountingOfficialReportSnapshot.update({ where: { id: snapshotId }, data: { [field]: hash } }); },
+    recordHash: async (hash) => {
+      const updated = await prisma.accountingOfficialReportSnapshot.updateMany({
+        where: { id: snapshotId, [field]: null },
+        data: { [field]: hash },
+      });
+      if (updated.count === 1) return hash;
+      const stored = await prisma.accountingOfficialReportSnapshot.findUniqueOrThrow({
+        where: { id: snapshotId }, select: { pdfHash: true, excelHash: true },
+      });
+      const retained = stored[field];
+      if (!retained) throw new Error('OFFICIAL_REPORT_ARTIFACT_HASH_UNAVAILABLE');
+      return retained;
+    },
   });
-}, { timeout: 180_000, maxWait: 180_000 });
+};
 
 const run = (handler: (req: WorkspaceRequest) => Promise<unknown>, created = false) => async (req: WorkspaceRequest, res: Response) => {
   try {
@@ -741,7 +756,7 @@ router.get('/report-snapshots/:id/export.xlsx', ...editAccess, async (req: Works
     const workbook = XLSX.utils.book_new();
     workbook.Workbook = { Views: [{ RTL: true }] };
     XLSX.utils.book_append_sheet(workbook, worksheet, 'گزارش رسمی');
-    const { bytes, hash } = await frozenExport(snapshot.id, 'xlsx', async () => XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer);
+    const { bytes, hash } = await frozenExport(snapshot, 'xlsx', async () => XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer);
     await auditSnapshotExport(req, snapshot, 'EXCEL', hash);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="accounting-report-${snapshot.id}.xlsx"`);
@@ -770,7 +785,7 @@ router.get('/report-snapshots/:id/export.pdf', ...editAccess, async (req: Worksp
       <table><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>
       ${(rows.length ? rows : [{ 'وضعیت': 'داده‌ای برای نمایش وجود ندارد.' }]).map((row: any) => `<tr>${headers.map((header) => `<td>${escapeHtml(row[header])}</td>`).join('')}</tr>`).join('')}
       </tbody></table><p class="meta hash">اثر انگشت مجموعه‌داده: ${escapeHtml(snapshot.datasetHash)}</p></body></html>`;
-    const { bytes, hash } = await frozenExport(snapshot.id, 'pdf', () => generatePdfBufferFromHtml({ htmlContent: html, landscape: true, widthMm: pdfPage.widthMm, heightMm: pdfPage.heightMm, assertNoOverflowSelector: 'body, th, td' }));
+    const { bytes, hash } = await frozenExport(snapshot, 'pdf', () => generatePdfBufferFromHtml({ htmlContent: html, landscape: true, widthMm: pdfPage.widthMm, heightMm: pdfPage.heightMm, assertNoOverflowSelector: 'body, th, td' }));
     await auditSnapshotExport(req, snapshot, 'PDF', hash);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="accounting-report-${snapshot.id}.pdf"`);

@@ -6,10 +6,10 @@ import { assertVersionedFileRootScope, type VersionedFileRootScope } from './ver
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-/** Called under the snapshot's database transaction lock. Never replaces a frozen artifact. */
+/** Verifies the file is durable before atomically electing its hash in the snapshot. */
 export async function retainOfficialReportArtifact(input: {
   snapshotId: string; format: 'pdf' | 'xlsx'; existingHash: string | null;
-  root: string; render: () => Promise<Buffer>; recordHash: (hash: string) => Promise<void>;
+  root: string; render: () => Promise<Buffer>; recordHash: (hash: string) => Promise<string>;
   files?: VersionedFileRootScope;
 }) {
   // Explicit private composition only: an injected owner must be genuine and
@@ -17,19 +17,20 @@ export async function retainOfficialReportArtifact(input: {
   if (input.files !== undefined) assertVersionedFileRootScope(input.files, input.root);
   if (!/^[a-zA-Z0-9_-]+$/.test(input.snapshotId)) throw new Error('شناسه گزارش معتبر نیست.');
   const directory = path.join(input.root, input.snapshotId);
-  if (input.existingHash) {
-    if (!/^[a-f0-9]{64}$/.test(input.existingHash)) throw new Error('اثر انگشت خروجی معتبر نیست.');
+  const readFrozen = async (hash: string) => {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('اثر انگشت خروجی معتبر نیست.');
     let bytes: Buffer;
     try {
-      const key = `${input.snapshotId}/${input.existingHash}.${input.format}`;
+      const key = `${input.snapshotId}/${hash}.${input.format}`;
       const frozen = input.files ? await input.files.read(key) : await fs.readFile(path.join(input.root, key));
       if (!frozen) throw new Error('OFFICIAL_REPORT_ARTIFACT_MISSING');
       bytes = frozen;
     }
     catch { throw new Error('فایل منجمد این نسخه در دسترس نیست؛ بازیابی فایل یا ساخت نسخه جدید گزارش لازم است.'); }
-    if (digest(bytes) !== input.existingHash) throw new Error('اثر انگشت فایل منجمد با سابقه گزارش مطابقت ندارد.');
-    return { bytes, hash: input.existingHash };
-  }
+    if (digest(bytes) !== hash) throw new Error('اثر انگشت فایل منجمد با سابقه گزارش مطابقت ندارد.');
+    return { bytes, hash };
+  };
+  if (input.existingHash) return readFrozen(input.existingHash);
   const bytes = await input.render();
   const hash = digest(bytes);
   const target = path.join(directory, `${hash}.${input.format}`);
@@ -45,6 +46,6 @@ export async function retainOfficialReportArtifact(input: {
     if (digest(await fs.readFile(target)) !== hash) throw new Error('ذخیره فایل منجمد تأیید نشد.');
     await syncExistingDurableFile(target);
   }
-  await input.recordHash(hash);
-  return { bytes, hash };
+  const retainedHash = await input.recordHash(hash);
+  return retainedHash === hash ? { bytes, hash } : readFrozen(retainedHash);
 }

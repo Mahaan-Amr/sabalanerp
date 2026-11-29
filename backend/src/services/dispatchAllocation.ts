@@ -1151,19 +1151,20 @@ export const createSuccessorAllocationRevision = async (prisma: Database, input:
       stalePricingTransfer, documentPath: pricingBinding.path, pricingVersionIds: pricingBinding.pricingVersionIds,
       pricedEventIntegrityHashes: pricingBinding.eventIntegrityHashes }),
     afterRevisionCreated: stalePricingTransfer ? async (revision) => {
-      for (const line of predecessorLines) {
+      const released = predecessorLines.map(line => {
         const release = { id: `${revision.id}:${line.id}`, contractId: line.sourceContractId,
           contractItemId: line.sourceContractItemId, productRowId: line.productRowId, unit: line.unit,
           kind: 'ALLOCATION_RELEASED' as const, quantity: exactQuantityText(line.quantity), effectiveAt: now.toISOString(),
           recordedAt: now.toISOString(), sourceType: 'STALE_ALLOCATION_SUCCESSOR', sourceId: `${revision.id}:${line.id}`,
           sourceVersion: 1, integrityHash: '', metadata: { predecessorRevisionId: predecessor.id, successorRevisionId: revision.id } };
         release.integrityHash = shipmentQuantityEvidenceIntegrityHash(release);
-        await tx.shipmentQuantityEvidence.create({ data: { contractId: release.contractId,
+        return { contractId: release.contractId,
           contractItemId: release.contractItemId, productRowId: release.productRowId, unit: release.unit,
           kind: release.kind, quantity: line.quantity, effectiveAt: now, recordedAt: now,
           sourceType: release.sourceType, sourceId: release.sourceId, sourceVersion: 1,
-          integrityHash: release.integrityHash, metadata: json(release.metadata) } });
-      }
+          integrityHash: release.integrityHash, metadata: json(release.metadata) };
+      });
+      if (released.length) await tx.shipmentQuantityEvidence.createMany({ data: released });
     } : undefined,
   });
   await refreshProjectionContracts(tx, [

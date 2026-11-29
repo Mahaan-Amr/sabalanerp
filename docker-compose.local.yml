@@ -9,6 +9,10 @@ x-local-logging: &local-logging
 services:
   postgres:
     image: postgres:15-alpine
+    entrypoint: ["sh", "/usr/local/bin/local-postgres-entrypoint.sh"]
+    command: ["postgres"]
+    stop_signal: SIGTERM
+    stop_grace_period: 110s
     environment:
       POSTGRES_DB: sabalanerp
       POSTGRES_USER: postgres
@@ -17,6 +21,8 @@ services:
       - "127.0.0.1:55432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ${LOCAL_RECOVERY_COORDINATION_SOURCE:-recovery_coordination}:/app/recovery-coordination:ro
+      - ./scripts/local-postgres-entrypoint.sh:/usr/local/bin/local-postgres-entrypoint.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d sabalanerp"]
       interval: 5s

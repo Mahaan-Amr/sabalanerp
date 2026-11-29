@@ -103,14 +103,13 @@ test('native posting verifies host proof, previews every destination, and reconc
   const account = line => '/api/accounting/ledger/customer-accounts/' + encodeURIComponent(line.destinationKey);
   const simulatedResponse = async (...args) => (await (await f.args.request(...args)).json()).data;
   const execution = { authorizedBy: 'accountant', execution: 'native-protected-host', authority: authority.authority,
-    releaseId: hostProof.releaseId, deploymentId: hostProof.deploymentId, manifestSha256 };
+    executedBy: 'system:sepidar-opening', releaseId: hostProof.releaseId, deploymentId: hostProof.deploymentId, manifestSha256 };
   const args = { evidence: { ...evidence, accountingAuthority: authority, accountingAdmission: { manifestText, manifestSha256 } },
     hostProof, now: f.args.now, record: async row => records.push(row), apply: true, execution,
     gateway: {
       async readWorkspace(line) {
         const workspace = await simulatedResponse(account(line));
         if (workspace.openingReview) {
-          workspace.openingReview.createdBy = 'system:sepidar-opening';
           workspace.openingReview.evidence.sepidarExecution = execution;
         }
         return workspace;

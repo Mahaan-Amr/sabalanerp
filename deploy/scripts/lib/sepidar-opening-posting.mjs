@@ -43,13 +43,13 @@ function verifiedReview(workspace, line, payload, manifestSha256) {
   if (!review) return null;
   const evidence = review.evidence?.sepidarAdmission;
   const execution = review.evidence?.sepidarExecution;
-  const enrolledExecutor = payload.authority && review.createdBy === 'system:sepidar-opening'
-    && execution?.execution === 'native-protected-host' && execution.authorizedBy === line.actorId
-    && execution.authority === payload.authority.authority && execution.releaseId === payload.releaseId
-    && execution.deploymentId === payload.deploymentId && execution.manifestSha256 === manifestSha256;
+  if (execution && (!payload.authority || execution.execution !== 'native-protected-host'
+    || execution.executedBy !== 'system:sepidar-opening' || execution.authorizedBy !== line.actorId
+    || execution.authority !== payload.authority.authority || execution.releaseId !== payload.releaseId
+    || execution.deploymentId !== payload.deploymentId || execution.manifestSha256 !== manifestSha256)) closed();
   const vouchers = review.evidence?.voucherIds;
   if (!review.id || review.idempotencyKey !== line.idempotencyKey || review.commandHash !== line.commandHash
-    || (!enrolledExecutor && review.createdBy !== line.actorId) || review.basisAt !== payload.basisAt || review.totalRials !== line.totalRials
+    || review.createdBy !== line.actorId || review.basisAt !== payload.basisAt || review.totalRials !== line.totalRials
     || review.transferRials !== line.totalRials || evidence?.sourcePackageHash !== payload.sourcePackageHash
     || evidence.sourceVoucherItemId !== line.sourceVoucherItemId || evidence.counterAccountId !== payload.counterAccountId
     || !Array.isArray(vouchers) || vouchers.length !== (line.totalRials === '0' ? 0 : 1)

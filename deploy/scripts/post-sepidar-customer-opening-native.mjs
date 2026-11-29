@@ -44,7 +44,8 @@ try {
     || evidence.qualification.commands.length !== 57 || evidence.qualification.commands.some(line => line.actorId !== approvedAccountant)
     || evidence.accountingAuthority.authority !== 'sabalan-accounting-ticket:SUP-20261128-A98D35') reject();
   const execution = {
-    execution: 'native-protected-host', authorizedBy: approvedAccountant, authority: evidence.accountingAuthority.authority,
+    execution: 'native-protected-host', executedBy: 'system:sepidar-opening',
+    authorizedBy: approvedAccountant, authority: evidence.accountingAuthority.authority,
     releaseId, deploymentId: hostProof.deploymentId, manifestSha256: evidence.accountingAdmission.manifestSha256,
   };
   const { prisma, disconnectDatabase } = await import('/app/dist/lib/prisma.js');

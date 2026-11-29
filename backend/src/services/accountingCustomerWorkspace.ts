@@ -339,6 +339,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
 
 export type SepidarNativeOpeningExecution = {
   execution: 'native-protected-host';
+  executedBy: 'system:sepidar-opening';
   authorizedBy: string;
   authority: 'sabalan-accounting-ticket:SUP-20261128-A98D35';
   releaseId: string;
@@ -357,6 +358,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   const sepidar = input.openingReview?.sepidarEvidence;
   const sourceId = /^[1-9][0-9]*$/;
   if (nativeExecution && (!sepidar || nativeExecution.execution !== 'native-protected-host'
+    || nativeExecution.executedBy !== sepidarOpeningExecutorId
     || nativeExecution.authority !== 'sabalan-accounting-ticket:SUP-20261128-A98D35'
     || nativeExecution.authorizedBy !== input.actor.id || nativeExecution.releaseId !== process.env.DEPLOYMENT_RELEASE_ID
     || !/^[a-f0-9]{64}$/.test(nativeExecution.manifestSha256))) {
@@ -378,9 +380,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     if (sepidar) {
       const prior = await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (prior) {
-        const priorExecution = (prior.evidence as { sepidarExecution?: SepidarNativeOpeningExecution }).sepidarExecution;
-        const authorized = priorExecution?.authorizedBy === input.actor.id && prior.createdBy === sepidarOpeningExecutorId;
-        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || (!authorized && prior.createdBy !== input.actor.id)) {
+        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || prior.createdBy !== input.actor.id) {
           return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
         }
         const evidence = prior.evidence as { voucherIds: string[] };
@@ -456,7 +456,8 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
           ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
           ...(nativeExecution ? { sepidarExecution: nativeExecution } : {}),
         }, (_key, value) => typeof value === 'bigint' ? value.toString() : value)),
-        idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: executor.id } });
+        // The opening review's admission trigger binds its reviewer to the approved accountant.
+        idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: input.actor.id } });
       await createAccountingLedgerPrismaRepository(tx, true).appendAudit({ action: 'CUSTOMER_OPENING_REVIEWED', result: 'SUCCEEDED', actorId: executor.id,
         effectiveProfile: executor.profile, entityType: 'CUSTOMER_OPENING', entityId: review.id, correlationId: input.idempotencyKey,
         reason: input.reason.trim(), payloadHash: hash, sessionContext: nativeExecution });

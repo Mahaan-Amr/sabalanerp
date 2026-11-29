@@ -525,7 +525,7 @@ test('two legacy-cohort Partners save deep technical histories concurrently and 
       }
       return { service, request };
     };
-    const prepared = [];
+    const prepared: Awaited<ReturnType<typeof setup>>[] = [];
     for (const actor of actors) prepared.push(await setup(actor));
     const saves = Promise.all(prepared.map(({ service, request }) => service.save(request(20))));
     pending = saves;

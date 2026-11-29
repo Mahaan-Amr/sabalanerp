@@ -2009,6 +2009,8 @@ model SalesContract {
   customerAcceptanceMethod          String?
   commercialStartedAt               DateTime?
   commercialExpiresAt               DateTime?
+  commercialExpiryPausedAt           DateTime?
+  commercialExpiryPausedDeadline     DateTime?
   commercialExpiryDays              Int?
   firstFinancialRecordAt            DateTime?
   // NULL preserves existing Standard/Collaboration meaning without classification/backfill.
@@ -3099,6 +3101,7 @@ model LogisticsLoading {
   partnerDeliveryId            String?
   partnerSourceSnapshot        Json?
   partnerSourceHash            String?
+  partnerDraftRowIds           Json?
   status                       LogisticsLoadingStatus             @default(DRAFT)
   loadingDate                  DateTime                           @default(now())
   notes                        String?
@@ -3173,10 +3176,34 @@ model SalesDispatchInvoice {
   loading        LogisticsLoading @relation(fields: [loadingId], references: [id], onDelete: Restrict)
   replaces       SalesDispatchInvoice? @relation("SalesInvoiceReplacement", fields: [replacesId], references: [id], onDelete: Restrict)
   replacement    SalesDispatchInvoice? @relation("SalesInvoiceReplacement")
+  buyerConfirmation SalesInvoiceBuyerConfirmation?
+  partnerCustomerInvoice PartnerCustomerDispatchInvoice?
 
   @@unique([loadingId, requestKey])
   @@index([loadingId, issuedAt])
   @@map("sales_dispatch_invoices")
+}
+
+model PartnerDispatchInvoiceSequence {
+  profileId  String         @id
+  lastNumber BigInt
+  profile    PartnerProfile @relation(fields: [profileId], references: [id], onDelete: Restrict)
+
+  @@map("partner_dispatch_invoice_sequences")
+}
+
+model PartnerCustomerDispatchInvoice {
+  invoiceId String               @id
+  profileId String
+  number    BigInt
+  snapshot  Json
+  pdf       Bytes
+  pdfSha256 String
+  invoice   SalesDispatchInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  profile   PartnerProfile       @relation(fields: [profileId], references: [id], onDelete: Restrict)
+
+  @@unique([profileId, number])
+  @@map("partner_customer_dispatch_invoices")
 }
 
 model LogisticsAllocationBatch {
@@ -3267,11 +3294,33 @@ model LogisticsAllocationRevision {
   pricedAllocationEvents  DispatchPricedAllocationEvent[]
   partnerRevision         PartnerCaseRevision?                 @relation(fields: [partnerCaseId, partnerCaseRevision, partnerIntegrityHash], references: [caseId, revision, integrityHash], onDelete: Restrict, onUpdate: NoAction, map: "partner_allocation_revision_owner")
   partnerPricing          PartnerAllocationRevisionPricing?
+  commercialPricing       DispatchCommercialPricing?
 
   @@unique([loadingId, queueTurnId, revisionNumber])
   @@index([loadingId, finalizedAt])
   @@index([queueTurnId])
   @@map("logistics_allocation_revisions")
+}
+
+model DispatchCommercialPricing {
+  revisionId    String                      @id
+  modeRevision  Int
+  sellerId      String
+  content       Json
+  integrityHash String
+  revision      LogisticsAllocationRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+
+  @@map("dispatch_commercial_pricing")
+}
+
+model DispatchFinancialFollowupSource {
+  contractId     String
+  loadingId      String
+  firstExitedAt  DateTime
+
+  @@id([contractId, loadingId])
+  @@index([loadingId])
+  @@map("dispatch_financial_followup_sources")
 }
 
 model LogisticsAllocationRevisionLine {
@@ -3874,6 +3923,7 @@ model DispatchConfirmationSession {
   expiresAt            DateTime
   fallbackEligibleAt   DateTime?
   fallbackFailure      Json?
+  continuityRevision   Int?
   confirmedAt          DateTime?
   failedAt             DateTime?
   cancelledAt          DateTime?
@@ -4036,10 +4086,32 @@ model DispatchBuyerSmsIntent {
   physicalExit       GuardPhysicalExit?           @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
   manualOutageExit   ManualOutageExit?            @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
   session            DispatchConfirmationSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  invoiceConfirmation SalesInvoiceBuyerConfirmation?
 
   @@index([status, availableAt])
   @@index([sessionId])
   @@map("dispatch_buyer_sms_intents")
+}
+
+// An independent buyer decision for one immutable issued invoice version.
+model SalesInvoiceBuyerConfirmation {
+  id                String   @id
+  invoiceId         String   @unique
+  initialSmsIntentId String  @unique
+  tokenHash         String   @unique
+  phoneNumber       String
+  linkExpiresAt     DateTime
+  codeExpiresAt     DateTime
+  codeGeneration    Int      @default(0)
+  attempts          Int      @default(0)
+  lastRequestedAt   DateTime
+  verifiedAt        DateTime?
+  decidedAt         DateTime?
+  discrepancy       String?
+  invoice           SalesDispatchInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  initialSmsIntent  DispatchBuyerSmsIntent @relation(fields: [initialSmsIntentId], references: [id], onDelete: Restrict)
+
+  @@map("sales_invoice_buyer_confirmations")
 }
 
 model DispatchCorrection {
@@ -4628,6 +4700,16 @@ model SalesCommercialSetting {
   updatedBy String?
   updatedAt DateTime @updatedAt
   @@map("sales_commercial_settings")
+}
+
+model AccountingDispatchContinuity {
+  id          String    @id
+  activatedAt DateTime?
+  revision    Int       @default(0)
+  updatedBy   String?
+  updatedAt   DateTime  @updatedAt
+
+  @@map("accounting_dispatch_continuity")
 }
 
 model AccountingSetting {
@@ -12052,6 +12134,8 @@ model PartnerProfile {
   inquiries                 PartnerInquiry[]
   responderAssignments      PartnerProfileResponderAssignment[]
   saleCases                 PartnerSaleCase[]
+  dispatchCustomerInvoices  PartnerCustomerDispatchInvoice[]
+  dispatchInvoiceSequence   PartnerDispatchInvoiceSequence?
   customers                 CrmCustomer[]
   duplicateCustomerMatches  PartnerDuplicateCustomerMatch[]
   outgoingCustomerTransfers PartnerCustomerTransfer[]           @relation("PartnerCustomerTransferFromProfile")

@@ -556,6 +556,26 @@ export const readShipmentQuantityProjection = async (
     });
   }
   const explicitContractRows = new Set(persisted.filter((item) => item.kind === 'CONTRACTED_SET').map((item) => item.contractItemId));
+  if (!options.cutoff && !options.mode && contracts.some(contract => !approvedAt.has(contract.id) && isCommerciallyFinal(contract))) {
+    const continuity = await readAccountingDispatchContinuity(prisma);
+    if (continuity.activatedAt) {
+      for (const contract of contracts) {
+        if (approvedAt.has(contract.id) || contract.partnerKind || contract.partnerCaseId || !isCommerciallyFinal(contract) ||
+            (contract.commercialExpiresAt && contract.commercialExpiresAt <= new Date())) continue;
+        const at = new Date(Math.max(continuity.activatedAt.getTime(), contract.signedAt?.getTime() ?? contract.createdAt.getTime())).toISOString();
+        for (const item of contract.items) {
+          if (item.retiredAt || explicitContractRows.has(item.id) || approvedPricingContractItems.has(item.id)) continue;
+          const source = buildContractRowQuantityEvidence(contract, item, {
+            effectiveAt: at, recordedAt: at, sourceId: `${contract.id}:${contract.commercialRevision}:${item.id}`,
+            sourceVersion: Math.max(1, contract.commercialRevision), successMetadata: { commercialRevision: contract.commercialRevision },
+            conflictMetadata: { commercialRevision: contract.commercialRevision },
+          });
+          const seed = { ...source, sourceType: 'COMMERCIAL_QUANTITY_FOR_DISPATCH', id: `commercial-quantity:${source.sourceId}` };
+          evidence.push({ ...seed, integrityHash: shipmentQuantityEvidenceIntegrityHash(seed) });
+        }
+      }
+    }
+  }
   const explicitLegacySources = new Set(persisted.filter((item) => item.sourceType.startsWith('LEGACY_')).map((item) => item.sourceId));
   const canonicalLoadingLineIds = new Set(persisted.flatMap((item) => {
     if (item.sourceType !== 'LOGISTICS_ALLOCATION_REVISION') return [];
@@ -687,3 +707,5 @@ export const rebuildShipmentQuantityProjection = async (prisma: PrismaClient, sc
   }));
   return result;
 };
+import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
+import { isCommerciallyFinal } from './ordinaryContractLifecycle';

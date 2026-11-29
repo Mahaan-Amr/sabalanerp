@@ -1,3 +1,4 @@
+import { hasCommercialDispatchObligation } from './dispatchFinancialFollowup';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { ContractStatus, Prisma, type PrismaClient } from '@prisma/client';
 import { assertContractOperationMinimums } from './operationMinimumGuard';
@@ -41,7 +42,9 @@ export const assertCommercialActionAvailable = (contract: CommercialContract, no
 };
 export const refreshDispatchExpiryExemption = async (db: Database, contract: CommercialContract) => {
   if (isOrdinaryCommercialFlow(contract) && !contract.firstFinancialRecordAt && contract.commercialExpiresAt
-    && contract.commercialExpiresAt <= new Date()) contract.dispatchExpiryExempt = await ordinaryContractDispatchEligible(db, contract);
+    && contract.commercialExpiresAt <= new Date()) contract.dispatchExpiryExempt =
+      !!(contract.id && await hasCommercialDispatchObligation(db, contract.id)) ||
+      await ordinaryContractDispatchEligible(db, contract);
 };
 export const lockOrdinaryContract = async (tx: Database, contractId: string) => {
   await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" = ${contractId} FOR UPDATE`);
@@ -175,7 +178,8 @@ export const expireOrdinaryContracts = async (database: PrismaClient, now = new 
     firstFinancialRecordAt: null, commercialExpiresAt: { lte: now }, status: { notIn: ['CANCELLED', 'EXPIRED'] }, isInactive: false }, select: { id: true } });
   for (const row of due) await database.$transaction(async tx => {
     const contract = await lockOrdinaryContract(tx, row.id);
-    const exempt = await ordinaryContractDispatchEligible(tx, contract);
+    const exempt = await hasCommercialDispatchObligation(tx, contract.id) ||
+      await ordinaryContractDispatchEligible(tx, contract);
     if (contract.dispatchExpiryExempt !== exempt) await tx.salesContract.update({ where: { id: row.id }, data: { dispatchExpiryExempt: exempt } });
     contract.dispatchExpiryExempt = exempt;
     if (!commercialDeadlinePassed(contract, now) || contract.isInactive || ['CANCELLED', 'EXPIRED'].includes(contract.status)) return;

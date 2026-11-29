@@ -1413,6 +1413,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
   const ids = idsFor(`partner-delivery-source-${temporary.runId}`);
   const actorId = `${ids.caseId}-manager`;
   try {
+    await database.accountingDispatchContinuity.create({ data: { id: 'company' } });
     if (process.env.PERSONAL_PICKUP_ACCEPTANCE === '1') {
       const types = await database.$queryRaw<Array<{ enumlabel: string }>>`SELECT enumlabel FROM pg_enum WHERE enumtypid = '"GuardDriverSource"'::regtype`;
       if (!types.some(row => row.enumlabel === 'PERSONAL_PICKUP')) {

@@ -5,7 +5,8 @@ import {
 } from '../../documents/dispatch/dispatchPrintLayout';
 import type { DispatchProductPrintRow } from '../../utils/printTemplate';
 import { pricingCurrencyKind } from '../approvedPricing/domain';
-import type { InvoiceSource } from './source';
+import { bytesHash, invoiceSourceHash, type InvoiceSource } from './source';
+import { generatePdfBufferFromHtml } from '../../utils/pdf';
 
 const Decimal = Prisma.Decimal.clone({ precision: 100 });
 export const invoiceNumber = (value: string) => printDigits(value.replace(/\B(?=(\d{3})+(?!\d))/g, '٬'));
@@ -16,7 +17,28 @@ export type IssuedInvoiceSnapshot = InvoiceSource & {
   pdfLayoutVersion?: number;
   documentStatus?: "VOIDED" | "INVALIDATED";
 };
-export const salesInvoicePdfLayoutVersion = 3;
+export const salesInvoicePdfLayoutVersion = 4;
+
+export const renderSalesInvoicePdf = (snapshot: IssuedInvoiceSnapshot, reason?: string) =>
+  renderSalesInvoiceHtmlPdf(renderSalesInvoice(snapshot, reason));
+
+export const renderSalesInvoiceHtmlPdf = (htmlContent: string) =>
+  generatePdfBufferFromHtml({
+    htmlContent,
+    margin: { top: '10mm', right: '8mm', bottom: '10mm', left: '8mm' },
+    displayHeaderFooter: false,
+  });
+
+export async function readSalesInvoicePresentationPdf(invoice: {
+  pdf: Uint8Array; pdfSha256: string; snapshot: Prisma.JsonValue; sourceHash: string;
+}) {
+  if (bytesHash(invoice.pdf) !== invoice.pdfSha256) return null;
+  const snapshot = invoice.snapshot as unknown as IssuedInvoiceSnapshot;
+  if (snapshot.pdfLayoutVersion !== 3) return Buffer.from(invoice.pdf);
+  const { number, issuedAt, replacesNumber, pdfLayoutVersion, documentStatus, ...source } = snapshot;
+  if (invoiceSourceHash(source) !== invoice.sourceHash) return null;
+  return renderSalesInvoicePdf({ ...snapshot, pdfLayoutVersion: salesInvoicePdfLayoutVersion });
+}
 
 function rialRate(value: string, multiplier: number) {
   const [rate, unit] = value.split(' / ', 2);
@@ -48,12 +70,12 @@ function splitApprovedGross(rows: DispatchProductPrintRow[], contractedGross: st
   });
 }
 
-export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?: string) {
+export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
+  'currency' | 'issuedAt' | 'lines' | 'drivers' | 'print' | 'grossAmount' | 'discountAmount' | 'netAmount'>) {
   const currencyCode = snapshot.currency.trim().toUpperCase();
   const multiplier = currencyCode === 'IRT' || (currencyCode !== 'IRR' && pricingCurrencyKind(snapshot.currency) === 'TOMAN') ? 10 : 1;
   const money = (value: string) => invoiceNumber(new Decimal(value).mul(multiplier).toFixed(0));
   const date = new Date(snapshot.issuedAt).toLocaleDateString('fa-IR', { timeZone: 'Asia/Tehran' });
-  const title = 'صورتحساب فروش کالا و خدمات';
   let running = new Decimal(0);
   const groups = snapshot.lines.map((line, index) => {
     const previous = running.toDecimalPlaces(0);
@@ -62,7 +84,7 @@ export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?:
     const savedRows = snapshot.print?.rows[line.key] || [];
     const [saved, ...services] = savedRows;
     const allocated = splitApprovedGross(savedRows, snapshot.print?.contractedGross?.[line.key], gross);
-    const legacyDetails = !savedRows.length && line.details.length ? [{
+    const legacyDetails: ShipmentPrintRow[] = !savedRows.length && line.details.length ? [{
       code: '', description: line.details.join('، '), category: 'توضیحات',
       length: '', width: '', count: '', linearMeasurement: '', squareMeasurement: '',
     }] : [];
@@ -76,11 +98,12 @@ export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?:
           : invoiceNumber(new Decimal(line.grossAmount).mul(multiplier).div(line.quantity).toFixed(0)),
       total: allocated[0] ?? invoiceNumber(gross.toFixed(0)),
     };
+    const rows: ShipmentPrintRow[] = [main, ...services.map((service, serviceIndex) => ({
+      ...service, rate: rialRate(service.rate, multiplier), total: allocated[serviceIndex + 1],
+    })), ...legacyDetails];
     return {
       reference: `قرارداد ${line.contractNumber}${line.contractRowNumber ? ` · ردیف قرارداد ${line.contractRowNumber}` : ''}`,
-      rows: [main, ...services.map((service, serviceIndex) => ({
-        ...service, rate: rialRate(service.rate, multiplier), total: allocated[serviceIndex + 1],
-      })), ...legacyDetails],
+      rows,
     };
   });
   const transport = snapshot.drivers.map(driver => {
@@ -92,21 +115,45 @@ export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?:
       ...[...totals].map(([unit, quantity]) => `${printDigits(quantity.toFixed())} ${shipmentUnitLabel(unit)}`),
     ].join(' · ')];
   });
+  return {
+    date,
+    groups,
+    transport,
+    amountInWords: `${rialsInWords(new Decimal(snapshot.netAmount).mul(multiplier).toFixed(0))} ریال`,
+    totals: [
+      ['جمع کل', money(snapshot.grossAmount)], ['اضافات', '—'],
+      ['تخفیف', money(snapshot.discountAmount)], ['مالیات و عوارض', '—'],
+      ['مبلغ پرداختنی', money(snapshot.netAmount)],
+    ],
+  };
+}
+
+export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?: string) {
+  return renderSalesInvoiceDocument(snapshot, salesInvoiceDisplayData(snapshot), {
+    parties: shipmentParties(snapshot.customerName, snapshot.print?.contacts || [], true, snapshot.counterparty),
+    terms: shipmentTerms(snapshot.print?.contacts.map(contact => contact.contractNumber)
+      ?? snapshot.lines.map(line => line.contractNumber)),
+    historicalNotice: !snapshot.print,
+  }, voidReason);
+}
+
+export function renderSalesInvoiceDocument(
+  snapshot: Pick<IssuedInvoiceSnapshot, 'number' | 'loadingNumber' | 'replacesNumber' | 'documentStatus'>,
+  { date, groups, transport, totals, amountInWords }: ReturnType<typeof salesInvoiceDisplayData>,
+  options: { parties: string; terms: string; sellerBrand?: string; historicalNotice?: boolean }, voidReason?: string,
+) {
+  const title = 'صورتحساب فروش کالا و خدمات';
   return shipmentHtml(title,
-    shipmentHeader({ title, number: snapshot.number, numberLabel: 'شماره فاکتور', loadingNumber: snapshot.loadingNumber, date })
+    shipmentHeader({ title, number: snapshot.number, numberLabel: 'شماره فاکتور', loadingNumber: snapshot.loadingNumber, date,
+      sellerBrand: options.sellerBrand })
     + (voidReason || snapshot.replacesNumber ? printSection('وضعیت فاکتور',
       `<p class="note">${voidReason ? `${snapshot.documentStatus === "INVALIDATED" ? "نامعتبر" : "باطل‌شده"} · ${escapePrint(voidReason)}` : ''}${snapshot.replacesNumber ? ` · جایگزین فاکتور ${escapePrint(invoiceNumber(snapshot.replacesNumber))}` : ''}</p>`) : '')
-    + shipmentParties(snapshot.customerName, snapshot.print?.contacts || [], true, snapshot.counterparty)
-    + (!snapshot.print ? '<p class="note">جزئیات تاریخی مقدار سنگ مصرفی و خدمات و نرخ آن‌ها نامشخص است؛ مبالغ مصوب سند حفظ شده‌اند.</p>' : '')
+    + options.parties
+    + (options.historicalNotice ? '<p class="note">جزئیات تاریخی مقدار سنگ مصرفی و خدمات و نرخ آن‌ها نامشخص است؛ مبالغ مصوب سند حفظ شده‌اند.</p>' : '')
     + printSection('مشخصات کالا یا خدمات مورد معامله', shipmentItemTable(groups, true))
-    + `<div class="settlement-panel">${shipmentTerms(snapshot.print?.contacts.map(contact => contact.contractNumber)
-      ?? snapshot.lines.map(line => line.contractNumber))}
-      <div class="summary"><p><strong>مبلغ به حروف</strong><br>${rialsInWords(new Decimal(snapshot.netAmount).mul(multiplier).toFixed(0))} ریال</p>
-      ${shipmentTable(['شرح', 'مبلغ (ریال)'], [
-        ['جمع کل', money(snapshot.grossAmount)], ['اضافات', '—'],
-        ['تخفیف', money(snapshot.discountAmount)], ['مالیات و عوارض', '—'],
-        ['مبلغ پرداختنی', money(snapshot.netAmount)],
-      ])}</div></div>`
+    + `<div class="settlement-panel">${options.terms}
+      <div class="summary"><p><strong>مبلغ به حروف</strong><br>${amountInWords}</p>
+      ${shipmentTable(['شرح', 'مبلغ (ریال)'], totals)}</div></div>`
     + `<div class="shipment-end">${printSection('مشخصات راننده و سهم بار',
       shipmentTable(['نام راننده', 'پلاک خودرو', 'شماره بارنامه', 'اقلام و مقدار بار'], transport))}${shipmentSignature}</div>`);
 }

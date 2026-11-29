@@ -34,6 +34,7 @@ import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePres
 import { loadingDriverSnapshots } from '../../loading-driver-snapshots';
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import { normalizeDigits } from "@/lib/numberFormat";
+import type { PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   StatusBadge,
   dateFa,
@@ -56,7 +57,7 @@ export default function LoadingDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [section, setSection] = useState<DetailSection>("summary");
+  const [section, setSection] = useState<DetailSection>(() => searchParams.get("print") === "1" ? "print" : "summary");
   const [action, setAction] = useState<DetailAction>(null);
   const [loading, setLoading] = useState<any>(null);
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
@@ -98,11 +99,26 @@ export default function LoadingDetailPage() {
       ]);
       if (response.data.success) {
         const record = response.data.data;
-        if (record.source?.sourceKind === "PARTNER_CASE") {
+        if (record.source?.sourceKind === "PARTNER_CASE" && record.status === "DRAFT") {
           router.replace(`/dashboard/logistics/loadings/new?draftId=${encodeURIComponent(params.id)}`);
           return;
         }
-        setLoading(record);
+        if (record.source?.sourceKind === "PARTNER_CASE") {
+          const partner: PartnerLoadingRead = record;
+          setLoading({
+            id: partner.loadingId, sourceKind: partner.source.sourceKind,
+            loadingNumber: partner.loadingNumber, status: partner.status,
+            loadingDate: partner.detail?.loadingDate, finalizedAt: partner.detail?.finalizedAt,
+            customer: { firstName: partner.source.recipient.displayName },
+            project: { projectName: partner.source.recipient.destination },
+            drivers: partner.detail?.drivers,
+            lines: (partner.detail?.lines ?? []).map(line => ({
+              ...line, productSnapshot: { name: line.name }, sourceContract: { contractNumber: partner.contractNumber },
+            })),
+          });
+        } else {
+          setLoading(record);
+        }
       }
       setActionAvailability(availability.data.data || {});
     } catch (error: any) {
@@ -177,7 +193,7 @@ export default function LoadingDetailPage() {
     const requested = searchParams.get('action');
     if (requested === 'finalize' && loading.status === 'DRAFT' && actionAvailability.FINALIZE_LOADING?.enabled === true) setAction('finalize');
     if (requested === 'delete' && loading.status === 'DRAFT' && actionAvailability.EDIT_LOADING?.enabled === true) setAction('delete');
-    if (requested === 'cancel' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
+    if (requested === 'cancel' && loading.sourceKind !== 'PARTNER_CASE' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
   }, [isLoading, loading, actionAvailability, searchParams]);
 
   if (isLoading) return <ErpLoading />;
@@ -231,13 +247,14 @@ export default function LoadingDetailPage() {
   const cancelLabel = canCompleteCancellation ? "تکمیل لغو و آزادسازی نوبت گارد" :
     loading.status === "FINALIZED" ? "لغو بارگیری نهایی‌شده پیش از خروج" : "لغو بارگیری";
   const cancellationRequest = loading.cancellationRequest;
+  const partnerLoading = loading.sourceKind === "PARTNER_CASE";
   const needsAccountingReview = cancellationPreview?.canVoidDocuments === false;
   const canCancel =
-    cancellationRequest?.status !== "PENDING" &&
+    !partnerLoading && cancellationRequest?.status !== "PENDING" &&
     actionAvailability.CANCEL_LOADING?.enabled === true &&
     (loading.status !== "CANCELLED" || canCompleteCancellation);
   const canCorrect =
-    actionAvailability.CREATE_CORRECTION?.enabled === true &&
+    !partnerLoading && actionAvailability.CREATE_CORRECTION?.enabled === true &&
     loading.status === "FINALIZED";
   const actionMenu = [
     ...(canFinalize
@@ -294,7 +311,7 @@ export default function LoadingDetailPage() {
     <LogisticsPage printPreview={section === "print"}
       eyebrow="لجستیک"
       title={dispatchCaseReference(loading.loadingNumber)}
-      description={`${loading.customer?.firstName || ""} ${loading.customer?.lastName || ""} · ${loading.project?.projectName || loading.project?.address || ""}`}
+      description={[`${loading.customer?.firstName || ""} ${loading.customer?.lastName || ""}`.trim(), loading.project?.projectName || loading.project?.address].filter(Boolean).join(" · ")}
       backHref="/dashboard/logistics/loadings"
       actions={[
         ...(canEditDraft

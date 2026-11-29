@@ -1,3 +1,4 @@
+import { readDispatchCommercialPricing } from '../dispatchCommercialPricing';
 import { Prisma } from "@prisma/client";
 import { canonicalHash } from "@sabalanerp/partner-sales-contracts";
 import { historicalServicePrintData } from "./historicalServices";
@@ -306,6 +307,40 @@ async function buildInvoiceSource(
       ),
       waybillNumber: waybill.number.toString(),
     });
+    const commercial = await readDispatchCommercialPricing(tx, revision.id);
+    if (commercial) {
+      if (waybill.dispatchCorrections.some(correction => correction.status === 'POSTED') && !issued) {
+        throw new SalesInvoiceError('اصلاح فاکتور تجاری پس از خروج نیاز به بررسی حسابداری دارد.');
+      }
+      const frozenLines = issued?.lines.filter(line => commercial.content.lines.some(source => source.allocationRevisionLineId === line.key));
+      const sourceLines = frozenLines ?? commercial.content.lines.map(line => ({
+        key: line.allocationRevisionLineId, contractNumber: line.contractNumber,
+        project: String(record(frozenLoading.project).name || frozenLoading.destination || ''),
+        productRowId: line.productRowId, code: line.code, label: line.description,
+        length: String(record(line.productSnapshot).length || ''), width: String(record(line.productSnapshot).width || ''),
+        details: [], quantity: line.quantity, unit: line.unit, grossAmount: line.grossAmount,
+        discountAmount: line.discountAmount, netAmount: line.netAmount, driverId: revision.queueTurnId,
+      }));
+      counterparties.add(commercial.content.partner?.counterpartyId ?? result.customerId);
+      result.counterparty = commercial.content.partner?.counterpartyName ?? result.customerName;
+      for (const line of sourceLines) {
+        result.grossAmount = amount(result.grossAmount).add(line.grossAmount).toFixed(12);
+        result.discountAmount = amount(result.discountAmount).add(line.discountAmount).toFixed(12);
+        result.netAmount = amount(result.netAmount).add(line.netAmount).toFixed(12);
+        if (print && !commercial.content.partner) {
+          const saved = commercial.content.lines.find(source => source.allocationRevisionLineId === line.key);
+          if (saved?.productSnapshot) {
+            const rows = createDispatchProductRows({ products: [saved.productSnapshot] }, { currency: priced.currency })(line.productRowId);
+            // Saved product geometry can be used; frozen commercial amounts are the currency source.
+            print.rows[line.key] = rows.map(({ rate: _rate, total: _total, ...physical }) => ({ ...physical, rate: '', total: '' }));
+          }
+        }
+      }
+      result.lines.push(...sourceLines);
+      result.evidence.push({ revisionId: revision.id, waybillId: waybill.id, allocationHash: revision.integrityHash,
+        waybillHash: waybill.integrityHash, financialRecordIds: [], pricing: priced.pricingVersions, corrections: [] });
+      continue;
+    }
     const financialIds: string[] = [];
     const versions = new Map<string, any>();
     for (const pricing of priced.pricingVersions) {

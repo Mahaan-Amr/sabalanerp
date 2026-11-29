@@ -4,6 +4,7 @@ import { lockPartnerCommercialContract, isPartnerCommercialFlow, assertPartnerFi
 import { readCurrentPartnerCaseViews } from '../cases/lifecycle';
 import { readPartnerCollections } from '../accounting/collections';
 import { readPartnerInvoiceSource } from '../accounting/invoiceSource';
+import { readAccountingDispatchContinuity } from '../../accountingDispatchContinuity';
 
 /** Current, applied Sabalan receipts only. Private retail collections never enter this gate. */
 export async function partnerCommercialDispatchEligible(tx: Prisma.TransactionClient, caseId: string) {
@@ -13,6 +14,7 @@ export async function partnerCommercialDispatchEligible(tx: Prisma.TransactionCl
   try { await assertPartnerFinancialFinality(tx, caseId); } catch { return false; }
   const views = await readCurrentPartnerCaseViews(tx, caseId);
   if (!views?.accounting || !root.internalRecordId) return false;
+  if ((await readAccountingDispatchContinuity(tx)).activatedAt) return true;
   const required = new Prisma.Decimal(views.accounting.totals.payable);
   if (required.lte(0)) return false;
   if (await activeManagerApproval(tx, contract)) return true;

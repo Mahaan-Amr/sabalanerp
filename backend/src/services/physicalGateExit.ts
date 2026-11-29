@@ -1,7 +1,10 @@
+import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
+import { assertDispatchCommercialPricingCurrent } from './dispatchCommercialPricing';
 import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 import { exactQuantityText } from './exactQuantity';
 import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
+import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
 import { assertPartnerCommercialDispatchEligible } from './partnerSales/fulfillment/commercialSettlement';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertOrdinaryContractsDispatchEligible, ordinaryDispatchSourcesEligible } from './ordinaryContractDispatchEligibility';
@@ -67,7 +70,7 @@ type SmsResult = { outcome: 'SENT'; providerMessageId: string } | { outcome: 'UN
 export class PhysicalGateExitService {
   constructor(private readonly prisma: PrismaClient, private readonly dependencies: {
     now?: () => Date;
-    sendBuyerSms?: (message: { phoneNumber: string; dispatchNumber: string; vehiclePlate: string; idempotencyKey: string }) => Promise<SmsResult>;
+    sendBuyerSms?: (message: { intentId: string; phoneNumber: string; dispatchNumber: string; vehiclePlate: string; idempotencyKey: string }) => Promise<SmsResult>;
   } = {}) {}
 
   private now() { return this.dependencies.now?.() || new Date(); }
@@ -78,8 +81,11 @@ export class PhysicalGateExitService {
       status: 'ACTIVE', validUntil: { gt: at }, waybill: { status: AccountingDispatchWaybillStatus.ISSUED,
         candidate: { allocationRevision: { sealedAt: { not: null }, queueTurn: { status: GuardDriverQueueTurnStatus.LOADING_FINALIZED } } } },
     }, include: { waybill: { include: { candidate: { include: { allocationRevision: { include: { queueTurn: true, lines: true } } } } } } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }] });
-    const eligible = await Promise.all(authorizations.map(authorization => ordinaryDispatchSourcesEligible(this.prisma,
-      authorization.waybill.candidate.allocationRevision.lines.map(line => line.sourceContractId))));
+    const eligible = await Promise.all(authorizations.map(async authorization => {
+      const revision = authorization.waybill.candidate.allocationRevision;
+      if (await this.prisma.dispatchCommercialPricing.findUnique({ where: { revisionId: revision.id }, select: { revisionId: true } })) return true;
+      return ordinaryDispatchSourcesEligible(this.prisma, revision.lines.map(line => line.sourceContractId));
+    }));
     return authorizations.filter((_authorization, index) => eligible[index]).map((authorization) => ({ id: authorization.id, waybillId: authorization.waybillId,
       dispatchNumber: authorization.waybill.number.toString(), validUntil: authorization.validUntil,
       method: authorization.method, queueTurnId: authorization.waybill.candidate.allocationRevision.queueTurnId,
@@ -126,8 +132,10 @@ export class PhysicalGateExitService {
       let salesInvoiceId: string;
       try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId); }
       catch (error) { if (error instanceof SalesInvoiceError) throw new PhysicalGateExitConflictError(error.message); throw error; }
-      await assertOrdinaryContractsDispatchEligible(tx, revision.lines.map(line => line.sourceContractId), PhysicalGateExitConflictError);
-      await assertPartnerCommercialDispatchEligible(tx, [revision.partnerCaseId, ...revision.lines.map(line => line.partnerCaseId)], PhysicalGateExitConflictError);
+      if (!await assertDispatchCommercialPricingCurrent(tx, revision.id, PhysicalGateExitConflictError)) {
+        await assertOrdinaryContractsDispatchEligible(tx, revision.lines.map(line => line.sourceContractId), PhysicalGateExitConflictError);
+        await assertPartnerCommercialDispatchEligible(tx, [revision.partnerCaseId, ...revision.lines.map(line => line.partnerCaseId)], PhysicalGateExitConflictError);
+      }
       const turn = revision.queueTurn;
       {
         await lockHrVehicleOperations(tx);
@@ -183,6 +191,8 @@ export class PhysicalGateExitService {
         sessionId: authorization.sessionId,
         phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate,
         payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate }), status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+      await registerDispatchFinancialFollowup(tx, revisionId, revision.loadingId, at);
+      await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: smsIntent.id, phoneNumber, at });
       if (!phoneNumber) await tx.dispatchConfirmationAlert.create({ data: { sessionId: authorization.sessionId,
         alertType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION', payload: json({ physicalExitId: exitId, smsIntentId: smsIntent.id,
           dispatchNumber: waybill.number.toString(), status: 'NEEDS_ATTENTION', detail: 'No confirmed buyer notification phone was snapshotted.' }) } });
@@ -227,17 +237,22 @@ export class PhysicalGateExitService {
   async deliverBuyerSms(intentId: string) {
     if (!this.dependencies.sendBuyerSms) throw new PhysicalGateExitValidationError('The buyer SMS gateway is not configured.');
     const at = this.now();
-    const intent = await this.prisma.$transaction(async (tx) => {
+    const { intent, phoneNumber } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `DISPATCH_BUYER_SMS:${intentId}`);
-      const current = await tx.dispatchBuyerSmsIntent.findUnique({ where: { id: intentId } });
+      const current = await tx.dispatchBuyerSmsIntent.findUnique({ where: { id: intentId },
+        include: { invoiceConfirmation: { select: { phoneNumber: true, codeExpiresAt: true, decidedAt: true, invoice: { select: { voidedAt: true } } } } } });
+      const confirmation = current?.invoiceConfirmation;
+      const phoneNumber = current?.phoneNumber ?? (confirmation && !confirmation.decidedAt &&
+        !confirmation.invoice.voidedAt && confirmation.codeExpiresAt > at ? confirmation.phoneNumber : null);
       if (!current || (current.status !== DispatchBuyerSmsStatus.PENDING && current.status !== DispatchBuyerSmsStatus.RETRY)
-        || current.availableAt > at || !current.phoneNumber) {
+        || current.availableAt > at || !phoneNumber) {
         throw new PhysicalGateExitConflictError('The buyer SMS intent is not ready for delivery.');
       }
-      return tx.dispatchBuyerSmsIntent.update({ where: { id: current.id }, data: { status: DispatchBuyerSmsStatus.SENDING, attemptCount: { increment: 1 }, lastAttemptAt: at } });
+      const intent = await tx.dispatchBuyerSmsIntent.update({ where: { id: current.id }, data: { status: DispatchBuyerSmsStatus.SENDING, attemptCount: { increment: 1 }, lastAttemptAt: at } });
+      return { intent, phoneNumber };
     });
     let result: SmsResult;
-    try { result = await this.dependencies.sendBuyerSms({ phoneNumber: intent.phoneNumber!, dispatchNumber: intent.dispatchNumber,
+    try { result = await this.dependencies.sendBuyerSms({ intentId: intent.id, phoneNumber, dispatchNumber: intent.dispatchNumber,
       vehiclePlate: intent.vehiclePlate, idempotencyKey: intent.idempotencyKey }); }
     catch (error) { result = { outcome: 'FAILED', retryable: true, detail: error instanceof Error ? error.message : 'SMS gateway failure' }; }
     const completedAt = this.now();

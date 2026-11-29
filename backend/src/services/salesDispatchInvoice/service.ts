@@ -1,3 +1,4 @@
+import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { getEffectiveUserAccess } from "../effectiveAccessService";
@@ -14,7 +15,6 @@ import { DispatchDocumentIntegrityError } from "../dispatchDocuments/service";
 import { allocationPricingIntegrityVerifier } from "../dispatchDocuments/prismaSourceReader";
 import { classifyLoadingDocumentPart } from "../loadingDocumentIssuance";
 import { isRetryableDispatchTransactionError, readLegacyLoadingRecovery } from "../dispatchAllocation";
-import { generatePdfBufferFromHtml } from "../../utils/pdf";
 import {
   bytesHash,
   readInvoiceSource,
@@ -22,10 +22,13 @@ import {
   SalesInvoiceError,
   invoiceSourceHash,
 } from "./source";
-import { renderSalesInvoice, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
+import { renderSalesInvoicePdf, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
+import { resendBuyerInvoiceCodeByInvoice } from "./buyerConfirmation";
+import { issuePartnerCustomerDispatchInvoice } from "./partnerCustomerInvoice";
 export type InvoiceContext = {
   actorId: string;
   workspace: "accounting" | "logistics";
+  sellerDelegation?: boolean;
   requireDispatchDocumentGate?: boolean;
   expectedRevisionIds?: readonly string[];
   expectedWaybillId?: string;
@@ -56,6 +59,11 @@ async function authorize(
   loadingId: string,
   write = false,
 ) {
+  if (ctx.sellerDelegation) {
+    if (!await authorizeSellerDispatch(tx, ctx.actorId, loadingId, { lock: true }))
+      throw new SalesInvoiceError('وظیفه فروشنده برای این بار فعال نیست.', 403);
+    return;
+  }
   const loading = await tx.logisticsLoading.findUnique({
     where: { id: loadingId },
     select: { sourceKind: true, partnerCaseId: true },
@@ -219,13 +227,9 @@ const transaction = async <T>(
 };
 export function createSalesInvoiceService(
   db: PrismaClient,
-  render = (snapshot: IssuedInvoiceSnapshot, reason?: string) =>
-    generatePdfBufferFromHtml({
-      htmlContent: renderSalesInvoice(snapshot, reason),
-      margin: { top: "10mm", right: "8mm", bottom: "10mm", left: "8mm" },
-      displayHeaderFooter: false,
-    }),
+  render = renderSalesInvoicePdf,
   documentStorage?: DispatchArtifactStorage,
+  renderPartnerCustomerPdf?: (html: string) => Promise<Buffer>,
 ) {
   return {
     loadingIssueReceipt: async (ctx: InvoiceContext, loadingId: string, id: string, fingerprint?: string) =>
@@ -251,6 +255,10 @@ export function createSalesInvoiceService(
             voidedAt: true,
             voidReason: true,
             replacesId: true,
+            buyerConfirmation: { select: {
+              decidedAt: true, discrepancy: true, linkExpiresAt: true,
+              initialSmsIntent: { select: { status: true } },
+            } },
           },
         });
         let hash: string | null = null,
@@ -286,8 +294,14 @@ export function createSalesInvoiceService(
             waybillId: recovery.waybill.id, waybillNumber: recovery.waybill.number.toString(),
             invoiceId: recovery.invoice.id, invoiceNumber: recovery.invoice.number.toString(),
           } : null,
-          invoices: rows.map((row) => ({
+          invoices: rows.map(({ buyerConfirmation, ...row }) => ({
             ...row,
+            ...(ctx.workspace === "accounting" && buyerConfirmation ? { buyerConfirmation: {
+              decidedAt: buyerConfirmation.decidedAt,
+              discrepancy: buyerConfirmation.discrepancy,
+              linkExpiresAt: buyerConfirmation.linkExpiresAt,
+              smsStatus: buyerConfirmation.initialSmsIntent.status,
+            } } : {}),
             number: row.number.toString(),
             status: row.voidedAt
               ? "VOIDED"
@@ -300,6 +314,13 @@ export function createSalesInvoiceService(
                 : reason || "اقلام یا شواهد بارگیری تغییر کرده است.",
           })),
         };
+      }),
+    resendBuyerCode: async (ctx: InvoiceContext, loadingId: string, invoiceId: string) =>
+      transaction(db, async tx => {
+        await authorize(tx, ctx, loadingId, true);
+        if (!await resendBuyerInvoiceCodeByInvoice(tx, invoiceId, loadingId, ctx.actorId)) {
+          throw new SalesInvoiceError('در این لحظه امکان ارسال دوبارهٔ کد خریدار وجود ندارد.', 409);
+        }
       }),
     issue: async (ctx: InvoiceContext, loadingId: string, requestKey: string, command?: LoadingIssueCommand) =>
       transaction(db, async (tx) => {
@@ -412,6 +433,10 @@ export function createSalesInvoiceService(
             throw new SalesInvoiceError(
               "ابتدا فاکتور قبلی را با دلیل معتبر باطل کنید.",
             );
+          if (ctx.sellerDelegation &&
+              !await tx.partnerCustomerDispatchInvoice.findUnique({ where: { invoiceId: active.id }, select: { invoiceId: true } })) {
+            await issuePartnerCustomerDispatchInvoice(tx, active.id, active.snapshot as unknown as IssuedInvoiceSnapshot, renderPartnerCustomerPdf);
+          }
           return finish({ id: active.id, number: active.number.toString() });
         }
         const predecessor = await tx.salesDispatchInvoice.findFirst({
@@ -445,6 +470,7 @@ export function createSalesInvoiceService(
             replacesId: predecessor?.id,
           },
         });
+        await issuePartnerCustomerDispatchInvoice(tx, id, snapshot, renderPartnerCustomerPdf);
         await auditSalesInvoice(
           tx,
           id,
@@ -500,7 +526,7 @@ export function createSalesInvoiceService(
         if (invoiceSourceHash(issuedSource) !== invoice.sourceHash)
           throw new SalesInvoiceError('نسخه ذخیره‌شده فاکتور با شاهد صدور مطابقت ندارد.');
         const refreshTemplate = !original && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion;
-        const print = refreshTemplate ? await readIssuedInvoicePrint(tx, snapshot) : snapshot.print;
+        const print = refreshTemplate ? (await readIssuedInvoicePrint(tx, snapshot)) ?? snapshot.print : snapshot.print;
         const bytes = original ? invoice.pdf : reason || refreshTemplate
           ? await render({ ...snapshot, print, pdfLayoutVersion: salesInvoicePdfLayoutVersion,
             documentStatus: invoice.voidedAt ? "VOIDED" : reason ? "INVALIDATED" : undefined }, reason ?? undefined)

@@ -176,6 +176,12 @@
       "reason": "Contract confirmation and token recovery use semantic interaction surfaces while preserving signatures, persisted contract meaning, and audit history."
     },
     {
+      "pattern": "frontend/src/app/f/**/page.tsx",
+      "status": "migrated",
+      "acceptanceStatus": "in-progress",
+      "reason": "Buyer invoice confirmation uses canonical fields, actions and feedback."
+    },
+    {
       "pattern": "frontend/src/app/dashboard/page.tsx",
       "status": "migrated",
       "acceptanceStatus": "accepted",

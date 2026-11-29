@@ -29,6 +29,7 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
   code?: unknown;
   secret: string;
   authorizePartnerCase(tx: Prisma.TransactionClient, caseId: string): Promise<boolean>;
+  authorizeLoading?(tx: Prisma.TransactionClient, loadingId: string): Promise<boolean>;
   sendSms(phone: string, code: string, reference: string): Promise<boolean>;
 }) {
   if (input.secret.length < 16) throw new DispatchPickupVerificationError('تنظیمات ارسال کد پیامکی در دسترس نیست.');
@@ -51,6 +52,7 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
     }
     if (revision.sourceKind === 'PARTNER_CASE' &&
         (!revision.partnerCaseId || !await input.authorizePartnerCase(tx, revision.partnerCaseId))) return { denied: true };
+    if (input.authorizeLoading && !await input.authorizeLoading(tx, revision.loadingId)) return { denied: true };
     await assertCanonicalDispatchCommandAllowed(tx);
     const phone = customerPickupPhone(revision.queueTurn.admissionSnapshot);
     if (!phone) throw new DispatchPickupVerificationError('شماره همراه ثبت‌شده در پذیرش معتبر نیست.');

@@ -21,6 +21,12 @@ type Invoice = {
   status: "ISSUED" | "VOIDED" | "INVALIDATED";
   voidReason: string | null;
   invalidReason: string | null;
+  buyerConfirmation?: {
+    decidedAt: string | null;
+    discrepancy: string | null;
+    linkExpiresAt: string;
+    smsStatus: string;
+  };
 };
 type ReadModel = {
   ready: boolean;
@@ -30,6 +36,12 @@ type ReadModel = {
   invoices: Invoice[];
 };
 type RecoveryRequest = { waybillId: string; invoiceId: string; reason: string };
+const buyerConfirmationLabel = (confirmation: NonNullable<Invoice['buyerConfirmation']>) => {
+  if (confirmation.decidedAt) return confirmation.discrepancy ? 'مغایرت اعلام شده است' : 'خریدار تأیید کرده است';
+  if (Date.parse(confirmation.linkExpiresAt) <= Date.now()) return 'مهلت تأیید پایان یافته است';
+  if (['UNKNOWN', 'NEEDS_ATTENTION'].includes(confirmation.smsStatus)) return 'ارسال پیامک نیاز به پیگیری دارد';
+  return confirmation.smsStatus === 'SENT' ? 'در انتظار تأیید خریدار' : 'در انتظار ارسال پیامک';
+};
 export default function SalesDispatchInvoices({
   loadingId,
   workspace,
@@ -261,6 +273,12 @@ export default function SalesDispatchInvoices({
               {invoice.voidReason || invoice.invalidReason}
             </p>
           )}
+          {invoice.buyerConfirmation && (
+            <div className="space-y-1 text-sm sds-text-secondary">
+              <p>{buyerConfirmationLabel(invoice.buyerConfirmation)}</p>
+              {invoice.buyerConfirmation.discrepancy && <p className="break-words">{invoice.buyerConfirmation.discrepancy}</p>}
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             <ErpButton
               label="مشاهده فاکتور" icon={FaEye}
@@ -274,6 +292,11 @@ export default function SalesDispatchInvoices({
               disabled={pending}
               onClick={() => void file(invoice, true)}
             />
+            {canManage && workspace === "accounting" && invoice.status === "ISSUED" && invoice.buyerConfirmation &&
+              !invoice.buyerConfirmation.decidedAt && Date.parse(invoice.buyerConfirmation.linkExpiresAt) > Date.now() && (
+                <ErpButton label="ارسال دوبارهٔ کد خریدار" variant="outline" disabled={pending}
+                  onClick={() => void run(async () => { await api.post(`${base}/${invoice.id}/buyer-code/resend`); })} />
+              )}
             {canManage && workspace === "accounting" && invoice.status === "INVALIDATED" &&
               invalidInvoiceVoid?.invoiceId !== invoice.id && (
                 <ErpButton label="ابطال فاکتور نامعتبر" icon={FaBan} variant="outline" tone="danger" disabled={pending}

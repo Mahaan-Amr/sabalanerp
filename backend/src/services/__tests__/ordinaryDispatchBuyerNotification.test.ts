@@ -28,3 +28,13 @@ test('current digital confirmation retains verified notification identity', asyn
   assert.equal(recipient.confirmationPhone, '09123456789');
   assert.equal(recipient.evidence[0].phoneVerified, true);
 });
+
+test('a finalized legacy contract can notify its current CRM mobile', async () => {
+  const legacy = { ...contract, commercialFlowVersion: 0, status: 'SIGNED', customerAcceptanceMethod: null };
+  const recipient = await resolveRevisionConfirmationPhone(tx(legacy, []), [legacy.id]);
+  assert.equal(recipient.confirmationPhone, '09123456789');
+  assert.equal(recipient.source, 'CURRENT_CUSTOMER_CONTACT');
+  assert.equal(recipient.evidence[0].phoneVerified, false);
+  const draft = await resolveRevisionConfirmationPhone(tx({ ...legacy, status: 'DRAFT' }, []), [legacy.id]);
+  assert.equal(draft.confirmationPhone, null);
+});

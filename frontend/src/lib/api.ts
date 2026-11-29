@@ -24,6 +24,7 @@ const isPublicBrowserPath = (pathname: string) => (
   || pathname.startsWith('/apply/')
   || pathname === '/contracts/confirm'
   || pathname.startsWith('/contracts/confirm/')
+  || pathname.startsWith('/f/')
 );
 
 const containsPersianText = (value: string) => /[\u0600-\u06FF]/.test(value);
@@ -1285,6 +1286,7 @@ export const createAccountingAPI = (api: RequestClient) => ({
     api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents`, { commandId, recovery }),
   getLoadingDocumentIssueReceipt: (loadingId: string, commandId: string) =>
     api.get(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents/${encodeURIComponent(commandId)}`),
+  returnSellerDispatchDuty: (loadingId: string) => api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/return-seller-duty`),
   reconstructLegacyWaybill: (waybillId: string, reason: string) => api.post(`/accounting/dispatch-waybills/${encodeURIComponent(waybillId)}/reconstruct-legacy`, { reason }),
   decideDispatchCandidate: (id: string, data: { action: 'ACCEPT' | 'REJECT'; reason: string; idempotencyKey: string }) =>
     api.post(`/accounting/dispatch-candidates/${id}/decision`, data),
@@ -1420,10 +1422,18 @@ export const logisticsAPI = {
   createLoading: (data: any) => api.post('/logistics/loadings', data),
   getLoading: (id: string) => api.get(`/logistics/loadings/${id}`),
   updateLoading: (id: string, data: any) => api.put(`/logistics/loadings/${id}`, data),
+  savePartnerLoadingDraft: (id: string, data: {
+    expected: import("@/features/logistics/partnerLoadingWizard").PartnerLoadingRevision;
+    rowIds: string[];
+    notes: string;
+    allocations: Array<{ queueTurnId: string; lines: Array<{
+      sourceKind: "PARTNER_CASE"; productRowId: string; unit: string; quantity: string; pieceCount?: string;
+    }> }>;
+  }) => api.put(`/logistics/loadings/${encodeURIComponent(id)}/partner-draft`, data),
   deleteLoading: (id: string) => api.delete(`/logistics/loadings/${id}`),
-  finalizeLoading: (id: string) => {
+  finalizeLoading: (id: string, partner?: { expected: unknown; reason: string }) => {
     const request = buildLoadingFinalizeRequest(id);
-    return api.post(request.path, request.body, request.config);
+    return api.post(request.path, partner ?? request.body, request.config);
   },
   requestLoadingCancellation: (id: string, reason: string) =>
     api.post(`/logistics/loadings/${encodeURIComponent(id)}/cancellation-request`, { reason }),
@@ -1501,6 +1511,43 @@ const publicApi = axios.create({
   }
 });
 publicApi.interceptors.request.use(config => {bindBrowserBuildRequestIdentity(config.headers); return config;});
+
+export interface BuyerInvoiceConfirmationView {
+  invoiceNumber: string;
+  maskedPhone: string;
+  resendAt: string;
+  status: 'PENDING' | 'CONFIRMED' | 'DISCREPANCY';
+}
+
+type BuyerInvoiceFields = [label: string, value: string][];
+type BuyerInvoiceDetail = { title: string; fields?: BuyerInvoiceFields };
+export interface BuyerInvoicePresentation {
+  invoiceNumber: string;
+  date: string;
+  loadingNumber: string;
+  replacesNumber?: string;
+  parties: BuyerInvoiceDetail[];
+  groups: { reference?: string; rows: BuyerInvoiceDetail[] }[];
+  totals: BuyerInvoiceFields;
+  amountInWords?: string;
+  transport?: BuyerInvoiceDetail[];
+  terms?: string[];
+  historicalNotice?: string;
+}
+
+export const publicSalesInvoicesAPI = {
+  getConfirmation: (token: string) =>
+    publicApi.get<BuyerInvoiceConfirmationView>(`/sales-invoices/confirm/${token}`),
+  verifyCode: (token: string, code: string) =>
+    publicApi.post<{ ticket: string }>(`/sales-invoices/confirm/${token}/verify`, { code }),
+  resendCode: (token: string) => publicApi.post(`/sales-invoices/confirm/${token}/resend`),
+  getDetails: (token: string, ticket: string) =>
+    publicApi.post<BuyerInvoicePresentation>(`/sales-invoices/confirm/${token}/details`, { ticket }),
+  getPdf: (token: string, ticket: string) =>
+    publicApi.post<Blob>(`/sales-invoices/confirm/${token}/pdf`, { ticket }, { responseType: 'blob' }),
+  decide: (token: string, ticket: string, decision: 'CONFIRM' | 'DISCREPANCY', discrepancy?: string) =>
+    publicApi.post(`/sales-invoices/confirm/${token}/decision`, { ticket, decision, discrepancy }),
+};
 
 export const publicContractsAPI = {
   lookupConfirmationContract: (contractNumber: string, phoneNumber: string) =>

@@ -107,6 +107,17 @@ async function run() {
     assert.deepEqual((persistedAfterReentry.contractData as any).discount, savedDiscount);
     assert.equal(await tx.accountingFinancialRecord.count({ where: { contractId: created.id } }), financialCountBefore,
       'commercial correction must not create or change financial record ownership');
+    const zeroDiscountData = structuredClone(saved.contractData) as any;
+    zeroDiscountData.discount = { enabled: false, baseSubtotal: 22750000, amount: 0, percent: 0, currency: 'تومان' };
+    zeroDiscountData.serviceRows = [{ id: 'independent-service', title: 'خدمت مستقل', totalPrice: '1884000' }];
+    zeroDiscountData.payment.totalContractAmount = 26384000;
+    const zeroSaved = await updateContract(created.id, {
+      contractData: zeroDiscountData, totalAmount: 26384000,
+    }, reference.createdBy, client);
+    assert.equal((zeroSaved.contractData as any).discount.baseSubtotal, '21000000');
+    assert.equal((zeroSaved.contractData as any).discount.amount, 0);
+    assert.deepEqual((zeroSaved.contractData as any).serviceRows, zeroDiscountData.serviceRows);
+    assert.equal(zeroSaved.totalAmount?.toString(), '26384000');
     throw rollback;
   }, { timeout: 30000 }), error => error === rollback);
   assert(createdId);

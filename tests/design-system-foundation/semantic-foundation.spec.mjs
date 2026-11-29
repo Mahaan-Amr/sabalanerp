@@ -484,10 +484,12 @@ test('Sales contract visual regressions keep compact alignment, contrast, spacin
   assert.match(stepViews, /<ErpButton[\s\S]{0,180}label="ایجاد پروژه"/);
   assert.doesNotMatch(stepViews, /dark:text-\[var\(--sds-text-inverse\)\]/);
   assert.match(workflow, /<nav aria-label=\{ariaLabel\} className="mb-/);
-  assert.match(primitives, /h-11[^\n]+!min-h-11[^\n]+w-\[51px\]/);
-  assert.match(primitives, /data-switch-track[\s\S]{0,180}h-\[31px\][^\n]+w-\[51px\]/);
-  assert.match(primitives, /checked[\s\S]{0,80}\? 'translate-x-5 bg-\[var\(--sds-text-inverse\)\]'[\s\S]{0,80}: 'translate-x-0 bg-\[var\(--sds-text-secondary\)\]'/);
-  assert.match(primitives, /border-\[var\(--sds-border-strong\)\][^\n]+bg-\[var\(--sds-surface-subtle\)\]/);
+  assert.match(primitives, /export \{ CompactSwitch \} from '@\/components\/erp'/);
+  const sharedSwitch = workflow.slice(workflow.indexOf('export function CompactSwitch'), workflow.indexOf('export function ErpSegmentedControl'));
+  assert.match(sharedSwitch, /h-11[^\n]+!min-h-11[^\n]+w-\[51px\]/);
+  assert.match(sharedSwitch, /data-switch-track[\s\S]{0,180}h-\[31px\][^\n]+w-\[51px\]/);
+  assert.match(sharedSwitch, /checked[\s\S]{0,80}\? 'translate-x-5 bg-\[var\(--sds-text-inverse\)\]'[\s\S]{0,80}: 'translate-x-0 bg-\[var\(--sds-text-secondary\)\]'/);
+  assert.match(sharedSwitch, /border-\[var\(--sds-border-strong\)\][^\n]+bg-\[var\(--sds-surface-subtle\)\]/);
   assert.match(workflow, /top-\[1\.375rem\] z-0/);
   assert.match(workflow, /relative z-20 h-11 w-11/);
   assert.match(longitudinal, /grid grid-cols-1 items-start gap-3 sm:grid-cols-4/);

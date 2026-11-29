@@ -1,3 +1,4 @@
+import { hasCommercialDispatchObligation } from '../../dispatchFinancialFollowup';
 import { partnerCommercialEditStatus } from './commercialEditStatus';
 import { readPartnerCaseRecovery } from './creationRecoveryMetadata';
 import { recordPartnerRecommitment } from './recommitment';
@@ -52,7 +53,8 @@ export async function lockPartnerCommercialContract(tx: Tx, caseId: string) {
   await tx.$queryRaw`SELECT id FROM sales_contracts WHERE id = ${root.customerContractId} FOR UPDATE`;
   const contract = await tx.salesContract.findUniqueOrThrow({ where: { id: root.customerContractId } });
   if (isPartnerCommercialFlow(contract)) {
-    const exempt = !!await tx.contractDispatchAuthority.findFirst({ where: { contractId: contract.id, kind: 'MANAGER',
+    const exempt = await hasCommercialDispatchObligation(tx, contract.id) ||
+      !!await tx.contractDispatchAuthority.findFirst({ where: { contractId: contract.id, kind: 'MANAGER',
       status: 'APPROVED', revision: contract.commercialRevision } });
     if (contract.dispatchExpiryExempt !== exempt) {
       await tx.salesContract.update({ where: { id: contract.id }, data: { dispatchExpiryExempt: exempt } });
@@ -96,7 +98,7 @@ export async function reconcilePartnerCommercialFinality(tx: Tx, caseId: string,
     && (alreadyFinal || await currentPricingEvidenceIsValid(tx, owner));
   const now = new Date();
   let current = contract;
-  if (pricingAccepted && !contract.commercialExpiresAt && !contract.firstFinancialRecordAt) {
+  if (pricingAccepted && !contract.commercialExpiresAt && !contract.commercialExpiryPausedAt && !contract.firstFinancialRecordAt) {
     const days = await readCommercialExpiryDays(tx);
     current = await tx.salesContract.update({ where: { id: contract.id }, data: {
       commercialStartedAt: now, commercialExpiryDays: days, commercialExpiresAt: new Date(now.getTime() + days * 86_400_000),

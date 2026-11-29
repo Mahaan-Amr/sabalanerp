@@ -8,6 +8,7 @@ import dns from 'dns';
 import http from 'http';
 import https from 'https';
 import type { LookupFunction } from 'net';
+import { captureLocalDispatchSms } from './localDispatchSmsInbox';
 import { resolveHiringInvitationTemplate } from './hiringSmsTemplate';
 
 interface SendVerificationCodeResponse {
@@ -88,6 +89,21 @@ export const buildDispatchExitTemplateParameters = (
   ];
 };
 
+export const buildSalesInvoiceBuyerTemplateParameters = (
+  invoiceNumber: string,
+  token: string,
+  code: string,
+): SmsTemplateParameter[] => {
+  if (!invoiceNumber.trim() || invoiceNumber.length > 25) throw new Error('Invalid buyer invoice number.');
+  if (!/^[A-Za-z0-9_-]{22}$/.test(token)) throw new Error('Invalid buyer invoice link token.');
+  if (!/^\d{6}$/.test(code)) throw new Error('Invalid buyer invoice code.');
+  return [
+    { name: 'INVOICENO', value: invoiceNumber },
+    { name: 'TOKEN', value: token },
+    { name: 'CODE', value: code },
+  ];
+};
+
 function maskPhoneNumber(phoneNumber: string): string {
   if (phoneNumber.length <= 4) {
     return '****';
@@ -108,6 +124,7 @@ class SmsService {
   private dispatchConfirmationOtpTemplateId: number;
   private dispatchExitTemplateId: number;
   private dispatchExitManualRetryTemplateId: number;
+  private salesInvoiceBuyerTemplateId: number;
   private environment: string;
   private requestTimeoutMs: number;
   private dnsServers: string[];
@@ -146,6 +163,7 @@ class SmsService {
       process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID || '3429496',
       10
     );
+    this.salesInvoiceBuyerTemplateId = Number(process.env.SMS_IR_SALES_INVOICE_BUYER_TEMPLATE_ID || '0');
     this.environment = process.env.SMS_IR_ENVIRONMENT || 'sandbox';
     this.requestTimeoutMs = parseInt(process.env.SMS_IR_TIMEOUT_MS || '30000', 10);
     this.dnsServers = (process.env.SMS_IR_DNS_SERVERS || '')
@@ -483,7 +501,8 @@ class SmsService {
     }
   }
 
-  async sendDispatchConfirmationOtp(params: { phoneNumber: string; dispatchNumber: string; code: string }): Promise<SmsSendResult> {
+  async sendDispatchConfirmationOtp(params: { phoneNumber: string; dispatchNumber: string; code: string; expiresAt?: Date }): Promise<SmsSendResult> {
+    if (captureLocalDispatchSms({ ...params, kind: 'DRIVER', reference: params.dispatchNumber })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true, messageId: undefined };
     if (!Number.isInteger(this.dispatchConfirmationOtpTemplateId) || this.dispatchConfirmationOtpTemplateId <= 0) {
       return { success: false, error: 'Dispatch confirmation OTP template is not configured.' };
@@ -505,6 +524,20 @@ class SmsService {
       this.dispatchExitTemplateId,
       buildDispatchExitTemplateParameters(params.dispatchNumber, params.vehiclePlate)
     );
+  }
+
+  hasSalesInvoiceBuyerTemplate(): boolean {
+    return Number.isSafeInteger(this.salesInvoiceBuyerTemplateId) && this.salesInvoiceBuyerTemplateId > 0;
+  }
+
+  async sendSalesInvoiceBuyerConfirmation(params: {
+    phoneNumber: string; invoiceNumber: string; token: string; code: string; expiresAt?: Date;
+  }): Promise<SmsSendResult> {
+    if (!this.hasSalesInvoiceBuyerTemplate()) return { success: false, error: 'Buyer invoice SMS template is not configured.' };
+    const parameters = buildSalesInvoiceBuyerTemplateParameters(params.invoiceNumber, params.token, params.code);
+    if (captureLocalDispatchSms({ ...params, kind: 'BUYER', reference: params.invoiceNumber })) return { success: true };
+    if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
+    return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.salesInvoiceBuyerTemplateId, parameters);
   }
 
   async sendDispatchExitManualRetryNotice(params: { phoneNumber: string; dispatchNumber: string; vehiclePlate: string }): Promise<SmsSendResult> {

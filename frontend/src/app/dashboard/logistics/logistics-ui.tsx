@@ -11,8 +11,15 @@ export const statusLabels: Record<string, string> = {
 
 export const unitLabels: Record<string, string> = {
   meter: 'متر طول',
+  m: 'متر طول',
   squareMeter: 'متر مربع',
+  m2: 'متر مربع',
+  sqm: 'متر مربع',
+  m3: 'متر مکعب',
+  kg: 'کیلوگرم',
+  ton: 'تن',
   count: 'عدد',
+  piece: 'عدد',
 };
 
 export const numberFa = (value: any, digits = 3) => {

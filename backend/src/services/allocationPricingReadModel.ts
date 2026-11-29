@@ -1,3 +1,4 @@
+import { readDispatchCommercialPricing, assertDispatchCommercialPricingCurrent } from './dispatchCommercialPricing';
 import { exactQuantityText } from './exactQuantity';
 import { readShipmentPriceCorrections } from './shipmentPricingHistory';
 import type { Prisma } from '@prisma/client';
@@ -63,6 +64,7 @@ export const assessBoundAllocationPricingFreshness = async (
   tx: Tx,
   allocationRevisionId: string,
 ): Promise<BoundAllocationPricingFreshness> => {
+  if (await assertDispatchCommercialPricingCurrent(tx, allocationRevisionId)) return { status: 'CURRENT', staleContracts: [] };
   const revision = await tx.logisticsAllocationRevision.findUnique({ where: { id: allocationRevisionId },
     select: { sourceKind: true, partnerPricing: { select: { caseId: true, internalRecordId: true,
       sourceFinancialRecordId: true, financialApprovalEvidenceId: true, preparationEvidenceHash: true } } } });
@@ -113,6 +115,24 @@ export const readBoundPricedAllocation = async (
   allocationRevisionId: string,
   options: { includeQuantityBasis?: boolean } = {},
 ): Promise<BoundPricedAllocationReadModel> => {
+  const commercial = await readDispatchCommercialPricing(tx, allocationRevisionId);
+  if (commercial) {
+    const { content, integrityHash } = commercial;
+    const pricingVersionId = `commercial:${allocationRevisionId}`;
+    const lines = content.lines.map((line, index) => ({ ...line, ledgerSequence: index + 1 }));
+    const totals = {
+      grossAmount: sumExactMoney(lines.map(line => line.grossAmount)),
+      discountAmount: sumExactMoney(lines.map(line => line.discountAmount)),
+      netAmount: sumExactMoney(lines.map(line => line.netAmount)),
+    };
+    const binding = { integrityHash, readinessEvidenceHash: integrityHash };
+    if (content.partner) return { sourceKind: 'PARTNER_CASE', currency: content.currency, lines, totals,
+      pricingVersions: [{ ...binding, caseId: content.partner.caseId, internalRecordId: content.partner.internalRecordId,
+        financialApprovalEvidenceId: pricingVersionId, sourceFinancialRecordId: '' }] };
+    return { currency: content.currency, lines, totals,
+      pricingVersions: content.contracts.map(contract => ({ ...binding, contractId: contract.id, pricingVersionId })) };
+  }
+
   const revision = await tx.logisticsAllocationRevision.findUnique({ where: { id: allocationRevisionId }, include: {
     lines: true, partnerPricing: { include: { events: { include: { allocationRevisionLine: true },
       orderBy: [{ approvalEvidenceId: 'asc' }, { recordedAt: 'asc' }, { id: 'asc' }] } } } } });

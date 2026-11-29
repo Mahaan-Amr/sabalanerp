@@ -55,7 +55,10 @@ test('QA selector precedes content selection and full maintenance, signed activa
  let cursor=0;for(const token of ordered){const next=script.indexOf(token,cursor);assert.ok(next>=cursor,token);cursor=next+token.length;}
  const verify=script.slice(script.indexOf('verify_prebuilt_release() {'),script.indexOf('customer_allocation_retention_path() {'));
  assert.match(verify,/maintenance-image-selection.mjs/);assert.match(verify,/"\$\{COMPOSE_FILE\}"/);
- const signed=script.slice(script.indexOf('  echo "Waiting for an independent customer allocation decision'),script.indexOf('phase RELEASE_STARTED'));
+ const signedStart=script.indexOf('  echo "Waiting for an independent customer allocation decision');
+ const signedEnd=script.indexOf('phase RELEASE_STARTED',signedStart);
+ assert.ok(signedStart>=0&&signedEnd>signedStart);
+ const signed=script.slice(signedStart,signedEnd);
  assert.match(signed,/wait_for_cutover_approval/);assert.match(signed,/verify_public_maintenance/);assert.match(signed,/assert_original_legacy_still_stopped/);assert.match(signed,/retain/);
 });
 test('the same content selector supports a scanner-retaining predecessor only with its exact source graph',()=>{

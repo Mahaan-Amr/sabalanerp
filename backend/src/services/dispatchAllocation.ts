@@ -1,3 +1,7 @@
+import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
+import { synchronizePartnerContractedQuantities } from './partnerSales/fulfillment/quantityStore';
+import { authorizeSellerDispatch, synchronizeSellerDispatchDuty } from './sellerDispatchWork';
+import { assertDispatchCommercialPricingCurrent, bindDispatchCommercialPricing, readOrdinaryCommercialPricing, readPartnerCommercialPricing, type CommercialPricingPlan } from './dispatchCommercialPricing';
 import { personalPickupDisplayContext, releaseLoadingDraftReservations } from './personalLoadingPickup';
 import { requirePickupVerification } from './dispatchPickupVerification';
 import { LOADING_CANCELLATION_DUTY } from './crossWorkspaceDutyAdapters/loadingCancellationDutyCode';
@@ -5,7 +9,7 @@ import { exactQuantityText, ExactQuantityDecimal } from './exactQuantity';
 import { assertPartnerCommercialDispatchEligible } from './partnerSales/fulfillment/commercialSettlement';
 import { createHash } from 'node:crypto';
 import { assertOrdinaryContractsDispatchEligible } from './ordinaryContractDispatchEligibility';
-import { isOrdinaryCommercialFlow } from './ordinaryContractLifecycle';
+import { isCommerciallyFinal, isOrdinaryCommercialFlow } from './ordinaryContractLifecycle';
 import {
   AccountingDispatchCandidateStatus,
   AccountingDispatchWaybillStatus,
@@ -47,6 +51,7 @@ import { allocatePricedRevision, pricedAllocationIntegrityHash,
   type LockedPartnerApprovedPricingVersion, type PartnerPricedRevisionLine } from './pricedAllocationLedger';
 import { readPartnerShipmentQuantityProjection } from './partnerSales/fulfillment/quantityStore';
 import { ordinaryAllocationLine } from './allocationSource';
+import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 
 import { getEffectiveUserAccess } from './effectiveAccessService';
 import { resolveNarrowFeatureAccess } from './narrowFeatureAccess';
@@ -145,7 +150,35 @@ export const isRetryableDispatchTransactionError = (error: unknown) => error ins
     || (error.code === 'P2010' && ['40001', '40P01'].includes(String(error.meta?.code || ''))));
 
 type PartnerLoadingRead = { contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
+  notes: string | null; selectedRowIds: string[] | null; remainingRows: Array<{ productRowId: string; quantity: string }>;
+  detail: Awaited<ReturnType<typeof readPartnerLoadingDetail>> | null;
   allocations: Extract<Awaited<ReturnType<typeof readPartnerAllocationDrafts>>, { ok: true }>['value'] };
+
+async function readPartnerLoadingDetail(tx: Tx, loading: { id: string; loadingDate: Date; finalizedAt: Date | null },
+  source: PartnerLoadingSource) {
+  const revisions = await tx.logisticsAllocationRevision.findMany({
+    where: { loadingId: loading.id, sourceKind: 'PARTNER_CASE' },
+    orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
+    distinct: ['queueTurnId'],
+    select: { snapshot: true, lines: { select: { productRowId: true, quantity: true } } },
+  });
+  const quantities = new Map<string, Prisma.Decimal>();
+  const drivers = revisions.map(revision => {
+    for (const line of revision.lines) {
+      quantities.set(line.productRowId, (quantities.get(line.productRowId) ?? new ExactQuantityDecimal(0)).add(line.quantity));
+    }
+    const summary = projectAccountingDispatchCandidateSummary(revision.snapshot);
+    const snapshot = revision.snapshot as { queueTurn?: { admissionSnapshot?: { driver?: { phone?: unknown } } } } | null;
+    const phone = snapshot?.queueTurn?.admissionSnapshot?.driver?.phone;
+    return { firstName: summary.driverName, vehiclePlate: summary.plate, vehicleType: summary.vehicleType,
+      phone: typeof phone === 'string' ? phone : null };
+  });
+  const lines = source.rows.flatMap(row => {
+    const quantity = quantities.get(row.productRowId);
+    return quantity ? [{ id: row.productRowId, name: row.description, unit: row.unit, quantity: quantity.toFixed() }] : [];
+  });
+  return { loadingDate: loading.loadingDate.toISOString(), finalizedAt: loading.finalizedAt?.toISOString() ?? null, drivers, lines };
+}
 const partnerFailure = (code: Parameters<typeof partnerError>[0]): Result<never> => ({ ok: false, error: partnerError(code) });
 
 /** Apply Case visibility before SQL pagination/counts. Ordinary shipment
@@ -175,6 +208,7 @@ export const findLoadablePartnerDeliveries = (db: Database, input: PartnerLoadin
       customerContract: { is: { isInactive: false, status: { notIn: ['CANCELLED', 'EXPIRED'] } } },
     }, select: { id: true } });
     const adapter = createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({ database: tx, ...input }));
+    const absence = Boolean((await readAccountingDispatchContinuity(tx)).activatedAt);
     const results: { id: string; customerId: string; sourceKind: 'PARTNER_CASE'; owner: RevisionRef;
       deliveryId: string; projectName: string; address: string; date: string; contractNumber: string; remainingCount: number }[] = [];
     for (const sale of sales) {
@@ -182,11 +216,11 @@ export const findLoadablePartnerDeliveries = (db: Database, input: PartnerLoadin
           !(await authorizePartnerLoading(tx, input, sale.id, 'DISCOVER_CREATE')).ok) continue;
       const deliveries = await readLoadablePartnerDraftDeliveries(tx, sale.id);
       if (!deliveries.length) continue;
-      const sources = await adapter.readDraftLoadingSources(deliveries[0].owner, deliveries.map(delivery => delivery.deliveryId));
-      if (!sources.ok) continue;
+      const sources = absence ? null : await adapter.readDraftLoadingSources(deliveries[0].owner, deliveries.map(delivery => delivery.deliveryId));
+      if (sources && !sources.ok) continue;
       for (const delivery of deliveries) {
-        const source = sources.value.get(delivery.deliveryId);
-        if (!source?.ok || source.value.recipient.customerId !== delivery.customerId) continue;
+        const source = sources?.value.get(delivery.deliveryId);
+        if (sources && (!source?.ok || source.value.recipient.customerId !== delivery.customerId)) continue;
         results.push({
           id: `partner:${sale.id}:${delivery.deliveryId}`, customerId: delivery.customerId, sourceKind: 'PARTNER_CASE',
           owner: delivery.owner, deliveryId: delivery.deliveryId, projectName: delivery.destination, address: delivery.destination,
@@ -212,6 +246,13 @@ export const createPartnerCaseLoading = (prisma: Database, input: PartnerLoading
   const adapter = createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({ database: tx, ...input }));
   const viewAuthorized = await authorizePartnerLoading(tx, input, input.expected.caseId, 'READ');
   if (!viewAuthorized.ok) return viewAuthorized;
+  if ((await readAccountingDispatchContinuity(tx)).activatedAt) {
+    const deliveries = await readLoadablePartnerDraftDeliveries(tx, input.expected.caseId);
+    if (deliveries.some(delivery => delivery.deliveryId === input.deliveryId &&
+      delivery.owner.revision === input.expected.revision && delivery.owner.integrityHash === input.expected.integrityHash)) {
+      await synchronizePartnerContractedQuantities(tx, input.expected.caseId, { initialize: true });
+    }
+  }
   const source = await adapter.readDraftLoadingSource(input.expected, input.deliveryId);
   if (!source.ok) return source;
   const identity = { actorId: input.actorId, operation: 'PARTNER_LOADING_CREATE', targetScope: input.expected.caseId, key: input.idempotencyKey };
@@ -271,8 +312,17 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
       canonicalJson(loading.partnerSourceSnapshot) !== canonicalJson(source.value)) return partnerFailure('INTEGRITY_CONFLICT');
   const allocations = await readPartnerAllocationDrafts(tx, input, loading.id, source.value);
   if (!allocations.ok) return allocations;
+  const selectedRowIds = loading.partnerDraftRowIds;
+  if (selectedRowIds !== null && (!Array.isArray(selectedRowIds) ||
+      !selectedRowIds.every((id): id is string => typeof id === 'string'))) {
+    return partnerFailure('INTEGRITY_CONFLICT');
+  }
+  const deliveries = loading.status === 'DRAFT' ? await readLoadablePartnerDraftDeliveries(tx, expected.data.caseId) : [];
+  const delivery = deliveries.find(item => item.deliveryId === source.value.deliveryId);
   return { ok: true, value: { loadingId: loading.id, loadingNumber: loading.loadingNumber, status: loading.status,
     contractNumber: loading.partnerCase?.customerContract?.contractNumber ?? '',
+    notes: loading.notes, selectedRowIds, remainingRows: delivery?.remainingRows ?? [],
+    detail: loading.status === 'DRAFT' ? null : await readPartnerLoadingDetail(tx, loading, source.value),
     personalTurnId: loading.guardQueueTurns[0]?.id ?? null, source: source.value, allocations: allocations.value } };
 });
 
@@ -333,6 +383,7 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
   idempotencyKey: string;
   effectiveAuthority: unknown;
   partnerPricing?: LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string };
+  commercialPricing?: CommercialPricingPlan;
   revisionAuditPayload: (result: { candidateId: string; snapshotHash: string; pricingBinding: PricingBindingResult }) => unknown;
   afterRevisionCreated?: (revision: { id: string }) => Promise<void>;
 }) => {
@@ -404,7 +455,10 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
   });
   if (shipmentEvidence.length) await tx.shipmentQuantityEvidence.createMany({ data: shipmentEvidence });
   let pricingBinding: PricingBindingResult;
-  if (input.partnerPricing) {
+  if (input.commercialPricing) {
+    const hash = await bindDispatchCommercialPricing(tx, revision.id, input.commercialPricing);
+    pricingBinding = { path: 'ATOMIC_WAYBILL_STATEMENT', pricingVersionIds: [`commercial:${revision.id}`], eventIntegrityHashes: [hash] };
+  } else if (input.partnerPricing) {
     const pricing = input.partnerPricing;
     const reference = await tx.partnerAllocationRevisionPricing.create({ data: { allocationRevisionId: revision.id,
       caseId: pricing.caseId, caseRevision: Number(input.revisionData.partnerCaseRevision),
@@ -606,9 +660,12 @@ export const resolveRevisionConfirmationPhone = async (tx: Tx, contractIds: stri
     }
   }
   for (const contract of contracts) {
-    if (!isOrdinaryCommercialFlow(contract) || contract.customerAcceptanceMethod !== 'PAPER'
-      || contract.customerAcceptanceRevision !== contract.commercialRevision || latestByContract.has(contract.id)) continue;
-    // A paper signature does not verify a phone. Notification uses the current Customer contact separately.
+    if (latestByContract.has(contract.id) || contract.partnerKind || contract.partnerCaseId) continue;
+    const acceptedOnPaper = isOrdinaryCommercialFlow(contract) && contract.customerAcceptanceMethod === 'PAPER'
+      && contract.customerAcceptanceRevision === contract.commercialRevision;
+    const legacyFinal = contract.commercialFlowVersion === 0 && isCommerciallyFinal(contract);
+    if (!acceptedOnPaper && !legacyFinal) continue;
+    // The recipient is a customer contact for notification, not proof of signature.
     const candidates = [...contract.customer.phoneNumbers.map(phone => phone.number), contract.customer.primaryContact?.mobile];
     const phone = candidates.filter((value): value is string => Boolean(value)).map(normalizeConfirmationPhone)
       .find(value => /^09\d{9}$/.test(value));
@@ -713,6 +770,74 @@ export const refreshProjectionContracts = async (tx: Tx, contractIds: string[]) 
   }
 };
 
+/** Replace the Wizard's selected rows, notes and driver allocations as one draft edit. */
+export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLoadingActor & {
+  loadingId: string; expected: RevisionRef; rowIds: string[]; notes: string;
+  allocations: Array<{ queueTurnId: string; lines: PartnerAllocationLineInput[] }>;
+}): Promise<Result<{ loadingId: string }>> => serializable(prisma, async tx => {
+  if (!validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success ||
+      !Array.isArray(input.rowIds) || !Array.isArray(input.allocations) || typeof input.notes !== 'string' ||
+      input.rowIds.some(id => !IdSchema.safeParse(id).success) ||
+      input.allocations.some(allocation => !allocation || !IdSchema.safeParse(allocation.queueTurnId).success || !Array.isArray(allocation.lines))) {
+    return partnerFailure('INVALID_PAYLOAD');
+  }
+  const rowIds = new Set(input.rowIds);
+  const turnIds = new Set(input.allocations.map(allocation => allocation.queueTurnId));
+  if (rowIds.size !== input.rowIds.length || turnIds.size !== input.allocations.length) return partnerFailure('INVALID_PAYLOAD');
+  const owner = await preparePartnerLoadingQueueChange(tx, input, 'ALLOCATE');
+  if (!owner.ok) return owner;
+  if (owner.value.sourceKind !== 'PARTNER_CASE') return partnerFailure('NOT_FOUND');
+  const binding = owner.value;
+  await assertCanonicalDispatchCommandAllowed(tx);
+  await lockKeys(tx, [`LOGISTICS_LOADING:${input.loadingId}`, ...[...turnIds].map(id => `GUARD_QUEUE:${id}`)]);
+  await lockQueueTurns(tx, [...turnIds]);
+
+  const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId },
+    include: { guardQueueTurns: { where: { status: 'RESERVED_FOR_LOADING' }, select: { id: true } } } });
+  if (!loading) return partnerFailure('NOT_FOUND');
+  if (loading.status !== 'DRAFT' || loading.guardQueueTurns.length !== turnIds.size ||
+      loading.guardQueueTurns.some(turn => !turnIds.has(turn.id))) return partnerFailure('STATE_CONFLICT');
+
+  const source = await createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({ database: tx, ...input }))
+    .readLoadingSource(binding.owner, binding.deliveryId);
+  if (!source.ok) return source;
+  if (input.rowIds.some(id => !source.value.rows.some(row => row.productRowId === id))) return partnerFailure('INVALID_PAYLOAD');
+  const deliveries = await readLoadablePartnerDraftDeliveries(tx, binding.owner.caseId);
+  const remaining = new Map(deliveries.find(delivery => delivery.deliveryId === binding.deliveryId)?.remainingRows
+    .map(row => [row.productRowId, row.quantity]));
+  const totals = new Map<string, Prisma.Decimal>();
+  const drafts: Array<{ queueTurnId: string; lines: Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'draftId'>> }> = [];
+  for (const allocation of input.allocations) {
+    if (!allocation.lines.length) continue;
+    const rows = await buildPartnerAllocationDraftRows(source.value, allocation.lines);
+    if (!rows.ok) return rows;
+    for (const row of rows.value) {
+      if (!rowIds.has(row.productRowId)) return partnerFailure('INVALID_PAYLOAD');
+      const total = (totals.get(row.productRowId) ?? new ExactQuantityDecimal(0)).add(String(row.quantity));
+      if (total.gt(remaining.get(row.productRowId) ?? 0)) return partnerFailure('STATE_CONFLICT');
+      totals.set(row.productRowId, total);
+    }
+    drafts.push({ queueTurnId: allocation.queueTurnId, lines: rows.value });
+  }
+
+  await tx.logisticsLoading.update({ where: { id: loading.id }, data: { notes: input.notes, partnerDraftRowIds: input.rowIds } });
+  await tx.logisticsAllocationDraft.deleteMany({ where: { loadingId: loading.id,
+    queueTurnId: { notIn: drafts.map(draft => draft.queueTurnId) } } });
+  for (const { queueTurnId, lines } of drafts) {
+    const draft = await tx.logisticsAllocationDraft.upsert({
+      where: { loadingId_queueTurnId: { loadingId: loading.id, queueTurnId } },
+      create: { loadingId: loading.id, queueTurnId, createdBy: input.actorId },
+      update: { updatedAt: new Date() },
+    });
+    await tx.logisticsAllocationDraftLine.deleteMany({ where: { draftId: draft.id } });
+    await tx.logisticsAllocationDraftLine.createMany({ data: lines.map(line => ({ ...line, draftId: draft.id })) });
+  }
+  await appendAudit(tx, { aggregateType: 'LOGISTICS_LOADING', aggregateId: loading.id, eventType: 'PARTNER_DRAFT_SAVED',
+    actorId: input.actorId, payload: { owner: binding.owner, deliveryId: binding.deliveryId,
+      rowIds: input.rowIds, notes: input.notes, allocations: input.allocations, correlationId: input.correlationId } });
+  return { ok: true, value: { loadingId: loading.id } };
+});
+
 const ordinaryDraftLine = (line: Prisma.LogisticsAllocationDraftLineGetPayload<object>) => {
   if (line.sourceKind !== 'SALES_CONTRACT' || !line.sourceContractId || !line.sourceContractItemId || !line.productId ||
       line.partnerCaseId !== null || line.partnerCaseRevision !== null || line.partnerIntegrityHash !== null ||
@@ -726,7 +851,7 @@ const ordinaryDraftLine = (line: Prisma.LogisticsAllocationDraftLineGetPayload<o
 
 const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
   loadingId: string; idempotencyKey: string; actorId: string; effectiveAuthority: unknown;
-}, source: PartnerLoadingSource, pricing: LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string }) => {
+}, source: PartnerLoadingSource, pricing: (LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string }) | CommercialPricingPlan) => {
   const previous = await tx.logisticsAllocationBatch.findUnique({
     where: { loadingId_idempotencyKey: { loadingId: input.loadingId, idempotencyKey: input.idempotencyKey } },
     include: { revisions: { include: { lines: true, candidate: { include: { workItem: true, waybills: true } } } } },
@@ -743,6 +868,14 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
   const active = loading.canonicalAllocationDrafts.filter(draft =>
     draft.queueTurn.loadingId === loading.id && draft.queueTurn.status === GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING);
   if (!active.length) throw new DispatchAllocationValidationError('حداقل یک تخصیص فعال راننده لازم است.');
+  if (Array.isArray(loading.partnerDraftRowIds)) {
+    const reservedCount = await tx.guardDriverQueueTurn.count({ where: { loadingId: loading.id, status: 'RESERVED_FOR_LOADING' } });
+    const allocatedRows = new Set(active.flatMap(draft => draft.lines.map(line => line.productRowId)));
+    if (active.length !== reservedCount || allocatedRows.size !== loading.partnerDraftRowIds.length ||
+        loading.partnerDraftRowIds.some(id => typeof id !== 'string' || !allocatedRows.has(id))) {
+      throw new DispatchAllocationValidationError('هر ردیف انتخاب‌شده و هر راننده باید مقدار مثبت داشته باشد.');
+    }
+  }
   await lockKeys(tx, [...active.map(draft => `GUARD_QUEUE:${draft.queueTurnId}`),
     ...active.map(draft => `LOGISTICS_ALLOCATION_DRAFT:${draft.id}`),
     ...source.rows.map(row => `PARTNER_SHIPMENT_LINEAGE:${row.lineageId}`),
@@ -820,16 +953,18 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
       partnerCaseId: source.owner.caseId, partnerCaseRevision: source.owner.revision,
       partnerIntegrityHash: source.owner.integrityHash, partnerInternalRecordId: source.internalRecordId,
       partnerDeliveryId: source.deliveryId }, rows, loadingLines: new Map(), actorId: input.actorId,
-      expectedCurrency: pricing.currency, finalizedAt: now, partnerPricing: pricing,
+      expectedCurrency: pricing.currency, finalizedAt: now,
+      ...('modeRevision' in pricing ? { commercialPricing: pricing } : { partnerPricing: pricing }),
       revisionEventType: 'ALLOCATION_FINALIZED', idempotencyKey: input.idempotencyKey,
       effectiveAuthority: input.effectiveAuthority,
       revisionAuditPayload: ({ candidateId, snapshotHash, pricingBinding }) => ({ candidateId, snapshotHash,
         sourceKind: 'PARTNER_CASE', owner: source.owner, deliveryId: source.deliveryId,
-        documentPath: pricingBinding.path, financialApprovalEvidenceId: pricing.id,
+        documentPath: pricingBinding.path, ...('modeRevision' in pricing ? { continuityRevision: pricing.modeRevision } : { financialApprovalEvidenceId: pricing.id }),
         pricedEventIntegrityHashes: pricingBinding.eventIntegrityHashes }) });
   }
   await tx.logisticsLoading.update({ where: { id: loading.id }, data: { status: 'FINALIZED', finalizedAt: now,
     finalizedBy: input.actorId } });
+  await synchronizeSellerDispatchDuty(tx, loading.id, input.actorId);
   for (const draft of locked) {
     const changed = await tx.guardDriverQueueTurn.updateMany({ where: { id: draft.queueTurnId,
       status: GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING, loadingId: loading.id },
@@ -875,8 +1010,9 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
     let pricing;
     try { pricing = await readPartnerApprovedShipmentPricing(tx, canonical.value); }
     catch (error) {
-      if (error instanceof PartnerShipmentPricingConflictError) throw new DispatchAllocationConflictError(error.message);
-      throw error;
+      if (!(error instanceof PartnerShipmentPricingConflictError)) throw error;
+      pricing = await readPartnerCommercialPricing(tx, source.value.owner);
+      if (!pricing) throw new DispatchAllocationConflictError(error.message);
     }
     return finalizePartnerLoadingAllocations(tx, { loadingId: input.loadingId,
       idempotencyKey, actorId: input.actorId, effectiveAuthority: input.effectiveAuthority }, canonical.value, pricing);
@@ -942,6 +1078,14 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
     if (draft.lines.length === 0) throw new DispatchAllocationValidationError('Every driver allocation must contain a positive quantity.');
   }
   const contractIds = [...new Set(refreshedDrafts.flatMap((draft) => draft.lines.map((line) => line.sourceContractId)))];
+  const mode = await readAccountingDispatchContinuity(tx);
+  if (mode.activatedAt && new Set(lockedItems.map(item => item.contract.responsibleSellerId)).size !== 1)
+    throw new DispatchAllocationConflictError('در حالت نبود حسابدار، بارگیری باید متعلق به یک فروشنده باشد.');
+  const pricedHeads = mode.activatedAt ? await tx.contractApprovedPricingHead.count({ where: {
+    contractId: { in: contractIds }, currentVersion: { sourceFinancialRecord: { financiallyApprovedAt: { not: null },
+      status: { in: ['ISSUED', 'POSTED'] } } },
+  } }) : contractIds.length;
+  const commercialPricing = pricedHeads === contractIds.length ? undefined : await readOrdinaryCommercialPricing(tx, contractIds);
   const available = new Map<string, { amount: Prisma.Decimal; unit: string }>();
   for (const contractId of contractIds) {
     const projection = await readShipmentQuantityProjection(tx as unknown as PrismaClient, { contractId });
@@ -987,7 +1131,7 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
         snapshot: json(snapshot), integrityHash: digest(snapshot), finalizedAt: now, finalizedBy: input.actorId },
       rows: draft.lines, loadingLines, actorId: input.actorId, finalizedAt: now,
       scope: { customerId: loading.customer.id, projectId: loading.project.id, destination: loading.project.address },
-      expectedCurrency: allocationCurrency, revisionEventType: 'ALLOCATION_FINALIZED',
+      expectedCurrency: allocationCurrency, commercialPricing, revisionEventType: 'ALLOCATION_FINALIZED',
       idempotencyKey, effectiveAuthority: input.effectiveAuthority,
       revisionAuditPayload: ({ candidateId, snapshotHash, pricingBinding }) => ({ candidateId, snapshotHash,
         documentPath: pricingBinding.path, pricingVersionIds: pricingBinding.pricingVersionIds,
@@ -995,6 +1139,7 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
     });
   }
   await tx.logisticsLoading.update({ where: { id: loading.id }, data: { status: 'FINALIZED', finalizedAt: now, finalizedBy: input.actorId } });
+  await synchronizeSellerDispatchDuty(tx, loading.id, input.actorId);
   for (const turn of refreshedTurns) {
     const changed = await tx.guardDriverQueueTurn.updateMany({
       where: { id: turn.id, status: GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING, loadingId: loading.id },
@@ -1525,9 +1670,13 @@ export const decideAccountingDispatchCandidate = async (prisma: Database, input:
     where: { id: input.candidateId }, include: { allocationRevision: { include: { lines: true, queueTurn: { select: { driverSource: true } } } }, workItem: true, waybills: true },
   });
   if (!candidate) throw new DispatchAllocationValidationError('Accounting dispatch candidate was not found.');
+  if ((input.effectiveAuthority as { sellerDelegation?: boolean } | undefined)?.sellerDelegation &&
+      !await authorizeSellerDispatch(tx, input.actorId, candidate.allocationRevision.loadingId, { lock: true })) {
+    throw new DispatchAllocationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
+  }
   if (candidate.status !== AccountingDispatchCandidateStatus.PENDING) throw new DispatchAllocationConflictError('Only a pending candidate can be decided.');
   if (input.action === 'ACCEPT') await requirePickupVerification(tx, candidate.id, candidate.allocationRevision.queueTurn.driverSource, DispatchAllocationConflictError);
-  if (input.action === 'ACCEPT') await assertOrdinaryContractsDispatchEligible(tx,
+  if (input.action === 'ACCEPT' && !await assertDispatchCommercialPricingCurrent(tx, candidate.allocationRevisionId, DispatchAllocationConflictError)) await assertOrdinaryContractsDispatchEligible(tx,
     candidate.allocationRevision.lines.map(line => line.sourceContractId), DispatchAllocationConflictError);
   const reason = input.action === 'ACCEPT' ? null : required(input.reason, 'reason');
   const status = input.action === 'ACCEPT' ? AccountingDispatchCandidateStatus.ACCEPTED

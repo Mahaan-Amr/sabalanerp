@@ -1,3 +1,4 @@
+import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
 import { selectLoadingTransport, retirePersonalLoadingDraft } from '../services/personalLoadingPickup';
 import { latestLoadingCancellationRequest, readLoadingCancellationDocuments, requestLoadingCancellation } from '../services/crossWorkspaceDutyAdapters/loadingCancellationDutyAdapter';
 import { exactQuantityText, ExactQuantityDecimal } from '../services/exactQuantity';
@@ -14,10 +15,10 @@ import { GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCur
 import { cancelFinalizedOrdinaryLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { allocateLoadingNumber } from '../services/logisticsLoadingNumber';
-import { createPartnerCaseLoading, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
+import { createPartnerCaseLoading, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, savePartnerLoadingWizardDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
 import { randomUUID } from 'node:crypto';
 import { partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
-import { ordinaryContractDispatchEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
+import { ordinaryLoadingEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
 import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
@@ -124,6 +125,22 @@ router.put('/loadings/:id/canonical-allocations/:queueTurnId', canEdit, canEditL
     if (error instanceof DispatchAllocationValidationError) return res.status(400).json({ success: false, error: error.message });
     console.error('Canonical allocation draft error:', error);
     return res.status(500).json({ success: false, error: 'Canonical allocation draft failed.' });
+  }
+});
+
+router.put('/loadings/:id/partner-draft', canEdit, canEditLoadings, async (req: any, res: Response) => {
+  try {
+    return respondPartnerLoading(res, await savePartnerLoadingWizardDraft(prisma, {
+      loadingId: req.params.id, actorId: req.user.id, expected: req.body?.expected, rowIds: req.body?.rowIds,
+      notes: req.body?.notes, allocations: req.body?.allocations, reason: 'ذخیره پیش‌نویس بارگیری',
+      correlationId: req.get('X-Correlation-Id') || randomUUID(),
+    }));
+  } catch (error) {
+    if (error instanceof PilotSafetyPauseError) return respondPartnerLoading(res, { ok: false, error: partnerError('DEPENDENCY_BLOCKED') });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034')
+      return respondPartnerLoading(res, { ok: false, error: partnerError('STATE_CONFLICT') });
+    console.error('Partner loading wizard draft save failed:', error);
+    return res.status(500).json({ success: false, error: 'ذخیره پیش‌نویس بارگیری ناموفق بود.' });
   }
 });
 
@@ -281,7 +298,7 @@ const getProjectContracts = async (projectId: string, customerId: string) => {
   const financiallyApprovedContractIds = new Set(approvedRecords.map((record) => record.contractId).filter(Boolean));
 
   const eligible = await Promise.all(contracts.map(async contract => ((!contract.partnerKind && !contract.partnerCaseId) || financiallyApprovedContractIds.has(contract.id))
-    && await ordinaryContractDispatchEligible(prisma, contract)));
+    && await ordinaryLoadingEligible(prisma, contract)));
   return contracts.filter((_contract, index) => eligible[index]);
 };
 
@@ -601,7 +618,7 @@ const linePayloadToCreate = async (line: any) => {
   if (!financiallyApprovedRecord && (sourceItem.contract.partnerKind || sourceItem.contract.partnerCaseId)) {
     throw new Error('Contract is not financially approved for logistics loading');
   }
-  if (!await ordinaryContractDispatchEligible(prisma, sourceItem.contract)) {
+  if (!await ordinaryLoadingEligible(prisma, sourceItem.contract)) {
     throw new DispatchAllocationConflictError('قرارداد برای بارگیری باید قطعی و دارای تأیید مالی، مجوز مدیر یا پوشش کامل دریافت و اعتبار باشد.');
   }
 
@@ -1277,7 +1294,7 @@ router.post('/loadings/:id/finalize', canEdit, canFinalizeLoadings, async (req: 
   } catch (error: any) {
     if (error instanceof PartnerLoadingCommandError) return respondPartnerLoading(res, { ok: false, error: error.error });
     console.error('Finalize loading error:', error);
-    const status = error instanceof DispatchAllocationConflictError || error instanceof PilotSafetyPauseError ? 409
+    const status = error instanceof DispatchAllocationConflictError || error instanceof DispatchCommercialPricingError || error instanceof PilotSafetyPauseError ? 409
       : error instanceof DispatchAllocationValidationError ? 400 : 400;
     res.status(status).json({ success: false, error: error.message || 'Server error' });
   }

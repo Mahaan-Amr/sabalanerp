@@ -62,6 +62,14 @@ export function createSalesInvoiceRouter(input: {
   );
   if (input.workspace === "accounting" && input.edit) {
     router.post(
+      "/loadings/:loadingId/sales-invoices/:invoiceId/buyer-code/resend",
+      input.edit,
+      handle(async (req, res) => {
+        await service.resendBuyerCode(context(req), req.params.loadingId, req.params.invoiceId);
+        return res.json({ success: true });
+      }),
+    );
+    router.post(
       "/loadings/:loadingId/sales-invoices",
       input.edit,
       handle(async (req, res) =>

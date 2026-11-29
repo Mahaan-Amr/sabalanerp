@@ -7,7 +7,9 @@ type AccountingReadPhase = 'lockWait' | 'authorization' | 'population' | 'rowHyd
   | 'dutyActiveList' | 'dutyActiveCounters' | 'dutyHistoryList' | 'dutyHistoryCounters'
   | 'dutySourceContractDispatch' | 'dutySourceLoadingCancellation' | 'dutySourcePurchasingInquiry'
   | 'dutySourceHrWorkItem' | 'dutySourceSalesCorrection' | 'dutySourceHiringFinance'
-  | 'dutySourcePartnerPricing' | 'dutySourceOther';
+  | 'dutySourcePartnerPricing' | 'dutySourceOther'
+  | 'draftSource' | 'draftLockAndEligibility' | 'draftReplay' | 'draftInvoiceInsert'
+  | 'draftLineInsert' | 'draftTaxInsert' | 'draftAudit' | 'draftNotification' | 'draftTransaction';
 export type AccountingReadTimings = Partial<Record<AccountingReadPhase, number>>;
 
 type AccountingReadWorkKind = 'historicalInvoices' | 'historicalPayments' | 'historicalAuditEvents'

@@ -2471,7 +2471,8 @@ const saveInvoiceDraft = async (command: AccountingActionRequest, actor: Actor) 
 
 const createInvoiceCandidate = async (command: AccountingActionRequest, actor: Actor, periodId: string, notificationHook?: AccountingActionNotificationHook) => {
   if (!command.contractId) throw new Error('contractId is required');
-  const contract = await ensureEligibleContract(command.contractId);
+  const contractId = command.contractId;
+  const contract = await measureAccountingReadPhase('draftSource', () => ensureEligibleContract(contractId));
   const settings = await getDefaultSettings();
   const idempotencyKey = command.idempotencyKey || `invoice-candidate:${contract.id}:${command.mode || 'FROM_CONTRACT_TOTAL'}`;
   const existing = await prisma.accountingFinancialRecord.findUnique({
@@ -2496,20 +2497,21 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
   const vatAmount = amount.mul(vatRate).div(100);
   const sourceSnapshot = toJsonValue(buildAccountingContractSourceSnapshot(contract));
 
-  const record = await prisma.$transaction(async (tx) => {
-    await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_INVOICE', contract.commercialRevision);
+  const record = await measureAccountingReadPhase('draftTransaction', () => prisma.$transaction(async (tx) => {
+    await measureAccountingReadPhase('draftLockAndEligibility', () =>
+      assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_INVOICE', contract.commercialRevision));
     // The commercial gate holds the contract row lock. Check again under that
     // lock so retries with different identities cannot create another full draft.
-    const replay = await tx.accountingFinancialRecord.findUnique({
+    const replay = await measureAccountingReadPhase('draftReplay', () => tx.accountingFinancialRecord.findUnique({
       where: { idempotencyKey },
       select: { id: true, contractId: true },
-    });
+    }));
     if (replay) {
       if (replay.contractId !== contract.id) throw new Error('Invoice idempotency key belongs to another contract');
       return replay;
     }
     if (!command.mode || command.mode === 'FROM_CONTRACT_TOTAL') {
-      const draft = await tx.accountingFinancialRecord.findFirst({
+      const draft = await measureAccountingReadPhase('draftReplay', () => tx.accountingFinancialRecord.findFirst({
         where: {
           contractId: contract.id, kind: FinancialRecordKind.INVOICE_CANDIDATE,
           status: AccountingRecordStatus.DRAFT, sourceKind: AccountingSourceKind.SALES_CONTRACT,
@@ -2517,10 +2519,10 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
         },
         orderBy: { createdAt: 'asc' },
         select: { id: true },
-      });
+      }));
       if (draft) return draft;
     }
-    const invoice = await tx.accountingFinancialRecord.create({
+    const invoice = await measureAccountingReadPhase('draftInvoiceInsert', () => tx.accountingFinancialRecord.create({
       data: {
         kind: FinancialRecordKind.INVOICE_CANDIDATE,
         status: AccountingRecordStatus.DRAFT,
@@ -2540,10 +2542,10 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
         idempotencyKey,
         createdBy: actor.userId
       }
-    });
+    }));
 
     if (selectedItems.length > 0) {
-      await tx.accountingInvoiceCandidateItem.createMany({
+      await measureAccountingReadPhase('draftLineInsert', () => tx.accountingInvoiceCandidateItem.createMany({
         data: selectedItems.map((item) => ({
           invoiceId: invoice.id,
           contractItemId: item.id,
@@ -2554,10 +2556,10 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
           totalPrice: toRialDecimal(item.totalPrice, contract.currency),
           taxRate: vatRate
         }))
-      });
+      }));
     }
 
-    await tx.accountingTaxRecord.create({
+    await measureAccountingReadPhase('draftTaxInsert', () => tx.accountingTaxRecord.create({
       data: {
         invoiceRecordId: invoice.id,
         contractId: contract.id,
@@ -2569,9 +2571,9 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
         missingFields,
         createdBy: actor.userId
       }
-    });
+    }));
 
-    await audit(tx, {
+    await measureAccountingReadPhase('draftAudit', () => audit(tx, {
       action: 'CREATE_INVOICE',
       actorId: actor.userId,
       contractId: contract.id,
@@ -2580,11 +2582,12 @@ const createInvoiceCandidate = async (command: AccountingActionRequest, actor: A
       entityId: invoice.id,
       afterState: toJsonValue(invoice),
       note: command.note || null
-    });
+    }));
 
-    await publishAccountingActionWithinTransaction(notificationHook, tx, command.kind, contract, invoice.id);
+    await measureAccountingReadPhase('draftNotification', () =>
+      publishAccountingActionWithinTransaction(notificationHook, tx, command.kind, contract, invoice.id));
     return invoice;
-  });
+  }));
 
   return actionResponse('APPLIED', 'پیش‌نویس صورتحساب ایجاد شد', { contractId: contract.id, financialRecordIds: [record.id] });
 };

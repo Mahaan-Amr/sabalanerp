@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient, type SalesContract } from '@prisma/client';
 import { isOrdinaryCommercialFlow, isCommerciallyFinal } from './ordinaryContractLifecycle';
 import { getEffectiveUserAccess } from './effectiveAccessService';
 
@@ -39,6 +39,17 @@ export const snapshotRealizedSale = async (
   if ((contract.signatures as any)?.reactivation?.reportingSuspended && !isCommerciallyFinal(contract)) return contract;
   if (contract.realizedAt) return contract;
 
+  return persistRealizedSale(tx, contract, actorId, effectiveAt, trigger);
+};
+
+const persistRealizedSale = async (
+  tx: DbClient,
+  contract: Pick<SalesContract, 'id' | 'totalAmount' | 'responsibleSellerId' | 'status'>,
+  actorId: string,
+  effectiveAt: Date,
+  trigger: 'COMMERCIAL' | 'FINANCIAL_RECORD',
+  select?: { id: true },
+) => {
   const amount = decimal(contract.totalAmount);
   const updated = await tx.salesContract.update({
     where: { id: contract.id },
@@ -47,7 +58,8 @@ export const snapshotRealizedSale = async (
       realizedAmount: amount,
       realizedSellerId: contract.responsibleSellerId,
       realizedSellerSource: 'RESPONSIBLE_SELLER_SNAPSHOT'
-    }
+    },
+    select,
   });
 
   await tx.salesReportingEvent.upsert({
@@ -74,25 +86,32 @@ export const reconcileOrdinaryFinancialRealization = async (
   input: { contractId: string; actorId: string; sourceKey: string; effectiveAt?: Date }
 ) => {
   await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" = ${input.contractId} FOR UPDATE`);
-  const contract = await tx.salesContract.findUnique({ where: { id: input.contractId }, include: { reportingEvents: true } });
+  const contract = await tx.salesContract.findUnique({ where: { id: input.contractId }, select: {
+    id: true, commercialFlowVersion: true, partnerCaseId: true, partnerKind: true,
+    status: true, isInactive: true, commercialRevision: true, salesApprovalRevision: true,
+    customerAcceptanceRevision: true, totalAmount: true, realizedAt: true,
+    responsibleSellerId: true, realizedSellerId: true, signatures: true,
+    reportingEvents: { where: { eventType: 'REALIZED' }, take: 1, select: { metadata: true } },
+  } });
   if (!contract || !isOrdinaryCommercialFlow(contract)) return;
-  const original = contract.reportingEvents.find(event => event.eventType === 'REALIZED');
+  const [original] = contract.reportingEvents;
   const suspended = (contract.signatures as any)?.reactivation?.reportingSuspended === true;
   const reactivated = typeof (contract.signatures as any)?.reactivation?.revision === 'number';
   // Adoption never rewrites a realization earned under the historical commercial trigger.
   if (original && (original.metadata as any)?.trigger !== 'FINANCIAL_RECORD' && !reactivated) return;
   if (contract.realizedAt && !original && !reactivated) return;
+  if (suspended && !isCommerciallyFinal(contract)) return;
   const valid = await countValidOrdinaryFinancialRecords(tx, input.contractId);
   const effectiveAt = input.effectiveAt || new Date();
-  if (suspended && !isCommerciallyFinal(contract)) return;
   if (suspended && valid > 0) await tx.salesContract.update({ where: { id: contract.id }, data: {
     signatures: { ...((contract.signatures as any) || {}), reactivation: {
-      ...((contract.signatures as any)?.reactivation || {}), reportingSuspended: false, reportingRestoredAt: effectiveAt.toISOString() } } } });
+      ...((contract.signatures as any)?.reactivation || {}), reportingSuspended: false, reportingRestoredAt: effectiveAt.toISOString() } } }, select: { id: true } });
   if (!contract.realizedAt) {
-    if (valid > 0) await snapshotRealizedSale(tx, contract.id, input.actorId, effectiveAt, 'FINANCIAL_RECORD');
+    if (valid > 0) await persistRealizedSale(tx, contract, input.actorId, effectiveAt, 'FINANCIAL_RECORD', { id: true });
     return;
   }
-  const net = contract.reportingEvents.reduce((sum, event) => sum.plus(event.amount), new Prisma.Decimal(0));
+  const totals = await tx.salesReportingEvent.aggregate({ where: { contractId: input.contractId }, _sum: { amount: true } });
+  const net = decimal(totals._sum.amount);
   const target = valid > 0 && contract.status !== 'CANCELLED' ? decimal(contract.totalAmount) : new Prisma.Decimal(0);
   const delta = target.minus(net);
   if (delta.isZero()) return;

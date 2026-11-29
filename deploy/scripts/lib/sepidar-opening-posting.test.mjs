@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import { canonicalGoPayload } from './customer-allocation-go-manifest.mjs';
-import { postSepidarOpeningBatch } from './sepidar-opening-posting.mjs';
+import { postApprovedSepidarOpeningBatch, postSepidarOpeningBatch } from './sepidar-opening-posting.mjs';
 
 function fixture() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -88,4 +88,32 @@ test('a clearing balance inconsistent with the committed cohort stops posting', 
   f.changeClearing();
   await assert.rejects(postSepidarOpeningBatch({ ...f.args, apply: true }), /SEPIDAR_OPENING_POSTING_REJECTED/);
   assert.equal(f.calls.some(([method]) => method === 'POST'), false);
+});
+
+test('native posting verifies the protected host proof before an all-destination preview', async () => {
+  const f = fixture();
+  const { envelope, ...evidence } = f.args.evidence;
+  const authority = { authority: 'sabalan-accounting-ticket:SUP-20261128-A98D35' };
+  const payload = { ...envelope.payload, authority, deploymentId: 'deployment', releaseId: 'release' };
+  const manifestText = canonicalGoPayload(payload);
+  const manifestSha256 = createHash('sha256').update(manifestText).digest('hex');
+  const hostProof = { format: 'sabalan-sepidar-57-native-posting-authority/v1', execution: 'native-protected-host',
+    releaseId: 'release', deploymentId: 'deployment', buildCommit: payload.buildCommit, manifestSha256 };
+  let writes = 0;
+  const records = [];
+  const args = { evidence: { ...evidence, accountingAuthority: authority, accountingAdmission: { manifestText, manifestSha256 } },
+    hostProof, now: f.args.now, record: async row => records.push(row), apply: true,
+    execution: { authorizedBy: 'accountant', execution: 'native-protected-host' },
+    gateway: {
+      readWorkspace: async (line) => f.workspaces[Number(line.destinationKey.slice(-1))],
+      readFiscalYear: async () => 'year',
+      readTrialBalance: async () => [],
+      postOperation: async () => { writes++; },
+    } };
+  await assert.rejects(postApprovedSepidarOpeningBatch({ ...args, hostProof: { ...hostProof, manifestSha256: 'f'.repeat(64) } }),
+    /SEPIDAR_OPENING_POSTING_REJECTED/);
+  f.workspaces[1].openingSnapshotHash = 'f'.repeat(64);
+  await assert.rejects(postApprovedSepidarOpeningBatch(args), /SEPIDAR_OPENING_POSTING_REJECTED/);
+  assert.equal(writes, 0);
+  assert.deepEqual(records, [{ status: 'AUTHORITY', authorizedBy: 'accountant', execution: 'native-protected-host' }]);
 });

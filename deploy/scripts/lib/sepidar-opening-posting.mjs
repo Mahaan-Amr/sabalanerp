@@ -52,7 +52,7 @@ function verifiedReview(workspace, line, payload) {
   return { openingReviewId: review.id, voucherId: vouchers[0] ?? null };
 }
 
-/** Reconcile the whole cohort before writing, then use only the authenticated customer posting API. */
+/** Reconcile the whole cohort through the authenticated customer posting API. */
 export async function postSepidarOpeningBatch({ evidence, request, record, apply = false, now = Date.now }) {
   const payload = verifyBatch(evidence, now());
   const call = async (path, init) => {
@@ -62,25 +62,52 @@ export async function postSepidarOpeningBatch({ evidence, request, record, apply
     if (body?.success !== true || !body.data) closed();
     return body.data;
   };
+  const account = line => '/api/accounting/ledger/customer-accounts/' + encodeURIComponent(line.destinationKey);
+  return postVerifiedBatch({ evidence, payload, record, apply, now, gateway: {
+    async readWorkspace(line) {
+      const workspace = await call(account(line) + '?openingBasisAt=' + encodeURIComponent(payload.basisAt));
+      if (workspace.capabilities?.canManageAccount !== true) closed();
+      return workspace;
+    },
+    async readFiscalYear(line, periodId) {
+      const context = await call(account(line) + '/context');
+      return context.periods?.find(period => period.id === periodId)?.fiscalYearId;
+    },
+    readTrialBalance: fiscalYearId => call('/api/accounting/ledger/trial-balance?' +
+      new URLSearchParams({ bookId: payload.bookId, fiscalYearId })),
+    postOperation: (line, body) => call(account(line) + '/operations', { method: 'POST', body: JSON.stringify(body) }),
+  } });
+}
+
+/** The host has already compared this manifest with the terminal protected deployment in PostgreSQL. */
+export async function postApprovedSepidarOpeningBatch({ evidence, hostProof, gateway, record, execution, apply = false, now = Date.now }) {
+  const payload = verifyBatch(evidence, now());
+  if (!evidence.accountingAuthority
+    || hostProof?.format !== 'sabalan-sepidar-57-native-posting-authority/v1'
+    || hostProof.execution !== 'native-protected-host'
+    || !id.test(payload.releaseId ?? '') || !id.test(payload.deploymentId ?? '')
+    || hostProof.releaseId !== payload.releaseId || hostProof.deploymentId !== payload.deploymentId
+    || hostProof.buildCommit !== payload.buildCommit || hostProof.manifestSha256 !== evidence.accountingAdmission.manifestSha256) closed();
+  if (execution) await record({ status: 'AUTHORITY', ...execution });
+  return postVerifiedBatch({ evidence, payload, gateway, record, apply, now });
+}
+
+async function postVerifiedBatch({ evidence, payload, gateway, record, apply, now }) {
   const planned = [];
   for (const { manifestLine: line, requestBody } of evidence.preparedRows) {
-    const path = '/api/accounting/ledger/customer-accounts/' + encodeURIComponent(line.destinationKey);
-    const query = '?openingBasisAt=' + encodeURIComponent(payload.basisAt);
-    const current = await call(path + query);
-    if (current.bookId !== payload.bookId || current.capabilities?.canManageAccount !== true) closed();
+    const current = await gateway.readWorkspace(line, requestBody);
+    if (current.bookId !== payload.bookId) closed();
     const review = verifiedReview(current, line, payload);
     if (!review && (current.openingSnapshotHash !== requestBody.openingReview.expectedSnapshotHash
       || current.openingSources?.length !== 0)) closed();
-    planned.push({ line, requestBody, path, query, review });
+    planned.push({ line, requestBody, review });
   }
   const periodId = planned[0].requestBody.periodId;
   if (!id.test(periodId ?? '') || planned.some(row => row.requestBody.periodId !== periodId)) closed();
-  const context = await call(planned[0].path + '/context');
-  const fiscalYearId = context.periods?.find(period => period.id === periodId)?.fiscalYearId;
+  const fiscalYearId = await gateway.readFiscalYear(planned[0].line, periodId);
   if (!id.test(fiscalYearId ?? '')) closed();
-  const trialPath = '/api/accounting/ledger/trial-balance?' + new URLSearchParams({ bookId: payload.bookId, fiscalYearId });
   const verifyClearing = async approvedLines => {
-    const trial = await call(trialPath);
+    const trial = await gateway.readTrialBalance(fiscalYearId);
     if (!Array.isArray(trial)) closed();
     const clearing = trial.filter(row => row.accountId === payload.counterAccountId);
     if (clearing.length > 1) closed();
@@ -97,13 +124,13 @@ export async function postSepidarOpeningBatch({ evidence, request, record, apply
   };
   let clearingBalance = await verifyClearing(planned.filter(row => row.review).map(row => row.line));
   let net = 0n;
-  for (const { line, requestBody, path, query, review } of planned) {
+  for (const { line, requestBody, review } of planned) {
     let receipt = review;
     if (apply && !receipt) {
       if (Date.parse(payload.expiresAt) <= now()) closed();
       await record({ status: 'ATTEMPTING', idempotencyKey: line.idempotencyKey });
-      const posted = await call(path + '/operations', { method: 'POST', body: JSON.stringify(requestBody) });
-      receipt = verifiedReview(await call(path + query), line, payload);
+      const posted = await gateway.postOperation(line, requestBody);
+      receipt = verifiedReview(await gateway.readWorkspace(line, requestBody), line, payload);
       if (!receipt || posted.openingReviewId !== receipt.openingReviewId || posted.voucherId !== receipt.voucherId) closed();
     }
     if (receipt) net += BigInt(line.totalRials);

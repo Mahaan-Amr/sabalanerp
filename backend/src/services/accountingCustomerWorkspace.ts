@@ -337,13 +337,29 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   return result;
 }
 
-export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation) {
+export type SepidarNativeOpeningExecution = {
+  execution: 'native-protected-host';
+  authorizedBy: string;
+  authority: 'sabalan-accounting-ticket:SUP-20261128-A98D35';
+  releaseId: string;
+  deploymentId: string;
+  manifestSha256: string;
+};
+
+export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation,
+  nativeExecution?: SepidarNativeOpeningExecution) {
   if (!['OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim() || input.idempotencyKey.length < 8) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات باید معتبر و تا امروز باشد.', 400);
   const sepidar = input.openingReview?.sepidarEvidence;
   const sourceId = /^[1-9][0-9]*$/;
+  if (nativeExecution && (!sepidar || nativeExecution.execution !== 'native-protected-host'
+    || nativeExecution.authority !== 'sabalan-accounting-ticket:SUP-20261128-A98D35'
+    || nativeExecution.authorizedBy !== input.actor.id || nativeExecution.releaseId !== process.env.DEPLOYMENT_RELEASE_ID
+    || !/^[a-f0-9]{64}$/.test(nativeExecution.manifestSha256))) {
+    return fail('SEPIDAR_OPENING_EVIDENCE_INVALID', 'مدرک منشأ انتقال افتتاحیه سپیدار معتبر نیست.', 400);
+  }
   if (sepidar && (input.kind !== 'OPENING' || typeof sepidar.sourcePackageHash !== 'string' || !/^[0-9a-f]{64}$/.test(sepidar.sourcePackageHash)
     || typeof sepidar.sourceCustomerId !== 'string' || !sourceId.test(sepidar.sourceCustomerId)
     || typeof sepidar.sourceVoucherItemId !== 'string' || !sourceId.test(sepidar.sourceVoucherItemId)
@@ -411,8 +427,9 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       const itemLinks: Array<{ lineKey: string; itemId: string }> = [];
       for (const transfer of transfers.filter(line => line.transferRials > 0n)) {
         const debit = transfer.kind === 'RECEIVABLE';
+        const executionPayload = { ...payload, transfer, ...(nativeExecution ? { execution: nativeExecution } : {}) };
         const lineEvidence = { type: 'CUSTOMER_ACCOUNT_OPERATION', id: `${input.idempotencyKey}:${transfer.key}`, version: 1,
-          payload: { ...payload, transfer }, hash: hashAccountingEvidence({ ...payload, transfer }) };
+          payload: executionPayload, hash: hashAccountingEvidence(executionPayload) };
         const line = (accountId: string, isDebit: boolean, partyId?: string) => ({ accountId, partyId,
           debitRials: isDebit ? transfer.transferRials : 0n, creditRials: isDebit ? 0n : transfer.transferRials,
           dimensions: [], description: transfer.reference, originalAmount: transfer.transferRials.toString(), originalCurrency: 'IRR',
@@ -432,10 +449,12 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         totalRials: input.amountRials.toString(), transferRials: transfers.reduce((sum, line) => sum + (line.kind === 'CREDIT' ? -line.transferRials : line.transferRials), 0n).toString(),
         snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: input.openingReview, voucherIds, itemLinks,
           ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
+          ...(nativeExecution ? { sepidarExecution: nativeExecution } : {}),
         }, (_key, value) => typeof value === 'bigint' ? value.toString() : value)),
         idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: input.actor.id } });
       await createAccountingLedgerPrismaRepository(tx, true).appendAudit({ action: 'CUSTOMER_OPENING_REVIEWED', result: 'SUCCEEDED', actorId: input.actor.id,
-        effectiveProfile: input.actor.profile, entityType: 'CUSTOMER_OPENING', entityId: review.id, correlationId: input.idempotencyKey, reason: input.reason.trim(), payloadHash: hash });
+        effectiveProfile: input.actor.profile, entityType: 'CUSTOMER_OPENING', entityId: review.id, correlationId: input.idempotencyKey,
+        reason: input.reason.trim(), payloadHash: hash, sessionContext: nativeExecution });
       return { profileId: profile.id, voucherId: voucherIds[0] ?? null, openingReviewId: review.id };
     }
     const prior = await tx.accountingLedgerVoucher.findUnique({ where: { idempotencyKey: input.idempotencyKey } });

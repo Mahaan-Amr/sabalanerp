@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const migration = new URL('../../backend/prisma/migrations/20261129120000_accounting_dashboard_invoice_line_insert_batch/migration.sql', import.meta.url);
+const legacyMigration = new URL('../../backend/prisma/migrations/20261129121000_accounting_dashboard_contract_child_insert_batch/migration.sql', import.meta.url);
 const compose = ['compose', '-f', 'docker-compose.local.yml'];
 
 function runTriggerScenario(setup, scenario) {
@@ -39,19 +40,39 @@ function runTriggerScenario(setup, scenario) {
       (LIKE public.accounting_dashboard_change_versions INCLUDING ALL);
     CREATE TABLE sales_contracts (id text PRIMARY KEY, "partnerCaseId" text, "partnerKind" text);
     CREATE TABLE partner_sale_cases (id text PRIMARY KEY, "internalRecordId" text);
+    CREATE TABLE contract_items (
+      id text PRIMARY KEY, "contractId" text NOT NULL REFERENCES sales_contracts(id) ON DELETE CASCADE
+    );
+    CREATE TABLE payments (
+      id text PRIMARY KEY, "contractId" text NOT NULL REFERENCES sales_contracts(id) ON DELETE CASCADE
+    );
+    CREATE TABLE payment_installments (
+      id text PRIMARY KEY, "paymentId" text NOT NULL REFERENCES payments(id) ON DELETE CASCADE
+    );
 
     CREATE TRIGGER accounting_dashboard_invoice_item_change
       AFTER INSERT OR UPDATE OR DELETE ON accounting_invoice_candidate_items
       FOR EACH ROW EXECUTE FUNCTION mark_accounting_dashboard_change();
+    CREATE TRIGGER accounting_dashboard_contract_item_change
+      AFTER INSERT OR UPDATE OR DELETE ON contract_items
+      FOR EACH ROW EXECUTE FUNCTION mark_accounting_dashboard_change();
+    CREATE TRIGGER accounting_dashboard_legacy_payment_change
+      AFTER INSERT OR UPDATE OR DELETE ON payments
+      FOR EACH ROW EXECUTE FUNCTION mark_accounting_dashboard_change();
+    CREATE TRIGGER accounting_dashboard_installment_change
+      AFTER INSERT OR UPDATE OR DELETE ON payment_installments
+      FOR EACH ROW EXECUTE FUNCTION mark_accounting_dashboard_change();
 
     ${readFileSync(migration, 'utf8')}
+    ${readFileSync(legacyMigration, 'utf8')}
 
     ${setup}
 
     GRANT USAGE ON SCHEMA ${schema} TO sabalan_application_runtime;
     GRANT SELECT ON accounting_financial_records, sales_contracts, partner_sale_cases
       TO sabalan_application_runtime;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON accounting_invoice_candidate_items
+    GRANT SELECT, INSERT, UPDATE, DELETE ON accounting_invoice_candidate_items, contract_items,
+      payments, payment_installments
       TO sabalan_application_runtime;
     GRANT SELECT, INSERT, UPDATE ON accounting_dashboard_change_versions
       TO sabalan_application_runtime;
@@ -92,6 +113,78 @@ test('bulk invoice line inserts advance a shared revision bucket with one databa
       WHERE relid = 'accounting_dashboard_change_versions'::regclass;
       IF writes IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION 'Expected one revision update for the shared bucket, got %', writes;
+      END IF;
+    END;
+    $test$;
+  `);
+});
+
+const legacyOwners = `
+  INSERT INTO partner_sale_cases VALUES ('partner-case', 'owner-a');
+  INSERT INTO sales_contracts VALUES ('ordinary-contract', NULL, NULL),
+    ('partner-contract', 'partner-case', 'PARTNER_CUSTOMER'),
+    ('unresolved-contract', NULL, 'PARTNER_CUSTOMER');
+  INSERT INTO accounting_dashboard_change_versions (scope, bucket, revision)
+  VALUES ('ordinary:workspace', 1, 10), ('partner:owner-a:workspace', 1, 20);
+`;
+
+test('bulk contract item inserts combine same-bucket writes within each visible owner', () => {
+  runTriggerScenario(legacyOwners, `
+    INSERT INTO contract_items (id, "contractId")
+    VALUES ('fixture-line-14', 'ordinary-contract'), ('fixture-line-20', 'ordinary-contract'),
+      ('fixture-line-47', 'partner-contract'), ('fixture-line-5', 'partner-contract'),
+      ('fixture-line-17', 'unresolved-contract');
+
+    DO $test$
+    DECLARE observed jsonb;
+    DECLARE writes bigint;
+    BEGIN
+      SELECT jsonb_agg(to_jsonb(v) ORDER BY scope, bucket)
+      INTO observed FROM accounting_dashboard_change_versions AS v;
+      IF observed IS DISTINCT FROM '[
+        {"scope":"ordinary:workspace","bucket":1,"revision":12},
+        {"scope":"partner:owner-a:workspace","bucket":1,"revision":22}
+      ]'::jsonb THEN
+        RAISE EXCEPTION 'Unexpected dashboard revisions after contract item insert: %', observed;
+      END IF;
+      SELECT n_tup_upd INTO writes FROM pg_stat_xact_user_tables
+      WHERE relid = 'accounting_dashboard_change_versions'::regclass;
+      IF writes IS DISTINCT FROM 2 THEN
+        RAISE EXCEPTION 'Expected one revision update for each visible contract owner, got %', writes;
+      END IF;
+    END;
+    $test$;
+  `);
+});
+
+test('bulk payments and installments both preserve ordinary and Partner dashboard revisions', () => {
+  runTriggerScenario(legacyOwners, `
+    INSERT INTO payments (id, "contractId")
+    VALUES ('fixture-line-14', 'ordinary-contract'), ('fixture-line-20', 'ordinary-contract'),
+      ('fixture-line-47', 'partner-contract'), ('fixture-line-5', 'partner-contract'),
+      ('fixture-line-17', 'unresolved-contract');
+
+    INSERT INTO payment_installments (id, "paymentId")
+    VALUES ('fixture-line-14', 'fixture-line-14'), ('fixture-line-20', 'fixture-line-14'),
+      ('fixture-line-47', 'fixture-line-47'), ('fixture-line-5', 'fixture-line-5'),
+      ('fixture-line-17', 'fixture-line-17');
+
+    DO $test$
+    DECLARE observed jsonb;
+    DECLARE writes bigint;
+    BEGIN
+      SELECT jsonb_agg(to_jsonb(v) ORDER BY scope, bucket)
+      INTO observed FROM accounting_dashboard_change_versions AS v;
+      IF observed IS DISTINCT FROM '[
+        {"scope":"ordinary:workspace","bucket":1,"revision":14},
+        {"scope":"partner:owner-a:workspace","bucket":1,"revision":24}
+      ]'::jsonb THEN
+        RAISE EXCEPTION 'Unexpected dashboard revisions after payment and installment inserts: %', observed;
+      END IF;
+      SELECT n_tup_upd INTO writes FROM pg_stat_xact_user_tables
+      WHERE relid = 'accounting_dashboard_change_versions'::regclass;
+      IF writes IS DISTINCT FROM 4 THEN
+        RAISE EXCEPTION 'Expected one revision update per owner for each insert, got %', writes;
       END IF;
     END;
     $test$;

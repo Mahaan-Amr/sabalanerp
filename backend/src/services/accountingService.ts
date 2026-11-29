@@ -3874,7 +3874,8 @@ const recheckFinancialEvidenceReviewCase = async (command: AccountingActionReque
   if (!reviewCaseId) throw new Error('شناسه پرونده بررسی الزامی است.');
   return prisma.$transaction(async tx => {
     const before = await tx.accountingContractFlag.findUnique({ where: { id: reviewCaseId } });
-    if (!before || !isFinancialEvidenceReviewCase(before)) {
+    if (!before || !isFinancialEvidenceReviewCase(before) ||
+        (command.contractId && before.contractId !== command.contractId)) {
       throw new Error('پرونده بررسی شواهد مالی پیدا نشد.');
     }
     if (before.status !== AccountingFlagStatus.OPEN) {
@@ -3882,6 +3883,14 @@ const recheckFinancialEvidenceReviewCase = async (command: AccountingActionReque
     }
     if (!before.sourceFinancialRecordId) {
       throw new Error('پیش‌فاکتور مرتبط با پرونده بررسی پیدا نشد.');
+    }
+    const source = await tx.accountingFinancialRecord.findUnique({
+      where: { id: before.sourceFinancialRecordId },
+      select: { contractId: true, kind: true, status: true, financiallyApprovedAt: true },
+    });
+    if (!source || source.contractId !== before.contractId || source.kind !== FinancialRecordKind.INVOICE_CANDIDATE ||
+        source.status === AccountingRecordStatus.VOIDED || source.financiallyApprovedAt) {
+      throw new Error('پیش‌فاکتور فعال و تأییدنشدهٔ مرتبط با پرونده بررسی پیدا نشد.');
     }
     try {
       const version = await preflightApprovedPricingAtFinancialApproval(
@@ -3891,7 +3900,7 @@ const recheckFinancialEvidenceReviewCase = async (command: AccountingActionReque
       );
       const now = new Date();
       const updated = await tx.accountingContractFlag.update({
-        where: { id: before.id },
+        where: { id: before.id, status: AccountingFlagStatus.OPEN },
         data: {
           status: AccountingFlagStatus.RESOLVED,
           resolvedBy: actor.userId,
@@ -3952,7 +3961,7 @@ const recheckFinancialEvidenceReviewCase = async (command: AccountingActionReque
         lastRecheckedAt: new Date().toISOString(),
       });
       const updated = await tx.accountingContractFlag.update({
-        where: { id: before.id },
+        where: { id: before.id, status: AccountingFlagStatus.OPEN },
         data: { evidence: nextEvidence },
       });
       await audit(tx, {

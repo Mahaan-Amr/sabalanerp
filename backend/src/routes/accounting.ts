@@ -126,6 +126,9 @@ router.use('/supply-chain', accountingSupplyChainRouter);
 router.use('/replacement', accountingReplacementRouter);
 const ACCOUNTING_PDF_DIR = path.join(process.cwd(), 'storage', 'accounting-contracts');
 
+const canManageAccountingReview = (role: string, workspacePermission?: string) =>
+  role === 'ADMIN' || workspacePermission === WORKSPACE_PERMISSIONS.ADMIN;
+
 const accountingActionFeature: Record<string, string[]> = {
   START_ACCOUNTING_VOID_CASE: [FEATURES.ACCOUNTING_RECORDS_APPROVE_VOID],
   CANCEL_ACCOUNTING_VOID_CASE: [FEATURES.ACCOUNTING_RECORDS_APPROVE_VOID],
@@ -144,6 +147,7 @@ const accountingActionFeature: Record<string, string[]> = {
   DECLINE_CORRECTION: [FEATURES.ACCOUNTING_CORRECTIONS_APPROVE],
   RESOLVE_CORRECTION: [FEATURES.ACCOUNTING_CORRECTIONS_VERIFY],
   FLAG_CONTRACT: [FEATURES.ACCOUNTING_ACTIONS_MANAGE],
+  RECHECK_FINANCIAL_EVIDENCE_REVIEW: [FEATURES.ACCOUNTING_ACTIONS_MANAGE],
   RESOLVE_CONTRACT_FLAG: [FEATURES.ACCOUNTING_ACTIONS_MANAGE],
   CANCEL_CONTRACT_FLAG: [FEATURES.ACCOUNTING_ACTIONS_MANAGE],
   VOID_ACCOUNTING_RECORD: [FEATURES.ACCOUNTING_RECORDS_APPROVE_VOID],
@@ -162,7 +166,8 @@ const getAccountingActionCapabilities = async (userId: string, role: string) => 
     })))
   ).some(({ allowed }) => allowed) && canEditWorkspace;
   const entries = await Promise.all(Object.entries(accountingActionFeature)
-    .map(async ([kind, features]) => [kind, await resolveFeatures(features)] as const));
+    .map(async ([kind, features]) => [kind, await resolveFeatures(features) &&
+      (kind !== 'RECHECK_FINANCIAL_EVIDENCE_REVIEW' || canManageAccountingReview(role, workspaceLevel))] as const));
   return Object.fromEntries([
     ...entries,
     ['RECORD_CUSTOMER_PAPER_SIGNATURE', await resolveFeatures([FEATURES.ACCOUNTING_ACTIONS_MANAGE])],
@@ -1235,6 +1240,10 @@ router.get('/contracts/:contractId', accountingContractsView, async (req: AuthRe
       ...(data as any),
       contract,
       availableActions: contract.nextBestActions,
+      financialEvidenceReviewCases: data.financialEvidenceReviewCases.map(reviewCase => ({
+        ...reviewCase,
+        canRetryReconciliation: reviewCase.canRetryReconciliation && capabilities.RECHECK_FINANCIAL_EVIDENCE_REVIEW,
+      })),
     } });
   } catch (error: any) {
     console.error('Accounting contract detail error:', error);
@@ -1999,11 +2008,7 @@ export const createAccountingActionHandler = (
         });
       }
       const requiresManagerReview = managerReviewActions.has(req.body.kind);
-      if (
-        requiresManagerReview &&
-        req.user!.role !== 'ADMIN' &&
-        (req as any).workspacePermission !== WORKSPACE_PERMISSIONS.ADMIN
-      ) {
+      if (requiresManagerReview && !canManageAccountingReview(req.user!.role, req.workspacePermission)) {
         return res.status(403).json({
           success: false,
           error: 'برای انجام این بررسی، دسترسی مدیر فضای حسابداری لازم است.'

@@ -58,7 +58,7 @@ test('quantity review presentation exposes exact witnesses and a guided source c
   assert.equal(result.kind, 'QUANTITY');
   assert.equal(result.primaryAction?.kind, 'OPEN_SALES_CONTRACT');
   assert.equal(result.primaryAction?.href, '/dashboard/sales/contracts/contract-1');
-  assert.equal(result.canRetryReconciliation, false);
+  assert.equal(result.canRetryReconciliation, true);
   assert.deepEqual(result.witnesses, [
     { source: 'OPTIMIZER_TOTAL', labelFa: 'کمیت کل optimizer', rawValue: '10.125', transformedValue: '10.125', unit: 'متر' },
     { source: 'OPTIMIZER_PRODUCTION', labelFa: 'جمع قطعات تولیدی optimizer', rawValue: '10.124', transformedValue: '10.124', unit: 'متر' },
@@ -117,6 +117,7 @@ test('only a marked successful evidence recheck can claim approval readiness', (
 
   assert.equal(result.resolutionMode, 'RECONCILED_BY_EVIDENCE_RECHECK');
   assert.equal(result.readyForFinancialApproval, true);
+  assert.equal(result.canRetryReconciliation, false);
   assert.match(result.messageFa, /به‌صورت خودکار و قطعی تطبیق یافتند/);
   assert.doesNotMatch(result.messageFa, /باید پرونده.*تعیین تکلیف/);
 });
@@ -138,7 +139,7 @@ test('technical recovery is presented as automatic and never asks the user to co
   });
 
   assert.equal(result.primaryAction, null);
-  assert.equal(result.canRetryReconciliation, false);
+  assert.equal(result.canRetryReconciliation, true);
   assert.match(result.guidance, /سامانه.*خودکار.*پشتیبانی فنی/);
   assert.doesNotMatch(result.guidance, /مشکل را.*ثبت کنید|گزارش.*کنید|ارجاع.*کنید/);
 });

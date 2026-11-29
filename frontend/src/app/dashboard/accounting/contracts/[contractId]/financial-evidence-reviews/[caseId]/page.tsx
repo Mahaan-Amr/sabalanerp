@@ -65,11 +65,12 @@ export default function FinancialEvidenceReviewPage(
   const [reviewCase, setReviewCase] = useState<ReviewCase | null>(null);
   const [contractNumber, setContractNumber] = useState('');
   const [loading, setLoading] = useState(true);
+  const [rechecking, setRechecking] = useState(false);
   const [error, setError] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (showLoading = true) => {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       setError('');
       const response = await accountingAPI.getContract(params.contractId);
       const data = response.data?.data;
@@ -94,6 +95,29 @@ export default function FinancialEvidenceReviewPage(
   useEffect(() => {
     load();
   }, [load]);
+
+  async function recheck() {
+    if (!reviewCase?.canRetryReconciliation || rechecking) return;
+    setRechecking(true);
+    setError('');
+    try {
+      const response = await accountingAPI.executeAction({
+        kind: 'RECHECK_FINANCIAL_EVIDENCE_REVIEW',
+        contractId: params.contractId,
+        reviewCaseId: reviewCase.id,
+      });
+      const result = response.data?.data;
+      await load(false);
+      if (result?.status !== 'APPLIED') {
+        setError(result?.messageFa || 'بازآزمایی شواهد انجام نشد.');
+      }
+    } catch (requestError: any) {
+      const response = requestError?.response?.data;
+      setError(response?.error || response?.message || 'بازآزمایی شواهد انجام نشد. دوباره تلاش کنید.');
+    } finally {
+      setRechecking(false);
+    }
+  }
 
   if (loading) return <ErpLoading />;
 
@@ -122,6 +146,7 @@ export default function FinancialEvidenceReviewPage(
         icon: FaArrowLeft,
         tone: 'warning' as const,
       } : null;
+  const actions = primaryAction ? [primaryAction] : [];
   return (
     <ErpPage
       eyebrow="حسابداری"
@@ -135,7 +160,15 @@ export default function FinancialEvidenceReviewPage(
       >
         <ErpSection
           title="وضعیت پرونده"
-          actions={primaryAction ? [primaryAction] : []}
+          actions={[
+            ...actions,
+            ...(reviewCase.canRetryReconciliation ? [{
+              label: rechecking ? 'در حال بازآزمایی…' : 'بازآزمایی شواهد',
+              onClick: () => void recheck(),
+              disabled: rechecking,
+              tone: 'primary' as const,
+            }] : []),
+          ]}
         >
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">

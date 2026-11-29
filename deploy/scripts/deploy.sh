@@ -653,6 +653,13 @@ run_sepidar_opening_controller() {
   verify_database_role_pin || return 1
   sepidar_stage="$1"
   sepidar_candidate_id="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_TARGET_BACKEND_IMAGE}")" || return 1
+  if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    [ "${sepidar_stage}" = activate ] || return 1
+    protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" enroll \
+      "${REPO_ROOT}" "${SEPIDAR_OPENING_EVIDENCE_DIR}" "${sepidar_candidate_id}" \
+      "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" "${SEPIDAR_OPENING_QUALIFICATION_SHA256}"
+    return $?
+  fi
   protected_compose_config | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" input \
     "${SEPIDAR_OPENING_APPROVER_SHA256}" "${SEPIDAR_OPENING_QUALIFICATION_SHA256}" \
     "${sepidar_candidate_id}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" "${SEPIDAR_OPENING_SCOPE}" \
@@ -1191,6 +1198,11 @@ recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
+  if [ "${SESSION_PREPARED}" -eq 1 ] && ! node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" retire "${REPO_ROOT}"; then
+    echo 'The original Sepidar controller login has not been proven retired. Protected recovery is retained.' >&2
+    cleanup_locks
+    exit "${exit_code}"
+  fi
 
   if [ "${SESSION_PREPARED}" -eq 0 ]; then
     if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
@@ -1477,6 +1489,7 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
+node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" retire "${REPO_ROOT}" || exit 1
 if [ -e "${SYSTEM_RECOVERY_BACKUP_INTENT}" ] || [ -L "${SYSTEM_RECOVERY_BACKUP_INTENT}" ]; then
   echo 'An unresolved System Recovery backup owns the protected boundary. Preserve its intent and journal for controlled recovery.' >&2
   exit 1
@@ -1945,7 +1958,8 @@ if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}${SEPIDAR_OPENING_AUTHORITY_DIR}${SEPIDA
   [ "${DEPLOYMENT_MODE}" = release ] && [ "${BOOTSTRAP}" -eq 0 ] && [ "${CAPTURE_ONLY}" -eq 0 ] \
     && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ] && [ "${OFFLINE_CLAMAV_INCIDENT}" -eq 0 ] \
     && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ] && [ -z "${ALLOCATION_EVIDENCE_DIR}" ] \
-    && [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ] && [ -n "${SEPIDAR_OPENING_AUTHORITY_DIR}" ] \
+    && [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ] \
+    && { [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ] || [ -n "${SEPIDAR_OPENING_AUTHORITY_DIR}" ]; } \
     && [ "${SEPIDAR_OPENING_EVIDENCE_DIR}" != "${SEPIDAR_OPENING_AUTHORITY_DIR}" ] || {
       echo 'Sepidar opening requires its own ordinary protected release and private evidence and authority directories.' >&2
       exit 1
@@ -1953,6 +1967,10 @@ if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}${SEPIDAR_OPENING_AUTHORITY_DIR}${SEPIDA
   sepidar_opening_network="$(protected_compose_config | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" preflight \
     "${SEPIDAR_OPENING_EVIDENCE_DIR}" "${SEPIDAR_OPENING_AUTHORITY_DIR}" \
     "${SEPIDAR_OPENING_APPROVER_SHA256}" "${SEPIDAR_OPENING_QUALIFICATION_SHA256}" "${SEPIDAR_OPENING_SCOPE}")" || exit 1
+  if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-party-effective-date-release.mjs" preflight \
+      "$(realpath -- "${DEPLOYMENT_SECRET_DIR}")/sepidar-party-date-evidence" "${SEPIDAR_OPENING_EVIDENCE_DIR}" || exit 1
+  fi
 fi
 
 if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
@@ -2300,6 +2318,9 @@ if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ]; then
   assert_qa_remote_checkpoint_mount || exit 1
   control heartbeat || exit 1
   if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    date_receipt="$(run_original_owned_with_heartbeat run_backend node \
+      /app/operations/deploy/scripts/sepidar-party-effective-date-release.mjs apply)" || exit 1
+    [ "${date_receipt}" = 6f239f8a48343eead8986a90b616cec093520d9bf43d7f7c125be7a4d1c46cb3 ] || exit 1
     admission="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
     sepidar_opening_receipt="$(printf '%s\n' "${admission}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" \
       publish-accounting-admission "${SEPIDAR_OPENING_EVIDENCE_DIR}")" || exit 1

@@ -254,12 +254,13 @@ const main = async () => {
   await fs.promises.writeFile(reportPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   await fs.promises.writeFile(coordinationPath, serialized, { encoding: 'utf8', mode: 0o600 });
   if (releaseMode) {
-    // The role owner needs its transaction receipt even after gates have run, including failed gates before rollback.
+    // Preserve protected mutation receipts after passing or failing release gates.
     const written = await prisma.$executeRaw`
       UPDATE public.deployment_operations
-      SET "reportJson" = CASE WHEN "reportJson" ? 'firstRoleCutoverAcl' THEN
+      SET "reportJson" = (CASE WHEN "reportJson" ? 'firstRoleCutoverAcl' THEN
         CAST(${JSON.stringify(report)} AS jsonb) || jsonb_build_object('firstRoleCutoverAcl', "reportJson"->'firstRoleCutoverAcl')
-        ELSE CAST(${JSON.stringify(report)} AS jsonb) END
+        ELSE CAST(${JSON.stringify(report)} AS jsonb) END) || (CASE WHEN "reportJson" ? 'sepidarPartyEffectiveDates' THEN
+          jsonb_build_object('sepidarPartyEffectiveDates', "reportJson"->'sepidarPartyEffectiveDates') ELSE '{}'::jsonb END)
       WHERE id = ${deploymentId} AND (
         NOT COALESCE("reportJson" ? 'firstRoleCutoverAcl', false) OR (
           "activeKey" = 'production' AND phase = 'RELEASE_STARTED'

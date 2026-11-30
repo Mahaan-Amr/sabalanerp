@@ -101,6 +101,7 @@ export type InvoiceSource = {
   grossAmount: string;
   discountAmount: string;
   netAmount: string;
+  areaCorrection?: { basisHash: string; widthCm: string; reason: string };
   print?: {
     contacts: DispatchContractContact[];
     rows: Record<string, DispatchProductPrintRow[]>;

@@ -1441,6 +1441,8 @@ export const logisticsAPI = {
   cancelLoading: (id: string, reason: string, expectedDocumentIds?: string[]) =>
     api.post(`/logistics/loadings/${encodeURIComponent(id)}/cancel`, { reason, expectedDocumentIds }),
   createCorrection: (id: string, data: any) => api.post(`/logistics/loadings/${id}/corrections`, data),
+  correctMeasurement: (id: string, data: { productRowId: string; expectedQuantity: string; reason: string }) =>
+    api.post(`/logistics/loadings/${encodeURIComponent(id)}/measurement-corrections`, data),
   getDrivers: (params?: any) => api.get('/logistics/drivers', { params }),
   selectLoadingTransport: (loadingId: string, mode: 'PERSONAL' | 'DRIVERS', expected?: unknown) =>
     api.put(`/logistics/loadings/${encodeURIComponent(loadingId)}/transport`, { mode, expected }),

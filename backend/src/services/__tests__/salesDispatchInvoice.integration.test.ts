@@ -758,6 +758,55 @@ async function run() {
           "after-posted-correction",
         );
         assert.notEqual(correctedInvoice.number, replacement.number);
+        const afterExitReason = 'مقدار فاکتور پس از خروج نیاز به اصلاح دارد';
+        await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /همه راننده/);
+        await tx.$executeRawUnsafe("SAVEPOINT invoice_after_exit");
+        const finalWaybills = await tx.accountingDispatchWaybill.findMany({
+          where: { candidateId: { in: candidates } },
+          include: { candidate: { include: { allocationRevision: { include: { queueTurn: true } } } } },
+        });
+        for (const [index, finalWaybill] of finalWaybills.entries()) {
+          const revision = finalWaybill.candidate.allocationRevision;
+          const driverId = revision.queueTurn.externalDriverId!;
+          const session = await tx.dispatchConfirmationSession.create({ data: {
+            waybillId: finalWaybill.id, method: 'EXTERNAL_OTP_GUARD', driverSource: 'EXTERNAL', driverId,
+            accountingActorId: actor.id, waybillIntegrityHash: finalWaybill.integrityHash,
+            workstationId: 'invoice-qa', expiresAt: new Date(), status: 'CONFIRMED',
+          } });
+          const authorization = await tx.dispatchExitAuthorization.create({ data: {
+            waybillId: finalWaybill.id, sessionId: session.id, status: 'CONSUMED', method: 'EXTERNAL_OTP_GUARD',
+            driverSource: 'EXTERNAL', driverId, waybillIntegrityHash: finalWaybill.integrityHash,
+            evidenceSnapshot: {}, integrityHash: randomUUID(), validUntil: new Date(),
+          } });
+          await tx.guardPhysicalExit.create({ data: {
+            authorizationId: authorization.id, waybillId: finalWaybill.id,
+            queueTurnId: revision.queueTurnId, allocationRevisionId: revision.id,
+            occurredAt: new Date(), recordedBy: actor.id, snapshot: {}, integrityHash: randomUUID(),
+          } });
+          if (index === 0) {
+            await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /همه راننده/);
+          }
+        }
+        assert.equal((await service.list(ctx, loading.id)).canVoidAfterExit, true);
+        await assert.rejects(service.voidAfterExit({ ...ctx, workspace: 'logistics' },
+          loading.id, correctedInvoice.id, afterExitReason, null),
+        error => error instanceof SalesInvoiceError && error.status === 403);
+        await assert.rejects(service.void(ctx, loading.id, correctedInvoice.id, afterExitReason), /گردش اصلاح ارسال/);
+        await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, '1'), /فاکتور مشتری تغییر کرده/);
+        const voidReceipt = await service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null);
+        assert.deepEqual(await service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), voidReceipt);
+        const voidAudits = await tx.dispatchLifecycleAudit.findMany({
+          where: { aggregateType: 'SALES_DISPATCH_INVOICE', aggregateId: correctedInvoice.id, eventType: 'VOIDED' },
+          select: { payload: true },
+        });
+        assert.equal(voidAudits.length, 1);
+        assert.deepEqual((voidAudits[0].payload as { afterExit?: unknown }).afterExit, { customerInvoiceNumber: null });
+        const postExitState = await service.list(ctx, loading.id);
+        assert.equal(postExitState.invoices[0].status, 'VOIDED');
+        assert.equal(postExitState.replacementNeedsCorrection, true);
+        await assert.rejects(service.issue(ctx, loading.id, 'needs-correction'), /مبنای مالی فاکتور/);
+        assert.equal(await tx.guardPhysicalExit.count({ where: { waybillId: { in: finalWaybills.map(row => row.id) } } }), 2);
+        await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT invoice_after_exit");
         assert.equal(
           await tx.accountingFinancialRecord.count(),
           financialCount,

@@ -107,6 +107,7 @@ import {
   listContractLifecycleRequests,
 } from '../services/contractLifecycleService';
 import { requestAccountingSalesContractCorrection } from '../services/salesContractCorrectionDuty';
+import { canAccessSharedCrossWorkspaceDuty } from '../services/crossWorkspaceDutyModule';
 import { getEffectiveUserAccess } from '../services/effectiveAccessService';
 import { PartnerAccountingCommandError, PartnerAccountingTechnicalError } from '../services/partnerSales/accounting/errors';
 import { readPartnerSnapshot } from '../services/partnerSales/authorization/readSnapshot';
@@ -1378,9 +1379,28 @@ router.get('/contracts/:contractId', accountingContractsView, async (req: AuthRe
       getAccountingActionCapabilities(req.user!.id, req.user!.role),
     ]);
     const contract = projectAccountingActions((data as any).contract, capabilities);
+    const correction = data.correctionRequests.find(request =>
+      request.id === data.replacementWorkflow?.correctionRequestId && request.requestIdempotencyKey);
+    const verificationDuty = correction && data.replacementWorkflow?.canResolve
+      ? await prisma.crossWorkspaceDuty.findFirst({
+        where: {
+          sourceType: 'SALES_CONTRACT_CORRECTION',
+          sourceId: correction.id,
+          sourceActionCode: 'ACCOUNTING_VERIFY_CONTRACT_CORRECTION',
+          sourceVersion: correction.dutySourceVersion,
+          status: 'OPEN',
+        },
+        select: { id: true, sourceVersion: true, envelopeVersion: true },
+      })
+      : null;
+    const correctionVerification = verificationDuty && await canAccessSharedCrossWorkspaceDuty(prisma, {
+      dutyId: verificationDuty.id,
+      actorUserId: req.user!.id,
+    }) ? { correctionRequestId: correction!.id, duty: verificationDuty } : null;
     res.json({ success: true, data: {
       ...(data as any),
       contract,
+      correctionVerification,
       availableActions: contract.nextBestActions,
       financialEvidenceReviewCases: data.financialEvidenceReviewCases.map(reviewCase => ({
         ...reviewCase,

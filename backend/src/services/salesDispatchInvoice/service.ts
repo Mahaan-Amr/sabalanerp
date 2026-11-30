@@ -17,10 +17,11 @@ import { classifyLoadingDocumentPart } from "../loadingDocumentIssuance";
 import { isRetryableDispatchTransactionError, readLegacyLoadingRecovery } from "../dispatchAllocation";
 import {
   bytesHash,
-  readInvoiceSource,
+  readInvoiceSource as readFrozenInvoiceSource,
   readIssuedInvoicePrint,
   SalesInvoiceError,
   invoiceSourceHash,
+  type InvoiceSource,
 } from "./source";
 import { renderSalesInvoicePdf, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
 import { resendBuyerInvoiceCodeByInvoice } from "./buyerConfirmation";
@@ -35,6 +36,42 @@ export type InvoiceContext = {
 };
 type LoadingIssueCommand = { id: string; fingerprint: string };
 type InvoiceReceipt = { id: string; number: string };
+type AreaReplacement = { invoiceId: string; widthCm: string; reason: string };
+const InvoiceDecimal = Prisma.Decimal.clone({ precision: 100 });
+
+export function correctInvoiceArea(source: InvoiceSource, correction: NonNullable<InvoiceSource['areaCorrection']>): InvoiceSource {
+  const line = source.lines[0];
+  if (source.lines.length !== 1 || line.unit !== 'squareMeter' || invoiceSourceHash(source) !== correction.basisHash) {
+    throw new SalesInvoiceError('مبنای مصوب این فاکتور با اصلاحیه مطابقت ندارد.', 409);
+  }
+  const length = new InvoiceDecimal(line.quantity);
+  const width = new InvoiceDecimal(correction.widthCm).div(100);
+  const area = length.mul(width);
+  if (!area.isPositive() || !area.lt(length)) {
+    throw new SalesInvoiceError('مساحت اصلاح‌شده باید مثبت و کمتر از مساحت فاکتور قبلی باشد.', 400);
+  }
+  const gross = new InvoiceDecimal(line.grossAmount).mul(width).toDecimalPlaces(12);
+  const discount = new InvoiceDecimal(line.discountAmount).mul(width).toDecimalPlaces(12);
+  const totals = { grossAmount: gross.toFixed(12), discountAmount: discount.toFixed(12), netAmount: gross.minus(discount).toFixed(12) };
+  const print = source.print && { contacts: source.print.contacts, rows: {}, contractedGross: {} };
+  return { ...source, ...totals, print, areaCorrection: correction,
+    lines: [{ ...line, ...totals, quantity: area.toFixed(), width: width.toFixed(),
+      details: [...line.details, `مساحت از طول ${length.toFixed()} متر و عرض ${correction.widthCm} سانتی‌متر محاسبه شد`] }] };
+}
+
+async function readInvoiceSource(tx: Prisma.TransactionClient, loadingId: string, includePrint = false) {
+  const source = await readFrozenInvoiceSource(tx, loadingId, includePrint);
+  const last = await tx.salesDispatchInvoice.findFirst({
+    where: { loadingId }, orderBy: { number: 'desc' }, select: { snapshot: true, sourceHash: true },
+  });
+  const snapshot = last?.snapshot as unknown as IssuedInvoiceSnapshot | undefined;
+  if (!snapshot?.areaCorrection) return source;
+  const { number, issuedAt, replacesNumber, pdfLayoutVersion, documentStatus, ...issuedSource } = snapshot;
+  if (invoiceSourceHash(issuedSource) !== last?.sourceHash) {
+    throw new SalesInvoiceError('شاهد فاکتور اصلاح‌شده معتبر نیست.', 409);
+  }
+  return correctInvoiceArea(source, snapshot.areaCorrection);
+}
 const loadingIssueAction = "ISSUE_LOADING_DOCUMENTS";
 const loadingIssueKey = (actorId: string, id: string) => `loading-issue:${actorId}:${id}`;
 
@@ -143,7 +180,35 @@ async function authorize(
     ).allowed
   )
     throw new SalesInvoiceError("دسترسی مجاز نیست.", 403);
+  return actor.role;
 }
+
+function allDriversExited(revisions: readonly {
+  queueTurnId: string;
+  sealedAt: Date | null;
+  physicalExit: { id: string } | null;
+  manualOutageExit: { status: string } | null;
+}[]) {
+  // Routes read newest revisions first for each turn.
+  const latest = new Map<string, (typeof revisions)[number]>();
+  for (const revision of revisions) if (!latest.has(revision.queueTurnId)) latest.set(revision.queueTurnId, revision);
+  return latest.size > 0 && [...latest.values()].every(revision =>
+    revision.sealedAt && (revision.physicalExit || revision.manualOutageExit?.status === 'REGISTERED'));
+}
+
+const unchangedAfterExit = 'پیش از صدور جایگزین، مبنای مالی فاکتور پس از خروج را اصلاح کنید.';
+async function wasAdministrativelyVoidedAfterExit(
+  tx: Prisma.TransactionClient, invoice: { id: string; sourceHash: string; voidedAt: Date | null } | undefined | null,
+  currentHash: string | null,
+) {
+  if (!invoice?.voidedAt || invoice.sourceHash !== currentHash) return false;
+  const audit = await tx.dispatchLifecycleAudit.findFirst({
+    where: { aggregateType: 'SALES_DISPATCH_INVOICE', aggregateId: invoice.id, eventType: 'VOIDED' },
+    select: { payload: true },
+  });
+  return Boolean((audit?.payload as { afterExit?: unknown } | undefined)?.afterExit);
+}
+
 export async function voidSalesInvoiceInTransaction(
   tx: Prisma.TransactionClient, ctx: InvoiceContext, loadingId: string, id: string | null,
   reason: string, requireCurrent = false, onlyIfInvalidated = false,
@@ -243,7 +308,7 @@ export function createSalesInvoiceService(
       }),
     list: async (ctx: InvoiceContext, loadingId: string) =>
       transaction(db, async (tx) => {
-        await authorize(tx, ctx, loadingId);
+        const role = await authorize(tx, ctx, loadingId);
         const rows = await tx.salesDispatchInvoice.findMany({
           where: { loadingId },
           orderBy: { number: "desc" },
@@ -255,24 +320,31 @@ export function createSalesInvoiceService(
             voidedAt: true,
             voidReason: true,
             replacesId: true,
+            partnerCustomerInvoice: { select: { number: true } },
             buyerConfirmation: { select: {
               decidedAt: true, discrepancy: true, linkExpiresAt: true,
               initialSmsIntent: { select: { status: true } },
             } },
           },
         });
-        let hash: string | null = null,
+        let source: InvoiceSource | undefined, hash: string | null = null,
           reason: string | null = null;
         try {
-          hash = invoiceSourceHash(await readInvoiceSource(tx, loadingId));
+          source = await readInvoiceSource(tx, loadingId);
+          hash = invoiceSourceHash(source);
         } catch (error) {
           if (!(error instanceof SalesInvoiceError)) throw error;
           reason = error.message;
         }
+        const replacementNeedsCorrection = await wasAdministrativelyVoidedAfterExit(tx, rows[0], hash);
+        if (replacementNeedsCorrection) {
+          reason = unchangedAfterExit;
+        }
         const [revisions, cutover] = await Promise.all([
           tx.logisticsAllocationRevision.findMany({ where: { loadingId },
             orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
-            include: { candidate: { include: { waybills: { include: {
+            include: { physicalExit: { select: { id: true } }, manualOutageExit: { select: { status: true } },
+              candidate: { include: { waybills: { include: {
               documentArtifacts: { select: { kind: true } }, legacyReconstruction: { select: { id: true } },
             } } } } } } ),
           tx.shipmentStatementCutover.findUnique({ where: { id: 'customer-shipment-statements' }, select: { cutoverAt: true } }),
@@ -283,19 +355,30 @@ export function createSalesInvoiceService(
           const legacy = revision.sourceKind === 'SALES_CONTRACT' && (!cutover.cutoverAt || !isPostCutoverFinalization(revision.finalizedAt, cutover.cutoverAt));
           return classifyLoadingDocumentPart(revision, true, legacy).state === 'COMPLETE';
         }));
-        const recovery = ctx.workspace === 'accounting' && cutover && latest.size === 1 &&
+        const recovery = !replacementNeedsCorrection && ctx.workspace === 'accounting' && cutover && latest.size === 1 &&
           rows.length && rows.every(row => row.voidedAt) && !documentsComplete
           ? await readLegacyLoadingRecovery(tx, loadingId, cutover.cutoverAt) : null;
         return {
-          ready: Boolean(hash),
+          ready: Boolean(hash) && !replacementNeedsCorrection,
+          replacementNeedsCorrection,
+          areaReplacement: replacementNeedsCorrection && ctx.workspace === 'accounting' &&
+            (role === 'ADMIN' || role === 'MANAGER') && allDriversExited(revisions) &&
+            source?.lines.length === 1 && source.lines[0].unit === 'squareMeter' && !source.areaCorrection
+            ? { invoiceId: rows[0].id, number: rows[0].number.toString(), length: source.lines[0].quantity }
+            : null,
+          canVoidAfterExit: ctx.workspace === 'accounting' &&
+            (role === 'ADMIN' || role === 'MANAGER') && allDriversExited(revisions),
           documentsComplete,
           blockedReason: reason,
           recovery: recovery ? {
             waybillId: recovery.waybill.id, waybillNumber: recovery.waybill.number.toString(),
             invoiceId: recovery.invoice.id, invoiceNumber: recovery.invoice.number.toString(),
           } : null,
-          invoices: rows.map(({ buyerConfirmation, ...row }) => ({
+          invoices: rows.map(({ buyerConfirmation, partnerCustomerInvoice, ...row }) => ({
             ...row,
+            ...(ctx.workspace === 'accounting' && {
+              customerInvoiceNumber: partnerCustomerInvoice?.number.toString() ?? null,
+            }),
             ...(ctx.workspace === "accounting" && buyerConfirmation ? { buyerConfirmation: {
               decidedAt: buyerConfirmation.decidedAt,
               discrepancy: buyerConfirmation.discrepancy,
@@ -322,11 +405,19 @@ export function createSalesInvoiceService(
           throw new SalesInvoiceError('در این لحظه امکان ارسال دوبارهٔ کد خریدار وجود ندارد.', 409);
         }
       }),
-    issue: async (ctx: InvoiceContext, loadingId: string, requestKey: string, command?: LoadingIssueCommand) =>
+    issue: async (ctx: InvoiceContext, loadingId: string, requestKey: string, command?: LoadingIssueCommand,
+      replacement?: AreaReplacement) =>
       transaction(db, async (tx) => {
         if (!requestKey?.trim() || requestKey.length > 200)
           throw new SalesInvoiceError("شناسه درخواست صدور معتبر نیست.", 400);
-        await authorize(tx, ctx, loadingId, true);
+        const role = await authorize(tx, ctx, loadingId, true);
+        if (replacement) {
+          if (ctx.workspace !== 'accounting' || (role !== 'ADMIN' && role !== 'MANAGER'))
+            throw new SalesInvoiceError('صدور جایگزین اصلاحی به مجوز مدیر یا ادمین حسابداری نیاز دارد.', 403);
+          if (typeof replacement.widthCm !== 'string' || !/^\d{1,2}(?:\.\d{1,6})?$/.test(replacement.widthCm) ||
+              typeof replacement.reason !== 'string' || replacement.reason.trim().length < 3 || replacement.reason.length > 2000)
+            throw new SalesInvoiceError('عرض سنگ به سانتی‌متر و دلیل اصلاح را بررسی کنید.', 400);
+        }
         await assertCanonicalDispatchCommandAllowed(tx);
         await lock(tx, loadingId);
         if (command) {
@@ -422,13 +513,22 @@ export function createSalesInvoiceService(
         const replay = await tx.salesDispatchInvoice.findUnique({
           where: { loadingId_requestKey: { loadingId, requestKey } },
         });
-        if (replay) return finish({ id: replay.id, number: replay.number.toString() });
-        const source = await readInvoiceSource(tx, loadingId, true),
-          hash = invoiceSourceHash(source);
+        if (replay) {
+          if (replacement) {
+            const correction = (replay.snapshot as unknown as IssuedInvoiceSnapshot).areaCorrection;
+            if (replay.replacesId !== replacement.invoiceId || correction?.widthCm !== replacement.widthCm ||
+                correction.reason !== replacement.reason.trim())
+              throw new SalesInvoiceError('شناسه صدور به درخواست دیگری تعلق دارد.', 409);
+          }
+          return finish({ id: replay.id, number: replay.number.toString() });
+        }
+        let source = await readInvoiceSource(tx, loadingId, true);
+        let hash = invoiceSourceHash(source);
         const active = await tx.salesDispatchInvoice.findFirst({
           where: { loadingId, voidedAt: null },
         });
         if (active) {
+          if (replacement) throw new SalesInvoiceError('برای این بارگیری فاکتور فعال وجود دارد.', 409);
           if (active.sourceHash !== hash)
             throw new SalesInvoiceError(
               "ابتدا فاکتور قبلی را با دلیل معتبر باطل کنید.",
@@ -443,6 +543,15 @@ export function createSalesInvoiceService(
           where: { loadingId },
           orderBy: { number: "desc" },
         });
+        const needsCorrection = await wasAdministrativelyVoidedAfterExit(tx, predecessor, hash);
+        if (replacement) {
+          if (!needsCorrection || predecessor?.id !== replacement.invoiceId || source.areaCorrection)
+            throw new SalesInvoiceError('فاکتور قبلی برای این اصلاح آماده نیست. صفحه را تازه کنید.', 409);
+          source = correctInvoiceArea(source, { basisHash: hash, widthCm: replacement.widthCm, reason: replacement.reason.trim() });
+          hash = invoiceSourceHash(source);
+        } else if (needsCorrection) {
+          throw new SalesInvoiceError(unchangedAfterExit);
+        }
         const [{ number }] = await tx.$queryRaw<
           Array<{ number: bigint }>
         >`SELECT nextval('sales_dispatch_invoice_number_seq') AS number`;
@@ -496,6 +605,40 @@ export function createSalesInvoiceService(
       transaction(db, async (tx) => {
         return (await voidSalesInvoiceInTransaction(tx, ctx, loadingId, id, reason, false, onlyIfInvalidated))!;
       }),
+    voidAfterExit: async (ctx: InvoiceContext, loadingId: string, id: string, reason: unknown, customerInvoiceNumber: unknown) =>
+      transaction(db, async tx => {
+        if (typeof reason !== 'string' || reason.trim().length < 3 || reason.trim().length > 2000 ||
+            !(customerInvoiceNumber === null || typeof customerInvoiceNumber === 'string' && /^\d{1,19}$/.test(customerInvoiceNumber))) {
+          throw new SalesInvoiceError('دلیل ابطال و فاکتورهای مرتبط را بررسی کنید.', 400);
+        }
+        const role = await authorize(tx, ctx, loadingId, true);
+        if (ctx.workspace !== 'accounting' || (role !== 'ADMIN' && role !== 'MANAGER')) {
+          throw new SalesInvoiceError('ابطال مدیریتی پس از خروج به دسترسی مدیر یا ادمین حسابداری نیاز دارد.', 403);
+        }
+        await lock(tx, loadingId);
+        const invoice = await tx.salesDispatchInvoice.findFirst({
+          where: { id, loadingId },
+          include: { partnerCustomerInvoice: { select: { number: true } } },
+        });
+        if (!invoice) throw new SalesInvoiceError('فاکتور پیدا نشد.', 404);
+        if ((invoice.partnerCustomerInvoice?.number.toString() ?? null) !== customerInvoiceNumber) {
+          throw new SalesInvoiceError('فاکتور مشتری تغییر کرده است. صفحه را به‌روز کنید و دوباره تأیید کنید.', 409);
+        }
+        if (invoice.voidedAt) return { id: invoice.id };
+        const revisions = await tx.logisticsAllocationRevision.findMany({
+          where: { loadingId },
+          orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
+          select: { queueTurnId: true, sealedAt: true,
+            physicalExit: { select: { id: true } }, manualOutageExit: { select: { status: true } } },
+        });
+        if (!allDriversExited(revisions)) {
+          throw new SalesInvoiceError('برای ابطال مدیریتی پس از خروج، خروج همه راننده‌های بارگیری باید ثبت شده باشد.', 409);
+        }
+        await persistInvoiceVoid(tx, invoice, {
+          actorId: ctx.actorId, reason: reason.trim(), afterExit: { customerInvoiceNumber },
+        });
+        return { id: invoice.id };
+      }),
     download: async (ctx: InvoiceContext, loadingId: string, id: string, requireCurrent = false, original = false) =>
       transaction(db, async (tx) => {
         await authorize(tx, ctx, loadingId);
@@ -526,7 +669,8 @@ export function createSalesInvoiceService(
         if (invoiceSourceHash(issuedSource) !== invoice.sourceHash)
           throw new SalesInvoiceError('نسخه ذخیره‌شده فاکتور با شاهد صدور مطابقت ندارد.');
         const refreshTemplate = !original && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion;
-        const print = refreshTemplate ? (await readIssuedInvoicePrint(tx, snapshot)) ?? snapshot.print : snapshot.print;
+        const print = refreshTemplate && !snapshot.areaCorrection
+          ? (await readIssuedInvoicePrint(tx, snapshot)) ?? snapshot.print : snapshot.print;
         const bytes = original ? invoice.pdf : reason || refreshTemplate
           ? await render({ ...snapshot, print, pdfLayoutVersion: salesInvoicePdfLayoutVersion,
             documentStatus: invoice.voidedAt ? "VOIDED" : reason ? "INVALIDATED" : undefined }, reason ?? undefined)

@@ -15,10 +15,12 @@ import { GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCur
 import { cancelFinalizedOrdinaryLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { allocateLoadingNumber } from '../services/logisticsLoadingNumber';
-import { createPartnerCaseLoading, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, savePartnerLoadingWizardDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
+import { correctExitedLoadingMeasurement, createPartnerCaseLoading, isMeasurementManager, readExitedMeasurementRows, readLoadingMeasurementCorrections, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, savePartnerLoadingWizardDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
 import { randomUUID } from 'node:crypto';
 import { partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
-import { ordinaryLoadingEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
+import { ordinaryContractDispatchEligible, ordinaryLoadingEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
+import { readAccountingDispatchContinuity } from '../services/accountingDispatchContinuity';
+import { isCommerciallyFinal, commercialDeadlinePassed } from '../services/ordinaryContractLifecycle';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
 import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
@@ -288,17 +290,20 @@ const getProjectContracts = async (projectId: string, customerId: string) => {
 
   if (!contracts.length) return [];
 
-  const approvedRecords = await prisma.accountingFinancialRecord.findMany({
-    where: {
-      contractId: { in: contracts.map((contract) => contract.id) },
-      financiallyApprovedAt: { not: null }
-    },
-    select: { contractId: true }
-  });
-  const financiallyApprovedContractIds = new Set(approvedRecords.map((record) => record.contractId).filter(Boolean));
-
-  const eligible = await Promise.all(contracts.map(async contract => ((!contract.partnerKind && !contract.partnerCaseId) || financiallyApprovedContractIds.has(contract.id))
-    && await ordinaryLoadingEligible(prisma, contract)));
+  const mode = await readAccountingDispatchContinuity(prisma);
+  const records = mode.activatedAt && contracts.every(contract => !contract.partnerKind)
+    ? []
+    : await prisma.accountingFinancialRecord.findMany({
+      where: { contractId: { in: contracts.map(contract => contract.id) }, status: { not: 'VOIDED' }, voidedAt: null },
+      select: { contractId: true, financiallyApprovedAt: true },
+    });
+  const recordedContractIds = new Set(records.map(record => record.contractId));
+  const approvedContractIds = new Set(records.filter(record => record.financiallyApprovedAt).map(record => record.contractId));
+  const eligible = await Promise.all(contracts.map(async contract => {
+    if (contract.partnerKind && !approvedContractIds.has(contract.id)) return false;
+    if (mode.activatedAt) return isCommerciallyFinal(contract) && !commercialDeadlinePassed(contract);
+    return recordedContractIds.has(contract.id) && await ordinaryContractDispatchEligible(prisma, contract);
+  }));
   return contracts.filter((_contract, index) => eligible[index]);
 };
 
@@ -1191,14 +1196,51 @@ router.post('/loadings', canEdit, canCreateLoadings, [
 router.get('/loadings/:id', canView, canViewLoadings, async (req: any, res: Response) => {
   try {
     const owner = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id }, select: { sourceKind: true } });
-    if (owner?.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await readPartnerCaseLoading(prisma, {
-      loadingId: req.params.id, actorId: req.user.id, correlationId: req.get('X-Correlation-Id') || randomUUID() }));
+    const measurementDetails = async (status: string) => {
+      if (status !== 'FINALIZED') return {};
+      const [measurementCorrections, candidates] = await Promise.all([
+        readLoadingMeasurementCorrections(prisma, req.params.id),
+        isMeasurementManager(req.user.role) ? readExitedMeasurementRows(prisma, req.params.id) : null,
+      ]);
+      return { measurementCorrections, measurementCorrectableRows: candidates
+        ? [...candidates].filter(([, row]) => row.eligible && row.quantity.gt(0)).map(([id]) => id) : [] };
+    };
+    if (owner?.sourceKind === 'PARTNER_CASE') {
+      const result = await readPartnerCaseLoading(prisma, {
+        loadingId: req.params.id, actorId: req.user.id, correlationId: req.get('X-Correlation-Id') || randomUUID(),
+      });
+      if (!result.ok) return respondPartnerLoading(res, result);
+      return respondPartnerLoading(res, { ok: true, value: { ...result.value, ...await measurementDetails(result.value.status) } });
+    }
     const loading = await loadLoading(req.params.id);
     if (!loading) return res.status(404).json({ success: false, error: 'Loading not found' });
-    res.json({ success: true, data: loading });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, data: { ...loading, ...await measurementDetails(loading.status) } });
   } catch (error) {
     console.error('Get loading error:', error);
     res.status(500).json({ success: false, error: 'Server error' });
+  }
+});
+
+router.post('/loadings/:id/measurement-corrections', canEdit, canCreateCorrections, async (req: any, res: Response) => {
+  try {
+    return respondPartnerLoading(res, await correctExitedLoadingMeasurement(prisma, {
+      loadingId: req.params.id,
+      actorId: req.user.id,
+      correlationId: req.get('X-Correlation-Id') || randomUUID(),
+      productRowId: req.body?.productRowId,
+      expectedQuantity: req.body?.expectedQuantity,
+      reason: req.body?.reason,
+    }));
+  } catch (error) {
+    if (error instanceof DispatchAllocationValidationError) {
+      return res.status(400).json({ success: false, error: error.message });
+    }
+    if (error instanceof DispatchAllocationConflictError) {
+      return res.status(409).json({ success: false, error: error.message });
+    }
+    console.error('Loading measurement correction failed:', error);
+    return res.status(500).json({ success: false, error: 'اصلاح واحد بارگیری ثبت نشد.' });
   }
 });
 

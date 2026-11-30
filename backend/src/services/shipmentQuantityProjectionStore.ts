@@ -1,3 +1,8 @@
+import { parseCanonicalProductGraph, projectCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
+import {
+  canonicalOptimizerDerivedLengthWitness, optimizerQuantityPolicyProvenanceFromAudit,
+  reconcileOptimizerDerivedLongitudinalQuantity,
+} from './optimizerDerivedQuantityEvidence';
 import { exactQuantityText, ExactQuantityDecimal } from './exactQuantity';
 import { createHash } from 'node:crypto';
 import { Prisma, PrismaClient, type ShipmentQuantityEvidence as PersistedShipmentQuantityEvidence } from '@prisma/client';
@@ -317,10 +322,11 @@ const buildContractRowQuantityEvidence = (
   item: { id: string; productRowId: string | null; productId: string; productType: string | null; quantity: Prisma.Decimal },
   policy: ContractQuantityEvidencePolicy,
   approvedPricingRow?: { id: string; contractedQuantity: Prisma.Decimal; unit: string } | null,
+  resolveCommercialMeters?: (snapshot: Record<string, unknown>) => string,
 ): Omit<ShipmentQuantityEvidence, 'id'> => {
   const resolution = resolveContractProductSnapshot(contract.contractData, { productRowId: item.productRowId, productId: item.productId });
   const snapshot = resolution.snapshot || {};
-  const unit = approvedPricingRow?.unit || inferUnit(item, snapshot);
+  const unit = approvedPricingRow?.unit || (resolveCommercialMeters ? 'meter' : inferUnit(item, snapshot));
   const common = {
     contractId: contract.id, contractItemId: item.id, productRowId: item.productRowId || `missing:${item.id}`, unit,
     effectiveAt: policy.effectiveAt, recordedAt: policy.recordedAt, sourceId: policy.sourceId, sourceVersion: policy.sourceVersion,
@@ -331,7 +337,7 @@ const buildContractRowQuantityEvidence = (
       ...common, kind: 'CONTRACTED_SET' as const,
       quantity: approvedPricingRow
         ? exactShipmentQuantity(approvedPricingRow.contractedQuantity)
-        : deriveContractedQuantity(item, snapshot, unit),
+        : resolveCommercialMeters?.(snapshot) ?? deriveContractedQuantity(item, snapshot, unit),
       sourceType: 'FINANCIALLY_APPROVED_CONTRACT_QUANTITY_VERSION',
       metadata: {
         ...policy.successMetadata,
@@ -458,6 +464,45 @@ export const captureFinanciallyApprovedContractQuantityVersions = async (prisma:
   return versions.length;
 };
 
+/** Only needed for unapproved optimizer rows. The financial path already has sealed quantity evidence. */
+async function readCommercialOptimizerMeters(tx: Prisma.TransactionClient, contractId: string, contractData: unknown) {
+  const [state, deliveries] = await Promise.all([
+    tx.salesContractProductGraphState.findUnique({ where: { contractId } }),
+    tx.delivery.findMany({ where: { contractId, status: { not: 'CANCELLED' } }, select: {
+      id: true, status: true, products: { select: { id: true, productId: true, productRowId: true, quantity: true } },
+    } }),
+  ]);
+  const audit = state && await tx.salesContractProductGraphAudit.findFirst({
+    where: { contractId, resultRevision: state.revision, inputHash: state.inputHash, resultHash: state.resultHash },
+    orderBy: { createdAt: 'desc' }, select: { commandId: true, command: true },
+  });
+  return (item: { productRowId: string | null; productId: string; productType: string | null; quantity: Prisma.Decimal },
+    snapshot: Record<string, unknown>) => {
+    if (!state || !audit) throw new Error('Optimizer quantity is missing audited product graph evidence');
+    const graph = parseCanonicalProductGraph(state.graph);
+    if (graph.revision !== state.revision || graph.schemaVersion !== state.schemaVersion) {
+      throw new Error('Optimizer quantity product graph version conflicts with the saved state');
+    }
+    const row = graph.rows.find(row => row.productRowId === item.productRowId && row.catalogProductId === item.productId);
+    if (!row || row.productType !== 'longitudinal') throw new Error('Optimizer quantity product row identity conflicts');
+    const projected = projectCanonicalProductGraph(graph, 'accounting').products.find(product => product.productRowId === row.productRowId);
+    const provenance = optimizerQuantityPolicyProvenanceFromAudit({
+      graphSchemaVersion: graph.schemaVersion, roundingPolicy: graph.calculationPolicy.rounding,
+      graphAuditCommandId: audit.commandId, graphAuditCommand: audit.command,
+    });
+    const evidence = reconcileOptimizerDerivedLongitudinalQuantity({
+      graphSchemaVersion: graph.schemaVersion, roundingPolicy: graph.calculationPolicy.rounding,
+      producer: provenance?.producer ?? null, producerVersion: provenance?.producerVersion ?? null,
+      graphAuditCommandId: provenance?.graphAuditCommandId ?? null, productRowId: row.productRowId,
+      productId: item.productId, productType: row.productType, rawContractItemQuantity: item.quantity,
+      productSnapshot: snapshot, graphRequestedLengthMeters: canonicalOptimizerDerivedLengthWitness(row, projected?.lengthMeters),
+      persistedDeliveries: deliveries, wizardDeliveries: asRecord(contractData).deliveries,
+    });
+    if (!evidence) throw new Error('Optimizer quantity could not be reconciled');
+    return evidence.sealedQuantity;
+  };
+}
+
 export const readShipmentQuantityProjection = async (
   prisma: Prisma.TransactionClient,
   scope: Scope,
@@ -561,15 +606,23 @@ export const readShipmentQuantityProjection = async (
     if (continuity.activatedAt) {
       for (const contract of contracts) {
         if (approvedAt.has(contract.id) || contract.partnerKind || contract.partnerCaseId || !isCommerciallyFinal(contract) ||
-            (contract.commercialExpiresAt && contract.commercialExpiresAt <= new Date())) continue;
+            commercialDeadlinePassed(contract)) continue;
         const at = new Date(Math.max(continuity.activatedAt.getTime(), contract.signedAt?.getTime() ?? contract.createdAt.getTime())).toISOString();
-        for (const item of contract.items) {
-          if (item.retiredAt || explicitContractRows.has(item.id) || approvedPricingContractItems.has(item.id)) continue;
+        const unsealedItems = contract.items.filter(item =>
+          !item.retiredAt && !explicitContractRows.has(item.id) && !approvedPricingContractItems.has(item.id));
+        const optimizerItems = new Set(unsealedItems.filter(item => item.productType === 'longitudinal' && item.quantity.isZero() &&
+          resolveContractProductSnapshot(contract.contractData, item).snapshot?.smartCutDerivedQuantity === true).map(item => item.id));
+        const optimizerMeters = optimizerItems.size
+          ? await readCommercialOptimizerMeters(prisma, contract.id, contract.contractData)
+          : undefined;
+        for (const item of unsealedItems) {
           const source = buildContractRowQuantityEvidence(contract, item, {
             effectiveAt: at, recordedAt: at, sourceId: `${contract.id}:${contract.commercialRevision}:${item.id}`,
             sourceVersion: Math.max(1, contract.commercialRevision), successMetadata: { commercialRevision: contract.commercialRevision },
             conflictMetadata: { commercialRevision: contract.commercialRevision },
-          });
+          }, undefined, optimizerMeters && optimizerItems.has(item.id)
+            ? snapshot => optimizerMeters(item, snapshot)
+            : undefined);
           const seed = { ...source, sourceType: 'COMMERCIAL_QUANTITY_FOR_DISPATCH', id: `commercial-quantity:${source.sourceId}` };
           evidence.push({ ...seed, integrityHash: shipmentQuantityEvidenceIntegrityHash(seed) });
         }
@@ -708,4 +761,4 @@ export const rebuildShipmentQuantityProjection = async (prisma: PrismaClient, sc
   return result;
 };
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
-import { isCommerciallyFinal } from './ordinaryContractLifecycle';
+import { commercialDeadlinePassed, isCommerciallyFinal } from './ordinaryContractLifecycle';

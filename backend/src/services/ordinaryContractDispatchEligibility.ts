@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from '@prisma/client';
-import { isCommerciallyFinal, isOrdinaryCommercialFlow } from './ordinaryContractLifecycle';
+import { commercialDeadlinePassed, isCommerciallyFinal } from './ordinaryContractLifecycle';
 import { activeCreditForContract, activeManagerApproval, hasFinancialDispatchApproval, ordinaryContract, rials } from './contractDispatchCredit';
 import { hasSpecialCustomerCreditAuthorization } from './specialCustomerCreditPolicy';
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
@@ -68,7 +68,7 @@ export const ordinaryContractDispatchEligible = async (db: Db, contract: any): P
 
 export async function ordinaryLoadingEligible(db: Db, contract: Parameters<typeof ordinaryContractDispatchEligible>[1]) {
   if (!contract.partnerKind && !contract.partnerCaseId && isCommerciallyFinal(contract) &&
-      (!contract.commercialExpiresAt || contract.commercialExpiresAt > new Date() || contract.firstFinancialRecordAt) &&
+      !commercialDeadlinePassed(contract) &&
       (await readAccountingDispatchContinuity(db)).activatedAt) return true;
   return ordinaryContractDispatchEligible(db, contract);
 }

@@ -34,7 +34,7 @@ import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePres
 import { loadingDriverSnapshots } from '../../loading-driver-snapshots';
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import { normalizeDigits } from "@/lib/numberFormat";
-import type { PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
+import type { LoadingMeasurementCorrection, PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   StatusBadge,
   dateFa,
@@ -69,6 +69,9 @@ export default function LoadingDetailPage() {
   const [cancellationPreview, setCancellationPreview] = useState<CancellationPreview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [previewRefresh, setPreviewRefresh] = useState(0);
+  const [measurement, setMeasurement] = useState<{
+    productRowId: string; expectedQuantity: string; reason: string;
+  } | null>(null);
   const usesUnifiedCancellation = Boolean(loading?.canonicalAllocationRevisions?.length);
   useEffect(() => {
     setCancellationPreview(null);
@@ -112,8 +115,11 @@ export default function LoadingDetailPage() {
             customer: { firstName: partner.source.recipient.displayName },
             project: { projectName: partner.source.recipient.destination },
             drivers: partner.detail?.drivers,
+            measurementCorrections: partner.measurementCorrections,
+            measurementCorrectableRows: partner.measurementCorrectableRows,
             lines: (partner.detail?.lines ?? []).map(line => ({
-              ...line, productSnapshot: { name: line.name }, sourceContract: { contractNumber: partner.contractNumber },
+              ...line, productRowId: line.id, productSnapshot: { name: line.name },
+              sourceContract: { contractNumber: partner.contractNumber },
             })),
           });
         } else {
@@ -398,43 +404,104 @@ export default function LoadingDetailPage() {
       {section === "items" && (
         <ErpSection title="اقلام بارگیری">
           <div className="space-y-3">
-            {loading.lines.map((line: any) => (
-              <ErpCard key={line.id} className="p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
-                    <p className="font-semibold sds-text-primary">
-                      {line.productSnapshot?.name ||
-                        line.product?.namePersian ||
-                        line.product?.name}
-                    </p>
-                    <p className="mt-1 text-xs sds-text-secondary">
-                      قرارداد {line.sourceContract?.contractNumber}
+            {loading.lines.map((line: any) => {
+              const correction = (loading.measurementCorrections as LoadingMeasurementCorrection[] | undefined)
+                ?.find(item => item.productRowId === line.productRowId && item.quantity === String(line.quantity));
+              const canCorrectMeasurement = !correction && line.unit === "squareMeter" &&
+                actionAvailability.CREATE_CORRECTION?.enabled === true &&
+                loading.measurementCorrectableRows?.includes(line.productRowId);
+              return (
+                <ErpCard key={line.id} className="p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div>
+                      <p className="font-semibold sds-text-primary">
+                        {line.productSnapshot?.name ||
+                          line.product?.namePersian ||
+                          line.product?.name}
+                      </p>
+                      <p className="mt-1 text-xs sds-text-secondary">
+                        قرارداد {line.sourceContract?.contractNumber}
+                      </p>
+                    </div>
+                    <p className="rounded-lg bg-[var(--sds-accent)]/10 px-3 py-2 text-sm font-semibold sds-text-accent">
+                      {numberFa(line.quantity)}{" "}
+                      {unitLabels[correction?.unit ?? line.unit] || "واحد ثبت‌شده"}
                     </p>
                   </div>
-                  <p className="rounded-lg bg-[var(--sds-accent)]/10 px-3 py-2 text-sm font-semibold sds-text-accent">
-                    {numberFa(line.quantity)}{" "}
-                    {unitLabels[line.unit] || "واحد ثبت‌شده"}
-                  </p>
-                </div>
-                {(line.khatRas || line.pieceCount) && (
-                  <p className="mt-3 text-sm sds-text-secondary">
-                    خط راس {numberFa(line.khatRas)} × تعداد{" "}
-                    {numberFa(line.pieceCount)} + اضافه {numberFa(line.plus)} -
-                    کسر {numberFa(line.minus)}
-                  </p>
-                )}
-                {line.corrections?.length > 0 && (
-                  <ErpInlineState
-                    className="mt-3"
-                    kind="stale"
-                    title={`اصلاحات: ${line.corrections.map((item: any) => `${numberFa(item.deltaQuantity)} ${unitLabels[item.unit] || "واحد ثبت‌شده"}`).join("، ")}`}
-                  />
-                )}
-              </ErpCard>
-            ))}
+                  {(line.khatRas || line.pieceCount) && (
+                    <p className="mt-3 text-sm sds-text-secondary">
+                      خط راس {numberFa(line.khatRas)} × تعداد{" "}
+                      {numberFa(line.pieceCount)} + اضافه {numberFa(line.plus)} -
+                      کسر {numberFa(line.minus)}
+                    </p>
+                  )}
+                  {correction && (
+                    <p className="mt-3 text-sm sds-text-secondary">دلیل اصلاح واحد · {correction.reason}</p>
+                  )}
+                  {canCorrectMeasurement && (
+                    <ErpButton
+                      className="mt-3"
+                      label="اصلاح مدیریتی واحد"
+                      icon={FaEdit}
+                      variant="soft"
+                      onClick={() => {
+                        setActionError("");
+                        setMeasurement({ productRowId: line.productRowId, expectedQuantity: String(line.quantity), reason: "" });
+                      }}
+                    />
+                  )}
+                  {line.corrections?.length > 0 && (
+                    <ErpInlineState
+                      className="mt-3"
+                      kind="stale"
+                      title={`اصلاحات: ${line.corrections.map((item: any) => `${numberFa(item.deltaQuantity)} ${unitLabels[item.unit] || "واحد ثبت‌شده"}`).join("، ")}`}
+                    />
+                  )}
+                </ErpCard>
+              );
+            })}
           </div>
         </ErpSection>
       )}
+
+      <ErpSheet
+        open={measurement !== null}
+        onClose={() => { if (!saving) setMeasurement(null); }}
+        title="اصلاح مدیریتی واحد"
+        presentation="modal"
+        scope="workspace"
+        pending={saving}
+        footer={measurement && (
+          <div className="flex justify-end gap-2">
+            <ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => setMeasurement(null)} />
+            <ErpButton
+              label="ثبت اصلاح واحد"
+              disabled={saving || measurement.reason.trim().length < 3}
+              onClick={async () => {
+                if (await runAction(() => logisticsAPI.correctMeasurement(loading.id, measurement))) setMeasurement(null);
+              }}
+            />
+          </div>
+        )}
+      >
+        {measurement && (
+          <div className="space-y-4">
+            {sheetError}
+            <ErpSummaryGrid items={[
+              { label: "اندازه در سابقه خروج", value: `${numberFa(measurement.expectedQuantity)} متر مربع` },
+              { label: "اندازه اصلاح‌شده بارگیری", value: `${numberFa(measurement.expectedQuantity)} متر طول` },
+            ]} />
+            <ErpField label="دلیل اصلاح" required>
+              <ErpTextarea
+                value={measurement.reason}
+                maxLength={2000}
+                disabled={saving}
+                onChange={event => setMeasurement({ ...measurement, reason: event.target.value })}
+              />
+            </ErpField>
+          </div>
+        )}
+      </ErpSheet>
 
       {section === "print" && (
         <ErpSection

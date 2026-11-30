@@ -85,7 +85,7 @@ export const crossWorkspaceDutyApi = {
     `/duties/${duty.id}/reassign`,
     { targetUserId, reason, expectedAssigneeUserId: duty.currentAssigneeUserId },
   ),
-  respond: (duty: CrossWorkspaceDuty, actionCode: string, reason: string | null, targetUserId?: string) => api.post(
+  respond: (duty: Pick<CrossWorkspaceDuty, 'id' | 'sourceVersion' | 'envelopeVersion'>, actionCode: string, reason: string | null, targetUserId?: string) => api.post(
     `/duties/${duty.id}/respond`,
     {
       actionCode,

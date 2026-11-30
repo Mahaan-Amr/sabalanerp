@@ -3,7 +3,7 @@ import { canonicalHash } from '@sabalanerp/partner-sales-contracts';
 import { canonicalApprovedPricingHash } from './approvedPricing/domain';
 import { exactQuantityText } from './exactQuantity';
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
-import { isCommerciallyFinal } from './ordinaryContractLifecycle';
+import { commercialDeadlinePassed, isCommerciallyFinal } from './ordinaryContractLifecycle';
 import { assertPartnerFinancialFinality } from './partnerSales/cases/commercialLifecycle';
 import { readPartnerRevisionProjections } from './partnerSales/cases/lifecycle';
 import { readShipmentQuantityProjection, resolveContractProductSnapshot, shipmentQuantityEvidenceIntegrityHash } from './shipmentQuantityProjectionStore';
@@ -41,7 +41,7 @@ export async function readOrdinaryCommercialPricing(tx: Tx, contractIds: string[
   if (contracts.some(contract => contract.responsibleSellerId !== owner || contract.currency !== currency))
     return problem('در حالت نبود حسابدار، همه قراردادهای یک بارگیری باید فروشنده و ارز یکسان داشته باشند.');
   if (contracts.some(contract => contract.partnerKind || contract.partnerCaseId || !isCommerciallyFinal(contract) ||
-      (!contract.firstFinancialRecordAt && contract.commercialExpiresAt && contract.commercialExpiresAt <= new Date())))
+      commercialDeadlinePassed(contract)))
     return problem('فقط نسخهٔ قطعی و معتبر قرارداد را می‌توان در نبود حسابدار ارسال کرد.');
   const rows: CommercialPriceRow[] = [];
   for (const contract of contracts) {

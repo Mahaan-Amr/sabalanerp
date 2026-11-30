@@ -303,6 +303,7 @@ export function CompactQueueItem({
   amount,
   status,
   footer,
+  fullWidthFooter = false,
 }: {
   icon?: React.ComponentType<{ className?: string }>;
   title: React.ReactNode;
@@ -310,6 +311,7 @@ export function CompactQueueItem({
   amount?: React.ReactNode;
   status?: React.ReactNode;
   footer?: React.ReactNode;
+  fullWidthFooter?: boolean;
 }) {
   const DisplayIcon = Icon || FaBell;
   return (
@@ -319,15 +321,16 @@ export function CompactQueueItem({
           <DisplayIcon className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-sm font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</p>
-            {status}
+          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+            <p className="min-w-0 break-words text-sm font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</p>
+            {status && <span className="max-w-full">{status}</span>}
           </div>
           {meta && <p className="mt-1 text-xs leading-5 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{meta}</p>}
           {amount && <p className="mt-2 text-sm font-semibold text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">{amount}</p>}
-          {footer && <div className="mt-3">{footer}</div>}
+          {footer && !fullWidthFooter && <div className="mt-3">{footer}</div>}
         </div>
       </div>
+      {footer && fullWidthFooter && <div className="mt-3">{footer}</div>}
     </div>
   );
 }

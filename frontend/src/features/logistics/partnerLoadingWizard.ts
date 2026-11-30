@@ -1,12 +1,15 @@
 import { parseCanonicalDecimal } from "@sabalanerp/contract-product-graph";
 
 export type PartnerLoadingRevision = { caseId: string; revision: number; integrityHash: string };
+export type LoadingMeasurementCorrection = { productRowId: string; quantity: string; unit: "meter"; reason: string };
 
 export type PartnerLoadingRead = {
   loadingId: string;
   loadingNumber: string;
   contractNumber: string;
   status: string;
+  measurementCorrections?: LoadingMeasurementCorrection[];
+  measurementCorrectableRows?: string[];
   personalTurnId: string | null;
   notes: string | null;
   selectedRowIds: string[] | null;

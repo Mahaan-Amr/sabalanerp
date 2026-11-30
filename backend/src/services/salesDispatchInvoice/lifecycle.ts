@@ -40,12 +40,13 @@ export const auditSalesInvoice = async (
 export async function voidSalesInvoiceInTransaction(
   tx: Prisma.TransactionClient,
   invoice: { id: string; loadingId: string; number: bigint },
-  input: { actorId: string; reason: string; at?: Date },
+  input: { actorId: string; reason: string; at?: Date; afterExit?: { customerInvoiceNumber: string | null } },
 ) {
   await tx.salesDispatchInvoice.update({ where: { id: invoice.id }, data: {
     voidedAt: input.at ?? new Date(), voidedBy: input.actorId, voidReason: input.reason,
   } });
   await auditSalesInvoice(tx, invoice.id, "VOIDED", {
     loadingId: invoice.loadingId, reason: input.reason, number: invoice.number.toString(),
+    ...(input.afterExit && { afterExit: input.afterExit }),
   }, input.actorId);
 }

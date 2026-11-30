@@ -33,6 +33,82 @@ const reply = (route: Route, data: unknown) =>
   });
 const candidateList = /\/api\/accounting\/dispatch-candidates(?:\?.*)?$/;
 
+test("Accounting issues an area-corrected replacement after exit", async ({ page }) => {
+  await loginAsAdmin(page);
+  const loadingId = "qa-replace-area";
+  let issued = false;
+  await page.route(candidateList, route => reply(route, [{
+    id: "area-candidate", loadingId, status: "ACCEPTED", canManage: true,
+    summary: { loadingNumber: "5", driverName: "راننده جایگزین مساحت" },
+    currentSalesInvoice: issued ? { id: "new-invoice", number: "110" } : null,
+    waybills: [{ id: "area-waybill", number: "110", status: "EXIT_RECORDED", hasWaybillArtifact: true }],
+  }]));
+  await page.route("**/api/dispatch-confirmation/capabilities", route => reply(route, {
+    canManageAccountingCandidates: true, canManageAccountingConfirmation: false,
+  }));
+  await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices`, route => reply(route, {
+    ready: issued, documentsComplete: true, replacementNeedsCorrection: !issued,
+    areaReplacement: issued ? null : { invoiceId: "old-invoice", number: "109", length: "95.8" },
+    invoices: [
+      ...(issued ? [{ id: "new-invoice", number: "110", status: "ISSUED" }] : []),
+      { id: "old-invoice", number: "109", status: "VOIDED" },
+    ],
+  }));
+  await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices/old-invoice/area-replacement`, route => {
+    expect(route.request().postDataJSON()).toEqual({
+      widthCm: "40", reason: "مطابق برگه اندازه‌گیری", idempotencyKey: expect.any(String),
+    });
+    issued = true;
+    return reply(route, { id: "new-invoice", number: "110" });
+  });
+  await page.goto("/dashboard/accounting/dispatch");
+  await page.getByRole("row", { name: /راننده جایگزین مساحت/ })
+    .getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
+  const dialog = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
+  await dialog.getByRole("button", { name: "صدور فاکتور جایگزین", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "عرض واقعی سنگ به سانتی‌متر" }).fill("۴۰");
+  await dialog.getByRole("textbox", { name: "دلیل اصلاح فاکتور" }).fill("مطابق برگه اندازه‌گیری");
+  await dialog.getByRole("button", { name: "تأیید و صدور جایگزین" }).click();
+  await expect(dialog.getByText("فاکتور ۱۱۰ · صادرشده", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("فاکتور ۱۰۹ · باطل‌شده", { exact: true })).toBeVisible();
+});
+
+test("Accounting voids a sales invoice after departure with the customer invoice identified", async ({ page }) => {
+  await loginAsAdmin(page);
+  const loadingId = "qa-post-exit-loading";
+  const invoice = { id: "invoice-4", number: "4", customerInvoiceNumber: "2" };
+  const reason = "مقدار فاکتور بر اساس برگه بارگیری اصلاح می‌شود";
+  let voided = false;
+  await page.route(candidateList, route => reply(route, [{
+    id: "post-exit-candidate", loadingId, status: "ACCEPTED", canManage: true,
+    summary: { loadingNumber: "8", driverName: "راننده اصلاح فاکتور" },
+    currentSalesInvoice: voided ? null : invoice,
+    waybills: [{ id: "post-exit-waybill", number: "6", status: "EXIT_RECORDED" }],
+  }]));
+  await page.route("**/api/dispatch-confirmation/capabilities", route => reply(route, {
+    canManageAccountingCandidates: true, canManageAccountingConfirmation: false,
+  }));
+  await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices`, route => reply(route, {
+    ready: true, canVoidAfterExit: true, invoices: [{ ...invoice, status: voided ? "VOIDED" : "ISSUED" }],
+  }));
+  await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices/${invoice.id}/void-after-exit`, route => {
+    expect(route.request().postDataJSON()).toEqual({ reason, customerInvoiceNumber: "2" });
+    voided = true;
+    return reply(route, { id: invoice.id });
+  });
+  await page.goto("/dashboard/accounting/dispatch");
+  const row = page.getByRole("row", { name: /راننده اصلاح فاکتور/ });
+  await row.getByRole("button", { name: "ابطال فاکتور فروش", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "ابطال فاکتور فروش" });
+  await expect(dialog.getByText(/فاکتور مشتری شمارهٔ 2/)).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "تأیید ابطال مدیریتی پس از خروج" });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "دلیل ابطال" }).fill(reason);
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  expect(voided).toBe(true);
+});
+
 for (const denial of ["command", "refresh"] as const) {
   test(`dispatch closes private void information when access is denied during the ${denial}`, async ({ page }) => {
     await loginAsAdmin(page);

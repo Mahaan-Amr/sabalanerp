@@ -561,6 +561,100 @@ const appendAudit = async (tx: Tx, input: {
   } });
 };
 
+const measurementCorrectionEvent = 'LOADING_MEASUREMENT_UNIT_CORRECTED';
+export const isMeasurementManager = (role: string) => role === 'ADMIN' || role === 'MANAGER';
+
+export async function readExitedMeasurementRows(
+  db: Pick<Tx, 'logisticsAllocationRevision'>, loadingId: string,
+) {
+  const revisions = await db.logisticsAllocationRevision.findMany({
+    where: { loadingId },
+    orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
+    distinct: ['queueTurnId'],
+    select: {
+      sealedAt: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true, status: true } },
+      lines: { select: { id: true, productRowId: true, unit: true, quantity: true } },
+    },
+  });
+  const rows = new Map<string, { quantity: Prisma.Decimal; lineIds: string[]; exitIds: Set<string>; eligible: boolean }>();
+  for (const revision of revisions) {
+    const exitId = revision.physicalExit?.id ??
+      (revision.manualOutageExit?.status === 'REGISTERED' ? revision.manualOutageExit.id : null);
+    for (const line of revision.lines) {
+      const row = rows.get(line.productRowId) ?? {
+        quantity: new ExactQuantityDecimal(0), lineIds: [], exitIds: new Set<string>(), eligible: true,
+      };
+      row.quantity = row.quantity.add(line.quantity);
+      row.lineIds.push(line.id);
+      if (exitId) row.exitIds.add(exitId);
+      row.eligible = row.eligible && Boolean(revision.sealedAt && exitId) && line.unit === 'squareMeter';
+      rows.set(line.productRowId, row);
+    }
+  }
+  return rows;
+}
+
+export async function readLoadingMeasurementCorrections(
+  db: Pick<Tx, 'dispatchLifecycleAudit'>, loadingId: string,
+) {
+  const events = await db.dispatchLifecycleAudit.findMany({
+    where: { aggregateType: 'LOGISTICS_LOADING', aggregateId: loadingId, eventType: measurementCorrectionEvent },
+    orderBy: [{ recordedAt: 'asc' }, { id: 'asc' }],
+  });
+  return events.flatMap(event => {
+    const { id: _id, eventHash, ...envelope } = event;
+    if (dispatchAllocationLifecycleAuditHash(envelope) !== eventHash) return [];
+    const value = event.payload as { productRowId?: string; quantity?: string; reason?: string; unit?: string } | null;
+    return value?.productRowId && value.quantity && value.reason && value.unit === 'meter'
+      ? [{ productRowId: value.productRowId, quantity: value.quantity, reason: value.reason, unit: value.unit }]
+      : [];
+  });
+}
+
+export function correctExitedLoadingMeasurement(prisma: Database, input: PartnerLoadingActor & {
+  loadingId: string; productRowId: string; expectedQuantity: string;
+}) {
+  return serializable(prisma, async tx => {
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (!validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success ||
+        !IdSchema.safeParse(input.productRowId).success || !reason || reason.length < 3 ||
+        typeof input.expectedQuantity !== 'string' || !/^\d{1,35}(?:\.\d{1,30})?$/.test(input.expectedQuantity)) {
+      throw new DispatchAllocationValidationError('قلم، مقدار ثبت‌شده و دلیل اصلاح را بررسی کنید.');
+    }
+    await lockPartnerOperationsControl(tx);
+    await lockKeys(tx, [`LOGISTICS_LOADING:${input.loadingId}`]);
+    const actor = await tx.user.findUnique({ where: { id: input.actorId }, select: { role: true, isActive: true } });
+    if (!actor?.isActive || !isMeasurementManager(actor.role)) return partnerFailure('FORBIDDEN');
+    const loading = await tx.logisticsLoading.findUnique({
+      where: { id: input.loadingId },
+      select: { status: true, partnerCaseId: true },
+    });
+    if (!loading) return partnerFailure('NOT_FOUND');
+    if (loading.partnerCaseId) {
+      const authority = await authorizePartnerLoading(tx, input, loading.partnerCaseId, 'CORRECT_MEASUREMENT');
+      if (!authority.ok) return authority;
+    }
+    if (loading.status !== 'FINALIZED') {
+      throw new DispatchAllocationConflictError('اصلاح واحد فقط برای بارگیری نهایی با خروج ثبت‌شده ممکن است.');
+    }
+    const row = (await readExitedMeasurementRows(tx, input.loadingId)).get(input.productRowId);
+    if (!row?.eligible || !row.quantity.gt(0) || !row.quantity.eq(input.expectedQuantity)) {
+      throw new DispatchAllocationConflictError('خروج قلم و مقدار ثبت‌شده را دوباره بررسی کنید.');
+    }
+    const previous = (await readLoadingMeasurementCorrections(tx, input.loadingId))
+      .find(row => row.productRowId === input.productRowId);
+    if (previous) return { ok: true as const, value: previous };
+    const value = { productRowId: input.productRowId, quantity: row.quantity.toFixed(), unit: 'meter', reason };
+    await appendAudit(tx, {
+      aggregateType: 'LOGISTICS_LOADING', aggregateId: input.loadingId, eventType: measurementCorrectionEvent,
+      actorId: input.actorId, payload: { ...value, originalUnit: 'squareMeter',
+        allocationLineIds: row.lineIds.sort(), exitIds: [...row.exitIds].sort(),
+        correlationId: input.correlationId },
+    });
+    return { ok: true as const, value };
+  });
+}
+
 export function retirePartnerLoadingDraft(prisma: Database, input: PartnerLoadingActor & {
   loadingId: string;
   action: 'DELETE_DRAFT' | 'CANCEL_DRAFT';

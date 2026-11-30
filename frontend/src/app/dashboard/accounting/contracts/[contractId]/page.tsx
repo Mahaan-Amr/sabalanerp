@@ -43,6 +43,10 @@ import AccountingCustomPrintSettings, { defaultCustomPrintSettings, salesPdfVari
 import AccountingContractPrintActions, { accountingContractTabs } from "@/features/accounting/AccountingContractPrintActions";
 import { accountingReviewReturn, financialRecordReviewHref } from "@/features/accounting/financialRecordReviewHref";
 import AccountingActionModal from "@/features/accounting/AccountingActionModal";
+import {
+  announceCrossWorkspaceDutyChanged,
+  crossWorkspaceDutyApi,
+} from "@/features/cross-workspace-duties/crossWorkspaceDutyApi";
 import { InvoiceDraftEditor } from "@/features/accounting/InvoiceDraftEditor";
 import { invoiceDraftApprovalCommand, type InvoiceDraftApprovalIdentity } from "@/features/accounting/invoiceDraftApproval";
 import { workspaceHistoryPosition } from "@/lib/workspaceBackNavigation";
@@ -393,12 +397,12 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
     return () => window.clearTimeout(timeout);
   }, [data, focusKind, focusedRecordId]);
 
-  const execute = async (action: any) => {
+  const runAccountingAction = async (submit: () => Promise<unknown>) => {
     try {
       setActionError(null);
       setReviewActionUrl(null);
       setActionLoading(true);
-      await accountingAPI.executeAction(action);
+      await submit();
       await loadDetail();
       return true;
     } catch (error) {
@@ -413,6 +417,8 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
       setActionLoading(false);
     }
   };
+
+  const execute = (action: any) => runAccountingAction(() => accountingAPI.executeAction(action));
 
   const approveInvoiceDraft = (invoiceId: string, details: { systemInvoiceNumber: string; systemInvoiceDate: string; sepidarAmount: string }) => {
     const { identity, command } = invoiceDraftApprovalCommand(approvalIdentityRef.current, invoiceId, details);
@@ -584,11 +590,19 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
 
   const resolveCorrection = async (values: Record<string, string | number>) => {
     if (!resolveTarget) return;
-    const applied = await execute({
-      kind: "RESOLVE_CORRECTION",
-      correctionRequestId: resolveTarget.id,
-      resolutionNote: String(values.resolutionNote || "").trim() || undefined,
-    });
+    if (!canCloseCorrection(resolveTarget.id)) return;
+    const resolutionNote = String(values.resolutionNote || "").trim();
+    const verification = data?.correctionVerification;
+    const applied = verification?.correctionRequestId === resolveTarget.id
+      ? await runAccountingAction(async () => {
+        await crossWorkspaceDutyApi.respond(verification.duty, "VERIFY", resolutionNote);
+        announceCrossWorkspaceDutyChanged();
+      })
+      : await execute({
+        kind: "RESOLVE_CORRECTION",
+        correctionRequestId: resolveTarget.id,
+        resolutionNote,
+      });
     if (applied) setResolveTarget(null);
   };
 
@@ -812,6 +826,12 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
   const source = data.sourceSnapshot;
   const canCreateRecords = contract.accounting.eligibleForFinancialRecords;
   const replacementWorkflow = data.replacementWorkflow;
+  const canCloseCorrection = (correctionId: string) => {
+    const correction = data.correctionRequests.find((request: { id: string }) => request.id === correctionId);
+    if (correction?.status !== "SALES_EDITED") return false;
+    if (replacementWorkflow?.correctionRequestId === correctionId && !replacementWorkflow.canResolve) return false;
+    return !correction.requestIdempotencyKey || data.correctionVerification?.correctionRequestId === correctionId;
+  };
   const replacementRecord = replacementWorkflow?.replacementRecordId
     ? (data.financialRecords || []).find(
         (record: any) => record.id === replacementWorkflow.replacementRecordId,
@@ -1183,18 +1203,21 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
                           label="بستن اصلاح پس از بررسی پیش‌نویس تازه"
                           icon={FaCheckCircle}
                           tone="success"
-                          disabled={!replacementWorkflow.canResolve || actionLoading}
+                          disabled={actionLoading || !canCloseCorrection(replacementWorkflow.correctionRequestId)}
                           onClick={() => setResolveTarget({ id: replacementWorkflow.correctionRequestId })}
                         />
                       </div>
                     ) : !replacementWorkflow.amountChanged ? (
-                      <div className="rounded-lg border border-[var(--sds-success-border)] bg-[var(--sds-success-surface)] p-3 text-sm text-[var(--sds-success)] dark:border-[var(--sds-success-border)] dark:bg-[var(--sds-success-surface)] dark:text-[var(--sds-success)]">
-                        مبلغ تایید شده با مبلغ اصلاح‌شده برابر است. پس از بررسی
-                        مدیریتی، اصلاح را با یادداشت بستن ثبت کنید.
-                      </div>
+                      <ErpButton
+                        label="بستن اصلاح"
+                        icon={FaCheckCircle}
+                        tone="success"
+                        disabled={actionLoading || !canCloseCorrection(replacementWorkflow.correctionRequestId)}
+                        onClick={() => setResolveTarget({ id: replacementWorkflow.correctionRequestId })}
+                      />
                     ) : (
                       <div className="space-y-3">
-                        <div className="grid gap-3 lg:grid-cols-4">
+                        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
                           <CompactQueueItem
                             icon={FaFileInvoice}
                             title="۱. ابطال رکورد قبلی"
@@ -1311,7 +1334,7 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
                             icon={FaCheckCircle}
                             tone="success"
                             disabled={
-                              !replacementWorkflow.canResolve || actionLoading
+                              actionLoading || !canCloseCorrection(replacementWorkflow.correctionRequestId)
                             }
                             onClick={() =>
                               setResolveTarget({
@@ -1395,16 +1418,17 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
                             .join(" · ")}
                           amount={money(record.amount, record.currency)}
                           status={<StatusBadge status={record.status} />}
+                          fullWidthFooter={editingDraftId === record.id}
                           footer={
                             record.kind === "INVOICE_CANDIDATE" && (canActFinancially || canUseAccountingAction("SAVE_INVOICE_DRAFT")) ? (
                               <div className="space-y-3">
                                 {record.status === "DRAFT" && (canUseAccountingAction("SAVE_INVOICE_DRAFT") || (canActFinancially && canExecuteAccountingAction("APPROVE_FINANCIAL_INVOICE"))) && (
-                                  editingDraftId === record.id ? <div data-invoice-draft-editor><InvoiceDraftEditor record={record}
+                                  editingDraftId === record.id ? <InvoiceDraftEditor record={record}
                                     canSave={canExecuteAccountingAction("SAVE_INVOICE_DRAFT")}
                                     canApprove={canActFinancially && canExecuteAccountingAction("APPROVE_FINANCIAL_INVOICE")}
                                     busy={actionLoading}
                                     onSave={details => execute({ kind: "SAVE_INVOICE_DRAFT", invoiceId: record.id, ...details })}
-                                    onApprove={details => approveInvoiceDraft(record.id, details)} onDirtyChange={onDraftDirtyChange} /></div>
+                                    onApprove={details => approveInvoiceDraft(record.id, details)} onDirtyChange={onDraftDirtyChange} />
                                     : <ErpButton label="ادامه تکمیل" onClick={() => setEditingDraftId(record.id)} />
                                 )}
                                 {(contract.accounting.openCorrections > 0 ||
@@ -1784,10 +1808,7 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
                                     icon={FaCheckCircle}
                                     tone="success"
                                     disabled={
-                                      actionLoading ||
-                                      (replacementWorkflow?.correctionRequestId ===
-                                        item.id &&
-                                        !replacementWorkflow.canResolve)
+                                      actionLoading || !canCloseCorrection(item.id)
                                     }
                                     onClick={() => setResolveTarget(item)}
                                   />

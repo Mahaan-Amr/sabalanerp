@@ -8,12 +8,14 @@ import {
   ErpCard,
   ErpField,
   ErpInlineState,
+  ErpInput,
   ErpLoading,
   ErpSheet,
   ErpSelect,
   ErpTextarea,
 } from "@/components/erp";
 import { userFacingError } from "@/features/dispatch/userFacingError";
+import { normalizeDigits } from "@/lib/numberFormat";
 
 type Invoice = {
   id: string;
@@ -21,6 +23,7 @@ type Invoice = {
   status: "ISSUED" | "VOIDED" | "INVALIDATED";
   voidReason: string | null;
   invalidReason: string | null;
+  customerInvoiceNumber?: string | null;
   buyerConfirmation?: {
     decidedAt: string | null;
     discrepancy: string | null;
@@ -32,6 +35,9 @@ type ReadModel = {
   ready: boolean;
   blockedReason: string | null;
   documentsComplete?: boolean;
+  canVoidAfterExit?: boolean;
+  replacementNeedsCorrection?: boolean;
+  areaReplacement?: { invoiceId: string; number: string; length: string } | null;
   recovery?: { waybillId: string; waybillNumber: string; invoiceId: string; invoiceNumber: string } | null;
   invoices: Invoice[];
 };
@@ -78,6 +84,8 @@ export default function SalesDispatchInvoices({
     [reason, setReason] = useState("");
   const [recoveryDraft, setRecoveryDraft] = useState<{ waybillId: string; reason: string } | null>(null);
   const [invalidInvoiceVoid, setInvalidInvoiceVoid] = useState<{ invoiceId: string; reason: string } | null>(null);
+  const [areaDraft, setAreaDraft] = useState<{ widthCm: string; reason: string } | null>(null);
+  const areaRequestKey = useRef<string | null>(null);
   const busy = useRef(false),
     requestKey = useRef<string | null>(null);
   const base = `/${workspace}/loadings/${encodeURIComponent(loadingId)}/sales-invoices`;
@@ -146,6 +154,7 @@ export default function SalesDispatchInvoices({
   if (onCloseVoid) {
     const eligible = data?.invoices.filter(invoice => invoice.status !== "VOIDED") ?? [];
     const target = targetId ? eligible.find(invoice => invoice.id === targetId) : eligible.length === 1 ? eligible[0] : undefined;
+    const afterExit = canManage && data?.canVoidAfterExit === true;
     return (
       <ErpSheet open onClose={onCloseVoid} title="ابطال فاکتور فروش" presentation="modal" pending={pending}>
         <div className="space-y-3">
@@ -162,13 +171,22 @@ export default function SalesDispatchInvoices({
           )}
           {target && <>
             <p>فاکتور فروش شماره <bdi>{target.number}</bdi> · کل بارگیری</p>
+            {afterExit && <ErpInlineState
+              kind="stale"
+              title={target.customerInvoiceNumber
+                ? `فاکتور مشتری شمارهٔ ${target.customerInvoiceNumber} و لینک آن هم از اعتبار می‌افتند. صدور جایگزین به اصلاح مبنای مالی نیاز دارد.`
+                : "سابقهٔ خروج حفظ می‌شود. صدور فاکتور جایگزین به اصلاح مبنای مالی نیاز دارد."}
+            />}
             <ErpField label="دلیل ابطال" required>
-              <ErpTextarea value={reason} onChange={event => setReason(event.target.value)} disabled={pending || !canManage} />
+              <ErpTextarea value={reason} maxLength={2000} onChange={event => setReason(event.target.value)} disabled={pending || !canManage} />
             </ErpField>
-            <ErpButton label="ثبت ابطال فاکتور فروش" tone="danger"
+            <ErpButton label={afterExit ? "تأیید ابطال مدیریتی پس از خروج" : "ثبت ابطال فاکتور فروش"} tone="danger"
               disabled={!canManage || pending || reason.trim().length < 3}
               onClick={() => void run(async () => {
-                await api.post(`${base}/${target.id}/void`, { reason: reason.trim() });
+                await api.post(`${base}/${target.id}/${afterExit ? "void-after-exit" : "void"}`, {
+                  reason: reason.trim(),
+                  ...(afterExit && { customerInvoiceNumber: target.customerInvoiceNumber ?? null }),
+                });
                 onCloseVoid();
                 await onVoided?.();
               })} />
@@ -182,6 +200,7 @@ export default function SalesDispatchInvoices({
   const canIssueReplacement = data?.documentsComplete && data.ready && data.invoices.length > 0 &&
     data.invoices.every(invoice => invoice.status === "VOIDED");
   const issueBlocked = groupedIssueBlocked || Boolean(confirmedInvoiceId && !data?.invoices.some(invoice => invoice.id === confirmedInvoiceId));
+  const areaReplacement = canManage && workspace === "accounting" ? data?.areaReplacement : null;
   return (
     <ErpCard className="mt-4 space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -197,7 +216,11 @@ export default function SalesDispatchInvoices({
             <ErpButton label="صدور مجدد بارنامه و فاکتور" icon={FaFileInvoice} disabled={pending || issueBlocked}
               onClick={() => setRecoveryDraft({ waybillId: recovery.waybillId, reason: "" })} />
           )}
-          {!recovery && canManage && workspace === "accounting" && !(onIssueAll && data?.documentsComplete && data.invoices.some(i => i.status === "ISSUED")) && (
+          {areaReplacement && !areaDraft && (
+            <ErpButton label="صدور فاکتور جایگزین" icon={FaFileInvoice}
+              disabled={pending || issueBlocked} onClick={() => setAreaDraft({ widthCm: "", reason: "" })} />
+          )}
+          {!recovery && !areaReplacement && canManage && workspace === "accounting" && !(onIssueAll && data?.documentsComplete && data.invoices.some(i => i.status === "ISSUED")) && (
             <ErpButton
               icon={FaFileInvoice}
               label={canIssueReplacement ? "صدور فاکتور جایگزین" :
@@ -206,6 +229,7 @@ export default function SalesDispatchInvoices({
                 pending ||
                 issueBlocked ||
                 Boolean(issuanceBlockReason) ||
+                Boolean(data?.replacementNeedsCorrection) ||
                 hasInvalidInvoice ||
                 (!onIssueAll && !data?.ready) ||
                 !data ||
@@ -227,6 +251,41 @@ export default function SalesDispatchInvoices({
           )}
         </div>
       </div>
+      {areaReplacement && areaDraft && (
+        <ErpCard className="space-y-3 p-4">
+          <p>جایگزین فاکتور <bdi>{areaReplacement.number}</bdi> · طول تأییدشدهٔ بار <bdi>{areaReplacement.length}</bdi> متر</p>
+          <p>مساحت فاکتور از طول × عرض محاسبه می‌شود. فاکتور مشتریِ همکار هم در صورت وجود بر همین اساس صادر می‌شود.</p>
+          <ErpField label="عرض واقعی سنگ به سانتی‌متر" required>
+            <ErpInput value={areaDraft.widthCm} inputMode="decimal" disabled={pending}
+              onChange={event => {
+                areaRequestKey.current = null;
+                setAreaDraft({ ...areaDraft, widthCm: normalizeDigits(event.target.value) });
+              }} />
+          </ErpField>
+          <ErpField label="دلیل اصلاح فاکتور" required>
+            <ErpTextarea value={areaDraft.reason} maxLength={2000} disabled={pending}
+              onChange={event => {
+                areaRequestKey.current = null;
+                setAreaDraft({ ...areaDraft, reason: event.target.value });
+              }} />
+          </ErpField>
+          <div className="flex flex-wrap gap-2">
+            <ErpButton label="انصراف" variant="ghost" disabled={pending} onClick={() => setAreaDraft(null)} />
+            <ErpButton label="تأیید و صدور جایگزین" icon={FaFileInvoice}
+              disabled={pending || issueBlocked || !/^\d{1,2}(?:\.\d{1,6})?$/.test(areaDraft.widthCm) ||
+                Number(areaDraft.widthCm) <= 0 || areaDraft.reason.trim().length < 3}
+              onClick={() => void run(async () => {
+                areaRequestKey.current ||= crypto.randomUUID();
+                await api.post(`${base}/${encodeURIComponent(areaReplacement.invoiceId)}/area-replacement`, {
+                  ...areaDraft, reason: areaDraft.reason.trim(), idempotencyKey: areaRequestKey.current,
+                });
+                areaRequestKey.current = null;
+                setAreaDraft(null);
+                await onVoided?.();
+              })} />
+          </div>
+        </ErpCard>
+      )}
       {recovery && recoveryDraft?.waybillId === recovery.waybillId && (
         <div className="space-y-3">
           <p>اسناد جدید برای همین بارگیری صادر می‌شوند. بارنامه <bdi>{recovery.waybillNumber}</bdi> و فاکتور <bdi>{recovery.invoiceNumber}</bdi> در سوابق ابطال می‌مانند.</p>

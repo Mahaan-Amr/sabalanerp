@@ -62,6 +62,25 @@ export function createSalesInvoiceRouter(input: {
   );
   if (input.workspace === "accounting" && input.edit) {
     router.post(
+      "/loadings/:loadingId/sales-invoices/:invoiceId/area-replacement",
+      input.edit,
+      handle(async (req, res) => res.json({
+        success: true,
+        data: await service.issue(context(req), req.params.loadingId, String(req.body?.idempotencyKey ?? ''), undefined, {
+          invoiceId: req.params.invoiceId, widthCm: req.body?.widthCm, reason: req.body?.reason,
+        }),
+      })),
+    );
+    router.post(
+      "/loadings/:loadingId/sales-invoices/:invoiceId/void-after-exit",
+      input.edit,
+      handle(async (req, res) => res.json({
+        success: true,
+        data: await service.voidAfterExit(context(req), req.params.loadingId, req.params.invoiceId,
+          req.body?.reason, req.body?.customerInvoiceNumber),
+      })),
+    );
+    router.post(
       "/loadings/:loadingId/sales-invoices/:invoiceId/buyer-code/resend",
       input.edit,
       handle(async (req, res) => {

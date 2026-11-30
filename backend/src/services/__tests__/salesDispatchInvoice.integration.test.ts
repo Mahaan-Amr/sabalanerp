@@ -843,6 +843,7 @@ async function run() {
         assert.equal(bytesHash((await legacyService.download(ctx, loading.id, issued.id, false, true)).bytes), bytesHash(legacyBytes));
         assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id, false, true)).bytes), record.pdfSha256);
         missingHistoricalEvidence = true;
+        historicalSnapshot = { ...legacySnapshot, print: undefined };
         const unavailable = Buffer.from((await legacyService.download(ctx, loading.id, issued.id)).bytes).toString();
         assert.match(unavailable, /جزئیات تاریخی.*نامشخص/);
         assert.doesNotMatch(unavailable, /۵۰۰٬۰۰۰ \/ متر طول/);

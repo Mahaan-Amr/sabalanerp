@@ -1,0 +1,41 @@
+import { randomUUID } from 'node:crypto';
+import type { AccountingPaymentStatus, Prisma } from '@prisma/client';
+import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
+import { readPartnerInvoiceSource } from '../partnerSales/accounting/invoiceSource';
+import { readPartnerReceivableEvidence } from '../partnerSales/accounting/receivableEvidence';
+import { sumPartnerCollections } from '../partnerSales/accounting/collections';
+import { buildSalesReportContractWhere } from '../salesReportingService';
+import type { CommitmentEvidenceContext } from './types';
+
+export async function partnerBankCollections({db, month, sellerId, access}: CommitmentEvidenceContext) {
+  const cases = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},
+    customerContract: {is: {AND: [buildSalesReportContractWhere(access, {sellerId}), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
+    select: {id: true, internalRecordId: true, internalRecord: {select: {recordNumber: true}}}});
+  const sources = new Map(cases.map(row => [row.internalRecordId, row]));
+  const payments: AccountingPaymentStatus[] = [];
+  const references = new Map<string,string>();
+  if (!sources.size) return {payments, references};
+  const where: Prisma.AccountingPaymentStatusWhereInput = {method: 'BANK_TRANSFER', status: {in: ['RECEIVED', 'RECONCILED']}, contractId: null,
+    occurredAt: {gte: month.start, lt: month.end}};
+  const receivables = await db.accountingReceivable.findMany({where: {contractId: null, paymentStatuses: {some: where},
+    invoiceRecord: {is: {sourceKind: 'PARTNER_INTERNAL_RECORD', sourceId: {in: cases.flatMap(c => c.internalRecordId ?? [])},
+      status: {in: ['ISSUED','POSTED','VOIDED']}}}},
+    include: {invoiceRecord: true, paymentStatuses: {where}}});
+  const now = new Date();
+  for (const receivable of receivables) {
+    const invoice = receivable.invoiceRecord;
+    const owner = sources.get(invoice?.sourceId ?? null);
+    if (!invoice || !owner?.internalRecord) continue;
+    const permission = await authorizePartnerSalesCaseRead(db, {actorId: access.userId, caseId: owner.id, correlationId: randomUUID()});
+    if (!permission.ok) continue;
+    const {preparation} = await readPartnerInvoiceSource(db, invoice, owner.id);
+    readPartnerReceivableEvidence(receivable, preparation);
+    for (const payment of receivable.paymentStatuses) {
+      const confirmed = sumPartnerCollections([payment], {currency: invoice.currency, asOf: now, cutoff: now, preparation});
+      if (confirmed === null || !payment.amount.eq(confirmed)) continue;
+      references.set(payment.id, owner.internalRecord.recordNumber);
+      payments.push(payment);
+    }
+  }
+  return {payments, references};
+}

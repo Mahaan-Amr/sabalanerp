@@ -23,7 +23,7 @@ export async function saveBulkTargets(database: PrismaClient, access: SalesRepor
   const {month, requestId, metrics} = record(input);
   if (typeof month !== 'string' || typeof requestId !== 'string' || !/^[\w-]{1,100}$/.test(requestId) ||
       !Array.isArray(metrics) || !metrics.length) throw invalidSelection();
-  const commands = [];
+  const commands: Array<{month: string; metric: string; sellerId: string; targetToman: unknown; expectedRevision: unknown; requestId: string}> = [];
   const metricKeys = new Set<string>();
   for (const entry of metrics) {
     const {metric, targetToman, sellers} = record(entry);
@@ -81,8 +81,9 @@ export async function compareCommitments(database: PrismaClient, access: SalesRe
       select: {sellerId: true, targetToman: true, revision: true},
     });
     const targets = new Map(revisions.map(row => [row.sellerId, row]));
+    const batch = await definition.batch?.({db, month, sellerIds: ids, access});
     const rows = await Promise.all(ids.map(async sellerId => {
-      const evidence = await definition.evidence({db, month, sellerId, access});
+      const evidence = batch ? (batch.get(sellerId) ?? []) : await definition.evidence({db, month, sellerId, access});
       return commitmentProgress(sellerId, definition.metric, evidence, targets.get(sellerId));
     }));
     return {rows, page, pages};

@@ -22,6 +22,9 @@ async function main() {
   const logisticsId = process.env.PARTNER_TEST_LOADING_ACTOR_ID!;
   const invoiceId = process.env.PARTNER_TEST_INVOICE_ID!;
   try {
+    await prisma.accountingDispatchContinuity.create({ data: { id: 'company' } });
+    await prisma.featurePermission.create({ data: { userId: logisticsId, workspace: 'logistics',
+      feature: 'logistics_loadings_edit', permissionLevel: 'edit', grantedBy: logisticsId } });
     await prisma.featurePermission.create({ data: { userId: accountantId, workspace: 'accounting',
       feature: 'accounting_records_approve_void', permissionLevel: 'edit', grantedBy: accountantId } });
     const issueSession = (actorId: string) => createAuthoritativeSession(prisma, actorId, {
@@ -40,9 +43,9 @@ async function main() {
     const server = app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server.once('listening', resolve));
     try {
-      const request = async (path: string, token: string, body?: unknown, key = 'financial-loading') => {
+      const request = async (path: string, token: string, body?: unknown, key = 'financial-loading', method = body ? 'POST' : 'GET') => {
         const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api${path}`, {
-          method: body ? 'POST' : 'GET',
+          method,
           headers: { 'content-type': 'application/json', cookie: `${SESSION_COOKIE}=${token}`,
             'Idempotency-Key': key, 'X-Correlation-Id': key },
           ...(body ? { body: JSON.stringify(body) } : {}),
@@ -257,6 +260,13 @@ async function main() {
       assert.equal(reopened.body.data.source.deliveryId, payload.deliveryId);
       assert.equal(reopened.body.data.source.recipient.customerId, sale.customerId);
       assert.equal(reopened.body.data.source.rows[0].plannedQuantity, '0.750');
+      assert.equal(await prisma.accountingReceivable.count({ where: { invoiceRecordId: invoiceId } }), 0);
+      const rowIds = [reopened.body.data.source.rows[0].productRowId];
+      const saved = await request(`/logistics/loadings/${loadingId}/partner-draft`, loader.token,
+        { expected, rowIds, notes: '', allocations: [] }, 'save-approved-draft', 'PUT');
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
+      const afterSave = await logistics(`/loadings/${loadingId}`);
+      assert.deepEqual(afterSave.body.data.selectedRowIds, rowIds);
       assert.equal((await approve('1600', 'valid-approval')).status, 200);
       const retry = await logistics('/loadings', payload);
       assert.equal(retry.status, 200, JSON.stringify(retry.body));

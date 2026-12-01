@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ErpButton, ErpField, ErpInput, ErpInlineState, ErpLoading, ErpSection,
   ErpSheet } from '@/components/erp';
 import api from '@/lib/api';
+import { createClientRequestId } from '@/lib/requestIdentity';
 import { date, errorText, money, type Details, type MonthView } from './presentation';
 
 export function CommitmentEvidence({view, metric, close}: {view: Pick<MonthView,'month'|'sellerId'|'metrics'>; metric: string; close: () => void}) {
@@ -41,7 +42,7 @@ export function IndividualTargetEditor({view, metric, existing, close, refresh}:
   const [pending,setPending] = useState(false);
   const [error,setError] = useState('');
   const [stale,setStale] = useState(false);
-  const [requestId,setRequestId] = useState(() => crypto.randomUUID());
+  const [requestId,setRequestId] = useState(() => createClientRequestId());
   async function save() {
     setPending(true);
     setError('');
@@ -60,7 +61,7 @@ export function IndividualTargetEditor({view, metric, existing, close, refresh}:
     <div className="space-y-4"><p>{view.metrics.find(item => item.key === metric)?.label}</p>
       {existing && <p>هدف فعلی · {money(existing.targetToman)}</p>}
       <ErpField label="هدف هر فروشنده (تومان)"><ErpInput numberFormat="money" value={target} disabled={pending || stale}
-        onChange={event => {setTarget(event.target.value); setRequestId(crypto.randomUUID());}}/></ErpField>
+        onChange={event => {setTarget(event.target.value); setRequestId(createClientRequestId());}}/></ErpField>
       {error && <ErpInlineState kind="error" title={error}/>}
     </div>
   </ErpSheet>;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpSheet } from '@/components/erp';
 import api from '@/lib/api';
+import { createClientRequestId } from '@/lib/requestIdentity';
 import { errorText, money, sellerName, type MonthView } from './presentation';
 
 type Target = {sellerId: string; metric: string; targetToman: string; revision: number};
@@ -37,7 +38,7 @@ export function BulkTargets({view, close, saved}: {view: MonthView; close: () =>
       const result = await api.get('/sales/commitments/targets', {params: {month: view.month}});
       setTargets(result.data.data.filter((target: Target) => sellers.includes(target.sellerId) && metrics.includes(target.metric)));
       setReplacements([]);
-      setRequestId(crypto.randomUUID());
+      setRequestId(createClientRequestId());
     } catch (cause) {setError(errorText(cause));}
     finally {setPending(false);}
   }
@@ -69,7 +70,7 @@ export function BulkTargets({view, close, saved}: {view: MonthView; close: () =>
             const metric = view.metrics.find(row => row.key === target.metric)!.label;
             return <ErpCheckbox key={key} className="flex" disabled={pending} checked={replacements.includes(key)}
               label={name + ' · ' + metric + ' · ' + money(target.targetToman) + ' ← ' + money(amounts[target.metric])}
-              onChange={() => {setReplacements(values => toggle(values,key)); setRequestId(crypto.randomUUID());}}/>;
+              onChange={() => {setReplacements(values => toggle(values,key)); setRequestId(createClientRequestId());}}/>;
           })}
         </fieldset>}
       </> : <>

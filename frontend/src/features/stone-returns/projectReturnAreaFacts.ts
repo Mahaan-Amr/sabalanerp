@@ -12,11 +12,11 @@ export function projectReturnDetailsText(details: ProjectReturnProduct['productD
   ].filter(Boolean).join(' · ');
 }
 
-function lineFacts(label: string, calculation?: ProjectReturnLinearCalculation | null) {
+function lineFacts(label: string, includeLineSummary: boolean, calculation?: ProjectReturnLinearCalculation | null) {
   if (!calculation?.pieceCount) return [];
   return [{
     label: `قطعات ${label}`, value: displayStoneReturnQuantity(calculation.pieceCount, 'count'),
-  }, ...('rows' in calculation && calculation.rows.length ? [{
+  }, ...(includeLineSummary && 'rows' in calculation && calculation.rows.length ? [{
     label: `خط رأس ${label}`, value: calculation.rows.map(row =>
       `${displayStoneReturnQuantity(row.length, 'متر')} × ${displayStoneReturnQuantity(row.pieceCount, 'count')}`).join('، '),
   }] : [])];
@@ -24,7 +24,7 @@ function lineFacts(label: string, calculation?: ProjectReturnLinearCalculation |
 
 export function projectReturnQuantityFacts(item: Pick<ProjectReturnItem,
   'unit' | 'healthyQuantity' | 'damagedQuantity' | 'healthyAreaSquareMeters' | 'damagedAreaSquareMeters'
-  | 'healthyCalculation' | 'damagedCalculation'>) {
+  | 'healthyCalculation' | 'damagedCalculation'>, { includeLineSummary = true } = {}) {
   const damaged = !/^0(?:\.0+)?$/.test(item.damagedQuantity);
   const areaValue = (value: string | null | undefined) => value == null ? '—' : displayStoneReturnQuantity(value, 'squareMeter');
   if (item.unit === 'squareMeter') return [
@@ -34,11 +34,11 @@ export function projectReturnQuantityFacts(item: Pick<ProjectReturnItem,
   return [
     { label: 'مقدار سالم', value: displayStoneReturnQuantity(item.healthyQuantity, item.unit) },
     ...(item.unit === 'meter' ? [{ label: healthyProjectReturnAreaLabel, value: areaValue(item.healthyAreaSquareMeters) }] : []),
-    ...lineFacts('سالم', item.healthyCalculation),
+    ...lineFacts('سالم', includeLineSummary, item.healthyCalculation),
     ...(damaged ? [
       { label: 'مقدار آسیب‌دیده', value: displayStoneReturnQuantity(item.damagedQuantity, item.unit) },
       ...(item.unit === 'meter' ? [{ label: damagedProjectReturnAreaLabel, value: areaValue(item.damagedAreaSquareMeters) }] : []),
-      ...lineFacts('آسیب‌دیده', item.damagedCalculation),
+      ...lineFacts('آسیب‌دیده', includeLineSummary, item.damagedCalculation),
     ] : []),
   ];
 }

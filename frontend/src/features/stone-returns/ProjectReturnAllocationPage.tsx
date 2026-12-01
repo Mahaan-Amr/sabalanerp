@@ -15,6 +15,7 @@ import { displayExactDecimal, displayStoneReturnQuantity, stoneReturnUnitLabels,
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms } from './stoneReturnQuantityInput';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
 import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
+import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 import { ProjectReturnPriorPosting } from './ProjectReturnPriorPosting';
 import { rateLabel } from './StoneReturnPosting';
 
@@ -80,6 +81,31 @@ function unavailableRows(item: ReviewItem, fields: DraftFields) {
   return item.rows.filter(row => !available.has(sourceKey(row)) && fields.quantities[sourceKey(row)]);
 }
 
+function ProjectReturnLineRows({ label, calculation }: {
+  label: string;
+  calculation?: ProjectReturnLinearCalculation | null;
+}) {
+  if (!calculation || !('rows' in calculation) || !calculation.rows.length) return null;
+
+  return <table className="w-full text-start text-sm">
+    <caption className="py-2 text-start font-semibold sds-text-primary">{label}</caption>
+    <thead className="border-b border-[var(--sds-border-subtle)] text-xs sds-text-secondary">
+      <tr>
+        <th scope="col" className="py-2 pe-2 text-start">ردیف</th>
+        <th scope="col" className="py-2 pe-2 text-start">طول قطعه (متر)</th>
+        <th scope="col" className="py-2 text-start">تعداد قطعات</th>
+      </tr>
+    </thead>
+    <tbody className="divide-y divide-[var(--sds-border-subtle)] sds-text-primary">
+      {calculation.rows.map((row, index) => <tr key={index}>
+        <th scope="row" className="py-2 pe-2 text-start font-medium">{displayExactDecimal(String(index + 1))}</th>
+        <td className="break-all py-2 pe-2">{displayExactDecimal(row.length)}</td>
+        <td className="break-all py-2">{displayExactDecimal(row.pieceCount)}</td>
+      </tr>)}
+    </tbody>
+  </table>;
+}
+
 function ItemReview({ item, projects, fields, errors, editable, pending, previewBlocked, onChange }: {
   item: ReviewItem;
   projects: Map<string, string>;
@@ -104,7 +130,7 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
         <p className="text-xs sds-text-secondary"><bdi dir="ltr">{item.productCode}</bdi> · {stoneReturnUnitLabels[item.unit] ?? item.unit}</p>
       </div>
       <ProjectReturnFacts className="grid-cols-2 md:grid-cols-4" items={[
-        ...projectReturnQuantityFacts(item),
+        ...projectReturnQuantityFacts(item, { includeLineSummary: false }),
         ...(item.configurationKey && item.effectiveWidthMeters
           ? [{ label: 'عرض مادر', value: displayStoneReturnQuantity(item.effectiveWidthMeters, 'متر') }] : []),
         ...(projectReturnDetailsText(item.productDetails) ? [{ label: 'ابزار و پرداخت', value: projectReturnDetailsText(item.productDetails) }] : []),
@@ -113,6 +139,9 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
           { label: item.candidates.length ? 'تخصیص‌نیافته' : 'فاقد مرجع', value: quantity(item.unallocatedQuantity) },
         ] : []),
       ]} />
+      <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation} />
+      {nonzero(item.damagedQuantity) && <ProjectReturnLineRows
+        label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} />}
       {healthy && <>
         <div className="grid gap-2 sm:grid-cols-2">
           {editable ? <ErpField label={rateFieldLabel} error={errors?.rate}>

@@ -128,5 +128,10 @@ test('Logistics records multiple project products with direct and line-based qua
   await expect(page.getByRole('heading', { name: 'رسیدگی مرجوعی پروژه' })).toBeVisible();
   await expect(page.getByText('۵٫۴ مترمربع', { exact: true })).toBeVisible();
   await expect(page.getByText('۱٫۵۲ مترمربع', { exact: true })).toBeVisible();
+  const damagedRows = page.getByRole('table', { name: 'خط رأس آسیب‌دیده' }).getByRole('row');
+  await expect(damagedRows).toHaveCount(3);
+  await expect(damagedRows.nth(1).getByRole('cell')).toHaveText(['۱٫۲', '۲']);
+  await expect(damagedRows.nth(2).getByRole('cell')).toHaveText(['۰٫۷', '۲']);
+  await expect(page.getByRole('table', { name: 'خط رأس سالم' })).toHaveCount(0);
   expect(await page.locator('main.sds-workspace').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });

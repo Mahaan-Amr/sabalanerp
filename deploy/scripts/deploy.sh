@@ -762,6 +762,14 @@ enter_maintenance() {
     control maintenance-on
     MAINTENANCE_ACTIVE=1
     compose up -d --no-deps --force-recreate nginx
+  elif [ -n "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256:-}" ]; then
+    [ "${DEPLOYMENT_MODE}" = release ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
+      && [ "${DEPLOYMENT_PHASE}" = MAINTENANCE_REQUESTED ] || return 1
+    verify_public_maintenance || return 1
+    node "${OPERATIONS_ROOT}/deploy/scripts/premutation-maintenance-handoff.mjs" \
+      "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256}" || return 1
+    MAINTENANCE_ACTIVE=1
+    control maintenance-on || return 1
   else
     compose up -d --no-deps --force-recreate nginx
     control maintenance-on

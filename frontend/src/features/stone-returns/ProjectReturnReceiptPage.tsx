@@ -9,17 +9,21 @@ import {
   type ProjectReturnReceipt, type ProjectReturnReceiptDetails,
 } from './projectReturnReceiptApi';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
-import { projectReturnQuantityFacts } from './projectReturnAreaFacts';
+import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
 import { ProjectReturnIntake } from './ProjectReturnIntake';
 import { projectReturnDriverLabel } from './projectReturnVisitApi';
 import { displayExactDecimal } from './stoneReturnApi';
 import { ProjectReturnCorrectionForm } from './ProjectReturnCorrectionForm';
-import { projectReturnLinearFields } from './ProjectReturnMeasurement';
 import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 
 function ProjectReturnRecordedCalculation({ label, calculation }: { label: string; calculation: ProjectReturnLinearCalculation }) {
+  if ('rows' in calculation) return null;
+  const fields = [
+    { key: 'khatRas', label: 'خط راس' }, { key: 'pieceCount', label: 'تعداد' },
+    { key: 'plus', label: 'اضافه' }, { key: 'minus', label: 'کسر' },
+  ] as const;
   return <ErpDisclosure title={label} className="mt-2">
-    <ProjectReturnFacts className="grid-cols-2 sm:grid-cols-4" items={projectReturnLinearFields.map(({ key, label }) => ({
+    <ProjectReturnFacts className="grid-cols-2 sm:grid-cols-4" items={fields.map(({ key, label }) => ({
       label, value: displayExactDecimal(calculation[key]),
     }))} />
   </ErpDisclosure>;
@@ -146,6 +150,7 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
                 </div>
                 <ProjectReturnFacts className="grid-cols-2" items={[
                   ...projectReturnQuantityFacts(item),
+                  ...(projectReturnDetailsText(item.productDetails) ? [{ label: 'ابزار و پرداخت', value: projectReturnDetailsText(item.productDetails) }] : []),
                 ]} />
               </div>
               {item.healthyCalculation && <ProjectReturnRecordedCalculation label="خط راس مقدار سالم" calculation={item.healthyCalculation} />}

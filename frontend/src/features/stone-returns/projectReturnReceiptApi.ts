@@ -9,6 +9,8 @@ export type ProjectReturnProduct = {
   productCode: string;
   unit: string;
   suggestedWidthMeters?: string | null;
+  configurationKey?: string;
+  productDetails?: { tools: string[]; finishings: string[]; motherWidthMeters: string | null } | null;
   partnerContractId?: string | null;
 };
 
@@ -71,7 +73,7 @@ export type ProjectReturnIntake = {
   visitId: string;
   customerId: string;
   projectIds: string[];
-  items: Array<Pick<ProjectReturnItem, 'productId' | 'unit' | 'effectiveWidthMeters' | 'partnerContractId'> & (
+  items: Array<Pick<ProjectReturnItem, 'productId' | 'unit' | 'effectiveWidthMeters' | 'partnerContractId' | 'configurationKey'> & (
     { healthyQuantity: string; healthyCalculation?: never } | { healthyCalculation: ProjectReturnLinearCalculation; healthyQuantity?: never }
   ) & (
     { damagedQuantity: string; damagedCalculation?: never } | { damagedCalculation: ProjectReturnLinearCalculation; damagedQuantity?: never }
@@ -96,10 +98,10 @@ export const projectReturnListHref = '/dashboard/logistics/returns/project';
 export const projectReturnReceiptHref = (id: string) => `${projectReturnListHref}/${encodeURIComponent(id)}`;
 
 export async function findProjectReturnProduct(
-  customerId: string, projectIds: string[], product: Pick<ProjectReturnProduct, 'productId' | 'productCode' | 'unit' | 'partnerContractId'>,
+  customerId: string, projectIds: string[], product: Pick<ProjectReturnProduct, 'productId' | 'productCode' | 'unit' | 'configurationKey'>,
 ) {
-  const rows = await projectReturnReceiptApi.products(customerId, projectIds, product.productCode, product.partnerContractId ?? undefined);
-  return rows.find(row => row.productId === product.productId && row.unit === product.unit);
+  const rows = await projectReturnReceiptApi.products(customerId, projectIds, product.productCode);
+  return rows.find(row => row.productId === product.productId && row.unit === product.unit && (!product.configurationKey || row.configurationKey === product.configurationKey));
 }
 
 export const projectReturnReceiptApi = {
@@ -107,11 +109,6 @@ export const projectReturnReceiptApi = {
     (await api.get<Envelope<StoneReturnOption[]>>(`${path}/customers`, { params: { search } })).data.data,
   projects: async (customerId: string) =>
     (await api.get<Envelope<StoneReturnOption[]>>(`${path}/customers/${encodeURIComponent(customerId)}/projects`)).data.data,
-  partnerContracts: async (customerId: string, projectIds: string[], search: string) => {
-    const params = new URLSearchParams({ customerId, search });
-    projectIds.forEach(projectId => params.append('projectId', projectId));
-    return (await api.get<Envelope<StoneReturnOption[]>>(`${path}/partner-contracts`, { params })).data.data;
-  },
   products: async (customerId: string, projectIds: string[], search: string, partnerContractId?: string) => {
     const params = new URLSearchParams({ customerId, search });
     projectIds.forEach(projectId => params.append('projectId', projectId));

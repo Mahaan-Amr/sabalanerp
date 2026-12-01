@@ -72,6 +72,7 @@ export async function returnProjectReturnCorrection(
           healthyCalculation: item.healthyCalculation ?? Prisma.DbNull,
           damagedCalculation: item.damagedCalculation ?? Prisma.DbNull,
           contractSources: item.contractSources ?? Prisma.DbNull,
+          productDetails: item.productDetails ?? Prisma.DbNull,
         })) },
       },
     });

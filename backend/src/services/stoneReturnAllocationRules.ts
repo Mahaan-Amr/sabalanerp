@@ -85,6 +85,7 @@ export function validateStoneReturnAllocations<Candidate extends StoneReturnCand
   rows: Array<AllocationSource & { quantity: string }>,
   rawReason: unknown,
   requireComplete = false,
+  capacity: 'sale' | 'receipt' = 'sale',
 ) {
   const attributionReason = typeof rawReason === 'string' ? rawReason.trim() || null : null;
   if ((rawReason != null && typeof rawReason !== 'string') || (attributionReason && attributionReason.length > 2000)) {
@@ -107,20 +108,22 @@ export function validateStoneReturnAllocations<Candidate extends StoneReturnCand
     const quantity = allocationQuantity(row.quantity, receipt.unit);
     total += quantity;
 
-    const replacement = candidate.replacementCapacity;
-    const ownQuantity = replacement ? parseExactQuantityAtoms(replacement.ownQuantity) : 0n;
-    const additional = quantity > ownQuantity ? quantity - ownQuantity : 0n;
-    const { lineKey, dispatchKey } = allocationCapacityKeys(candidate);
-    const lineTotal = (lineQuantities.get(lineKey) ?? 0n) + additional;
-    const dispatchTotal = dispatchKey ? (dispatchQuantities.get(dispatchKey) ?? 0n) + additional : 0n;
-    if (lineTotal > parseExactQuantityAtoms(replacement?.lineRemainingQuantity ?? candidate.lineRemainingQuantity)
-      || (!financial && dispatchTotal > parseExactQuantityAtoms(replacement?.dispatchRemainingQuantity ?? candidate.dispatchRemainingQuantity))) {
-      throw new StoneReturnAllocationError(409, financial
-        ? 'مقدار تخصیص از مانده قابل برگشت ردیف مالی بیشتر است.'
-        : 'مقدار تخصیص از مانده قابل برگشت ردیف فروش یا بارگیری بیشتر است.');
+    if (capacity === 'sale') {
+      const replacement = candidate.replacementCapacity;
+      const ownQuantity = replacement ? parseExactQuantityAtoms(replacement.ownQuantity) : 0n;
+      const additional = quantity > ownQuantity ? quantity - ownQuantity : 0n;
+      const { lineKey, dispatchKey } = allocationCapacityKeys(candidate);
+      const lineTotal = (lineQuantities.get(lineKey) ?? 0n) + additional;
+      const dispatchTotal = dispatchKey ? (dispatchQuantities.get(dispatchKey) ?? 0n) + additional : 0n;
+      if (lineTotal > parseExactQuantityAtoms(replacement?.lineRemainingQuantity ?? candidate.lineRemainingQuantity)
+        || (!financial && dispatchTotal > parseExactQuantityAtoms(replacement?.dispatchRemainingQuantity ?? candidate.dispatchRemainingQuantity))) {
+        throw new StoneReturnAllocationError(409, financial
+          ? 'مقدار تخصیص از مانده قابل برگشت ردیف مالی بیشتر است.'
+          : 'مقدار تخصیص از مانده قابل برگشت ردیف فروش یا بارگیری بیشتر است.');
+      }
+      lineQuantities.set(lineKey, lineTotal);
+      if (dispatchKey) dispatchQuantities.set(dispatchKey, dispatchTotal);
     }
-    lineQuantities.set(lineKey, lineTotal);
-    if (dispatchKey) dispatchQuantities.set(dispatchKey, dispatchTotal);
     return { candidate, quantity: formatExactQuantityAtoms(quantity) };
   });
 

@@ -5,6 +5,7 @@ import {
   persistedApprovedPricingInclude, persistedApprovedPricingRowIntegrityMatches, persistedApprovedPricingVersionIntegrityMatches,
 } from './approvedPricing/prismaEvidence';
 import { exactQuantityText, ExactQuantityDecimal, formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
+import { directProjectReturnDetails, partnerProjectReturnDetails, type ProjectReturnProductDetails } from './projectReturnProductDetails';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from './logisticsContractRow';
 import { PartnerAccountingCommandError } from './partnerSales/accounting/errors';
 import { validatePendingPartnerApproval } from './partnerSales/accounting/financialApproval';
@@ -30,7 +31,10 @@ export type FinancialProjectReturnCandidate = FinancialAllocationSource & Pick<S
   projectId: string; contractItemId: string | null; partnerCaseId: string | null; financialParty: Party;
   originalInvoiceNumber: string; originalNetRateRials: string | null; dispatchEvidenceId: null;
   linePriorReturnedQuantity: string | null;
+  productDetails?: ProjectReturnProductDetails;
+  mandatory?: ProjectReturnMandatory[];
 };
+export type ProjectReturnMandatory = { percent: string; increaseRials: string | null; rateRials: string | null; unit: string };
 type Scope = {
   customerId: string; productId: string; unit: string; projectIds: string[];
   before: Date; contractSources?: CapturedProjectReturnSource[];
@@ -49,6 +53,32 @@ const moneyRials = (amount: string, currency: string) => {
     return null;
   }
 };
+
+function sourceDecimal(value: unknown) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  try {
+    const decimal = new ExactQuantityDecimal(value);
+    return decimal.isFinite() && decimal.gte(0) ? decimal : null;
+  } catch {
+    return null;
+  }
+}
+
+function directMandatory(snapshot: Record<string, unknown>, componentEvidence: unknown, currency: string | null, unit: string): ProjectReturnMandatory[] {
+  const percent = sourceDecimal(snapshot.mandatoryPercentage);
+  if (snapshot.isMandatory !== true || !percent?.gt(0)) return [];
+  const components = record(componentEvidence);
+  const component = Object.entries(components).find(([key]) => ['mandatory', 'mandatory:mandatory', 'legacy-mandatory:legacy-mandatory'].includes(key));
+  const savedIncrease = sourceDecimal(component?.[1]);
+  const baseAmount = sourceDecimal(snapshot.originalTotalPrice);
+  const increase = savedIncrease ?? baseAmount?.mul(percent).div(100);
+  const squareRate = sourceDecimal(snapshot.pricePerSquareMeter);
+  const unitRate = squareRate ?? sourceDecimal(snapshot.pricePerMeter) ?? sourceDecimal(snapshot.unitPrice);
+  const rate = unitRate?.mul(percent.div(100).plus(1));
+  return [{ percent: percent.toFixed(), unit: squareRate ? 'squareMeter' : sourceDecimal(snapshot.pricePerMeter) ? 'meter' : unit,
+    increaseRials: increase && currency ? moneyRials(increase.toFixed(), currency)?.toFixed() ?? null : null,
+    rateRials: rate && currency ? moneyRials(rate.toFixed(), currency)?.toFixed() ?? null : null }];
+}
 
 const quantityAtoms = (value: string | Prisma.Decimal) => parseExactQuantityAtoms(exactQuantityText(value));
 const saleRowKey = (row: { contractId: string; productRowId: string }) => stoneReturnLineKey(row.contractId, row.productRowId);
@@ -85,7 +115,7 @@ async function returnedQuantities(tx: Tx, contractIds: string[], customerId: str
   return quantities;
 }
 
-async function directCandidates(tx: Tx, scope: Scope, existing: StoneReturnCandidate[]) {
+async function directCandidates(tx: Tx, scope: Scope) {
   const items = await tx.contractItem.findMany({
     where: {
       productId: scope.productId, retiredAt: null, productRowId: { not: null },
@@ -97,10 +127,9 @@ async function directCandidates(tx: Tx, scope: Scope, existing: StoneReturnCandi
       responsibleSeller: { select: { firstName: true, lastName: true } },
     } } },
   });
-  const physicalRows = new Set(existing.map(saleRowKey));
   const eligible = items.filter(item => {
     const projectId = record(item.contract.contractData).projectId;
-    return item.productRowId && !physicalRows.has(saleRowKey({ ...item, productRowId: item.productRowId }))
+    return item.productRowId
       && (scope.contractSources === undefined || scope.contractSources.some(source =>
         'contractItemId' in source && !source.dispatchEvidenceId && source.contractItemId === item.id
         && source.contractId === item.contractId && source.projectId === projectId && source.productRowId === item.productRowId));
@@ -195,6 +224,10 @@ async function directCandidates(tx: Tx, scope: Scope, existing: StoneReturnCandi
         contractId: contract.id, contractItemId, contractNumber: contract.contractNumber, productRowId, projectId,
         partnerCaseId: null, dispatchEvidenceId: null, unit: scope.unit, ...limits,
         originalNetRateRials: rate?.gte(0) ? rate.toFixed() : null,
+        productDetails: directProjectReturnDetails(frozenRow, scope.unit),
+        mandatory: directMandatory(frozenRow, approvedQuantityRow?.componentEvidence,
+          typeof snapshot.currency === 'string' ? snapshot.currency : typeof frozenRow.currency === 'string' ? frozenRow.currency : seal?.currency ?? null,
+          scope.unit),
         contractDate: typeof frozen.contractDate === 'string' ? frozen.contractDate : null,
         contractCreatedAt: contract.createdAt.toISOString(),
         sellerName: seller ? [seller.firstName, seller.lastName].filter(Boolean).join(' ').trim() || null : null,
@@ -315,14 +348,20 @@ async function partnerCandidates(tx: Tx, scope: Scope) {
         contractId, contractItemId: null, contractNumber, projectId, productRowId: row.productRowId, partnerCaseId: caseId,
         dispatchEvidenceId: null, unit, ...limits, linePriorReturnedQuantity: null, contractCreatedAt: source.createdAt.toISOString(),
         sellerName: [source.profile.user.firstName, source.profile.user.lastName].filter(Boolean).join(' ').trim() || null,
+        productDetails: partnerProjectReturnDetails(row.productRowId, approvalRevision.graph, unit),
+        mandatory: row.wholesalePricing?.mandatoryCharges.map(charge => ({
+          percent: charge.percentage, unit, increaseRials: moneyRials(charge.amount, invoice.currency)?.toFixed() ?? null,
+          rateRials: charge.subjectId === row.productRowId
+            ? moneyRials(new ExactQuantityDecimal(charge.basisAmount).plus(charge.amount).div(row.quantity).toFixed(), invoice.currency)?.toFixed() ?? null : null,
+        })) ?? [],
       });
     }
   }
   return candidates;
 }
 
-export async function loadProjectReturnFinancialCandidates(tx: Tx, scope: Scope, existing: StoneReturnCandidate[]) {
+export async function loadProjectReturnFinancialCandidates(tx: Tx, scope: Scope, _existing?: StoneReturnCandidate[]) {
   if (!scope.projectIds.length) return [];
-  const [direct, partner] = await Promise.all([directCandidates(tx, scope, existing), partnerCandidates(tx, scope)]);
+  const [direct, partner] = await Promise.all([directCandidates(tx, scope), partnerCandidates(tx, scope)]);
   return [...direct, ...partner];
 }

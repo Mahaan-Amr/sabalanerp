@@ -6,6 +6,8 @@ import { calculateLogisticsLinearQuantity } from './logisticsLineQuantity';
 import { readVerifiedProjectDispatch, stoneReturnEvidenceRecord, type ProjectReturnContractSource } from './projectReturnDispatch';
 import { recordProjectReturnStock } from './projectReturnStock';
 import { projectReturnItemArea, projectReturnWidth } from './projectReturnArea';
+import { directProjectReturnDetails, emptyProjectReturnDetails, partnerProjectReturnDetails,
+  projectReturnConfigurationKey, type ProjectReturnProductDetails } from './projectReturnProductDetails';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from './logisticsContractRow';
 import { lockProjectReturnVisit, presentProjectReturnVisit, receiveProjectReturnVisit } from './projectReturnGuardVisits';
 import { readCurrentPartnerCaseViews } from './partnerSales/cases/lifecycle';
@@ -50,6 +52,23 @@ function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, lab
       throw new Error('Invalid calculation');
     }
     const input = linear as Record<string, unknown>;
+    if (Array.isArray(input.rows)) {
+      if (!input.rows.length) throw new Error('Empty calculation');
+      let length = new ExactQuantityDecimal(0);
+      let count = new ExactQuantityDecimal(0);
+      const rows = input.rows.map(row => {
+        const inputRow = stoneReturnEvidenceRecord(row);
+        const pieceLength = quantityInput(inputRow.length);
+        const pieceCount = quantityInput(inputRow.pieceCount, true);
+        if (!pieceLength.gt(0) || !pieceCount.gt(0)) throw new Error('Invalid piece group');
+        length = length.plus(pieceLength.mul(pieceCount));
+        count = count.plus(pieceCount);
+        return { length: pieceLength.toFixed(), pieceCount: pieceCount.toFixed() };
+      });
+      const quantity = quantityInput(length.toFixed()).toFixed();
+      const pieceCount = quantityInput(count.toFixed(), true).toFixed();
+      return { quantity, calculation: { rows, pieceCount } };
+    }
     const khatRas = quantityInput(input.khatRas);
     const pieceCount = quantityInput(input.pieceCount, true);
     const plus = quantityInput(input.plus ?? '0');
@@ -66,7 +85,8 @@ function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, lab
   }
 }
 
-export const projectReturnProductKey = (product: { productId: string; unit: string }) => JSON.stringify([product.productId, product.unit]);
+export const projectReturnProductKey = (product: { productId: string; unit: string; configurationKey?: string }) =>
+  JSON.stringify([product.productId, product.unit, product.configurationKey ?? '']);
 
 export function parseProjectReturnItems(body: Record<string, unknown>) {
   const projectIds = projectReturnProjectIds(body.projectIds);
@@ -76,7 +96,7 @@ export function parseProjectReturnItems(body: Record<string, unknown>) {
   type Calculation = NonNullable<ReturnType<typeof receiptQuantity>['calculation']>;
   type Item = {
     productId: string; unit: ReturnUnit; healthyQuantity: string; damagedQuantity: string;
-    healthyCalculation?: Calculation; damagedCalculation?: Calculation; effectiveWidthMeters?: string; partnerContractId?: string;
+    healthyCalculation?: Calculation; damagedCalculation?: Calculation; effectiveWidthMeters?: string; partnerContractId?: string; configurationKey?: string;
   };
   const items = new Map<string, Item>();
   for (const input of body.items) {
@@ -98,7 +118,11 @@ export function parseProjectReturnItems(body: Record<string, unknown>) {
       }
       if (!effectiveWidthMeters) throw new ProjectReturnReceiptError(400, 'عرض سنگ به متر باید بزرگ‌تر از صفر باشد.');
     }
+    if (input.configurationKey !== undefined && (typeof input.configurationKey !== 'string' || !/^[a-f0-9]{64}$/.test(input.configurationKey))) {
+      throw new ProjectReturnReceiptError(400, 'مشخصات انتخاب‌شدهٔ سنگ معتبر نیست.');
+    }
     const item = {
+      ...(typeof input.configurationKey === 'string' && { configurationKey: input.configurationKey }),
       productId: projectReturnId(input.productId, 'محصول'), unit,
       healthyQuantity: healthy.quantity, damagedQuantity: damaged.quantity,
       ...(healthy.calculation && { healthyCalculation: healthy.calculation }),
@@ -192,6 +216,8 @@ type PartnerReturnSource = { projectId: string; contractId: string; partnerCaseI
 type ReturnProduct = {
   productId: string; productName: string; productCode: string; unit: ReturnUnit;
   suggestedWidthMeters: string | null;
+  configurationKey?: string;
+  productDetails?: ProjectReturnProductDetails;
   contractSources: Array<ProjectReturnContractSource | PartnerReturnSource>;
 };
 
@@ -204,13 +230,16 @@ export function projectReturnVersionItem(
     throw new ProjectReturnReceiptError(400, 'عرض ثبت‌شدهٔ محصول تغییر کرده است. دوباره عرض محصول را بررسی کنید.');
   }
   const effectiveWidthMeters = suggestedWidthMeters ?? item.effectiveWidthMeters ?? null;
+  if (product.configurationKey && item.unit === 'meter' && !effectiveWidthMeters) {
+    throw new ProjectReturnReceiptError(400, 'عرض مادر سنگ را وارد کنید.');
+  }
   let area: ReturnType<typeof projectReturnItemArea>;
   try {
     area = projectReturnItemArea(item, effectiveWidthMeters);
   } catch {
     throw new ProjectReturnReceiptError(400, 'مساحت بازگشت از محدودهٔ قابل ثبت بیشتر است.');
   }
-  const { partnerContractId: _partnerContractId, ...quantityFacts } = item;
+  const { partnerContractId: _partnerContractId, configurationKey: _configurationKey, ...quantityFacts } = item;
   return { ...productFacts, ...quantityFacts, ...area };
 }
 
@@ -249,16 +278,23 @@ export async function readProjectReturnProducts(
     readProjectReturnPartnerContracts(db, customerId, projectIds, partnerContractId),
   ]);
   const products = new Map<string, ReturnProduct>();
-  const ordinaryWidths = new Map<string, string | null>();
+  const ordinaryDetails = new Map<string, { legacyWidth: string | null; details: ProjectReturnProductDetails }>();
   function addSource(productId: string, productData: { code: string; name: string; namePersian: string | null },
-    unit: ReturnUnit, source: ProjectReturnContractSource | PartnerReturnSource, width: string | null) {
-    const key = projectReturnProductKey({ productId, unit });
-    const product = products.get(key) ?? {
-      productId, productName: productData.namePersian || productData.name, productCode: productData.code, unit, contractSources: [], suggestedWidthMeters: width,
-    };
-    if (product.suggestedWidthMeters !== width) product.suggestedWidthMeters = null;
-    product.contractSources.push(source);
-    products.set(key, product);
+    unit: ReturnUnit, source: ProjectReturnContractSource | PartnerReturnSource, legacyWidth: string | null,
+    details: ProjectReturnProductDetails) {
+    const configurationKey = projectReturnConfigurationKey(details);
+    // Keep an aggregate for legacy requests and exact configurations for the current form.
+    for (const [configuration, width] of [[undefined, legacyWidth], [configurationKey, details.motherWidthMeters]] as const) {
+      const key = projectReturnProductKey({ productId, unit, configurationKey: configuration });
+      const product = products.get(key) ?? {
+        productId, productName: productData.namePersian || productData.name, productCode: productData.code, unit,
+        contractSources: [], suggestedWidthMeters: width,
+        ...(configuration && { configurationKey: configuration, productDetails: details }),
+      };
+      if (product.suggestedWidthMeters !== width) product.suggestedWidthMeters = null;
+      product.contractSources.push(source);
+      products.set(key, product);
+    }
   }
   for (const item of items) {
     let snapshot: ReturnType<typeof resolveLogisticsContractRow>;
@@ -275,9 +311,10 @@ export async function readProjectReturnProducts(
     const width = unit === 'meter'
       ? projectReturnWidth(snapshot.widthMeters, 'm') ?? projectReturnWidth(snapshot.width, snapshot.widthUnit)
       : null;
-    ordinaryWidths.set(item.id, width);
+    const details = directProjectReturnDetails(snapshot, unit);
+    ordinaryDetails.set(item.id, { legacyWidth: width, details });
     addSource(item.productId, item.product, unit, { projectId, contractId: item.contractId,
-      contractItemId: item.id, productRowId: item.productRowId }, width);
+      contractItemId: item.id, productRowId: item.productRowId }, width, details);
   }
   const partnerRows = partnerContracts.flatMap(({ id, projectId, caseId, revision, products, graph: snapshot }) => {
     const graph = stoneReturnEvidenceRecord(snapshot);
@@ -288,7 +325,7 @@ export async function readProjectReturnProducts(
       const productId = graphRow?.catalogProductId;
       if (!unit || typeof productId !== 'string' || (productIds && !productIds.includes(productId))) return [];
       const rowWidth = stoneReturnEvidenceRecord(graphRow?.commercial).requestedWidthMeters;
-      return [{ productId, unit, rowWidth, source: { projectId, contractId: id, productRowId: row.productRowId,
+      return [{ productId, unit, rowWidth, details: partnerProjectReturnDetails(row.productRowId, snapshot, unit), source: { projectId, contractId: id, productRowId: row.productRowId,
         partnerCaseId: caseId, partnerRevision: revision } }];
     });
   });
@@ -298,11 +335,10 @@ export async function readProjectReturnProducts(
       select: { id: true, code: true, name: true, namePersian: true },
     });
     const byId = new Map(catalog.map(product => [product.id, product]));
-    for (const { productId, unit, rowWidth, source } of partnerRows) {
+    for (const { productId, unit, rowWidth, source, details } of partnerRows) {
       const product = byId.get(productId);
       if (product) addSource(productId, product, unit, source, unit === 'meter'
-        ? projectReturnWidth(rowWidth, 'm')
-        : null);
+        ? projectReturnWidth(rowWidth, 'm') : null, details);
     }
   }
   const exits = revisions.flatMap(revision => [revision.physicalExit, revision.manualOutageExit]
@@ -324,7 +360,8 @@ export async function readProjectReturnProducts(
       const source = await readVerifiedProjectDispatch(db, dispatch, customerId, item.productId);
       if (!source || !projectIds.includes(source.projectId)) continue;
       const { projectName: _projectName, ...contractSource } = source;
-      addSource(item.productId, item.product, unit, contractSource, ordinaryWidths.get(contractSource.contractItemId) ?? null);
+      const captured = ordinaryDetails.get(contractSource.contractItemId);
+      addSource(item.productId, item.product, unit, contractSource, captured?.legacyWidth ?? null, captured?.details ?? emptyProjectReturnDetails());
     }
   }
   return products;
@@ -355,7 +392,9 @@ export async function searchProjectReturnProducts(db: Prisma.TransactionClient, 
   const terms = normalizePersianSearchTokens(search);
   const products = await readProjectReturnProducts(db, customerId, projectIds, undefined, new Date(), partnerContractId);
   return [...products.values()].flatMap(({ contractSources: _sources, suggestedWidthMeters, ...product }) => {
-    const keys = normalizePersianSearchTokens(`${product.productName} ${product.productCode}`);
+    if (!product.configurationKey) return [];
+    const keys = normalizePersianSearchTokens([product.productName, product.productCode,
+      ...(product.productDetails?.tools ?? []), ...(product.productDetails?.finishings ?? [])].join(' '));
     return terms.every(term => keys.some(key => key.includes(term)))
       ? [{ ...product, ...(product.unit === 'meter' && { suggestedWidthMeters }) }] : [];
   }).slice(0, 50);
@@ -393,10 +432,10 @@ function presentReceipt(receipt: Prisma.ProjectReturnCaseGetPayload<{ include: t
       submittedAt: version.submittedAt, submittedBy: version.submittedBy, assignedAt: version.assignedAt, assignedBy: version.assignedBy,
       projects: version.projects.map(({ projectId, projectName }) => ({ projectId, projectName })),
       items: version.items.map(({ id, productId, productName, productCode, unit, healthyQuantity, damagedQuantity,
-        healthyCalculation, damagedCalculation, inventoryIdentityId, effectiveWidthMeters, healthyAreaSquareMeters, damagedAreaSquareMeters, contractSources }) => ({
+        healthyCalculation, damagedCalculation, inventoryIdentityId, effectiveWidthMeters, healthyAreaSquareMeters, damagedAreaSquareMeters, contractSources, configurationKey, productDetails }) => ({
         id, productId, productName, productCode, unit, healthyQuantity: healthyQuantity.toFixed(), damagedQuantity: damagedQuantity.toFixed(),
-        healthyCalculation, damagedCalculation, inventoryIdentityId,
-        partnerContractId: projectReturnPartnerScope(contractSources),
+        healthyCalculation, damagedCalculation, inventoryIdentityId, configurationKey: configurationKey || undefined, productDetails,
+        ...(!configurationKey && { partnerContractId: projectReturnPartnerScope(contractSources) }),
         effectiveWidthMeters: effectiveWidthMeters?.toFixed() ?? null,
         healthyAreaSquareMeters: healthyAreaSquareMeters?.toFixed() ?? (unit === 'squareMeter' ? healthyQuantity.toFixed() : null),
         damagedAreaSquareMeters: damagedAreaSquareMeters?.toFixed() ?? (unit === 'squareMeter' ? damagedQuantity.toFixed() : null),

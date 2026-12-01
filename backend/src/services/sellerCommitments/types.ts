@@ -14,6 +14,16 @@ export type CommitmentEvidence = {
   amountToman: Prisma.Decimal;
   reference: string;
   note?: string;
+  source?: {
+    kind: 'contract' | 'payment' | 'treasury' | 'invoice' | 'cargo';
+    contractId?: string;
+    contractNumber?: string;
+    caseId?: string;
+    caseNumber?: string;
+    loadingId?: string;
+    invoiceId?: string;
+    summary?: string;
+  };
 };
 export type BatchEvidenceContext = Omit<CommitmentEvidenceContext, 'sellerId'> & {sellerIds: string[]};
 export type BatchEvidenceProvider = (context: BatchEvidenceContext) => Promise<Map<string, CommitmentEvidence[]>>;

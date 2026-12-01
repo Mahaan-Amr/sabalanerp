@@ -35,7 +35,8 @@ export async function ordinarySales(tx: Prisma.TransactionClient, query: {month:
   const sellers = await Promise.all(['A','B'].map(async suffix => {
     const username = name + suffix;
     const user = await tx.user.create({data: {username, email: username + '@example.invalid', firstName: 'فروشنده', lastName: suffix,
-      password: 'unused', departmentId: department.id}});
+      password: 'unused', departmentId: department.id, workspacePermissions: {create: [
+        {workspace: 'sales', permissionLevel: 'view'}, {workspace: 'accounting', permissionLevel: 'view'}]}}});
     await tx.sellerCommitmentRevision.create({data: {...query, sellerId: user.id, actorId: user.id, revision: 1,
       requestId: randomUUID(), targetToman: '10000000000'}});
     return {userId: user.id, role: user.role, departmentId: department.id, canManage: false, canCompany: false};
@@ -133,6 +134,7 @@ export async function chequeOutcome(tx: Prisma.TransactionClient, fixture: Await
 export async function partnerReceiptFixture(db: PrismaClient, tx: Prisma.TransactionClient, received: Date) {
   const {fixture: {invoice, row, revision}, actorId} = await seedHistoricalAccountingRead(db);
   const prepared = invoice.sourceSnapshot.partnerPreparation;
+  await tx.workspacePermission.create({data: {userId: actorId, workspace: 'accounting', permissionLevel: 'view'}});
   await tx.salesContract.update({where: {id: row.customerContractId}, data: {realizedSellerId: actorId, firstFinancialRecordAt: received}});
   await tx.accountingFinancialRecord.update({where: {id: invoice.id}, data: {status: 'ISSUED', financiallyApprovedAt: received, financiallyApprovedBy: actorId}});
   const plan = revision.paymentEvidence.customerPaymentPlan;

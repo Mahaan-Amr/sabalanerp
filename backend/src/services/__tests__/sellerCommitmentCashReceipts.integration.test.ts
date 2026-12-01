@@ -23,14 +23,25 @@ test('the realized seller receives registered POS and bank payments in their ori
       return row;
     };
     const pos = await payment('CARD', 'ریال', '1001');
-    const bank = await payment('BANK_TRANSFER', 'تومان', '300');
+    const bank = await payment('BANK_TRANSFER', 'TOMAN', '300');
     await payment('BANK_TRANSFER', 'IRR', '9000', false);
     await payment('CHECK', 'IRT', '700');
     await payment('CASH', 'IRT', '500');
+    await tx.salesContract.update({where: {id: contract.id}, data: {realizedSellerId: null, createdBy: other.userId, responsibleSellerId: other.userId}});
+    const realization = {contractId: contract.id, eventType: 'REALIZED', sellerId: seller.userId,
+      createdBy: seller.userId, effectiveAt: received, amount: '1000'} as const;
+    await tx.salesReportingEvent.create({data: {...realization, sourceKey: 'unverified:' + contract.id}});
+    assert.equal((await readCommitments(db, seller, query)).commitments[0].actualToman, '0');
+    await tx.salesReportingEvent.create({data: {...realization, sourceKey: 'realized:' + contract.id}});
     const {evidence} = await readCommitmentDetails(db, seller, query);
     assert.deepEqual(evidence.map(row => [row.id, row.amountToman, row.occurredAt.toISOString()]).sort(),
       [[pos.id,'100.1',received.toISOString()], [bank.id,'300',received.toISOString()]].sort());
     assert.equal((await readCommitments(db, seller, query)).commitments[0].actualToman, '400.1');
+    await tx.workspacePermission.deleteMany({where: {userId: seller.userId, workspace: 'accounting'}});
+    await tx.featurePermission.create({data: {userId: seller.userId, workspace: 'sales', feature: 'sales_contracts_view', permissionLevel: 'none'}});
+    const restricted = await readCommitmentDetails(db, seller, query);
+    assert.deepEqual(restricted.evidence.map(row => row.amountToman).sort(), ['100.1','300']);
+    for (const value of [pos.id, bank.id, contract.id, contract.contractNumber]) assert.ok(!JSON.stringify(restricted).includes(value));
     assert.equal((await readCommitments(db, other, query)).commitments[0].actualToman, '0');
     await assert.rejects(readCommitmentDetails(db, other, {...query, sellerId: seller.userId}), {status: 403});
   });
@@ -91,9 +102,36 @@ test('a late bank allocation updates the original locked month and only exposes 
       sequence: 2, contractId: null, reason: 'حذف انتساب قبلی', reference: 'تطبیق مجدد', idempotencyKey: randomUUID(),
       commandHash: randomUUID(), createdBy: f.actor.id}});
     assert.equal(await total(0), '0');
+    // Accounting's receipt reversal retains the historical posting and confirmed bank match.
+    const reversed = await tx.accountingPaymentStatus.update({where: {id: payment.id}, data: {status: 'REVERSED'}});
+    await tx.accountingAuditLog.create({data: {action: 'REVERSE_RECEIPT', entityType: 'AccountingPaymentStatus',
+      entityId: payment.id, contractId: payment.contractId, actorId: f.actor.id,
+      beforeState: JSON.parse(JSON.stringify(payment)), afterState: JSON.parse(JSON.stringify(reversed))}});
+    assert.equal(await total(1), '0');
   });
 });
 
+
+test('a bank match for the proceeds of a registered cheque never credits the cash target', {skip: !url}, async () => {
+  await inFixture(async (db, tx) => {
+    const {seller, contract, f, profile, allocate} = await mixedReceipt(db, tx, query, received);
+    const cheque = await tx.accountingPaymentStatus.create({data: {contractId: contract.id, method: 'CHECK',
+      checkStatus: 'CLEARED', status: 'RECEIVED', amount: '1840', currency: 'IRR', occurredAt: received, createdBy: f.actor.id}});
+    const snapshot = JSON.parse(JSON.stringify({...cheque, checkStatus: 'RECEIVED'}));
+    await tx.accountingAuditLog.create({data: {action: 'REGISTER_RECEIPT', entityType: 'AccountingPaymentStatus',
+      entityId: cheque.id, contractId: contract.id, actorId: f.actor.id, afterState: snapshot}});
+    const legacy = await recordCustomerReceiptPrisma(tx, {profileId: profile.id, bookId: f.book.id, fiscalYearId: f.year.id,
+      periodId: f.common.periodId, amountRials: 1840n, occurredAt: received, financialAccountId: f.financial.id,
+      bankAccountLedgerId: f.bank.id, customerAdvanceLedgerId: f.advance.id, source: {type: 'CUSTOMER_PAYMENT_STATUS',
+        id: cheque.id, version: 1, payload: snapshot}, actor: f.actor, idempotencyKey: randomUUID(), correlationId: randomUUID()});
+    await allocate(legacy.id, 1840n);
+    const bank = await importBankStatementLinePrisma(db, {financialAccountId: f.financial.id, adapterType: 'MANUAL', mappingVersion: 1,
+      sourceIdentity: randomUUID(), bookedAt: received, amountRials: 1840n, direction: 'INBOUND', description: 'وصول چک', evidence: {}});
+    const [match] = await proposeBankMatchesPrisma(db, bank.id);
+    await confirmBankMatchPrisma(db, {matchId: match.id, actor: f.actor, reason: 'وصول چک ثبت‌شده'});
+    assert.equal((await readCommitments(db, seller, query)).commitments[0].actualToman, '3000000000');
+  });
+});
 
 test('only the authorized realized seller receives Sabalan-side Partner bank payments', {skip: !url}, async () => {
   await inFixture(async (db, tx) => {
@@ -108,19 +146,26 @@ test('only the authorized realized seller receives Sabalan-side Partner bank pay
     const admin = {userId: actorId, role: 'ADMIN', canCompany: true, canManage: true};
     const detail = await readCommitmentDetails(db, admin, {...query, sellerId: actorId});
     assert.deepEqual(detail.evidence.map(item => [item.id, item.reference, item.amountToman]), [[payment.id, row.internalRecord.recordNumber, '30']]);
+    const sellerId = row.profile.userId;
+    await tx.salesContract.update({where: {id: row.customerContractId}, data: {realizedSellerId: sellerId}});
+    await tx.sellerCommitmentRevision.create({data: {...query, sellerId, actorId, revision: 1, requestId: randomUUID(), targetToman: 200}});
+    const owner = await readCommitmentDetails(db, {userId: sellerId, role: 'USER', departmentId: 'historical-department',
+      canCompany: false, canManage: false}, query);
+    assert.deepEqual(owner.evidence.map(item => [item.reference, item.amountToman]), [[row.caseNumber, '30']]);
+    for (const hidden of [payment.id, row.internalRecord.recordNumber]) assert.ok(!JSON.stringify(owner).includes(hidden));
   });
 });
 
 
-test('a mixed historical receipt and its reviewed source components count once in the handover month', {skip: !url}, async () => {
+for (const method of ['CHECK', 'BANK_TRANSFER'] as const) test('a mixed historical ' + method + ' and its reviewed components count once in the handover month', {skip: !url}, async () => {
   await inFixture(async (db, tx) => {
     const {seller, contract, f, profile, post, allocate, common} = await mixedReceipt(db, tx, query, received);
-    const actual = async () => (await readCommitments(db, seller, query)).commitments[0].actualToman;
+    const actual = async () => (await readCommitments(db, seller, query)).commitments.find(row => row.metric === query.metric)!.actualToman;
     assert.equal(await actual(), '3000000000');
 
     // The reviewed legacy parent has no instrument identity. Both verified children reuse its posted receipt voucher.
-    const registered = await tx.accountingPaymentStatus.create({data: {contractId: contract.id, method: 'CHECK',
-      checkStatus: 'RECEIVED', status: 'RECEIVED', amount: '100', currency: 'IRR', occurredAt: received, createdBy: f.actor.id}});
+    const registered = await tx.accountingPaymentStatus.create({data: {contractId: contract.id, method,
+      checkStatus: method === 'CHECK' ? 'RECEIVED' : null, status: 'RECEIVED', amount: '100', currency: 'IRR', occurredAt: received, createdBy: f.actor.id}});
     const snapshot = JSON.parse(JSON.stringify(registered));
     await tx.accountingAuditLog.create({data: {action: 'REGISTER_RECEIPT', entityType: 'AccountingPaymentStatus', entityId: registered.id,
       contractId: registered.contractId, actorId: f.actor.id, afterState: snapshot}});
@@ -158,5 +203,12 @@ test('a mixed historical receipt and its reviewed source components count once i
     assert.ok(!details.evidence.some(row => row.id === registered.id), 'the resolved source replaces its original payment');
     const archived = details.evidence.find(row => row.note?.includes(check.serialNumber));
     assert.deepEqual([archived?.amountToman, archived?.occurredAt.toISOString()], ['9.8', received.toISOString()]);
+    if (method === 'BANK_TRANSFER') {
+      const reversed = await tx.accountingPaymentStatus.update({where: {id: registered.id}, data: {status: 'REVERSED'}});
+      await tx.accountingAuditLog.create({data: {action: 'REVERSE_RECEIPT', entityType: 'AccountingPaymentStatus',
+        entityId: registered.id, actorId: f.actor.id, contractId: contract.id, beforeState: snapshot, afterState: JSON.parse(JSON.stringify(reversed))}});
+      assert.equal(await actual(), '3000000000');
+      assert.equal((await readCommitments(db, seller, chequeQuery)).commitments.find(row => row.metric === 'CHEQUES_RECEIVED')!.actualToman, '7000000000');
+    }
   });
 });

@@ -10,11 +10,12 @@ import type { CommitmentEvidenceContext } from './types';
 export async function partnerReceipts({db, sellerId, access}: CommitmentEvidenceContext, where: Prisma.AccountingPaymentStatusWhereInput) {
   const cases = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},
     customerContract: {is: {AND: [buildSalesReportContractWhere(access, {sellerId}), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
-    select: {id: true, internalRecordId: true, internalRecord: {select: {recordNumber: true}}}});
+    select: {id: true, caseNumber: true, internalRecordId: true, internalRecord: {select: {recordNumber: true}}}});
   const sources = new Map(cases.map(row => [row.internalRecordId, row]));
   const payments: AccountingPaymentStatus[] = [];
   const references = new Map<string,string>();
-  if (!sources.size) return {payments, references};
+  const caseIds = new Map<string,{caseId: string; caseNumber: string}>();
+  if (!sources.size) return {payments, references, caseIds};
   const receivables = await db.accountingReceivable.findMany({where: {contractId: null, paymentStatuses: {some: where},
     invoiceRecord: {is: {sourceKind: 'PARTNER_INTERNAL_RECORD', sourceId: {in: cases.flatMap(c => c.internalRecordId ?? [])},
       status: {in: ['ISSUED','POSTED','VOIDED']}}}},
@@ -36,9 +37,10 @@ export async function partnerReceipts({db, sellerId, access}: CommitmentEvidence
         const confirmed = sumPartnerCollections([payment], {currency: invoice.currency, asOf: now, cutoff: now, preparation});
         if (confirmed === null || !payment.amount.eq(confirmed)) continue;
       }
+      caseIds.set(payment.id, {caseId: owner.id, caseNumber: owner.caseNumber});
       references.set(payment.id, owner.internalRecord.recordNumber);
       payments.push(payment);
     }
   }
-  return {payments, references};
+  return {payments, references, caseIds};
 }

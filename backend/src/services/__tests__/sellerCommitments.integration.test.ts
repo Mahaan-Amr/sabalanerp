@@ -21,10 +21,11 @@ test('a committed Partner case contributes the evidenced Sabalan price once acro
       }}) as unknown as PrismaClient;
       const {fixture: {row}, actorId} = await seedHistoricalAccountingRead(snapshot);
       const when = new Date('2026-10-01T10:00:00Z');
+      await tx.workspacePermission.create({data: {userId: actorId, workspace: 'accounting', permissionLevel: 'view'}});
       const event = buildCaseCommitmentEvent({owner: {caseId: row.id, revision: 1, integrityHash: row.integrityHash},
         recordedAt: when.toISOString(), effectiveDate: '2026-10-01', actorId, eventId: 'historical-commit-event', commandId: randomUUID(),
         correlationId: randomUUID(), trigger: 'SIGNED', internalRecordId: row.internalRecordId,
-        salesCreditOwnerId: actorId, sabalanNetAmount: {currency: 'IRR', amount: '1600'}});
+        salesCreditOwnerId: actorId, sabalanNetAmount: {currency: 'IRR', amount: '12345678901.23456789012'}});
       await tx.partnerCaseEvent.create({data: {id: event.eventId, type: event.type, caseId: row.id, caseRevision: 1,
         integrityHash: row.integrityHash, sequence: 1, commandId: event.commandId, correlationId: event.correlationId,
         actorId, recordedAt: when, effectiveDate: when, evidence: {publicEvent: event}}});
@@ -33,7 +34,7 @@ test('a committed Partner case contributes the evidenced Sabalan price once acro
       await tx.sellerCommitmentRevision.create({data: {...query, sellerId: actorId, actorId, requestId: randomUUID(), revision: 1, targetToman: 200}});
       const admin = {userId: actorId, role: 'ADMIN', canCompany: true, canManage: true};
       const {evidence} = await readCommitmentDetails(snapshot, admin, query);
-      assert.deepEqual(evidence.map(item => [item.id,item.reference,item.amountToman]), [[event.eventId,row.internalRecord.recordNumber,'160']]);
+      assert.deepEqual(evidence.map(item => [item.id,item.reference,item.amountToman]), [[event.eventId,row.internalRecord.recordNumber,'1234567890.123456789012']]);
       throw rollback;
     }, {timeout: 30000}), error => error === rollback);
   } finally { await db.$disconnect(); }
@@ -90,7 +91,7 @@ test('finality at Tehran midnight credits the frozen agreement once, including a
       const id = randomUUID();
       const department = await tx.department.create({data: {name: id, namePersian: id}});
       const user = await tx.user.create({data: {username: id, email: id + '@example.invalid', firstName: 'فروشنده', lastName: 'آزمون',
-        password: 'unused', departmentId: department.id}});
+        password: 'unused', departmentId: department.id, workspacePermissions: {create: {workspace: 'sales', permissionLevel: 'view'}}}});
       const customer = await tx.crmCustomer.create({data: {firstName: 'مشتری', lastName: 'آزمون'}});
       const seller = {userId: user.id, role: user.role, departmentId: department.id, canManage: false, canCompany: false};
       const query = {month: '1404-01', metric: 'FINALIZED_CONTRACT'};
@@ -99,7 +100,7 @@ test('finality at Tehran midnight credits the frozen agreement once, including a
       const fixture = async (label: string, instants: string[], customerRevision: number) => {
         const row = await tx.salesContract.create({data: {contractNumber: id + label, title: label, titlePersian: label, content: '',
           customerId: customer.id, departmentId: department.id, createdBy: user.id, responsibleSellerId: user.id,
-          totalAmount: '240000000000', currency: 'IRR', commercialFlowVersion: 1, commercialRevision: 2,
+          totalAmount: '240000000000', currency: 'RIAL', commercialFlowVersion: 1, commercialRevision: 2,
           salesApprovalRevision: 2, customerAcceptanceRevision: customerRevision, status: 'SIGNED',
           firstFinancialRecordAt: new Date('2025-05-01T10:00:00Z')}});
         for (const instant of instants) await tx.accountingAuditLog.create({data: {

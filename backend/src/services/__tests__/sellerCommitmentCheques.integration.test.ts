@@ -19,6 +19,12 @@ test('an actual registered cheque belongs to its Tehran handover month through l
       entityType: 'AccountingPaymentStatus', entityId: cheque.id, afterState: JSON.parse(JSON.stringify(cheque))}});
     await tx.accountingPaymentStatus.update({where: {id: cheque.id}, data: {occurredAt: nextMonth, checkStatus: 'BOUNCED'}});
     await tx.accountingPaymentStatus.create({data: {...base, checkNumber: 'promise', occurredAt: received, status: 'EXPECTED'}});
+    await tx.salesContract.update({where: {id: contract.id}, data: {realizedSellerId: null, createdBy: other.userId, responsibleSellerId: other.userId}});
+    const realization = {contractId: contract.id, eventType: 'REALIZED', sellerId: seller.userId,
+      createdBy: seller.userId, effectiveAt: received, amount: '1000'} as const;
+    await tx.salesReportingEvent.create({data: {...realization, sourceKey: 'unverified:' + contract.id}});
+    assert.equal((await readCommitments(db, seller, query)).commitments[0].actualToman, '0');
+    await tx.salesReportingEvent.create({data: {...realization, sourceKey: 'realized:' + contract.id}});
     const {evidence} = await readCommitmentDetails(db, seller, query);
     assert.deepEqual(evidence.map(row => [row.id, row.amountToman, row.reference, row.occurredAt.toISOString()]),
       [[cheque.id, '7000000000', contract.contractNumber, received.toISOString()]]);

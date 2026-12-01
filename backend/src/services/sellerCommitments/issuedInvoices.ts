@@ -22,10 +22,12 @@ export async function issuedInvoices(context: CommitmentEvidenceContext): Promis
       history.push('فاکتور جایگزین ' + replacement.number);
     if (replaces && (await readSellerInvoiceLines(context, replaces)).length)
       history.push('جایگزین فاکتور ' + replaces.number, replaces.voidReason ?? '');
-    for (const {line, amountToman} of lines) {
+    for (const {line, amountToman, contractId, partnerCaseNumber} of lines) {
       const note = ['قرارداد ' + line.contractNumber, line.label, ...history];
       if (invoice.voidedAt) note.push('مبلغ پیش از ابطال ' + amountToman.toFixed() + ' تومان');
       result.push({id: invoice.id + '/' + line.key, reference: invoice.number.toString(), occurredAt: invoice.issuedAt,
+        source: {kind: 'invoice', loadingId: invoice.loadingId, invoiceId: invoice.id, contractId,
+          contractNumber: line.contractNumber, caseNumber: partnerCaseNumber, summary: invoice.voidedAt ? 'فاکتور باطل شده' : 'فاکتور صادرشده'},
         amountToman: invoice.voidedAt ? new Prisma.Decimal(0) : amountToman, note: note.filter(Boolean).join(' · ')});
     }
   }

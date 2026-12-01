@@ -3,7 +3,8 @@ import { readBoundPricedAllocation } from '../allocationPricingReadModel';
 import { pricedAllocationIntegrityHash } from '../pricedAllocationLedger';
 import type { StatementAdjustmentSnapshot } from '../statementAdjustment';
 import { guardPhysicalExitIntegrityHash } from '../physicalGateExit';
-import { dispatchAmountToman, readSellerDispatchLines, readSellerInvoiceLines, sellerDispatchLoadings, type SellerInvoiceLine } from './dispatchInvoiceLines';
+import { amountInToman } from './money';
+import { readSellerDispatchLines, readSellerInvoiceLines, sellerDispatchLoadings, type SellerInvoiceLine } from './dispatchInvoiceLines';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 const adjustmentFields = {id: true, snapshot: true, integrityHash: true} as const;
@@ -25,7 +26,7 @@ function lineCorrections(row: SellerInvoiceLine, corrections: PostedCorrection[]
       if (delta.contractId !== row.contractId || delta.contractItemId !== row.contractItemId ||
           delta.productRowId !== row.line.productRowId || delta.unit !== row.line.unit) continue;
       const source = correction.lines.find(line => line.id === delta.correctionLineId);
-      const amountToman = dispatchAmountToman(delta.netAmountDelta, row.currency);
+      const amountToman = amountInToman(delta.netAmountDelta, row.currency);
       if (!source || !amountToman) continue;
       const note = [original.note, 'اصلاح ارسال ' + correction.id, saved.reason,
         source.returnEvidenceId && 'بازگشت نگهبانی ' + source.returnEvidenceId,
@@ -94,7 +95,8 @@ export async function outboundCargo(context: CommitmentEvidenceContext): Promise
       if (binding.revisionId !== exit.allocationRevisionId || binding.waybillId !== exit.waybillId ||
           binding.waybillHash !== snapshot.waybillIntegrityHash || binding.allocationHash !== snapshot.allocationIntegrityHash ||
           line.driverId !== exit.queueTurnId) continue;
-      const original = {id: exit.id + '/' + line.key, occurredAt: exit.occurredAt, reference: exit.waybill.number.toString(), amountToman,
+      const original: CommitmentEvidence = {source: {kind: 'cargo', contractId: row.contractId, contractNumber: line.contractNumber,
+        caseNumber: row.partnerCaseNumber, loadingId: exit.allocationRevision.loadingId, summary: 'خروج بار'}, id: exit.id + '/' + line.key, occurredAt: exit.occurredAt, reference: exit.waybill.number.toString(), amountToman,
         note: [exit.paperNumber ? 'خروج دستی ' + exit.paperNumber : 'خروج نگهبانی', snapshot.driverSource === 'PERSONAL_PICKUP' && 'سواری شخصی',
           invoice ? 'فاکتور ' + invoice.number : 'تخصیص ' + exit.allocationRevisionId, row.partnerCaseNumber && 'پرونده همکار ' + row.partnerCaseNumber,
           'قرارداد ' + line.contractNumber, line.label].filter(Boolean).join(' · ')};

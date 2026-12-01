@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import type { SalesReportAccess } from '../salesReportingService';
 import { commitmentMonth } from './month';
-import { commitmentProgress, eligibleCommitmentSellers, provider, saveTargetInTransaction } from './service';
+import { commitmentProgress, eligibleCommitmentSellers, provider, saveTargetInTransaction, targetAmount } from './service';
 import { CommitmentError } from './types';
 
 function requireManager(access: SalesReportAccess) {
@@ -28,6 +28,7 @@ export async function saveBulkTargets(database: PrismaClient, access: SalesRepor
   for (const entry of metrics) {
     const {metric, targetToman, sellers} = record(entry);
     if (typeof metric !== 'string' || metricKeys.has(metric) || !Array.isArray(sellers) || !sellers.length) throw invalidSelection();
+    const amount = targetAmount(targetToman);
     metricKeys.add(metric);
     const sellerIds = new Set<string>();
     for (const selection of sellers) {
@@ -35,7 +36,7 @@ export async function saveBulkTargets(database: PrismaClient, access: SalesRepor
       if (typeof sellerId !== 'string' || sellerIds.has(sellerId)) throw invalidSelection();
       sellerIds.add(sellerId);
       const cellId = createHash('sha256').update(JSON.stringify([requestId, sellerId, metric])).digest('hex');
-      commands.push({month, metric, sellerId, targetToman, expectedRevision, requestId: cellId});
+      commands.push({month, metric, sellerId, targetToman: amount, expectedRevision, requestId: cellId});
     }
   }
   // Acquire the same sequence of commitment locks even when two managers selected rows in different orders.
@@ -43,6 +44,15 @@ export async function saveBulkTargets(database: PrismaClient, access: SalesRepor
   return database.$transaction(async db => {
     const allowed = await eligibleCommitmentSellers(db, access);
     const authorized = {sellerIds: new Set(allowed.map(row => row.id)), month: commitmentMonth(month)};
+    if (commands.some(command => !authorized.sellerIds.has(command.sellerId)))
+      throw new CommitmentError(403, 'به تعهدهای این فروشنده دسترسی ندارید.');
+    const payloadHash = createHash('sha256').update(JSON.stringify(commands)).digest('hex');
+    const identity = {actorId: access.userId, requestId};
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['commitment-bulk', access.userId, requestId])}, 0))`;
+    const replay = await db.sellerCommitmentBulkRequest.findUnique({where: {actorId_requestId: identity}});
+    if (replay && replay.payloadHash !== payloadHash) throw new CommitmentError(409, 'این درخواست قبلاً با مشخصات دیگری ثبت شده است.');
+    if (replay) return {saved: commands.length};
+    await db.sellerCommitmentBulkRequest.create({data: {...identity, payloadHash}});
     for (const command of commands) await saveTargetInTransaction(db, access, command, authorized);
     return {saved: commands.length};
   }, {timeout: 30000});
@@ -86,6 +96,6 @@ export async function compareCommitments(database: PrismaClient, access: SalesRe
       const evidence = batch ? (batch.get(sellerId) ?? []) : await definition.evidence({db, month, sellerId, access});
       return commitmentProgress(sellerId, definition.metric, evidence, targets.get(sellerId));
     }));
-    return {rows, page, pages};
+    return {refreshedAt: new Date(), rows, page, pages};
   }, {isolationLevel: 'RepeatableRead', timeout: 30000});
 }

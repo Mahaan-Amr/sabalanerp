@@ -1,3 +1,4 @@
+import { amountInToman } from './money';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { buildSalesReportContractWhere } from '../salesReportingService';
@@ -42,11 +43,10 @@ async function ordinaryFinality({db, month, sellerIds, access}: BatchEvidenceCon
   });
   const ids = new Set(visible.map(contract => contract.id));
   return facts.filter(row => ids.has(row.contractId)).flatMap(row => {
-    const unit = row.currency?.trim();
-    if (!['IRR', 'IRT', 'ریال', 'تومان'].includes(unit)) return [];
-    const amount = new Prisma.Decimal(row.amount);
+    const amount = row.currency && amountInToman(row.amount, row.currency);
+    if (!amount) return [];
     return [{sellerId: row.sellerId, id: row.id, occurredAt: row.occurredAt, reference: row.reference,
-      amountToman: ['IRR', 'ریال'].includes(unit) ? amount.div(10) : amount}];
+      amountToman: amount, source: {kind: 'contract' as const, contractId: row.contractId}}];
   });
 }
 
@@ -54,7 +54,7 @@ async function partnerFinality({db, month, sellerIds, access}: BatchEvidenceCont
   const rows = await db.partnerSaleCase.findMany({
     where: {committedAt: {gte: month.start, lt: month.end}, customerContract: {is: buildSalesReportContractWhere(access, {sellerId: sellerIds[0]})},
       commitmentEvent: {is: {type: 'CASE_COMMITTED', OR: sellerIds.map(sellerId => ({evidence: {path: ['publicEvent','salesCreditOwnerId'], equals: sellerId}}))}}},
-    select: {id: true, internalRecordId: true, committedAt: true, internalRecord: {select: {recordNumber: true}},
+    select: {id: true, caseNumber: true, internalRecordId: true, committedAt: true, internalRecord: {select: {recordNumber: true}},
       commitmentEvent: {select: {id: true, type: true, caseRevision: true, integrityHash: true, evidence: true}}},
   });
   const evidence: SellerEvidence[] = [];
@@ -64,9 +64,10 @@ async function partnerFinality({db, month, sellerIds, access}: BatchEvidenceCont
     if (!permission.ok) continue;
     const [fact] = readPersistedPartnerEvents({id: row.id, internalRecordId: row.internalRecordId}, [row.commitmentEvent]);
     if (fact?.type !== 'CASE_COMMITTED' || !sellerIds.includes(fact.salesCreditOwnerId)) continue;
-    const amount = new Prisma.Decimal(fact.sabalanNetAmount.amount);
-    evidence.push({sellerId: fact.salesCreditOwnerId, id: fact.eventId, occurredAt: row.committedAt, reference: row.internalRecord.recordNumber,
-      amountToman: fact.sabalanNetAmount.currency === 'IRR' ? amount.div(10) : amount});
+    const amount = amountInToman(fact.sabalanNetAmount.amount, fact.sabalanNetAmount.currency);
+    if (!amount) continue;
+    evidence.push({sellerId: fact.salesCreditOwnerId, id: fact.eventId, occurredAt: row.committedAt, reference: row.internalRecord.recordNumber, source: {kind: 'contract', caseId: row.id, caseNumber: row.caseNumber},
+      amountToman: amount});
   }
   return evidence;
 }

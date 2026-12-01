@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpSheet } from '@/components/erp';
 import api from '@/lib/api';
 import { createClientRequestId } from '@/lib/requestIdentity';
-import { errorText, money, sellerName, type MonthView } from './presentation';
+import { targetError, validTarget, errorText, money, sellerName, type MonthView } from './presentation';
 
 type Target = {sellerId: string; metric: string; targetToman: string; revision: number};
 const cell = (sellerId: string, metric: string) => JSON.stringify([sellerId, metric]);
@@ -28,7 +28,7 @@ export function BulkTargets({view, close, saved}: {view: MonthView; close: () =>
       return [{sellerId, expectedRevision: existing?.revision ?? 0}];
     }),
   })).filter(group => group.sellers.length);
-  const valid = sellers.length > 0 && metrics.length > 0 && metrics.every(key => /^\d{1,16}(?:\.\d{1,2})?$/.test(amounts[key]) && Number(amounts[key]) > 0);
+  const valid = sellers.length > 0 && metrics.length > 0 && metrics.every(key => validTarget(amounts[key]));
   const count = commands.reduce((sum, group) => sum + group.sellers.length, 0);
 
   async function review() {
@@ -84,7 +84,8 @@ export function BulkTargets({view, close, saved}: {view: MonthView; close: () =>
           {view.metrics.map(metric => <div key={metric.key}>
             <ErpCheckbox label={metric.label} checked={metrics.includes(metric.key)} disabled={pending}
               onChange={() => setMetrics(values => toggle(values,metric.key))}/>
-            {metrics.includes(metric.key) && <ErpField label={'هدف هر فروشنده (تومان) · ' + metric.label}>
+            {metrics.includes(metric.key) && <ErpField label={'هدف هر فروشنده (تومان) · ' + metric.label}
+              error={amounts[metric.key] && !validTarget(amounts[metric.key]) ? targetError : undefined}>
               <ErpInput numberFormat="money" disabled={pending} value={amounts[metric.key] ?? ''}
                 onChange={event => setAmounts({...amounts, [metric.key]: event.target.value})}/>
             </ErpField>}

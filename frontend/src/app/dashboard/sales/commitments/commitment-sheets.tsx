@@ -3,7 +3,7 @@ import { ErpButton, ErpField, ErpInput, ErpInlineState, ErpLoading, ErpSection,
   ErpSheet } from '@/components/erp';
 import api from '@/lib/api';
 import { createClientRequestId } from '@/lib/requestIdentity';
-import { date, errorText, money, type Details, type MonthView } from './presentation';
+import { date, errorText, money, targetError, validTarget, type Details, type MonthView } from './presentation';
 
 export function CommitmentEvidence({view, metric, close}: {view: Pick<MonthView,'month'|'sellerId'|'metrics'>; metric: string; close: () => void}) {
   const [details,setDetails] = useState<Details>();
@@ -56,11 +56,11 @@ export function IndividualTargetEditor({view, metric, existing, close, refresh}:
     } finally {setPending(false);}
   }
   return <ErpSheet open onClose={close} pending={pending} title={existing ? 'ویرایش هدف' : 'تعیین هدف'}
-    footer={<ErpButton disabled={pending || !target} variant="solid" label={stale ? 'مشاهده هدف فعلی' : 'ثبت هدف'}
+    footer={<ErpButton disabled={pending || (!stale && !validTarget(target))} variant="solid" label={stale ? 'مشاهده هدف فعلی' : 'ثبت هدف'}
       onClick={stale ? refresh : save}/>}>
     <div className="space-y-4"><p>{view.metrics.find(item => item.key === metric)?.label}</p>
       {existing && <p>هدف فعلی · {money(existing.targetToman)}</p>}
-      <ErpField label="هدف هر فروشنده (تومان)"><ErpInput numberFormat="money" value={target} disabled={pending || stale}
+      <ErpField label="هدف هر فروشنده (تومان)" error={target && !validTarget(target) ? targetError : undefined}><ErpInput numberFormat="money" value={target} disabled={pending || stale}
         onChange={event => {setTarget(event.target.value); setRequestId(createClientRequestId());}}/></ErpField>
       {error && <ErpInlineState kind="error" title={error}/>}
     </div>

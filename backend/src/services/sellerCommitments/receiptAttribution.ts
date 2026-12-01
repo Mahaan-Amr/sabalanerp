@@ -27,6 +27,9 @@ export const resolvedComponent = Prisma.sql`(receipt."sourceType" = 'CUSTOMER_RE
           JOIN accounting_treasury_transactions parent ON parent.id = r."receiptId"
           JOIN accounting_ledger_vouchers resolved ON resolved.id = r.evidence->>'ledgerVoucherId' AND resolved.status = 'POSTED'
           WHERE r."receiptId" = receipt."sourceParentId" AND parent."postedVoucherId" = voucher.id
+            AND (parent."sourceType" <> 'CUSTOMER_PAYMENT_STATUS' OR EXISTS (
+              SELECT 1 FROM accounting_payment_statuses live WHERE live.id = parent."sourceId" AND live.status <> 'REVERSED'
+            ))
             AND parent."occurredAt" = receipt."occurredAt" AND parent."profileId" = receipt."profileId"
             AND r."commandHash" = receipt."sourceHash" AND resolved."sourceType" = receipt."sourceType"
             AND resolved."sourceHash" = r."commandHash" AND resolved."sourceId" = r."idempotencyKey" AND r."idempotencyKey" = receipt."receiptGroupId"
@@ -37,4 +40,3 @@ export const resolvedComponent = Prisma.sql`(receipt."sourceType" = 'CUSTOMER_RE
               'key', substr(receipt."sourceId", length(r."idempotencyKey") + 2), 'kind', receipt."componentKind",
               'amountRials', receipt."amountRials"::text, 'financialAccountId', receipt."financialAccountId"))
         ))`;
-

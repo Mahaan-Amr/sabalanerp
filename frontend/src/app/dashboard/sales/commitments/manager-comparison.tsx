@@ -3,10 +3,10 @@ import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpSection, E
 import api from '@/lib/api';
 import { BulkTargets } from './bulk-targets';
 import { CommitmentEvidence, IndividualTargetEditor } from './commitment-sheets';
-import { errorText, money, sellerName, type MonthView } from './presentation';
+import { errorText, money, refreshTime, sellerName, type MonthView } from './presentation';
 
 type Row = {sellerId: string; actualToman: string; targetToman: string | null; percentage: number | null; revision: number};
-type Comparison = {rows: Row[]; page: number; pages: number};
+type Comparison = {refreshedAt: string; rows: Row[]; page: number; pages: number};
 
 export function ManagerComparison({view}: {view: MonthView}) {
   const [metric, setMetric] = useState(view.metrics[0].key);
@@ -48,6 +48,7 @@ export function ManagerComparison({view}: {view: MonthView}) {
             </div>
           </div>
         </ErpCard>)}</div>}
+      {data && <p className="sds-text-secondary">آخرین به‌روزرسانی · {refreshTime.format(new Date(data.refreshedAt))}</p>}
       {data && data.pages > 1 && <div className="flex flex-wrap items-center gap-2">
         <ErpButton label="قبلی" disabled={data.page <= 1} onClick={() => setPage(data.page - 1)}/>
         <span>{data.page.toLocaleString('fa-IR')} از {data.pages.toLocaleString('fa-IR')}</span>

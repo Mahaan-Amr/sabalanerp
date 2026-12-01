@@ -183,6 +183,8 @@ async function authorize(
   return actor.role;
 }
 
+export { authorize as authorizeSalesInvoice };
+
 function allDriversExited(revisions: readonly {
   queueTurnId: string;
   sealedAt: Date | null;

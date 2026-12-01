@@ -28,6 +28,37 @@ test('manager and seller reconcile only the attributed lines of a shared invoice
   });
 });
 
+test('a seller can reconcile a share of a mixed invoice while its protected source stays private', async () => {
+  await withFixture(async (tx, client) => {
+    const {issue, personal, management, number, source} = await ordinaryFixture(tx);
+    // Keep an ordinary Sales workspace grant but explicitly deny source contract detail.
+    await tx.workspacePermission.deleteMany({where: {userId: personal.userId, workspace: 'accounting'}});
+    await tx.featurePermission.create({data: {userId: personal.userId, workspace: 'sales', feature: 'sales_contracts_view', permissionLevel: 'none'}});
+    const {month} = await readCommitments(client, personal, {});
+    const query = {sellerId: personal.userId, metric, month};
+    await saveTarget(client, management, {...query, targetToman: '4000000000', expectedRevision: 0, requestId: randomUUID()});
+    const invoice = await issue(new Date().toISOString(), source);
+    const detail = await readCommitmentDetails(client, personal, query);
+    assert.deepEqual(detail.evidence.map(row => row.amountToman), ['2000000000']);
+    const serialized = JSON.stringify(detail);
+    for (const value of [invoice.id, number.toString(), source.lines[0].key, source.lines[0].contractNumber, source.lines[0].label])
+      assert.ok(!serialized.includes(value), 'disclosed protected source ' + value);
+    await tx.featurePermission.deleteMany({where: {userId: personal.userId, feature: 'sales_contracts_view'}});
+    const mixed = await readCommitmentDetails(client, personal, query);
+    assert.ok(!JSON.stringify(mixed).includes(number.toString()));
+    await tx.workspacePermission.deleteMany({where: {userId: management.userId, workspace: 'accounting'}});
+    await tx.roleWorkspacePermission.deleteMany({where: {role: 'ADMIN', workspace: 'accounting'}});
+    await tx.featurePermission.create({data: {userId: management.userId, workspace: 'logistics', feature: 'logistics_loadings_view', permissionLevel: 'none'}});
+    const technicalAdmin = await readCommitmentDetails(client, management, query);
+    assert.deepEqual(technicalAdmin.evidence.map(row => row.amountToman), ['2000000000']);
+    assert.ok(!JSON.stringify(technicalAdmin).includes(invoice.id) && !JSON.stringify(technicalAdmin).includes(number.toString()));
+    // The existing seller invoice route permits an active ordinary invoice once all contracts belong to this seller.
+    await tx.salesContract.updateMany({where: {contractNumber: {in: source.lines.map(line => line.contractNumber)}}, data: {responsibleSellerId: personal.userId}});
+    const own = await readCommitmentDetails(client, personal, query);
+    assert.equal(own.evidence[0].reference, number.toString());
+  });
+});
+
 test('a later void corrects the locked issue month and the authorized replacement starts at Tehran midnight', async () => {
   await withFixture(async (tx, client) => {
     const {issue, personal, management, number, source} = await ordinaryFixture(tx);
@@ -42,15 +73,15 @@ test('a later void corrects the locked issue month and the authorized replacemen
     assert.equal(before.commitments[0].actualToman, '2000000000');
     const reason = 'اصلاح مقدار بار';
     await tx.salesDispatchInvoice.update({where: {id: first.id}, data: {voidedAt: new Date('2025-03-20T20:30:00Z'), voidedBy: management.userId, voidReason: reason}});
-    const adjusted = {...source, currency: 'IRT', lines: source.lines.map((line,i) => i ? line : {...line, netAmount: '1500000000.25'})};
+    const adjusted = {...source, currency: 'IRT', lines: source.lines.map((line,i) => i ? line : {...line, netAmount: '12345678901.123456789123'})};
     const replacement = await issue('2025-03-20T20:30:00Z', adjusted, number + 1n, first.id);
     for (const access of [personal, management]) {
       assert.equal((await readCommitments(client, access, period)).commitments[0].actualToman, '0');
-      assert.equal((await readCommitments(client, access, next)).commitments[0].actualToman, '1500000000.25');
+      assert.equal((await readCommitments(client, access, next)).commitments[0].actualToman, '12345678901.123456789123');
       const [old] = (await readCommitmentDetails(client, access, period)).evidence;
       const [current] = (await readCommitmentDetails(client, access, next)).evidence;
       assert.deepEqual([old.reference,old.amountToman], [number.toString(), '0']);
-      assert.deepEqual([current.reference,current.amountToman], [replacement.number.toString(), '1500000000.25']);
+      assert.deepEqual([current.reference,current.amountToman], [replacement.number.toString(), '12345678901.123456789123']);
       assert.match(old.note!, new RegExp(replacement.number.toString()));
       assert.match(current.note!, new RegExp(first.number.toString()));
       assert.ok(old.note!.includes(reason) && current.note!.includes(reason));
@@ -60,13 +91,14 @@ test('a later void corrects the locked issue month and the authorized replacemen
 
 test('the Partner seller reconciles the internal wholesale invoice share without the customer resale price', async () => {
   await withFixture(async (tx, client) => {
-    const {actorId, sellerId, number} = await partnerFixture(tx, client);
+    const {actorId, sellerId, number, caseNumber, invoice} = await partnerFixture(tx, client);
     const query = {sellerId, metric, month: '1405-07'};
     await tx.sellerCommitmentRevision.create({data: {...query, revision: 1, targetToman: '100', actorId, requestId: randomUUID()}});
     const personal = {userId: sellerId, departmentId: 'historical-department', role: 'USER', canManage: false, canCompany: false};
     for (const access of [personal, {...personal, userId: actorId, role: 'ADMIN', canCompany: true, canManage: true}]) {
       const {evidence} = await readCommitmentDetails(client, access, query);
-      assert.deepEqual(evidence.map(entry => [entry.reference,entry.amountToman]), [[number.toString(), '80']]);
+      assert.deepEqual(evidence.map(entry => [entry.reference,entry.amountToman]), [[access.userId === sellerId ? caseNumber : number.toString(), '80']]);
+      if (access.userId === sellerId) for (const secret of [invoice.id, number.toString()]) assert.ok(!JSON.stringify(evidence).includes(secret));
       assert.doesNotMatch(JSON.stringify(evidence), /RETAIL_ONLY/);
     }
   });
@@ -88,7 +120,7 @@ test('a historical realization event establishes credit while unsupported assign
   await withFixture(async (tx, client) => {
     const {issue, personal, management, colleague, source} = await ordinaryFixture(tx);
     const contract = await tx.salesContract.findUniqueOrThrow({where: {contractNumber: source.lines[0].contractNumber}});
-    await tx.salesContract.update({where: {id: contract.id}, data: {realizedSellerId: null, responsibleSellerId: colleague.id}});
+    await tx.salesContract.update({where: {id: contract.id}, data: {realizedSellerId: null, createdBy: colleague.id, responsibleSellerId: colleague.id}});
     await tx.salesReportingEvent.create({data: {contractId: contract.id, eventType: 'REALIZED', sellerId: personal.userId,
       sourceKey: 'realized:' + contract.id, createdBy: personal.userId, effectiveAt: new Date('2025-01-01'), amount: '30000000000'}});
     const {month} = await readCommitments(client, personal, {});

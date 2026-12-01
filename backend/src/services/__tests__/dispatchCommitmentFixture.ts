@@ -36,7 +36,9 @@ export async function ordinaryFixture(tx: Prisma.TransactionClient, transport: '
   async function user(role: 'USER' | 'ADMIN') {
     const id = randomUUID();
     return tx.user.create({data: {id, username: id, email: id + '@example.invalid', firstName: 'فروشنده', lastName: 'آزمون',
-      role, password: 'unused', departmentId: department.id, workspacePermissions: {create: {workspace: 'sales', permissionLevel: 'view'}}}});
+      role, password: 'unused', departmentId: department.id, workspacePermissions: {create: [
+        {workspace: 'sales', permissionLevel: 'view'}, {workspace: 'accounting', permissionLevel: 'view'}]},
+      featurePermissions: {create: {workspace: 'accounting', feature: 'accounting_dispatch_candidates_view', permissionLevel: 'view'}}}});
   }
   const manager = await user('ADMIN'), seller = await user('USER'), colleague = await user('USER');
   const customer = await tx.crmCustomer.create({data: {firstName: 'مشتری', lastName: 'آزمون'}});
@@ -84,6 +86,7 @@ export async function ordinaryFixture(tx: Prisma.TransactionClient, transport: '
 export async function partnerFixture(tx: Prisma.TransactionClient, client: PrismaClient) {
   const {fixture: {row}, actorId} = await seedHistoricalAccountingRead(client);
   const sellerId = 'historical-partner', when = new Date('2026-10-01T10:00:00Z');
+  await tx.workspacePermission.create({data: {userId: actorId, workspace: 'accounting', permissionLevel: 'view'}});
   const event = buildCaseCommitmentEvent({owner: {caseId: row.id, revision: 1, integrityHash: row.integrityHash},
     recordedAt: when.toISOString(), effectiveDate: '2026-10-01', actorId, eventId: 'historical-commit-event', commandId: randomUUID(),
     correlationId: randomUUID(), trigger: 'SIGNED', internalRecordId: row.internalRecordId,
@@ -113,7 +116,7 @@ export async function partnerFixture(tx: Prisma.TransactionClient, client: Prism
     pdf: Buffer.from('fixture PDF'), pdfSha256: bytesHash(Buffer.from('fixture PDF'))}});
   await tx.user.update({where: {id: sellerId}, data: {departmentId: 'historical-department', workspacePermissions: {create: {workspace: 'sales', permissionLevel: 'view'}}}});
   await tx.$executeRawUnsafe("SET LOCAL session_replication_role = 'origin'");
-  return {actorId, sellerId, number, source, invoice, when};
+  return {actorId, sellerId, number, source, invoice, when, caseNumber: row.caseNumber};
 }
 
 export async function commercialPricingFixture(tx: Prisma.TransactionClient, source: InvoiceSource, sellerId: string, reassignedTo: string) {

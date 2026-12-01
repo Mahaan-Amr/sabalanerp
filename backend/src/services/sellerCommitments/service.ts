@@ -1,5 +1,7 @@
 import { Prisma, UserRole, type PrismaClient } from '@prisma/client';
 import { salesReportSellerWhere, type SalesReportAccess } from '../salesReportingService';
+import { visibleEvidence } from './detailAccess';
+import { CommitmentDecimal } from './money';
 import { commitmentMonth } from './month';
 import { commitmentProviders } from './providers';
 import { CommitmentError, type CommitmentEvidence } from './types';
@@ -46,7 +48,7 @@ export function provider(metric: unknown) {
 
 export function commitmentProgress(sellerId: string, metric: string, evidence: CommitmentEvidence[],
   target?: {targetToman: Prisma.Decimal; revision: number}) {
-  const actual = evidence.reduce((sum, item) => sum.plus(item.amountToman), new Prisma.Decimal(0));
+  const actual = evidence.reduce((sum, item) => sum.plus(item.amountToman), new CommitmentDecimal(0));
   return {sellerId, metric, actualToman: actual.toFixed(), targetToman: target?.targetToman.toFixed() ?? null,
     percentage: target ? actual.times(100).div(target.targetToman).toDecimalPlaces(2).toNumber() : null,
     revision: target?.revision ?? 0};
@@ -62,7 +64,7 @@ export async function readCommitments(database: PrismaClient, access: SalesRepor
       const evidence = await provider(row.metric).evidence(context);
       return commitmentProgress(row.sellerId, row.metric, evidence, row);
     }));
-    return {month: context.month.key, sellerId: context.sellerId, locked: new Date() >= context.month.end, canManage: access.canManage && context.sellers.length > 0,
+    return {refreshedAt: new Date(), month: context.month.key, sellerId: context.sellerId, locked: new Date() >= context.month.end, canManage: access.canManage && context.sellers.length > 0,
       sellers: context.sellers, metrics: Object.entries(commitmentProviders).map(([key, {label}]) => ({key, label})), commitments};
   }, {isolationLevel: 'RepeatableRead', timeout: 30000});
 }
@@ -79,19 +81,25 @@ export async function readCommitmentDetails(database: PrismaClient, access: Sale
     if (!revisions.length) throw new CommitmentError(404, 'تعهد فروشنده پیدا نشد.');
     const history = revisions.map(row => ({revision: row.revision, targetToman: row.targetToman.toFixed(),
       createdAt: row.createdAt, actorName: row.actor.firstName + ' ' + row.actor.lastName}));
-    const evidence = (await definition.evidence(context)).sort((a,b) => a.occurredAt.getTime() - b.occurredAt.getTime() || a.id.localeCompare(b.id))
-      .map(row => ({...row, amountToman: row.amountToman.toFixed()}));
+    const rows = (await definition.evidence(context)).sort((a,b) => a.occurredAt.getTime() - b.occurredAt.getTime() || a.id.localeCompare(b.id));
+    const evidence = await visibleEvidence(context, rows, definition.label);
     return {evidence, history};
   }, {isolationLevel: 'RepeatableRead', timeout: 30000});
+}
+
+export function targetAmount(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{1,16}(?:\.\d{1,2})?$/.test(value) || new Prisma.Decimal(value).lte(0))
+    throw new CommitmentError(400, 'مبلغ هدف باید مثبت و معتبر باشد.');
+  return new Prisma.Decimal(value).toFixed();
 }
 
 export async function saveTargetInTransaction(db: Prisma.TransactionClient, access: SalesReportAccess, command: TargetCommand,
   authorized?: {sellerIds: Set<string>; month: ReturnType<typeof commitmentMonth>}) {
   if (!access.canManage) throw new CommitmentError(403, 'تعیین هدف به دسترسی مدیریت فروش نیاز دارد.');
   const {metric} = provider(command.metric);
-  const {targetToman, requestId, expectedRevision} = command;
+  const {requestId, expectedRevision} = command;
+  const targetToman = targetAmount(command.targetToman);
   if (typeof command.sellerId !== 'string' || typeof command.month !== 'string' ||
-      typeof targetToman !== 'string' || !/^\d{1,16}(?:\.\d{1,2})?$/.test(targetToman) || new Prisma.Decimal(targetToman).lte(0) ||
       typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
       typeof requestId !== 'string' || !/^[\w-]{1,100}$/.test(requestId))
     throw new CommitmentError(400, 'مبلغ هدف و نسخه فعلی را بررسی کنید.');

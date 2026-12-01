@@ -1,3 +1,4 @@
+import { CommitmentDecimal, rialUnits, tomanUnits } from './money';
 import { Prisma } from '@prisma/client';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
@@ -17,8 +18,8 @@ const registeredPayment = (admitResolvedCheques: boolean) => Prisma.sql`receipt.
         WHERE r."receiptId" = receipt.id AND resolved."sourceType" = 'CUSTOMER_RECEIPT_RESOLUTION'
           AND resolved."sourceId" = r."idempotencyKey" AND resolved."sourceHash" = r."commandHash"
       )))
-    AND receipt."amountRials" = CASE WHEN payment.currency IN ('IRR','ریال') THEN payment.amount
-      WHEN payment.currency IN ('IRT','تومان') THEN payment.amount * 10 END
+    AND receipt."amountRials" = CASE WHEN upper(trim(payment.currency)) IN (${Prisma.join(rialUnits)}) THEN payment.amount
+      WHEN upper(trim(payment.currency)) IN (${Prisma.join(tomanUnits)}) THEN payment.amount * 10 END
 )`;
 
 export async function treasuryPaymentIds(db: Prisma.TransactionClient, paymentIds: string[]) {
@@ -47,6 +48,10 @@ export async function treasuryCollections({db, month}: CommitmentEvidenceContext
     ${openingAttribution}
     WHERE receipt.kind = 'CUSTOMER_RECEIPT' AND receipt.direction = 'INBOUND' AND receipt."checkInstrumentId" IS NULL
       AND receipt."componentKind" IN ('BANK','CARD') AND receipt."sourceType" <> 'CHECK_INSTRUMENT'
+      AND (receipt."sourceType" <> 'CUSTOMER_PAYMENT_STATUS' OR EXISTS (
+        SELECT 1 FROM accounting_payment_statuses live WHERE live.id = receipt."sourceId"
+          AND live.status IN ('RECEIVED','RECONCILED') AND live.method IN ('CARD','BANK_TRANSFER')
+      ))
       AND receipt."occurredAt" >= ${month.start} AND receipt."occurredAt" < ${month.end}
       AND ${attributedContract} = ANY(${[...numbers.keys()]}::text[])
       AND NOT EXISTS (SELECT 1 FROM accounting_customer_receipt_resolutions r WHERE r."receiptId" = receipt.id)
@@ -71,6 +76,8 @@ export async function treasuryCollections({db, month}: CommitmentEvidenceContext
       )
     GROUP BY receipt.id, ${attributedContract}`;
   return shares.map(row => ({id: row.receiptId + ':' + row.contractId, reference: numbers.get(row.contractId)!,
-    occurredAt: row.occurredAt, amountToman: row.amountRials.div(10),
+    occurredAt: row.occurredAt, amountToman: new CommitmentDecimal(row.amountRials).div(10),
+    source: {kind: 'treasury', contractId: row.contractId, contractNumber: numbers.get(row.contractId),
+      summary: row.component === 'CARD' ? 'رسید کارت‌خوان' : 'رسید واریز بانکی'},
     note: (row.component === 'CARD' ? 'رسید کارت‌خوان ' : 'رسید واریز بانکی ') + row.receiptId}));
 }

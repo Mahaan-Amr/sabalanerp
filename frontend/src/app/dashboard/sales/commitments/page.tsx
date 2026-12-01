@@ -5,7 +5,7 @@ import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpSection,
   ErpSelect, ErpWorkspacePage } from '@/components/erp';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/lib/api';
-import { errorText, money, months, type MonthView } from './presentation';
+import { errorText, money, months, refreshTime, type MonthView } from './presentation';
 import { CommitmentEvidence } from './commitment-sheets';
 import { ManagerComparison } from './manager-comparison';
 
@@ -40,6 +40,7 @@ export default function SellerCommitmentsPage() {
           </ErpSelect></ErpField>
         </ErpCard>
         {view.canManage ? <ManagerComparison key={view.month} view={view}/> : <>
+        <p className="sds-text-secondary">آخرین به‌روزرسانی · {refreshTime.format(new Date(view.refreshedAt))}</p>
         {!view.commitments.length && <ErpInlineState kind="empty" title="برای این ماه هدفی تعیین نشده است."/>}
         {view.metrics.map(metric => {
           const row = view.commitments.find(item => item.metric === metric.key);

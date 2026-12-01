@@ -58,18 +58,24 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
     await sheet.getByRole('button', {name: 'ثبت اهداف'}).click();
     await expect(sheet).toHaveCount(0);
     const comparison = (id: string) => managerPage.getByRole('group', {name: label(id), exact: true});
+    await expect(managerPage.getByText(/^آخرین به‌روزرسانی/)).toBeVisible();
     await expect(comparison(seller)).toContainText('۱۲۰٪');
     await expect(comparison(kept)).toContainText('۱۰٬۰۰۰٬۰۰۰٬۰۰۰ تومان');
     await expect(comparison(added)).toContainText('۲۰٬۰۰۰٬۰۰۰٬۰۰۰ تومان');
     await expect(comparison(outsider)).toHaveCount(0);
     await comparison(added).getByRole('button', {name: 'ویرایش هدف'}).click();
     const edit = managerPage.getByRole('dialog', {name: 'ویرایش هدف'});
-    await edit.getByLabel('هدف هر فروشنده (تومان)').fill('25000000000');
+    const amount = edit.getByLabel('هدف هر فروشنده (تومان)');
+    await amount.fill('0');
+    await expect(amount).toHaveAttribute('aria-invalid', 'true');
+    await expect(edit.getByRole('button', {name: 'ثبت هدف'})).toBeDisabled();
+    await amount.fill('25000000000');
     await edit.getByRole('button', {name: 'ثبت هدف'}).click();
     await expect(comparison(added)).toContainText('۲۵٬۰۰۰٬۰۰۰٬۰۰۰ تومان');
 
     await sellerPage.setViewportSize({width: 390, height: 844});
     await open(sellerPage, seller);
+    await expect(sellerPage.getByText(/^آخرین به‌روزرسانی/)).toBeVisible();
     await expect(sellerPage.getByText('۱۲۰٪', {exact: true})).toBeVisible();
     await expect(sellerPage.getByText('۲۴٬۰۰۰٬۰۰۰٬۰۰۰ تومان', {exact: true})).toBeVisible();
     await expect(sellerPage.getByRole('button', {name: 'تعیین گروهی اهداف'})).toHaveCount(0);

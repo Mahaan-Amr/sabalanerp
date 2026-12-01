@@ -5,21 +5,14 @@ import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDet
 import { readPersistedPartnerEvents } from '../partnerSales/events/persisted';
 import type { IssuedInvoiceSnapshot } from '../salesDispatchInvoice/render';
 import { invoiceSourceHash, type InvoiceLine, type InvoiceSource } from '../salesDispatchInvoice/source';
-import { buildSalesReportContractWhere } from '../salesReportingService';
+import { commitmentContractScope } from './contractScope';
+import { amountInToman } from './money';
 import type { CommitmentEvidenceContext } from './types';
 
 type FrozenInvoice = {loadingId: string; snapshot: Prisma.JsonValue; sourceHash: string};
 type DispatchLine = Pick<InvoiceLine, 'key' | 'unit' | 'driverId' | 'productRowId' | 'contractNumber' | 'label' | 'netAmount'>;
 export type SellerInvoiceLine = {contractId: string; contractItemId: string | null; partnerCaseNumber?: string; line: DispatchLine; binding: InvoiceSource['evidence'][number]; currency: string; amountToman: Prisma.Decimal};
 type SourceContract = {id: string; contractNumber: string; sellerId: string | null; partnerCaseNumber?: string};
-const Decimal = Prisma.Decimal.clone({precision: 100});
-
-export function dispatchAmountToman(amount: string, currency: string) {
-  const net = new Decimal(amount);
-  if (['RIAL', 'IRR', 'ریال'].includes(currency)) return net.div(10);
-  if (['TOMAN', 'IRT', 'تومان'].includes(currency)) return net;
-  return null;
-}
 
 /** Resolve the issued allocation line identities against the original revision, independent of today's prices or loading status. */
 export async function readSellerInvoiceLines(context: CommitmentEvidenceContext, invoice: FrozenInvoice): Promise<SellerInvoiceLine[]> {
@@ -44,7 +37,7 @@ export async function readSellerDispatchLines(context: CommitmentEvidenceContext
   });
   const contractIds = revisions.flatMap(revision => revision.lines.flatMap(line => line.sourceContractId ?? []));
   const actorPartner = await db.partnerProfile.findUnique({where: {userId: access.userId}, select: {id: true}});
-  const reportScope = buildSalesReportContractWhere(access, {sellerId});
+  const reportScope = await commitmentContractScope(context);
   const contracts = actorPartner || !contractIds.length ? [] : await db.salesContract.findMany({
     where: {AND: [reportScope, {id: {in: contractIds}, partnerKind: null, partnerCaseId: null}]},
     select: {id: true, contractNumber: true, realizedSellerId: true, reportingEvents: {where: {eventType: 'REALIZED'}, select: {sellerId: true, sourceKey: true}}},
@@ -88,7 +81,7 @@ export async function readSellerDispatchLines(context: CommitmentEvidenceContext
       if (!contract) continue;
       if (commercial ? !commercial.content.lines.some(row => row.contractId === contract.id && row.allocationRevisionLineId === line.key)
           : contract.sellerId !== sellerId) continue;
-      const amountToman = dispatchAmountToman(line.netAmount, currency);
+      const amountToman = amountInToman(line.netAmount, currency);
       if (amountToman) results.push({contractId: contract.id, partnerCaseNumber: contract.partnerCaseNumber, contractItemId: allocation.sourceContractItemId,
         binding, line: {...line, contractNumber: line.contractNumber || contract.contractNumber}, currency, amountToman});
     }
@@ -97,8 +90,8 @@ export async function readSellerDispatchLines(context: CommitmentEvidenceContext
 }
 
 export async function sellerDispatchLoadings(context: CommitmentEvidenceContext): Promise<Prisma.LogisticsLoadingWhereInput> {
-  const {db, access, sellerId} = context;
-  const reportScope = buildSalesReportContractWhere(access, {sellerId});
+  const {db, sellerId} = context;
+  const reportScope = await commitmentContractScope(context);
   const ordinary = await db.salesContract.findMany({
     where: {AND: [reportScope, {partnerCaseId: null, partnerKind: null, OR: [
       {realizedSellerId: sellerId}, {reportingEvents: {some: {eventType: 'REALIZED', sellerId}}},

@@ -74,6 +74,7 @@ model EffectiveActionGrant {
 }
 
 model User {
+  sellerCommitmentBulkRequests SellerCommitmentBulkRequest[]
   sellerCommitmentTargets SellerCommitmentRevision[] @relation("CommitmentSeller")
   sellerCommitmentChanges SellerCommitmentRevision[] @relation("CommitmentManager")
   sellerCreditAccount                        SellerCreditAccount?
@@ -2205,6 +2206,16 @@ model SalesReportingEvent {
   @@index([sellerId, effectiveAt])
   @@index([contractId, effectiveAt])
   @@map("sales_reporting_events")
+}
+
+model SellerCommitmentBulkRequest {
+  actorId     String
+  requestId   String
+  payloadHash String
+  actor       User @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@id([actorId, requestId])
+  @@map("seller_commitment_bulk_requests")
 }
 
 // The latest revision is the current target. Earlier values remain part of the same commitment.

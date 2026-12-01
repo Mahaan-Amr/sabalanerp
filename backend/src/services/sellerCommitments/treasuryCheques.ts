@@ -1,3 +1,4 @@
+import { CommitmentDecimal } from './money';
 import { Prisma } from '@prisma/client';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 import { attributedContract, openingAttribution, resolvedComponent } from './receiptAttribution';
@@ -87,6 +88,8 @@ export async function treasuryCheques({db, month}: CommitmentEvidenceContext, nu
     WHERE ${attributedContract} = ANY(${[...numbers.keys()]}::text[])
     GROUP BY cancellation.id, cancellation."occurredAt", cancellation.reference, cancellation.reason, receipt.id, receipt."instrumentId", receipt."serialNumber", receipt."occurredAt", ${attributedContract}`;
   return shares.map(row => ({id: row.instrumentId + ':' + row.contractId, reference: numbers.get(row.contractId)!,
-    occurredAt: row.occurredAt, amountToman: row.amountRials.div(10), note: 'چک ' + row.serialNumber + (row.nonpayment ? '، عدم پرداخت' : '') +
+    source: {kind: 'treasury', contractId: row.contractId, contractNumber: numbers.get(row.contractId),
+      summary: row.cancellationDate ? 'لغو دریافت چک' : row.nonpayment ? 'چک، عدم پرداخت' : 'چک'},
+    occurredAt: row.occurredAt, amountToman: new CommitmentDecimal(row.amountRials).div(10), note: 'چک ' + row.serialNumber + (row.nonpayment ? '، عدم پرداخت' : '') +
       (row.cancellationDate ? `، لغو دریافت ${dateLabel.format(row.cancellationDate)}، ${row.cancellationReference}، ${row.cancellationReason}` : '')}));
 }

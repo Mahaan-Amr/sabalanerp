@@ -1,23 +1,16 @@
+import { amountInToman } from './money';
 import { partnerReceipts } from './partnerReceipts';
 import { treasuryCheques } from './treasuryCheques';
 import { treasuryCollections, treasuryPaymentIds } from './treasuryCollections';
 import { Prisma, type AccountingPaymentStatus } from '@prisma/client';
-import { buildSalesReportContractWhere } from '../salesReportingService';
+import { commitmentContractScope } from './contractScope';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 function object(value: Prisma.JsonValue | undefined) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 }
 
-function amountToman(amount: Prisma.Decimal, currency: string) {
-  switch (currency.trim()) {
-    case 'IRR': case 'ریال': return amount.div(10);
-    case 'IRT': case 'تومان': return amount;
-    default: return null;
-  }
-}
-
-async function registeredReceipts(context: CommitmentEvidenceContext, payments: AccountingPaymentStatus[], references: Map<string,string>) {
+async function registeredReceipts(context: CommitmentEvidenceContext, payments: AccountingPaymentStatus[], references: Map<string,string>, cases?: Map<string,{caseId: string; caseNumber: string}>) {
   const {db, month} = context;
   if (!payments.length) return [];
   const ids = payments.map(payment => payment.id);
@@ -49,13 +42,16 @@ async function registeredReceipts(context: CommitmentEvidenceContext, payments: 
     const cheque = payment.method === 'CHECK';
     if (cheque && source.checkStatus !== 'RECEIVED') continue;
     const occurredAt = new Date(registration.instant);
-    const value = amountToman(payment.amount, payment.currency);
+    const value = amountInToman(payment.amount, payment.currency);
     const reference = references.get(payment.id);
     if (reference && value?.gt(0) && occurredAt >= month.start && occurredAt < month.end) {
       const instrument = typeof source.checkNumber === 'string' && source.checkNumber.trim() || payment.id;
       const note = cheque ? 'چک ' + instrument + (payment.checkStatus === 'BOUNCED' ? '، عدم پرداخت' : '')
         : (payment.method === 'CARD' ? 'رسید کارت‌خوان ' : 'رسید واریز بانکی ') + payment.id;
-      result.push({id: payment.id, occurredAt, amountToman: value, reference, note});
+      result.push({id: payment.id, occurredAt, amountToman: value, reference, note, source: {kind: 'payment',
+        contractId: payment.contractId ?? undefined, contractNumber: payment.contractId ? reference : undefined, ...cases?.get(payment.id),
+        summary: cheque ? (payment.checkStatus === 'BOUNCED' ? 'چک، عدم پرداخت' : 'چک') :
+          (payment.method === 'CARD' ? 'رسید کارت‌خوان' : 'رسید واریز بانکی')}});
     }
   }
   return result;
@@ -69,11 +65,14 @@ async function customerReceipts(context: CommitmentEvidenceContext, instrument: 
     ? {method: 'CHECK'}
     : {method: {in: ['BANK_TRANSFER', 'CARD']}, status: {in: ['RECEIVED', 'RECONCILED']}, occurredAt: {gte: month.start, lt: month.end}};
   const partner = await partnerReceipts(context, {...where, contractId: null});
-  const wholesale = await registeredReceipts(context, partner.payments, partner.references);
+  const wholesale = await registeredReceipts(context, partner.payments, partner.references, partner.caseIds);
   if (partnerActor) return wholesale;
-  const contracts = await db.salesContract.findMany({where: {AND: [buildSalesReportContractWhere(access, {sellerId}),
-    {realizedSellerId: sellerId, partnerKind: null, partnerCaseId: null}]}, select: {id: true, contractNumber: true}});
-  const numbers = new Map(contracts.map(contract => [contract.id, contract.contractNumber]));
+  const contracts = await db.salesContract.findMany({where: {AND: [await commitmentContractScope(context),
+    {partnerKind: null, partnerCaseId: null, OR: [{realizedSellerId: sellerId}, {realizedSellerId: null,
+      reportingEvents: {some: {eventType: 'REALIZED', sellerId}}}]}]}, select: {id: true, contractNumber: true, realizedSellerId: true,
+      reportingEvents: {where: {eventType: 'REALIZED', sellerId}, select: {sourceKey: true}}}});
+  const numbers = new Map(contracts.filter(contract => contract.realizedSellerId === sellerId ||
+    contract.reportingEvents.some(event => event.sourceKey === 'realized:' + contract.id)).map(contract => [contract.id, contract.contractNumber]));
   const payments = await db.accountingPaymentStatus.findMany({where: {...where, contractId: {in: [...numbers.keys()]}}});
   const direct = await registeredReceipts(context, payments, new Map(payments.map(payment => [payment.id, numbers.get(payment.contractId!)!])));
   const treasury = instrument === 'CHECK' ? await treasuryCheques(context, numbers) : await treasuryCollections(context, numbers);

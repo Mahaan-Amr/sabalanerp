@@ -40,6 +40,14 @@ test('a bulk assignment creates independent targets and replaces only the select
       sellers: [first,second,third].map(sellerId => ({sellerId, expectedRevision: 0}))}]};
     await management.saveBulkTargets(db, access, command);
     await management.saveBulkTargets(db, access, command);
+    const [mainMetric, otherMetric] = command.metrics;
+    for (const changed of [
+      [mainMetric],
+      [{...mainMetric, sellers: mainMetric.sellers.slice(0, 1)}, otherMetric],
+      [{...mainMetric, sellers: [...mainMetric.sellers, {sellerId: second, expectedRevision: 1}]}, otherMetric],
+      [{...mainMetric, sellers: [{sellerId: actor, expectedRevision: 0}]}],
+    ]) await assert.rejects(management.saveBulkTargets(db, access, {...command, metrics: changed}), {status: 409});
+    await management.saveBulkTargets(db, access, {...command, metrics: [otherMetric, {...mainMetric, targetToman: '20.00', sellers: [...mainMetric.sellers].reverse()}]});
     for (const [id, expected] of [[first, ['20','9']], [second, ['9']], [third, ['20']]] as const) {
       const result = await readCommitmentDetails(db, personal(id), {month, metric});
       assert.deepEqual(result.history.map(row => row.targetToman), expected);
@@ -58,7 +66,10 @@ test('a bulk assignment creates independent targets and replaces only the select
       await db.accountingAuditLog.create({data: {action: 'COMMERCIAL_CUSTOMER_PAPER_ACCEPTED', actorId: sellerId,
         entityType: 'SalesContract', contractId: row.id, entityId: row.id, afterState: JSON.parse(JSON.stringify(row))}});
     }
+    const readStarted = new Date();
     const comparison = await management.compareCommitments(db, access, {month, metric});
+    const personalReport = await readCommitments(db, personal(first), {month});
+    for (const report of [comparison, personalReport]) assert.ok(report.refreshedAt >= readStarted && report.refreshedAt <= new Date());
     // The outside seller now owns a contract in the manager's department, which grants the existing Sales comparison scope.
     assert.deepEqual(comparison.rows.map(row => row.sellerId).sort(), ids.slice().sort());
     assert.equal(comparison.rows.find(row => row.sellerId === first)?.percentage, 120);

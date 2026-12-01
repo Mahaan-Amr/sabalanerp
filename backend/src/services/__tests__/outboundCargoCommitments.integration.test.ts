@@ -152,14 +152,17 @@ test('personal car pickup starts at Guard departure without a driver or plate', 
 
 test('Partner cargo credits Sabalan wholesale at Guard departure with the authorized case reference', async () => {
   await withFixture(async (tx, client) => {
-    const {actorId, sellerId, source, invoice} = await partnerFixture(tx, client);
+    const {actorId, sellerId, source, invoice, caseNumber} = await partnerFixture(tx, client);
     const query = await assign(tx, actorId, sellerId, '1405-07');
     const personal = {userId: sellerId, role: 'USER', departmentId: 'historical-department', canCompany: false, canManage: false};
     await guardExit(tx, actorId, source, invoice.id, '2026-10-02T10:00:00.000Z');
     for (const access of [personal, {...personal, userId: actorId, role: 'ADMIN', canCompany: true, canManage: true}]) {
       const {evidence} = await readCommitmentDetails(client, access, query);
       assert.deepEqual(evidence.map(row => row.amountToman), ['80']);
-      assert.match(evidence[0].note!, /پرونده همکار/);
+      if (access.userId === sellerId) {
+        assert.equal(evidence[0].reference, caseNumber);
+        assert.ok(!JSON.stringify(evidence).includes(invoice.number.toString()));
+      } else assert.match(evidence[0].note!, /پرونده همکار/);
       assert.doesNotMatch(JSON.stringify(evidence), /RETAIL_ONLY/);
     }
   });

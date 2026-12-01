@@ -54,6 +54,10 @@ const dispatchCommercialPricingName = '20261129102000_dispatch_commercial_pricin
 const sellerDispatchDeadlineName = '20261129103000_seller_dispatch_duty_deadline';
 const partnerLoadingWizardName = '20261129104000_partner_loading_wizard';
 const partnerSellerDispatchGuardName = '20261129105000_partner_seller_dispatch_duty_guard';
+const sellerCommitmentRevisionsName = '20261201090000_seller_commitment_revisions';
+const sellerCommitmentBulkRequestsName = '20261201100000_seller_commitment_bulk_requests';
+const sellerCommitmentPermissionsName = '20261201101000_seller_commitment_runtime_permissions';
+const sellerCommitmentTables = ['seller_commitment_revisions', 'seller_commitment_bulk_requests'];
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
   'sepidar_customer_opening_register_manifest', 'sepidar_customer_opening_runtime_admitted',
@@ -92,6 +96,7 @@ const nextReleaseCatalog = {
   [sellerDispatchDeadlineName]: { tables: ['hr_duties'], functions: [] },
   [partnerLoadingWizardName]: { tables: ['logistics_loadings'], functions: [] },
   [partnerSellerDispatchGuardName]: { tables: [], functions: ['partner_reject_incompatible_persona'] },
+  [sellerCommitmentPermissionsName]: { tables: sellerCommitmentTables, functions: [] },
   [sepidarChequeRuntimeName]: { tables: ['accounting_sepidar_opening_cheques'], functions: [] },
   [sepidarChequeBatchName]: { tables: sepidarChequeBatchTables, functions: sepidarChequeBatchFunctions },
   [neutralNormalSideName]: { tables: [], functions: [] },
@@ -284,10 +289,13 @@ const currentRelease = {
   [sellerDispatchDeadlineName]: ['6fa6bb56a7f3eff1abe5e6ef5c89c882e53f016b969a52b68b17c652d711bd54', 3],
   [partnerLoadingWizardName]: ['793b236fcbdf3b46a0c5542b0971d632e715a91c48291ce76d2f615af8332b65', 1],
   [partnerSellerDispatchGuardName]: ['88b94543e237711e76d8b66323bcc47743dd0b8ff2aa601bd1d366113fe4e0ff', 1],
+  [sellerCommitmentRevisionsName]: ['72b6e7fcc220317c6120bb86ca28fa6550cbb9d774ac1ee327f4a442ee9f0579', 2],
+  [sellerCommitmentBulkRequestsName]: ['3e2b23dab88ca718371f8800269d146db81f3454d37ea2f9be0fad10e45a8880', 1],
+  [sellerCommitmentPermissionsName]: ['ebbc8b30c057857da3612171fa526eb57d520a35eecbf9913aae7d4867f239d5', 2],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,
@@ -760,13 +768,14 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
     routineDefiners.protect_runtime_reference_row = false;
   }
 
-  // The stone migrations grant these privileges even when the verified role is dormant.
-  const stoneTables = [
+  // These migrations grant privileges even when the verified role is dormant.
+  const appendOnlyTables = [
     ...(appliedNames.has(stoneReceiptName) ? ['stone_return_receipts'] : []),
     ...(appliedNames.has(stoneDraftName) ? ['stone_return_allocation_drafts', 'stone_return_allocation_draft_rows'] : []),
     ...(appliedNames.has(stoneFinalizationName) ? ['stone_return_finalizations'] : []),
+    ...(appliedNames.has(sellerCommitmentPermissionsName) ? sellerCommitmentTables : []),
   ];
-  for (const table of stoneTables) tableGrants[table] = ['INSERT', 'SELECT'];
+  for (const table of appendOnlyTables) tableGrants[table] = ['INSERT', 'SELECT'];
   if (appliedNames.has(sepidarInvoiceName)) tableGrants.sepidar_dispatch_invoices = ['DELETE', 'INSERT', 'SELECT'];
   const split = configuredProtectedDatabaseRoleRecovery(env);
   const runtime = split?.roles.runtime ?? 'sabalan_application_runtime';
@@ -817,7 +826,7 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
   for (const object of objects) {
     const expected: CatalogGrant[] = object.ownerPrivileges.map(privilege =>
       ({ grantee: identity.owner, privilege, grantable: false, grantor: identity.owner }));
-    if (object.kind === 'table' && (split || stoneTables.includes(object.name))) {
+    if (object.kind === 'table' && (split || appendOnlyTables.includes(object.name))) {
       expected.push(...tableGrants[object.name].map(privilege =>
         ({ grantee: runtime, privilege, grantable: false, grantor: identity.owner })));
     }

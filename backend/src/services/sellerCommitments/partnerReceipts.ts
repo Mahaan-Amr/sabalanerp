@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { AccountingPaymentStatus, Prisma } from '@prisma/client';
 import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
 import { readPartnerInvoiceSource } from '../partnerSales/accounting/invoiceSource';
-import { readPartnerReceivableEvidence } from '../partnerSales/accounting/receivableEvidence';
+import { assertPartnerAccountingWitnesses, readPartnerReceivableEvidence } from '../partnerSales/accounting/receivableEvidence';
 import { sumPartnerCollections } from '../partnerSales/accounting/collections';
 import { buildSalesReportContractWhere } from '../salesReportingService';
 import type { CommitmentEvidenceContext } from './types';
 
-export async function partnerBankCollections({db, month, sellerId, access}: CommitmentEvidenceContext) {
+export async function partnerReceipts({db, sellerId, access}: CommitmentEvidenceContext, where: Prisma.AccountingPaymentStatusWhereInput) {
   const cases = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},
     customerContract: {is: {AND: [buildSalesReportContractWhere(access, {sellerId}), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
     select: {id: true, internalRecordId: true, internalRecord: {select: {recordNumber: true}}}});
@@ -15,8 +15,6 @@ export async function partnerBankCollections({db, month, sellerId, access}: Comm
   const payments: AccountingPaymentStatus[] = [];
   const references = new Map<string,string>();
   if (!sources.size) return {payments, references};
-  const where: Prisma.AccountingPaymentStatusWhereInput = {method: 'BANK_TRANSFER', status: {in: ['RECEIVED', 'RECONCILED']}, contractId: null,
-    occurredAt: {gte: month.start, lt: month.end}};
   const receivables = await db.accountingReceivable.findMany({where: {contractId: null, paymentStatuses: {some: where},
     invoiceRecord: {is: {sourceKind: 'PARTNER_INTERNAL_RECORD', sourceId: {in: cases.flatMap(c => c.internalRecordId ?? [])},
       status: {in: ['ISSUED','POSTED','VOIDED']}}}},
@@ -31,8 +29,13 @@ export async function partnerBankCollections({db, month, sellerId, access}: Comm
     const {preparation} = await readPartnerInvoiceSource(db, invoice, owner.id);
     readPartnerReceivableEvidence(receivable, preparation);
     for (const payment of receivable.paymentStatuses) {
-      const confirmed = sumPartnerCollections([payment], {currency: invoice.currency, asOf: now, cutoff: now, preparation});
-      if (confirmed === null || !payment.amount.eq(confirmed)) continue;
+      if (payment.contractId || payment.currency !== invoice.currency) continue;
+      if (payment.method === 'CHECK') {
+        assertPartnerAccountingWitnesses(payment.metadata, preparation);
+      } else {
+        const confirmed = sumPartnerCollections([payment], {currency: invoice.currency, asOf: now, cutoff: now, preparation});
+        if (confirmed === null || !payment.amount.eq(confirmed)) continue;
+      }
       references.set(payment.id, owner.internalRecord.recordNumber);
       payments.push(payment);
     }

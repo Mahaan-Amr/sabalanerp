@@ -608,9 +608,11 @@ test('project returns find a committed Partner sale and require a verified whole
       assert.deepEqual(await searchStoneReturnCustomers(tx, ids.customerId), []);
       const contracts = await searchProjectReturnPartnerContracts(tx, ids.customerId, [projectId], ids.contractId);
       assert.equal(contracts[0]?.id, ids.contractId);
-      assert.deepEqual(await searchProjectReturnProducts(tx, ids.customerId, [projectId], 'همکار', ids.contractId), [{
-        productId, productCode: productId, productName: 'سنگ مرجوعی همکار', unit: 'meter', suggestedWidthMeters: null,
-      }]);
+      const partnerProducts = await searchProjectReturnProducts(tx, ids.customerId, [projectId], 'همکار');
+      assert.equal(partnerProducts.length, 1);
+      assert.equal(partnerProducts[0].productId, productId);
+      assert.match(partnerProducts[0].configurationKey ?? '', /^[a-f0-9]{64}$/);
+      assert.ok(!JSON.stringify(partnerProducts).includes(ids.contractId));
       const otherProject = await tx.projectAddress.create({ data: { address: 'Other', customerId: ids.customerId } });
       assert.deepEqual(await searchProjectReturnPartnerContracts(tx, ids.customerId, [otherProject.id], ''), []);
       assert.deepEqual(await searchProjectReturnProducts(tx, ids.customerId, [otherProject.id], '', ids.contractId), []);

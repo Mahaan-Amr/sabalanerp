@@ -94,8 +94,8 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
       contractData: { projectId: extraProject.id, products: [
         { rowId: 'shared', productId: product.id, unit: 'squareMeter' },
         { rowId: 'piece', productId: product.id, unit: 'count' },
-        { rowId: 'length', productId: lengthProduct.id, unit: 'meter', width: '40', widthUnit: 'cm' },
-        { rowId: 'length-2', productId: lengthProduct.id, unit: 'meter', width: '0.4', widthUnit: 'm' },
+        { rowId: 'length', productId: lengthProduct.id, unit: 'meter', width: '40', widthUnit: 'cm', originalWidth: '40' },
+        { rowId: 'length-2', productId: lengthProduct.id, unit: 'meter', width: '0.4', widthUnit: 'm', originalWidth: '40' },
       ] },
       items: { create: [
         { productId: product.id, productRowId: 'shared', quantity: 1, unitPrice: 1, totalPrice: 1 },
@@ -144,9 +144,11 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const products = (projectId: string, search = '') =>
       call(`${receipts}/products?customerId=${customer.id}&projectId=${projectId}&search=${encodeURIComponent(search)}`);
     const productOptions = await products(project.id, 'سپید');
-    assert.deepEqual(productOptions.data, [{
-      productId: product.id, productName: 'سنگ گرانیت سپید', productCode: 'RETURN-506', unit: 'squareMeter',
-    }], 'Only product facts are available to Logistics');
+    const [option] = productOptions.data;
+    assert.equal(productOptions.data.length, 1);
+    assert.match(option.configurationKey, /^[a-f0-9]{64}$/);
+    assert.deepEqual(Object.keys(option).sort(), ['configurationKey', 'productCode', 'productDetails', 'productId', 'productName', 'unit'],
+      'Only product facts are available to Logistics');
     assert.deepEqual((await products(emptyProject.id)).data, []);
     assert.equal((await products(otherProject.id)).status, 400);
     assert.equal((await call(receipts, { ...command, visitId: 'missing' })).status, 400);
@@ -536,7 +538,10 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
       contractId: financialContract.id, sourceId: financialContract.id, customerId: customer.id,
       systemInvoiceNumber: 'RETURN-515-ISSUED', amount: '48000000', createdBy: actor.id,
       financiallyApprovedBy: actor.id, financiallyApprovedAt: approvedAt, postedAt: approvedAt,
-      sourceSnapshot: { id: financialContract.id, customerId: customer.id, contractData: financialContract.contractData! },
+      sourceSnapshot: { id: financialContract.id, customerId: customer.id, currency: 'IRR', contractData: {
+        projectId: project.id, products: [{ rowId: financialStone.productRowId, productId: product.id, unit: 'squareMeter',
+          isMandatory: true, mandatoryPercentage: 20, originalTotalPrice: 30000000, pricePerSquareMeter: 5000000 }],
+      } },
       invoiceItems: { create: { contractItemId: financialStone.id, productId: product.id, description: product.namePersian!,
         quantity: '8', unitPrice: '6000000', totalPrice: '48000000' } },
     }, include: { invoiceItems: true } });
@@ -572,6 +577,7 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal(candidate.financialLineId, financialRecord.invoiceItems[0].id);
     assert.equal(candidate.dispatchEvidenceId, null);
     assert.equal(candidate.remainingQuantity, '8.000');
+    assert.deepEqual(candidate.mandatory, [{ percent: '20', increaseRials: '6000000', rateRials: '6000000', unit: 'squareMeter' }]);
     const profile = await db.accountingCustomerProfile.create({ data: { id: 'return-515-ordinary-profile',
       legalEntityId: 'return-515-sabalan', accountingPartyId: 'return-515-customer-party', partySourceKind: 'CUSTOMER',
       partySourceId: customer.id, displayName: 'مشتری آزمون', activeFrom: approvedAt, createdBy: actor.id } });
@@ -613,13 +619,16 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
         rows: [{ financialRecordId: candidate.financialRecordId, financialLineId, quantity }] }],
     });
     assert.equal((await call(`${financialPath}/allocations`, draft('7'), 'PUT')).status, 409);
-    assert.equal((await call(`${financialPath}/allocations`, draft('5.5'), 'PUT')).status, 409);
     assert.equal((await call(`${financialPath}/allocations`, draft('1', 'unrelated-accounting-row'), 'PUT')).status, 409);
     assert.equal((await call(`${financialPath}/allocations`, draft('4'), 'PUT')).status, 200);
     const savedReview = await call(financialPath);
     assert.equal(savedReview.data.items[0].candidates[0].draftRemainingQuantity, '1.000');
     assert.equal(savedReview.data.items[0].rows[0].financialRecordId, financialRecord.id);
     assert.equal(savedReview.data.items[0].rows[0].quantity, '4.000');
+    const overSale = await call(`${financialPath}/allocations`, { ...draft('6'), expectedDraftNumber: 1 }, 'PUT');
+    assert.equal(overSale.status, 200);
+    assert.equal(overSale.data.allocationStatus, 'ALLOCATION_COMPLETE');
+    assert.equal(overSale.data.items[0].candidates[0].draftRemainingQuantity, '0.000');
 
     const linearContract = await db.salesContract.findUniqueOrThrow({
       where: { contractNumber: 'SECRET-RETURN-507' }, include: { items: { where: { productRowId: 'length' } } },
@@ -822,6 +831,44 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal((await call(referencePath)).code, 'SEPIDAR_REFERENCE_STALE');
     assert.equal((await requestInvoicePdf(draftId)).status, 409);
     assert.equal((await rowFromList()).sepidarReference.registered, false);
+    const physicalVariants = [
+      { finishingName: 'پرداخت تیشه‌ای', originalWidth: '40' },
+      { finishingName: 'پرداخت صیقلی', originalWidth: '50' },
+    ];
+    await db.salesContract.update({ where: { id: pricingContract.id }, data: { contractData: {
+      projectId: extraProject.id, products: pricingContract.items.map((row, index) => ({
+        rowId: row.productRowId, productId: lengthProduct.id, unit: 'meter', width: '30', widthUnit: 'cm',
+        tools: [{ name: 'ابزار گرد' }], ...physicalVariants[index],
+      })),
+    } } });
+    const variants = (await products(extraProject.id, 'تیشه‌ای')).data;
+    assert.equal(variants.length, 1);
+    assert.equal(variants[0].suggestedWidthMeters, '0.4');
+    assert.deepEqual(variants[0].productDetails, { tools: ['ابزار گرد'], finishings: ['پرداخت تیشه‌ای'], motherWidthMeters: '0.4' });
+    const polish = (await products(extraProject.id, 'صیقلی')).data[0];
+    assert.equal(polish.suggestedWidthMeters, '0.5');
+    const variantVisit = await call(guard, { source: 'PERSONAL_PICKUP', plate: '61 ب 345 ایران 67', purpose: 'PROJECT_RETURN' });
+    const grouped = { rows: [{ length: '1.6', pieceCount: '10' }, { length: '1.48', pieceCount: '5' }] };
+    const variantCase = await call(receipts, { ...command, visitId: variantVisit.data.id, projectIds: [extraProject.id], items: [
+      { productId: lengthProduct.id, unit: 'meter', configurationKey: variants[0].configurationKey,
+        healthyCalculation: grouped, damagedQuantity: '0' },
+      { productId: lengthProduct.id, unit: 'meter', configurationKey: polish.configurationKey,
+        healthyQuantity: '4', damagedQuantity: '0' },
+    ] });
+    assert.equal(variantCase.status, 201, JSON.stringify(variantCase));
+    const selected = variantCase.data.version.items.find((row: { configurationKey: string }) => row.configurationKey === variants[0].configurationKey);
+    assert.equal(selected.healthyQuantity, '23.4');
+    assert.equal(selected.healthyAreaSquareMeters, '9.36');
+    assert.deepEqual(selected.healthyCalculation, { ...grouped, pieceCount: '15' });
+    const variantReview = await call(`/api/accounting/project-returns/${variantCase.data.id}`);
+    const capturedVariants = variantReview.data.items.map((item: {
+      configurationKey: string; candidates: Array<{ productRowId: string }>;
+    }) => [item.configurationKey, item.candidates.map(row => row.productRowId)]);
+    for (const [index, choice] of [variants[0], polish].entries()) {
+      assert.deepEqual(capturedVariants.find(([key]: unknown[]) => key === choice.configurationKey)?.[1],
+        [pricingContract.items[index].productRowId]);
+    }
+
   } finally {
     try {
       if (server?.listening) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));

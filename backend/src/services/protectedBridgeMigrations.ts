@@ -292,10 +292,11 @@ const currentRelease = {
   [sellerCommitmentRevisionsName]: ['72b6e7fcc220317c6120bb86ca28fa6550cbb9d774ac1ee327f4a442ee9f0579', 2],
   [sellerCommitmentBulkRequestsName]: ['3e2b23dab88ca718371f8800269d146db81f3454d37ea2f9be0fad10e45a8880', 1],
   [sellerCommitmentPermissionsName]: ['ebbc8b30c057857da3612171fa526eb57d520a35eecbf9913aae7d4867f239d5', 2],
+  '20261201120000_project_return_product_details': ['2e3d869e4a8c844fd5bdc6b374d6730e5f099e029299a58d7b24101a5cdaf967', 3],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

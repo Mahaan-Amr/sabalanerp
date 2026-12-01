@@ -1,20 +1,25 @@
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms, stoneReturnQuantityScale } from './stoneReturnQuantityInput';
 
-export type ProjectReturnLinearCalculation = {
-  khatRas: string;
-  pieceCount: string;
-  plus: string;
-  minus: string;
-};
+type LinearRow = { length: string; pieceCount: string };
+type LegacyCalculation = { khatRas: string; pieceCount: string; plus: string; minus: string };
+export type ProjectReturnLinearCalculation = { rows: LinearRow[]; pieceCount?: string } | LegacyCalculation;
 
 export type ProjectReturnQuantityDraft = {
-  mode: 'direct' | 'linear';
-  direct: string;
-  linear: ProjectReturnLinearCalculation;
+  mode: 'direct' | 'linear'; direct: string; linear: LinearRow[];
+  historical?: { value: string; calculation: LegacyCalculation };
 };
 
 export function emptyProjectReturnQuantity(): ProjectReturnQuantityDraft {
-  return { mode: 'direct', direct: '', linear: { khatRas: '', pieceCount: '', plus: '', minus: '' } };
+  return { mode: 'direct', direct: '', linear: [{ length: '', pieceCount: '' }] };
+}
+
+export function projectReturnQuantityDraft(direct: string, calculation?: ProjectReturnLinearCalculation | null): ProjectReturnQuantityDraft {
+  const initial = { ...emptyProjectReturnQuantity(), direct };
+  if (!calculation) return initial;
+  if ('rows' in calculation) return { ...initial, mode: 'linear', linear: calculation.rows };
+  // Preserve the saved result if a historical calculation used an adjustment.
+  if (Number(calculation.plus) || Number(calculation.minus)) return { ...initial, historical: { value: direct, calculation } };
+  return { ...initial, mode: 'linear', linear: [{ length: calculation.khatRas, pieceCount: calculation.pieceCount }] };
 }
 
 const quantityScale = BigInt(`1${'0'.repeat(stoneReturnQuantityScale)}`);
@@ -44,24 +49,27 @@ export function resolveProjectReturnQuantity(draft: ProjectReturnQuantityDraft, 
   const normalize = (value: string, fallback = '') => normalizeStoneReturnQuantity(value.trim() || fallback, true);
   if (draft.mode === 'direct') {
     const value = normalize(draft.direct, '0');
-    return stoneReturnQuantityAtoms(value, unit) === null ? null : { value };
+    const amount = stoneReturnQuantityAtoms(value, unit);
+    if (amount === null) return null;
+    if (draft.historical && amount === stoneReturnQuantityAtoms(draft.historical.value, unit)) return { value, calculation: draft.historical.calculation };
+    return { value };
   }
-  if (unit !== 'meter') return null;
-  const calculation = {
-    khatRas: normalize(draft.linear.khatRas),
-    pieceCount: normalize(draft.linear.pieceCount),
-    plus: normalize(draft.linear.plus, '0'),
-    minus: normalize(draft.linear.minus, '0'),
-  };
-  const length = stoneReturnQuantityAtoms(calculation.khatRas, unit);
-  const pieces = stoneReturnQuantityAtoms(calculation.pieceCount, 'count');
-  const plus = stoneReturnQuantityAtoms(calculation.plus, unit);
-  const minus = stoneReturnQuantityAtoms(calculation.minus, unit);
-  if (length === null || length === BigInt(0) || pieces === null || pieces === BigInt(0) || plus === null || minus === null) return null;
-
-  // A whole piece count keeps the loading formula on the exact quantity scale.
-  const calculated = length * (pieces / quantityScale) + plus - minus;
-  if (calculated < BigInt(0)) return null;
+  if (unit !== 'meter' || !draft.linear.length) return null;
+  let calculated = BigInt(0);
+  let count = BigInt(0);
+  const rows: LinearRow[] = [];
+  for (const row of draft.linear) {
+    const length = normalize(row.length);
+    const pieceCount = normalize(row.pieceCount);
+    const lengthAtoms = stoneReturnQuantityAtoms(length, unit);
+    const pieceAtoms = stoneReturnQuantityAtoms(pieceCount, 'count');
+    if (!lengthAtoms || !pieceAtoms) return null;
+    calculated += lengthAtoms * (pieceAtoms / quantityScale);
+    count += pieceAtoms;
+    rows.push({ length, pieceCount });
+  }
   const value = formatQuantityAtoms(calculated);
-  return stoneReturnQuantityAtoms(value, unit) === null ? null : { value, calculation };
+  const pieceCount = formatQuantityAtoms(count);
+  return stoneReturnQuantityAtoms(value, unit) === null || stoneReturnQuantityAtoms(pieceCount, 'count') === null
+    ? null : { value, calculation: { rows, pieceCount } };
 }

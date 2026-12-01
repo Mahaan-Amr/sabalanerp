@@ -6,10 +6,10 @@ test('Logistics records multiple project products with direct and line-based qua
     id: 'return-506', driverSource: 'PERSONAL_PICKUP', status: 'WAITING_AT_GATE', projectReturnStatus: 'AWAITING_RECEIPT',
     driverName: 'راننده آزمون', vehicleType: 'سواری', plate: '12 ب 345 ایران 67', admittedAt: '2026-11-25T08:00:00.000Z',
   };
-  const linearCalculation = { khatRas: '1.2', pieceCount: '3', plus: '0.3', minus: '0.1' };
+  const linearCalculation = { rows: [{ length: '1.2', pieceCount: '2' }, { length: '0.7', pieceCount: '2' }], pieceCount: '4' };
   const projects = [{ projectId: 'project-506', projectName: 'پروژه سپید' }, { projectId: 'project-507', projectName: 'پروژه دوم' }];
-  const direct = { productId: 'product-506', unit: 'squareMeter', healthyQuantity: '35', damagedQuantity: '5' };
-  const linear = { productId: 'product-507', unit: 'meter', healthyQuantity: '13.5', damagedCalculation: linearCalculation, effectiveWidthMeters: '0.4' };
+  const direct = { productId: 'product-506', configurationKey: 'a'.repeat(64), unit: 'squareMeter', healthyQuantity: '35', damagedQuantity: '5' };
+  const linear = { productId: 'product-507', configurationKey: 'b'.repeat(64), unit: 'meter', healthyQuantity: '13.5', damagedCalculation: linearCalculation, effectiveWidthMeters: '0.4' };
   const receipt = {
     operationStatus: 'ACTIVE', canManage: true, operational: null, versions: [], operations: [],
     id: 'case-506', customerId: 'customer-506', customerName: 'مشتری آزمون', createdAt: visit.admittedAt,
@@ -50,7 +50,7 @@ test('Logistics records multiple project products with direct and line-based qua
     if (url.pathname.endsWith('/products')) {
       expect(url.searchParams.get('customerId')).toBe(receipt.customerId);
       expect(url.searchParams.getAll('projectId')).toEqual(['project-506', 'project-507']);
-      const entries = receipt.version.items.map(({ productId, productName, productCode, unit }) => ({ productId, productName, productCode, unit }));
+      const entries = receipt.version.items.map(({ productId, productName, productCode, unit, configurationKey }) => ({ productId, productName, productCode, unit, configurationKey }));
       return route.fulfill({ json: { success: true,
         data: entries.filter(item => item.productName.includes(url.searchParams.get('search') || '')),
       } });
@@ -80,22 +80,26 @@ test('Logistics records multiple project products with direct and line-based qua
   await page.getByRole('textbox', { name: 'جستجوی گزینه‌ها', exact: true }).fill('سپید');
   await page.getByRole('option', { name: /سنگ گرانیت سپید/ }).click();
   await page.getByRole('textbox', { name: /مقدار سالم/ }).fill('۳۵');
+  await expect(page.getByRole('textbox', { name: /مقدار آسیب‌دیده/ })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'آسیب‌دیده دارد' }).check();
   await page.getByRole('textbox', { name: /مقدار آسیب‌دیده/ }).fill('۵');
   await page.getByRole('combobox', { name: 'جست‌وجوی محصول پروژه', exact: true }).click();
   await page.getByRole('textbox', { name: 'جستجوی گزینه‌ها', exact: true }).fill('طولی');
   await page.getByRole('option', { name: /سنگ طولی/ }).click();
-  const width = page.getByRole('textbox', { name: 'عرض واقعی سنگ (متر)', exact: true });
+  const width = page.getByRole('textbox', { name: 'عرض مادر (متر)', exact: true });
   const healthy = page.getByRole('group', { name: 'مقدار سالم سنگ طولی' });
   await healthy.getByRole('textbox', { name: /مقدار سالم/ }).fill('۱۳٫۵');
   await width.fill('۰٫۴');
   await expect(healthy.getByText('۵٫۴ مترمربع', { exact: true })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'آسیب‌دیده دارد' }).last().check();
   const length = page.getByRole('group', { name: 'مقدار آسیب‌دیده سنگ طولی' });
   await length.getByRole('button', { name: 'خط راس', exact: true }).click();
-  await length.getByRole('textbox', { name: 'خط راس', exact: true }).fill('۱٫۲');
-  await length.getByRole('textbox', { name: 'تعداد', exact: true }).fill('۳');
-  await length.getByRole('textbox', { name: 'اضافه', exact: true }).fill('۰٫۳');
-  await expect(length.getByText('۱٫۵۶ مترمربع', { exact: true })).toBeVisible();
-  await length.getByRole('textbox', { name: 'کسر', exact: true }).fill('۰٫۱');
+  await length.getByRole('textbox', { name: 'طول قطعه (متر) · ردیف 1' }).fill('۱٫۲');
+  await length.getByRole('textbox', { name: 'تعداد · ردیف 1' }).fill('۲');
+  await length.getByRole('button', { name: 'افزودن ردیف خط رأس' }).click();
+  await length.getByRole('textbox', { name: 'طول قطعه (متر) · ردیف 2' }).fill('۰٫۷');
+  await length.getByRole('textbox', { name: 'تعداد · ردیف 2' }).fill('۲');
+  await expect(length.getByRole('textbox', { name: /اضافه|کسر/ })).toHaveCount(0);
   await expect(length.getByText('۱٫۵۲ مترمربع', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'مرحله بعد', exact: true }).click();
   await expect(page.getByText('پروژه سپید، پروژه دوم', { exact: true })).toBeVisible();
@@ -124,5 +128,10 @@ test('Logistics records multiple project products with direct and line-based qua
   await expect(page.getByRole('heading', { name: 'رسیدگی مرجوعی پروژه' })).toBeVisible();
   await expect(page.getByText('۵٫۴ مترمربع', { exact: true })).toBeVisible();
   await expect(page.getByText('۱٫۵۲ مترمربع', { exact: true })).toBeVisible();
+  const damagedRows = page.getByRole('table', { name: 'خط رأس آسیب‌دیده' }).getByRole('row');
+  await expect(damagedRows).toHaveCount(3);
+  await expect(damagedRows.nth(1).getByRole('cell')).toHaveText(['۱٫۲', '۲']);
+  await expect(damagedRows.nth(2).getByRole('cell')).toHaveText(['۰٫۷', '۲']);
+  await expect(page.getByRole('table', { name: 'خط رأس سالم' })).toHaveCount(0);
   expect(await page.locator('main.sds-workspace').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });

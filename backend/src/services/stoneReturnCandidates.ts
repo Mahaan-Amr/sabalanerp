@@ -62,6 +62,7 @@ export async function loadStoneReturnCandidates(tx: Tx, receipt: Receipt, scope?
   projectIds: string[];
   deliveredBefore: Date;
   contractSources?: ProjectReturnContractSource[];
+  requireCapturedSource?: boolean;
 }): Promise<StoneReturnCandidates> {
   const result: StoneReturnCandidates = { candidates: [], originKnown: false, blockedReason: null, hasUnlinkedOriginals: false };
   if (atoms(receipt.acceptedQuantity) === 0n || (scope && !scope.projectIds.length)) return result;
@@ -250,6 +251,9 @@ export async function loadStoneReturnCandidates(tx: Tx, receipt: Receipt, scope?
             if (typeof olderProject === 'string') projectId = olderProject;
           }
           if (!projectId || !scope.projectIds.includes(projectId)) continue;
+          if (scope.requireCapturedSource && !scope.contractSources?.some(source => source.projectId === projectId
+            && source.contractId === dispatch.contractId && source.contractItemId === dispatch.contractItemId
+            && source.productRowId === dispatch.productRowId && (!source.dispatchEvidenceId || source.dispatchEvidenceId === dispatch.id))) continue;
         }
         if (!dispatchHoldingById.has(dispatch.id)) {
           try {

@@ -13485,12 +13485,14 @@ model ProjectReturnVersionItem {
   healthyAreaSquareMeters Decimal?                 @db.Decimal(65, 30)
   damagedAreaSquareMeters Decimal?                 @db.Decimal(65, 30)
   contractSources     Json?
+  configurationKey    String                       @default("")
+  productDetails      Json?
   inventoryIdentityId String?                      @unique
   version             ProjectReturnVersion         @relation(fields: [versionId], references: [id], onDelete: Restrict)
   product             Product                      @relation(fields: [productId], references: [id], onDelete: Restrict)
   inventoryIdentity   AccountingInventoryIdentity? @relation(fields: [inventoryIdentityId], references: [id], onDelete: Restrict)
 
-  @@unique([versionId, productId, unit])
+  @@unique([versionId, productId, unit, configurationKey], map: "project_return_version_items_configuration_key")
   @@index([productId])
   @@map("project_return_version_items")
 }

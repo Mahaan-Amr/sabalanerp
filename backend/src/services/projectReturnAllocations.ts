@@ -82,15 +82,22 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     const sources = await loadStoneReturnCandidates(tx, {
       customerId: receipt.customerId, productId: item.productId, unit: item.unit,
       acceptedQuantity: item.healthyQuantity, createdAt, guardReturnMovementId: null,
-    }, { projectIds, deliveredBefore, contractSources: contractSources?.filter(source => 'contractItemId' in source) });
+    }, { projectIds, deliveredBefore, requireCapturedSource: Boolean(item.configurationKey), contractSources: contractSources?.filter(source => 'contractItemId' in source) });
     const financial = parseExactQuantityAtoms(item.healthyQuantity) > 0n
       ? await loadProjectReturnFinancialCandidates(tx, {
         customerId: receipt.customerId, productId: item.productId, unit: item.unit,
         projectIds, before: reviewedAt, contractSources,
-      }, sources.candidates)
+      })
       : [];
     const physical = base ? includePriorProjectReturnCapacity(sources.candidates, base) : sources.candidates;
-    return { ...item, ...sources, candidates: [...physical, ...financial] };
+    const key = (row: { contractId: string; productRowId: string }) => JSON.stringify([row.contractId, row.productRowId]);
+    const physicalKeys = new Set(physical.map(key));
+    const financialByRow = new Map(financial.map(row => [key(row), row]));
+    const evidencedPhysical = physical.map(candidate => {
+      const match = financialByRow.get(key(candidate));
+      return { ...candidate, productDetails: match?.productDetails, mandatory: match?.mandatory };
+    });
+    return { ...item, ...sources, candidates: [...evidencedPhysical, ...financial.filter(row => !physicalKeys.has(key(row)))] };
   }));
 }
 
@@ -130,7 +137,7 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
     const unallocated = parseExactQuantityAtoms(item.healthyQuantity) - allocated;
     let allocationError: string | null = null;
     try {
-      if (rows.length) validateStoneReturnAllocations({ acceptedQuantity: item.healthyQuantity, unit: item.unit }, item, rows, null);
+      if (rows.length) validateStoneReturnAllocations({ acceptedQuantity: item.healthyQuantity, unit: item.unit }, item, rows, null, false, 'receipt');
     } catch (error) {
       if (!(error instanceof StoneReturnAllocationError)) throw error;
       allocationError = error.message;
@@ -279,7 +286,7 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
           ? 'نرخ سنگ طولی را به ریال بر مترمربع سالم وارد کنید.'
           : 'نرخ توافقی را به ریال بر واحد محصول وارد کنید.');
       }
-      const validated = validateStoneReturnAllocations({ acceptedQuantity: item.healthyQuantity, unit: item.unit }, item, rows, null);
+      const validated = validateStoneReturnAllocations({ acceptedQuantity: item.healthyQuantity, unit: item.unit }, item, rows, null, false, 'receipt');
       return {
         itemId, agreedUnitRateRials, agreedRateBasis: agreedUnitRateRials === null ? null : expected,
         rows: validated.rows.map(({ candidate, quantity }): ProjectReturnDraftRow => {

@@ -14,7 +14,8 @@ import {
 import { displayExactDecimal, displayStoneReturnQuantity, stoneReturnUnitLabels, type StoneReturnSourceKey } from './stoneReturnApi';
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms } from './stoneReturnQuantityInput';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
-import { projectReturnQuantityFacts } from './projectReturnAreaFacts';
+import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
+import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 import { ProjectReturnPriorPosting } from './ProjectReturnPriorPosting';
 import { rateLabel } from './StoneReturnPosting';
 
@@ -41,8 +42,6 @@ function previewDraftAmount(item: ReviewItem, fields: DraftFields) {
 
   const toAtoms = (value: string) => stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(value), item.unit);
   const savedQuantities = new Map(item.rows.map(row => [sourceKey(row), toAtoms(row.quantity)]));
-  const lineUsed = new Map<string, bigint>();
-  const dispatchUsed = new Map<string, bigint>();
   const quantities: string[] = [];
   let total = BigInt(0);
   let changed = false;
@@ -51,27 +50,10 @@ function previewDraftAmount(item: ReviewItem, fields: DraftFields) {
     const key = sourceKey(candidate);
     const value = fields.quantities[key]?.trim();
     const quantity = value ? toAtoms(value) : zero;
-    const remaining = toAtoms(candidate.remainingQuantity);
-    if (quantity === null || remaining === null || quantity > remaining) return null;
+    if (quantity === null) return null;
     changed ||= quantity !== (savedQuantities.get(key) ?? zero);
     if (quantity === zero) continue;
 
-    const replacement = candidate.replacementCapacity;
-    const own = replacement ? toAtoms(replacement.ownQuantity) : zero;
-    const lineRemaining = toAtoms(replacement?.lineRemainingQuantity ?? candidate.lineRemainingQuantity);
-    if (own === null || lineRemaining === null) return null;
-    const additional = quantity > own ? quantity - own : zero;
-    const lineKey = 'financialRecordId' in candidate ? key : JSON.stringify([candidate.originalInvoiceId, candidate.originalLineId]);
-    const lineTotal = (lineUsed.get(lineKey) ?? zero) + additional;
-    if (lineTotal > lineRemaining) return null;
-    lineUsed.set(lineKey, lineTotal);
-    if (!('financialRecordId' in candidate)) {
-      const dispatch = candidate.dispatchEvidenceId;
-      const dispatchRemaining = toAtoms(replacement?.dispatchRemainingQuantity ?? candidate.dispatchRemainingQuantity);
-      const dispatchTotal = (dispatchUsed.get(dispatch) ?? zero) + additional;
-      if (dispatchRemaining === null || dispatchTotal > dispatchRemaining) return null;
-      dispatchUsed.set(dispatch, dispatchTotal);
-    }
     total += quantity;
     quantities.push(normalizeStoneReturnQuantity(value!));
   }
@@ -99,6 +81,31 @@ function unavailableRows(item: ReviewItem, fields: DraftFields) {
   return item.rows.filter(row => !available.has(sourceKey(row)) && fields.quantities[sourceKey(row)]);
 }
 
+function ProjectReturnLineRows({ label, calculation }: {
+  label: string;
+  calculation?: ProjectReturnLinearCalculation | null;
+}) {
+  if (!calculation || !('rows' in calculation) || !calculation.rows.length) return null;
+
+  return <table className="w-full text-start text-sm">
+    <caption className="py-2 text-start font-semibold sds-text-primary">{label}</caption>
+    <thead className="border-b border-[var(--sds-border-subtle)] text-xs sds-text-secondary">
+      <tr>
+        <th scope="col" className="py-2 pe-2 text-start">ردیف</th>
+        <th scope="col" className="py-2 pe-2 text-start">طول قطعه (متر)</th>
+        <th scope="col" className="py-2 text-start">تعداد قطعات</th>
+      </tr>
+    </thead>
+    <tbody className="divide-y divide-[var(--sds-border-subtle)] sds-text-primary">
+      {calculation.rows.map((row, index) => <tr key={index}>
+        <th scope="row" className="py-2 pe-2 text-start font-medium">{displayExactDecimal(String(index + 1))}</th>
+        <td className="break-all py-2 pe-2">{displayExactDecimal(row.length)}</td>
+        <td className="break-all py-2">{displayExactDecimal(row.pieceCount)}</td>
+      </tr>)}
+    </tbody>
+  </table>;
+}
+
 function ItemReview({ item, projects, fields, errors, editable, pending, previewBlocked, onChange }: {
   item: ReviewItem;
   projects: Map<string, string>;
@@ -123,12 +130,18 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
         <p className="text-xs sds-text-secondary"><bdi dir="ltr">{item.productCode}</bdi> · {stoneReturnUnitLabels[item.unit] ?? item.unit}</p>
       </div>
       <ProjectReturnFacts className="grid-cols-2 md:grid-cols-4" items={[
-        ...projectReturnQuantityFacts(item),
+        ...projectReturnQuantityFacts(item, { includeLineSummary: false }),
+        ...(item.configurationKey && item.effectiveWidthMeters
+          ? [{ label: 'عرض مادر', value: displayStoneReturnQuantity(item.effectiveWidthMeters, 'متر') }] : []),
+        ...(projectReturnDetailsText(item.productDetails) ? [{ label: 'ابزار و پرداخت', value: projectReturnDetailsText(item.productDetails) }] : []),
         ...(healthy ? [
           { label: 'تخصیص ذخیره‌شده', value: quantity(item.allocatedQuantity) },
           { label: item.candidates.length ? 'تخصیص‌نیافته' : 'فاقد مرجع', value: quantity(item.unallocatedQuantity) },
         ] : []),
       ]} />
+      <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation} />
+      {nonzero(item.damagedQuantity) && <ProjectReturnLineRows
+        label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} />}
       {healthy && <>
         <div className="grid gap-2 sm:grid-cols-2">
           {editable ? <ErpField label={rateFieldLabel} error={errors?.rate}>
@@ -161,8 +174,16 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
                 <p className="break-words sds-text-secondary">قرارداد <bdi dir="ltr">{candidate.contractNumber}</bdi>
                   {project && <> · {project}</>}
                 </p>
+                {projectReturnDetailsText(candidate.productDetails) && <p className="break-words sds-text-secondary">
+                  {projectReturnDetailsText(candidate.productDetails)}
+                </p>}
+                {candidate.mandatory?.map((charge, index) => <p key={index} className="flex flex-wrap gap-x-3 text-xs sds-text-secondary">
+                  <span>درصد حکمی {displayExactDecimal(charge.percent)}٪</span>
+                  <span>نرخ سنگ پس از حکمی {charge.rateRials === null ? '—' : `${displayExactDecimal(charge.rateRials)} ریال / ${stoneReturnUnitLabels[charge.unit] ?? charge.unit}`}</span>
+                  <span>مبلغ افزایش حکمی {charge.increaseRials === null ? '—' : `${displayExactDecimal(charge.increaseRials)} ریال`}</span>
+                </p>)}
                 <p className="flex flex-wrap items-baseline gap-x-3 text-xs sds-text-secondary">
-                  <span>مانده قابل تخصیص <strong className="font-semibold">{quantity(candidate.draftRemainingQuantity)}</strong></span>
+                  <span>ماندهٔ فروش <strong className="font-semibold">{quantity(candidate.draftRemainingQuantity)}</strong></span>
                   {candidate.originalNetRateRials !== null && <span>نرخ فروش هر {stoneReturnUnitLabels[item.unit] ?? item.unit} <strong className="font-semibold">{displayExactDecimal(candidate.originalNetRateRials)} ریال</strong></span>}
                 </p>
                 <p className="flex flex-wrap items-baseline gap-x-3 text-xs sds-text-secondary">
@@ -174,7 +195,7 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
                   ? <p className="text-xs sds-text-secondary">{candidate.financialParty.kind === 'PARTNER' ? 'فروش سبلان به همکار' : 'فروش مستقیم'}</p>
                   : <p className="break-words text-xs sds-text-secondary">{candidate.loadingNumber ? 'بارگیری' : 'تاریخ تحویل'} <bdi>{delivery}</bdi></p>}
               </div>
-              {editable && (nonzero(candidate.remainingQuantity) || entered) ? <ErpField label="مقدار تخصیص" error={errors?.quantities[key]}>
+              {editable ? <ErpField label="مقدار تخصیص" error={errors?.quantities[key]}>
                 <ErpInput aria-label={`مقدار تخصیص ${financial ? 'رکورد مالی' : 'صورتحساب'} ${candidate.originalInvoiceNumber}${delivery ? ` · ${delivery}` : ''}`}
                   inputMode="decimal" maxLength={100} value={entered} disabled={pending}
                   onChange={event => changeQuantity(key, event.target.value)} />
@@ -261,11 +282,6 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
           continue;
         }
         if (atoms === BigInt(0)) continue;
-        const remaining = stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(candidate.remainingQuantity), item.unit);
-        if (remaining !== null && atoms > remaining) {
-          errors.quantities[key] = 'مقدار تخصیص از ماندهٔ این مرجع بیشتر است.';
-          continue;
-        }
         if ('financialRecordId' in candidate) {
           rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, quantity });
         } else {

@@ -11,7 +11,7 @@ import { SupplyChainAccountingError } from '../services/accountingSupplyChain';
 import { searchStoneReturnCustomers } from '../services/stoneReturnReceipts';
 import {
   listProjectReturnProjects, listProjectReturnReceipts, projectReturnId, projectReturnProjectIds, ProjectReturnReceiptError,
-  projectReturnCustomerScope, readProjectReturnReceipt, searchProjectReturnPartnerContracts, searchProjectReturnProducts, submitProjectReturnReceipt,
+  projectReturnCustomerScope, readProjectReturnReceipt, searchProjectReturnProducts, submitProjectReturnReceipt,
 } from '../services/projectReturnReceipts';
 
 const router = express.Router();
@@ -57,10 +57,6 @@ router.get('/', ...view, read(req => listProjectReturnReceipts(prisma,
   req.query.after === undefined ? undefined : projectReturnId(req.query.after, 'صفحه'), 'latest')));
 router.get('/customers', ...edit, read(req => searchStoneReturnCustomers(prisma, searchText(req.query.search), projectReturnCustomerScope)));
 router.get('/customers/:customerId/projects', ...edit, read(req => listProjectReturnProjects(prisma, req.params.customerId)));
-router.get('/partner-contracts', ...edit, read(req => searchProjectReturnPartnerContracts(prisma,
-  projectReturnId(req.query.customerId, 'مشتری'),
-  projectReturnProjectIds(typeof req.query.projectId === 'string' ? [req.query.projectId] : req.query.projectId),
-  searchText(req.query.search))));
 router.get('/products', ...edit, read(req => searchProjectReturnProducts(prisma,
   projectReturnId(req.query.customerId, 'مشتری'),
   projectReturnProjectIds(typeof req.query.projectId === 'string' ? [req.query.projectId] : req.query.projectId),

@@ -1,5 +1,5 @@
 import api from '@/lib/api';
-import type { ProjectReturnItem, ProjectReturnOperationalState, ProjectReturnReceipt } from './projectReturnReceiptApi';
+import type { ProjectReturnProduct, ProjectReturnItem, ProjectReturnOperationalState, ProjectReturnReceipt } from './projectReturnReceiptApi';
 import type { StoneReturnAllocationInput, StoneReturnCandidate } from './stoneReturnApi';
 
 export type ProjectReturnAllocationStatus = 'RECEIVED' | 'DRAFT' | 'ALLOCATION_COMPLETE' | 'DAMAGED_ONLY' | 'CORRECTION_WITH_LOGISTICS'
@@ -36,6 +36,8 @@ export type ProjectAllocationCandidate = (StoneReturnCandidate | FinancialCandid
   contractDate?: string | null;
   contractCreatedAt?: string;
   sellerName?: string | null;
+  productDetails?: ProjectReturnProduct['productDetails'];
+  mandatory?: Array<{ percent: string; increaseRials: string | null; rateRials: string | null; unit: string }>;
   replacementCapacity?: { ownQuantity: string; lineRemainingQuantity: string; dispatchRemainingQuantity: string };
 };
 export type ProjectReturnRateBasis = 'RECEIPT_UNIT' | 'HEALTHY_SQUARE_METER';

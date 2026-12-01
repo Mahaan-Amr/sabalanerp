@@ -1,19 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ErpButton, ErpInlineState, ErpSection } from '@/components/erp';
+import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpSection, ErpSelect } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { ProjectReturnMeasurement, ProjectReturnWidth } from './ProjectReturnMeasurement';
-import { damagedProjectReturnAreaLabel, healthyProjectReturnAreaLabel } from './projectReturnAreaFacts';
-import { emptyProjectReturnQuantity, resolveProjectReturnQuantity, resolveProjectReturnWidth, type ProjectReturnLinearCalculation } from './projectReturnQuantity';
-import { findProjectReturnProduct, projectReturnReceiptApi, type ProjectReturnReceipt } from './projectReturnReceiptApi';
+import { damagedProjectReturnAreaLabel, healthyProjectReturnAreaLabel, projectReturnDetailsText } from './projectReturnAreaFacts';
+import { emptyProjectReturnQuantity, resolveProjectReturnQuantity, resolveProjectReturnWidth, projectReturnQuantityDraft } from './projectReturnQuantity';
+import { projectReturnReceiptApi, type ProjectReturnProduct, type ProjectReturnReceipt } from './projectReturnReceiptApi';
 import { StoneReturnLookup } from './StoneReturnLookup';
 import type { StoneReturnOption } from './stoneReturnApi';
-
-function quantityDraft(direct: string, linear?: ProjectReturnLinearCalculation | null) {
-  const initial = { ...emptyProjectReturnQuantity(), direct };
-  return linear ? { ...initial, mode: 'linear' as const, linear } : initial;
-}
 
 export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
   receipt: ProjectReturnReceipt;
@@ -22,12 +17,15 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
   const item = receipt.version.items[0];
   const [projects, setProjects] = useState<StoneReturnOption[]>(() =>
     receipt.version.projects.map(project => ({ id: project.projectId, label: project.projectName })));
-  const [healthy, setHealthy] = useState(() => quantityDraft(item.healthyQuantity, item.healthyCalculation));
-  const [damaged, setDamaged] = useState(() => quantityDraft(item.damagedQuantity, item.damagedCalculation));
-  const [manualWidth, setManualWidth] = useState(item.effectiveWidthMeters ?? '');
-  const [suggestedWidth, setSuggestedWidth] = useState<string | null>(null);
-  const [loadingWidth, setLoadingWidth] = useState(item.unit === 'meter');
+  const [healthy, setHealthy] = useState(() => projectReturnQuantityDraft(item.healthyQuantity, item.healthyCalculation));
+  const [damaged, setDamaged] = useState(() => projectReturnQuantityDraft(item.damagedQuantity, item.damagedCalculation));
+  const [hasDamage, setHasDamage] = useState(Number(item.damagedQuantity) > 0);
+  const [manualWidth, setManualWidth] = useState(item.configurationKey ? item.effectiveWidthMeters ?? '' : '');
+  const [configurations, setConfigurations] = useState<ProjectReturnProduct[]>([]);
+  const [configurationKey, setConfigurationKey] = useState(item.configurationKey ?? '');
+  const [loadingWidth, setLoadingWidth] = useState(true);
   const [widthError, setWidthError] = useState('');
+  const suggestedWidth = configurations.find(option => option.configurationKey === configurationKey)?.suggestedWidthMeters;
   const widthMeters = suggestedWidth ?? resolveProjectReturnWidth(manualWidth);
   const [pending, setPending] = useState(false);
   const [validate, setValidate] = useState(false);
@@ -39,17 +37,20 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
   }, [receipt.customerId]);
 
   useEffect(() => {
-    if (item.unit !== 'meter' || !projects.length) {
+    if (!projects.length) {
       setLoadingWidth(false);
-      setSuggestedWidth(null);
+      setConfigurations([]);
       return;
     }
     let current = true;
     setLoadingWidth(true);
     setWidthError('');
-    setSuggestedWidth(null);
-    void findProjectReturnProduct(receipt.customerId, projects.map(project => project.id), item).then(product => {
-      if (current) setSuggestedWidth(product?.suggestedWidthMeters ?? null);
+    void projectReturnReceiptApi.products(receipt.customerId, projects.map(project => project.id), item.productCode).then(products => {
+      if (!current) return;
+      const options = products.filter(product => product.productId === item.productId && product.unit === item.unit);
+      setConfigurations(options);
+      setConfigurationKey(key => options.some(option => option.configurationKey === key) ? key
+        : options.length === 1 ? options[0].configurationKey ?? '' : '');
     }).catch(failure => {
       if (current) setWidthError(userFacingError(failure, 'دریافت اطلاعات عرض محصول ناموفق بود.'));
     }).finally(() => {
@@ -70,11 +71,12 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
     setValidate(true);
     if (!projects.length) return setError('حداقل یک پروژهٔ این مشتری را انتخاب کنید.');
     const accepted = resolveProjectReturnQuantity(healthy, item.unit);
-    const rejected = resolveProjectReturnQuantity(damaged, item.unit);
+    const rejected = resolveProjectReturnQuantity(hasDamage ? damaged : emptyProjectReturnQuantity(), item.unit);
     if (!accepted || !rejected || [accepted.value, rejected.value].every(value => /^0(?:\.0+)?$/.test(value))) {
       return setError('مقدار سالم یا آسیب‌دیده را وارد کنید.');
     }
-    if (manualWidth.trim() && !widthMeters) return setError('عرض واقعی سنگ باید بزرگ‌تر از صفر باشد.');
+    if (!configurationKey) return setError('مشخصات سنگ را انتخاب کنید.');
+    if (item.unit === 'meter' && !widthMeters) return setError('عرض مادر سنگ باید بزرگ‌تر از صفر باشد.');
     busy.current = true;
     setPending(true);
     try {
@@ -83,7 +85,7 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
         items: [{
           productId: item.productId, unit: item.unit,
           ...(widthMeters && { effectiveWidthMeters: widthMeters }),
-          ...(item.partnerContractId && { partnerContractId: item.partnerContractId }),
+          configurationKey,
           ...(accepted.calculation ? { healthyCalculation: accepted.calculation } : { healthyQuantity: accepted.value }),
           ...(rejected.calculation ? { damagedCalculation: rejected.calculation } : { damagedQuantity: rejected.value }),
         }],
@@ -109,15 +111,30 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
             onClick={() => changeProjects(projects.filter(option => option.id !== project.id))} />
         </li>)}
       </ul>}
+      {configurations.length > 1 && <ErpField label="مشخصات سنگ" required>
+        <ErpSelect value={configurationKey} onChange={event => {
+          setConfigurationKey(event.target.value);
+          setManualWidth('');
+        }}>
+          <option value="">انتخاب مشخصات سنگ</option>
+          {configurations.map(option => <option key={option.configurationKey} value={option.configurationKey}>
+            {[option.productName, option.suggestedWidthMeters && `عرض مادر ${option.suggestedWidthMeters} متر`,
+              projectReturnDetailsText(option.productDetails)].filter(Boolean).join(' · ')}
+          </option>)}
+        </ErpSelect>
+      </ErpField>}
       {item.unit === 'meter' && !loadingWidth && <ProjectReturnWidth recorded={suggestedWidth} manual={manualWidth}
         onChange={setManualWidth} validate={validate} />}
       <div className="grid gap-4 md:grid-cols-2">
         <ProjectReturnMeasurement label="مقدار سالم" productName={item.productName} unit={item.unit} draft={healthy}
           widthMeters={widthMeters} areaLabel={healthyProjectReturnAreaLabel}
           onChange={setHealthy} validate={validate} />
-        <ProjectReturnMeasurement label="مقدار آسیب‌دیده" productName={item.productName} unit={item.unit} draft={damaged}
+        <div className="space-y-2">
+          <ErpCheckbox label="آسیب‌دیده دارد" checked={hasDamage} onChange={event => setHasDamage(event.target.checked)} />
+          {hasDamage && <ProjectReturnMeasurement label="مقدار آسیب‌دیده" productName={item.productName} unit={item.unit} draft={damaged}
           widthMeters={widthMeters} areaLabel={damagedProjectReturnAreaLabel}
-          onChange={setDamaged} validate={validate} />
+          onChange={setDamaged} validate={validate} />}
+        </div>
       </div>
       {(widthError || error) && <ErpInlineState kind="error" title={widthError || error} />}
       <ErpButton type="submit" label={pending ? 'در حال ارسال…' : 'ارسال اصلاح به حسابداری'}

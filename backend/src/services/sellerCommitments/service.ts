@@ -2,7 +2,7 @@ import { Prisma, UserRole, type PrismaClient } from '@prisma/client';
 import { salesReportSellerWhere, type SalesReportAccess } from '../salesReportingService';
 import { commitmentMonth } from './month';
 import { commitmentProviders } from './providers';
-import { CommitmentError } from './types';
+import { CommitmentError, type CommitmentEvidence } from './types';
 
 type Query = { month?: unknown; sellerId?: unknown; metric?: unknown };
 type TargetCommand = Query & {targetToman?: unknown; expectedRevision?: unknown; requestId?: unknown};
@@ -38,10 +38,18 @@ async function scope(db: Prisma.TransactionClient, access: SalesReportAccess, qu
   return {month, sellerId, sellers, access, db};
 }
 
-function provider(metric: unknown) {
+export function provider(metric: unknown) {
   if (typeof metric !== 'string' || !Object.prototype.hasOwnProperty.call(commitmentProviders, metric))
     throw new CommitmentError(400, 'شاخص فروش معتبر انتخاب کنید.');
   return {metric, ...commitmentProviders[metric]};
+}
+
+export function commitmentProgress(sellerId: string, metric: string, evidence: CommitmentEvidence[],
+  target?: {targetToman: Prisma.Decimal; revision: number}) {
+  const actual = evidence.reduce((sum, item) => sum.plus(item.amountToman), new Prisma.Decimal(0));
+  return {sellerId, metric, actualToman: actual.toFixed(), targetToman: target?.targetToman.toFixed() ?? null,
+    percentage: target ? actual.times(100).div(target.targetToman).toDecimalPlaces(2).toNumber() : null,
+    revision: target?.revision ?? 0};
 }
 
 export async function readCommitments(database: PrismaClient, access: SalesReportAccess, query: Query) {
@@ -52,9 +60,7 @@ export async function readCommitments(database: PrismaClient, access: SalesRepor
     });
     const commitments = await Promise.all(revisions.map(async row => {
       const evidence = await provider(row.metric).evidence(context);
-      const actual = evidence.reduce((sum, item) => sum.plus(item.amountToman), new Prisma.Decimal(0));
-      return {sellerId: row.sellerId, metric: row.metric, targetToman: row.targetToman.toFixed(), actualToman: actual.toFixed(),
-        percentage: actual.times(100).div(row.targetToman).toDecimalPlaces(2).toNumber(), revision: row.revision};
+      return commitmentProgress(row.sellerId, row.metric, evidence, row);
     }));
     return {month: context.month.key, sellerId: context.sellerId, locked: new Date() >= context.month.end, canManage: access.canManage && context.sellers.length > 0,
       sellers: context.sellers, metrics: Object.entries(commitmentProviders).map(([key, {label}]) => ({key, label})), commitments};
@@ -79,7 +85,8 @@ export async function readCommitmentDetails(database: PrismaClient, access: Sale
   }, {isolationLevel: 'RepeatableRead', timeout: 30000});
 }
 
-export async function saveTargetInTransaction(db: Prisma.TransactionClient, access: SalesReportAccess, command: TargetCommand) {
+export async function saveTargetInTransaction(db: Prisma.TransactionClient, access: SalesReportAccess, command: TargetCommand,
+  authorized?: {sellerIds: Set<string>; month: ReturnType<typeof commitmentMonth>}) {
   if (!access.canManage) throw new CommitmentError(403, 'تعیین هدف به دسترسی مدیریت فروش نیاز دارد.');
   const {metric} = provider(command.metric);
   const {targetToman, requestId, expectedRevision} = command;
@@ -88,8 +95,10 @@ export async function saveTargetInTransaction(db: Prisma.TransactionClient, acce
       typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
       typeof requestId !== 'string' || !/^[\w-]{1,100}$/.test(requestId))
     throw new CommitmentError(400, 'مبلغ هدف و نسخه فعلی را بررسی کنید.');
-  const context = await scope(db, access, command);
-  const key = {sellerId: context.sellerId, month: context.month.key, metric};
+  const month = authorized?.month ?? (await scope(db, access, command)).month;
+  if (authorized && (!authorized.sellerIds.has(command.sellerId) || month.key !== command.month))
+    throw new CommitmentError(403, 'به تعهدهای این فروشنده دسترسی ندارید.');
+  const key = {sellerId: command.sellerId, month: month.key, metric};
   const revision = expectedRevision + 1;
   // Serialize replays across keys as well as different managers editing the same commitment.
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['commitment-request', access.userId, requestId])}, 0))`;
@@ -101,7 +110,7 @@ export async function saveTargetInTransaction(db: Prisma.TransactionClient, acce
       throw new CommitmentError(409, 'این درخواست قبلاً با مشخصات دیگری ثبت شده است.');
     return {revision: replay.revision, targetToman: replay.targetToman.toFixed()};
   }
-  if (new Date() >= context.month.end) throw new CommitmentError(409, 'مهلت تغییر هدف این ماه پایان یافته است.');
+  if (new Date() >= month.end) throw new CommitmentError(409, 'مهلت تغییر هدف این ماه پایان یافته است.');
   const current = await db.sellerCommitmentRevision.findFirst({where: key, orderBy: {revision: 'desc'}, select: {revision: true}});
   if ((current?.revision ?? 0) !== expectedRevision) throw new CommitmentError(409, 'هدف تغییر کرده است. مقدار فعلی را دوباره بررسی کنید.');
   const row = await db.sellerCommitmentRevision.create({data: {...key, revision, requestId, targetToman, actorId: access.userId}});

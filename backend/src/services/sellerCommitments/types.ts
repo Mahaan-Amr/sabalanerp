@@ -15,6 +15,8 @@ export type CommitmentEvidence = {
   reference: string;
   note?: string;
 };
+export type BatchEvidenceContext = Omit<CommitmentEvidenceContext, 'sellerId'> & {sellerIds: string[]};
+export type BatchEvidenceProvider = (context: BatchEvidenceContext) => Promise<Map<string, CommitmentEvidence[]>>;
 export type CommitmentEvidenceProvider = (context: CommitmentEvidenceContext) => Promise<CommitmentEvidence[]>;
 
 export class CommitmentError extends Error {

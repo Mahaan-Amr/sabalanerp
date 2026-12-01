@@ -1,29 +1,12 @@
 import { Prisma } from '@prisma/client';
-import { buildSalesReportContractWhere } from '../salesReportingService';
-import { readSellerInvoiceLines } from './dispatchInvoiceLines';
+import { readSellerInvoiceLines, sellerDispatchLoadings } from './dispatchInvoiceLines';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 const document = {id: true, number: true, loadingId: true, sourceHash: true, snapshot: true, voidReason: true} as const;
 
 export async function issuedInvoices(context: CommitmentEvidenceContext): Promise<CommitmentEvidence[]> {
-  const {db, access, sellerId} = context;
-  const reportScope = buildSalesReportContractWhere(access, {sellerId});
-  const ordinary = await db.salesContract.findMany({
-    where: {AND: [reportScope, {partnerCaseId: null, partnerKind: null, OR: [
-      {realizedSellerId: sellerId}, {reportingEvents: {some: {eventType: 'REALIZED', sellerId}}},
-    ]}]}, select: {id: true},
-  });
-  // Restrict the large frozen snapshots fetched for a comparison row. Exact attribution and case access are checked per line below.
-  const deliveries: Prisma.LogisticsLoadingWhereInput = {OR: [
-    {canonicalAllocationRevisions: {some: {OR: [
-      {lines: {some: {sourceContractId: {in: ordinary.map(contract => contract.id)}}}},
-      {commercialPricing: {is: {sellerId}}},
-    ]}}},
-    {partnerCase: {is: {customerContract: {is: reportScope}, OR: [
-      {customerContract: {is: {realizedSellerId: sellerId}}},
-      {commitmentEvent: {is: {type: 'CASE_COMMITTED', evidence: {path: ['publicEvent','salesCreditOwnerId'], equals: sellerId}}}},
-    ]}}},
-  ]};
+  const {db} = context;
+  const deliveries = await sellerDispatchLoadings(context);
   const invoices = await db.salesDispatchInvoice.findMany({
     where: {issuedAt: {gte: context.month.start, lt: context.month.end}, loading: deliveries},
     select: {...document, issuedAt: true, voidedAt: true, replaces: {select: document}, replacement: {select: document}},

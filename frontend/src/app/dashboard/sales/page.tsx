@@ -46,6 +46,11 @@ const baseSalesActions: Array<{
     href: '/dashboard/sales/reports',
     icon: FaChartLine,
   },
+  {
+    title: 'برنامه و بودجه فروشندگان',
+    href: '/dashboard/sales/commitments',
+    icon: FaClipboardList,
+  },
 ];
 
 export default function SalesWorkspacePage() {

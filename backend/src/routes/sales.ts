@@ -73,6 +73,7 @@ import {
   releaseSalesContractEditSession
 } from '../services/contractEditSessionService';
 import salesReportsRouter from './salesReports';
+import sellerCommitmentsRouter from './sellerCommitments';
 import { publishNotificationEvent } from '../services/notificationService';
 import { resolveWorkspaceRecipientIds } from '../services/domainNotificationRecipients';
 import { ContractPartyIdentityValidationError } from '../services/contractPartyIdentity';
@@ -2754,5 +2755,6 @@ router.post('/contracts/:contractId/items', protect, requireWorkspaceAccess(WORK
 });
 
 router.use('/reports', salesReportsRouter);
+router.use('/commitments', sellerCommitmentsRouter);
 
 export default router;

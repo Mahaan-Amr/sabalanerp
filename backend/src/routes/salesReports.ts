@@ -3,6 +3,7 @@ import path from 'path';
 import { Prisma } from '@prisma/client';
 import { buildSalesReportWorkbook, SalesReportWorkbookUnavailable, tryAcquireSalesReportWorkbookSlot } from '../services/salesReportWorkbookExport';
 import { protect } from '../middleware/auth';
+import { salesReportAccessFor as accessFor } from './salesReportAccess';
 import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES, WorkspaceRequest } from '../middleware/workspace';
 import {
   buildSalesReport, buildSalesReportPage, buildSalesReportSummary, getSalesReportSellers,
@@ -16,15 +17,6 @@ import { formatMoney } from '../utils/money';
 const router = express.Router();
 import { prisma } from '../lib/prisma';
 const reportAccess = [protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKSPACE_PERMISSIONS.VIEW)];
-
-const accessFor = (req: WorkspaceRequest): SalesReportAccess => ({
-  userId: req.user!.id,
-  role: req.user!.role,
-  departmentId: req.user!.departmentId,
-  canManage: req.user!.role === 'ADMIN' || req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN,
-  canCompany: req.user!.role === 'ADMIN',
-  canOpenSalesSource: true,
-});
 
 const escape = (value: unknown) => String(value ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

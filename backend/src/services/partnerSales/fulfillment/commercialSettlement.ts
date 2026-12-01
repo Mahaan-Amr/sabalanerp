@@ -5,8 +5,9 @@ import { readCurrentPartnerCaseViews } from '../cases/lifecycle';
 import { readPartnerCollections } from '../accounting/collections';
 import { readPartnerInvoiceSource } from '../accounting/invoiceSource';
 import { readAccountingDispatchContinuity } from '../../accountingDispatchContinuity';
+import { hasPartnerDraftFinancialApproval } from '../accounting/draftApproval';
 
-/** Current, applied Sabalan receipts only. Private retail collections never enter this gate. */
+/** Effective Sabalan financial approval is sufficient before collections are applied. */
 export async function partnerCommercialDispatchEligible(tx: Prisma.TransactionClient, caseId: string) {
   const { root, contract } = await lockPartnerCommercialContract(tx, caseId);
   if (!isPartnerCommercialFlow(contract)) return true;
@@ -15,6 +16,10 @@ export async function partnerCommercialDispatchEligible(tx: Prisma.TransactionCl
   const views = await readCurrentPartnerCaseViews(tx, caseId);
   if (!views?.accounting || !root.internalRecordId) return false;
   if ((await readAccountingDispatchContinuity(tx)).activatedAt) return true;
+  if (await hasPartnerDraftFinancialApproval(tx, {
+    owner: { caseId, revision: root.headRevision, integrityHash: root.integrityHash },
+    internalRecordId: root.internalRecordId,
+  })) return true;
   const required = new Prisma.Decimal(views.accounting.totals.payable);
   if (required.lte(0)) return false;
   if (await activeManagerApproval(tx, contract)) return true;
@@ -37,7 +42,7 @@ export async function partnerCommercialDispatchEligible(tx: Prisma.TransactionCl
 export async function assertPartnerCommercialDispatchEligible(tx: Prisma.TransactionClient,
   caseIds: Array<string | null | undefined>, Conflict: new (message: string) => Error = Error) {
   for (const id of [...new Set(caseIds.filter((id): id is string => !!id))].sort()) {
-    if (!await partnerCommercialDispatchEligible(tx, id)) throw new Conflict('قرارداد همکار باید قطعی و دارای مجوز مدیریتی یا تسویه کامل با دریافت‌های وصول‌شده سبلان باشد.');
+    if (!await partnerCommercialDispatchEligible(tx, id)) throw new Conflict('ارسال به قرارداد قطعی همکار با تأیید مالی معتبر، مجوز مدیریتی یا تسویه کامل با دریافت‌های وصول‌شده سبلان نیاز دارد.');
   }
 }
 

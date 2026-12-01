@@ -47,6 +47,13 @@ const dashboardContractChildUpdateDeleteName = '20261129122000_accounting_dashbo
 const partnerServicePairIdentityName = '20261129122000_partner_service_pair_identity_join';
 const performanceRetentionScheduleName = '20261129123000_performance_retention_assessment_schedule';
 const queueHiringInvitationSmsName = '20261129123000_queue_hiring_invitation_sms';
+const invoiceBuyerConfirmationName = '20261128143000_sales_invoice_buyer_confirmation';
+const dispatchContinuityName = '20261129100000_accounting_dispatch_continuity';
+const partnerCustomerDispatchInvoiceName = '20261129101000_partner_customer_dispatch_invoice';
+const dispatchCommercialPricingName = '20261129102000_dispatch_commercial_pricing';
+const sellerDispatchDeadlineName = '20261129103000_seller_dispatch_duty_deadline';
+const partnerLoadingWizardName = '20261129104000_partner_loading_wizard';
+const partnerSellerDispatchGuardName = '20261129105000_partner_seller_dispatch_duty_guard';
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
   'sepidar_customer_opening_register_manifest', 'sepidar_customer_opening_runtime_admitted',
@@ -71,6 +78,20 @@ const nextReleaseCatalog = {
   [partnerServicePairIdentityName]: { tables: [], functions: ['partner_check_pair'] },
   [performanceRetentionScheduleName]: { tables: ['performance_retention_assessment_schedule'], functions: [] },
   [queueHiringInvitationSmsName]: { tables: ['hr_candidate_sms_attempts'], functions: [] },
+  [invoiceBuyerConfirmationName]: { tables: ['sales_invoice_buyer_confirmations'], functions: [] },
+  [dispatchContinuityName]: {
+    tables: ['accounting_dispatch_continuity', 'dispatch_confirmation_sessions', 'sales_contracts'],
+    functions: ['suspend_new_financial_registration_deadline'],
+  },
+  [partnerCustomerDispatchInvoiceName]: {
+    tables: ['partner_dispatch_invoice_sequences', 'partner_customer_dispatch_invoices'], functions: [],
+  },
+  [dispatchCommercialPricingName]: {
+    tables: ['dispatch_commercial_pricing', 'dispatch_financial_followup_sources'], functions: [],
+  },
+  [sellerDispatchDeadlineName]: { tables: ['hr_duties'], functions: [] },
+  [partnerLoadingWizardName]: { tables: ['logistics_loadings'], functions: [] },
+  [partnerSellerDispatchGuardName]: { tables: [], functions: ['partner_reject_incompatible_persona'] },
   [sepidarChequeRuntimeName]: { tables: ['accounting_sepidar_opening_cheques'], functions: [] },
   [sepidarChequeBatchName]: { tables: sepidarChequeBatchTables, functions: sepidarChequeBatchFunctions },
   [neutralNormalSideName]: { tables: [], functions: [] },
@@ -255,10 +276,18 @@ const currentRelease = {
   [partnerServicePairIdentityName]: ['463dfc050f817e7a8dafec117dbc44c916ced05c3ee84b56a2637db63caac052', 1],
   [performanceRetentionScheduleName]: ['34f66a225dbfa203ec2494568fc31369e77a184bc25aa70d2c83930c32412244', 4],
   [queueHiringInvitationSmsName]: ['6cfc22e5c557b30b4f2245dc4ff1f650c1c7d61bc57126e216a3895b156062d8', 2],
+  // These source timestamps predate the last deployment. Append them to preserve its receipts.
+  [invoiceBuyerConfirmationName]: ['f4d2d48da29dbb91b6e8af234ad119b71389f1a68d4d25f1d935cd3d7612da3a', 6],
+  [dispatchContinuityName]: ['32e93f1e41d10d4565c9bfec8658889e4917a9e7c80faff2dca9760ed0cfad16', 6],
+  [partnerCustomerDispatchInvoiceName]: ['54656aaaa656e003724581b2ced46e6bbf05968ef104db8cc76a9eda0ef9e823', 3],
+  [dispatchCommercialPricingName]: ['5682e91518b1a255ed441fd4daa0b287106f193e7a7b6707d6ceca4db399d192', 5],
+  [sellerDispatchDeadlineName]: ['6fa6bb56a7f3eff1abe5e6ef5c89c882e53f016b969a52b68b17c652d711bd54', 3],
+  [partnerLoadingWizardName]: ['793b236fcbdf3b46a0c5542b0971d632e715a91c48291ce76d2f615af8332b65', 1],
+  [partnerSellerDispatchGuardName]: ['88b94543e237711e76d8b66323bcc47743dd0b8ff2aa601bd1d366113fe4e0ff', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

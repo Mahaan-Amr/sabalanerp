@@ -20,7 +20,6 @@ export type CustomerOpeningReview = {
 const invalid = (message: string): never => { throw new AccountingCustomerTreasuryError('OPENING_REVIEW_INVALID', message, 409); };
 const rials = (value: { toString(): string }) => BigInt(value.toString());
 const sepidar57ApprovedSnapshot = '48cecec4216da97ef6ba203121758106cf57da91286a3f7ec590f7b275cd985a';
-const sepidar57SnapshotWithLaterContract = '86bc43e7eda1210dc4a71ce84620a8fd2579de2a801c20c6c830fa98ae0a1b70';
 const sepidar57LaterContract = '3ae30081c611afbd9403967945c04e4e06b21ad43c34354f7a8ce587af19b3d0';
 
 export function isSepidarOpeningClearingAccount(
@@ -78,9 +77,9 @@ export async function customerOpeningSnapshot(database: Database, input: {
   }))).filter(source => source.amountRials > 0n);
   const evidence = { customerId: input.customerId, bookId: input.bookId, basisAt: input.basisAt, contracts, records, items, receipts, refunds, vouchers, resolved };
   const snapshotHash = hashAccountingEvidence(evidence);
-  // The recovered approved evidence and the current data differ by this one contract.
-  // It was opened after approval and has no financial record. Everything else must hash identically.
-  if (input.approvedSepidarSnapshotHash === sepidar57ApprovedSnapshot && snapshotHash === sepidar57SnapshotWithLaterContract) {
+  // Exclude only the reviewed later pending contract with no financial record.
+  // Rehash the remaining evidence so an edit to that contract cannot hide any other change.
+  if (input.approvedSepidarSnapshotHash === sepidar57ApprovedSnapshot && snapshotHash !== sepidar57ApprovedSnapshot) {
     const later = contracts.find(contract => createHash('sha256').update(contract.id).digest('hex') === sepidar57LaterContract);
     if (later?.status === 'PENDING_APPROVAL' && !records.some(record => record.contractId === later.id)) {
       const dates = await database.salesContract.findUnique({ where: { id: later.id }, select: { createdAt: true } });

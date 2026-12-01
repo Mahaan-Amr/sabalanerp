@@ -106,18 +106,37 @@ export async function applySepidarPartyEffectiveDates(client, { evidence, pins, 
     );
     if (!operation?.checkpoint || hashCheckpoint(operation.checkpoint) !== checkpointMetadataSha256) refuse();
     await assertDrainedSource(client, checkpoint.sourceDatabase, deploymentId);
-    const prior = operation.receipt;
+    const { rows: [previous] } = operation.receipt ? { rows: [] } : await client.query(
+      `SELECT id, "releaseId", "targetCommit", owner, "checkpointJson" AS checkpoint,
+        "reportJson"->'sepidarPartyEffectiveDates' AS receipt
+      FROM public.deployment_operations
+      WHERE phase = 'COMPLETED' AND "activeKey" IS NULL AND "completedAt" IS NOT NULL
+        AND "reportJson"->'sepidarPartyEffectiveDates'->>'dateChangePlanSha256' = $1
+      ORDER BY "completedAt" DESC, id DESC LIMIT 1`,
+      [binding.dateChangePlanSha256],
+    );
+    if (previous && (!previous.checkpoint || !previous.receipt
+      || previous.checkpoint.deploymentId !== previous.id || previous.checkpoint.releaseId !== previous.releaseId
+      || previous.checkpoint.localVerified !== true || previous.checkpoint.remoteVerified !== true
+      || previous.checkpoint.restoreVerified !== true || previous.checkpoint.manifestReadable !== true
+      || previous.checkpoint.sourceDatabase?.name !== checkpoint.sourceDatabase.name
+      || previous.checkpoint.sourceDatabase?.systemIdentifier !== checkpoint.sourceDatabase.systemIdentifier)) refuse();
+    const prior = operation.receipt ?? previous?.receipt;
     const replay = prior != null;
     const matched = await lockReviewedParties(client, rows, replay, review.bookId, review.uncreatedDestination);
     let receipt = prior;
     if (replay) {
       const { rows: priorRows, ...priorBinding } = prior;
-      if (!isDeepStrictEqual(priorBinding, binding) || !Array.isArray(priorRows) || priorRows.length !== rows.length
+      const expected = previous ? { ...binding, deploymentId: previous.id, releaseId: previous.releaseId,
+        targetCommit: previous.targetCommit, owner: previous.owner, checkpointSha256: previous.checkpoint.checksum,
+        checkpointMetadataSha256: hashCheckpoint(previous.checkpoint) } : binding;
+      if (!isDeepStrictEqual(priorBinding, expected) || !Array.isArray(priorRows) || priorRows.length !== rows.length
         || !rows.every((row, i) => {
           const { beforeUpdatedAt, afterUpdatedAt, ...priorRow } = priorRows[i] ?? {};
           return typeof beforeUpdatedAt === 'string' && typeof afterUpdatedAt === 'string'
             && matched.get(row.partyId) === afterUpdatedAt && isDeepStrictEqual(priorRow, row);
         })) refuse();
+      receipt = { ...binding, rows: priorRows };
     } else {
       const updated = await amendReviewedParties(client, rows);
       receipt = { ...binding, rows: rows.map(row => {
@@ -129,7 +148,7 @@ export async function applySepidarPartyEffectiveDates(client, { evidence, pins, 
     }
     await assertDrainedSource(client, checkpoint.sourceDatabase, deploymentId);
     if (await verifyMaintenance() !== true) refuse();
-    if (!replay) {
+    if (!operation.receipt) {
       const saved = await client.query(
         `UPDATE public.deployment_operations
         SET "reportJson" = COALESCE("reportJson", '{}'::jsonb) || jsonb_build_object('sepidarPartyEffectiveDates', $2::jsonb)

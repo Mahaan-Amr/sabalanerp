@@ -73,24 +73,33 @@ export function renderProjectReturnInvoice(data: ProjectReturnInvoiceData) {
   const signatures = '<div class="shipment-end return-signatures"><section class="signature">مهر و امضای فروشنده</section>'
     + '<section class="signature">مهر و امضای خریدار</section></div>';
   return shipmentHtml(title, header + contacts + items + summary + signatures)
-    .replace('@page { size: A4;', '@page { size: A4 landscape;')
+    .replace('@page { size: A4; margin: 10mm 8mm }', '@page { size: A5 landscape; margin: 5mm }')
     .replace('</style>', `
+      body { font-size: 9px; line-height: 1.4 }
+      header { margin-bottom: 1mm }
+      header img, header .seller-brand { width: 26mm }
+      header h1 { font-size: 14px }
+      .meta { min-width: 29mm; padding: 1mm 2mm; font-size: 8px }
+      section { margin-bottom: 1mm }
+      h2 { font-size: 9px; padding: .6mm 2mm }
+      table, th { font-size: 8px }
       .meta bdi { overflow-wrap: anywhere }
       .return-contacts .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5mm 2mm; padding: 1mm 2mm }
       .return-address { grid-column: span 2 }
       .items tbody { break-inside: avoid }
-      .items th, .items td { padding-block: .6mm }
-      .items small { display: block }
+      .items .ref { padding: .6mm 1.5mm }
+      .items th, .items td { padding: .35mm .55mm }
+      .items small { display: block; font-size: 7px }
       .items .return-service td { background: #f4f7f7 }
       .items .return-service .desc { padding-inline-start: 4mm }
       .return-total { break-inside: avoid }
       .return-total div { display: flex; justify-content: space-between; padding: 1.5mm 2mm; background: #e8f0ef }
       .return-total p { margin: 1mm 2mm }
       .return-signatures { grid-template-columns: 1fr 1fr; break-inside: avoid }
-      .return-signatures .signature { min-height: 12mm }
+      .return-signatures .signature { min-height: 8mm; padding: 1mm 2mm }
     </style>`);
 }
 
 export function generateProjectReturnInvoice(data: ProjectReturnInvoiceData) {
-  return generatePdfBufferFromHtml({ htmlContent: renderProjectReturnInvoice(data), landscape: true, displayHeaderFooter: false });
+  return generatePdfBufferFromHtml({ htmlContent: renderProjectReturnInvoice(data), widthMm: 210, heightMm: 148, displayHeaderFooter: false });
 }

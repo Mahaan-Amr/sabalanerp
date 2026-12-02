@@ -808,7 +808,10 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const pdfResponse = await requestInvoicePdf(draftId);
     assert.equal(pdfResponse.status, 200);
     assert.equal(pdfResponse.headers.get('content-type'), 'application/pdf');
-    assert.equal(pdfResponse.headers.get('content-disposition'), `inline; filename="PR-${draftId}.pdf"`);
+    const issuedPdf = await db.projectReturnInvoicePdf.findUniqueOrThrow({ where: { draftId } });
+    assert.ok(issuedPdf.serial !== null);
+    assert.equal(pdfResponse.headers.get('content-disposition'),
+      `inline; filename="${issuedPdf.serial.toString().padStart(6, '0')}.pdf"`);
     const pdf = Buffer.from(await pdfResponse.arrayBuffer());
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
     assert.equal(await db.projectReturnInvoicePdf.count({ where: { draftId } }), 1);

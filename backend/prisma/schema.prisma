@@ -13487,6 +13487,7 @@ model ProjectReturnInvoicePdf {
   issuedAt   DateTime
   bytes      Bytes
   totalRials String?
+  serial     BigInt?                      @unique(map: "project_return_invoice_pdfs_serial_key")
   draft      ProjectReturnAllocationDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
 
   @@map("project_return_invoice_pdfs")

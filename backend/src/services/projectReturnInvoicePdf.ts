@@ -15,8 +15,9 @@ async function readInvoiceReview(tx: Tx, caseId: string, draftId: string) {
   return { review, receipt: review.receipt, pricedItems: review.items.filter(item => item.rows.length > 0) };
 }
 
+const displaySerial = (serial: bigint | null, draftId: string) => serial?.toString().padStart(6, '0') ?? `PR-${draftId}`;
+
 export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: string, draftId: string) {
-  const number = `PR-${draftId}`;
   const input = await db.$transaction(async tx => {
     const { receipt, pricedItems, review } = await readInvoiceReview(tx, caseId, draftId);
     const existing = await tx.projectReturnInvoicePdf.findUnique({ where: { draftId } });
@@ -57,15 +58,18 @@ export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: str
         rate: item.agreedUnitRateRials!,
       }));
     });
+    const [reserved] = await tx.$queryRaw<Array<{ serial: bigint }>>
+      `SELECT nextval('project_return_invoice_serial_seq') AS serial`;
+    const serial = reserved.serial;
     const data: ProjectReturnInvoiceData = {
-      number, issuedAt: new Date(), rows, sellers: [...sellers], visit: receipt.visit,
+      number: displaySerial(serial, draftId), issuedAt: new Date(), rows, sellers: [...sellers], visit: receipt.visit,
       buyer: { name: receipt.customerName, nationalCode: buyer.nationalCode, address: buyer.address, city: buyer.city,
         phone: buyer.phoneNumbers[0]?.number },
       projects: receipt.version.projects.map(project => ({ name: project.projectName, ...projectsById.get(project.projectId) })),
     };
-    return { data, pricing, totalRials } as const;
+    return { data, pricing, totalRials, serial } as const;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
-  if (input.existing) return { number, bytes: input.existing.bytes };
+  if (input.existing) return { number: displaySerial(input.existing.serial, draftId), bytes: input.existing.bytes };
 
   const bytes = await generateProjectReturnInvoice(input.data);
   const saved = await withProjectReturnCaseTransaction(db, async tx => {
@@ -76,9 +80,9 @@ export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: str
     if (pricedItems.some(item => item.draftAmountRials === null || item.allocationError)
       || JSON.stringify(pricedItems.map(item => item.priceLines)) !== input.pricing) throw unavailable();
     return tx.projectReturnInvoicePdf.upsert({
-      where: { draftId }, update: {}, create: { draftId, bytes, totalRials: input.totalRials, issuedAt: input.data.issuedAt },
+      where: { draftId }, update: {}, create: { draftId, bytes, serial: input.serial, totalRials: input.totalRials, issuedAt: input.data.issuedAt },
     });
   }, Prisma.TransactionIsolationLevel.ReadCommitted);
   if (!saved) throw unavailable();
-  return { number, bytes: saved.bytes };
+  return { number: displaySerial(saved.serial, draftId), bytes: saved.bytes };
 }

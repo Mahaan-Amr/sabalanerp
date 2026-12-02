@@ -26,6 +26,7 @@ import {
 import { renderSalesInvoicePdf, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
 import { resendBuyerInvoiceCodeByInvoice } from "./buyerConfirmation";
 import { issuePartnerCustomerDispatchInvoice } from "./partnerCustomerInvoice";
+import { readSepidarInvoiceNumbers } from "../sepidarDispatchInvoices";
 export type InvoiceContext = {
   actorId: string;
   workspace: "accounting" | "logistics";
@@ -673,9 +674,10 @@ export function createSalesInvoiceService(
         const refreshTemplate = !original && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion;
         const print = refreshTemplate && !snapshot.areaCorrection
           ? (await readIssuedInvoicePrint(tx, snapshot)) ?? snapshot.print : snapshot.print;
-        const bytes = original ? invoice.pdf : reason || refreshTemplate
+        const sepidarInvoiceNumbers = original ? [] : await readSepidarInvoiceNumbers(tx, loadingId);
+        const bytes = original ? invoice.pdf : reason || refreshTemplate || sepidarInvoiceNumbers.length
           ? await render({ ...snapshot, print, pdfLayoutVersion: salesInvoicePdfLayoutVersion,
-            documentStatus: invoice.voidedAt ? "VOIDED" : reason ? "INVALIDATED" : undefined }, reason ?? undefined)
+            documentStatus: invoice.voidedAt ? "VOIDED" : reason ? "INVALIDATED" : undefined }, reason ?? undefined, sepidarInvoiceNumbers)
           : invoice.pdf;
         await auditSalesInvoice(
           tx,

@@ -411,8 +411,8 @@ async function run() {
         });
         const service = createSalesInvoiceService(
           wrapped,
-          async (snapshot, reason) =>
-            Buffer.from(renderSalesInvoice(snapshot, reason)),
+          async (snapshot, reason, sepidarInvoiceNumbers) =>
+            Buffer.from(renderSalesInvoice(snapshot, reason, sepidarInvoiceNumbers)),
         );
         const ctx = { actorId: actor.id, workspace: "accounting" as const };
         const previousStatementFlag = process.env.CUSTOMER_SHIPMENT_STATEMENTS_ENABLED;
@@ -548,6 +548,24 @@ async function run() {
           second = await service.download(ctx, loading.id, issued.id);
         assert.equal(bytesHash(first.bytes), bytesHash(second.bytes));
         const invoiceHtml = Buffer.from(first.bytes).toString();
+        assert.doesNotMatch(invoiceHtml, /شماره فاکتور سپیدار/);
+        const fixtureNumber = `00${BigInt(`0x${randomUUID().replace(/-/g, "")}`)}`;
+        const secondNumber = `${fixtureNumber}1`;
+        await tx.sepidarDispatchInvoice.createMany({ data: [
+          { loadingId: loading.id, number: fixtureNumber, amountRial: null },
+          { loadingId: loading.id, number: secondNumber, amountRial: 200 },
+        ] });
+        const localized = (number: string) => number.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
+        const withSepidar = await service.download(ctx, loading.id, issued.id, true);
+        assert.equal(withSepidar.number, issued.number);
+        const withSepidarHtml = Buffer.from(withSepidar.bytes).toString();
+        assert.match(withSepidarHtml, /شماره فاکتور<\/strong>[\s\S]*شماره فاکتور سپیدار<\/strong>/);
+        for (const number of [fixtureNumber, secondNumber]) {
+          assert.ok(withSepidarHtml.includes(`>${localized(number)}</bdi>`));
+        }
+        assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id, false, true)).bytes), bytesHash(first.bytes));
+        await tx.sepidarDispatchInvoice.deleteMany({ where: { loadingId: loading.id } });
+        assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id)).bytes), bytesHash(first.bytes));
         assert.match(invoiceHtml, /کارشناس فروش<\/strong> آزمون فاکتور/);
         assert.equal(invoiceHtml.match(/<strong>خریدار<\/strong>/g)?.length, 1);
         assert.equal(invoiceHtml.match(/<h2>مشخصات پروژه · قرارداد/g)?.length, 2);

@@ -3,6 +3,7 @@ import type { Prisma, SalesInvoiceBuyerConfirmation } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import smsService from '../smsService';
 import { readSalesInvoicePresentationPdf, type IssuedInvoiceSnapshot } from './render';
+import { readSepidarInvoiceNumbers } from '../sepidarDispatchInvoices';
 import { auditSalesInvoice } from './lifecycle';
 import { presentOrdinaryBuyerInvoice, presentPartnerBuyerInvoice } from './buyerInvoicePresentation';
 import { readPartnerCustomerInvoicePresentationPdf, type PartnerCustomerInvoiceSnapshot } from './partnerCustomerInvoice';
@@ -164,13 +165,13 @@ export async function readBuyerInvoicePdf(token: string, ticket: string, at = ne
   });
   if (!row || !reviewIsAuthorized(row, ticket, at, true)) return null;
   const invoice = await db.salesDispatchInvoice.findFirst({
-    where: { id: row.invoiceId, voidedAt: null }, select: { pdf: true, pdfSha256: true, snapshot: true, sourceHash: true,
+    where: { id: row.invoiceId, voidedAt: null }, select: { loadingId: true, pdf: true, pdfSha256: true, snapshot: true, sourceHash: true,
       loading: { select: { sourceKind: true, partnerCaseId: true } },
       partnerCustomerInvoice: { select: { number: true, snapshot: true, pdf: true, pdfSha256: true } } },
   });
   if (!invoice) return null;
   if (invoice.loading.sourceKind !== 'PARTNER_CASE' && !invoice.loading.partnerCaseId)
-    return readSalesInvoicePresentationPdf(invoice);
+    return readSalesInvoicePresentationPdf(invoice, await readSepidarInvoiceNumbers(db, invoice.loadingId));
   const document = invoice.partnerCustomerInvoice;
   return document ? readPartnerCustomerInvoicePresentationPdf(db, document, invoice) : null;
 }

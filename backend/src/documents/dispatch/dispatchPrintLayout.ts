@@ -18,14 +18,25 @@ export const shipmentSignature = '<section class="signature">امضای تحوی
 
 export function shipmentHeader(input: {
   title: string; number: string; numberLabel: string; loadingNumber: string; date: string; logo?: string; sellerBrand?: string;
+  sepidarInvoiceNumbers?: readonly string[];
 }) {
   const brand = input.sellerBrand === undefined
     ? `<img src="${escapePrint(input.logo ?? getPrintTemplateLogoDataUri())}" alt="">`
     : `<strong class="seller-brand">${escapePrint(input.sellerBrand)}</strong>`;
+  const sepidarNumbers = input.sepidarInvoiceNumbers ?? [];
+  const firstLongNumber = sepidarNumbers.findIndex(number => number.length > 32);
+  const headerNumberCount = firstLongNumber < 0 ? 3 : Math.min(firstLongNumber, 3);
+  const firstSepidarNumbers = sepidarNumbers.slice(0, headerNumberCount);
+  const moreSepidarNumbers = sepidarNumbers.slice(headerNumberCount);
+  const sepidarLabel = 'شماره فاکتور سپیدار';
   return `<header>${brand}
     <h1>${input.title}</h1><div class="meta">${field(input.numberLabel, ltr(input.number))}
+    ${firstSepidarNumbers.length ? `<div class="sepidar-numbers">${field(sepidarLabel, firstSepidarNumbers.map(ltr).join('، '))}</div>` : ''}
     ${input.loadingNumber ? field('شماره بارگیری', ltr(input.loadingNumber)) : ''}
-    ${field('تاریخ صدور', escapePrint(input.date))}</div></header>`;
+    ${field('تاریخ صدور', escapePrint(input.date))}</div></header>
+    ${moreSepidarNumbers.length ? `<section class="sepidar-numbers sepidar-continuation">${field(
+      firstSepidarNumbers.length ? `${sepidarLabel} (ادامه)` : sepidarLabel, moreSepidarNumbers.map(ltr).join('، '),
+    )}</section>` : ''}`;
 }
 
 export function shipmentParties(name: string, contracts: DispatchContractContact[], invoice: boolean, counterparty?: string,
@@ -187,6 +198,10 @@ export function shipmentHtml(title: string, content: string, fonts = renderYekan
     section, .meta { border: 1px solid #d1d5db; border-radius: 8px }
     section { margin-bottom: 2mm }
     .meta { padding: 2mm 3mm; min-width: 43mm; font-size: 10px }
+    .meta .sepidar-numbers { max-width: 62mm }
+    .sepidar-numbers { overflow-wrap: anywhere }
+    .sepidar-numbers bdi { display: inline-block; max-width: 100% }
+    .sepidar-continuation { padding: 2mm 3mm; font-size: 10px }
     h2 { margin: 0; padding: 1.2mm 3mm; border-bottom: 1px solid #d1d5db; border-radius: 7px 7px 0 0; background: #f3f4f6; font-size: 13px }
     .grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 1mm 3mm; padding: 1.5mm 3mm }
     .grid div { min-width: 0; overflow-wrap: anywhere }

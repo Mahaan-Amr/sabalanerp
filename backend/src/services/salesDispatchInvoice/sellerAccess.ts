@@ -4,6 +4,7 @@ import { getEffectiveUserAccess } from '../effectiveAccessService';
 import { createAuditedPartnerAuthorization } from '../partnerSales/authorization/audited';
 import { readSalesInvoicePresentationPdf } from './render';
 import { readPartnerCustomerInvoicePresentationPdf } from './partnerCustomerInvoice';
+import { readSepidarInvoiceNumbers } from '../sepidarDispatchInvoices';
 
 export async function sellerDispatchInvoiceScope(tx: Prisma.TransactionClient, actorId: string, contractId: string) {
   const actor = await tx.user.findUnique({ where: { id: actorId },
@@ -53,11 +54,11 @@ export async function sellerDispatchInvoiceScope(tx: Prisma.TransactionClient, a
 export async function readSellerDispatchInvoicePdf(tx: Prisma.TransactionClient,
   scope: NonNullable<Awaited<ReturnType<typeof sellerDispatchInvoiceScope>>>, invoiceId: string) {
   const invoice = await tx.salesDispatchInvoice.findFirst({ where: { ...scope.where, id: invoiceId },
-    select: { number: true, pdf: true, pdfSha256: true, snapshot: true, sourceHash: true,
+    select: { number: true, loadingId: true, pdf: true, pdfSha256: true, snapshot: true, sourceHash: true,
       partnerCustomerInvoice: { select: { number: true, snapshot: true, pdf: true, pdfSha256: true } } } });
   if (!invoice) return null;
   if (!scope.partner) {
-    const pdf = await readSalesInvoicePresentationPdf(invoice);
+    const pdf = await readSalesInvoicePresentationPdf(invoice, await readSepidarInvoiceNumbers(tx, invoice.loadingId));
     return pdf && { number: invoice.number.toString(), pdf };
   }
   const document = invoice.partnerCustomerInvoice;

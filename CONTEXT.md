@@ -1663,7 +1663,7 @@ The catalog a standalone service row is selected from, such as ابزار, بر�
 _Avoid_: merging the source catalogs just because contract rows share one shape
 
 **تفکیک جمع محصولات و خدمات وابسته قرارداد**:
-The customer-facing confirmation and print summary show the non-service product subtotal separately from billable cutting, tools, finishing, and standalone service rows, while the persisted product `totalPrice` remains the canonical all-in product amount. The final payable total counts every billable fact exactly once.
+The customer-facing confirmation and print summary show the non-service product subtotal separately from billable cutting, tools, finishing, and standalone service rows, while the persisted product `totalPrice` remains the canonical all-in product amount. The final payable total counts every billable fact exactly once. For an ordinary stair row with a saved canonical cross-cut charge, contract print uses that charge even when the row has mandatory material pricing.
 _Avoid_: omitting a priced operation from the final payable amount, adding a displayed dependent service on top of an already all-in product total, presenting non-billable حکمی cross-cutting as a customer charge, or silently rewriting a finalized historical contract
 
 **شواهد اجزای قیمت برای تأیید مالی**:

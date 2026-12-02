@@ -7,7 +7,7 @@ import { PrismaClient } from '@prisma/client';
 import { generatePdfFromHtml } from './pdf';
 import { ContractCustomPrintOptions, ContractPrintVariant, renderContractHtml, renderContractPdfHeaderTemplate } from './printTemplate';
 
-export const SALES_CONTRACT_PDF_TEMPLATE_VERSION = 'sales-contract-cutting-witness-v27-2026-10-29';
+export const SALES_CONTRACT_PDF_TEMPLATE_VERSION = 'sales-contract-cutting-witness-v28-2026-12-02';
 
 export const salesContractPrintableInclude = {
   productGraphState: true,
@@ -170,6 +170,7 @@ export const buildSalesContractPdfFingerprint = (
     totalAmount: contract?.totalAmount,
     currency: contract?.currency,
     contractData: contract?.contractData,
+    productGraphResultHash: contract?.productGraphState?.resultHash,
     customer: contract?.customer,
     department: contract?.department,
     createdByUser: contract?.createdByUser,

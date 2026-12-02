@@ -15,9 +15,10 @@ async function readReference(tx: Tx, caseId: string, draftId: string) {
     throw new StoneReturnAllocationError(409, 'ابتدا تخصیص کامل مرجوعی را ذخیره کنید.');
   }
   const priced = review.items.filter(item => item.rows.length > 0);
-  const totalRial = priced.length && priced.every(item => item.draftAmountRials !== null && !item.allocationError)
-    ? priced.reduce((total, item) => total + BigInt(item.draftAmountRials!), 0n).toString() : null;
   const prior = await tx.projectReturnSepidarRevision.findFirst({ where: { draftId }, orderBy: { number: 'desc' } });
+  const totalRial = priced.length && priced.every(item => item.draftAmountRials !== null && !item.allocationError)
+    ? review.issuedTotalRials ?? prior?.totalRial ?? priced.reduce((total, item) => total + BigInt(item.draftAmountRials!), 0n).toString()
+    : null;
   const invoices = prior ? parseSepidarInvoices(prior.invoices) : [];
   if (!invoices) throw new StoneReturnAllocationError(409, 'ارجاع ثبت‌شدهٔ سپیدار معتبر نیست.');
   return { prior, invoices, totalRial, expectedVersion: prior?.id ?? null,

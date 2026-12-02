@@ -13486,6 +13486,7 @@ model ProjectReturnInvoicePdf {
   draftId    String                       @id
   issuedAt   DateTime
   bytes      Bytes
+  totalRials String?
   draft      ProjectReturnAllocationDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
 
   @@map("project_return_invoice_pdfs")

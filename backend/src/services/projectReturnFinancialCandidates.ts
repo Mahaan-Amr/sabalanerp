@@ -6,6 +6,7 @@ import {
 } from './approvedPricing/prismaEvidence';
 import { exactQuantityText, ExactQuantityDecimal, formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
 import { directProjectReturnDetails, partnerProjectReturnDetails, type ProjectReturnProductDetails } from './projectReturnProductDetails';
+import { directProjectReturnServiceRates, partnerProjectReturnServiceRates, type ProjectReturnServiceRate } from './projectReturnServiceRates';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from './logisticsContractRow';
 import { PartnerAccountingCommandError } from './partnerSales/accounting/errors';
 import { validatePendingPartnerApproval } from './partnerSales/accounting/financialApproval';
@@ -33,6 +34,7 @@ export type FinancialProjectReturnCandidate = FinancialAllocationSource & Pick<S
   linePriorReturnedQuantity: string | null;
   productDetails?: ProjectReturnProductDetails;
   mandatory?: ProjectReturnMandatory[];
+  serviceRates?: ProjectReturnServiceRate[];
 };
 export type ProjectReturnMandatory = { percent: string; increaseRials: string | null; rateRials: string | null; unit: string };
 type Scope = {
@@ -225,6 +227,8 @@ async function directCandidates(tx: Tx, scope: Scope) {
         partnerCaseId: null, dispatchEvidenceId: null, unit: scope.unit, ...limits,
         originalNetRateRials: rate?.gte(0) ? rate.toFixed() : null,
         productDetails: directProjectReturnDetails(frozenRow, scope.unit),
+        serviceRates: await directProjectReturnServiceRates(tx, frozenRow,
+          typeof snapshot.currency === 'string' ? snapshot.currency : typeof frozenRow.currency === 'string' ? frozenRow.currency : seal?.currency ?? invoice.currency),
         mandatory: directMandatory(frozenRow, approvedQuantityRow?.componentEvidence,
           typeof snapshot.currency === 'string' ? snapshot.currency : typeof frozenRow.currency === 'string' ? frozenRow.currency : seal?.currency ?? null,
           scope.unit),
@@ -349,6 +353,8 @@ async function partnerCandidates(tx: Tx, scope: Scope) {
         dispatchEvidenceId: null, unit, ...limits, linePriorReturnedQuantity: null, contractCreatedAt: source.createdAt.toISOString(),
         sellerName: [source.profile.user.firstName, source.profile.user.lastName].filter(Boolean).join(' ').trim() || null,
         productDetails: partnerProjectReturnDetails(row.productRowId, approvalRevision.graph, unit),
+        serviceRates: partnerProjectReturnServiceRates(approvalRevision.graph, row.productRowId, row.quantity, row.wholesalePricing)
+          .map(service => ({ ...service, rate: service.rate === null ? null : moneyRials(service.rate, invoice.currency)?.toFixed() ?? null })),
         mandatory: row.wholesalePricing?.mandatoryCharges.map(charge => ({
           percent: charge.percentage, unit, increaseRials: moneyRials(charge.amount, invoice.currency)?.toFixed() ?? null,
           rateRials: charge.subjectId === row.productRowId

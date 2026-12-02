@@ -835,12 +835,18 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
       { finishingName: 'پرداخت تیشه‌ای', originalWidth: '40' },
       { finishingName: 'پرداخت صیقلی', originalWidth: '50' },
     ];
-    await db.salesContract.update({ where: { id: pricingContract.id }, data: { contractData: {
+    const variantContractData = {
       projectId: extraProject.id, products: pricingContract.items.map((row, index) => ({
         rowId: row.productRowId, productId: lengthProduct.id, unit: 'meter', width: '30', widthUnit: 'cm',
-        tools: [{ name: 'ابزار گرد' }], ...physicalVariants[index],
+        tools: [{ name: 'ابزار گرد', pricePerMeter: 3000000 }],
+        finishingCost: 0, finishingUnitPrice: 1000000, finishingCalculationBase: 'squareMeters',
+        ...physicalVariants[index],
       })),
-    } } });
+    };
+    await db.salesContract.update({ where: { id: pricingContract.id }, data: { contractData: variantContractData } });
+    await db.accountingFinancialRecord.update({ where: { id: pricingInvoice.id }, data: {
+      sourceSnapshot: { id: pricingContract.id, customerId: customer.id, currency: 'IRR', contractData: variantContractData },
+    } });
     const variants = (await products(extraProject.id, 'تیشه‌ای')).data;
     assert.equal(variants.length, 1);
     assert.equal(variants[0].suggestedWidthMeters, '0.4');
@@ -868,6 +874,27 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
       assert.deepEqual(capturedVariants.find(([key]: unknown[]) => key === choice.configurationKey)?.[1],
         [pricingContract.items[index].productRowId]);
     }
+
+    const variantPath = `/api/accounting/project-returns/${variantCase.data.id}`;
+    const savedVariants = await call(`${variantPath}/allocations`, {
+      expectedVersionId: variantCase.data.version.id, expectedDraftNumber: 0,
+      items: variantReview.data.items.map((item: any) => ({
+        itemId: item.id, agreedUnitRateRials: '15600000', agreedRateBasis: 'HEALTHY_SQUARE_METER',
+        rows: [{ financialRecordId: pricingInvoice.id, financialLineId: item.candidates[0].financialLineId,
+          quantity: item.healthyQuantity }],
+      })),
+    }, 'PUT');
+    assert.equal(savedVariants.status, 200, JSON.stringify(savedVariants));
+    assert.deepEqual(savedVariants.data.items.map((item: any) => item.draftAmountRials).sort(), ['225576000', '45200000']);
+    const variantDraftPath = `${variantPath}/allocations/${savedVariants.data.draft.id}`;
+    const variantReferencePath = `${variantDraftPath}/sepidar-reference`;
+    assert.equal((await call(variantReferencePath)).data.totalRial, '270776000');
+    assert.equal((await call(variantReferencePath, { invoices: [{ number: '516', amountRial: '270776000' }] })).status, 200);
+    const variantPdf = await fetch(origin + `${variantDraftPath}/invoice-pdf`, {
+      method: 'POST', headers: { Cookie: `${SESSION_COOKIE}=${session.token}` }, signal: AbortSignal.timeout(30_000),
+    });
+    assert.equal(variantPdf.status, 200, await variantPdf.clone().text());
+    assert.equal((await db.projectReturnInvoicePdf.findUniqueOrThrow({ where: { draftId: savedVariants.data.draft.id } })).totalRials, '270776000');
 
   } finally {
     try {

@@ -81,9 +81,10 @@ function unavailableRows(item: ReviewItem, fields: DraftFields) {
   return item.rows.filter(row => !available.has(sourceKey(row)) && fields.quantities[sourceKey(row)]);
 }
 
-function ProjectReturnLineRows({ label, calculation }: {
+function ProjectReturnLineRows({ label, calculation, width }: {
   label: string;
   calculation?: ProjectReturnLinearCalculation | null;
+  width?: string | null;
 }) {
   if (!calculation || !('rows' in calculation) || !calculation.rows.length) return null;
 
@@ -93,6 +94,7 @@ function ProjectReturnLineRows({ label, calculation }: {
       <tr>
         <th scope="col" className="py-2 pe-2 text-start">ردیف</th>
         <th scope="col" className="py-2 pe-2 text-start">طول قطعه (متر)</th>
+        <th scope="col" className="py-2 pe-2 text-start">عرض مادر (متر)</th>
         <th scope="col" className="py-2 text-start">تعداد قطعات</th>
       </tr>
     </thead>
@@ -100,6 +102,7 @@ function ProjectReturnLineRows({ label, calculation }: {
       {calculation.rows.map((row, index) => <tr key={index}>
         <th scope="row" className="py-2 pe-2 text-start font-medium">{displayExactDecimal(String(index + 1))}</th>
         <td className="break-all py-2 pe-2">{displayExactDecimal(row.length)}</td>
+        <td className="break-all py-2 pe-2">{width ? displayExactDecimal(width) : '—'}</td>
         <td className="break-all py-2">{displayExactDecimal(row.pieceCount)}</td>
       </tr>)}
     </tbody>
@@ -120,7 +123,16 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
   const healthy = nonzero(item.healthyQuantity);
   const linear = agreedRateBasis(item.unit) === 'HEALTHY_SQUARE_METER';
   const rateFieldLabel = linear ? 'نرخ توافقی هر مترمربع سالم (ریال)' : rateLabel(item.unit);
-  const draftAmount = previewBlocked ? null : editable ? previewDraftAmount(item, fields) : item.draftAmountRials;
+  const hasServices = item.candidates.some(candidate => candidate.serviceRates?.length);
+  const fieldsChanged = normalizeStoneReturnQuantity(fields.rate, true) !== (item.agreedUnitRateRials ?? '')
+    || item.candidates.some(candidate => {
+      const key = sourceKey(candidate);
+      const saved = item.rows.find(row => sourceKey(row) === key);
+      return stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.quantities[key] || '0'), item.unit)
+        !== stoneReturnQuantityAtoms(saved?.quantity ?? '0', item.unit);
+    });
+  const draftAmount = previewBlocked ? null : editable && fieldsChanged
+    ? hasServices ? null : previewDraftAmount(item, fields) : item.draftAmountRials;
   const savedRows = new Map(item.rows.map(row => [sourceKey(row), row.quantity]));
   const changeQuantity = (key: string, value: string) => onChange({ ...fields, quantities: { ...fields.quantities, [key]: value } });
 
@@ -139,9 +151,9 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
           { label: item.candidates.length ? 'تخصیص‌نیافته' : 'فاقد مرجع', value: quantity(item.unallocatedQuantity) },
         ] : []),
       ]} />
-      <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation} />
+      <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation} width={item.effectiveWidthMeters} />
       {nonzero(item.damagedQuantity) && <ProjectReturnLineRows
-        label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} />}
+        label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} width={item.effectiveWidthMeters} />}
       {healthy && <>
         <div className="grid gap-2 sm:grid-cols-2">
           {editable ? <ErpField label={rateFieldLabel} error={errors?.rate}>
@@ -150,11 +162,14 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
           </ErpField> : <ErpFieldView label={rateFieldLabel}
             value={item.agreedUnitRateRials === null ? '—' : displayExactDecimal(item.agreedUnitRateRials)} />}
           <ErpFieldView label="مبلغ پیش‌نویس تخصیص"
-            hint={linear && !item.effectiveWidthMeters ? 'عرض مؤثر در رسید ثبت نشده است.' : undefined}
+            hint={linear && !item.effectiveWidthMeters ? 'عرض مؤثر در رسید ثبت نشده است.'
+              : editable && hasServices && fieldsChanged ? 'مبلغ کل با ابزار و پرداخت پس از ذخیرهٔ پیش‌نویس نمایش داده می‌شود.' : undefined}
             value={draftAmount == null ? '—' : `${displayExactDecimal(draftAmount)} ریال`} />
         </div>
         {item.legacyRateNeedsReview && !fields.rate && <ErpInlineState kind="stale"
           title="نرخ قبلی بر مبنای متر طول است. نرخ توافقی مترمربع سالم را دوباره وارد کنید." />}
+        {!!item.missingServiceRates?.length && <ErpInlineState kind="stale"
+          title={`نرخ یا مبنای محاسبه در مرجع فروش ثبت نشده است · ${item.missingServiceRates.join('، ')}`} />}
         {item.allocationError && <ErpInlineState kind="stale" title={item.allocationError} />}
         {item.candidates.length === 0 && <p className="text-sm sds-text-secondary">{item.blockedReason
           ?? (item.hasUnlinkedOriginals

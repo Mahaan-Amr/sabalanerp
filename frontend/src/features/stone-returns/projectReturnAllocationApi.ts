@@ -37,6 +37,7 @@ export type ProjectAllocationCandidate = (StoneReturnCandidate | FinancialCandid
   contractCreatedAt?: string;
   sellerName?: string | null;
   productDetails?: ProjectReturnProduct['productDetails'];
+  serviceRates?: Array<{ name: string; unit: string; rate: string | null }>;
   mandatory?: Array<{ percent: string; increaseRials: string | null; rateRials: string | null; unit: string }>;
   replacementCapacity?: { ownQuantity: string; lineRemainingQuantity: string; dispatchRemainingQuantity: string };
 };
@@ -75,6 +76,7 @@ export type ProjectReturnAllocationReview = {
     agreedRateBasis: ProjectReturnRateBasis | null;
     legacyRateNeedsReview: boolean;
     draftAmountRials: string | null;
+    missingServiceRates?: string[];
     rows: Array<ProjectAllocationRow & { originalInvoiceNumber: string; contractNumber: string }>;
     allocationError: string | null;
     allocatedQuantity: string;

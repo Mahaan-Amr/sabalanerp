@@ -1,10 +1,11 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { multiplyContractMonetaryAmounts, parseCanonicalDecimal, roundContractPayableTotal } from '@sabalanerp/contract-product-graph';
+import { parseCanonicalDecimal } from '@sabalanerp/contract-product-graph';
 import { formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
 import { listProjectReturnReceipts, projectReturnId, readProjectReturnReceipt } from './projectReturnReceipts';
 import { includePriorProjectReturnCapacity, readCurrentProjectReturnLegacyBase, requireCurrentLegacyProjectReturnBase } from './projectReturnLegacyBase';
 import { stoneReturnEvidenceRecord } from './projectReturnDispatch';
 import { loadProjectReturnFinancialCandidates, type CapturedProjectReturnSource } from './projectReturnFinancialCandidates';
+import { projectReturnPricing } from './projectReturnPricing';
 import { loadStoneReturnCandidates } from './stoneReturnCandidates';
 import {
   StoneReturnAllocationError, stoneReturnDraftBalances, validateStoneReturnAllocations, type AllocationSource,
@@ -95,7 +96,7 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     const financialByRow = new Map(financial.map(row => [key(row), row]));
     const evidencedPhysical = physical.map(candidate => {
       const match = financialByRow.get(key(candidate));
-      return { ...candidate, productDetails: match?.productDetails, mandatory: match?.mandatory };
+      return { ...candidate, productDetails: match?.productDetails, mandatory: match?.mandatory, serviceRates: match?.serviceRates };
     });
     return { ...item, ...sources, candidates: [...evidencedPhysical, ...financial.filter(row => !physicalKeys.has(key(row)))] };
   }));
@@ -108,10 +109,11 @@ function expectedRateBasis(unit: string): ProjectReturnRateBasis {
 }
 
 function priceDraftAllocation(
-  item: Pick<Receipt['version']['items'][number], 'unit' | 'effectiveWidthMeters'>,
+  item: ItemsWithSources[number],
   entry: Draft['items'][number] | undefined,
   allocated: bigint,
   allocationError: string | null,
+  legacy: boolean,
 ) {
   const expected = expectedRateBasis(item.unit);
   const savedRate = entry?.agreedUnitRateRials ?? null;
@@ -120,14 +122,20 @@ function priceDraftAllocation(
   const agreedUnitRateRials = agreedRateBasis === null ? null : savedRate;
   const legacyRateNeedsReview = item.unit === 'meter' && savedRate !== null && agreedUnitRateRials === null;
   const width = item.unit === 'meter' ? item.effectiveWidthMeters : '1';
-  const draftAmountRials = agreedUnitRateRials !== null && width && allocated > 0n && !allocationError
-    ? roundContractPayableTotal(multiplyContractMonetaryAmounts(agreedUnitRateRials,
-      multiplyContractMonetaryAmounts(formatExactQuantityAtoms(allocated), width)), 'IRR').roundedAmount
+  const details = stoneReturnEvidenceRecord(item.productDetails);
+  const receivedServices = [details.tools, details.finishings].flatMap(value =>
+    Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : []);
+  const pricing = agreedUnitRateRials !== null && width && allocated > 0n && !allocationError && entry
+    ? projectReturnPricing({ ...item, rate: agreedUnitRateRials, rows: entry.rows,
+      allocatedQuantity: formatExactQuantityAtoms(allocated),
+      complete: allocated === parseExactQuantityAtoms(item.healthyQuantity), legacy,
+      receivedServices })
     : null;
-  return { agreedRateBasis, agreedUnitRateRials, legacyRateNeedsReview, draftAmountRials };
+  return { agreedRateBasis, agreedUnitRateRials, legacyRateNeedsReview,
+    draftAmountRials: pricing?.amount ?? null, priceLines: pricing?.lines ?? [], missingServiceRates: pricing?.missingRates ?? [] };
 }
 
-function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft | null, base: LegacyBase | null) {
+function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft | null, base: LegacyBase | null, legacyPricing = false) {
   const draftByItem = new Map(draft?.items.map(item => [item.itemId, item]));
   const items = sources.map(item => {
     const { candidates, hasUnlinkedOriginals, ...details } = item;
@@ -143,7 +151,7 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
       allocationError = error.message;
     }
     return {
-      ...details, candidates: stoneReturnDraftBalances(candidates, rows), hasUnlinkedOriginals, rows, ...priceDraftAllocation(details, entry, allocated, allocationError), allocationError,
+      ...details, candidates: stoneReturnDraftBalances(candidates, rows), hasUnlinkedOriginals, rows, ...priceDraftAllocation(item, entry, allocated, allocationError, legacyPricing), allocationError,
       allocatedQuantity: formatExactQuantityAtoms(allocated), unallocatedQuantity: formatExactQuantityAtoms(unallocated),
     };
   });
@@ -158,6 +166,8 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
         ? { code: 'ALLOCATION_INCOMPLETE', message: 'برای ثبت قطعی باید تمام مقدار سالم به ردیف‌های معتبر فروش تخصیص یابد.' }
         : items.some(item => item.rows.length && item.agreedUnitRateRials === null)
           ? { code: 'RATE_REQUIRED', message: 'نرخ توافقی هر محصول تخصیص‌یافته را وارد کنید.' }
+          : items.some(item => item.missingServiceRates.length)
+            ? { code: 'SERVICE_RATE_REQUIRED', message: 'نرخ یا مبنای محاسبهٔ ابزار و پرداخت در مرجع فروش تأییدشده کامل نیست.' }
           : items.some(item => item.rows.length && item.unit === 'meter' && item.draftAmountRials === null)
             ? { code: 'WIDTH_REQUIRED', message: 'برای محاسبهٔ مبلغ سنگ طولی، عرض مؤثر باید در رسید ثبت شود.' }
             : { code: 'FINANCE_CONNECTION_UNAVAILABLE', message: 'تخصیص کامل است. اتصال ثبت مالی مرجوعی پروژه هنوز فعال نیست.' };
@@ -182,7 +192,21 @@ export async function readProjectReturnAllocationReview(tx: Tx, caseId: string) 
   const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
   const base = receipt.legacyFinalizationId ? await readCurrentProjectReturnLegacyBase(tx, receipt.legacyFinalizationId) : null;
   const draft = await readLatestProjectReturnAllocationDraft(tx, receipt.version.id);
-  return presentReview(receipt, await sourcesForReceipt(tx, receipt, base), draft, base);
+  const [sources, issued, reference] = await Promise.all([
+    sourcesForReceipt(tx, receipt, base),
+    draft ? tx.projectReturnInvoicePdf.findUnique({ where: { draftId: draft.id }, select: { totalRials: true } }) : null,
+    draft ? tx.projectReturnSepidarRevision.findFirst({ where: { draftId: draft.id }, select: { totalRial: true },
+      orderBy: { number: 'desc' } }) : null,
+  ]);
+  const legacyDocument = issued !== null && issued.totalRials === null;
+  let review = presentReview(receipt, sources, draft, base, legacyDocument);
+  if (!legacyDocument && reference) {
+    const priced = review.items.filter(item => item.rows.length > 0);
+    const total = priced.every(item => item.draftAmountRials !== null)
+      ? priced.reduce((sum, item) => sum + BigInt(item.draftAmountRials!), 0n).toString() : null;
+    if (total !== reference.totalRial) review = presentReview(receipt, sources, draft, base, true);
+  }
+  return { ...review, issuedTotalRials: issued?.totalRials ?? null, referencedTotalRials: reference?.totalRial ?? null };
 }
 
 function asRecord(value: unknown) {

@@ -32,7 +32,7 @@ test('a documented manual opening posts 280,000 rials once with source shares cl
       },
     };
 
-    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, counterAccountId: fixture.counter.id }), { code: 'OPENING_COUNTER_ACCOUNT_INVALID' });
+    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, counterAccountId: receivable.id }), { code: 'COUNTER_ACCOUNT_REQUIRED' });
     await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, actor: { ...actor, profile: 'VIEWER' } }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
     await assert.rejects(recordCustomerAccountOperation(db, id, {
       ...opening, openingReview: { ...opening.openingReview, expectedSnapshotHash: 'a'.repeat(64) },

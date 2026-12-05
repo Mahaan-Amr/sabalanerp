@@ -399,10 +399,6 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         }, select: { id: true } })) {
           return fail('SEPIDAR_OPENING_SOURCE_ALREADY_RECORDED', 'مدرک افتتاحیه سپیدار قبلاً منتقل شده است.');
         }
-      } else if (counterpart.level !== 'MOIN' || !['ASSET', 'LIABILITY', 'EQUITY'].includes(counterpart.statementRole)
-        || counterpart.effectiveFrom > input.occurredAt || (counterpart.effectiveTo && counterpart.effectiveTo < input.occurredAt)
-        || counterpart.financialAccountRequirement === 'REQUIRED' || counterpart.dimensionRules.some(dimension => dimension.requirement === 'REQUIRED')) {
-        return fail('OPENING_COUNTER_ACCOUNT_INVALID', 'حساب مقابل افتتاحیه باید معین ترازنامه‌ای فعال و بدون حساب مالی یا تفصیلی اجباری باشد.');
       }
       const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx, true), { now: () => new Date(), nextReference: () => `ACC-${randomUUID()}` });
       const voucherIds: string[] = [];

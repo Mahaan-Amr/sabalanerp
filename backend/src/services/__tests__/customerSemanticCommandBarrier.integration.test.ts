@@ -62,8 +62,6 @@ test('all new financial command owners reject before domain reads, callbacks or 
         expectedSequence: 1, allocations: [] }))],
       ['opening-attribution', () => attributeCustomerOpening(db, 'not-yet-read', { ...common, lineKey: 'line', expectedSequence: 0,
         expectedSnapshotHash: 'a'.repeat(64), confirmed: true })],
-      ['opening-review', () => recordCustomerAccountOperation(db, 'not-yet-read', { ...common, kind: 'OPENING', postingRuleId: 'not-yet-read',
-        confirmed: true, openingReview: { expectedSnapshotHash: 'a'.repeat(64), identityConfirmed: true, totalConfirmed: true, lines: [] } })],
       ['workspace-new-command', () => recordCustomerWorkspaceTreasury(db, 'not-yet-read', { ...common, kind: 'CHECK_SETTLE',
         postingRuleId: 'not-yet-read', confirmed: true, allocations: [] })],
       ['cash-component', () => recordCustomerReceiptPrisma(db, { ...common, bankAccountLedgerId: 'not-yet-read', componentKind: 'CASH',

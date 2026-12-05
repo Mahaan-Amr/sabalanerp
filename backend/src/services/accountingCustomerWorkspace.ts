@@ -342,6 +342,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim() || input.idempotencyKey.length < 8) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات باید معتبر و تا امروز باشد.', 400);
+  const openingReview = input.kind === 'OPENING' ? input.openingReview : undefined;
   const sepidar = input.openingReview?.sepidarEvidence;
   const sourceId = /^[1-9][0-9]*$/;
   if (sepidar && (input.kind !== 'OPENING' || typeof sepidar.sourcePackageHash !== 'string' || !/^[0-9a-f]{64}$/.test(sepidar.sourcePackageHash)
@@ -351,15 +352,14 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     return fail('SEPIDAR_OPENING_EVIDENCE_INVALID', 'مدرک منشأ انتقال افتتاحیه سپیدار معتبر نیست.', 400);
   }
   const record = () => database.$transaction(async tx => {
-    if (input.kind === 'OPENING' && input.openingReview && !sepidar) await requireCustomerSourceSharesWithin(tx);
     const resolved = await resolveCustomerWorkspace(tx, id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
     const payload = customerAccountOperationEvidence(resolved.customerId, input);
     const hash = hashAccountingEvidence(payload);
-    if (sepidar) {
+    if (openingReview) {
       const prior = await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (prior) {
-        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || prior.createdBy !== input.actor.id) {
+        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || (sepidar && prior.createdBy !== input.actor.id)) {
           return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
         }
         const evidence = prior.evidence as { voucherIds: string[] };
@@ -373,18 +373,12 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     ]);
     if (!period || !rule || period.fiscalYear.bookId !== resolved.book?.id || rule.legalEntityId !== profile.legalEntityId
       || rule.effectiveFrom > input.occurredAt || (rule.effectiveTo && rule.effectiveTo < input.occurredAt)) return fail('INVALID_ACCOUNTING_CONTEXT', 'دوره یا قاعده حسابداری این مشتری معتبر نیست.');
-    if (input.kind === 'OPENING' && input.openingReview) {
-      const priorReview = sepidar ? null : await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
-      if (priorReview) {
-        if (priorReview.profileId !== profile.id || priorReview.commandHash !== hash) return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
-        const evidence = priorReview.evidence as { voucherIds: string[] };
-        return { profileId: profile.id, voucherId: evidence.voucherIds[0] ?? null, openingReviewId: priorReview.id };
-      }
+    if (openingReview) {
       if (await tx.accountingCustomerOpeningReview.findUnique({ where: { profileId: profile.id } })
         || await tx.accountingCustomerOpenItem.findFirst({ where: { profileId: profile.id, sourceKind: 'OPENING' } })) return fail('OPENING_ALREADY_RECORDED', 'مانده افتتاحیه قبلاً ثبت شده؛ از اصلاح مستند استفاده کنید.');
       if (period.status !== 'OPEN' || input.occurredAt < period.startsAt || input.occurredAt > period.endsAt) return fail('PERIOD_NOT_OPEN', 'دوره مالی برای تاریخ مبنا باز نیست.');
       const snapshot = await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: profile.id, bookId: resolved.book!.id, basisAt: input.occurredAt });
-      const transfers = reconcileCustomerOpening(snapshot, input.amountRials, input.openingReview);
+      const transfers = reconcileCustomerOpening(snapshot, input.amountRials, openingReview);
       if (!input.counterAccountId || [rule.receivableAccountId, rule.customerAdvanceAccountId].includes(input.counterAccountId)) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه معتبر و متفاوت انتخاب کنید.');
       const counterpart = await tx.accountingLedgerAccount.findUnique({ where: { id: input.counterAccountId }, include: { dimensionRules: true } });
       if (!counterpart || counterpart.bookId !== resolved.book!.id || counterpart.retiredAt) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه متعلق به دفتر و فعال باشد.');
@@ -405,6 +399,10 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         }, select: { id: true } })) {
           return fail('SEPIDAR_OPENING_SOURCE_ALREADY_RECORDED', 'مدرک افتتاحیه سپیدار قبلاً منتقل شده است.');
         }
+      } else if (counterpart.level !== 'MOIN' || !['ASSET', 'LIABILITY', 'EQUITY'].includes(counterpart.statementRole)
+        || counterpart.effectiveFrom > input.occurredAt || (counterpart.effectiveTo && counterpart.effectiveTo < input.occurredAt)
+        || counterpart.financialAccountRequirement === 'REQUIRED' || counterpart.dimensionRules.some(dimension => dimension.requirement === 'REQUIRED')) {
+        return fail('OPENING_COUNTER_ACCOUNT_INVALID', 'حساب مقابل افتتاحیه باید معین ترازنامه‌ای فعال و بدون حساب مالی یا تفصیلی اجباری باشد.');
       }
       const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx, true), { now: () => new Date(), nextReference: () => `ACC-${randomUUID()}` });
       const voucherIds: string[] = [];
@@ -430,7 +428,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       }
       const review = await tx.accountingCustomerOpeningReview.create({ data: { profileId: profile.id, basisAt: input.occurredAt,
         totalRials: input.amountRials.toString(), transferRials: transfers.reduce((sum, line) => sum + (line.kind === 'CREDIT' ? -line.transferRials : line.transferRials), 0n).toString(),
-        snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: input.openingReview, voucherIds, itemLinks,
+        snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: openingReview, voucherIds, itemLinks,
           ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
         }, (_key, value) => typeof value === 'bigint' ? value.toString() : value)),
         idempotencyKey: input.idempotencyKey, commandHash: hash, createdBy: input.actor.id } });
@@ -517,7 +515,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     }
     return { profileId: profile.id, voucherId: posted.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
-  if (!sepidar) return record();
+  if (!openingReview) return record();
   for (let attempt = 0; ; attempt += 1) {
     try { return await record(); }
     catch (error) {

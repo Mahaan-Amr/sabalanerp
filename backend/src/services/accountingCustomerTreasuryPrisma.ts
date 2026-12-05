@@ -1115,6 +1115,26 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
     lines: { create: input.allocations.map(line => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) } }, include: { lines: true } });
 });
 
+export async function committedCreditAllocationIds(tx: Prisma.TransactionClient, profileId: string, allocationIds: string[]) {
+  if (!allocationIds.length) return new Set<string>();
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT allocation.id FROM public.accounting_settlement_allocations AS allocation
+    JOIN public.accounting_customer_allocation_intents AS intent
+      ON intent."idempotencyKey" = allocation."parentCommandKey" AND intent."commandHash" = allocation."sourcePlanHash"
+      AND intent."ownerId" = allocation."createdBy" AND intent.state = 'COMMITTED'
+    JOIN public.accounting_customer_commands AS command
+      ON command."idempotencyKey" = intent."idempotencyKey" AND command.kind = 'ALLOCATION'
+      AND command."profileId" = intent."profileId" AND command."createdBy" = intent."ownerId"
+      AND command."commandHash" = intent."commandHash" AND command.result = intent.result
+    WHERE allocation.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(allocationIds)}::jsonb))
+      AND allocation."creditItemId" IS NOT NULL AND allocation."treasuryTransactionId" IS NULL
+      AND intent."profileId" = ${profileId}
+      AND jsonb_typeof(intent.result -> 'allocationIds') = 'array'
+      AND intent.result -> 'allocationIds' @> jsonb_build_array(allocation.id)
+  `;
+  return new Set(rows.map(row => row.id));
+}
+
 export const reverseCustomerAllocationPrisma = async (database: Database, input: {
   allocationId: string; reason: string; reference?: string; bookId: string; fiscalYearId: string; periodId: string;
   customerAdvanceLedgerId: string; receivableLedgerId: string; documentDate: Date;
@@ -1142,21 +1162,9 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (original.creditItemId !== null || original.treasuryTransactionId === null) {
     // Admission for a new allocation is independent of the right to correct
     // an already acknowledged allocation with immutable, matching lineage.
-    const [lineage] = await tx.$queryRaw<Array<{ committed: boolean }>>`
-      SELECT EXISTS (
-        SELECT 1 FROM public.accounting_customer_allocation_intents AS intent
-        JOIN public.accounting_customer_commands AS command
-          ON command."idempotencyKey" = intent."idempotencyKey" AND command.kind = 'ALLOCATION'
-          AND command."profileId" = intent."profileId" AND command."createdBy" = intent."ownerId"
-          AND command."commandHash" = intent."commandHash" AND command.result = intent.result
-        WHERE intent."idempotencyKey" = ${original.parentCommandKey}
-          AND intent."profileId" = ${profile.id} AND intent."commandHash" = ${original.sourcePlanHash}
-          AND intent.state = 'COMMITTED' AND intent."ownerId" = ${original.createdBy}
-          AND jsonb_typeof(intent.result -> 'allocationIds') = 'array'
-          AND intent.result -> 'allocationIds' @> jsonb_build_array(${original.id}::text)
-      ) AS committed
-    `;
-    if (!groupedCredit || !lineage?.committed) await requireCustomerSourceSharesWithin(tx);
+    if (!groupedCredit || !(await committedCreditAllocationIds(tx, profile.id, [original.id])).has(original.id)) {
+      await requireCustomerSourceSharesWithin(tx);
+    }
     if (input.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   }
   if (original.transaction && original.transaction.kind !== 'CUSTOMER_RECEIPT') throw new AccountingCustomerTreasuryError('REFUND_REVERSAL_REQUIRES_CORRECTION', 'اصلاح استرداد باید همراه با برگشت سند پرداخت انجام شود.', 409);

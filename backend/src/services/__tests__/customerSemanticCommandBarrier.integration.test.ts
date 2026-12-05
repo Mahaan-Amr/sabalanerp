@@ -27,7 +27,7 @@ test('independent-credit command reports a closed capability before creating any
       periodId: 'not-yet-read', receivableLedgerId: 'not-yet-read', documentDate: new Date('2026-10-01'),
       reason: 'private compatibility acceptance', reference: 'private-qa', idempotencyKey: 'closed-command',
       correlationId: 'closed-command', actor: { id: 'private-qa', profile: 'ACCOUNTANT' },
-    }), (error: any) => error.code === 'CUSTOMER_SOURCE_SHARES_CLOSED' && error.status === 409 && /به‌روزرسانی/.test(error.message));
+    }), (error: any) => error.code === 'CUSTOMER_SOURCE_SHARES_CLOSED' && error.status === 409 && /در دسترس نیست/.test(error.message));
     assert.equal(await db.accountingLedgerVoucher.count(), 0);
     assert.equal(await db.accountingTreasuryTransaction.count(), 0);
     assert.equal(await db.accountingSettlementAllocation.count(), 0);

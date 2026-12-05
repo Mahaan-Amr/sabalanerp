@@ -97,6 +97,7 @@ test('admitted grouped posting commits exact shares once and reverses independen
       assert.equal((await read()).debitOpenRials, 0n);
       assert.equal(await f.db.accountingSettlementAllocation.count(), 2);
       const creditShare = await f.db.accountingSettlementAllocation.findFirstOrThrow({ where: { creditItemId: credit.id } });
+      assert.equal((await read()).creditAllocations.find(row => row.id === creditShare.id)?.reversalAvailable, true);
       assert.equal(creditShare.parentCommandKey, command.idempotencyKey);
       assert.equal(creditShare.sourcePlanHash, (await f.db.accountingCustomerAllocationIntent.findUniqueOrThrow({
         where: { idempotencyKey: command.idempotencyKey },
@@ -115,6 +116,7 @@ test('admitted grouped posting commits exact shares once and reverses independen
       const after = await read();
       assert.equal(after.debitOpenRials, 1n);
       assert.equal(after.standaloneCreditRials, 1n);
+      assert.equal(after.creditAllocations.find(row => row.id === creditShare.id)?.reversalAvailable, false);
 
       const competing = { ...command, idempotencyKey: randomUUID(),
         sourceAllocations: [{ creditItemId: credit.id, allocations: [{ openItemId: debt.id, amountRials: 1n }] }] };

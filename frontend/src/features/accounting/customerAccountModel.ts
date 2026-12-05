@@ -13,7 +13,7 @@ export type CustomerAccount = {
   openingReview?: { id: string; basisAt: string; totalRials: string; transferRials: string; createdAt?: string; evidence: { review: { lines: Array<{ key: string; reference: string; contractId?: string; financialRecordId?: string }> } } } | null;
   openingAttributions?: Array<{ id: string; lineKey: string; sequence: number; contractId: string | null; financialRecordId: string | null; reason: string; reference: string; createdAt: string }>;
   openingSources?: Array<{ id: string; kind: 'RECEIVABLE' | 'CREDIT'; description: string | null; amountRials: string; contractId: string | null; voucherId: string | null }>;
-  creditAllocations?: Array<{ id: string; creditItemId: string; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
+  creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
   capabilities: { canExport: boolean; canManageTreasury: boolean; canManageAccount: boolean; canRefund: boolean };
   contracts: Array<{ id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;

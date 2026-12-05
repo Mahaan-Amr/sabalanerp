@@ -5,7 +5,7 @@ import { customerFinanceFixture } from './customerFinanceFixture';
 import { readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 import { listPostedTrialBalance } from '../accountingLedgerPrismaRepository';
 import { attributeCustomerOpening } from '../accountingCustomerOpeningAttribution';
-import { recordCustomerReceiptPrisma, transitionReceivableCheckPrisma, provisionCustomerAccountingProfile, createControlTransferPolicyPrisma, recognizeCustomerSalePrisma, createReceivableCheckPrisma, createAccountingTaxRulePrisma } from '../accountingCustomerTreasuryPrisma';
+import { recordCustomerReceiptPrisma, transitionReceivableCheckPrisma, provisionCustomerAccountingProfile, createControlTransferPolicyPrisma, recognizeCustomerSalePrisma, createReceivableCheckPrisma, createAccountingTaxRulePrisma, listTreasurySummaryPrisma } from '../accountingCustomerTreasuryPrisma';
 import { hashCustomerTreasuryEvidence } from '../accountingCustomerTreasury';
 import { createAccountingSupplyChainApplication, hashSupplyChainEvidence } from '../accountingSupplyChain';
 import { createAccountingSupplyChainPrismaRepository } from '../accountingSupplyChainPrismaRepository';
@@ -22,6 +22,8 @@ test('historical partial cheque collection preserves the bank share and only set
     const profile = (await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id })).profile!;
     const check = await createReceivableCheckPrisma(f.db, { profileId: profile.id, legalEntityId: f.book.legalEntityId, serialNumber: 'legacy-partial', bankName: 'آزمون', amountRials: 200n,
       dueAt: f.common.occurredAt, occurredAt: f.common.occurredAt, evidence: { reference: 'رسید تاریخی' }, actor: f.actor });
+    const standalone = (await listTreasurySummaryPrisma(f.db, check.id)).checks[0];
+    assert.equal(standalone.standaloneEventBlocker, null);
     const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(f.db), { now: () => new Date(), nextReference: () => randomUUID() });
     const post = async (version: number, date: Date, entries: Array<{ accountId: string; value: bigint; debit: boolean; partyId?: string; financialAccountId?: string }>) => {
       const payload = { reference: 'سند تاریخی قابل تطبیق', checkId: check.id, version };
@@ -44,6 +46,9 @@ test('historical partial cheque collection preserves the bank share and only set
       parts: [{ key: 'partial', kind: 'CHECK' as const, existingCheckId: check.id, amountRials: 200n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id }], resolvedShares: [{ partKey: 'partial', allocations: [], refunds: [] }] };
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, resolve), /معین بانکیِ بخش وصول‌شده/);
     await recordCustomerWorkspaceTreasury(f.db, id, { ...resolve, parts: [{ ...resolve.parts[0], collectedLedgerAccountId: f.bank.id }] });
+    const linked = (await listTreasurySummaryPrisma(f.db, check.id)).checks[0];
+    assert.equal(linked.standaloneEventBlocker, 'CHECK_COORDINATED_COMMAND_REQUIRED');
+    assert.deepEqual(linked.events.map(event => event.eventType), ['RECEIVED', 'DEPOSITED']);
     const reconciled = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(reconciled.refundableRials, 60n);
     await assert.rejects(transitionReceivableCheckPrisma(f.db, { checkId: check.id, nextStatus: 'CLEARED', occurredAt: new Date('2026-10-04'), evidence: { reference: 'تلاش مسیر مستقل' }, actor: f.actor }), /فرمان هماهنگ/);

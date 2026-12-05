@@ -1392,11 +1392,17 @@ export const listTreasurySummaryPrisma = async (database: PrismaClient, checkId?
       select: { id: true, code: true, messagePersian: true, sourceId: true, sourceVersion: true,
         assignedProfile: true, assignedUserId: true, createdAt: true } }),
     database.accountingCheckInstrument.findMany({ where: checkId ? { id: checkId } : undefined, orderBy: { dueAt: 'asc' }, take: 100,
-      include: { events: { orderBy: { sequence: 'asc' } } } }),
+      include: { events: { orderBy: { sequence: 'asc' } }, receipt: { select: { kind: true } } } }),
     database.accountingCashCount.findMany({ orderBy: { countedAt: 'desc' }, take: 50 }),
     database.accountingPettyCashAdvance.findMany({ orderBy: { settlementDueAt: 'asc' }, take: 100 }),
   ]);
-  return { transactions, bankMappings, bankFileImports, bankFileChoices, bankExceptions, checks, cashCounts, pettyCash };
+  return {
+    transactions, bankMappings, bankFileImports, bankFileChoices, bankExceptions, cashCounts, pettyCash,
+    checks: checks.map(({ receipt, ...check }) => ({
+      ...check,
+      standaloneEventBlocker: receipt?.kind === 'CUSTOMER_RECEIPT' ? 'CHECK_COORDINATED_COMMAND_REQUIRED' as const : null,
+    })),
+  };
 };
 
 export const listTreasuryOverviewPrisma = async (database: PrismaClient, input: { bankLinePage?: number; checkId?: string } = {}) => {

@@ -22,7 +22,7 @@ import { treasuryLedgerAccounts } from '@/features/accounting/treasuryLedgerAcco
 import { TreasuryCustomerPicker } from "@/features/accounting/TreasuryCustomerPicker";
 import {
   readTreasuryBankPage, readTreasuryCustomerBalance, readTreasuryLedger, readTreasurySummary,
-  useTreasuryRead, type TreasuryCustomerOption,
+  useTreasuryRead, type TreasuryCheckRow, type TreasuryCustomerOption,
 } from "@/features/accounting/treasuryReads";
 import { parseBankApiRecord } from '@/features/accounting/bankStatementInput';
 import {
@@ -205,6 +205,7 @@ export default function TreasuryControlPage() {
   const data = !denied && (summary.data || bank.data)
     ? { ...summary.data, ledger: ledger.data }
     : undefined;
+  const checks: TreasuryCheckRow[] = data?.checks ?? [];
   const commandsDisabled = actionPending || summary.pending || Boolean(summary.error);
   const ledgerReady = data?.ledger?.configured && !ledger.pending && !ledger.error;
   const ledgerActionsDisabled = commandsDisabled || !ledgerReady;
@@ -1725,7 +1726,7 @@ export default function TreasuryControlPage() {
               {actionFeedback?.scope === "treasury-9" && <ErpInlineState kind={actionFeedback.kind} title={actionFeedback.title} />}
 </ErpCard>
             )}
-            {data.capabilities?.canManage && (
+            {cashTab === "checks" && data.capabilities?.canManage && checks.some(row => row.standaloneEventBlocker === null) && (
               <ErpCard className="mb-4 p-4">
                 <strong>رویداد چک</strong>
                 <div className="mt-3 grid gap-3 md:grid-cols-3">
@@ -1799,7 +1800,7 @@ export default function TreasuryControlPage() {
               </ErpCard>
             )}
             <div className="mb-4 grid gap-3">
-              {data.checks.map((row: any) => (
+              {checks.map(row => (
                 <ErpCard key={row.id} className={cashTab === "checks" ? "p-4" : "hidden"}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -1815,7 +1816,7 @@ export default function TreasuryControlPage() {
                       <ErpBadge tone="info">
                         {checkStatusFa[row.status] || "نیازمند بررسی"}
                       </ErpBadge>
-                      <ErpButton
+                      {data.capabilities?.canManage && row.standaloneEventBlocker === null && <ErpButton
                         label="ثبت رویداد"
                         variant="outline"
                         disabled={commandsDisabled || (!checkEvent.occurredAt)}
@@ -1843,9 +1844,12 @@ export default function TreasuryControlPage() {
                             "رویداد چک ثبت شد.", ("treasury-10" + String(row.id))
                           )
                         }
-                      />
+                      />}
                     </div>
                   </div>
+                {row.standaloneEventBlocker === "CHECK_COORDINATED_COMMAND_REQUIRED" && (
+                  <ErpInlineState kind="permission" className="mt-3" title="رویداد این چک را از پرونده مالی مشتری ثبت کنید." />
+                )}
                 {actionFeedback?.scope === ("treasury-10" + String(row.id)) && <ErpInlineState kind={actionFeedback.kind} title={actionFeedback.title} />}
 </ErpCard>
               ))}

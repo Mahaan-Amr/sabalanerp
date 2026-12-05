@@ -80,7 +80,10 @@ export class PhysicalGateExitService {
     const authorizations = await this.prisma.dispatchExitAuthorization.findMany({ where: {
       status: 'ACTIVE', validUntil: { gt: at }, waybill: { status: AccountingDispatchWaybillStatus.ISSUED,
         candidate: { allocationRevision: { sealedAt: { not: null }, queueTurn: { status: GuardDriverQueueTurnStatus.LOADING_FINALIZED } } } },
-    }, include: { waybill: { include: { candidate: { include: { allocationRevision: { include: { queueTurn: true, lines: true } } } } } } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }] });
+    }, include: { waybill: { include: { candidate: { include: { allocationRevision: { include: {
+      queueTurn: true, lines: true,
+      loading: { select: { sepidarInvoices: { select: { number: true }, orderBy: { number: 'asc' } } } },
+    } } } } } } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }] });
     const eligible = await Promise.all(authorizations.map(async authorization => {
       const revision = authorization.waybill.candidate.allocationRevision;
       if (await this.prisma.dispatchCommercialPricing.findUnique({ where: { revisionId: revision.id }, select: { revisionId: true } })) return true;
@@ -89,6 +92,7 @@ export class PhysicalGateExitService {
     return authorizations.filter((_authorization, index) => eligible[index]).map((authorization) => ({ id: authorization.id, waybillId: authorization.waybillId,
       dispatchNumber: authorization.waybill.number.toString(), validUntil: authorization.validUntil,
       method: authorization.method, queueTurnId: authorization.waybill.candidate.allocationRevision.queueTurnId,
+      sepidarInvoiceNumbers: authorization.waybill.candidate.allocationRevision.loading.sepidarInvoices.map(({ number }) => number),
       ...(authorization.driverSource === 'PERSONAL_PICKUP' ? {
         summary: projectAccountingDispatchCandidateSummary(authorization.waybill.candidate.allocationRevision.snapshot),
       } : {}),

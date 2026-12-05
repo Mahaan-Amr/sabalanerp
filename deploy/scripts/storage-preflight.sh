@@ -8,6 +8,12 @@ operations_root="$3"
 required_local="$4"
 required_remote="$5"
 compose_file="${6:-docker-compose.prod.yml}"
+case "$#" in 5|6|9) ;; *) echo 'STORAGE_ARGUMENT_INVALID' >&2; exit 1;; esac
+# Installed candidates may be protected by the build owner or the prebuilt image selector.
+protected_backend="${7:-${DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:-}}"
+protected_frontend="${8:-${DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:-}}"
+protected_inquiry="${9:-${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}}"
+[ "$#" -ne 9 ] || { [ -n "${7}" ] && [ -n "${8}" ] && [ -n "${9}" ]; } || exit 1
 [ "$compose_file" = docker-compose.prod.yml ] || [ "$compose_file" = docker-compose.rehearsal.yml ] || { echo 'STORAGE_COMPOSE_INVALID' >&2; exit 1; }
 # Validate the actual distinct operations identity before any cleanup request.
 # Inspection only reads local prerequisites under this inherited host lock.
@@ -54,11 +60,10 @@ set -- $measured
 [ "$#" -eq 2 ] || { echo 'STORAGE_CAPACITY_MEASUREMENT_FAILED' >&2; exit 1; }
 required_local="$1"
 required_remote="$2"
-# A prebuilt release has installed targets before cleanup. Protect those exact
-# helper-validated execution IDs through the existing owned-cleanup protection port.
+# Protect the exact installed targets from owned cleanup.
 set --
-if [ -n "${DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:-}${DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:-}${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}" ]; then
-  for protected_image in "${DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:-}" "${DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:-}" "${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}"; do
+if [ -n "${protected_backend}${protected_frontend}${protected_inquiry}" ]; then
+  for protected_image in "${protected_backend}" "${protected_frontend}" "${protected_inquiry}"; do
     [ "${#protected_image}" -eq 71 ] || { echo 'STORAGE_PREBUILT_IMAGE_INVALID' >&2; exit 1; }
     case "$protected_image" in sha256:*) ;; *) echo 'STORAGE_PREBUILT_IMAGE_INVALID' >&2; exit 1;; esac
     protected_digest="${protected_image#sha256:}"

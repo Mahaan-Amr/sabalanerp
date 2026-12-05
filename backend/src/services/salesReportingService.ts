@@ -1041,6 +1041,14 @@ export const buildSalesReportPage = async (access: SalesReportAccess, query: Sal
   drilldown: SalesReportDrilldown, page: SalesReportPage) =>
   (await readSalesReport(access, query, { drilldown, page })).detailPage!;
 
+export const salesReportSellerWhere = (departmentId?: string | null): Prisma.UserWhereInput => ({
+  isActive: true,
+  ...(departmentId ? { OR: [
+    { departmentId },
+    { responsibleSalesContracts: { some: { departmentId, partnerKind: null, partnerCaseId: null } } },
+  ] } : {}),
+});
+
 export const getSalesReportSellers = async (access: SalesReportAccess, departmentId?: string | null) => {
   if (!access.canManage) return [];
   if (departmentId && !access.canCompany && departmentId !== access.departmentId) {
@@ -1052,10 +1060,7 @@ export const getSalesReportSellers = async (access: SalesReportAccess, departmen
   }
   const targetDepartment = access.canCompany ? departmentId || undefined : access.departmentId || '__no_department__';
   return prisma.user.findMany({
-    where: { isActive: true, ...(targetDepartment ? { OR: [
-      { departmentId: targetDepartment },
-      { responsibleSalesContracts: { some: { departmentId: targetDepartment, partnerKind: null, partnerCaseId: null } } },
-    ] } : {}) },
+    where: salesReportSellerWhere(targetDepartment),
     select: { id: true, firstName: true, lastName: true, username: true, departmentId: true },
     orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }]
   });

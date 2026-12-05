@@ -8,6 +8,13 @@ export const sepidarInvoiceFields = { number: true, amountRial: true } as const;
 export const presentSepidarInvoices = (invoices: { number: string; amountRial: Prisma.Decimal | null }[]) =>
   invoices.map(({ number, amountRial }) => ({ number, amountRial: amountRial?.toFixed() ?? null }));
 
+export async function readSepidarInvoiceNumbers(db: Prisma.TransactionClient, loadingId: string) {
+  const rows = await db.sepidarDispatchInvoice.findMany({
+    where: { loadingId }, select: { number: true }, orderBy: { number: 'asc' },
+  });
+  return rows.map(({ number }) => number);
+}
+
 const normalizeDigits = (value: string) => value.trim().replace(/[۰-۹٠-٩]/g, digit =>
   String(digit.charCodeAt(0) - (digit.charCodeAt(0) >= 1776 ? 1776 : 1632)));
 

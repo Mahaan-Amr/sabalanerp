@@ -74,6 +74,9 @@ model EffectiveActionGrant {
 }
 
 model User {
+  sellerCommitmentBulkRequests SellerCommitmentBulkRequest[]
+  sellerCommitmentTargets SellerCommitmentRevision[] @relation("CommitmentSeller")
+  sellerCommitmentChanges SellerCommitmentRevision[] @relation("CommitmentManager")
   sellerCreditAccount                        SellerCreditAccount?
   creditGuarantees                           ContractDispatchAuthority[] @relation("DispatchCreditSeller")
   requestedCreditTransfers                   ContractDispatchAuthority[] @relation("DispatchCreditTargetSeller")
@@ -2203,6 +2206,34 @@ model SalesReportingEvent {
   @@index([sellerId, effectiveAt])
   @@index([contractId, effectiveAt])
   @@map("sales_reporting_events")
+}
+
+model SellerCommitmentBulkRequest {
+  actorId     String
+  requestId   String
+  payloadHash String
+  actor       User @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@id([actorId, requestId])
+  @@map("seller_commitment_bulk_requests")
+}
+
+// The latest revision is the current target. Earlier values remain part of the same commitment.
+model SellerCommitmentRevision {
+  sellerId    String
+  month       String
+  metric      String
+  revision    Int
+  targetToman Decimal @db.Decimal(18, 2)
+  actorId     String
+  requestId   String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  seller      User @relation("CommitmentSeller", fields: [sellerId], references: [id], onDelete: Restrict)
+  actor       User @relation("CommitmentManager", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([sellerId, month, metric, revision])
+  @@unique([actorId, requestId])
+  @@map("seller_commitment_revisions")
 }
 
 model SalesReportPreset {

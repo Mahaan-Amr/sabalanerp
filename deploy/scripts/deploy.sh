@@ -762,6 +762,14 @@ enter_maintenance() {
     control maintenance-on
     MAINTENANCE_ACTIVE=1
     compose up -d --no-deps --force-recreate nginx
+  elif [ -n "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256:-}" ]; then
+    [ "${DEPLOYMENT_MODE}" = release ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
+      && [ "${DEPLOYMENT_PHASE}" = MAINTENANCE_REQUESTED ] || return 1
+    verify_public_maintenance || return 1
+    node "${OPERATIONS_ROOT}/deploy/scripts/premutation-maintenance-handoff.mjs" \
+      "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256}" || return 1
+    MAINTENANCE_ACTIVE=1
+    control maintenance-on || return 1
   else
     compose up -d --no-deps --force-recreate nginx
     control maintenance-on
@@ -2137,6 +2145,9 @@ docker_available_bytes=$((docker_available_kb * 1024))
   echo "Post-build capacity needs ${docker_required_bytes} bytes but only ${docker_available_bytes} are safely available; current release remains active." >&2
   exit 1
 }
+# Recheck the checkpoint and restore reserve on both hosts with the images installed.
+sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" \
+  "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}" "${DEPLOYMENT_INQUIRY_IMAGE}"
 DEPLOYMENT_TARGET_BACKEND_IMAGE="${DEPLOYMENT_BACKEND_IMAGE}"
 export DEPLOYMENT_TARGET_BACKEND_IMAGE
 PERFORMANCE_RELEASE_COMMIT="${DEPLOYMENT_TARGET_COMMIT}"

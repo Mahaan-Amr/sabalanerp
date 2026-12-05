@@ -9,6 +9,7 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   let failedExits = 0;
   const legacyQueueQueries: string[] = [];
   let authorizedExits: any[] = [{ id: 'authorization-1', waybillId: 'waybill-1', dispatchNumber: '1000000001',
+    sepidarInvoiceNumbers: ['003658', '3659'],
     validUntil: '2026-08-08T08:00:00.000Z', admissionSnapshot: { driver: { firstName: 'راننده', lastName: 'مجاز' }, plate: { plate: '44ه444ایران44' } } }];
   await page.route('**/api/security/exit-desk/authorizations**', async (route) => {
     if (route.request().method() === 'POST') {
@@ -149,6 +150,9 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await workspace.getByRole('button', { name: 'خروج مجاز', exact: true }).click();
   await expect(workspace.getByRole('heading', { name: 'خروج مجاز گیت', exact: true })).toBeVisible();
   await expect(workspace.getByText('بارنامه 1000000001', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('شماره فاکتور سپیدار', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('003658', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('3659', { exact: true })).toBeVisible();
   await expect(workspace.getByText('راننده مجاز · 44ه444ایران44', { exact: true })).toBeVisible();
   await expect(workspace.getByText('مجوز معتبر', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('button', { name: 'ثبت خروج', exact: true })).toBeEnabled();

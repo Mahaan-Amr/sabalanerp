@@ -26,6 +26,10 @@ const invoice:IssuedInvoiceSnapshot={schemaVersion:1,loadingId:'loading',loading
 const html=renderSalesInvoice(invoice);
 assert.equal((html.match(/<header>/g) || []).length, 1);
 assert.match(html,/شماره فاکتور/);
+assert.doesNotMatch(html, /شماره فاکتور سپیدار/);
+const supplemental = renderSalesInvoice(invoice, undefined, ['003658', '3659', '3660', '3661']);
+assert.match(supplemental, /<strong>شماره فاکتور<\/strong>[\s\S]*<strong>شماره فاکتور سپیدار<\/strong>[\s\S]*۰۰۳۶۵۸[\s\S]*۳۶۵۹[\s\S]*<\/header>/);
+assert.match(supplemental, /<\/header>[\s\S]*شماره فاکتور سپیدار \(ادامه\)[\s\S]*۳۶۶۱/);
 assert.match(html,/<img /);
 assert.ok(!html.includes('برنامه پرداخت'));assert.ok(!html.includes('برنامه تحویل'));
 assert.ok(!html.includes('<script>'));assert.match(html,/&lt;script&gt;/);
@@ -67,5 +71,5 @@ for (const label of ['صورتحساب فروش کالا و خدمات', 'مشخ
 assert.match(partnerHtml, /همکار آزمایشی/);
 assert.match(partnerHtml, /<td>۱<\/td><td>۰.۴<\/td><td>۲<\/td><td>۲<\/td><td>۰٫۸<\/td><td>۱٬۰۰۰<\/td><td>۲٬۰۰۰<\/td>/);
 assert.match(partnerHtml, /مبلغ پرداختنی<\/td><td>۲٬۰۰۰<\/td>/);
-assert.doesNotMatch(partnerHtml, /PRIVATE-WHOLESALE-LABEL|سنگ سبلان|بلوار دکتر حسابی/);
+assert.doesNotMatch(partnerHtml, /PRIVATE-WHOLESALE-LABEL|سنگ سبلان|بلوار دکتر حسابی|شماره فاکتور سپیدار/);
 console.log('operational PDF content, currency, workshop confidentiality and escaped invoice rendering: PASS');

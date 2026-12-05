@@ -96,13 +96,34 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261126100000_project_return_sepidar_revisions',
     '20261127120000_sepidar_cheque_batch_admission',
     '20261127121000_sepidar_cheque_anchor_runtime_permissions',
+    '20261129090000_project_return_invoice_pdf',
+    '20261129120000_accounting_dashboard_invoice_line_insert_batch',
+    '20261129121000_accounting_dashboard_contract_child_insert_batch',
+    '20261129122000_accounting_dashboard_contract_child_update_delete_batch',
+    '20261129122000_partner_service_pair_identity_join',
+    '20261129123000_performance_retention_assessment_schedule',
+    '20261129123000_queue_hiring_invitation_sms',
+    '20261128143000_sales_invoice_buyer_confirmation',
+    '20261129100000_accounting_dispatch_continuity',
+    '20261129101000_partner_customer_dispatch_invoice',
+    '20261129102000_dispatch_commercial_pricing',
+    '20261129103000_seller_dispatch_duty_deadline',
+    '20261129104000_partner_loading_wizard',
+    '20261129105000_partner_seller_dispatch_duty_guard',
+    '20261201090000_seller_commitment_revisions',
+    '20261201100000_seller_commitment_bulk_requests',
+    '20261201101000_seller_commitment_runtime_permissions',
+    '20261201120000_project_return_product_details',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
   assert.deepEqual(release.map(row => row.name), names);
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
-  assert.deepEqual(release.slice(54).map(row => row.statements.length), [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2]);
+  assert.deepEqual(release.slice(54).map(row => row.statements.length),
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3]);
+  assert.deepEqual(release[85].tables, ['seller_commitment_revisions', 'seller_commitment_bulk_requests']);
+  assert.deepEqual(release[86].tables, ['project_return_version_items']);
   assert.ok(release[56].tables.includes('accounting_customer_opening_reviews'));
   assert.ok(release[56].functions.includes('sepidar_customer_opening_runtime_admitted'));
   assert.ok(release[64].tables.includes('project_return_version_items'));
@@ -253,6 +274,13 @@ test('protected migration receipts verify exact ACLs across the dormant to restr
     [...novemberObjects, invoices(['INSERT', 'DELETE', 'SELECT'])]), novemberNames, split));
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
     [...novemberObjects, invoices(['INSERT', 'DELETE', 'SELECT', 'UPDATE'])]), novemberNames, split), /RUNTIME_ACL_DRIFT/);
+  const sellerNames = new Set([...novemberNames, '20261201101000_seller_commitment_runtime_permissions']);
+  const sellerObjects = [...novemberObjects, invoices(['INSERT', 'DELETE', 'SELECT']),
+    table('seller_commitment_revisions', ['INSERT', 'SELECT'])];
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(true,
+    [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT'])]), sellerNames, split));
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
+    [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT', 'UPDATE'])]), sellerNames, split), /RUNTIME_ACL_DRIFT/);
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [registry, ...fullTables.filter(object => object.name !== registry.name),
     ...fullRoutines]), fullNames, split), /RUNTIME_ACL_DRIFT/);
 });

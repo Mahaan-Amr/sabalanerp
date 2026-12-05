@@ -20,6 +20,7 @@ import {
   ErpEmptyState,
   ErpInlineState,
   ErpField,
+  ErpFieldView,
   ErpInput,
   ErpPressable,
   ErpSection,
@@ -53,6 +54,25 @@ import {
 
 const labelClass = erpFieldLabelClassName;
 const emptyAdmissionOptions = { internalAssignments: [], externalDrivers: [], externalVehicles: [] };
+
+type AuthorizedExit = {
+  id: string;
+  dispatchNumber: string;
+  validUntil: string;
+  sepidarInvoiceNumbers?: string[];
+  admissionSnapshot?: {
+    driver?: { firstName?: string; lastName?: string };
+    plate?: { plate?: string };
+  };
+  summary?: {
+    driverSource: string;
+    customerName: string;
+    personalPickup?: {
+      partners: { caseId: string; name: string }[];
+      contracts: { number: string }[];
+    };
+  };
+};
 
 const emptyPair = {
   firstName: "",
@@ -167,7 +187,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [queueHistory, setQueueHistory] = useState<any[]>([]);
   const [canonicalQueue, setCanonicalQueue] = useState<any[]>([]);
   const [historyRefresh, setHistoryRefresh] = useState(0);
-  const [authorizedExits, setAuthorizedExits] = useState<any[]>([]);
+  const [authorizedExits, setAuthorizedExits] = useState<AuthorizedExit[]>([]);
   const [admissionOptions, setAdmissionOptions] = useState<any>(emptyAdmissionOptions);
   const [admissionSource, setAdmissionSource] = useState<AdmissionSource>("INTERNAL");
   const [admissionPurpose, setAdmissionPurpose] = useState<"LOADING" | "PROJECT_RETURN">("LOADING");
@@ -189,7 +209,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   } | null>(null);
   const [admissionOpen, setAdmissionOpen] = useState(false);
   const [projectReturnExit, setProjectReturnExit] = useState<{ id: string; driverName: string; plate: string } | null>(null);
-  const [exitTarget, setExitTarget] = useState<any>(null);
+  const [exitTarget, setExitTarget] = useState<AuthorizedExit | null>(null);
   const [customers, setCustomers] = useState<CrmCustomerOption[]>([]);
   const customerSearchRequest = useRef<AbortController>();
   const [customerSearch, setCustomerSearch] = useState("");
@@ -1009,8 +1029,10 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                   label="ثبت خروج فیزیکی"
                   tone="success"
                   variant="solid"
-                  disabled={dispatchTimelineStale || saving}
-                  onClick={() => void recordAuthorizedExit(exitTarget.id)}
+                  disabled={!exitTarget || dispatchTimelineStale || saving}
+                  onClick={() => {
+                    if (exitTarget) void recordAuthorizedExit(exitTarget.id);
+                  }}
                 />
               </div>
             }
@@ -1298,8 +1320,8 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                             </p>
                             {authorization.summary?.personalPickup && <div className="mt-2 space-y-1 text-sm sds-text-secondary">
                               <p>مشتری: {authorization.summary.customerName}</p>
-                              {authorization.summary.personalPickup.partners.map((partner: any) => <p key={partner.caseId}>همکار: {partner.name}</p>)}
-                              <p>قرارداد: {authorization.summary.personalPickup.contracts.map((contract: any) => contract.number).join("، ")}</p>
+                              {authorization.summary.personalPickup.partners.map((partner) => <p key={partner.caseId}>همکار: {partner.name}</p>)}
+                              <p>قرارداد: {authorization.summary.personalPickup.contracts.map((contract) => contract.number).join("، ")}</p>
                             </div>}
                             <p className="mt-1 text-xs sds-text-muted">
                               اعتبار تا{" "}
@@ -1310,6 +1332,17 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                           </div>
                           <ErpBadge tone="success">مجوز معتبر</ErpBadge>
                         </div>
+                        {!!authorization.sepidarInvoiceNumbers?.length && (
+                          <div className="mt-3">
+                            <ErpFieldView label="شماره فاکتور سپیدار" value={
+                              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                                {authorization.sepidarInvoiceNumbers.map((number) => (
+                                  <bdi key={number} dir="ltr" className="min-w-0 [overflow-wrap:anywhere]">{number}</bdi>
+                                ))}
+                              </div>
+                            } />
+                          </div>
+                        )}
                         {canEditQueue && (
                           <div className="mt-3">
                             <ErpButton

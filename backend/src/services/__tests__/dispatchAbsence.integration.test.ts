@@ -73,6 +73,16 @@ async function checkBuyer(client: PrismaClient, invoiceId: string, number: strin
     const verified = await verifyBuyerInvoiceCode(sent.token, sent.code, later, client);
     assert.ok(verified);
     assert.deepEqual(await readBuyerInvoicePdf(sent.token, verified.ticket, later, client), expectedPdf);
+    const sepidarNumber = `00${BigInt(`0x${randomUUID().replace(/-/g, '')}`)}`;
+    await client.sepidarDispatchInvoice.create({ data: { number: sepidarNumber, loadingId: duty.sourceId } });
+    const withSepidar = await readBuyerInvoicePdf(sent.token, verified.ticket, later, client);
+    if (partner) {
+      assert.deepEqual(withSepidar, expectedPdf);
+    } else {
+      assert.equal(withSepidar?.subarray(0, 5).toString(), '%PDF-');
+      assert.notDeepEqual(withSepidar, expectedPdf);
+    }
+    await client.sepidarDispatchInvoice.delete({ where: { number: sepidarNumber } });
     const invoice = await readBuyerInvoicePresentation(sent.token, verified.ticket, later, client);
     assert.ok(invoice);
     assert.equal(invoice.invoiceNumber, number);
@@ -356,7 +366,12 @@ async function main() {
       assert.equal(await tx.salesDispatchInvoice.count({ where: { loadingId: open.id, issuedBy: accountant.id } }), 1);
       assert.ok((await tx.salesContract.findUniqueOrThrow({ where: { id: contract.id } })).commercialExpiresAt);
       const gate = new PhysicalGateExitService(client, { sendBuyerSms: async () => ({ outcome: 'SENT', providerMessageId: 'local' }) });
-      assert.ok((await gate.listCurrentlyAuthorized()).some(entry => entry.id === authorization.id));
+      const readExit = async () => (await gate.listCurrentlyAuthorized()).find(entry => entry.id === authorization.id);
+      assert.deepEqual((await readExit())?.sepidarInvoiceNumbers, []);
+      const invoiceNumber = `00${BigInt(`0x${randomUUID().replace(/-/g, '')}`)}`;
+      await tx.sepidarDispatchInvoice.create({ data: { number: invoiceNumber, loadingId: loading.id } });
+      assert.deepEqual((await readExit())?.sepidarInvoiceNumbers, [invoiceNumber]);
+      await tx.sepidarDispatchInvoice.delete({ where: { number: invoiceNumber } });
       const exit = await gate.recordExit({ authorizationId: authorization.id, actorId: guard.id, idempotencyKey: randomUUID(),
         correlationId: randomUUID(), effectiveAuthority: { workspace: 'security' } });
       assert.ok(exit.smsIntent);

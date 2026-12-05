@@ -150,7 +150,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   useEffect(() => { setConfirmed(false); }, [draft, date, periodId, ruleId, reason, reference, account]);
   useEffect(() => {
     if (!sourceSelection || !canAllocate || consumedSelection.current === sourceSelection.revision) return;
-    if (locked) { setError('ابتدا نتیجه تخصیص قبلی را روشن کنید؛ درخواست آن حفظ شده است.'); return; }
+    if (locked) return;
     consumedSelection.current = sourceSelection.revision;
     // Reopening from a receipt carries that source into an existing draft.
     setDraft(current => ({ ...current, enabled: Array.from(new Set([...current.enabled, sourceSelection.key])) }));
@@ -362,7 +362,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     {notice && <ErpInlineState kind="success" title={notice} />}
     {storageState === 'blocked' && <ErpInlineState kind="error" title={reconciliationId ? 'درخواست معلق این مشتری باید تعیین تکلیف شود.' : 'دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.'}
       action={reconciliationId ? { label: 'تعیین تکلیف درخواست معلق', onClick: () => setReconciliationOpen(true) } : undefined} />}
-    {storageState === 'closed' && <ErpInlineState kind="stale" title="ثبت تخصیص گروهی پس از تکمیل به‌روزرسانی در دسترس قرار می‌گیرد." />}
+    {storageState === 'closed' && <ErpInlineState kind="stale" title="ثبت تخصیص گروهی در حال حاضر در دسترس نیست." />}
     {!canAllocate && <ErpInlineState kind="permission" title="دسترسی ثبت تخصیص برای این حساب ندارید." />}
     {uncertain && <ErpInlineState kind="error" title="نتیجه درخواست قبلی هنوز مشخص نیست؛ پیش‌نویس آن حفظ شده است." action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
     {posted && <ErpInlineState kind="stale" title="تخصیص ثبت شده است؛ مانده‌ها باید بازخوانی شوند." action={{ label: 'به‌روزرسانی مانده‌ها', onClick: () => void refreshPosted() }} />}

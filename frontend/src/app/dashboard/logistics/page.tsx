@@ -1,5 +1,6 @@
 'use client';
 import { LogisticsPage } from '@/features/logistics/LogisticsWorkspace';
+import { loadingAllocationRequiredMessage, loadingFinalizationPrerequisite } from '@/features/logistics/loadingFinalization';
 import { useEffect, useState } from 'react';
 import { FaBan, FaCheck, FaClipboardList, FaPlus, FaUndoAlt, FaSync, FaTrash, FaTruck, FaUsers } from 'react-icons/fa';
 import { ErpActionMenu, ErpBadge, ErpButton, ErpEmptyState, ErpInlineState, ErpNeumorphicMetricGrid, ErpLoading, ErpSection, type ErpNeumorphicMetric } from '@/components/erp';
@@ -62,19 +63,24 @@ export default function LogisticsDashboardPage() {
               {recent.map((row: any) => {
                 const href = `/dashboard/logistics/loadings/${row.id}`;
                 const canEdit = row.status === 'DRAFT' && availability.EDIT_LOADING?.enabled === true;
+                const finalizationPrerequisite = loadingFinalizationPrerequisite(row);
+                const canFinalize = availability.FINALIZE_LOADING?.enabled === true && finalizationPrerequisite === 'CANONICAL_ALLOCATION_PRESENT';
                 return <tr key={row.id} className="flex flex-wrap items-center gap-y-2 p-3 sm:table-row sm:p-0">
                   <td className="w-full min-w-0 sm:w-auto sm:px-4 sm:py-4">
                     <ErpButton label={dispatchCaseReference(row.loadingNumber)} href={href} variant="ghost" className="max-w-full whitespace-normal text-right" />
                     <p className="mt-1 text-base font-bold sds-text-primary">{row.customerName || 'مشتری ثبت نشده'}</p>
                     <p className="mt-1 text-sm sds-text-secondary">پروژه: {row.projectName || 'ثبت نشده'}</p>
                   </td>
-                  <td className="sm:px-4 sm:py-4"><StatusBadge status={row.status} /></td>
+                  <td className="sm:px-4 sm:py-4">
+                    <StatusBadge status={row.status} />
+                    {finalizationPrerequisite === 'CANONICAL_ALLOCATION_REQUIRED' && <p className="mt-1 text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}
+                  </td>
                   <td className="mr-auto text-xs sds-text-secondary sm:mr-0 sm:px-4 sm:py-4">{dateFa(row.loadingDate)}<span className="block">{(row.lineCount || 0).toLocaleString('fa-IR')} ردیف</span></td>
                   <td className="w-full sm:w-auto sm:min-w-48 sm:px-4 sm:py-4">
                     <div className="flex w-full items-center justify-between gap-3">
                       <ErpButton label={canEdit ? 'ادامه' : 'مشاهده'} href={canEdit ? `/dashboard/logistics/loadings/new?draftId=${row.id}` : href} variant="soft" />
                       <ErpActionMenu portal label={`اقدامات ${dispatchCaseReference(row.loadingNumber)}`} actions={[
-                        ...(row.status === 'DRAFT' && availability.FINALIZE_LOADING?.enabled === true ? [{ label: 'نهایی‌سازی', icon: FaCheck, tone: 'success' as const, href: `${href}?action=finalize` }] : []),
+                        ...(canFinalize ? [{ label: 'نهایی‌سازی', icon: FaCheck, tone: 'success' as const, href: `${href}?action=finalize` }] : []),
                         ...(row.status !== 'CANCELLED' && availability.CANCEL_LOADING?.enabled === true ? [{ label: 'لغو بارگیری', icon: FaBan, tone: 'danger' as const, href: `${href}?action=cancel` }] : []),
                         ...(canEdit ? [{ label: 'حذف پیش‌نویس', icon: FaTrash, tone: 'danger' as const, href: `${href}?action=delete` }] : []),
                       ]} />

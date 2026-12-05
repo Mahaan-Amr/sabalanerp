@@ -8,8 +8,54 @@ import { createCustomerPostingRulePrisma, projectCustomerAccountPrisma, customer
 import * as XLSX from 'xlsx';
 import { listCustomerWorkspaceAccounts, readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 import { listPostedTrialBalance } from '../accountingLedgerPrismaRepository';
+import { customerFinanceFixture } from './customerFinanceFixture';
 import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
 const sourceDatabaseUrl = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
+
+test('a documented manual opening posts 280,000 rials once with source shares closed', { skip: !sourceDatabaseUrl, timeout: 240_000 }, async () => {
+  const fixture = await customerFinanceFixture(sourceDatabaseUrl!);
+  const { db, book, year, common, actor, receivable } = fixture;
+  try {
+    const id = await fixture.customer();
+    const clearing = await createAccountingLedgerAdministration(db).createAccount({
+      bookId: book.id, codeSchemeId: book.codeSchemes[0].id, code: '101002', titlePersian: 'واسط انتقال افتتاحیه',
+      level: 'MOIN', normalSide: 'DEBIT', statementRole: 'ASSET', parentId: receivable.parentId!,
+      currencyBehavior: 'BASE_ONLY', effectiveFrom: year.startsAt, actorId: actor.id,
+    });
+    const read = () => readCustomerWorkspace(db, { id, asOf: new Date(), userId: actor.id, openingBasisAt: common.occurredAt });
+    const before = await read();
+    const opening = {
+      ...common, kind: 'OPENING' as const, amountRials: 280_000n, counterAccountId: clearing.id,
+      reference: 'Sepidar customer statement', idempotencyKey: randomUUID(), openingReview: {
+        expectedSnapshotHash: before.openingSnapshotHash!, identityConfirmed: true, totalConfirmed: true,
+        lines: [{ key: 'opening', kind: 'RECEIVABLE' as const, amountRials: 280_000n, reference: 'Reviewed balance', existingSourceIds: [] }],
+      },
+    };
+
+    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, counterAccountId: receivable.id }), { code: 'COUNTER_ACCOUNT_REQUIRED' });
+    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, actor: { ...actor, profile: 'VIEWER' } }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
+    await assert.rejects(recordCustomerAccountOperation(db, id, {
+      ...opening, openingReview: { ...opening.openingReview, expectedSnapshotHash: 'a'.repeat(64) },
+    }), { code: 'OPENING_REVIEW_INVALID' });
+    assert.equal((await read()).openingReview, null);
+
+    const [posted, concurrentRetry] = await Promise.all([
+      recordCustomerAccountOperation(db, id, opening), recordCustomerAccountOperation(db, id, opening),
+    ]);
+    assert.ok(posted.voucherId);
+    assert.deepEqual(concurrentRetry, posted);
+    assert.deepEqual(await recordCustomerAccountOperation(db, posted.profileId, opening), posted);
+    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, amountRials: 281_000n }), { code: 'IDEMPOTENCY_KEY_REUSED' });
+    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, idempotencyKey: randomUUID() }), { code: 'OPENING_ALREADY_RECORDED' });
+    const after = await read();
+    assert.equal(after.netBalanceRials, 280_000n);
+    assert.equal(after.openingReview?.transferRials.toString(), '280000');
+    assert.deepEqual(after.openItems.map(item => item.originalRials), [280_000n]);
+    const trial = await listPostedTrialBalance(db, { bookId: book.id, fiscalYearId: year.id });
+    assert.equal(trial.find(row => row.accountId === clearing.id)?.creditRials.toString(), '280000');
+    assert.equal(trial.find(row => row.accountId === receivable.id)?.debitRials.toString(), '280000');
+  } finally { await fixture.close(); }
+});
 
 test('customer workspace: exact balances, immutable history, refund limits and CRM-only accounts', { skip: !sourceDatabaseUrl, timeout: 240_000 }, async () => {
   const temporary = await createTemporaryConcurrencyDatabase({ repositoryRoot: path.resolve(process.cwd(), '..'), sourceDatabaseUrl: sourceDatabaseUrl!, migrateEmptySchema: true });
@@ -38,14 +84,6 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     const list = await listCustomerWorkspaceAccounts(db, { asOf: new Date(), pageSize: 1 });
     assert.equal(list.total, 2); assert.equal(list.items.length, 1);
     const common = { periodId: year.periods[0].id, postingRuleId: rule.id, counterAccountId: counter.id, occurredAt: new Date('2026-10-01'), reason: 'ثبت مالی با مستندات آزمون', reference: 'نامه شماره یک', confirmed: true, actor };
-    const openingSnapshot = await readCustomerWorkspace(db, { id, asOf: new Date(), userId: actor.id, openingBasisAt: common.occurredAt });
-    const opening = { ...common, kind: 'OPENING' as const, amountRials: 1000n, idempotencyKey: randomUUID(), openingReview: {
-      expectedSnapshotHash: openingSnapshot.openingSnapshotHash!, identityConfirmed: true, totalConfirmed: true,
-      lines: [{ key: 'opening', kind: 'RECEIVABLE' as const, amountRials: 1000n, reference: 'مانده باز تأییدشده', existingSourceIds: [] }],
-    } };
-    await assert.rejects(recordCustomerAccountOperation(db, id, opening), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
-    assert.equal(await db.accountingCustomerProfile.count(), 0);
-    assert.equal(await db.accountingLedgerVoucher.count(), 0);
     const debit = { ...common, kind: 'DEBIT' as const, amountRials: 1000n, idempotencyKey: randomUUID() };
     const result = await recordCustomerAccountOperation(db, id, debit);
     assert.deepEqual(await recordCustomerAccountOperation(db, id, debit), result);

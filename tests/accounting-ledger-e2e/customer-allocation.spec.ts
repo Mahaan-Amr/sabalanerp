@@ -121,7 +121,7 @@ test('an authorized manager supplies a reason and cancels only the discovered pe
 
 test('a closed server capability prevents a new allocation draft', async ({ page }) => {
   const { workspace, commands } = await openWorkspace(page, data => data, 'CLOSED');
-  await expect(workspace.getByText('ثبت تخصیص گروهی پس از تکمیل به‌روزرسانی در دسترس قرار می‌گیرد.', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('ثبت تخصیص گروهی در حال حاضر در دسترس نیست.', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('checkbox', { name: /^نقدی/ })).toBeDisabled();
   await expect(workspace.getByRole('button', { name: 'بررسی تخصیص', exact: true })).toBeDisabled();
   expect(commands).toHaveLength(0);

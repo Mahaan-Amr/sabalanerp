@@ -11,6 +11,7 @@ import {
 
 const loading = {
   id: 'hr-parity-loading', loadingNumber: 'L-20260929-9001', status: 'DRAFT',
+  finalizationPrerequisite: 'CANONICAL_ALLOCATION_PRESENT',
   customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
   loadingDate: '2026-09-29T08:00:00.000Z', lineCount: 1, correctionCount: 0,
   customer: { firstName: 'مشتری', lastName: 'آزمون' },
@@ -170,6 +171,84 @@ test('Partner loading drafts offer delete and cancel through the shared confirma
   await expect(remove).toContainText('حذف پیش‌نویس قابل بازگشت نیست.');
   await remove.getByRole('button', { name: 'تأیید و اجرا' }).click();
   await expect(row).toHaveCount(0);
+});
+
+test('ordinary drafts without a canonical allocation cannot open finalization or join a mixed bulk request', async ({ page }) => {
+  await loginAsAdmin(page);
+  await mockAvailability(page);
+  const blocked = {
+    ...loading, id: 'draft-without-allocation', loadingNumber: 'L-20260929-9002',
+    finalizationPrerequisite: 'CANONICAL_ALLOCATION_REQUIRED',
+  };
+  let rows = [blocked, loading];
+  const finalized: string[] = [];
+  await page.route('**/api/logistics/loadings', route => route.fulfill({ json: { success: true, data: rows } }));
+  await page.route(`**/api/logistics/loadings/${blocked.id}`, route => route.fulfill({ json: { success: true, data: blocked } }));
+  await page.route('**/api/logistics/loadings/*/finalize', route => {
+    const loadingId = new URL(route.request().url()).pathname.split('/').at(-2)!;
+    finalized.push(loadingId);
+    rows = rows.map(row => row.id === loadingId ? { ...row, status: 'FINALIZED' } : row);
+    return route.fulfill({ json: { success: true, data: {} } });
+  });
+
+  await page.goto('/dashboard/logistics/loadings');
+  const message = 'برای نهایی‌سازی، ثبت تخصیص بار به راننده لازم است.';
+  const blockedRow = page.getByRole('row').filter({ hasText: dispatchCaseReference(blocked.loadingNumber) });
+  await expect(blockedRow.getByText(message)).toBeVisible();
+  await blockedRow.getByRole('button', { name: 'اقدامات بیشتر' }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'نهایی‌سازی', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await blockedRow.getByRole('checkbox').check();
+  const bulkFinalize = page.getByRole('button', { name: 'نهایی‌سازی گروهی' });
+  await expect(bulkFinalize).toBeDisabled();
+  await page.getByRole('row').filter({ hasText: loadingReference }).getByRole('checkbox').check();
+  await expect(page.getByText(/پیش‌نویس بدون تخصیص بار به راننده/)).toBeVisible();
+  await bulkFinalize.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'تأیید و اجرا' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(finalized).toEqual([loading.id]);
+
+  await page.goto(`/dashboard/logistics/loadings/${blocked.id}?action=finalize`);
+  await expect(page.getByText(message)).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'نهایی‌سازی بارگیری' })).toHaveCount(0);
+});
+
+test('users without finalization permission can see missing allocation across Logistics', async ({ page }) => {
+  await loginAsAdmin(page);
+  const blocked = {
+    ...loading, id: 'readonly-without-allocation', loadingNumber: 'L-20260929-9003',
+    finalizationPrerequisite: 'CANONICAL_ALLOCATION_REQUIRED',
+  };
+  await page.route('**/api/dashboard/action-availability**', route => route.fulfill({
+    json: { success: true, data: { FINALIZE_LOADING: { enabled: false }, EDIT_LOADING: { enabled: true } } },
+  }));
+  await page.route('**/api/logistics/dashboard', route => route.fulfill({
+    json: { success: true, data: { metrics: {}, recent: [blocked, loading] } },
+  }));
+  await page.route('**/api/logistics/loadings', route => route.fulfill({ json: { success: true, data: [blocked, loading] } }));
+  for (const draft of [blocked, loading]) {
+    await page.route(`**/api/logistics/loadings/${draft.id}`, route => route.fulfill({ json: { success: true, data: draft } }));
+  }
+
+  const message = 'برای نهایی‌سازی، ثبت تخصیص بار به راننده لازم است.';
+  const readyRow = page.getByRole('row').filter({ hasText: loadingReference });
+  for (const [path, menuName] of [
+    ['/dashboard/logistics', `اقدامات ${loadingReference}`],
+    ['/dashboard/logistics/loadings', 'اقدامات بیشتر'],
+  ]) {
+    await page.goto(path);
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await readyRow.getByRole('button', { name: menuName }).click();
+    await expect(page.getByText('حذف پیش‌نویس', { exact: true })).toBeVisible();
+    await expect(page.getByText('نهایی‌سازی', { exact: true })).toHaveCount(0);
+  }
+
+  await page.goto(`/dashboard/logistics/loadings/${blocked.id}?action=finalize`);
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
+  await page.goto(`/dashboard/logistics/loadings/${loading.id}?action=finalize`);
+  await expect(page.getByText('این بارگیری هنوز پیش‌نویس است و مانده قرارداد را کاهش نمی‌دهد.')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'نهایی‌سازی بارگیری' })).toHaveCount(0);
 });
 
 test('Logistics detail preserves lifecycle warnings, item quantities, and print content', async ({ page }) => {

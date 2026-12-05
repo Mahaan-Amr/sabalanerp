@@ -15,6 +15,17 @@ export interface TreasuryCustomerBalance {
   openItems: Array<{ id: string; invoiceNumber: string; remainingRials: string }>;
 }
 
+export interface TreasuryCheckRow {
+  id: string;
+  bankName: string;
+  serialNumber: string;
+  amountRials: string;
+  dueAt: string;
+  status: string;
+  custodianId: string | null;
+  standaloneEventBlocker: 'CHECK_COORDINATED_COMMAND_REQUIRED' | null;
+}
+
 export const readTreasurySummary = (checkId: string, signal: AbortSignal) =>
   accountingAPI.getTreasurySummary(checkId || undefined, signal).then(response => response.data.data);
 export const readTreasuryLedger = (_key: string, signal: AbortSignal) =>

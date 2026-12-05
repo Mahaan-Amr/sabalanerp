@@ -293,10 +293,13 @@ const currentRelease = {
   [sellerCommitmentBulkRequestsName]: ['3e2b23dab88ca718371f8800269d146db81f3454d37ea2f9be0fad10e45a8880', 1],
   [sellerCommitmentPermissionsName]: ['ebbc8b30c057857da3612171fa526eb57d520a35eecbf9913aae7d4867f239d5', 2],
   '20261201120000_project_return_product_details': ['2e3d869e4a8c844fd5bdc6b374d6730e5f099e029299a58d7b24101a5cdaf967', 3],
+  '20261202100000_project_return_invoice_total': ['bf18a8af0fdaae373c8c0b6eecfecffd9c1dba755d37b5cd58ab8d5962773009', 1],
+  '20261202113000_project_return_invoice_serial': ['41e726a857027ca34480708873554fc47e4e80a2375a0bc7fa674e6ca1432363', 4],
+  '20261202114000_project_return_invoice_serial_runtime_permission': ['6bb2e2adf8df730ec9a6d5c23da91b4df3f88efdc480c2911f2bbe2f6c122447', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

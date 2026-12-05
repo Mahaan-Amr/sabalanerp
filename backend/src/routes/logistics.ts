@@ -46,6 +46,14 @@ const EDITABLE_STATUS = 'DRAFT';
 const FINALIZED_STATUS = 'FINALIZED';
 const CANCELLED_STATUS = 'CANCELLED';
 
+function finalizationPrerequisite(
+  loading: Pick<Prisma.LogisticsLoadingGetPayload<object>, 'sourceKind' | 'status'>,
+  canonicalDraftCount: number,
+) {
+  if (loading.sourceKind !== 'SALES_CONTRACT' || loading.status !== EDITABLE_STATUS) return null;
+  return canonicalDraftCount > 0 ? 'CANONICAL_ALLOCATION_PRESENT' : 'CANONICAL_ALLOCATION_REQUIRED';
+}
+
 router.use(protect);
 
 const canEdit = requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.EDIT);
@@ -833,7 +841,7 @@ router.get('/dashboard', canView, canViewDashboard, async (req: any, res: Respon
       where: scope.where(),
       take: 8,
       orderBy: { updatedAt: 'desc' },
-      include: { customer: true, project: true, lines: true }
+      include: { customer: true, project: true, lines: true, _count: { select: { canonicalAllocationDrafts: true } } }
     });
     return { drafts, finalized, cancelled, drivers, recent };
     });
@@ -846,6 +854,7 @@ router.get('/dashboard', canView, canViewDashboard, async (req: any, res: Respon
           id: loading.id,
           loadingNumber: loading.loadingNumber,
           status: loading.status,
+          finalizationPrerequisite: finalizationPrerequisite(loading, loading._count.canonicalAllocationDrafts),
           customerName: `${loading.customer.firstName} ${loading.customer.lastName}`.trim(),
           projectName: loading.project?.projectName || loading.project?.address,
           loadingDate: loading.loadingDate,
@@ -1109,7 +1118,8 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         project: true,
         lines: true,
         corrections: true,
-        driverAssignments: { include: { vehiclePair: true, queueTurn: true } }
+        driverAssignments: { include: { vehiclePair: true, queueTurn: true } },
+        _count: { select: { canonicalAllocationDrafts: true } }
       },
       orderBy: { updatedAt: 'desc' },
       take: 100
@@ -1122,6 +1132,7 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         sourceKind: loading.sourceKind,
         loadingNumber: loading.loadingNumber,
         status: loading.status,
+        finalizationPrerequisite: finalizationPrerequisite(loading, loading._count.canonicalAllocationDrafts),
         loadingDate: loading.loadingDate,
         finalizedAt: loading.finalizedAt,
         cancelledAt: loading.cancelledAt,
@@ -1215,7 +1226,11 @@ router.get('/loadings/:id', canView, canViewLoadings, async (req: any, res: Resp
     const loading = await loadLoading(req.params.id);
     if (!loading) return res.status(404).json({ success: false, error: 'Loading not found' });
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ success: true, data: { ...loading, ...await measurementDetails(loading.status) } });
+    res.json({ success: true, data: {
+      ...loading,
+      ...await measurementDetails(loading.status),
+      finalizationPrerequisite: finalizationPrerequisite(loading, loading.canonicalAllocationDrafts.length),
+    } });
   } catch (error) {
     console.error('Get loading error:', error);
     res.status(500).json({ success: false, error: 'Server error' });

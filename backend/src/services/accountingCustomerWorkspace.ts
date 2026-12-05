@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
+import { closedCustomerSourceShareWrites, requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
-import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
+import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { collectedCustomerCheckRials } from './accountingCustomerReceiptBalance';
 import { resolveCustomerReceiptWithin, type CustomerResolvedReceiptShare } from './accountingCustomerReceiptResolution';
@@ -99,6 +99,10 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const tx = scope.database;
     const resolved = await resolveCustomerWorkspace(tx, input.id);
     const projection = resolved.profile ? await projectCustomerAccountPrisma(tx, { profileId: resolved.profile.id, asOf: input.asOf }) : null;
+    const creditAllocations = projection?.creditAllocations ?? [];
+    const creditReversals = resolved.profile
+      ? await committedCreditAllocationIds(tx, resolved.profile.id, creditAllocations.filter(row => !row.reversedAt).map(row => row.id))
+      : new Set<string>();
     const contracts = await tx.salesContract.findMany({ where: { customerId: resolved.customerId, partnerKind: null, partnerCaseId: null, createdAt: { lte: input.asOf } },
       select: { id: true, contractNumber: true, titlePersian: true, totalAmount: true, currency: true, status: true, isInactive: true,
         createdAt: true, commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true, customerAcceptanceRevision: true,
@@ -150,7 +154,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
         const status = eventType === 'RECIPIENT_RETURNED' ? 'RECEIVED' : eventType;
         return [{ ...check, status, clearedRials: status === 'CLEARED' ? check.amountRials : new Prisma.Decimal(0), events: sequence }];
       }),
-      openingReview, openingAttributions, openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: projection?.creditAllocations ?? [],
+      openingReview, openingAttributions, openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: creditReversals.has(row.id) })),
       openItems: projection?.openItems ?? [], activityItems: projection?.activityItems ?? [], receipts: projection?.receipts ?? [], receiptHistory: projection?.receiptHistory ?? [], refunds: projection?.refunds ?? [] };
   }, { ordinaryOnly: true });
 }
@@ -165,16 +169,24 @@ export type CustomerAccountOperation = {
 
 export async function readCustomerWorkspaceContext(database: PrismaClient, id: string) {
   const { book } = await resolveCustomerWorkspace(database, id);
-  if (!book) return { periods: [], rules: [], accounts: [], financialAccounts: [] };
-  const [periods, rules, accounts, financialAccounts, suppliers, supplierItems] = await Promise.all([
+  const sourceShareWrites = closedCustomerSourceShareWrites;
+  if (!book) return { sourceShareWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [] };
+  const [periods, rules, accounts, financialAccountCandidates, suppliers, supplierItems] = await Promise.all([
     database.accountingPostingPeriod.findMany({ where: { fiscalYear: { bookId: book.id }, status: 'OPEN' }, include: { fiscalYear: { select: { titlePersian: true } } }, orderBy: { startsAt: 'desc' } }),
     database.accountingCustomerPostingRule.findMany({ where: { legalEntityId: book.legalEntityId }, orderBy: { effectiveFrom: 'desc' } }),
-    database.accountingLedgerAccount.findMany({ where: { bookId: book.id, level: 'MOIN', retiredAt: null }, select: { id: true, code: true, titlePersian: true, financialAccountRequirement: true, partyRequirement: true, statementRole: true, normalSide: true }, orderBy: { code: 'asc' } }),
-    database.accountingFinancialAccount.findMany({ where: { legalEntityId: book.legalEntityId, activeTo: null }, select: { id: true, titlePersian: true, currency: true }, orderBy: { titlePersian: 'asc' } }),
+    database.accountingLedgerAccount.findMany({ where: { bookId: book.id, level: 'MOIN', retiredAt: null }, select: { id: true, code: true, titlePersian: true, financialAccountRequirement: true, partyRequirement: true, statementRole: true, normalSide: true, effectiveFrom: true, effectiveTo: true,
+      dimensionRules: { where: { requirement: 'REQUIRED' }, select: { id: true } } }, orderBy: { code: 'asc' } }),
+    database.accountingFinancialAccount.findMany({
+      where: { legalEntityId: book.legalEntityId, OR: [{ activeTo: null }, { kind: 'BANK', currency: 'IRR' }] },
+      select: { id: true, titlePersian: true, currency: true, kind: true, activeFrom: true, activeTo: true },
+      orderBy: { titlePersian: 'asc' },
+    }),
     database.accountingParty.findMany({ where: { legalEntityId: book.legalEntityId, activeTo: null, roles: { some: { role: 'SUPPLIER', effectiveTo: null } } }, select: { id: true, displayName: true }, orderBy: { displayName: 'asc' } }),
     database.accountingSupplierOpenItem.findMany({ where: { invoice: { bookId: book.id } }, include: { invoice: { select: { supplierInvoiceNumber: true } }, allocations: { where: { reversalOfId: null, reversal: null } } } }),
   ]);
-  return { periods, rules, accounts, financialAccounts, suppliers, supplierOpenItems: supplierItems.map(row => ({ id: row.id, supplierPartyId: row.supplierPartyId,
+  const financialAccounts = financialAccountCandidates.filter(row => row.activeTo === null);
+  const bankFinancialAccounts = financialAccountCandidates.filter(row => row.kind === 'BANK' && row.currency === 'IRR');
+  return { sourceShareWrites, periods, rules, accounts, financialAccounts, bankFinancialAccounts, suppliers, supplierOpenItems: supplierItems.map(row => ({ id: row.id, supplierPartyId: row.supplierPartyId,
     invoiceNumber: row.invoice.supplierInvoiceNumber, remainingRials: amount(row.amountRials) - row.allocations.reduce((sum, line) => sum + amount(line.amountRials), 0n) })).filter(row => row.remainingRials > 0n) };
 }
 
@@ -332,7 +344,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     // abort; never acknowledge a result without its durable parent command.
     const committed = await database.accountingCustomerCommand.findUnique({ where: { idempotencyKey: input.idempotencyKey }, select: { id: true } });
     if (!committed) throw new AccountingCustomerTreasuryError('CUSTOMER_SOURCE_SHARES_CLOSED',
-      'این عملیات مالی پس از تکمیل به‌روزرسانی در دسترس قرار می‌گیرد. درخواست ثبت نشد.', 409);
+      closedCustomerSourceShareWrites.message, 409);
   }
   return result;
 }
@@ -355,6 +367,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim() || input.idempotencyKey.length < 8) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات باید معتبر و تا امروز باشد.', 400);
+  const openingReview = input.kind === 'OPENING' ? input.openingReview : undefined;
   const sepidar = input.openingReview?.sepidarEvidence;
   const sourceId = /^[1-9][0-9]*$/;
   if (nativeExecution && (!sepidar || nativeExecution.execution !== 'native-protected-host'
@@ -372,15 +385,14 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     return fail('SEPIDAR_OPENING_EVIDENCE_INVALID', 'مدرک منشأ انتقال افتتاحیه سپیدار معتبر نیست.', 400);
   }
   const record = () => database.$transaction(async tx => {
-    if (input.kind === 'OPENING' && input.openingReview && !sepidar) await requireCustomerSourceSharesWithin(tx);
     const resolved = await resolveCustomerWorkspace(tx, id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
     const payload = customerAccountOperationEvidence(resolved.customerId, input);
     const hash = hashAccountingEvidence(payload);
-    if (sepidar) {
+    if (openingReview) {
       const prior = await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (prior) {
-        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || prior.createdBy !== input.actor.id) {
+        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || (sepidar && prior.createdBy !== input.actor.id)) {
           return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
         }
         const evidence = prior.evidence as { voucherIds: string[] };
@@ -394,19 +406,13 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     ]);
     if (!period || !rule || period.fiscalYear.bookId !== resolved.book?.id || rule.legalEntityId !== profile.legalEntityId
       || rule.effectiveFrom > input.occurredAt || (rule.effectiveTo && rule.effectiveTo < input.occurredAt)) return fail('INVALID_ACCOUNTING_CONTEXT', 'دوره یا قاعده حسابداری این مشتری معتبر نیست.');
-    if (input.kind === 'OPENING' && input.openingReview) {
-      const priorReview = sepidar ? null : await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
-      if (priorReview) {
-        if (priorReview.profileId !== profile.id || priorReview.commandHash !== hash) return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
-        const evidence = priorReview.evidence as { voucherIds: string[] };
-        return { profileId: profile.id, voucherId: evidence.voucherIds[0] ?? null, openingReviewId: priorReview.id };
-      }
+    if (openingReview) {
       if (await tx.accountingCustomerOpeningReview.findUnique({ where: { profileId: profile.id } })
         || await tx.accountingCustomerOpenItem.findFirst({ where: { profileId: profile.id, sourceKind: 'OPENING' } })) return fail('OPENING_ALREADY_RECORDED', 'مانده افتتاحیه قبلاً ثبت شده؛ از اصلاح مستند استفاده کنید.');
       if (period.status !== 'OPEN' || input.occurredAt < period.startsAt || input.occurredAt > period.endsAt) return fail('PERIOD_NOT_OPEN', 'دوره مالی برای تاریخ مبنا باز نیست.');
       const snapshot = await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: profile.id, bookId: resolved.book!.id,
-        basisAt: input.occurredAt, approvedSepidarSnapshotHash: nativeExecution ? input.openingReview.expectedSnapshotHash : undefined });
-      const transfers = reconcileCustomerOpening(snapshot, input.amountRials, input.openingReview);
+        basisAt: input.occurredAt, approvedSepidarSnapshotHash: nativeExecution ? openingReview.expectedSnapshotHash : undefined });
+      const transfers = reconcileCustomerOpening(snapshot, input.amountRials, openingReview);
       if (!input.counterAccountId || [rule.receivableAccountId, rule.customerAdvanceAccountId].includes(input.counterAccountId)) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه معتبر و متفاوت انتخاب کنید.');
       const counterpart = await tx.accountingLedgerAccount.findUnique({ where: { id: input.counterAccountId }, include: { dimensionRules: true } });
       if (!counterpart || counterpart.bookId !== resolved.book!.id || counterpart.retiredAt) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه متعلق به دفتر و فعال باشد.');
@@ -453,7 +459,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       }
       const review = await tx.accountingCustomerOpeningReview.create({ data: { profileId: profile.id, basisAt: input.occurredAt,
         totalRials: input.amountRials.toString(), transferRials: transfers.reduce((sum, line) => sum + (line.kind === 'CREDIT' ? -line.transferRials : line.transferRials), 0n).toString(),
-        snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: input.openingReview, voucherIds, itemLinks,
+        snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: openingReview, voucherIds, itemLinks,
           ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
           ...(nativeExecution ? { sepidarExecution: nativeExecution } : {}),
           ...(snapshot.excludedPostApprovalContract ? { excludedPostApprovalContract: snapshot.excludedPostApprovalContract } : {}),
@@ -544,7 +550,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     }
     return { profileId: profile.id, voucherId: posted.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
-  if (!sepidar) return record();
+  if (!openingReview) return record();
   for (let attempt = 0; ; attempt += 1) {
     try { return await record(); }
     catch (error) {

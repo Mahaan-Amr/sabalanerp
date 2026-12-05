@@ -1,4 +1,5 @@
 import { normalizeAccountAmount, type CustomerAccount } from './customerAccountModel';
+import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 export type ReceiptPartDraft = {
   key: string; kind: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; amount: string; financialId: string; ledgerId: string;
@@ -16,6 +17,28 @@ export const rialsInput = (value: string, signed = false) => {
   if (!(signed ? /^-?\d+$/ : /^\d+$/).test(normalized)) throw new Error('مبلغ را به ریال و بدون اعشار وارد کنید.');
   return normalized;
 };
+export function bankReceiptOptions(context: CustomerFinanceContext | undefined, date: string, postingRuleId: string) {
+  const operationAt = new Date(date).getTime();
+  const effective = (from: string, to: string | null) =>
+    new Date(from).getTime() <= operationAt && (!to || operationAt <= new Date(to).getTime());
+  const bankClearingAccountId = context?.rules.find(rule => rule.id === postingRuleId)?.bankClearingAccountId;
+  return {
+    financialAccounts: context?.bankFinancialAccounts?.filter(row => row.kind === 'BANK' && row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)) ?? [],
+    ledgerAccounts: context?.accounts.filter(row => row.id === bankClearingAccountId && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT'
+      && row.financialAccountRequirement === 'REQUIRED' && row.partyRequirement !== 'REQUIRED'
+      && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)) ?? [],
+  };
+}
+
+export function bankReceiptPayload(options: ReturnType<typeof bankReceiptOptions>, value: string, financialAccountId: string, bankLedgerId: string) {
+  const amountRials = rialsInput(value);
+  if (BigInt(amountRials) <= BigInt(0)) throw new Error('مبلغ دریافت باید بیشتر از صفر باشد.');
+  if (!options.financialAccounts.some(row => row.id === financialAccountId) || !options.ledgerAccounts.some(row => row.id === bankLedgerId)) {
+    throw new Error('حساب بانکی و معین معتبر برای تاریخ دریافت را انتخاب کنید.');
+  }
+  return { amountRials, financialAccountId, bankLedgerId };
+}
+
 export function receiptPartsPayload(parts: ReceiptPartDraft[]) {
   return parts.map(part => ({ key: part.key, kind: part.kind, amountRials: rialsInput(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
     existingCheckId: part.existingCheckId || undefined,

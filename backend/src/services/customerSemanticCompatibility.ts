@@ -5,6 +5,11 @@ import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 
 export type CustomerSourceShareOperation = 'grouped-allocation' | 'other';
 
+export const closedCustomerSourceShareWrites = {
+  status: 'CLOSED',
+  message: 'این عملیات مالی در حال حاضر در دسترس نیست.',
+} as const;
+
 const embeddedCommit = (() => {
   try { return readFileSync(path.resolve(__dirname, '../../.allocation-build-commit'), 'utf8').trim(); }
   catch { return ''; }
@@ -24,5 +29,5 @@ export async function requireCustomerSourceSharesWithin(tx: Prisma.TransactionCl
     }
   }
   throw new AccountingCustomerTreasuryError('CUSTOMER_SOURCE_SHARES_CLOSED',
-    'این عملیات مالی پس از تکمیل به‌روزرسانی در دسترس قرار می‌گیرد. درخواست ثبت نشد.', 409);
+    closedCustomerSourceShareWrites.message, 409);
 }

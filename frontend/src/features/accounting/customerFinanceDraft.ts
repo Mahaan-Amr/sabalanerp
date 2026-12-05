@@ -25,7 +25,8 @@ export function bankReceiptOptions(context: CustomerFinanceContext | undefined, 
   return {
     financialAccounts: context?.financialAccounts.filter(row => row.kind === 'BANK' && row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)) ?? [],
     ledgerAccounts: context?.accounts.filter(row => row.id === bankClearingAccountId && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT'
-      && row.financialAccountRequirement === 'REQUIRED' && row.partyRequirement !== 'REQUIRED' && effective(row.effectiveFrom, row.effectiveTo)) ?? [],
+      && row.financialAccountRequirement === 'REQUIRED' && row.partyRequirement !== 'REQUIRED'
+      && row.dimensionRules.length === 0 && effective(row.effectiveFrom, row.effectiveTo)) ?? [],
   };
 }
 

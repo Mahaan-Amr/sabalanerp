@@ -6,7 +6,7 @@ import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 test('bank receipt records exact rials with the configured active bank accounts only', () => {
   const starts = '2026-01-01';
   const account = { id: 'bank-ledger', code: 'test', titlePersian: 'Bank ledger', partyRequirement: 'FORBIDDEN',
-    financialAccountRequirement: 'REQUIRED', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: starts, effectiveTo: null };
+    financialAccountRequirement: 'REQUIRED', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: starts, effectiveTo: null, dimensionRules: [] };
   const bank = { id: 'bank', titlePersian: 'Bank', currency: 'IRR', kind: 'BANK', activeFrom: starts, activeTo: null };
   const context: CustomerFinanceContext = {
     sourceShareWrites: { status: 'CLOSED', message: 'Unavailable' }, periods: [],
@@ -22,4 +22,6 @@ test('bank receipt records exact rials with the configured active bank accounts 
     { amountRials: '9007199254740993', financialAccountId: 'bank', bankLedgerId: 'bank-ledger' });
   assert.throws(() => bankReceiptPayload(options, '۱۰۰', 'cashbox', 'bank-ledger'), /حساب بانکی/);
   assert.throws(() => bankReceiptPayload(options, '۰', 'bank', 'bank-ledger'), /بیشتر از صفر/);
+  const requiresExtraDetail = { ...context, accounts: [{ ...account, dimensionRules: [{ id: 'required' }] }] };
+  assert.deepEqual(bankReceiptOptions(requiresExtraDetail, '2026-01-15', 'rule').ledgerAccounts, []);
 });

@@ -13,8 +13,8 @@ const context = {
   rules: [{ id: 'rule', code: 'مشتری', version: 1, effectiveFrom: '2026-01-01', effectiveTo: null, bankClearingAccountId: 'bank', receivableAccountId: 'ar', customerAdvanceAccountId: 'advance' }],
   accounts: [
     { id: 'revenue', code: '401', titlePersian: 'درآمد', financialAccountRequirement: 'FORBIDDEN', partyRequirement: 'FORBIDDEN', statementRole: 'REVENUE', normalSide: 'CREDIT' },
-    { id: 'bank', code: '111', titlePersian: 'بانک', financialAccountRequirement: 'REQUIRED', partyRequirement: 'FORBIDDEN', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: openSince, effectiveTo: null },
-    { id: 'custody', code: '112', titlePersian: 'اسناد نزد صندوق', financialAccountRequirement: 'FORBIDDEN', partyRequirement: 'REQUIRED', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: openSince, effectiveTo: null },
+    { id: 'bank', code: '111', titlePersian: 'بانک', financialAccountRequirement: 'REQUIRED', partyRequirement: 'FORBIDDEN', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: openSince, effectiveTo: null, dimensionRules: [] },
+    { id: 'custody', code: '112', titlePersian: 'اسناد نزد صندوق', financialAccountRequirement: 'FORBIDDEN', partyRequirement: 'REQUIRED', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: openSince, effectiveTo: null, dimensionRules: [] },
   ], financialAccounts: [
     { id: 'financial', titlePersian: 'حساب شرکت', currency: 'IRR', kind: 'BANK', activeFrom: openSince, activeTo: null },
     { id: 'cashbox', titlePersian: 'صندوق شرکت', currency: 'IRR', kind: 'CASH', activeFrom: openSince, activeTo: null },

@@ -8,6 +8,7 @@ import {
   ErpTextarea,
 } from "@/components/erp";
 import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
+import { loadingAllocationRequiredMessage, loadingFinalizationPrerequisite } from "@/features/logistics/loadingFinalization";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -68,8 +69,8 @@ export default function LogisticsLoadingsPage() {
   const [actionAvailability, setActionAvailability] = useState<any>({});
   const mutationLock = useRef(false);
   const may = (action: string) => actionAvailability[action]?.enabled === true;
-  const canFinalize = (row: any) =>
-    row.sourceKind !== "PARTNER_CASE" && may("FINALIZE_LOADING") && row.status === "DRAFT";
+  const canFinalize = (row: any) => loadingFinalizationPrerequisite(row, may("FINALIZE_LOADING")) === "CANONICAL_ALLOCATION_PRESENT";
+  const needsAllocation = (row: any) => loadingFinalizationPrerequisite(row, may("FINALIZE_LOADING")) === "CANONICAL_ALLOCATION_REQUIRED";
   const canDelete = (row: any) => row.sourceKind !== "PARTNER_CASE" && may("EDIT_LOADING") && row.status === "DRAFT";
   const canCancel = (row: any) =>
     row.sourceKind !== "PARTNER_CASE" && may("CANCEL_LOADING") && row.status !== "CANCELLED";
@@ -131,6 +132,7 @@ export default function LogisticsLoadingsPage() {
     () => rows.filter((row) => selectedIds.includes(row.id)),
     [rows, selectedIds],
   );
+  const selectedWithoutAllocation = selectedRows.filter(needsAllocation).length;
   const selectedVisibleRows = useMemo(
     () => filteredRows.filter((row) => selectedIds.includes(row.id)),
     [filteredRows, selectedIds],
@@ -182,6 +184,8 @@ export default function LogisticsLoadingsPage() {
   ) => {
     setMessage("");
     setError("");
+
+    if (action === "finalize" && !canFinalize(row)) return;
 
     if (action === "cancel" && row.status === "FINALIZED") {
       router.push(`/dashboard/logistics/loadings/${row.id}?action=cancel`);
@@ -409,6 +413,11 @@ export default function LogisticsLoadingsPage() {
               />
             </div>
           </div>
+          {selectedWithoutAllocation > 0 && (
+            <p className="mt-2 text-sm sds-text-secondary">
+              نهایی‌سازی گروهی شامل {selectedWithoutAllocation.toLocaleString("fa-IR")} پیش‌نویس بدون تخصیص بار به راننده نمی‌شود.
+            </p>
+          )}
         </ErpCard>
       )}
 
@@ -428,7 +437,10 @@ export default function LogisticsLoadingsPage() {
                   <p className="mt-1 text-sm sds-text-secondary">پروژه: {row.projectName || 'ثبت نشده'}</p>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs sds-text-secondary">{(row.lineCount || 0).toLocaleString('fa-IR')} ردیف {row.correctionCount > 0 && <ErpBadge tone="warning">{row.correctionCount.toLocaleString('fa-IR')} اصلاح</ErpBadge>}</div>
                 </td>
-                <td className="col-span-2 block md:col-span-1 md:self-center lg:table-cell lg:px-3 lg:py-3"><StatusBadge status={row.status} /></td>
+                <td className="col-span-2 block md:col-span-1 md:self-center lg:table-cell lg:px-3 lg:py-3">
+                  <StatusBadge status={row.status} />
+                  {needsAllocation(row) && <p className="mt-1 text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}
+                </td>
                 <td className="col-span-2 block text-sm md:col-span-1 md:col-start-2 lg:table-cell lg:px-3 lg:py-3">{loadingDriversName(row)}</td>
                 <td className="col-span-2 block text-xs sds-text-secondary md:col-span-1 md:text-left lg:table-cell lg:text-right lg:px-3 lg:py-3">{dateFa(row.loadingDate)}</td>
                 <td className="col-span-2 block w-full md:col-span-3 lg:table-cell lg:w-auto lg:min-w-44 lg:px-3 lg:py-3">

@@ -35,7 +35,7 @@ test('same-product rows keep their dimensions, balances and loading amounts acro
   const narrowItem = item('item-40', narrow);
   const wideItem = item('item-60', wide);
   contract.items = [wideItem, narrowItem]; // Same timestamps, opposite JSON row order.
-  let loading: any = { id: 'loading', status: 'DRAFT', lines: [] };
+  let loading: any = { id: 'loading', status: 'DRAFT', lines: [], canonicalAllocationDrafts: [], canonicalAllocationRevisions: [] };
 
   stub(prisma.projectAddress, 'findUnique', async () => ({ id: 'project', customerId: 'customer', customer: {} }));
   stub(prisma.salesContract, 'findMany', async () => [contract]);

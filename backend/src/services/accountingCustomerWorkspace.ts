@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { closedCustomerSourceShareWrites, requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
+import { closedCustomerSourceShareWrites, hasCustomerSemanticReleaseIdentity, requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
@@ -18,6 +18,7 @@ import { correctCustomerReceiptWithin, type CustomerReceiptAllocationReversal } 
 import { recordCustomerCheckBankWithin } from './accountingCustomerCheckBank';
 import { customerCompoundCommandWithin } from './accountingCustomerCommand';
 import { recordCustomerCheckEndorsementWithin } from './accountingCustomerCheckEndorsement';
+import { listCustomerChequeReceiptCandidates, recordCustomerChequeReceiptWithin, type CustomerChequeReceipt } from './accountingCustomerChequeReceipt';
 
 type Database = PrismaClient | Prisma.TransactionClient;
 const fail = (code: string, message: string, status = 409): never => { throw new AccountingCustomerTreasuryError(code, message, status); };
@@ -114,7 +115,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       sepidarOpening: { select: { instrumentId: true } }, events: { select: { sequence: true, eventType: true } },
     } satisfies Prisma.AccountingCheckInstrumentSelect;
     type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
-    const [financialRecords, receivables, payments, treasuryChecks] = await Promise.all([
+    const [financialRecords, receivables, payments, treasuryChecks, chequeReceiptCandidates] = await Promise.all([
       tx.accountingFinancialRecord.findMany({ where: scope.financial({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
           systemInvoiceDate: true, sepidarAmount: true, createdAt: true, financiallyApprovedAt: true }, orderBy: { createdAt: 'desc' } }),
@@ -133,6 +134,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
           ] }, orderBy: { sequence: 'desc' }, take: 1 },
         }, orderBy: { dueAt: 'asc' },
       }) : Promise.resolve<WorkspaceCheque[]>([]),
+      resolved.profile ? listCustomerChequeReceiptCandidates(tx, resolved.profile.id, resolved.profile.legalEntityId, input.asOf) : [],
     ]);
     const receivableRials = projection?.receivableRials ?? 0n;
     const unallocatedCreditRials = projection?.unallocatedCreditRials ?? 0n;
@@ -145,7 +147,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.standaloneCreditRials ?? 0n),
-      netBalanceRials: receivableRials - unallocatedCreditRials, contracts, financialRecords, receivables, payments,
+      netBalanceRials: receivableRials - unallocatedCreditRials, contracts, financialRecords, receivables, payments, chequeReceiptCandidates,
       treasuryChecks: treasuryChecks.flatMap(({ sepidarOpening, events, ...check }: WorkspaceCheque) => {
         const sequence = events.map(({ sequence }) => ({ sequence }));
         if (!sepidarOpening) return [{ ...check, events: sequence }];
@@ -170,7 +172,18 @@ export type CustomerAccountOperation = {
 export async function readCustomerWorkspaceContext(database: PrismaClient, id: string) {
   const { book } = await resolveCustomerWorkspace(database, id);
   const sourceShareWrites = closedCustomerSourceShareWrites;
-  if (!book) return { sourceShareWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [] };
+  const availability = async (operation: 'single-cheque-receipt' | 'single-cheque-lifecycle') => {
+    if (!book || !hasCustomerSemanticReleaseIdentity()) return closedCustomerSourceShareWrites;
+    try {
+      await database.$transaction(tx => requireCustomerSourceSharesWithin(tx, operation));
+      return { status: 'AVAILABLE' } as const;
+    } catch {
+      return closedCustomerSourceShareWrites;
+    }
+  };
+  const chequeLifecycleWrites = await availability('single-cheque-lifecycle');
+  const chequeReceiptWrites = chequeLifecycleWrites.status === 'AVAILABLE' ? await availability('single-cheque-receipt') : closedCustomerSourceShareWrites;
+  if (!book) return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [] };
   const [periods, rules, accounts, financialAccountCandidates, suppliers, supplierItems] = await Promise.all([
     database.accountingPostingPeriod.findMany({ where: { fiscalYear: { bookId: book.id }, status: 'OPEN' }, include: { fiscalYear: { select: { titlePersian: true } } }, orderBy: { startsAt: 'desc' } }),
     database.accountingCustomerPostingRule.findMany({ where: { legalEntityId: book.legalEntityId }, orderBy: { effectiveFrom: 'desc' } }),
@@ -186,7 +199,7 @@ export async function readCustomerWorkspaceContext(database: PrismaClient, id: s
   ]);
   const financialAccounts = financialAccountCandidates.filter(row => row.activeTo === null);
   const bankFinancialAccounts = financialAccountCandidates.filter(row => row.kind === 'BANK' && row.currency === 'IRR');
-  return { sourceShareWrites, periods, rules, accounts, financialAccounts, bankFinancialAccounts, suppliers, supplierOpenItems: supplierItems.map(row => ({ id: row.id, supplierPartyId: row.supplierPartyId,
+  return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods, rules, accounts, financialAccounts, bankFinancialAccounts, suppliers, supplierOpenItems: supplierItems.map(row => ({ id: row.id, supplierPartyId: row.supplierPartyId,
     invoiceNumber: row.invoice.supplierInvoiceNumber, remainingRials: amount(row.amountRials) - row.allocations.reduce((sum, line) => sum + amount(line.amountRials), 0n) })).filter(row => row.remainingRials > 0n) };
 }
 
@@ -212,6 +225,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   periodId: string; postingRuleId: string; financialAccountId?: string; bankLedgerId?: string; receiptId?: string; creditItemId?: string;
   allocationId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }>;
   parts?: Array<CustomerReceiptPart & { existingCheckId?: string }>;
+  cheque?: CustomerChequeReceipt;
   resolvedShares?: CustomerResolvedReceiptShare[];
   supplierPartyId?: string;
   sourceAllocations?: Array<{ receiptId?: string; creditItemId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }> }>;
@@ -223,8 +237,16 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim()) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date() || input.idempotencyKey.length < 8) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات و کلید مستقل فرمان معتبر باشند.', 400);
-  const result = await database.$transaction(async tx => {
-    if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION'].includes(input.kind)
+  const cheque = input.cheque;
+  if (cheque && (input.kind !== 'RECEIPT' || input.parts !== undefined || input.sourceAllocations !== undefined
+    || input.receiptId !== undefined || input.creditItemId !== undefined || input.bankLedgerId !== undefined || input.allocations.length)) {
+    return fail('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
+  }
+  const record = () => database.$transaction(async tx => {
+    if (['CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) {
+      await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
+    }
+    if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)
       || input.parts !== undefined || input.sourceAllocations !== undefined
       || (input.kind === 'ALLOCATION' && input.creditItemId !== undefined)) {
       const isGrouped = input.kind === 'ALLOCATION' && input.sourceAllocations !== undefined && input.parts === undefined;
@@ -269,6 +291,11 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
         occurredAt: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
     }
     if (input.kind === 'RECEIPT') {
+      if (cheque) return recordCustomerChequeReceiptWithin(tx, { ...context, cheque,
+        profileId: profile.id, legalEntityId: profile.legalEntityId, financialAccountId: input.financialAccountId ?? '',
+        customerAdvanceLedgerId: rule.customerAdvanceAccountId,
+        disallowedAssetLedgerIds: [rule.receivableAccountId, rule.inventoryAccountId],
+        amountRials: input.amountRials, occurredAt: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
       if (input.parts) return customerCompoundCommandWithin(tx, { profileId: profile.id, kind: input.kind, idempotencyKey: input.idempotencyKey,
         actor: input.actor, payload: { ...input, actor: undefined } }, () => recordCustomerReceiptPartsWithin(tx, { ...context, profileId: profile.id, legalEntityId: profile.legalEntityId,
         customerAdvanceLedgerId: rule.customerAdvanceAccountId, receivableLedgerId: rule.receivableAccountId, parts: input.parts!,
@@ -337,6 +364,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     return reverseCustomerAllocationPrisma(tx, { ...context, allocationId: allocation!.id, reason: input.reason.trim(), reference: input.reference.trim(), documentDate: input.occurredAt,
       customerAdvanceLedgerId: rule.customerAdvanceAccountId, receivableLedgerId: rule.receivableAccountId });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
+  const result = cheque ? await retryChequeReceipt(record) : await record();
   if (input.kind === 'ALLOCATION' && input.sourceAllocations !== undefined
     && Array.isArray((result as { allocationIds?: unknown })?.allocationIds)) {
     // PostgreSQL checks grouped child admission at commit. A transaction
@@ -347,6 +375,16 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
       closedCustomerSourceShareWrites.message, 409);
   }
   return result;
+}
+
+async function retryChequeReceipt<T>(record: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await record(); }
+    catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || !['P2034', 'P2002'].includes(error.code)) throw error;
+      if (attempt === 3) return fail('CHECK_RECEIPT_CONFLICT', 'ثبت همزمان چک انجام شد؛ اطلاعات را دوباره بررسی کنید.');
+    }
+  }
 }
 
 export type SepidarNativeOpeningExecution = {

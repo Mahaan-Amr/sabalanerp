@@ -7,7 +7,7 @@ import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, E
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
-import { accountBalanceLabel, accountMoney, accountOperationLabels, accountStatusLabels, receiptRemainingRials, type AccountOperationKind, type CustomerAccount } from '@/features/accounting/customerAccountModel';
+import { accountBalanceLabel, accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, receiptRemainingRials, type AccountOperationKind, type CustomerAccount } from '@/features/accounting/customerAccountModel';
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
@@ -38,7 +38,7 @@ export default function CustomerAccountDetailPage() {
   const [success, setSuccess] = useState<string>();
   const [tab, setTab] = useState<Tab>('overview');
   const [search, setSearch] = useState('');
-  const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string }>();
+  const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string }>();
   const [allocationSource, setAllocationSource] = useState<{ key: string; revision: number }>();
   const [exporting, setExporting] = useState(false);
   const [evidence, setEvidence] = useState<unknown>();
@@ -95,6 +95,7 @@ export default function CustomerAccountDetailPage() {
     if (row.totalAmount != null) { const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(row.totalAmount); if (match) totals.set(row.currency, (totals.get(row.currency) || BigInt(0)) + BigInt(match[1]) * BigInt(100) + BigInt((match[2] || '').padEnd(2, '0'))); }
     return totals;
   }, new Map<string, bigint>())).map(([currency, value]) => accountMoney(`${value / BigInt(100)}.${(value % BigInt(100)).toString().padStart(2, '0')}`, currency)).join(' + ') : '';
+  const chequeReceipts = data ? allocatableChequeReceipts(data) : [];
   const insight = data ? customerAccountInsights(data) : undefined;
   return <ErpPresentationProvider scope="workspace"><ErpWorkspacePage title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
     context={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
@@ -120,7 +121,11 @@ export default function CustomerAccountDetailPage() {
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
         {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'},
       ]} />
-      <div hidden={tab !== 'allocation'}><CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} sourceSelection={allocationSource} /></div>
+      <div hidden={tab !== 'allocation'}>
+        {data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
+          <ErpButton label="تخصیص دریافت چکی" onClick={() => openOperation('ALLOCATE_CHEQUE')} />
+        </div>}
+        <CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} sourceSelection={allocationSource} /></div>
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>
@@ -168,7 +173,9 @@ export default function CustomerAccountDetailPage() {
         <ErpSection title="سوابق دریافتنی عملیاتی" description="این سوابق با اقلام قطعی دفتر مالی بالا جمع نمی‌شوند."><AccountCards items={data.receivables} empty="رکورد عملیاتی جداگانه‌ای ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{contractName(row.contractId)}</strong><StatusBadge status={row.status} label={accountStatusLabels[row.status] || row.status} /></div><ErpSummaryGrid columns={3} items={[{ label: 'مانده', value: accountMoney(row.remainingAmount, row.currency) }, { label: 'دریافت‌شده', value: accountMoney(row.paidAmount, row.currency) }, { label: 'سررسید', value: dateFa(row.dueDate) }]} /><div className="mt-3"><ErpButton label="رسیدگی دریافتنی" href={`/dashboard/accounting/receivables?recordId=${row.id}`} tone="neutral" /></div></ErpCard>} /></ErpSection>
       </>}
       {tab === 'receipts' && <>
-        <CustomerReceiptTrace account={data} onAllocate={receiptId => { setAllocationSource(current => ({ key: `receipt:${receiptId}`, revision: (current?.revision || 0) + 1 })); openOperation('ALLOCATION'); }} onItem={setItemId} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />
+        <CustomerReceiptTrace account={data} onAllocate={receiptId => {
+          if (chequeReceipts.some(row => row.id === receiptId)) { setOperation({ kind: 'ALLOCATE_CHEQUE', initialReceiptId: receiptId }); return; }
+          setAllocationSource(current => ({ key: `receipt:${receiptId}`, revision: (current?.revision || 0) + 1 })); openOperation('ALLOCATION'); }} onItem={setItemId} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />
         {Boolean(data.receiptHistory?.length) && <ErpSection title="سابقه دریافت‌های تطبیق‌شده"><AccountCards items={data.receiptHistory || []} empty="" render={row => <ErpCard key={row.id} className="space-y-3 p-4">
           <strong>دریافت {dateFa(row.occurredAt)} · تطبیق {dateFa(row.resolutionOccurredAt)}</strong><ErpSummaryGrid items={[{ label: 'مبلغ اولیه', value: accountMoney(row.amountRials) }, { label: 'مبلغ مؤثر هنگام تطبیق', value: accountMoney(row.effectiveAmountRials) }]} />
           <ErpButton label="سند دریافت اولیه" tone="neutral" onClick={() => void openEvidence(row.postedVoucherId)} disabled={evidenceLoading} />
@@ -194,7 +201,7 @@ export default function CustomerAccountDetailPage() {
     <ErpSheet open={Boolean(itemId && data)} onClose={() => setItemId(undefined)} title="جزئیات بدهی / اعتبار" presentation="modal" size="wide">
       {data && itemId && <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.id === itemId)} title="قلم قطعی" onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />}
     </ErpSheet>
-    {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId}
+    {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId}
       onClose={() => setOperation(undefined)} onSaved={async () => { setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`); await load(true); }} />}
     <ErpSheet open={Boolean(evidence)} onClose={() => setEvidence(undefined)} title="سند و مستندات" presentation="modal" size="wide">{Boolean(evidence) && <AccountingLedgerEvidence evidence={evidence} />}</ErpSheet>
   </ErpWorkspacePage></ErpPresentationProvider>;

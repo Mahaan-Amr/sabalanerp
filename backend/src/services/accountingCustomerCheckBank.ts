@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { requireCustomerChequeLifecycleWithin } from './accountingCustomerChequeReceipt';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
@@ -18,12 +19,13 @@ export type CustomerCheckBankCommand = {
 };
 const fail = (code: string, message: string): never => { throw new AccountingCustomerTreasuryError(code, message, 409); };
 export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient, input: CustomerCheckBankCommand) {
-  await requireCustomerSourceSharesWithin(tx);
+  await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
   const hash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCheckInstrumentEvent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {
     profile: true, checkInstrument: true, adjustments: { include: { ledgerVoucher: true } },
   } });
+  await requireCustomerChequeLifecycleWithin(tx, receipt?.profileId === input.profileId ? receipt : null);
   if (!receipt || receipt.profileId !== input.profileId || receipt.kind !== 'CUSTOMER_RECEIPT' || receipt.componentKind !== 'CHECK'
     || !receipt.checkInstrument || !receipt.profile || !receipt.postedVoucherId) fail('RECEIPT_CHECK_INVALID', 'دریافت و ابزار چکی متعلق به مشتری و مرتبط باشند.');
   const check = receipt!.checkInstrument!;

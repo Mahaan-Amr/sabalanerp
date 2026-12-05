@@ -58,3 +58,42 @@ export function openingLinesPayload(lines: OpeningLineDraft[], account: Customer
   }
   return payload;
 }
+export type ChequeReceiptDraft = {
+  mode: 'NEW' | 'EXISTING'; checkId: string; assetLedgerId: string;
+  serialNumber: string; bankName: string; sayadId: string; dueAt: string;
+};
+export const emptyChequeReceipt: ChequeReceiptDraft = {
+  mode: 'NEW', checkId: '', assetLedgerId: '', serialNumber: '', bankName: '', sayadId: '', dueAt: '',
+};
+
+export function chequeReceiptPayload(draft: ChequeReceiptDraft, candidates: NonNullable<CustomerAccount['chequeReceiptCandidates']>, date: string, value: string) {
+  if (!draft.assetLedgerId) throw new Error('معین اسناد دریافتنی را انتخاب کنید.');
+  if (draft.mode === 'EXISTING') {
+    const existing = candidates.find(row => row.id === draft.checkId);
+    if (!existing) throw new Error('چک دریافت‌شده را از خزانه انتخاب کنید.');
+    return { occurredAt: existing.receivedAt, amountRials: '0',
+      cheque: { assetLedgerId: draft.assetLedgerId, existingCheckId: existing.id } };
+  }
+  const amountRials = rialsInput(value);
+  const serialNumber = draft.serialNumber.trim();
+  const bankName = draft.bankName.trim();
+  const sayadId = normalizeAccountAmount(draft.sayadId) || undefined;
+  if (!serialNumber || !bankName || (sayadId && !/^\d{16}$/.test(sayadId)) || !draft.dueAt || BigInt(amountRials) <= BigInt(0)) {
+    throw new Error('شماره، بانک، مبلغ و سررسید چک را بررسی کنید. شناسه صیادی، در صورت درج، ۱۶ رقمی باشد.');
+  }
+  return { occurredAt: new Date(date).toISOString(), amountRials,
+    cheque: { assetLedgerId: draft.assetLedgerId, serialNumber, bankName, sayadId, dueAt: new Date(draft.dueAt).toISOString() } };
+}
+
+export function chequeReceiptAccountOptions(context: CustomerFinanceContext, at: string, postingRuleId: string) {
+  const operationAt = new Date(at).getTime();
+  const rule = context.rules.find(row => row.id === postingRuleId);
+  const effective = (from: string, to: string | null) =>
+    new Date(from).getTime() <= operationAt && (!to || operationAt <= new Date(to).getTime());
+  return {
+    financialAccounts: context.financialAccounts.filter(row => row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)),
+    ledgerAccounts: context.accounts.filter(row => row.id !== rule?.receivableAccountId && row.id !== rule?.inventoryAccountId
+      && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT' && row.partyRequirement === 'REQUIRED'
+      && row.financialAccountRequirement === 'FORBIDDEN' && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)),
+  };
+}

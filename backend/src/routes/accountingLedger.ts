@@ -210,10 +210,28 @@ router.get('/customer-accounts/:id', ...viewAccess, run(async req => {
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id)));
 router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => req.body.kind === 'REFUND' ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
+function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
+  if (!value || Array.isArray(value) || typeof value !== 'object') {
+    throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
+  }
+  const cheque = Object.fromEntries(Object.entries(value));
+  const assetLedgerId = typeof cheque.assetLedgerId === 'string' ? cheque.assetLedgerId.trim() : '';
+  const hasExisting = Object.prototype.hasOwnProperty.call(cheque, 'existingCheckId');
+  const keys = hasExisting ? ['assetLedgerId', 'existingCheckId'] : ['assetLedgerId', 'serialNumber', 'bankName', 'dueAt'];
+  if (!assetLedgerId || Object.keys(cheque).some(key => !keys.includes(key) && (hasExisting || key !== 'sayadId'))
+    || keys.some(key => typeof cheque[key] !== 'string') || (cheque.sayadId !== undefined && typeof cheque.sayadId !== 'string')) {
+    throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'اطلاعات ثبت یک چک معتبر نیست.', 400);
+  }
+  if (hasExisting) return { assetLedgerId, existingCheckId: cheque.existingCheckId.trim() };
+  return { assetLedgerId, serialNumber: cheque.serialNumber.trim(), bankName: cheque.bankName.trim(), sayadId: cheque.sayadId?.trim() || undefined,
+    dueAt: validDate(cheque.dueAt, 'سررسید چک') };
+}
+
 const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordCustomerWorkspaceTreasury>[2] => ({
   kind: req.body.kind, amountRials: wholeRials(req.body.amountRials || '0'), occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'),
   periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), financialAccountId: req.body.financialAccountId,
   bankLedgerId: req.body.bankLedgerId, receiptId: req.body.receiptId, creditItemId: req.body.creditItemId, allocationId: req.body.allocationId, supplierPartyId: req.body.supplierPartyId,
+  ...(req.body.cheque === undefined ? {} : { cheque: parseCustomerChequeReceipt(req.body.cheque) }),
   allocations: customerCommandArray(req.body.allocations || [], 'ریز تخصیص').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
   sourceAllocations: req.body.sourceAllocations == null ? undefined : customerCommandArray(req.body.sourceAllocations, 'سهم منابع').map(row => ({
     receiptId: row.receiptId, creditItemId: row.creditItemId,

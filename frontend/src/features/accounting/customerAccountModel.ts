@@ -22,11 +22,12 @@ export type CustomerAccount = {
     systemInvoiceDate?: string | null; sepidarAmount?: string | null; createdAt: string; financiallyApprovedAt: string | null }>;
   receivables: Array<{ id: string; contractId: string | null; originalAmount: string; remainingAmount: string; paidAmount: string; currency: string; dueDate: string; status: string }>;
   payments: Array<{ id: string; contractId: string | null; method: string; amount: string; currency: string; status: string; checkStatus: string | null; checkNumber: string | null; checkDueDate: string | null; occurredAt: string | null }>;
+  chequeReceiptCandidates?: Array<{ id: string; serialNumber: string; bankName: string; amountRials: string; receivedAt: string; dueAt: string }>;
   treasuryChecks: Array<{ id: string; serialNumber: string; sayadId?: string | null; receipt?: { id: string } | null; bankName: string; amountRials: string; clearedRials?: string; unpaidRials?: string;
     dueAt: string; status: string; direction: string; events?: Array<{ sequence: number }> }>;
   openItems: AccountItem[]; activityItems: AccountItem[];
   receipts: Array<{ id: string; amountRials: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
-    componentKind?: string; receiptGroupId?: string | null; checkInstrumentId?: string | null; sourceParentId?: string | null; source?: { type: string; id: string };
+    componentKind?: string; receiptGroupId?: string | null; checkInstrumentId?: string | null; sourceParentId?: string | null; sourceAssetLedgerId?: string | null; source?: { type: string; id: string };
     allocatedRials: string; refundedRials: string; occurredAt: string; postedVoucherId: string;
     adjustments?: Array<{ id: string; kind: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string; reason: string; reference: string }>;
     allocations: Array<{ id: string; createdAt: string; reversedAt: string | null; reversalVoucherId?: string | null; ledgerVoucherId: string; lines: Array<{ openItemId: string; amountRials: string }> }> }>;
@@ -36,8 +37,8 @@ export type CustomerAccount = {
 };
 export type AccountItem = { id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
   contractId: string | null; financialRecordId?: string | null; originalRials: string; remainingRials: string; dueAt: string; postedAt: string; ledgerVoucherId: string; agingDays: number };
-export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
-export const accountOperationLabels: Record<AccountOperationKind, string> = { RECEIPT: 'ثبت دریافت', ALLOCATION: 'تخصیص اعتبار', REVERSE_ALLOCATION: 'برگشت تخصیص',
+export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
+export const accountOperationLabels: Record<AccountOperationKind, string> = { RECEIPT: 'ثبت دریافت', ALLOCATION: 'تخصیص اعتبار', ALLOCATE_CHEQUE: 'تخصیص دریافت چکی', REVERSE_ALLOCATION: 'برگشت تخصیص',
   OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده', REFUND: 'استرداد وجه',
   CORRECT_RECEIPT: 'اصلاح دریافت', CANCEL_RECEIPT: 'لغو دریافت', CHECK_DEPOSIT: 'واگذاری چک به بانک', CHECK_SETTLE: 'وصول / عدم پرداخت چک', ATTRIBUTION: 'تطبیق انتساب افتتاحیه',
   RESOLVE_RECEIPT: 'تطبیق ابزار دریافت قدیمی', CHECK_ENDORSE: 'خرج‌کردن چک مشتری', CHECK_RECIPIENT_RETURN: 'بازگشت چک از گیرنده' };
@@ -53,6 +54,17 @@ export const accountStatusLabels: Record<string, string> = {
 export const receiptRemainingRials = (receipt: CustomerAccount['receipts'][number]) => receipt.remainingRials
   ?? (BigInt(receipt.effectiveAmountRials ?? receipt.amountRials) - BigInt(receipt.allocatedRials) - BigInt(receipt.refundedRials)).toString();
 export const receiptIsCheck = (receipt: CustomerAccount['receipts'][number]) => receipt.componentKind === 'CHECK' || receipt.source?.type === 'CHECK_INSTRUMENT';
+export const singleChequeReceipt = (receipt: CustomerAccount['receipts'][number]) =>
+  receipt.componentKind === 'CHECK' && Boolean(receipt.checkInstrumentId && receipt.sourceAssetLedgerId)
+  && receipt.source?.type === 'CHECK_INSTRUMENT' && receipt.source.id === receipt.checkInstrumentId
+  && !receipt.receiptGroupId && !receipt.sourceParentId;
+export function allocatableChequeReceipts(account: CustomerAccount) {
+  const available = new Set(account.treasuryChecks
+    .filter(row => ['RECEIVED', 'DEPOSITED', 'CLEARED', 'PARTIAL_SETTLED', 'ENDORSED', 'ASSIGNED'].includes(row.status))
+    .map(row => row.id));
+  return account.receipts.filter(row => row.checkInstrumentId && available.has(row.checkInstrumentId)
+    && row.postedVoucherId && BigInt(receiptRemainingRials(row)) > BigInt(0));
+}
 export const accountBalanceLabel = (value: string) => BigInt(value) > BigInt(0) ? 'بدهکار' : BigInt(value) < BigInt(0) ? 'بستانکار' : 'تراز';
 export const normalizeAccountAmount = (value: string) => value.replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
   .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit))).replace(/[,٬\s]/g, '').replace(/−/g, '-');

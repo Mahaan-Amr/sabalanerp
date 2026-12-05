@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { requireCustomerChequeLifecycleWithin } from './accountingCustomerChequeReceipt';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { createAccountingSupplyChainApplication, hashSupplyChainEvidence, type ImmutableEvidence } from './accountingSupplyChain';
@@ -14,15 +15,16 @@ export async function recordCustomerCheckEndorsementWithin(tx: Prisma.Transactio
   supplierPartyId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }>;
   bookId: string; fiscalYearId: string; periodId: string; occurredAt: Date; reason: string; reference: string; idempotencyKey: string; actor: CustomerTreasuryActor;
 }) {
-  await requireCustomerSourceSharesWithin(tx);
   const fail = (message: string): never => { throw new AccountingCustomerTreasuryError('CHECK_ENDORSEMENT_INVALID', message, 409); };
+  await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
   const hash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCheckInstrumentEvent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   if (prior) { if (prior.evidenceHash !== hash) fail('کلید گردش چک برای اطلاعات دیگری استفاده شده است.'); return prior; }
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: { profile: true, checkInstrument: { include: { events: { orderBy: { sequence: 'desc' } } } } } });
+  await requireCustomerChequeLifecycleWithin(tx, receipt?.profileId === input.profileId ? receipt : null);
   if (!receipt?.checkInstrument || !receipt.profile || receipt.profileId !== input.profileId || receipt.kind !== 'CUSTOMER_RECEIPT' || receipt.componentKind !== 'CHECK') fail('دریافت و ابزار مرتبط این مشتری را انتخاب کنید.');
   const check = receipt!.checkInstrument!;
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-check:${check.id}`}))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${check.id}))`;
   await requireSettlementSource(tx, receipt!.postedVoucherId, input.bookId, input.occurredAt);
   await requireCustomerReceiptSourceDate(tx, receipt!, input.occurredAt);
   const last = check.events[0];

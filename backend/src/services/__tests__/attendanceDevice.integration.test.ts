@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { confirmIntervals, ingestPunch as ingestRaw, lockAttendance, markUnknownExit, resolvePunch, tokenHash, validatePunch, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../attendanceDevice';
+import { confirmIntervals, ingestPunch as ingestRaw, ingestPunches, lockAttendance, markUnknownExit, resolvePunch, tokenHash, validatePunch, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../attendanceDevice';
 
 if (!process.env.DATABASE_URL?.includes('@127.0.0.1:55432/sabalanerp?')) throw new Error('Only sabalanerp-local is allowed.');
 const client = new PrismaClient();
@@ -299,6 +299,26 @@ test('clock correction is immutable, accepts 15-second uncertainty, and rejects 
   await assert.rejects(recordDeviceClockSample(db, f.terminal.id, f.actor.id, { ...sample, uncertaintyMs: 15001 }, received), /معتبر/);
   const late = await ingestRaw(db, f.terminal.id, { ...input, occurredAt: at('17:00').toISOString() }, at('17:01'));
   assert.equal(late.status, 'REVIEW'); assert.equal(late.correctedOccurredAt, null);
+}));
+
+test('a repeated scan across the backlog and live clock boundary does not become an exit', () => fixture(async (db, f) => {
+  const received = at('17:00');
+  const sample = { offsetMs: 67000, uncertaintyMs: 2200, measuredAt: received.toISOString() };
+  await recordDeviceClockSample(db, f.terminal.id, f.actor.id, sample, received);
+  const scans = [191, 183, 171].map(seconds => ({
+    deviceCode: '1', occurredAt: new Date(received.getTime() - seconds * 1000).toISOString(),
+    verifyMode: 1, inOutRaw: 255,
+  }));
+  const accepted = await ingestPunches(db, f.terminal, scans, received);
+  assert.deepEqual(accepted.map(punch => punch.status), ['APPLIED', 'IGNORED', 'APPLIED']);
+  const punches = await db.attendancePunch.findMany({
+    where: { terminalId: f.terminal.id }, orderBy: { occurredAt: 'asc' },
+  });
+  assert.equal(punches[0].correctedOccurredAt, null);
+  assert.deepEqual(punches[0].clockEvidence, { ...sample, timeBasis: 'DEVICE_TIME_AFTER_DELAY' });
+  const interval = await db.attendanceInterval.findUniqueOrThrow({ where: { id: punches[0].intervalId! } });
+  assert.equal(interval.enteredAt?.toISOString(), scans[0].occurredAt);
+  assert.equal(interval.exitedAt?.toISOString(), new Date(received.getTime() - 104000).toISOString());
 }));
 
 test('unknown entry retains null time and cannot be bulk confirmed or silently closed by a device', () => fixture(async (db, f) => {

@@ -10,7 +10,7 @@ import { PhysicalGateExitConflictError, PhysicalGateExitService, PhysicalGateExi
 import { approveManualOutageExit, DispatchRecoveryConflictError, DispatchRecoveryValidationError,
   registerManualOutageExit, reportMissingManualOutagePaper, spoilManualOutageExit, verifyGuardPhysicalReturn } from '../services/dispatchCorrectionOutage';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
-import { readGuardQueueTurnEvidence } from '../services/partnerSales/fulfillment/guardReadScope';
+import { readGuardQueueTurnEvidence, readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import { randomUUID } from 'node:crypto';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 
@@ -111,6 +111,13 @@ const queueTurnSummary = {
   availableAt: true, reservedAt: true, finalizedAt: true, exitedAt: true, closedAt: true, voidedAt: true,
 } satisfies Prisma.GuardDriverQueueTurnSelect;
 
+const exitAllocation = { select: { loadingId: true } } as const;
+const historicalQueueTurn = {
+  ...queueTurnSummary,
+  physicalExit: { select: { allocationRevision: exitAllocation } },
+  manualOutageExit: { select: { allocationRevision: exitAllocation, status: true } },
+} satisfies Prisma.GuardDriverQueueTurnSelect;
+
 function readPageNumber(value: unknown, fallback: number) {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
@@ -143,12 +150,23 @@ router.get('/canonical-driver-queue', protect, guardView, async (req: WorkspaceR
     const { rows, total } = await prisma.$transaction(async tx => {
       const total = await tx.guardDriverQueueTurn.count({ where });
       const rows = skip < total ? await tx.guardDriverQueueTurn.findMany({
-        where, skip, take: pageSize, select: queueTurnSummary,
+        where, skip, take: pageSize, select: historicalQueueTurn,
         orderBy: [{ admittedAt: 'desc' }, { id: 'desc' }],
       }) : [];
       return { rows, total };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return res.json({ success: true, data: rows.map(turn => responseTurn(turn, redacted)),
+    const history = rows.map(({ physicalExit, manualOutageExit, ...turn }) => ({
+      turn,
+      loadingId: turn.status === 'EXIT_RECORDED' ? physicalExit?.allocationRevision.loadingId ??
+        (manualOutageExit?.status === 'REGISTERED' ? manualOutageExit.allocationRevision.loadingId : undefined) : undefined,
+    }));
+    const invoices = await readGuardSepidarInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
+      redacted ? [] : history.flatMap(({ loadingId }) => loadingId ?? []));
+    const data = history.map(({ turn, loadingId }) => {
+      const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
+      return { ...responseTurn(turn, redacted), ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
+    });
+    return res.json({ success: true, data,
       capabilities, pagination: { page, pageSize, total } });
   } catch (error) {
     console.error('Canonical Guard queue list error:', error);

@@ -8,7 +8,8 @@ import * as XLSX from 'xlsx';
 import { body, validationResult } from 'express-validator';
 import { AttendanceIntervalStatus, AttendanceStatus, AttendanceWorkScheduleStatus, ExceptionStatus, ExceptionType, LogisticsDriverRequestStatus, Prisma, PrismaClient, SecurityDriverQueueTurnStatus, SecurityPatrolStatus, SecurityShiftCoverageStatus, SecurityShiftLogStatus, SecurityShiftPlanStatus, SecurityShiftSessionStatus, SecurityVehiclePairPhotoCategory, SecurityVehiclePlateKind } from '@prisma/client';
 import { protect, authorize, AuthRequest } from '../middleware/auth';
-import { requireWorkspaceAccess, WORKSPACES, WORKSPACE_PERMISSIONS } from '../middleware/workspace';
+import { requireWorkspaceAccess, WORKSPACES, WORKSPACE_PERMISSIONS, WorkspaceRequest } from '../middleware/workspace';
+import { randomUUID } from 'node:crypto';
 import { requireFeatureAccess, FEATURE_PERMISSIONS, FEATURES } from '../middleware/feature';
 import { generatePdfFromHtml } from '../utils/pdf';
 import { downloadAndRemoveDocumentPdf } from '../services/documentPdfDownload';
@@ -28,6 +29,7 @@ import { personnelSearchWhere } from '../services/hrPersonnelBoundary';
 import { completeGuardInboundMovement, GuardInboundMovementConflictError, guardInboundMovementInclude,
   GuardInboundMovementNotFoundError, GuardInboundMovementValidationError, presentGuardInboundMovement,
   recordGuardInboundMovement } from '../services/guardInboundMovement';
+import { readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import canonicalGuardQueueRoutes from './canonical-guard-queue';
 import { attendanceDeviceManage, attendanceDeviceReview } from '../middleware/attendanceDeviceAccess';
 import { applyAttendanceCorrection } from '../services/attendanceCorrection';
@@ -850,7 +852,7 @@ router.get('/vehicle-movements/ready-exit', protect, securityView, async (_req: 
 
 // @desc    List vehicle movements
 // @route   GET /api/security/vehicle-movements
-router.get('/vehicle-movements', protect, securityView, async (req: AuthRequest, res: Response) => {
+router.get('/vehicle-movements', protect, securityView, async (req: WorkspaceRequest, res: Response) => {
   try {
     const where: any = {};
     if (req.query.direction) where.direction = String(req.query.direction);
@@ -863,7 +865,19 @@ router.get('/vehicle-movements', protect, securityView, async (req: AuthRequest,
       orderBy: { occurredAt: 'desc' },
       take: Number(req.query.limit || 100)
     });
-    res.json({ success: true, data: movements.map(presentGuardInboundMovement) });
+    const history = movements.map(movement => ({
+      movement: presentGuardInboundMovement(movement),
+      loadingId: movement.direction === 'OUTBOUND' &&
+        (movement.purpose === 'SALES_EXIT' || movement.purpose === 'CUSTOMER_PERSONAL_CAR_EXIT') &&
+        (movement.status === 'EXITED' || movement.status === 'EXIT_VOIDED') ? movement.loadingId : null,
+    }));
+    const invoices = await readGuardSepidarInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
+      req.workspacePermission === WORKSPACE_PERMISSIONS.VIEW ? [] : history.flatMap(({ loadingId }) => loadingId ?? []));
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ success: true, data: history.map(({ movement, loadingId }) => {
+      const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
+      return { ...movement, ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
+    }) });
   } catch (error) {
     console.error('Vehicle movements list error:', error);
     res.status(500).json({ success: false, error: 'Server error' });

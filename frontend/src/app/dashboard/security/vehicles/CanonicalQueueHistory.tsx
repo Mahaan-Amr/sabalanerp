@@ -15,6 +15,7 @@ import {
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { createSecurityAPI } from "@/lib/api";
+import GuardSepidarInvoiceNumbers from "./GuardSepidarInvoiceNumbers";
 
 export const canonicalQueueStatusLabel: Record<string, string> = {
   WAITING_AT_GATE: "در انتظار گیت",
@@ -51,6 +52,7 @@ type HistoryTurn = {
   status: string;
   admittedAt: string;
   driverSource: string;
+  sepidarInvoiceNumbers?: string[];
   projectReturnStatus?: "CANCELLED_WITHOUT_DELIVERY" | "RECEIVED" | "AWAITING_RECEIPT" | null;
   projectReturnReleasedAt?: string | null;
   admissionSnapshot: {
@@ -144,6 +146,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
                 <div className="min-w-0 break-words">
                   <p className="text-sm sds-text-primary">{turnLabel(turn)}</p>
                   <p className="mt-1 text-xs sds-text-muted">پذیرش {formatTime(turn.admittedAt)}</p>
+                  <GuardSepidarInvoiceNumbers numbers={turn.sepidarInvoiceNumbers} />
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {turn.projectReturnStatus === "CANCELLED_WITHOUT_DELIVERY" && <ErpBadge tone="neutral">مرجوعی لغو شد</ErpBadge>}

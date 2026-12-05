@@ -247,15 +247,21 @@ test('Guard reads historical pages and visit evidence only on demand and restore
       const currentPage = url.searchParams.get('page') || '';
       historyPages.push(currentPage);
       return route.fulfill({ json: { success: true,
-        data: [currentPage === '2' ? visit('old-visit', 'سابقه دوم', 'VOIDED') : visit('recent-visit', 'سابقه اول', 'EXIT_RECORDED')],
+        data: [currentPage === '2' ? visit('old-visit', 'سابقه دوم', 'VOIDED') : {
+          ...visit('recent-visit', 'سابقه اول', 'EXIT_RECORDED'), sepidarInvoiceNumbers: ['001234', '56789'],
+        }],
         pagination: { page: Number(currentPage), pageSize: 10, total: 11 },
       } });
     }
     return route.fulfill({ json: { success: true, data: [visit('active-visit', 'حاضر', 'WAITING_AT_GATE')] } });
   });
   await page.route('**/api/security/{driver-queue,vehicle-pairs,vehicle-movements}**', route => {
-    secondaryReads.push(new URL(route.request().url()).pathname);
-    return route.fulfill({ json: { success: true, data: [] } });
+    const path = new URL(route.request().url()).pathname;
+    secondaryReads.push(path);
+    return route.fulfill({ json: { success: true, data: path.endsWith('/vehicle-movements') ? [{
+      id: 'legacy-exit', movementNumber: 'LEGACY-001', purpose: 'SALES_EXIT', direction: 'OUTBOUND', status: 'EXITED',
+      sepidarInvoiceNumbers: ['006543'],
+    }] : [] } });
   });
   await page.route('**/api/security/exit-desk/authorizations**', route =>
     route.fulfill({ json: { success: true, data: [] } }));
@@ -272,11 +278,15 @@ test('Guard reads historical pages and visit evidence only on demand and restore
 
   await workspace.getByRole('button', { name: 'سوابق تردد', exact: true }).click();
   await expect(workspace.getByText(/راننده سابقه اول/)).toBeVisible();
+  await expect(workspace.getByText('001234', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('56789', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('006543', { exact: true })).toBeVisible();
   expect(historyPages).toEqual(['1']);
   expect(eventTurns).toEqual([]);
 
   await workspace.getByRole('button', { name: 'بعدی', exact: true }).click();
   await expect(workspace.getByText(/راننده سابقه دوم/)).toBeVisible();
+  await expect(workspace.getByText('001234', { exact: true })).toHaveCount(0);
   const openEvents = workspace.getByRole('button', { name: 'رویدادهای نوبت', exact: true });
   await openEvents.click();
   const dialog = page.getByRole('dialog', { name: 'رویدادهای نوبت' });

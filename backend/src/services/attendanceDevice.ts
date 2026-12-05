@@ -6,6 +6,7 @@ import { calculateDelayMinutes, calculateScheduledOvertime, loadApplicableWorkSc
 import { parseSecurityBusinessDate, securityDateKeyFromInstant, securityNowTime } from '../utils/securityBusinessDate';
 
 type DB = Prisma.TransactionClient;
+const CLOCK_WINDOW_MS = 120000;
 export class AttendanceDeviceError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
@@ -50,7 +51,7 @@ export async function recordDeviceClockSample(db: DB, terminalId: string, actorI
   if (value == null) return;
   const sample = value as { offsetMs: number; uncertaintyMs: number; measuredAt: string };
   const measuredAt = new Date(sample.measuredAt);
-  if (!Number.isFinite(sample.offsetMs) || Math.abs(sample.offsetMs) > 300000 || !Number.isFinite(sample.uncertaintyMs) || sample.uncertaintyMs < 0 || sample.uncertaintyMs > 15000 || !Number.isFinite(measuredAt.getTime()) || Math.abs(now.getTime() - measuredAt.getTime()) > 120000) {
+  if (!Number.isFinite(sample.offsetMs) || Math.abs(sample.offsetMs) > 300000 || !Number.isFinite(sample.uncertaintyMs) || sample.uncertaintyMs < 0 || sample.uncertaintyMs > 15000 || !Number.isFinite(measuredAt.getTime()) || Math.abs(now.getTime() - measuredAt.getTime()) > CLOCK_WINDOW_MS) {
     throw new AttendanceDeviceError('نمونه اختلاف ساعت معتبر یا تازه نیست.');
   }
   const latest = await db.attendanceDeviceAudit.findFirst({ where: { terminalId, action: 'CLOCK_MEASURED' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
@@ -119,6 +120,7 @@ async function applyMovement(db: DB, punchId: string, personnelId: string, direc
 }
 
 type ClockEvidence = { offsetMs: number; uncertaintyMs: number; measuredAt: string };
+const BACKLOG_TIME_BASIS = 'DEVICE_TIME_AFTER_DELAY';
 type PunchAcknowledgement = Pick<AttendancePunch, 'eventKey' | 'status'>;
 
 // Always called inside a serializable transaction holding lockAttendance.
@@ -139,15 +141,23 @@ export async function ingestPunches(db: DB, terminal: AttendanceTerminal, inputs
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
   const evidence = (clock ? clock.evidence : null) as ClockEvidence | null;
+  const measuredAt = evidence ? Date.parse(evidence.measuredAt) : NaN;
+  const receiptTime = now.getTime();
+  const currentClock = evidence
+    && Number.isFinite(evidence.offsetMs) && Math.abs(evidence.offsetMs) <= 300000
+    && Number.isFinite(evidence.uncertaintyMs) && evidence.uncertaintyMs >= 0 && evidence.uncertaintyMs <= 15000
+    && Math.abs(receiptTime - measuredAt) <= CLOCK_WINDOW_MS
+    ? evidence : null;
+  const backlogCutoff = Math.min(measuredAt, receiptTime) - CLOCK_WINDOW_MS;
   const timed = newPunches.map(({ input, at: rawAt, key }) => {
-    const estimate = evidence ? new Date(rawAt.getTime() + evidence.offsetMs) : null;
-    const clockValid = Boolean(estimate && Number.isFinite(estimate.getTime()) && evidence
-      && Number.isFinite(evidence.offsetMs) && Math.abs(evidence.offsetMs) <= 300000
-      && Number.isFinite(evidence.uncertaintyMs) && evidence.uncertaintyMs >= 0 && evidence.uncertaintyMs <= 15000
-      && Math.abs(now.getTime() - Date.parse(evidence.measuredAt)) <= 120000
-      && Math.abs(estimate.getTime() - Date.parse(evidence.measuredAt)) <= 120000
-      && estimate.getTime() <= now.getTime() + 15000);
-    return { input, rawAt, key, at: clockValid ? estimate! : rawAt, clockValid };
+    const estimate = currentClock ? rawAt.getTime() + currentClock.offsetMs : NaN;
+    const correctedAt = Math.abs(estimate - measuredAt) <= CLOCK_WINDOW_MS && estimate <= receiptTime + 15000
+      ? new Date(estimate) : null;
+    // The receipt sample establishes a delay, but cannot calibrate the clock at the old scan.
+    // Keep raw backlog times before the range of corrected live times.
+    const delayed = currentClock && Math.max(rawAt.getTime(), estimate) < backlogCutoff;
+    const clockEvidence = correctedAt ? currentClock! : delayed ? { ...currentClock, timeBasis: BACKLOG_TIME_BASIS } : undefined;
+    return { input, rawAt, key, at: correctedAt ?? rawAt, correctedAt, clockEvidence };
   });
   const earliest = new Date(Math.min(...timed.map(punch => punch.at.getTime())));
   const latest = new Date(Math.max(...timed.map(punch => punch.at.getTime())));
@@ -176,14 +186,14 @@ export async function ingestPunches(db: DB, terminal: AttendanceTerminal, inputs
     pending = [];
   };
 
-  for (const { input, rawAt, at, key, clockValid } of timed) {
+  for (const { input, rawAt, at, key, correctedAt, clockEvidence } of timed) {
     if (accepted.has(key)) continue;
     const mapping = mappingByCode.get(input.deviceCode)?.find(row =>
       row.effectiveFrom <= at && (!row.effectiveTo || row.effectiveTo > at));
     const period = periods.find(row => row.startsAt <= at && (!row.endsAt || row.endsAt > at));
     const data = {
       terminalId: terminal.id, eventKey: key, deviceCode: input.deviceCode, occurredAt: rawAt,
-      correctedOccurredAt: clockValid ? at : null, clockEvidence: clockValid ? evidence! : undefined,
+      correctedOccurredAt: correctedAt, clockEvidence,
       receivedAt: now, verifyMode: input.verifyMode, inOutRaw: input.inOutRaw,
       personnelId: mapping?.personnelId, nameSnapshot: mapping?.nameSnapshot, mappingId: mapping?.id,
     };
@@ -192,7 +202,7 @@ export async function ingestPunches(db: DB, terminal: AttendanceTerminal, inputs
       : !terminal.activatedAt ? ['SHADOW', 'دریافت مقایسه‌ای؛ حضور عملیاتی تغییر نکرد']
       : at < terminal.activatedAt ? ['BEFORE_START', 'پیش از شروع ثبت خودکار']
       : terminal.mode !== 'ACTIVE' || period?.mode !== 'ACTIVE' ? ['REVIEW', 'دریافت مقایسه‌ای یا توقف عمدی؛ نیازمند بررسی']
-      : !clockValid ? ['REVIEW', 'اندازه‌گیری معتبر ساعت نزدیک اسکن موجود نیست؛ ساعت واقعی را بررسی کنید']
+      : !clockEvidence ? ['REVIEW', 'اندازه‌گیری معتبر ساعت نزدیک اسکن موجود نیست؛ ساعت واقعی را بررسی کنید']
       : null;
     if (decision) {
       const [status, reason] = decision;
@@ -237,9 +247,21 @@ async function applyActivePunch(
   if (candidate && !boundaries.some(b => b !== candidate && b.at.getTime() >= Math.min(at.getTime(), candidate.at.getTime()) && b.at.getTime() <= Math.max(at.getTime(), candidate.at.getTime()))) {
     return set('LINKED', 'شاهد دستگاه برای ثبت دستی؛ زمان دستی حفظ شد', { intervalId: candidate.interval.id, direction: candidate.direction });
   }
-  const previousRows = await db.$queryRaw<{ occurredAt: Date; correctedOccurredAt: Date | null }[]>`SELECT "occurredAt", "correctedOccurredAt" FROM attendance_punches WHERE "personnelId" = ${person.id} AND id <> ${punch.id} AND status IN ('APPLIED', 'CONFIRMED', 'LINKED') AND COALESCE("correctedOccurredAt", "occurredAt") <= ${at} ORDER BY COALESCE("correctedOccurredAt", "occurredAt") DESC LIMIT 1`;
-  const previous = previousRows[0];
-  if (previous && securityDateKeyFromInstant(previous.correctedOccurredAt || previous.occurredAt) === dayKey && at.getTime() - (previous.correctedOccurredAt || previous.occurredAt).getTime() <= 10000) return set('IGNORED', 'اسکن تکراری تا ۱۰ ثانیه؛ خودکار کنار گذاشته شد');
+  const [previous] = await db.$queryRaw<{ occurredAt: Date; correctedOccurredAt: Date | null; terminalId: string; timeBasis: string | null }[]>`
+    SELECT "occurredAt", "correctedOccurredAt", "terminalId", "clockEvidence"->>'timeBasis' AS "timeBasis"
+    FROM attendance_punches
+    WHERE "personnelId" = ${person.id} AND id <> ${punch.id}
+      AND status IN ('APPLIED', 'CONFIRMED', 'LINKED')
+      AND COALESCE("correctedOccurredAt", "occurredAt") <= ${at}
+    ORDER BY COALESCE("correctedOccurredAt", "occurredAt") DESC
+    LIMIT 1`;
+  if (previous) {
+    const previousAt = previous.correctedOccurredAt ?? previous.occurredAt;
+    const useSourceTimes = previous.terminalId === terminalId
+      && (previous.timeBasis === BACKLOG_TIME_BASIS || (punch.clockEvidence as { timeBasis?: string } | null)?.timeBasis === BACKLOG_TIME_BASIS);
+    const elapsed = useSourceTimes ? punch.occurredAt.getTime() - previous.occurredAt.getTime() : at.getTime() - previousAt.getTime();
+    if (securityDateKeyFromInstant(previousAt) === dayKey && elapsed >= 0 && elapsed <= 10000) return set('IGNORED', 'اسکن تکراری تا ۱۰ ثانیه؛ خودکار کنار گذاشته شد');
+  }
   if (await db.attendancePunch.findFirst({ where: { personnelId: person.id, id: { not: punch.id }, status: 'REVIEW', OR: [{ correctedOccurredAt: { gte: dayStart, lte: at } }, { correctedOccurredAt: null, occurredAt: { gte: dayStart, lte: at } }] } })) return set('REVIEW', 'تردد وابسته به ابهام قبلی');
   if (boundaries.some(b => b.at > at)) return set('REVIEW', 'رویداد دیررس؛ ترتیب یا ثبت دستی نیازمند بررسی');
   const priorOpen = rows.filter(i => !i.exitedAt && !i.exitUnknown && securityDateKeyFromInstant(i.enteredAt || i.observedInsideAt!) < dayKey);

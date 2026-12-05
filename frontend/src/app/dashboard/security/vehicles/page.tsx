@@ -44,6 +44,7 @@ import { projectReturnStatuses, type ProjectReturnStatus } from "@/features/ston
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
 import { useAuth } from "@/contexts/AuthContext";
 import CanonicalQueueHistory, { canonicalQueueStatusLabel } from "./CanonicalQueueHistory";
+import GuardSepidarInvoiceNumbers from "./GuardSepidarInvoiceNumbers";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import CompanyPlateFields from "@/features/dispatch-master-data/CompanyPlateFields";
 import {
@@ -1383,6 +1384,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                               ? `${movement.customer.firstName} ${movement.customer.lastName}`
                               : "تردد متفرقه"}
                         </p>
+                        <GuardSepidarInvoiceNumbers numbers={movement.sepidarInvoiceNumbers} />
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <ErpBadge

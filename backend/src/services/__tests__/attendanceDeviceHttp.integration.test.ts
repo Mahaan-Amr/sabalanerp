@@ -297,7 +297,8 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
     const backlogPerson = await prisma.personnel.create({ data: { firstName: 'Backlog', lastName: key } });
     backlogPersonnelId = backlogPerson.id;
     const observedAt = new Date();
-    const backlogStart = new Date(observedAt.getTime() - 110_000);
+    const previousDay = securityDateKeyFromInstant(new Date(observedAt.getTime() - 86_400_000));
+    const backlogStart = new Date(`${previousDay}T16:30:00+03:30`);
     const rosterDate = new Date(securityDateKeyFromInstant(backlogStart) + 'T00:00:00Z');
     await prisma.securityAttendanceRosterMembership.create({
       data: { personnelId: backlogPerson.id, effectiveFrom: rosterDate, createdBy: admin.id },
@@ -312,7 +313,7 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
     } });
     const mappedPath = `/connector/${second.id}/punches`;
     const mappedBody = {
-      readOk: true, clockSample: { offsetMs: 0, uncertaintyMs: 100, measuredAt: observedAt.toISOString() },
+      readOk: true, clockSample: { offsetMs: 67_000, uncertaintyMs: 2_200, measuredAt: observedAt.toISOString() },
       punches: Array.from({ length: 100 }, (_, index) => ({
         deviceCode: 'MAPPED-BACKLOG', occurredAt: new Date(backlogStart.getTime() + 1000 * (index + 1)).toISOString(),
         verifyMode: 1, inOutRaw: 255,
@@ -322,7 +323,16 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
     assert.equal(mappedResponse.status, 200);
     const mapped = (await mappedResponse.json() as { data: { accepted: { eventKey: string; status: string }[] } }).data.accepted;
     assert.equal(mapped.length, 100);
-    assert.ok(mapped.some(row => row.status === 'APPLIED'), 'the fixture takes the active movement path');
+    assert.equal(mapped.filter(row => row.status === 'APPLIED').length, 10);
+    assert.equal(mapped.filter(row => row.status === 'IGNORED').length, 90);
+    const intervals = await prisma.attendanceInterval.findMany({
+      where: { attendanceRecord: { personnelId: backlogPerson.id } }, orderBy: { enteredAt: 'asc' },
+    });
+    assert.equal(intervals.length, 5);
+    for (const [index, interval] of intervals.entries()) {
+      assert.equal(interval.enteredAt?.toISOString(), new Date(backlogStart.getTime() + (1 + 22 * index) * 1000).toISOString());
+      assert.equal(interval.exitedAt?.toISOString(), new Date(backlogStart.getTime() + (12 + 22 * index) * 1000).toISOString());
+    }
     assert.deepEqual((await (await call(mappedPath, mappedBody, second.token)).json() as { data: { accepted: unknown } }).data.accepted, mapped);
     assert.equal(await prisma.attendancePunch.count({ where: { terminalId: second.id, deviceCode: 'MAPPED-BACKLOG' } }), 100);
 

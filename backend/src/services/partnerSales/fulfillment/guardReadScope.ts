@@ -13,6 +13,35 @@ const eventLoadingId = (event: GuardDriverQueueEvent) => {
   return typeof payload?.loadingId === 'string' ? payload.loadingId : null;
 };
 
+export async function readGuardSepidarInvoiceNumbers(database: PrismaClient, actor: PartnerLoadingActor,
+  loadingIds: readonly string[]) {
+  const numbersByLoading = new Map<string, string[]>();
+  if (!loadingIds.length) return numbersByLoading;
+
+  return readPartnerSnapshot(database, async tx => {
+    const loadings = await tx.logisticsLoading.findMany({
+      where: { id: { in: [...new Set(loadingIds)] }, sepidarInvoices: { some: {} } },
+      select: { id: true, sourceKind: true, partnerCaseId: true,
+        sepidarInvoices: { select: { number: true }, orderBy: { number: 'asc' } } },
+      orderBy: [{ partnerCaseId: 'asc' }, { id: 'asc' }],
+    });
+    const caseAccess = new Map<string, boolean>();
+    const visible = new Map<string, string[]>();
+    for (const loading of loadings) {
+      if (loading.sourceKind === 'PARTNER_CASE') {
+        const caseId = loading.partnerCaseId;
+        if (!caseId) continue;
+        if (!caseAccess.has(caseId)) {
+          caseAccess.set(caseId, (await authorizePartnerLoading(tx, actor, caseId, 'GUARD_READ')).ok);
+        }
+        if (!caseAccess.get(caseId)) continue;
+      }
+      visible.set(loading.id, loading.sepidarInvoices.map(invoice => invoice.number));
+    }
+    return visible;
+  });
+}
+
 /** Current Case authority governs retained audit text, even after release
  * cleared the turn's live loading reference. */
 export function readGuardQueueTurnEvidence(database: PrismaClient, actor: PartnerLoadingActor,

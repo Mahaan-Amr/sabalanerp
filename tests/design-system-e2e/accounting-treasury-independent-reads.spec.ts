@@ -31,7 +31,7 @@ test('a linked receipt cheque shows its blocker before an operator can enter a s
   await page.route(`${treasuryApi}/bank-lines?*`, route => route.fulfill({ json: { success: true, data: { bankLines: [], bankLinePage: 1 } } }));
   await page.route('**/api/accounting/ledger/context', route => route.fulfill({ json: { success: true, data: { configured: true } } }));
 
-  const blocker = page.getByText('رویداد این چک را از پرونده مالی مشتری ثبت کنید.', { exact: true });
+  const blocker = page.getByText('ثبت رویداد برای چک متصل به دریافت مشتری در حال حاضر در دسترس نیست.', { exact: true });
   const eventForm = page.getByText('رویداد چک', { exact: true });
   const submitEvent = page.getByRole('button', { name: 'ثبت رویداد', exact: true });
   await page.goto(`${treasuryUrl}?checkId=${linkedCheck.id}`);

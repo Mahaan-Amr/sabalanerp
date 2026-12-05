@@ -19,6 +19,9 @@ const context = {
     { id: 'financial', titlePersian: 'حساب شرکت', currency: 'IRR', kind: 'BANK', activeFrom: openSince, activeTo: null },
     { id: 'cashbox', titlePersian: 'صندوق شرکت', currency: 'IRR', kind: 'CASH', activeFrom: openSince, activeTo: null },
   ],
+  bankFinancialAccounts: [
+    { id: 'financial', titlePersian: 'حساب شرکت', currency: 'IRR', kind: 'BANK', activeFrom: openSince, activeTo: null },
+  ],
   suppliers: [{ id: 'supplier', displayName: 'تأمین‌کننده آزمون' }], supplierOpenItems: [{ id: 'supplier-debt', supplierPartyId: 'supplier', invoiceNumber: 'S-1', remainingRials: '200' }],
 };
 const debt = { id: 'debt', kind: 'RECEIVABLE', sourceKind: 'DEBIT', invoiceNumber: 'بدهی آزمون', contractId: null, originalRials: '150', remainingRials: '150', dueAt: '2026-10-01', postedAt: '2026-10-01', ledgerVoucherId: 'v-debt', agingDays: 0 };

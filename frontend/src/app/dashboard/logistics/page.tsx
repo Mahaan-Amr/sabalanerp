@@ -63,7 +63,8 @@ export default function LogisticsDashboardPage() {
               {recent.map((row: any) => {
                 const href = `/dashboard/logistics/loadings/${row.id}`;
                 const canEdit = row.status === 'DRAFT' && availability.EDIT_LOADING?.enabled === true;
-                const finalizationPrerequisite = loadingFinalizationPrerequisite(row, availability.FINALIZE_LOADING?.enabled === true);
+                const finalizationPrerequisite = loadingFinalizationPrerequisite(row);
+                const canFinalize = availability.FINALIZE_LOADING?.enabled === true && finalizationPrerequisite === 'CANONICAL_ALLOCATION_PRESENT';
                 return <tr key={row.id} className="flex flex-wrap items-center gap-y-2 p-3 sm:table-row sm:p-0">
                   <td className="w-full min-w-0 sm:w-auto sm:px-4 sm:py-4">
                     <ErpButton label={dispatchCaseReference(row.loadingNumber)} href={href} variant="ghost" className="max-w-full whitespace-normal text-right" />
@@ -79,7 +80,7 @@ export default function LogisticsDashboardPage() {
                     <div className="flex w-full items-center justify-between gap-3">
                       <ErpButton label={canEdit ? 'ادامه' : 'مشاهده'} href={canEdit ? `/dashboard/logistics/loadings/new?draftId=${row.id}` : href} variant="soft" />
                       <ErpActionMenu portal label={`اقدامات ${dispatchCaseReference(row.loadingNumber)}`} actions={[
-                        ...(finalizationPrerequisite === 'CANONICAL_ALLOCATION_PRESENT' ? [{ label: 'نهایی‌سازی', icon: FaCheck, tone: 'success' as const, href: `${href}?action=finalize` }] : []),
+                        ...(canFinalize ? [{ label: 'نهایی‌سازی', icon: FaCheck, tone: 'success' as const, href: `${href}?action=finalize` }] : []),
                         ...(row.status !== 'CANCELLED' && availability.CANCEL_LOADING?.enabled === true ? [{ label: 'لغو بارگیری', icon: FaBan, tone: 'danger' as const, href: `${href}?action=cancel` }] : []),
                         ...(canEdit ? [{ label: 'حذف پیش‌نویس', icon: FaTrash, tone: 'danger' as const, href: `${href}?action=delete` }] : []),
                       ]} />

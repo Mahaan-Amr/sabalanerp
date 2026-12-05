@@ -69,8 +69,8 @@ export default function LogisticsLoadingsPage() {
   const [actionAvailability, setActionAvailability] = useState<any>({});
   const mutationLock = useRef(false);
   const may = (action: string) => actionAvailability[action]?.enabled === true;
-  const canFinalize = (row: any) => loadingFinalizationPrerequisite(row, may("FINALIZE_LOADING")) === "CANONICAL_ALLOCATION_PRESENT";
-  const needsAllocation = (row: any) => loadingFinalizationPrerequisite(row, may("FINALIZE_LOADING")) === "CANONICAL_ALLOCATION_REQUIRED";
+  const canFinalize = (row: any) => may("FINALIZE_LOADING") && loadingFinalizationPrerequisite(row) === "CANONICAL_ALLOCATION_PRESENT";
+  const needsAllocation = (row: any) => loadingFinalizationPrerequisite(row) === "CANONICAL_ALLOCATION_REQUIRED";
   const canDelete = (row: any) => row.sourceKind !== "PARTNER_CASE" && may("EDIT_LOADING") && row.status === "DRAFT";
   const canCancel = (row: any) =>
     row.sourceKind !== "PARTNER_CASE" && may("CANCEL_LOADING") && row.status !== "CANCELLED";

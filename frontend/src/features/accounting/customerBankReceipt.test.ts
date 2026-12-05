@@ -8,20 +8,28 @@ test('bank receipt records exact rials with the configured active bank accounts 
   const account = { id: 'bank-ledger', code: 'test', titlePersian: 'Bank ledger', partyRequirement: 'FORBIDDEN',
     financialAccountRequirement: 'REQUIRED', statementRole: 'ASSET', normalSide: 'DEBIT', effectiveFrom: starts, effectiveTo: null, dimensionRules: [] };
   const bank = { id: 'bank', titlePersian: 'Bank', currency: 'IRR', kind: 'BANK', activeFrom: starts, activeTo: null };
+  const historicalBank = { ...bank, id: 'historical-bank', activeTo: '2026-01-15' };
   const context: CustomerFinanceContext = {
     sourceShareWrites: { status: 'CLOSED', message: 'Unavailable' }, periods: [],
     rules: [{ id: 'rule', code: 'test', version: 1, effectiveFrom: starts, effectiveTo: null, bankClearingAccountId: 'bank-ledger', receivableAccountId: 'receivable', customerAdvanceAccountId: 'advance' }],
     accounts: [account, { ...account, id: 'other-ledger' }],
-    financialAccounts: [bank, { ...bank, id: 'cashbox', kind: 'CASH' }, { ...bank, id: 'foreign-bank', currency: 'USD' },
-      { ...bank, id: 'future-bank', activeFrom: '2026-02-01' }, { ...bank, id: 'inactive-bank', activeTo: '2026-01-01' }],
+    financialAccounts: [bank],
+    bankFinancialAccounts: [bank, historicalBank, { ...bank, id: 'cashbox', kind: 'CASH' },
+      { ...bank, id: 'foreign-bank', currency: 'USD' }, { ...bank, id: 'future-bank', activeFrom: '2026-02-01' },
+      { ...bank, id: 'inactive-bank', activeTo: '2026-01-01' }],
   };
   const options = bankReceiptOptions(context, '2026-01-15', 'rule');
-  assert.deepEqual(options.financialAccounts.map(row => row.id), ['bank']);
+  assert.deepEqual(options.financialAccounts.map(row => row.id), ['bank', 'historical-bank']);
+  assert.deepEqual(bankReceiptOptions(context, '2026-01-16', 'rule').financialAccounts.map(row => row.id), ['bank']);
   assert.deepEqual(options.ledgerAccounts.map(row => row.id), ['bank-ledger']);
   assert.deepEqual(bankReceiptPayload(options, '۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۳', 'bank', 'bank-ledger'),
     { amountRials: '9007199254740993', financialAccountId: 'bank', bankLedgerId: 'bank-ledger' });
+  assert.deepEqual(bankReceiptPayload(options, '۱۰۰', historicalBank.id, 'bank-ledger'),
+    { amountRials: '100', financialAccountId: historicalBank.id, bankLedgerId: 'bank-ledger' });
   assert.throws(() => bankReceiptPayload(options, '۱۰۰', 'cashbox', 'bank-ledger'), /حساب بانکی/);
   assert.throws(() => bankReceiptPayload(options, '۰', 'bank', 'bank-ledger'), /بیشتر از صفر/);
   const requiresExtraDetail = { ...context, accounts: [{ ...account, dimensionRules: [{ id: 'required' }] }] };
   assert.deepEqual(bankReceiptOptions(requiresExtraDetail, '2026-01-15', 'rule').ledgerAccounts, []);
+  const staleContext = { ...context, accounts: [{ ...account, dimensionRules: undefined }] };
+  assert.deepEqual(bankReceiptOptions(staleContext, '2026-01-15', 'rule').ledgerAccounts, []);
 });

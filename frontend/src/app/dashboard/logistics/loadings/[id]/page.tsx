@@ -172,8 +172,8 @@ export default function LoadingDetailPage() {
     }
   };
 
-  const finalizationPrerequisite = loadingFinalizationPrerequisite(loading, actionAvailability.FINALIZE_LOADING?.enabled === true);
-  const canFinalize = finalizationPrerequisite === "CANONICAL_ALLOCATION_PRESENT";
+  const finalizationPrerequisite = loadingFinalizationPrerequisite(loading);
+  const canFinalize = actionAvailability.FINALIZE_LOADING?.enabled === true && finalizationPrerequisite === "CANONICAL_ALLOCATION_PRESENT";
 
   useEffect(() => {
     if (isLoading || !loading || requestedActionHandled.current) return;

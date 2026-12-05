@@ -1848,7 +1848,7 @@ export default function TreasuryControlPage() {
                     </div>
                   </div>
                 {row.standaloneEventBlocker === "CHECK_COORDINATED_COMMAND_REQUIRED" && (
-                  <ErpInlineState kind="permission" className="mt-3" title="رویداد این چک را از پرونده مالی مشتری ثبت کنید." />
+                  <ErpInlineState kind="stale" className="mt-3" title="ثبت رویداد برای چک متصل به دریافت مشتری در حال حاضر در دسترس نیست." />
                 )}
                 {actionFeedback?.scope === ("treasury-10" + String(row.id)) && <ErpInlineState kind={actionFeedback.kind} title={actionFeedback.title} />}
 </ErpCard>

@@ -23,10 +23,10 @@ export function bankReceiptOptions(context: CustomerFinanceContext | undefined, 
     new Date(from).getTime() <= operationAt && (!to || operationAt <= new Date(to).getTime());
   const bankClearingAccountId = context?.rules.find(rule => rule.id === postingRuleId)?.bankClearingAccountId;
   return {
-    financialAccounts: context?.financialAccounts.filter(row => row.kind === 'BANK' && row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)) ?? [],
+    financialAccounts: context?.bankFinancialAccounts?.filter(row => row.kind === 'BANK' && row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)) ?? [],
     ledgerAccounts: context?.accounts.filter(row => row.id === bankClearingAccountId && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT'
       && row.financialAccountRequirement === 'REQUIRED' && row.partyRequirement !== 'REQUIRED'
-      && row.dimensionRules.length === 0 && effective(row.effectiveFrom, row.effectiveTo)) ?? [],
+      && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)) ?? [],
   };
 }
 

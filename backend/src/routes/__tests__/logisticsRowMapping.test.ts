@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Prisma } from '@prisma/client';
 import router from '../logistics';
+import { shipmentQuantityEvidenceIntegrityHash } from '../../services/shipmentQuantityProjectionStore';
+import type { ShipmentQuantityEvidence } from '../../services/shipmentQuantityProjection';
 import { prisma } from '../../lib/prisma';
 
 // Invoke the real route handler with an isolated persistence boundary. Access
 // middleware is outside this regression: no application database is contacted.
+const persisted = (source: Omit<ShipmentQuantityEvidence, 'integrityHash'>) => ({
+  ...source, effectiveAt: new Date(source.effectiveAt), recordedAt: new Date(source.recordedAt),
+  integrityHash: shipmentQuantityEvidenceIntegrityHash({ ...source, integrityHash: '' }),
+});
+
 const invoke = async (method: string, path: string, body: any = {}) => {
   const route = (router as any).stack.find((entry: any) => entry.route?.path === path && entry.route.methods[method]).route;
   let status = 200;
@@ -28,7 +35,7 @@ test('same-product rows keep their dimensions, balances and loading amounts acro
   const narrow = { rowId: 'row-40', productId: product.id, width: 40, length: 3, quantity: 2, productType: 'longitudinal' };
   const wide = { rowId: 'row-60', productId: product.id, width: 60, length: 3, quantity: 3, productType: 'longitudinal' };
   const contract: any = { id: 'contract', contractNumber: 'test-contract', customerId: 'customer',
-    status: 'SIGNED', isInactive: false, contractData: { products: [narrow, wide] } };
+    status: 'SIGNED', isInactive: false, contractData: { products: [narrow, wide] }, logisticsLoadingLines: [] };
   const item = (id: string, row: typeof narrow) => ({ id, contractId: contract.id, productId: product.id,
     productRowId: row.rowId, productType: row.productType, quantity: new Prisma.Decimal(row.quantity),
     createdAt: new Date('2026-01-01T00:00:00Z'), product, contract });
@@ -39,13 +46,23 @@ test('same-product rows keep their dimensions, balances and loading amounts acro
 
   stub(prisma.projectAddress, 'findUnique', async () => ({ id: 'project', customerId: 'customer', customer: {} }));
   stub(prisma.salesContract, 'findMany', async () => [contract]);
-  stub(prisma.accountingFinancialRecord, 'findMany', async () => [{ contractId: contract.id,
+  const at = '2026-01-01T00:00:00.000Z';
+  stub(prisma.shipmentQuantityEvidence, 'findMany', async () => [narrowItem, wideItem].map(row => persisted({
+    id: row.id, contractId: contract.id, contractItemId: row.id, productRowId: row.productRowId, unit: 'meter',
+    kind: 'CONTRACTED_SET', quantity: row === narrowItem ? '6.000' : '9.000', effectiveAt: at, recordedAt: at,
+    sourceType: 'FINANCIALLY_APPROVED_CONTRACT_QUANTITY_VERSION', sourceId: row.id, sourceVersion: 1, metadata: {},
+  })));
+  stub(prisma.shipmentQuantityProjection, 'findMany', async () => []);
+  stub(prisma.contractApprovedPricingVersion, 'findMany', async () => []);
+  stub(prisma.accountingFinancialRecord, 'findMany', async () => [{ contractId: contract.id, financiallyApprovedAt: new Date(at),
     amount: new Prisma.Decimal(1), sepidarAmount: new Prisma.Decimal(1), systemInvoiceNumber: 'test', systemInvoiceDate: new Date() }]);
   stub(prisma.accountingFinancialRecord, 'findFirst', async () => ({ id: 'approval' }));
   stub(prisma.logisticsLoadingLine, 'findMany', async () => []);
   stub(prisma.logisticsLoadingCorrection, 'findMany', async () => []);
   stub(prisma.contractItem, 'findUnique', async ({ where }: any) => [narrowItem, wideItem].find(row => row.id === where.id));
   stub(prisma.logisticsLoading, 'findUnique', async () => loading);
+  stub(prisma.crossWorkspaceDuty, 'findFirst', async () => null);
+
   const tx = {
     $queryRaw: async () => [], salesContract: prisma.salesContract, accountingFinancialRecord: prisma.accountingFinancialRecord,
     logisticsLoadingDriverAssignment: { findMany: async () => [] },
@@ -62,6 +79,7 @@ test('same-product rows keep their dimensions, balances and loading amounts acro
     const sources = remaining.result.data.groups.flatMap((group: any) => group.sources);
     for (const [id, width, meters] of [['item-40', 40, 6], ['item-60', 60, 9]]) {
       const source = sources.find((row: any) => row.contractItemId === id);
+      assert.ok(source, `missing source ${id}`);
       assert.equal(source.productSnapshot.width, width, `${id} must keep its own width`);
       assert.equal(source.remainingQuantity, meters, `${id} must keep its own balance`);
     }

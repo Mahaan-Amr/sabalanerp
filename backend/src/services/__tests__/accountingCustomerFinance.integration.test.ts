@@ -385,7 +385,7 @@ test('a grouped receipt and independent credit plan preserves exact one-rial sha
   } finally { await f.close(); }
 });
 
-test('zero-transfer opening keeps reviewed history and later attribution never reposts; stale confirmations and closed periods reject', { skip: !url, timeout: 240_000 }, async () => {
+test('zero-transfer opening keeps reviewed history and rejects attribution while source shares are closed', { skip: !url, timeout: 240_000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const id = await f.customer();
@@ -402,9 +402,7 @@ test('zero-transfer opening keeps reviewed history and later attribution never r
     assert.deepEqual(await recordCustomerAccountOperation(f.db, id, command), saved);
     const reviewed = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     const attribution = { lineKey: 'unattributed', expectedSequence: 0, expectedSnapshotHash: reviewed.openingSnapshotHash!, reason: 'تطبیق مستند فاقد قرارداد', reference: 'نامه تطبیق', confirmed: true, idempotencyKey: randomUUID(), actor: f.actor };
-    const attributed = await attributeCustomerOpening(f.db, id, attribution);
-    assert.deepEqual(await attributeCustomerOpening(f.db, id, attribution), attributed);
-    await assert.rejects(attributeCustomerOpening(f.db, id, { ...attribution, idempotencyKey: randomUUID() }), /انتساب این قلم تغییر/);
+    await assert.rejects(attributeCustomerOpening(f.db, id, attribution), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
     assert.equal(await f.db.accountingLedgerVoucher.count(), vouchers);
     assert.equal((await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id })).netBalanceRials, 30n);
     await f.db.accountingPostingPeriod.update({ where: { id: f.common.periodId }, data: { status: 'HARD_CLOSED' } });

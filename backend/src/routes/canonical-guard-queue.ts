@@ -118,6 +118,20 @@ const historicalQueueTurn = {
   manualOutageExit: { select: { allocationRevision: exitAllocation, status: true } },
 } satisfies Prisma.GuardDriverQueueTurnSelect;
 
+const historicalDriverContacts = {
+  externalDriver: { select: { phone: true } },
+  internalDriver: { select: { personnel: { select: {
+    biometricEnrollments: { where: { status: 'ACTIVE' }, select: { confirmationPhone: true }, take: 1 },
+  } } } },
+} satisfies Prisma.GuardDriverQueueTurnSelect;
+
+function admittedDriverPhone(snapshot: Prisma.JsonValue) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
+  const driver = snapshot.driver;
+  if (!driver || typeof driver !== 'object' || Array.isArray(driver)) return null;
+  return typeof driver.phone === 'string' ? driver.phone.trim() || null : null;
+}
+
 function readPageNumber(value: unknown, fallback: number) {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
@@ -150,21 +164,24 @@ router.get('/canonical-driver-queue', protect, guardView, async (req: WorkspaceR
     const { rows, total } = await prisma.$transaction(async tx => {
       const total = await tx.guardDriverQueueTurn.count({ where });
       const rows = skip < total ? await tx.guardDriverQueueTurn.findMany({
-        where, skip, take: pageSize, select: historicalQueueTurn,
+        where, skip, take: pageSize, select: { ...historicalQueueTurn, ...historicalDriverContacts },
         orderBy: [{ admittedAt: 'desc' }, { id: 'desc' }],
       }) : [];
       return { rows, total };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    const history = rows.map(({ physicalExit, manualOutageExit, ...turn }) => ({
+    const history = rows.map(({ physicalExit, manualOutageExit, externalDriver, internalDriver, ...turn }) => ({
       turn,
+      driverPhone: redacted ? undefined : admittedDriverPhone(turn.admissionSnapshot)
+        ?? (externalDriver?.phone.trim() || internalDriver?.personnel.biometricEnrollments[0]?.confirmationPhone.trim() || null),
       loadingId: turn.status === 'EXIT_RECORDED' ? physicalExit?.allocationRevision.loadingId ??
         (manualOutageExit?.status === 'REGISTERED' ? manualOutageExit.allocationRevision.loadingId : undefined) : undefined,
     }));
     const invoices = await readGuardSepidarInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
       redacted ? [] : history.flatMap(({ loadingId }) => loadingId ?? []));
-    const data = history.map(({ turn, loadingId }) => {
+    const data = history.map(({ turn, loadingId, driverPhone }) => {
       const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
-      return { ...responseTurn(turn, redacted), ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
+      return { ...responseTurn(turn, redacted), ...(driverPhone !== undefined && { driverPhone }),
+        ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
     });
     return res.json({ success: true, data,
       capabilities, pagination: { page, pageSize, total } });

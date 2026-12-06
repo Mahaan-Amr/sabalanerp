@@ -16,6 +16,7 @@ import {
 } from "@/components/erp";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import { normalizeDigits } from "@/lib/numberFormat";
+import { buyerConfirmationPresentation } from "./buyerConfirmationPresentation";
 
 type Invoice = {
   id: string;
@@ -42,12 +43,6 @@ type ReadModel = {
   invoices: Invoice[];
 };
 type RecoveryRequest = { waybillId: string; invoiceId: string; reason: string };
-const buyerConfirmationLabel = (confirmation: NonNullable<Invoice['buyerConfirmation']>) => {
-  if (confirmation.decidedAt) return confirmation.discrepancy ? 'مغایرت اعلام شده است' : 'خریدار تأیید کرده است';
-  if (Date.parse(confirmation.linkExpiresAt) <= Date.now()) return 'مهلت تأیید پایان یافته است';
-  if (['UNKNOWN', 'NEEDS_ATTENTION'].includes(confirmation.smsStatus)) return 'ارسال پیامک نیاز به پیگیری دارد';
-  return confirmation.smsStatus === 'SENT' ? 'در انتظار تأیید خریدار' : 'در انتظار ارسال پیامک';
-};
 export default function SalesDispatchInvoices({
   loadingId,
   workspace,
@@ -334,7 +329,9 @@ export default function SalesDispatchInvoices({
           )}
           {invoice.buyerConfirmation && (
             <div className="space-y-1 text-sm sds-text-secondary">
-              <p>{buyerConfirmationLabel(invoice.buyerConfirmation)}</p>
+              <p>{buyerConfirmationPresentation({
+                ...invoice.buyerConfirmation, hasDiscrepancy: Boolean(invoice.buyerConfirmation.discrepancy),
+              }).label}</p>
               {invoice.buyerConfirmation.discrepancy && <p className="break-words">{invoice.buyerConfirmation.discrepancy}</p>}
             </div>
           )}

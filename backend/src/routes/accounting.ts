@@ -835,10 +835,27 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
       } });
       const currentInvoices = await tx.salesDispatchInvoice.findMany({
         where: { loadingId: { in: [...new Set(candidates.map(candidate => candidate.allocationRevision.loadingId))] }, voidedAt: null },
-        select: { loadingId: true, id: true, number: true },
+        select: { loadingId: true, id: true, number: true, buyerConfirmation: {
+          select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, initialSmsIntent: { select: { status: true } } },
+        } },
       });
-      const currentInvoiceByLoading = new Map(currentInvoices.map(invoice =>
-        [invoice.loadingId, { id: invoice.id, number: invoice.number.toString() }]));
+      const exitedLoadingIds = new Set<string>();
+      const pendingExitLoadingIds = new Set<string>();
+      for (const { allocationRevision, waybills } of candidates) {
+        if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId);
+        if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId);
+      }
+      const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, buyerConfirmation }) => [
+        loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
+          buyerConfirmation: buyerConfirmation ? {
+            decidedAt: buyerConfirmation.decidedAt,
+            hasDiscrepancy: Boolean(buyerConfirmation.discrepancy),
+            linkExpiresAt: buyerConfirmation.linkExpiresAt,
+            smsStatus: buyerConfirmation.initialSmsIntent.status,
+          } : null,
+          buyerLinkMissingAfterExit: !buyerConfirmation && exitedLoadingIds.has(loadingId) && !pendingExitLoadingIds.has(loadingId),
+        }) },
+      ]));
       const invoiceActivity = await tx.salesDispatchInvoice.groupBy({
         by: ['loadingId'],
         where: { loadingId: { in: [...new Set(candidates.map(candidate => candidate.allocationRevision.loadingId))] } },

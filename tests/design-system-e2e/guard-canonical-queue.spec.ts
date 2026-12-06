@@ -247,8 +247,9 @@ test('Guard reads historical pages and visit evidence only on demand and restore
       const currentPage = url.searchParams.get('page') || '';
       historyPages.push(currentPage);
       return route.fulfill({ json: { success: true,
-        data: [currentPage === '2' ? visit('old-visit', 'سابقه دوم', 'VOIDED') : {
+        data: [currentPage === '2' ? { ...visit('old-visit', 'سابقه دوم', 'VOIDED'), driverPhone: null } : {
           ...visit('recent-visit', 'سابقه اول', 'EXIT_RECORDED'), sepidarInvoiceNumbers: ['001234', '56789'],
+          driverPhone: '09120000001',
         }],
         pagination: { page: Number(currentPage), pageSize: 10, total: 11 },
       } });
@@ -261,6 +262,7 @@ test('Guard reads historical pages and visit evidence only on demand and restore
     return route.fulfill({ json: { success: true, data: path.endsWith('/vehicle-movements') ? [{
       id: 'legacy-exit', movementNumber: 'LEGACY-001', purpose: 'SALES_EXIT', direction: 'OUTBOUND', status: 'EXITED',
       sepidarInvoiceNumbers: ['006543'],
+      driverPhone: '09120000003',
     }] : [] } });
   });
   await page.route('**/api/security/exit-desk/authorizations**', route =>
@@ -281,11 +283,14 @@ test('Guard reads historical pages and visit evidence only on demand and restore
   await expect(workspace.getByText('001234', { exact: true })).toBeVisible();
   await expect(workspace.getByText('56789', { exact: true })).toBeVisible();
   await expect(workspace.getByText('006543', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('09120000001', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('09120000003', { exact: true })).toBeVisible();
   expect(historyPages).toEqual(['1']);
   expect(eventTurns).toEqual([]);
 
   await workspace.getByRole('button', { name: 'بعدی', exact: true }).click();
   await expect(workspace.getByText(/راننده سابقه دوم/)).toBeVisible();
+  await expect(workspace.getByText('شماره تماس راننده ثبت نشده', { exact: true })).toBeVisible();
   await expect(workspace.getByText('001234', { exact: true })).toHaveCount(0);
   const openEvents = workspace.getByRole('button', { name: 'رویدادهای نوبت', exact: true });
   await openEvents.click();

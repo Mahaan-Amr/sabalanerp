@@ -738,7 +738,7 @@ export const resolveRevisionConfirmationPhone = async (tx: Tx, contractIds: stri
     include: { customer: { include: { phoneNumbers: { where: { isActive: true }, orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] }, primaryContact: true } } } });
   const byId = new Map(contracts.map(contract => [contract.id, contract]));
   const confirmations = await tx.contractPublicConfirmation.findMany({
-    where: { contractId: { in: uniqueContractIds }, status: 'CONFIRMED', verifiedAt: { not: null } },
+    where: { contractId: { in: uniqueContractIds }, status: { in: ['VERIFIED', 'CONFIRMED'] }, verifiedAt: { not: null } },
     select: { contractId: true, commercialRevision: true, phoneNumber: true, verifiedAt: true, createdAt: true },
     orderBy: [{ verifiedAt: 'desc' }, { createdAt: 'desc' }],
   });

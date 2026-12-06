@@ -876,7 +876,12 @@ router.get('/vehicle-movements', protect, securityView, async (req: WorkspaceReq
     res.set('Cache-Control', 'private, no-store');
     res.json({ success: true, data: history.map(({ movement, loadingId }) => {
       const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
-      return { ...movement, ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
+      const snapshot = movement.driverSnapshot;
+      const snapshotPhone = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) &&
+        typeof snapshot.phone === 'string' ? snapshot.phone.trim() : '';
+      return { ...movement, ...(req.workspacePermission !== WORKSPACE_PERMISSIONS.VIEW && {
+        driverPhone: snapshotPhone || movement.vehiclePair?.phone.trim() || null,
+      }), ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
     }) });
   } catch (error) {
     console.error('Vehicle movements list error:', error);

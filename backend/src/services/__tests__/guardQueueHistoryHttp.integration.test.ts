@@ -32,13 +32,29 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     const project = await prisma.projectAddress.create({ data: { customerId: customer.id, address: 'Guard fixture' } });
     const loading = await prisma.logisticsLoading.create({ data: { loadingNumber: 'guard-read-fixture',
       customerId: customer.id, projectId: project.id, createdBy: 'guard-read-editor' } });
+    const personnel = await prisma.personnel.create({ data: { firstName: 'Guard', lastName: 'Driver' } });
+    const internalDriver = await prisma.internalDriverProfile.create({ data: {
+      personnelId: personnel.id, createdBy: 'guard-read-editor',
+    } });
+    const companyVehicle = await prisma.companyVehicle.create({ data: {
+      fleetCode: 'guard-history-test', vehicleType: 'TRUCK', createdBy: 'guard-read-editor',
+    } });
+    const assignment = await prisma.driverVehicleAssignment.create({ data: {
+      driverId: internalDriver.id, vehicleId: companyVehicle.id, effectiveFrom: new Date('2026-11-19T08:00:00Z'),
+      reason: 'Guard history fixture', recordedBy: 'guard-read-editor',
+    } });
+    await prisma.driverBiometricEnrollment.create({ data: {
+      personnelId: personnel.id, enrolledBy: 'guard-read-editor', confirmationPhone: '09120000002',
+    } });
     const createTurn = (id: string, status: GuardDriverQueueTurnStatus, admittedAt: string, personal = false) =>
       prisma.guardDriverQueueTurn.create({ data: {
         id, status, admittedAt: new Date(admittedAt), admittedBy: 'guard-read-editor', integrityHash: id,
-        driverSource: personal ? 'PERSONAL_PICKUP' : 'CUSTOMER_PICKUP',
+        driverSource: personal ? 'PERSONAL_PICKUP' : id === 'history-b' ? 'INTERNAL' : 'CUSTOMER_PICKUP',
+        ...(id === 'history-b' && { internalDriverId: internalDriver.id, companyVehicleId: companyVehicle.id, assignmentId: assignment.id }),
         loadingId: personal ? loading.id : null,
         admissionSnapshot: { kind: personal ? 'PERSONAL_PICKUP_SELECTION' : 'ADMISSION',
-          driver: { firstName: 'Visit', lastName: id }, plate: { plate: '123456', normalizedPlate: id } },
+          driver: { firstName: 'Visit', lastName: id, ...(id === 'history-exit' && { phone: '09120000001' }) },
+          plate: { plate: '123456', normalizedPlate: id } },
       } });
     await createTurn('active-a', 'WAITING_AT_GATE', '2026-11-21T08:00:00Z');
     await createTurn('active-b', 'AVAILABLE_FOR_LOADING', '2026-11-21T08:00:00Z');
@@ -82,7 +98,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       { movementNumber: 'history-legacy-exit', direction: 'OUTBOUND', purpose: 'SALES_EXIT', status: 'EXITED',
         loadingId: loading.id, createdBy: 'guard-read-editor' },
       { movementNumber: 'history-inbound-return', direction: 'INBOUND', purpose: 'SALES_RETURN', status: 'INFO_COMPLETED',
-        loadingId: loading.id, createdBy: 'guard-read-editor' },
+        loadingId: loading.id, createdBy: 'guard-read-editor', driverSnapshot: { phone: '09120000003' } },
     ] });
     await prisma.guardDriverQueueEvent.createMany({ data: [
       { id: 'event-b', turnId: 'history-b', eventHash: 'history-event-b', eventType: 'VOIDED', toStatus: 'VOIDED',
@@ -120,13 +136,17 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       assert.ok(!('events' in history.body.data[0]));
       assert.equal('physicalExit' in history.body.data[0], false);
       assert.deepEqual(history.body.data[0].sepidarInvoiceNumbers, page === 1 ? ['008765', '98765'] : undefined);
+      assert.equal(history.body.data[0].driverPhone, ['09120000001', '09120000002', null][page - 1]);
     }
     const limitedExit = await read('?history=true&pageSize=1', viewer);
     assert.equal(limitedExit.body.data[0].sepidarInvoiceNumbers, undefined);
+    assert.equal(limitedExit.body.data[0].driverPhone, undefined);
+    assert.equal(limitedExit.body.data[0].admissionSnapshot.driver.phone, undefined);
     const movements = await read('', guard, '/vehicle-movements');
     assert.equal(movements.status, 200);
     assert.deepEqual(movements.body.data.find((row: any) => row.movementNumber === 'history-legacy-exit').sepidarInvoiceNumbers, ['008765', '98765']);
     assert.equal(movements.body.data.find((row: any) => row.movementNumber === 'history-inbound-return').sepidarInvoiceNumbers, undefined);
+    assert.equal(movements.body.data.find((row: any) => row.movementNumber === 'history-inbound-return').driverPhone, '09120000003');
     const limitedMovements = await read('?direction=OUTBOUND', viewer, '/vehicle-movements');
     assert.equal(limitedMovements.body.data[0].sepidarInvoiceNumbers, undefined);
     assert.equal((await read('?history=true&pageSize=1000', guard)).status, 400);

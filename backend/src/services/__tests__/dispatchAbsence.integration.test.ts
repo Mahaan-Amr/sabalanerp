@@ -291,14 +291,14 @@ async function main() {
         contractNumber: `ABSENCE-${randomUUID()}`, title: 'Dispatch absence', titlePersian: 'آزمون ارسال', content: '',
         status: 'SIGNED', customerId: customer.id, departmentId: department.id, createdBy: seller.id, responsibleSellerId: seller.id,
         commercialFlowVersion: 1, commercialRevision: 1, commercialExpiresAt: new Date(at.getTime() + 3_600_000),
-        customerAcceptanceRevision: 1, salesApprovalRevision: 1, totalAmount: 20,
+        customerAcceptanceRevision: 1, customerAcceptanceMethod: 'DIGITAL', salesApprovalRevision: 1, totalAmount: 20,
         contractData: { products: [{ rowId, productId: product.id, quantity: '2.000', unit: 'count', width: 0.4, calculationSnapshot: { measuredLength: 4.2 } }] },
       } });
       const item = await tx.contractItem.create({ data: { contractId: contract.id, productId: product.id, productRowId: rowId,
         productType: 'count', quantity: 2, unitPrice: 10, totalPrice: 20 } });
       await tx.contractPublicConfirmation.create({ data: { contractId: contract.id, tokenHash: randomUUID(),
         phoneNumber: '09123456789', otpCodeHash: randomUUID(), otpExpiresAt: at, linkExpiresAt: at,
-        status: 'CONFIRMED', verifiedAt: at, commercialRevision: 1, createdBy: seller.id } });
+        status: 'VERIFIED', verifiedAt: at, commercialRevision: 1, createdBy: seller.id } });
       const setMode = async (enabled: boolean) => setAccountingDispatchContinuity(client, {
         enabled, actorId: accountant.id, expectedRevision: (await readAccountingDispatchContinuity(tx)).revision,
       });

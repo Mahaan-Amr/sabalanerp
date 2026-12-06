@@ -29,6 +29,23 @@ test('current digital confirmation retains verified notification identity', asyn
   assert.equal(recipient.evidence[0].phoneVerified, true);
 });
 
+test('selects the verified digital confirmation actually recorded by contract acceptance', async () => {
+  const confirmations = [
+    { contractId: contract.id, commercialRevision: 3, status: 'VERIFIED', verifiedAt: new Date(), phoneNumber: '09123456789' },
+    { contractId: contract.id, commercialRevision: 3, status: 'PENDING', verifiedAt: null, phoneNumber: '09999999999' },
+  ];
+  const recipient = await resolveRevisionConfirmationPhone({
+    ...tx(contract, []),
+    contractPublicConfirmation: { findMany: async ({ where }: {
+      where: { status: string | { in: string[] }; verifiedAt: { not: null } };
+    }) => confirmations.filter(row =>
+      (typeof where.status === 'string' ? row.status === where.status : where.status.in.includes(row.status))
+      && row.verifiedAt !== where.verifiedAt.not) },
+  }, [contract.id]);
+  assert.equal(recipient.confirmationPhone, '09123456789');
+  assert.equal(recipient.evidence[0]?.phoneVerified, true);
+});
+
 test('a finalized legacy contract can notify its current CRM mobile', async () => {
   const legacy = { ...contract, commercialFlowVersion: 0, status: 'SIGNED', customerAcceptanceMethod: null };
   const recipient = await resolveRevisionConfirmationPhone(tx(legacy, []), [legacy.id]);

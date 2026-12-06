@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const script = fs.readFileSync(path.resolve(process.cwd(), '../deploy/scripts/deploy.sh'), 'utf8').replaceAll('\r\n', '\n');
+const script = fs.readFileSync(path.resolve(process.cwd(), '../deploy/scripts/deploy.sh'), 'utf8').replace(/\r\n/g, '\n');
 assert.doesNotMatch(script, /\bdocker\b[^\n]*\bprune\b/,
   'deployment must never run a global Docker prune');
 const preStart = script.indexOf('docker_root="$(docker info');

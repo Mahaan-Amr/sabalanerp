@@ -21,7 +21,7 @@ export async function requireCustomerSourceSharesWithin(tx: Prisma.TransactionCl
   if ('$transaction' in tx) throw new Error('CUSTOMER_SEMANTIC_TRANSACTION_REQUIRED');
   const releaseId = process.env.DEPLOYMENT_RELEASE_ID;
   if ((operation === 'single-cheque-receipt' || operation === 'single-cheque-lifecycle') && /^[0-9a-f]{40}$/.test(embeddedCommit) && releaseId) {
-    // The independently approved controller owns this contract and its evidence. A deny-only predecessor has no function.
+    // Older releases may lack the functions; ordinary releases have no cheque admission evidence.
     const authority = operation === 'single-cheque-receipt' ? 'customer_cheque_receipt_runtime_admitted' : 'customer_cheque_lifecycle_runtime_admitted';
     const [available] = await tx.$queryRaw<Array<{ callable: boolean }>>`
       SELECT EXISTS (

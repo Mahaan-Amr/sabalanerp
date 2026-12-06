@@ -24,6 +24,44 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     require('../accountingCustomerTreasuryPrisma') as typeof import('../accountingCustomerTreasuryPrisma');
   const f = await customerFinanceFixture(url!);
   try {
+    const deploymentId = randomUUID();
+    const releaseId = randomUUID();
+    const commit = 'a'.repeat(40);
+    const checksum = 'b'.repeat(64);
+    const checkpoint = {
+      deploymentId, releaseId, checksum, localVerified: true, remoteVerified: true, restoreVerified: true, manifestReadable: true,
+    };
+    const decision = {
+      format: 'sabalan-customer-cheque-admission/v1', deploymentId, releaseId, buildCommit: commit,
+      checkpointSha256: checksum, manifestSha256: 'c'.repeat(64), receipt: true, lifecycle: true,
+    };
+    await f.db.deploymentOperation.create({ data: {
+      id: deploymentId, releaseId, targetCommit: commit, owner: 'fixture', phase: 'RELEASE_STARTED',
+      leaseToken: randomUUID(), leaseExpiresAt: new Date(), heartbeatAt: new Date(),
+      startedAt: new Date(), checkpointJson: checkpoint,
+    } });
+    const setDecision = (value: typeof decision) => f.db.$executeRaw`
+      UPDATE public.deployment_operations SET "customerChequeAdmission" = ${JSON.stringify(value)}::jsonb WHERE id = ${deploymentId}
+    `;
+    await setDecision(decision);
+    const checkAdmission = (runtime: boolean, requestedCommit = commit) => f.db.$transaction(async tx => {
+      if (runtime) await tx.$executeRaw`SET LOCAL SESSION AUTHORIZATION sabalan_application_runtime`;
+      const [result] = await tx.$queryRaw<Array<{ receipt: boolean; lifecycle: boolean }>>`
+        SELECT public.customer_cheque_receipt_runtime_admitted(${requestedCommit}, ${releaseId}) AS receipt,
+          public.customer_cheque_lifecycle_runtime_admitted(${requestedCommit}, ${releaseId}) AS lifecycle
+      `;
+      return result;
+    });
+    assert.deepEqual(await checkAdmission(true), { receipt: false, lifecycle: false });
+    await f.db.deploymentOperation.update({ where: { id: deploymentId }, data: { phase: 'COMPLETED', completedAt: new Date() } });
+    assert.deepEqual(await checkAdmission(false), { receipt: false, lifecycle: false });
+    assert.deepEqual(await checkAdmission(true, 'd'.repeat(40)), { receipt: false, lifecycle: false });
+    assert.deepEqual(await checkAdmission(true), { receipt: true, lifecycle: true });
+    await setDecision({ ...decision, receipt: false });
+    assert.deepEqual(await checkAdmission(true), { receipt: false, lifecycle: true });
+    await setDecision(decision);
+    await f.db.deploymentOperation.update({ where: { id: deploymentId }, data: { checkpointJson: { ...checkpoint, remoteVerified: false } } });
+    assert.deepEqual(await checkAdmission(true), { receipt: false, lifecycle: false });
     const { listPostedTrialBalance } = require('../accountingLedgerPrismaRepository') as typeof import('../accountingLedgerPrismaRepository');
     const { readCustomerWorkspace, readCustomerWorkspaceContext, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } =
       require('../accountingCustomerWorkspace') as typeof import('../accountingCustomerWorkspace');

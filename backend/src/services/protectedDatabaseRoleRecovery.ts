@@ -207,6 +207,11 @@ function canonicalObjects(objects: ObjectAcl[], control: string, roles: RoleSpli
   }).sort((a, b) => byText(objectIdentity(a), objectIdentity(b)));
 }
 
+const customerChequeRuntimeRoutines = new Set([
+  'customer_cheque_receipt_runtime_admitted', 'customer_cheque_lifecycle_runtime_admitted',
+]);
+const customerChequeScopeRoutine = 'customer_cheque_scope_runtime_admitted';
+
 function assertRestrictedAccess(catalog: ObjectAcl[], roles: RoleSplit) {
   const protectedTables = new Set(['_prisma_migrations', 'deployment_operations',
     'customer_allocation_release_control', 'customer_allocation_release_audit',
@@ -222,9 +227,26 @@ function assertRestrictedAccess(catalog: ObjectAcl[], roles: RoleSplit) {
     || new Set(chequeFunctions.map(object => object.name)).size !== chequeRoutines.size)) || (!chequeBatch && chequeFunctions.length)) {
     fail('The protected Sepidar cheque routine set is incomplete.');
   }
+  const customerChequeFunctions = catalog.filter(object =>
+    customerChequeRuntimeRoutines.has(object.name) || object.name === customerChequeScopeRoutine);
+  if (customerChequeFunctions.length && (customerChequeFunctions.length !== 3
+    || new Set(customerChequeFunctions.map(object => object.name)).size !== 3)) {
+    fail('The protected customer cheque routine set is incomplete.');
+  }
   for (const object of catalog) {
     const sepidarRoutine = chequeBatch ? sepidarRoutineArguments(object.name) : sepidarRoutines.get(object.name);
     const openingRuntimeCheck = sepidarRuntimeRoutines.has(object.name);
+    const customerChequeRuntimeCheck = customerChequeRuntimeRoutines.has(object.name);
+    if (customerChequeRuntimeCheck || object.name === customerChequeScopeRoutine) {
+      const external = object.grants.filter(grant => grant.grantee !== object.owner);
+      if (object.kind !== 'FUNCTION'
+        || object.arguments !== (customerChequeRuntimeCheck ? 'text, text' : 'text, text, text')
+        || object.securityDefiner !== customerChequeRuntimeCheck
+        || external.length !== (customerChequeRuntimeCheck ? 1 : 0)
+        || external.some(grant => grant.grantee !== roles.runtime || grant.privilege !== 'EXECUTE' || grant.grantable)) {
+        fail('The protected customer cheque grants differ from the reviewed capability.');
+      }
+    }
     if (sepidarRoutine) {
       const external = object.grants.filter(grant => grant.grantee !== object.owner);
       const principal = openingRuntimeCheck ? roles.runtime : sepidarController;
@@ -243,7 +265,7 @@ function assertRestrictedAccess(catalog: ObjectAcl[], roles: RoleSplit) {
         || (grant.grantee === sepidarController && (!openingRoutines.length
           || !sepidarRolePrivileges(object.kind, object.name, object.arguments, object.securityDefiner).includes(grant.privilege)))
         || (object.securityDefiner && (grant.grantee === ''
-          || (grant.grantee === roles.runtime && !openingRuntimeCheck
+          || (grant.grantee === roles.runtime && !openingRuntimeCheck && !customerChequeRuntimeCheck
             && !(object.name === 'customer_allocation_runtime_admitted' && object.arguments === 'text, text'))))) {
         fail('The protected ACLs would expose database control authority to a restricted role.');
       }

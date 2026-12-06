@@ -297,6 +297,12 @@ const rollbackEnvironment={PERFORMANCE_RELEASE_COMMIT:'a'.repeat(40),PERFORMANCE
   const {verifyUnit}=await import(require('node:url').pathToFileURL(path.join(repository,'backend/scripts/clamav-checkpoint.mjs')));
   await verifyUnit({unit,id,checkpoint});save('checkpoint.json',checkpoint);return;
  }
+ if(a.includes('dist/scripts/deployment-owned-migrations.js')&&a.includes('--verify-plan')){
+  if(phase()||fs.existsSync(path.join(root,'maintenance.json'))||env('BACKEND_RUNTIME_ROLE')!=='control'){
+   throw Error('Read-only migration planning must run under the control identity before maintenance');
+  }
+  return;
+ }
  if(a.includes('dist/scripts/deployment-owned-migrations.js')&&a.includes('--verify-current')){
   installTsHook();
   const directory=path.join(repository,'backend/prisma/migrations');

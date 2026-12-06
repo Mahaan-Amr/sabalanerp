@@ -1,4 +1,5 @@
 import { normalizeAccountAmount, type CustomerAccount } from './customerAccountModel';
+import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 export type ReceiptPartDraft = {
   key: string; kind: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; amount: string; financialId: string; ledgerId: string;
@@ -16,6 +17,28 @@ export const rialsInput = (value: string, signed = false) => {
   if (!(signed ? /^-?\d+$/ : /^\d+$/).test(normalized)) throw new Error('مبلغ را به ریال و بدون اعشار وارد کنید.');
   return normalized;
 };
+export function bankReceiptOptions(context: CustomerFinanceContext | undefined, date: string, postingRuleId: string) {
+  const operationAt = new Date(date).getTime();
+  const effective = (from: string, to: string | null) =>
+    new Date(from).getTime() <= operationAt && (!to || operationAt <= new Date(to).getTime());
+  const bankClearingAccountId = context?.rules.find(rule => rule.id === postingRuleId)?.bankClearingAccountId;
+  return {
+    financialAccounts: context?.bankFinancialAccounts?.filter(row => row.kind === 'BANK' && row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)) ?? [],
+    ledgerAccounts: context?.accounts.filter(row => row.id === bankClearingAccountId && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT'
+      && row.financialAccountRequirement === 'REQUIRED' && row.partyRequirement !== 'REQUIRED'
+      && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)) ?? [],
+  };
+}
+
+export function bankReceiptPayload(options: ReturnType<typeof bankReceiptOptions>, value: string, financialAccountId: string, bankLedgerId: string) {
+  const amountRials = rialsInput(value);
+  if (BigInt(amountRials) <= BigInt(0)) throw new Error('مبلغ دریافت باید بیشتر از صفر باشد.');
+  if (!options.financialAccounts.some(row => row.id === financialAccountId) || !options.ledgerAccounts.some(row => row.id === bankLedgerId)) {
+    throw new Error('حساب بانکی و معین معتبر برای تاریخ دریافت را انتخاب کنید.');
+  }
+  return { amountRials, financialAccountId, bankLedgerId };
+}
+
 export function receiptPartsPayload(parts: ReceiptPartDraft[]) {
   return parts.map(part => ({ key: part.key, kind: part.kind, amountRials: rialsInput(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
     existingCheckId: part.existingCheckId || undefined,
@@ -34,4 +57,43 @@ export function openingLinesPayload(lines: OpeningLineDraft[], account: Customer
     if (!row.reference.trim() || existing.some(source => source.kind !== row.kind) || existing.reduce((sum, source) => sum + BigInt(source.amountRials), BigInt(0)) > BigInt(row.amountRials)) throw new Error('مدرک، جهت یا سهم موجود هر قلم افتتاحیه را بررسی کنید.');
   }
   return payload;
+}
+export type ChequeReceiptDraft = {
+  mode: 'NEW' | 'EXISTING'; checkId: string; assetLedgerId: string;
+  serialNumber: string; bankName: string; sayadId: string; dueAt: string;
+};
+export const emptyChequeReceipt: ChequeReceiptDraft = {
+  mode: 'NEW', checkId: '', assetLedgerId: '', serialNumber: '', bankName: '', sayadId: '', dueAt: '',
+};
+
+export function chequeReceiptPayload(draft: ChequeReceiptDraft, candidates: NonNullable<CustomerAccount['chequeReceiptCandidates']>, date: string, value: string) {
+  if (!draft.assetLedgerId) throw new Error('معین اسناد دریافتنی را انتخاب کنید.');
+  if (draft.mode === 'EXISTING') {
+    const existing = candidates.find(row => row.id === draft.checkId);
+    if (!existing) throw new Error('چک دریافت‌شده را از خزانه انتخاب کنید.');
+    return { occurredAt: existing.receivedAt, amountRials: '0',
+      cheque: { assetLedgerId: draft.assetLedgerId, existingCheckId: existing.id } };
+  }
+  const amountRials = rialsInput(value);
+  const serialNumber = draft.serialNumber.trim();
+  const bankName = draft.bankName.trim();
+  const sayadId = normalizeAccountAmount(draft.sayadId) || undefined;
+  if (!serialNumber || !bankName || (sayadId && !/^\d{16}$/.test(sayadId)) || !draft.dueAt || BigInt(amountRials) <= BigInt(0)) {
+    throw new Error('شماره، بانک، مبلغ و سررسید چک را بررسی کنید. شناسه صیادی، در صورت درج، ۱۶ رقمی باشد.');
+  }
+  return { occurredAt: new Date(date).toISOString(), amountRials,
+    cheque: { assetLedgerId: draft.assetLedgerId, serialNumber, bankName, sayadId, dueAt: new Date(draft.dueAt).toISOString() } };
+}
+
+export function chequeReceiptAccountOptions(context: CustomerFinanceContext, at: string, postingRuleId: string) {
+  const operationAt = new Date(at).getTime();
+  const rule = context.rules.find(row => row.id === postingRuleId);
+  const effective = (from: string, to: string | null) =>
+    new Date(from).getTime() <= operationAt && (!to || operationAt <= new Date(to).getTime());
+  return {
+    financialAccounts: (context.chequeFinancialAccounts ?? context.financialAccounts).filter(row => row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)),
+    ledgerAccounts: context.accounts.filter(row => row.id !== rule?.receivableAccountId && row.id !== rule?.inventoryAccountId
+      && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT' && row.partyRequirement === 'REQUIRED'
+      && row.financialAccountRequirement === 'FORBIDDEN' && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)),
+  };
 }

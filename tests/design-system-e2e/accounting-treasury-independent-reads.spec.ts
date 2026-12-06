@@ -13,6 +13,41 @@ const bankRow = (page: string) => ({
   bookedAt: '2026-09-01T00:00:00Z', adapterType: 'MANUAL', mappingVersion: 1, matches: [],
 });
 
+test('a linked receipt cheque shows its blocker before an operator can enter a standalone event', async ({ page }) => {
+  await loginAsAdmin(page);
+  const check = { bankName: 'بانک آزمون', amountRials: '101', dueAt: '2026-09-01T00:00:00Z', status: 'RECEIVED' };
+  const linkedCheck = {
+    ...check, id: 'linked-check', serialNumber: 'linked-serial',
+    standaloneEventBlocker: 'CHECK_COORDINATED_COMMAND_REQUIRED',
+  };
+  const standaloneCheck = {
+    ...check, id: 'standalone-check', serialNumber: 'standalone-serial', standaloneEventBlocker: null,
+  };
+  await page.route(`${treasuryApi}/summary**`, route => {
+    const focused = new URL(route.request().url()).searchParams.get('checkId');
+    const checks = focused === linkedCheck.id ? [linkedCheck] : [linkedCheck, standaloneCheck];
+    return route.fulfill({ json: { success: true, data: { ...summary, checks } } });
+  });
+  await page.route(`${treasuryApi}/bank-lines?*`, route => route.fulfill({ json: { success: true, data: { bankLines: [], bankLinePage: 1 } } }));
+  await page.route('**/api/accounting/ledger/context', route => route.fulfill({ json: { success: true, data: { configured: true } } }));
+
+  const blocker = page.getByText('ثبت رویداد برای چک متصل به دریافت مشتری در حال حاضر در دسترس نیست.', { exact: true });
+  const eventForm = page.getByText('رویداد چک', { exact: true });
+  const submitEvent = page.getByRole('button', { name: 'ثبت رویداد', exact: true });
+  await page.goto(`${treasuryUrl}?checkId=${linkedCheck.id}`);
+  await expect(page.getByText('بانک آزمون · linked-serial')).toBeVisible();
+  await expect(blocker).toBeVisible();
+  await expect(eventForm).toHaveCount(0);
+  await expect(submitEvent).toHaveCount(0);
+
+  await page.goto(treasuryUrl);
+  await page.getByRole('button', { name: 'چک، صندوق و تنخواه', exact: true }).click();
+  await expect(blocker).toBeVisible();
+  await expect(page.getByText('بانک آزمون · standalone-serial')).toBeVisible();
+  await expect(eventForm).toBeVisible();
+  await expect(submitEvent).toHaveCount(1);
+});
+
 test('bank pagination reads only bank rows and remains available when the ledger read fails', async ({ page }) => {
   await loginAsAdmin(page);
   let ledgerReads = 0;

@@ -853,15 +853,29 @@ export const recognizeCustomerReturnWithin = async (
 export const recognizeCustomerReturnPrisma = (database: PrismaClient, input: CustomerReturnRecognitionInput) =>
   customerTransaction(database, (tx) => recognizeCustomerReturnWithin(tx, input));
 
-export const recordCustomerReceiptPrisma = async (database: Database, input: {
+type CustomerReceiptInput = {
   profileId: string; contractId?: string; bookId: string; fiscalYearId: string; periodId: string; amountRials: bigint;
   occurredAt: Date; financialAccountId: string; bankAccountLedgerId: string; customerAdvanceLedgerId: string;
   source: { type: string; id: string; version: number; payload: unknown }; idempotencyKey: string; correlationId: string;
   actor: CustomerTreasuryActor;
   componentKind?: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; receiptGroupId?: string; checkInstrumentId?: string;
-}) => customerTransaction(database, async (tx) => {
-  if ((input.componentKind !== undefined && input.componentKind !== 'BANK')
-    || input.receiptGroupId !== undefined || input.checkInstrumentId !== undefined) await requireCustomerSourceSharesWithin(tx);
+};
+export const recordCustomerReceiptPrisma = (database: Database, input: CustomerReceiptInput) =>
+  customerTransaction(database, async tx => {
+    if ((input.componentKind !== undefined && input.componentKind !== 'BANK')
+      || input.receiptGroupId !== undefined || input.checkInstrumentId !== undefined) await requireCustomerSourceSharesWithin(tx);
+    return writeCustomerReceiptWithin(tx, input);
+  });
+
+export const recordSingleCustomerChequeReceiptPrisma = async (tx: Prisma.TransactionClient,
+  prepare: () => Promise<Omit<CustomerReceiptInput, 'componentKind' | 'receiptGroupId'> & { checkInstrumentId: string }>) => {
+  await requireCustomerSourceSharesWithin(tx, 'single-cheque-receipt');
+  await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
+  const input = await prepare();
+  return writeCustomerReceiptWithin(tx, { ...input, componentKind: 'CHECK', receiptGroupId: undefined }, input.bankAccountLedgerId);
+};
+
+const writeCustomerReceiptWithin = async (tx: Prisma.TransactionClient, input: CustomerReceiptInput, sourceAssetLedgerId?: string) => {
   if (input.amountRials <= 0n) throw new AccountingCustomerTreasuryError('INVALID_RECEIPT_AMOUNT', 'مبلغ دریافت باید بیشتر از صفر باشد.', 400);
   const prior = await tx.accountingTreasuryTransaction.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { profile: true } });
   const sourceHash = hashCustomerTreasuryEvidence(input.source.payload);
@@ -875,6 +889,7 @@ export const recordCustomerReceiptPrisma = async (database: Database, input: {
       && prior.occurredAt.getTime() === input.occurredAt.getTime()
       && prior.componentKind === (input.componentKind ?? 'BANK') && prior.receiptGroupId === (input.receiptGroupId ?? null)
       && prior.checkInstrumentId === (input.checkInstrumentId ?? null)
+      && prior.sourceAssetLedgerId === (sourceAssetLedgerId ?? null)
       && priorVoucher?.bookId === input.bookId && priorVoucher.fiscalYearId === input.fiscalYearId
       && priorVoucher.periodId === input.periodId && priorVoucher.documentDate.getTime() === input.occurredAt.getTime()
       && priorVoucher.lines.some((line) => line.accountId === input.bankAccountLedgerId
@@ -903,9 +918,10 @@ export const recordCustomerReceiptPrisma = async (database: Database, input: {
   return tx.accountingTreasuryTransaction.create({ data: { profileId: profile.id, contractId: input.contractId,
     financialAccountId: input.financialAccountId, kind: 'CUSTOMER_RECEIPT', direction: 'INBOUND', amountRials: input.amountRials.toString(),
     componentKind: input.componentKind ?? 'BANK', receiptGroupId: input.receiptGroupId, checkInstrumentId: input.checkInstrumentId,
+    sourceAssetLedgerId,
     idempotencyKey: input.idempotencyKey, sourceType: input.source.type, sourceId: input.source.id, sourceVersion: input.source.version,
     sourceHash, occurredAt: input.occurredAt, postedVoucherId: voucher.id, createdBy: input.actor.id } });
-});
+};
 
 export const recordInternalTreasuryTransferPrisma = async (database: PrismaClient, input: {
   fromFinancialAccountId: string; toFinancialAccountId: string; fromLedgerAccountId: string; toLedgerAccountId: string;
@@ -1115,6 +1131,26 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
     lines: { create: input.allocations.map(line => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) } }, include: { lines: true } });
 });
 
+export async function committedCreditAllocationIds(tx: Prisma.TransactionClient, profileId: string, allocationIds: string[]) {
+  if (!allocationIds.length) return new Set<string>();
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT allocation.id FROM public.accounting_settlement_allocations AS allocation
+    JOIN public.accounting_customer_allocation_intents AS intent
+      ON intent."idempotencyKey" = allocation."parentCommandKey" AND intent."commandHash" = allocation."sourcePlanHash"
+      AND intent."ownerId" = allocation."createdBy" AND intent.state = 'COMMITTED'
+    JOIN public.accounting_customer_commands AS command
+      ON command."idempotencyKey" = intent."idempotencyKey" AND command.kind = 'ALLOCATION'
+      AND command."profileId" = intent."profileId" AND command."createdBy" = intent."ownerId"
+      AND command."commandHash" = intent."commandHash" AND command.result = intent.result
+    WHERE allocation.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(allocationIds)}::jsonb))
+      AND allocation."creditItemId" IS NOT NULL AND allocation."treasuryTransactionId" IS NULL
+      AND intent."profileId" = ${profileId}
+      AND jsonb_typeof(intent.result -> 'allocationIds') = 'array'
+      AND intent.result -> 'allocationIds' @> jsonb_build_array(allocation.id)
+  `;
+  return new Set(rows.map(row => row.id));
+}
+
 export const reverseCustomerAllocationPrisma = async (database: Database, input: {
   allocationId: string; reason: string; reference?: string; bookId: string; fiscalYearId: string; periodId: string;
   customerAdvanceLedgerId: string; receivableLedgerId: string; documentDate: Date;
@@ -1142,21 +1178,9 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (original.creditItemId !== null || original.treasuryTransactionId === null) {
     // Admission for a new allocation is independent of the right to correct
     // an already acknowledged allocation with immutable, matching lineage.
-    const [lineage] = await tx.$queryRaw<Array<{ committed: boolean }>>`
-      SELECT EXISTS (
-        SELECT 1 FROM public.accounting_customer_allocation_intents AS intent
-        JOIN public.accounting_customer_commands AS command
-          ON command."idempotencyKey" = intent."idempotencyKey" AND command.kind = 'ALLOCATION'
-          AND command."profileId" = intent."profileId" AND command."createdBy" = intent."ownerId"
-          AND command."commandHash" = intent."commandHash" AND command.result = intent.result
-        WHERE intent."idempotencyKey" = ${original.parentCommandKey}
-          AND intent."profileId" = ${profile.id} AND intent."commandHash" = ${original.sourcePlanHash}
-          AND intent.state = 'COMMITTED' AND intent."ownerId" = ${original.createdBy}
-          AND jsonb_typeof(intent.result -> 'allocationIds') = 'array'
-          AND intent.result -> 'allocationIds' @> jsonb_build_array(${original.id}::text)
-      ) AS committed
-    `;
-    if (!groupedCredit || !lineage?.committed) await requireCustomerSourceSharesWithin(tx);
+    if (!groupedCredit || !(await committedCreditAllocationIds(tx, profile.id, [original.id])).has(original.id)) {
+      await requireCustomerSourceSharesWithin(tx);
+    }
     if (input.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   }
   if (original.transaction && original.transaction.kind !== 'CUSTOMER_RECEIPT') throw new AccountingCustomerTreasuryError('REFUND_REVERSAL_REQUIRES_CORRECTION', 'اصلاح استرداد باید همراه با برگشت سند پرداخت انجام شود.', 409);
@@ -1282,6 +1306,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       const refundableRials = cashFree <= 0n || remainingRials <= 0n ? 0n : cashFree < remainingRials ? cashFree : remainingRials;
       return { id: receipt.id, contractId: receipt.contractId, financialAccountId: receipt.financialAccountId,
       componentKind: receipt.componentKind, receiptGroupId: receipt.receiptGroupId, checkInstrumentId: receipt.checkInstrumentId, sourceParentId: receipt.sourceParentId,
+      sourceAssetLedgerId: receipt.sourceAssetLedgerId,
       resolutionOccurredAt: receipt.sourceParentId ? sourceResolutions.find(row => row.receiptId === receipt.sourceParentId)?.occurredAt : undefined,
       amountRials: toBigInt(receipt.amountRials), occurredAt: accountingDate(receipt.postedVoucherId, receipt.occurredAt), postedVoucherId: receipt.postedVoucherId,
       effectiveAmountRials, remainingRials, refundableRials,
@@ -1392,11 +1417,17 @@ export const listTreasurySummaryPrisma = async (database: PrismaClient, checkId?
       select: { id: true, code: true, messagePersian: true, sourceId: true, sourceVersion: true,
         assignedProfile: true, assignedUserId: true, createdAt: true } }),
     database.accountingCheckInstrument.findMany({ where: checkId ? { id: checkId } : undefined, orderBy: { dueAt: 'asc' }, take: 100,
-      include: { events: { orderBy: { sequence: 'asc' } } } }),
+      include: { events: { orderBy: { sequence: 'asc' } }, receipt: { select: { kind: true } } } }),
     database.accountingCashCount.findMany({ orderBy: { countedAt: 'desc' }, take: 50 }),
     database.accountingPettyCashAdvance.findMany({ orderBy: { settlementDueAt: 'asc' }, take: 100 }),
   ]);
-  return { transactions, bankMappings, bankFileImports, bankFileChoices, bankExceptions, checks, cashCounts, pettyCash };
+  return {
+    transactions, bankMappings, bankFileImports, bankFileChoices, bankExceptions, cashCounts, pettyCash,
+    checks: checks.map(({ receipt, ...check }) => ({
+      ...check,
+      standaloneEventBlocker: receipt?.kind === 'CUSTOMER_RECEIPT' ? 'CHECK_COORDINATED_COMMAND_REQUIRED' as const : null,
+    })),
+  };
 };
 
 export const listTreasuryOverviewPrisma = async (database: PrismaClient, input: { bankLinePage?: number; checkId?: string } = {}) => {
@@ -1656,14 +1687,56 @@ const checkTransitions: Record<string, ReadonlySet<string>> = {
   BOUNCED: new Set(['DEPOSITED', 'RETURNED', 'REPLACED']),
 };
 
+const normalizeChequeIdentity = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ')
+  .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+  .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+  .replace(/ي/g, 'ی').replace(/ك/g, 'ک').toLowerCase();
+
+export function normalizeSayadId(value: string) {
+  const normalized = normalizeChequeIdentity(value);
+  return /^[0-9]{16}$/.test(normalized) ? normalized : undefined;
+}
+
 export const createReceivableCheckPrisma = async (database: Database, input: {
   legalEntityId: string; profileId: string; sayadId?: string; serialNumber: string; bankName: string; amountRials: bigint;
   dueAt: Date; custodianId?: string; evidence: unknown; actor: CustomerTreasuryActor; occurredAt?: Date;
+  rejectDuplicateCustodyIdentity?: boolean;
 }) => customerTransaction(database, async (tx) => {
   if (input.amountRials <= 0n) throw new AccountingCustomerTreasuryError('INVALID_CHECK_AMOUNT', 'مبلغ چک باید بیشتر از صفر باشد.', 400);
+  const canonicalSayadId = input.sayadId && normalizeSayadId(input.sayadId);
+  const sayadId = canonicalSayadId || input.sayadId;
+  if (canonicalSayadId) {
+    // Older Treasury entries can contain localized digits. Keep their evidence intact
+    // and use the canonical value for new writes so the existing unique key covers races.
+    const [existing] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "accounting_check_instruments"
+      WHERE "legalEntityId" = ${input.legalEntityId}
+        AND translate(regexp_replace(normalize("sayadId", NFKC), '^[[:space:]]+|[[:space:]]+$', '', 'g'),
+          '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789') = ${canonicalSayadId}
+      LIMIT 1
+    `;
+    if (existing) throw new AccountingCustomerTreasuryError('CHECK_ALREADY_EXISTS', 'این چک قبلاً در خزانه ثبت شده است.', 409);
+  }
+  const serial = normalizeChequeIdentity(input.serialNumber);
+  const bank = normalizeChequeIdentity(input.bankName);
+  // Without a Sayad ID, Treasury evidence is the legal entity, bank, serial, face amount and due date.
+  const day = new Date(input.dueAt);
+  day.setUTCHours(0, 0, 0, 0);
+  const end = new Date(day);
+  end.setUTCDate(end.getUTCDate() + 1);
+  const candidates = await tx.accountingCheckInstrument.findMany({ where: {
+    legalEntityId: input.legalEntityId, direction: 'RECEIVABLE', amountRials: input.amountRials.toString(),
+    dueAt: { gte: day, lt: end },
+    ...(input.rejectDuplicateCustodyIdentity ? {} : { receipt: { is: { kind: 'CUSTOMER_RECEIPT', componentKind: 'CHECK',
+      receiptGroupId: null, sourceParentId: null, sourceAssetLedgerId: { not: null } } } }),
+    ...(sayadId ? { sayadId: null } : {}),
+  }, select: { serialNumber: true, bankName: true } });
+  if (candidates.some(check => normalizeChequeIdentity(check.serialNumber) === serial && normalizeChequeIdentity(check.bankName) === bank)) {
+    throw new AccountingCustomerTreasuryError('CHECK_ALREADY_EXISTS', 'این چک قبلاً در خزانه ثبت شده است.', 409);
+  }
   const evidenceHash = hashCustomerTreasuryEvidence(input.evidence);
   const instrument = await tx.accountingCheckInstrument.create({ data: { legalEntityId: input.legalEntityId, profileId: input.profileId,
-    direction: 'RECEIVABLE', sayadId: input.sayadId, serialNumber: input.serialNumber, bankName: input.bankName,
+    direction: 'RECEIVABLE', sayadId, serialNumber: input.serialNumber, bankName: input.bankName,
     amountRials: input.amountRials.toString(), dueAt: input.dueAt, status: 'RECEIVED', custodianId: input.custodianId,
     evidenceHash, createdBy: input.actor.id } });
   await tx.accountingCheckInstrumentEvent.create({ data: { checkInstrumentId: instrument.id, sequence: 1, eventType: 'RECEIVED',

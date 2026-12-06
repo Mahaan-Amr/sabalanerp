@@ -63,8 +63,10 @@ test('Sepidar customer opening posts only the matched remainder to clearing unde
       assert.match(approval.commandHash, /^[0-9a-f]{64}$/);
       const groupedCalls = attempted.length;
       await assert.rejects(recordCustomerAccountOperation(fixture.db, customer, {
-        ...opening, openingReview: { ...opening.openingReview!, sepidarEvidence: undefined },
-      }), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+        ...opening, openingReview: { ...opening.openingReview!, sepidarEvidence: {
+          ...opening.openingReview!.sepidarEvidence!, sourcePackageHash: '',
+        } },
+      }), { code: 'SEPIDAR_OPENING_EVIDENCE_INVALID' });
       assert.equal(attempted.length, groupedCalls);
       await assert.rejects(recordCustomerAccountOperation(fixture.db, customer, {
         ...opening, reference: 'Different import evidence',

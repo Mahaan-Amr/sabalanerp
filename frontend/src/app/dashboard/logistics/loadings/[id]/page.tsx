@@ -1,5 +1,6 @@
 "use client";
 import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
+import { loadingAllocationRequiredMessage, loadingFinalizationPrerequisite } from "@/features/logistics/loadingFinalization";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -193,14 +194,17 @@ export default function LoadingDetailPage() {
     }
   };
 
+  const finalizationPrerequisite = loadingFinalizationPrerequisite(loading);
+  const canFinalize = actionAvailability.FINALIZE_LOADING?.enabled === true && finalizationPrerequisite === "CANONICAL_ALLOCATION_PRESENT";
+
   useEffect(() => {
     if (isLoading || !loading || requestedActionHandled.current) return;
     requestedActionHandled.current = true;
     const requested = searchParams.get('action');
-    if (requested === 'finalize' && loading.status === 'DRAFT' && actionAvailability.FINALIZE_LOADING?.enabled === true) setAction('finalize');
+    if (requested === 'finalize' && canFinalize) setAction('finalize');
     if (requested === 'delete' && loading.status === 'DRAFT' && actionAvailability.EDIT_LOADING?.enabled === true) setAction('delete');
     if (requested === 'cancel' && loading.sourceKind !== 'PARTNER_CASE' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
-  }, [isLoading, loading, actionAvailability, searchParams]);
+  }, [isLoading, loading, actionAvailability, canFinalize, searchParams]);
 
   if (isLoading) return <ErpLoading />;
   if (!loading)
@@ -242,9 +246,6 @@ export default function LoadingDetailPage() {
         .filter(Boolean)
         .join("، ")
     : driver.phone || "—";
-  const canFinalize =
-    actionAvailability.FINALIZE_LOADING?.enabled === true &&
-    loading.status === "DRAFT";
   const canEditDraft =
     actionAvailability.EDIT_LOADING?.enabled === true &&
     loading.status === "DRAFT";
@@ -339,6 +340,9 @@ export default function LoadingDetailPage() {
         { label: "به‌روزرسانی", icon: FaSync, onClick: load, tone: "neutral" },
       ]}
     >
+      {section !== "print" && finalizationPrerequisite === "CANONICAL_ALLOCATION_REQUIRED" && (
+        <ErpInlineState kind="stale" title={loadingAllocationRequiredMessage} />
+      )}
       {cancellationRequest?.status === "PENDING" && (
         <ErpInlineState kind="stale" title="درخواست لغو در انتظار تصمیم حسابداری است." />
       )}
@@ -566,7 +570,7 @@ export default function LoadingDetailPage() {
       </div>
 
       <ErpSheet
-        open={action === "finalize"}
+        open={action === "finalize" && canFinalize}
         onClose={() => {
           if (!saving) setAction(null);
         }}

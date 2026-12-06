@@ -57,6 +57,7 @@ const partnerSellerDispatchGuardName = '20261129105000_partner_seller_dispatch_d
 const sellerCommitmentRevisionsName = '20261201090000_seller_commitment_revisions';
 const sellerCommitmentBulkRequestsName = '20261201100000_seller_commitment_bulk_requests';
 const sellerCommitmentPermissionsName = '20261201101000_seller_commitment_runtime_permissions';
+const customerChequeAdmissionName = '20261206100000_customer_cheque_runtime_admission';
 const sellerCommitmentTables = ['seller_commitment_revisions', 'seller_commitment_bulk_requests'];
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
@@ -65,6 +66,8 @@ const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission',
 const sepidarChequeBatchTables = ['sepidar_cheque_batch_admissions'];
 const sepidarChequeBatchFunctions = ['sepidar_cheque_batch_register', 'sepidar_opening_cheques_runtime_admitted'];
 const nextReleaseCatalog = {
+  [customerChequeAdmissionName]: { tables: ['deployment_operations'], functions: ['customer_cheque_scope_runtime_admitted',
+    'customer_cheque_receipt_runtime_admitted', 'customer_cheque_lifecycle_runtime_admitted'] },
   [projectReturnInvoicePdfName]: { tables: ['project_return_invoice_pdfs'], functions: [] },
   [dashboardInvoiceLineBatchName]: {
     tables: ['accounting_invoice_candidate_items', 'accounting_dashboard_change_versions'],
@@ -293,10 +296,14 @@ const currentRelease = {
   [sellerCommitmentBulkRequestsName]: ['3e2b23dab88ca718371f8800269d146db81f3454d37ea2f9be0fad10e45a8880', 1],
   [sellerCommitmentPermissionsName]: ['ebbc8b30c057857da3612171fa526eb57d520a35eecbf9913aae7d4867f239d5', 2],
   '20261201120000_project_return_product_details': ['2e3d869e4a8c844fd5bdc6b374d6730e5f099e029299a58d7b24101a5cdaf967', 3],
+  '20261202100000_project_return_invoice_total': ['bf18a8af0fdaae373c8c0b6eecfecffd9c1dba755d37b5cd58ab8d5962773009', 1],
+  '20261202113000_project_return_invoice_serial': ['41e726a857027ca34480708873554fc47e4e80a2375a0bc7fa674e6ca1432363', 4],
+  '20261202114000_project_return_invoice_serial_runtime_permission': ['6bb2e2adf8df730ec9a6d5c23da91b4df3f88efdc480c2911f2bbe2f6c122447', 1],
+  [customerChequeAdmissionName]: ['a18e34e5ac17025d5708d10e20a640d68ec605681126be4a196d23c88c196fb5', 9],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

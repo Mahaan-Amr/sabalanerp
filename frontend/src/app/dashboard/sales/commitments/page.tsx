@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpSection,
-  ErpSelect, ErpWorkspacePage } from '@/components/erp';
+  ErpSearchableSelect, ErpWorkspacePage } from '@/components/erp';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/lib/api';
 import { errorText, money, months, refreshTime, type MonthView } from './presentation';
@@ -32,12 +32,12 @@ export default function SellerCommitmentsPage() {
     {error ? <ErpInlineState kind="error" title={error} action={{label: 'تلاش دوباره', onClick: refresh}}/> :
       !view ? <ErpLoading/> : <div dir="rtl" className="space-y-4">
         <ErpCard className="grid gap-3 p-4 sm:grid-cols-2">
-          <ErpField label="ماه شمسی"><ErpSelect value={selectedMonth} onChange={event => setMonth(year + '-' + event.target.value)}>
+          <ErpField label="ماه شمسی"><ErpSearchableSelect aria-label="ماه شمسی" searchable={false} value={selectedMonth} onChange={event => setMonth(year + '-' + event.target.value)}>
             {months.map((label,i) => <option key={label} value={String(i+1).padStart(2,'0')}>{label}</option>)}
-          </ErpSelect></ErpField>
-          <ErpField label="سال"><ErpSelect value={year} onChange={event => setMonth(event.target.value + '-' + selectedMonth)}>
+          </ErpSearchableSelect></ErpField>
+          <ErpField label="سال"><ErpSearchableSelect aria-label="سال" searchable={false} value={year} onChange={event => setMonth(event.target.value + '-' + selectedMonth)}>
             {Array.from({length: 11}, (_,i) => Number(year) + i - 5).map(value => <option key={value} value={value}>{value.toLocaleString('fa-IR',{useGrouping:false})}</option>)}
-          </ErpSelect></ErpField>
+          </ErpSearchableSelect></ErpField>
         </ErpCard>
         {view.canManage ? <ManagerComparison key={view.month} view={view}/> : <>
         <p className="sds-text-secondary">آخرین به‌روزرسانی · {refreshTime.format(new Date(view.refreshedAt))}</p>

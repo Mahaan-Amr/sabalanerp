@@ -2,7 +2,7 @@ import { Router, type Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { protect } from '../middleware/auth';
 import { requireWorkspaceAccess, WORKSPACES, WORKSPACE_PERMISSIONS, type WorkspaceRequest } from '../middleware/workspace';
-import { readCommitments, readCommitmentDetails, saveTarget } from '../services/sellerCommitments/service';
+import { readCommitments, readCommitmentDetails, readPersonalCommitments, saveTarget } from '../services/sellerCommitments/service';
 import { compareCommitments, readAssignmentTargets, saveBulkTargets } from '../services/sellerCommitments/management';
 import { CommitmentError } from '../services/sellerCommitments/types';
 import { salesReportAccessFor } from './salesReportAccess';
@@ -23,6 +23,7 @@ const respond = (work: (req: WorkspaceRequest) => Promise<unknown>) => async (re
 };
 
 router.get('/', respond(req => readCommitments(prisma, salesReportAccessFor(req), req.query)));
+router.get('/personal', respond(req => readPersonalCommitments(prisma, salesReportAccessFor(req))));
 router.get('/details', respond(req => readCommitmentDetails(prisma, salesReportAccessFor(req), req.query)));
 router.get('/comparison', respond(req => compareCommitments(prisma, salesReportAccessFor(req), req.query)));
 router.get('/targets', respond(req => readAssignmentTargets(prisma, salesReportAccessFor(req), req.query)));

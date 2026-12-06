@@ -4,7 +4,7 @@ import { visibleEvidence } from './detailAccess';
 import { CommitmentDecimal } from './money';
 import { commitmentMonth } from './month';
 import { commitmentProviders } from './providers';
-import { CommitmentError, type CommitmentEvidence } from './types';
+import { CommitmentError, type CommitmentEvidence, type CommitmentEvidenceContext } from './types';
 
 type Query = { month?: unknown; sellerId?: unknown; metric?: unknown };
 type TargetCommand = Query & {targetToman?: unknown; expectedRevision?: unknown; requestId?: unknown};
@@ -54,18 +54,42 @@ export function commitmentProgress(sellerId: string, metric: string, evidence: C
     revision: target?.revision ?? 0};
 }
 
+async function readAssignedCommitments(context: CommitmentEvidenceContext) {
+  const revisions = await context.db.sellerCommitmentRevision.findMany({
+    where: {sellerId: context.sellerId, month: context.month.key}, orderBy: {revision: 'desc'}, distinct: ['metric'],
+  });
+  return Promise.all(revisions.map(async row => {
+    const definition = provider(row.metric);
+    const evidence = await definition.evidence(context);
+    return {
+      label: definition.label,
+      progress: commitmentProgress(row.sellerId, row.metric, evidence, row),
+      target: row.targetToman,
+    };
+  }));
+}
+
 export async function readCommitments(database: PrismaClient, access: SalesReportAccess, query: Query) {
   return database.$transaction(async db => {
     const context = await scope(db, access, query);
-    const revisions = await db.sellerCommitmentRevision.findMany({
-      where: {sellerId: context.sellerId, month: context.month.key}, orderBy: {revision: 'desc'}, distinct: ['metric'],
-    });
-    const commitments = await Promise.all(revisions.map(async row => {
-      const evidence = await provider(row.metric).evidence(context);
-      return commitmentProgress(row.sellerId, row.metric, evidence, row);
-    }));
+    const commitments = (await readAssignedCommitments(context)).map(row => row.progress);
     return {refreshedAt: new Date(), month: context.month.key, sellerId: context.sellerId, locked: new Date() >= context.month.end, canManage: access.canManage && context.sellers.length > 0,
       sellers: context.sellers, metrics: Object.entries(commitmentProviders).map(([key, {label}]) => ({key, label})), commitments};
+  }, {isolationLevel: 'RepeatableRead', timeout: 30000});
+}
+
+export async function readPersonalCommitments(database: PrismaClient, access: SalesReportAccess) {
+  const month = commitmentMonth(undefined);
+  return database.$transaction(async db => {
+    const assigned = await readAssignedCommitments({db, month, sellerId: access.userId, access});
+    const byMetric = new Map(assigned.map(row => [row.progress.metric, row]));
+    const commitments = Object.keys(commitmentProviders).flatMap(metric => {
+      const row = byMetric.get(metric);
+      if (!row) return [];
+      const remaining = new CommitmentDecimal(row.target).minus(row.progress.actualToman);
+      return [{...row.progress, label: row.label, remainingToman: CommitmentDecimal.max(0, remaining).toFixed()}];
+    });
+    return {month: month.key, commitments};
   }, {isolationLevel: 'RepeatableRead', timeout: 30000});
 }
 

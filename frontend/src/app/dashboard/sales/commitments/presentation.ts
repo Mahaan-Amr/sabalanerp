@@ -16,8 +16,9 @@ export const targetError = 'مبلغ مثبت با حداکثر ۱۶ رقم صح
 export const refreshTime = new Intl.DateTimeFormat('fa-IR', {timeZone: 'Asia/Tehran', dateStyle: 'medium', timeStyle: 'short'});
 
 export const months = ['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
-export const money = (value: string) => formatNumericInputText(value).displayText.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[+digit])
-  .replace(/,/g, '٬').replace('.', '٫') + ' تومان';
+export const moneyValue = (value: string) => formatNumericInputText(value).displayText.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[+digit])
+  .replace(/,/g, '٬').replace('.', '٫');
+export const money = (value: string) => moneyValue(value) + ' تومان';
 export const date = new Intl.DateTimeFormat('fa-IR', {timeZone: 'Asia/Tehran', dateStyle: 'medium'});
 export const errorText = (error: unknown) => (error as {response?: {data?: {error?: string}}})?.response?.data?.error || 'ارتباط با فروش برقرار نشد. دوباره تلاش کنید.';
 export const sellerName = (row: MonthView['sellers'][number]) => (row.firstName + ' ' + row.lastName).trim() || row.username;

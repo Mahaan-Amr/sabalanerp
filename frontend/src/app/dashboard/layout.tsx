@@ -50,7 +50,8 @@ import { NotificationCenter } from "@/components/NotificationCenter";
 import { hasHrFeature, type HrBaseFeature } from '@/features/hr/hrAccessNavigation';
 import { PersonalPerformanceBadge } from '@/features/hr/performance-badge/PerformanceBadge';
 import { deniesDashboardWorkspaceRoute } from './dashboardRouteGuard';
-import { installWorkspaceHistoryTracking } from '@/lib/workspaceBackNavigation';
+import { installWorkspaceHistoryTracking, workspaceRoot } from '@/lib/workspaceBackNavigation';
+import SalesCommitmentProgress from './sales/commitments/sales-commitment-progress';
 import { usesCrmPresentation } from '@/features/crm/crmPresentation';
 
 interface User {
@@ -212,6 +213,9 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     routeAllowed: routeAvailability?.allowed ?? null,
   });
   const deniesFeatureRoute = Boolean(!isHrWorkspace && routeAvailability?.allowed === false);
+  const showsSalesProgress = !deniesWorkspaceRoute && !deniesFeatureRoute &&
+    accessibleWorkspaces.some(workspace => workspace.id === 'sales') &&
+    workspaceRoot(`${pathname}?${searchParams}`) === '/dashboard/sales';
 
   useEffect(() => {
     setCheckedRoute(null);
@@ -734,7 +738,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         <header
           ref={topbarRef}
           data-dashboard-topbar
-          className="sds-dashboard-topbar flex min-h-16 items-center px-3 py-2 sm:h-16 sm:px-4 sm:py-0"
+          className={`sds-dashboard-topbar flex min-h-16 items-center px-3 py-2 sm:px-4 ${showsSalesProgress ? 'sm:py-1' : 'sm:h-16 sm:py-0'}`}
         >
           <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-4">
             <div className="order-1 flex shrink-0 items-center gap-2 sm:order-none sm:gap-4">
@@ -774,7 +778,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                 </p>
               </div>
 
-            <div className="order-2 ms-auto flex max-w-full flex-wrap items-center justify-end gap-1 sm:order-none sm:col-start-3 sm:row-start-1 sm:ms-0 sm:flex-nowrap sm:gap-2">
+            <div className={`order-2 ms-auto flex items-center justify-end gap-1 sm:order-none sm:col-start-3 sm:row-start-1 sm:ms-0 sm:flex-nowrap sm:gap-2 ${showsSalesProgress ? 'min-h-14 min-w-0 flex-1 max-[350px]:basis-full min-[480px]:min-h-[4.875rem] sm:max-w-[65vw]' : 'max-w-full flex-wrap'}`}>
+              {showsSalesProgress && <SalesCommitmentProgress key={user.id} />}
               {user.personnelId && <PersonalPerformanceBadge />}
               <NotificationCenter />
               <div className="relative profile-dropdown-container">

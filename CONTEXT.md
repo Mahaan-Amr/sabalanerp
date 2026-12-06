@@ -2472,6 +2472,10 @@ _Avoid_: treating a mutable current CRM owner as historical proof, silently cred
 Seller performance is a transparent set of contract creation, pipeline, realized sales, realization time, lost outcomes, customer mix, product/service mix, and period-comparison metrics rather than one composite score. Seller discount behavior and cross-seller comparison are restricted to manager/admin reporting, while accounting and delivery outcomes remain contextual unless Sales responsibility is defined separately.
 _Avoid_: an opaque performance score, penalizing sellers for downstream work they do not own, or exposing sensitive comparisons to ordinary Sales users
 
+**تعهد ماهانه فروشنده**:
+A Toman target assigned to one seller for one Sales metric in one Jalali month. Achievement compares the seller’s recorded performance for that metric and month with the assigned target. The remaining amount is the shortfall to the target, with zero remaining once it is met.
+_Avoid_: combining targets across metrics, treating an unassigned target as zero progress, or using another seller’s target as personal progress
+
 **نرخ موفقیت قراردادهای تعیین‌تکلیف‌شده**:
 The share of contracts reaching `SIGNED` or `PRINTED` among contracts that reached either a realized outcome or `CANCELLED`/`EXPIRED` during the selected period. Draft and active pipeline contracts are excluded, CRM potential-project conversion remains a separately labeled metric, and a period with no decided outcomes has no percentage.
 _Avoid_: calling open pipeline a failure, dividing by every newly created contract, showing zero percent when no outcome exists, or mixing CRM opportunity conversion with Sales contract outcomes

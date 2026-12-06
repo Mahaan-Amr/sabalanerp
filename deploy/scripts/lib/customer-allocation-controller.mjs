@@ -68,6 +68,8 @@ export function customerAllocationControllerDatabase(client, runtimeClient, role
                 AND p.prosecdef AND (p.proowner = r.oid OR (
                   pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
                   AND p.oid IS DISTINCT FROM pg_catalog.to_regprocedure('public.customer_allocation_runtime_admitted(text,text)')
+                  AND p.oid IS DISTINCT FROM pg_catalog.to_regprocedure('public.customer_cheque_receipt_runtime_admitted(text,text)')
+                  AND p.oid IS DISTINCT FROM pg_catalog.to_regprocedure('public.customer_cheque_lifecycle_runtime_admitted(text,text)')
                   AND p.oid IS DISTINCT FROM pg_catalog.to_regprocedure(
                     'public.sepidar_customer_opening_runtime_admitted(text,text,text,text,text,timestamptz,text,text,text,text,text,text)')
                 ))

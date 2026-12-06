@@ -117,7 +117,7 @@ test('provisioning rejects unsupported fields, injection and overwriting an exis
   } finally { dispose(f); }
 });
 
-for (const scenario of ['database-role', 'active-allocation', 'storage', 'preflight', 'native-closure', 'checkpoint', 'after-mutation', 'rollback-role-drift', 'success', 'scanner-free']) test(`configuration release retains gates at ${scenario} without source fetch/build`, () => {
+for (const scenario of ['database-role', 'active-allocation', 'active-cheques', 'storage', 'preflight', 'native-closure', 'checkpoint', 'after-mutation', 'rollback-role-drift', 'success', 'scanner-free']) test(`configuration release retains gates at ${scenario} without source fetch/build`, () => {
   const scannerFree = scenario === 'scanner-free';
   const failure = scannerFree ? 'success' : scenario;
   const f = fixture();
@@ -202,7 +202,10 @@ else if(a.includes('node_modules/prisma/build/index.js')&&a.includes('status')){
   process.exit(44);
 }
 if(process.env.TEST_FAILURE==='after-mutation')process.exit(44);}
-else if(a.includes('exec')){const text=a.at(-1);if(text.includes('default_transaction_read_only')){const sql=fs.readFileSync(0,'utf8');if(!sql.includes('public.customer_allocation_release_control'))process.exit(98);console.log(process.env.TEST_FAILURE==='active-allocation'?'ACTIVE':'CLOSED');}else if(text.includes('pg_sleep(21600)')){fs.writeFileSync(path.join(process.env.DEPLOYMENT_REPO_ROOT,'fixture-advisory.pid'),String(process.pid));setInterval(()=>{},1000);}else if(text.includes('pg_locks'))console.log('1');else if(text.includes('pg_stat_activity WHERE client_addr'))console.log('0');else if(text.includes('round(100.0'))console.log('20');else if(text.includes('pg_database_size'))console.log('1000000');else if(text.includes('df -Pk'))console.log('6000000');}
+else if(a.includes('exec')){const text=a[a.indexOf('-c') + 1];if(text.includes('default_transaction_read_only')){const sql=fs.readFileSync(0,'utf8');
+if(sql.includes('public.customer_allocation_release_control'))console.log(process.env.TEST_FAILURE==='active-allocation'?'ACTIVE':'CLOSED');
+else if(sql.includes('public.customer_cheque_lifecycle_runtime_admitted'))console.log(process.env.TEST_FAILURE==='active-cheques'?'LIFECYCLE':'CLOSED');
+else process.exit(98);}else if(text.includes('pg_sleep(21600)')){fs.writeFileSync(path.join(process.env.DEPLOYMENT_REPO_ROOT,'fixture-advisory.pid'),String(process.pid));setInterval(()=>{},1000);}else if(text.includes('pg_locks'))console.log('1');else if(text.includes('pg_stat_activity WHERE client_addr'))console.log('0');else if(text.includes('round(100.0'))console.log('20');else if(text.includes('pg_database_size'))console.log('1000000');else if(text.includes('df -Pk'))console.log('6000000');}
 else if(a.includes('up')||a.includes('start')||a.includes('stop')||a.includes('dist/scripts/dry-run-contract-product-graph-migration.js')||a.includes('dist/scripts/audit-hr-onboarding-task-retirement.js')||a.includes('dist/scripts/migrate-all-contract-product-graphs.js')||a.includes('dist/scripts/reconcile-contract-financial-evidence.js')||a.includes('dist/scripts/deployment-drill-preflight.js')||a.includes('dist/scripts/deployment-notify.js')||a.includes('dist/scripts/deployment-gates.js')||a.includes('dist/scripts/deployment-rollback.js')||a.includes('dist/scripts/deployment-finalize-recovery.js')){}
 else{process.exit(99);}`);
     fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\ncase "$*" in *pg_sleep*) exec /bin/sleep 300;; esac\nexec node '${fakeDocker.replaceAll('\\', '/')}' "$@"\n`, { mode: 0o755 });
@@ -219,10 +222,11 @@ else{process.exit(99);}`);
       encoding: 'utf8', timeout: 120000,
       env: { ...process.env, TEST_BIN: shellBin, TEST_SCRIPT: path.join(repository, 'deploy/scripts/deploy.sh').replaceAll('\\', '/'), TEST_ENV: f.environment.replaceAll('\\', '/'), DEPLOYMENT_MODE: 'configuration', DEPLOYMENT_REPO_ROOT: f.root.replaceAll('\\', '/'), DEPLOYMENT_BIOMETRIC_PROVISIONING_FILE: f.provisioning.replaceAll('\\', '/'), TEST_LOG: log, TEST_GIT_LOG: path.join(f.root, 'git.log'), TEST_CONTAINERS: recordsFile, TEST_REPORTS: reports, TEST_FAILURE: failure },
     });
-    assert.equal(result.status, { 'database-role': 1, 'active-allocation': 1, storage: 45, preflight: 42, 'native-closure': 1, checkpoint: 43, 'after-mutation': 44, 'rollback-role-drift': 44, success: 0 }[failure], `${result.stdout}\n${result.stderr}`);
+    assert.equal(result.status, { 'database-role': 1, 'active-allocation': 1, 'active-cheques': 1, storage: 45, preflight: 42, 'native-closure': 1, checkpoint: 43, 'after-mutation': 44, 'rollback-role-drift': 44, success: 0 }[failure], `${result.stdout}\n${result.stderr}`);
     const commands = fs.readFileSync(log, 'utf8');
     assert.ok(!commands.includes('"build"'));
-    if (['database-role', 'active-allocation'].includes(failure)) {
+    if (['database-role', 'active-allocation', 'active-cheques'].includes(failure)) {
+      if (failure === 'active-cheques') assert.match(result.stderr, /Qualify lifecycle for the successor/);
       assert.ok(!commands.includes('storage-preflight'));
       assert.ok(!commands.includes('deployment-control.js'));
       assert.ok(!commands.includes('"up"'));

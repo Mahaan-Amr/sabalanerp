@@ -12,6 +12,7 @@ export type CustomerFinanceContext = {
   accounts: Array<{ id: string; code: string; titlePersian: string; financialAccountRequirement: string; partyRequirement: string; statementRole: string; normalSide: string; effectiveFrom: string; effectiveTo: string | null; dimensionRules?: Array<{ id: string }> }>;
   financialAccounts: CustomerFinancialAccount[];
   bankFinancialAccounts?: CustomerFinancialAccount[];
+  chequeFinancialAccounts?: CustomerFinancialAccount[];
   suppliers?: Array<{ id: string; displayName: string }>;
   supplierOpenItems?: Array<{ id: string; supplierPartyId: string; invoiceNumber: string; remainingRials: string }>;
 };

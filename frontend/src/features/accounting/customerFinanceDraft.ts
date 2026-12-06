@@ -91,7 +91,7 @@ export function chequeReceiptAccountOptions(context: CustomerFinanceContext, at:
   const effective = (from: string, to: string | null) =>
     new Date(from).getTime() <= operationAt && (!to || operationAt <= new Date(to).getTime());
   return {
-    financialAccounts: context.financialAccounts.filter(row => row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)),
+    financialAccounts: (context.chequeFinancialAccounts ?? context.financialAccounts).filter(row => row.currency === 'IRR' && effective(row.activeFrom, row.activeTo)),
     ledgerAccounts: context.accounts.filter(row => row.id !== rule?.receivableAccountId && row.id !== rule?.inventoryAccountId
       && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT' && row.partyRequirement === 'REQUIRED'
       && row.financialAccountRequirement === 'FORBIDDEN' && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)),

@@ -18,7 +18,7 @@ import { correctCustomerReceiptWithin, type CustomerReceiptAllocationReversal } 
 import { recordCustomerCheckBankWithin } from './accountingCustomerCheckBank';
 import { customerCompoundCommandWithin } from './accountingCustomerCommand';
 import { recordCustomerCheckEndorsementWithin } from './accountingCustomerCheckEndorsement';
-import { listCustomerChequeReceiptCandidates, recordCustomerChequeReceiptWithin, type CustomerChequeReceipt } from './accountingCustomerChequeReceipt';
+import { listCustomerChequeReceiptCandidates, recordCustomerChequeReceiptWithin, resolveCustomerChequeWorkspaceDateWithin, type CustomerChequeReceipt } from './accountingCustomerChequeReceipt';
 
 type Database = PrismaClient | Prisma.TransactionClient;
 const fail = (code: string, message: string, status = 409): never => { throw new AccountingCustomerTreasuryError(code, message, status); };
@@ -183,14 +183,14 @@ export async function readCustomerWorkspaceContext(database: PrismaClient, id: s
   };
   const chequeLifecycleWrites = await availability('single-cheque-lifecycle');
   const chequeReceiptWrites = chequeLifecycleWrites.status === 'AVAILABLE' ? await availability('single-cheque-receipt') : closedCustomerSourceShareWrites;
-  if (!book) return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [] };
+  if (!book) return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [], chequeFinancialAccounts: [] };
   const [periods, rules, accounts, financialAccountCandidates, suppliers, supplierItems] = await Promise.all([
     database.accountingPostingPeriod.findMany({ where: { fiscalYear: { bookId: book.id }, status: 'OPEN' }, include: { fiscalYear: { select: { titlePersian: true } } }, orderBy: { startsAt: 'desc' } }),
     database.accountingCustomerPostingRule.findMany({ where: { legalEntityId: book.legalEntityId }, orderBy: { effectiveFrom: 'desc' } }),
     database.accountingLedgerAccount.findMany({ where: { bookId: book.id, level: 'MOIN', retiredAt: null }, select: { id: true, code: true, titlePersian: true, financialAccountRequirement: true, partyRequirement: true, statementRole: true, normalSide: true, effectiveFrom: true, effectiveTo: true,
       dimensionRules: { where: { requirement: 'REQUIRED' }, select: { id: true } } }, orderBy: { code: 'asc' } }),
     database.accountingFinancialAccount.findMany({
-      where: { legalEntityId: book.legalEntityId, OR: [{ activeTo: null }, { kind: 'BANK', currency: 'IRR' }] },
+      where: { legalEntityId: book.legalEntityId, OR: [{ activeTo: null }, { currency: 'IRR' }] },
       select: { id: true, titlePersian: true, currency: true, kind: true, activeFrom: true, activeTo: true },
       orderBy: { titlePersian: 'asc' },
     }),
@@ -199,7 +199,9 @@ export async function readCustomerWorkspaceContext(database: PrismaClient, id: s
   ]);
   const financialAccounts = financialAccountCandidates.filter(row => row.activeTo === null);
   const bankFinancialAccounts = financialAccountCandidates.filter(row => row.kind === 'BANK' && row.currency === 'IRR');
-  return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods, rules, accounts, financialAccounts, bankFinancialAccounts, suppliers, supplierOpenItems: supplierItems.map(row => ({ id: row.id, supplierPartyId: row.supplierPartyId,
+  const chequeFinancialAccounts = financialAccountCandidates.filter(row => row.currency === 'IRR' && periods.some(period =>
+    row.activeFrom <= period.endsAt && (!row.activeTo || row.activeTo >= period.startsAt)));
+  return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods, rules, accounts, financialAccounts, bankFinancialAccounts, chequeFinancialAccounts, suppliers, supplierOpenItems: supplierItems.map(row => ({ id: row.id, supplierPartyId: row.supplierPartyId,
     invoiceNumber: row.invoice.supplierInvoiceNumber, remainingRials: amount(row.amountRials) - row.allocations.reduce((sum, line) => sum + amount(line.amountRials), 0n) })).filter(row => row.remainingRials > 0n) };
 }
 
@@ -242,10 +244,9 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     || input.receiptId !== undefined || input.creditItemId !== undefined || input.bankLedgerId !== undefined || input.allocations.length)) {
     return fail('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
   }
+  const chequeLifecycle = ['CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind);
   const record = () => database.$transaction(async tx => {
-    if (['CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) {
-      await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
-    }
+    if (chequeLifecycle) await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
     if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)
       || input.parts !== undefined || input.sourceAllocations !== undefined
       || (input.kind === 'ALLOCATION' && input.creditItemId !== undefined)) {
@@ -255,19 +256,23 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     const resolved = await resolveCustomerWorkspace(tx, id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
     const profile = await ensureCustomerWorkspaceProfile(tx, id, input.actor, input.occurredAt);
+    const occurredAt = input.receiptId && (chequeLifecycle || (input.kind === 'ALLOCATION' && !input.sourceAllocations))
+      ? await resolveCustomerChequeWorkspaceDateWithin(tx, { profileId: profile.id, receiptId: input.receiptId,
+        occurredAt: input.occurredAt, expectedSequence: chequeLifecycle ? input.expectedSequence : undefined })
+      : input.occurredAt;
     const [rule, period] = await Promise.all([
       tx.accountingCustomerPostingRule.findUnique({ where: { id: input.postingRuleId } }),
       tx.accountingPostingPeriod.findUnique({ where: { id: input.periodId }, include: { fiscalYear: true } }),
     ]);
     if (!rule || !period || rule.legalEntityId !== profile.legalEntityId || period.fiscalYear.bookId !== resolved.book?.id
-      || rule.effectiveFrom > input.occurredAt || (rule.effectiveTo && rule.effectiveTo < input.occurredAt)) return fail('INVALID_ACCOUNTING_CONTEXT', 'دوره یا قاعده حسابداری مشتری معتبر نیست.');
+      || rule.effectiveFrom > occurredAt || (rule.effectiveTo && rule.effectiveTo < occurredAt)) return fail('INVALID_ACCOUNTING_CONTEXT', 'دوره یا قاعده حسابداری مشتری معتبر نیست.');
     const context = { bookId: resolved.book!.id, fiscalYearId: period.fiscalYearId, periodId: period.id,
       idempotencyKey: input.idempotencyKey, correlationId: input.idempotencyKey, actor: input.actor };
     if (input.kind === 'CHECK_ENDORSE' || input.kind === 'CHECK_RECIPIENT_RETURN') {
       if (!input.receiptId || input.expectedSequence == null || input.amountRials !== 0n) return fail('CHECK_ENDORSEMENT_EVIDENCE_REQUIRED', 'دریافت و نسخه گردش ابزار را انتخاب کنید.');
       return recordCustomerCheckEndorsementWithin(tx, { ...context, kind: input.kind, profileId: profile.id, receiptId: input.receiptId,
         expectedSequence: input.expectedSequence, supplierPartyId: input.supplierPartyId, allocations: input.allocations,
-        occurredAt: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
+        occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
     }
     if (input.kind === 'RESOLVE_RECEIPT') {
       if (!input.receiptId || input.expectedAmountRials == null || !input.parts || !input.resolvedShares) return fail('RECEIPT_RESOLUTION_REQUIRED', 'دریافت، مبلغ مورد انتظار، ابزارها و سهم‌های قبلی لازم است.');
@@ -281,7 +286,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
         amountRials: input.amountRials, unpaidRials: input.unpaidRials ?? 0n, expectedSequence: input.expectedSequence,
         financialAccountId: input.financialAccountId, bankLedgerId: input.bankLedgerId, collectionLedgerId: input.collectionLedgerId,
         reversals: input.reversals ?? [], receivableLedgerId: rule.receivableAccountId, customerAdvanceLedgerId: rule.customerAdvanceAccountId,
-        postingRuleVersion: rule.version, occurredAt: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
+        postingRuleVersion: rule.version, occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
     }
     if (input.kind === 'CORRECT_RECEIPT' || input.kind === 'CANCEL_RECEIPT') {
       if (!input.receiptId || input.expectedAmountRials == null) return fail('RECEIPT_CORRECTION_EVIDENCE_REQUIRED', 'دریافت و مبلغ مؤثر مورد انتظار برای اصلاح لازم است.');
@@ -357,7 +362,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
       const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId || '' } });
       if (receipt?.profileId !== profile.id) return fail('RECEIPT_NOT_FOUND', 'دریافت متعلق به این مشتری نیست.', 404);
       return allocateCustomerReceiptPrisma(tx, { ...context, treasuryTransactionId: receipt!.id, allocations: input.allocations,
-        documentDate: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim(), customerAdvanceLedgerId: rule.customerAdvanceAccountId, receivableLedgerId: rule.receivableAccountId });
+        documentDate: occurredAt, reason: input.reason.trim(), reference: input.reference.trim(), customerAdvanceLedgerId: rule.customerAdvanceAccountId, receivableLedgerId: rule.receivableAccountId });
     }
     const allocation = await tx.accountingSettlementAllocation.findUnique({ where: { id: input.allocationId || '' }, include: { transaction: true, creditSource: true } });
     if ((allocation?.transaction?.profileId ?? allocation?.creditSource?.profileId) !== profile.id) return fail('ALLOCATION_NOT_FOUND', 'تخصیص متعلق به این مشتری نیست.', 404);

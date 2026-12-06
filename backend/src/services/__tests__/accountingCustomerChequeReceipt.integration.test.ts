@@ -20,11 +20,12 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     return original.requireCustomerSourceSharesWithin(tx, operation as Parameters<typeof original.requireCustomerSourceSharesWithin>[1]);
   } };
   const { customerFinanceFixture } = require('./customerFinanceFixture') as typeof import('./customerFinanceFixture');
-  const { createReceivableCheckPrisma } = require('../accountingCustomerTreasuryPrisma') as typeof import('../accountingCustomerTreasuryPrisma');
+  const { createReceivableCheckPrisma, recordSingleCustomerChequeReceiptPrisma } =
+    require('../accountingCustomerTreasuryPrisma') as typeof import('../accountingCustomerTreasuryPrisma');
   const f = await customerFinanceFixture(url!);
   try {
     const { listPostedTrialBalance } = require('../accountingLedgerPrismaRepository') as typeof import('../accountingLedgerPrismaRepository');
-    const { readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } =
+    const { readCustomerWorkspace, readCustomerWorkspaceContext, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } =
       require('../accountingCustomerWorkspace') as typeof import('../accountingCustomerWorkspace');
     const customer = await f.customer();
     await recordCustomerAccountOperation(f.db, customer, { ...f.common, kind: 'DEBIT', amountRials: 700n, idempotencyKey: randomUUID() });
@@ -36,8 +37,15 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     };
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, receipt), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
     assert.equal((await read()).receipts.length, 0);
+    assert.equal(await f.db.accountingCheckInstrument.count(), 0);
+    const tryWriter = () => f.db.$transaction(tx => recordSingleCustomerChequeReceiptPrisma(tx, async () => {
+      throw new Error('Cheque preparation ran before admission');
+    }));
+    await assert.rejects(tryWriter(), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
     receiptAdmitted = true;
+    await assert.rejects(tryWriter(), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, receipt), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+    assert.equal(await f.db.accountingCheckInstrument.count(), 0);
     lifecycleAdmitted = true;
     const [posted, concurrentReplay] = await Promise.all([
       recordCustomerWorkspaceTreasury(f.db, customer, receipt), recordCustomerWorkspaceTreasury(f.db, customer, receipt),
@@ -70,10 +78,17 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     const existingCheck = await existing(account.profile!.id, '879123');
     const otherCheck = await existing(otherProfile.profileId, '879124');
     const progressed = await existing(account.profile!.id, '879125');
+    const historicalFinancial = await f.db.accountingFinancialAccount.create({ data: {
+      legalEntityId: f.book.legalEntityId, kind: 'OTHER', currency: 'IRR', titlePersian: 'حساب تاریخی آزمون',
+      activeFrom: f.common.occurredAt, activeTo: new Date('2026-10-03'), createdBy: f.actor.id,
+    } });
+    const context = await readCustomerWorkspaceContext(f.db, customer);
+    assert.ok(context.chequeFinancialAccounts.some(row => row.id === historicalFinancial.id));
+    assert.ok(!context.financialAccounts.some(row => row.id === historicalFinancial.id));
     await f.db.accountingCheckInstrumentEvent.create({ data: { checkInstrumentId: progressed.id, sequence: 2, occurredAt,
       eventType: 'RECIPIENT_RETURNED', actorId: f.actor.id, evidenceHash: 'fixture', evidence: {} } });
     assert.deepEqual((await read()).chequeReceiptCandidates.map(row => row.id), [existingCheck.id]);
-    const attach = { ...receipt, idempotencyKey: randomUUID(), occurredAt, amountRials: 0n,
+    const attach = { ...receipt, idempotencyKey: randomUUID(), occurredAt, amountRials: 0n, financialAccountId: historicalFinancial.id,
       cheque: { assetLedgerId: f.checks.id, existingCheckId: existingCheck.id } };
     for (const invalidId of [otherCheck.id, progressed.id, account.treasuryChecks[0].id]) {
       await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...attach, cheque: { ...attach.cheque, existingCheckId: invalidId } }),
@@ -94,6 +109,20 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     const attached = accepted.result;
     assert.equal((await recordCustomerWorkspaceTreasury(f.db, customer, accepted.index === 0 ? attach : competingAttach)).id, attached.id);
     assert.deepEqual((await read()).receipts.filter(row => row.id === attached.id).map(row => [row.checkInstrumentId, row.amountRials.toString()]), [[existingCheck.id, '150']]);
+    const sameDayAllocation = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, receiptId: attached.id,
+      occurredAt: new Date('2026-10-02'), allocations: [{ openItemId: account.openItems[0].id, amountRials: 1n }], idempotencyKey: randomUUID() };
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...sameDayAllocation, occurredAt: new Date('2026-10-01') }),
+      { code: 'SETTLEMENT_SOURCE_INVALID' });
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...sameDayAllocation, occurredAt: new Date('2026-10-02T03:00:00Z') }),
+      { code: 'SETTLEMENT_SOURCE_INVALID' });
+    const sameDayApplied = await recordCustomerWorkspaceTreasury(f.db, customer, sameDayAllocation);
+    assert.equal((await recordCustomerWorkspaceTreasury(f.db, customer, sameDayAllocation)).id, sameDayApplied.id);
+    const sameDayCollection = { ...f.common, kind: 'CHECK_SETTLE' as const, allocations: [], occurredAt: sameDayAllocation.occurredAt,
+      amountRials: 150n, expectedSequence: 1, receiptId: attached.id, financialAccountId: f.financial.id,
+      bankLedgerId: f.bank.id, idempotencyKey: randomUUID() };
+    const collected = await recordCustomerWorkspaceTreasury(f.db, customer, sameDayCollection);
+    assert.equal((await recordCustomerWorkspaceTreasury(f.db, customer, sameDayCollection)).id, collected.id);
+    assert.equal((await f.db.accountingCheckInstrumentEvent.findUniqueOrThrow({ where: { id: collected.id } })).occurredAt.getTime(), occurredAt.getTime());
     const bank = await recordCustomerWorkspaceTreasury(f.db, customer, { ...f.common, kind: 'RECEIPT', allocations: [],
       amountRials: 25n, bankLedgerId: f.bank.id, financialAccountId: f.financial.id, idempotencyKey: randomUUID() });
     assert.equal((await read()).receipts.find(row => row.id === bank.id)?.refundableRials, 25n);
@@ -110,6 +139,17 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     assert.equal(afterCollection.treasuryChecks.find(row => row.id === account.treasuryChecks[0].id)?.status, 'CLEARED');
     assert.equal(afterCollection.receipts.find(row => row.id === posted.id)?.refundableRials, 200n);
     receiptAdmitted = true;
+    for (const [instrument, historicalSayad, canonicalSayad] of [
+      [otherCheck, ' ۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶ ', '1234567890123456'],
+      [progressed, '٢٣٤٥٦٧٨٩٠١٢٣٤٥٦٧', '2345678901234567'],
+    ] as const) {
+      // Reproduce values written before Treasury canonicalized Sayad IDs.
+      await f.db.accountingCheckInstrument.update({ where: { id: instrument.id }, data: { sayadId: historicalSayad } });
+      await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, {
+        ...receipt, idempotencyKey: randomUUID(), cheque: { ...receipt.cheque, serialNumber: canonicalSayad, sayadId: canonicalSayad },
+      }), { code: 'CHECK_ALREADY_EXISTS' });
+      assert.equal((await f.db.accountingCheckInstrument.findUniqueOrThrow({ where: { id: instrument.id } })).sayadId, historicalSayad);
+    }
     const historicalCheque = { ...receipt, idempotencyKey: randomUUID(), cheque: { ...receipt.cheque, serialNumber: '789654', sayadId: undefined } };
     await recordCustomerWorkspaceTreasury(f.db, customer, historicalCheque);
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...historicalCheque, idempotencyKey: randomUUID(),

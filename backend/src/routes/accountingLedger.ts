@@ -256,7 +256,12 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
       dueAt: validDate(part.check.dueAt, 'سررسید چک') },
   })),
 });
-router.post('/customer-accounts/:id/treasury', ...treasuryCommandAccess, run(req => recordCustomerWorkspaceTreasury(prisma, req.params.id, customerTreasuryInput(req))));
+const customerChequeAccess = requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
+const customerTreasuryAccess = requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
+router.post('/customer-accounts/:id/treasury', ...editAccess, (req, res, next) => {
+  const authorize = req.body?.cheque === undefined ? customerTreasuryAccess : customerChequeAccess;
+  return authorize(req, res, next);
+}, run(req => recordCustomerWorkspaceTreasury(prisma, req.params.id, customerTreasuryInput(req))));
 const readCustomerAllocationStatus = run(req => readCustomerAllocationCommandStatus(prisma, req.params.id, customerTreasuryInput(req)));
 router.post('/customer-accounts/:id/treasury/status', ...treasuryCommandAccess, (req: WorkspaceRequest, res: Response) => {
   res.set('Cache-Control', 'private, no-store');

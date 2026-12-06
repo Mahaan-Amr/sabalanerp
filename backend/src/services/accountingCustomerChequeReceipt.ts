@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
-import { createReceivableCheckPrisma, recordSingleCustomerChequeReceiptPrisma } from './accountingCustomerTreasuryPrisma';
+import { createReceivableCheckPrisma, normalizeSayadId, recordSingleCustomerChequeReceiptPrisma } from './accountingCustomerTreasuryPrisma';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
+import { tehranCivilDateKey } from './tehranBusinessCalendar';
 
 export type CustomerChequeReceipt = { assetLedgerId: string } & (
   { existingCheckId: string; serialNumber?: never; bankName?: never; sayadId?: never; dueAt?: never } |
@@ -19,14 +20,40 @@ const receiptCandidate = {
     every: { sequence: 1, eventType: 'RECEIVED', ledgerVoucherId: null } },
 } satisfies Prisma.AccountingCheckInstrumentWhereInput;
 
-export async function requireCustomerChequeLifecycleWithin(tx: Prisma.TransactionClient, receipt: {
+type ChequeReceiptIdentity = {
   kind: string; componentKind: string; sourceType: string; sourceId: string; checkInstrumentId: string | null;
   receiptGroupId: string | null; sourceParentId: string | null; sourceAssetLedgerId: string | null;
-} | null) {
-  const ownReceipt = receipt?.kind === 'CUSTOMER_RECEIPT' && receipt.componentKind === 'CHECK'
+};
+
+function isSingleChequeReceipt(receipt: ChequeReceiptIdentity | null): boolean {
+  return receipt?.kind === 'CUSTOMER_RECEIPT' && receipt.componentKind === 'CHECK'
     && receipt.sourceType === 'CHECK_INSTRUMENT' && receipt.sourceId === receipt.checkInstrumentId
     && Boolean(receipt.sourceAssetLedgerId) && !receipt.receiptGroupId && !receipt.sourceParentId;
-  if (!ownReceipt) await requireCustomerSourceSharesWithin(tx);
+}
+
+export async function requireCustomerChequeLifecycleWithin(tx: Prisma.TransactionClient, receipt: ChequeReceiptIdentity | null) {
+  if (!isSingleChequeReceipt(receipt)) await requireCustomerSourceSharesWithin(tx);
+}
+
+export async function resolveCustomerChequeWorkspaceDateWithin(tx: Prisma.TransactionClient, input: {
+  profileId: string; receiptId: string; occurredAt: Date; expectedSequence?: number;
+}) {
+  // The workspace sends calendar dates as UTC midnight. Keep explicit instants exact.
+  if (input.occurredAt.getTime() % 86_400_000 !== 0) return input.occurredAt;
+  const receipt = await tx.accountingTreasuryTransaction.findFirst({
+    where: { id: input.receiptId, profileId: input.profileId, componentKind: 'CHECK' },
+  });
+  if (!receipt || !isSingleChequeReceipt(receipt)) return input.occurredAt;
+  const sequence = input.expectedSequence ?? 0;
+  const previous = !Number.isInteger(sequence) || sequence < 1 || sequence > 2_147_483_647 || !receipt.checkInstrumentId ? null
+    : await tx.accountingCheckInstrumentEvent.findUnique({
+      where: { checkInstrumentId_sequence: { checkInstrumentId: receipt.checkInstrumentId, sequence } },
+      select: { occurredAt: true },
+    });
+  // The expected predecessor is stable on replay, after the new event has been written.
+  const earliest = previous && previous.occurredAt > receipt.occurredAt ? previous.occurredAt : receipt.occurredAt;
+  return earliest > input.occurredAt && tehranCivilDateKey(earliest) === tehranCivilDateKey(input.occurredAt)
+    ? earliest : input.occurredAt;
 }
 
 export async function listCustomerChequeReceiptCandidates(tx: Prisma.TransactionClient, profileId: string, legalEntityId: string, asOf: Date) {
@@ -52,14 +79,18 @@ export async function listCustomerChequeReceiptCandidates(tx: Prisma.Transaction
     !used.has(check.id) && events[0].occurredAt <= asOf ? [{ ...check, receivedAt: events[0].occurredAt }] : []);
 }
 
-export async function recordCustomerChequeReceiptWithin(tx: Prisma.TransactionClient, input: {
+type CustomerChequeReceiptInput = {
   profileId: string; legalEntityId: string; bookId: string; fiscalYearId: string; periodId: string;
   amountRials: bigint; financialAccountId: string; customerAdvanceLedgerId: string;
   disallowedAssetLedgerIds: string[]; occurredAt: Date; reason: string; reference: string;
   idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor; cheque: CustomerChequeReceipt;
-}) {
-  await requireCustomerSourceSharesWithin(tx, 'single-cheque-receipt');
-  await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
+};
+
+export function recordCustomerChequeReceiptWithin(tx: Prisma.TransactionClient, input: CustomerChequeReceiptInput) {
+  return recordSingleCustomerChequeReceiptPrisma(tx, () => prepareCustomerChequeReceiptWithin(tx, input));
+}
+
+async function prepareCustomerChequeReceiptWithin(tx: Prisma.TransactionClient, input: CustomerChequeReceiptInput) {
   const { cheque, actor } = input;
   const sourcePayload = { ...input, actor: actor.id };
   const prior = await tx.accountingTreasuryTransaction.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
@@ -95,21 +126,19 @@ export async function recordCustomerChequeReceiptWithin(tx: Prisma.TransactionCl
       }
       checkId = selected.id;
     } else {
-      if (!cheque.serialNumber.trim() || !cheque.bankName.trim() || (cheque.sayadId && !/^[0-9]{16}$/.test(cheque.sayadId))
+      const sayadId = cheque.sayadId ? normalizeSayadId(cheque.sayadId) : undefined;
+      if (!cheque.serialNumber.trim() || !cheque.bankName.trim() || (cheque.sayadId && !sayadId)
         || !Number.isFinite(cheque.dueAt.getTime()) || input.amountRials <= 0n) {
         return invalid('INVALID_CHECK_RECEIPT', 'شماره، بانک، مبلغ و سررسید چک را بررسی کنید. شناسه صیادی، در صورت درج، ۱۶ رقمی باشد.', 400);
       }
-      if (cheque.sayadId && await tx.accountingCheckInstrument.findUnique({ where: { legalEntityId_sayadId: { legalEntityId: input.legalEntityId, sayadId: cheque.sayadId } } })) {
-        return invalid('CHECK_ALREADY_EXISTS', 'این چک قبلاً در خزانه ثبت شده است.');
-      }
       checkId = (await createReceivableCheckPrisma(tx, { legalEntityId: input.legalEntityId, profileId: input.profileId,
-        serialNumber: cheque.serialNumber, sayadId: cheque.sayadId, bankName: cheque.bankName, dueAt: cheque.dueAt,
+        serialNumber: cheque.serialNumber, sayadId, bankName: cheque.bankName, dueAt: cheque.dueAt,
         amountRials: input.amountRials, occurredAt: input.occurredAt, evidence: sourcePayload, actor, rejectDuplicateCustodyIdentity: true })).id;
     }
   }
 
   const check = await tx.accountingCheckInstrument.findUniqueOrThrow({ where: { id: checkId } });
-  return recordSingleCustomerChequeReceiptPrisma(tx, { ...input, bankAccountLedgerId: cheque.assetLedgerId,
+  return { ...input, bankAccountLedgerId: cheque.assetLedgerId,
     amountRials: BigInt(check.amountRials.toString()), checkInstrumentId: checkId,
-    source: { type: 'CHECK_INSTRUMENT', id: checkId, version: 1, payload: sourcePayload } });
+    source: { type: 'CHECK_INSTRUMENT', id: checkId, version: 1, payload: sourcePayload } };
 }

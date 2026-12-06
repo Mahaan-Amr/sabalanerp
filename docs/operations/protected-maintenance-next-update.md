@@ -28,13 +28,21 @@ The first ordinary protected release leaves cheque intake and lifecycle closed. 
 Use operator-owned mode-0700 directories and single-link private files. The independent approver signs the canonical JSON payload with Ed25519. Use the existing `canonicalGoPayload` function from `deploy/scripts/lib/customer-allocation-go-manifest.mjs`. Write the payload and the base64 signature together as `{payload, signature}` in `qualification.json`. The payload contains these fields.
 
 - Set `format` to `sabalan-customer-cheque-qualification/v1`. Set `keyId` to the independently pinned approver’s identifier.
-- Supply `buildCommit`, `retainedCommit`, and `candidateImages` and `retainedImages` with the exact `backend`, `frontend`, and `inquiry` image IDs. Use `migrationCatalogSha256` from `deploy/scripts/customer-allocation-release.mjs` to calculate `migrationSha256` for the candidate’s `backend/prisma/migrations` directory.
+- Supply `buildCommit`, `retainedCommit`, and `candidateImages` and `retainedImages` with the exact `backend`, `frontend`, and `inquiry` image IDs. Use `migrationCatalogSha256` from `deploy/scripts/customer-allocation-release.mjs` to calculate `migrationSha256` from the exact candidate image’s `/app/prisma/migrations`.
 - Set `lifecycle` to `true`. Set `receipt` to `true` for intake and lifecycle or `false` for lifecycle only.
-- Record SHA-256s under `evidence` for `populatedMigration` (`populated-migration.json`), `retainedRollback` (`retained-rollback.json`), and `lifecycleAfterClosure` (`lifecycle-after-closure.json`). Use qualification against populated data and retain receipt, instrument and ledger readback, rollback readback, and coordinated handling after intake closure.
+- Record the SHA-256 of each private result file under its `evidence` key. Each JSON file contains `format`, the same five identity fields as the signed payload, and a `checks` object with every listed field set to `true`. Record these results after the exact-image rehearsal and retain the underlying evidence separately.
 
-The runner verifies the signature and evidence before maintenance. Under the original protected lease it records the qualified scopes and the manifest digest on the deployment operation, bound to the fresh independently verified checkpoint and exact release. Verify the `customer-cheque-admission-recorded` host journal entry and the exact running backend after promotion.
+| Evidence key | File and format suffix for `sabalan-customer-cheque-…/v1` | Required checks |
+| --- | --- | --- |
+| `populatedMigration` | `populated-migration.json` and `populated-migration` | `populatedMigration`, `receiptReadback`, `instrumentReadback`, `ledgerReadback` |
+| `retainedRollback` | `retained-rollback.json` and `retained-rollback` | `currentDataRollback`, `receiptReadback`, `instrumentReadback`, `ledgerReadback` |
+| `lifecycleAfterClosure` | `lifecycle-after-closure.json` and `lifecycle-after-closure` | `intakeClosed`, `coordinatedLifecycle`, `ledgerReadback` |
 
-Every successor requires qualified lifecycle admission once a release has published it. Use a lifecycle-only protected release to close intake and keep processing existing cheques. For a current-data rollback after customers have used intake, qualify a controller-compatible retained reader as a new lifecycle release. Establish a controller-compatible retained reader with an ordinary closed release before the first activation. Automatic rollback before traffic reopens restores the immediate previous runtime and its previous release identity from the verified checkpoint. Grouped allocation has separate authority and uses a separate invocation.
+The runner verifies the signature and evidence before maintenance. The prepared host journal records the qualification digest and scopes. Under the original protected lease the runner records admission on the deployment operation, bound to the fresh independently verified checkpoint and exact release. Verify that decision and the exact running backend after promotion.
+
+Every successor requires qualified lifecycle admission once a release may have published it. Use a lifecycle-only protected release to close intake and keep processing existing cheques. For current-data rollback, qualify the selected reader as a new lifecycle release. Establish a controller-compatible retained reader with an ordinary closed release before the first activation. Grouped allocation activation and closure, configuration, and ClamAV repair can carry qualification for existing cheque scopes under their normal controls. Grouped allocation keeps its independent approval and readback. The first database role cutover retains its dedicated procedure.
+
+Automatic rollback before publication verifies the exact journaled previous backend image, embedded commit, release ID and restricted database role when lifecycle continuity is required. If a deployment may have published, including when its final state is `RECOVERY_REQUIRED`, keep its data and maintain the public boundary pending controlled recovery.
 
 ## Sepidar customer opening enrollment
 

@@ -197,7 +197,7 @@ const prepare = async (firstSplit = false) => {
     || typeof customerChequeQualification.receipt !== 'boolean' || customerChequeQualification.lifecycle !== true
     || typeof customerChequeQualification.manifestSha256 !== 'string'
     || !/^[a-f0-9]{64}$/.test(customerChequeQualification.manifestSha256)
-    || firstSplit || process.env.DEPLOYMENT_MODE !== 'release')) {
+    || firstSplit || !['release', 'configuration'].includes(process.env.DEPLOYMENT_MODE || ''))) {
     throw new Error('CUSTOMER_CHEQUE_QUALIFICATION_REJECTED');
   }
   const preservedClamav = environmentPreservation();
@@ -274,7 +274,11 @@ const prepare = async (firstSplit = false) => {
     clamavOperation: session.clamavOperation,
     ...(customerChequeQualification ? { customerChequeQualification } : {}),
     ...(rollbackPerformanceEnvironment.DEPLOYMENT_RELEASE_ID
-      ? { rollbackRuntimeReleaseId: rollbackPerformanceEnvironment.DEPLOYMENT_RELEASE_ID } : {}),
+      ? {
+        rollbackRuntimeReleaseId: rollbackPerformanceEnvironment.DEPLOYMENT_RELEASE_ID,
+        rollbackRuntimeCommit: rollbackPerformanceEnvironment.PERFORMANCE_RELEASE_COMMIT,
+        rollbackRuntimeBackendImage: session.rollbackReleaseSet.backend,
+      } : {}),
     ...(firstRoleCutover ? { firstRoleCutover, firstRoleRuntime } : {}),
     ...(maintenanceImages ? {maintenanceImages} : {}),
     ...(preservedClamav ? {preservedClamav} : {}),
@@ -570,7 +574,8 @@ const main = async () => {
     if (!qualification || prepared?.event !== 'deployment-prepared' || prepared.deploymentId !== session.deploymentId
       || canonical(prepared.details?.customerChequeQualification) !== canonical(qualification)
       || !/^[a-f0-9]{40}$/.test(buildCommit) || session.targetCommit !== buildCommit
-      || session.bootstrap || session.phase !== 'MIGRATIONS_APPLIED' || process.env.DEPLOYMENT_MODE !== 'release'
+      || session.bootstrap || session.phase !== 'MIGRATIONS_APPLIED'
+      || !['release', 'configuration'].includes(process.env.DEPLOYMENT_MODE || '')
       || session.controlImage !== required('DEPLOYMENT_CONTROL_IMAGE')
       || session.deploymentId !== required('DEPLOYMENT_ID') || session.releaseId !== required('DEPLOYMENT_RELEASE_ID')
       || session.leaseToken !== required('DEPLOYMENT_LEASE_TOKEN')
@@ -584,8 +589,8 @@ const main = async () => {
     const decision = await recordCustomerChequeAdmission(prisma, {
       deploymentId: session.deploymentId, releaseId: session.releaseId, leaseToken: session.leaseToken,
       buildCommit, checkpoint: metadata, qualification,
+      mutationDeadlineMs: Number(required('DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS')),
     });
-    await journal(session, 'customer-cheque-admission-recorded', decision);
     console.log(JSON.stringify({ ok: true, manifestSha256: decision.manifestSha256 }));
   } else if (command === 'heartbeat') {
     const deployment = await heartbeatDeployment(store, { ...session, now: new Date(), leaseMs: LEASE_MS });

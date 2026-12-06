@@ -1,10 +1,10 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrationCatalogSha256 } from './customer-allocation-release.mjs';
 import { privateDirectoryReader } from './lib/customer-allocation-controller.mjs';
 import { canonicalGoPayload } from './lib/customer-allocation-go-manifest.mjs';
+import { validatePreservationJournal } from './preserved-clamav.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -22,8 +22,13 @@ const evidenceFiles = {
   retainedRollback: 'retained-rollback.json',
   lifecycleAfterClosure: 'lifecycle-after-closure.json',
 };
+const evidenceChecks = {
+  populatedMigration: ['populated-migration', ['populatedMigration', 'receiptReadback', 'instrumentReadback', 'ledgerReadback']],
+  retainedRollback: ['retained-rollback', ['currentDataRollback', 'receiptReadback', 'instrumentReadback', 'ledgerReadback']],
+  lifecycleAfterClosure: ['lifecycle-after-closure', ['intakeClosed', 'coordinatedLifecycle', 'ledgerReadback']],
+};
 
-export function verifyCustomerChequeQualification(envelope, expected, approver) {
+export function verifyCustomerChequeQualification(envelope, expected, approver, readEvidence) {
   requireProof(exact(envelope, ['payload', 'signature']));
   const { payload, signature } = envelope;
   requireProof(exact(payload, ['format', 'keyId', ...identity, 'receipt', 'lifecycle', 'evidence'])
@@ -39,11 +44,21 @@ export function verifyCustomerChequeQualification(envelope, expected, approver) 
     && typeof signature === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(signature));
   const canonical = Buffer.from(canonicalGoPayload(payload));
   requireProof(verify(null, canonical, approver.publicKey, Buffer.from(signature, 'base64')));
+  for (const [field, [kind, checks]] of Object.entries(evidenceChecks)) {
+    const bytes = readEvidence(field);
+    requireProof(sha256(bytes) === payload.evidence[field]);
+    let evidence;
+    try { evidence = JSON.parse(bytes); } catch { requireProof(false); }
+    requireProof(exact(evidence, ['format', ...identity, 'checks'])
+      && evidence.format === 'sabalan-customer-cheque-' + kind + '/v1'
+      && identity.every(key => canonicalGoPayload(evidence[key]) === canonicalGoPayload(payload[key]))
+      && exact(evidence.checks, checks) && checks.every(check => evidence.checks[check] === true));
+  }
   return { receipt: payload.receipt, lifecycle: payload.lifecycle, manifestSha256: sha256(canonical) };
 }
 
 function qualify([evidenceDirectory, authorityDirectory, approverSha256, qualificationSha256, buildCommit,
-  backend, frontend, inquiry, previousRuntimeJson, retainedBackend, retainedFrontend, retainedInquiry]) {
+  backend, frontend, inquiry, previousRuntimeJson, retainedBackend, retainedFrontend, retainedInquiry, migrationSha256]) {
   requireProof(evidenceDirectory !== authorityDirectory && hash(approverSha256) && hash(qualificationSha256));
   const evidence = privateDirectoryReader(evidenceDirectory);
   const authority = privateDirectoryReader(authorityDirectory);
@@ -53,32 +68,47 @@ function qualify([evidenceDirectory, authorityDirectory, approverSha256, qualifi
   requireProof(sha256(qualification) === qualificationSha256);
   const envelope = JSON.parse(qualification);
   const previous = JSON.parse(previousRuntimeJson);
-  const result = verifyCustomerChequeQualification(envelope, {
+  return verifyCustomerChequeQualification(envelope, {
     buildCommit, retainedCommit: previous.PERFORMANCE_RELEASE_COMMIT,
     candidateImages: { backend, frontend, inquiry },
     retainedImages: { backend: retainedBackend, frontend: retainedFrontend, inquiry: retainedInquiry },
-    migrationSha256: migrationCatalogSha256('backend/prisma/migrations'),
-  }, { keyId, publicKey: createPublicKey(publicKeyPem) });
-  for (const [field, file] of Object.entries(evidenceFiles)) {
-    requireProof(sha256(evidence(file, 8 * 1024 * 1024)) === envelope.payload.evidence[field]);
+    migrationSha256,
+  }, { keyId, publicKey: createPublicKey(publicKeyPem) }, field => evidence(evidenceFiles[field], 16 * 1024));
+}
+
+function verifyStarted(containers, image, buildCommit, releaseId) {
+  requireProof(commit(buildCommit) && typeof releaseId === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(releaseId)
+    && /^sha256:[a-f0-9]{64}$/.test(image) && containers.length === 1);
+  const [backend] = containers;
+  requireProof(backend.State.Running && backend.Image === image
+    && backend.Config.Labels['com.docker.compose.project'] === 'sabalanerp'
+    && backend.Config.Labels['com.docker.compose.service'] === 'backend');
+  for (const [key, value] of [['APP_COMMIT', buildCommit], ['DEPLOYMENT_RELEASE_ID', releaseId]]) {
+    const observed = backend.Config.Env.filter(entry => entry.startsWith(key + '='));
+    requireProof(observed.length === 1 && observed[0] === key + '=' + value);
   }
-  return result;
+}
+
+function verifyRetained(containers, sessionPath, deploymentId) {
+  const session = JSON.parse(readFileSync(sessionPath, 'utf8'));
+  const entries = readFileSync(join(dirname(sessionPath), 'active-deployment.jsonl'), 'utf8');
+  const prepared = validatePreservationJournal(entries.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)));
+  const { rollbackRuntimeBackendImage, rollbackRuntimeCommit, rollbackRuntimeReleaseId } = prepared.details;
+  requireProof(prepared.event === 'deployment-prepared' && prepared.deploymentId === deploymentId
+    && session.deploymentId === deploymentId && session.rollbackReleaseSet.backend === rollbackRuntimeBackendImage
+    && session.rollbackPerformanceEnvironment?.PERFORMANCE_RELEASE_COMMIT === rollbackRuntimeCommit
+    && session.rollbackPerformanceEnvironment?.DEPLOYMENT_RELEASE_ID === rollbackRuntimeReleaseId);
+  verifyStarted(containers, rollbackRuntimeBackendImage, rollbackRuntimeCommit, rollbackRuntimeReleaseId);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [mode, ...args] = process.argv.slice(2);
-    if (mode === 'verify-started') {
-      const [image, buildCommit, releaseId] = args;
+    if (mode === 'verify-started' || mode === 'verify-retained') {
+      requireProof(args.length === (mode === 'verify-started' ? 3 : 2));
       const containers = JSON.parse(readFileSync(0, 'utf8'));
-      requireProof(args.length === 3 && commit(buildCommit) && /^[a-zA-Z0-9_-]{1,160}$/.test(releaseId)
-        && /^sha256:[a-f0-9]{64}$/.test(image) && containers.length === 1);
-      const [backend] = containers;
-      requireProof(backend.State.Running && backend.Image === image
-        && backend.Config.Labels['com.docker.compose.project'] === 'sabalanerp'
-        && backend.Config.Labels['com.docker.compose.service'] === 'backend'
-        && backend.Config.Env.filter(value => value.startsWith('APP_COMMIT=')).join('') === 'APP_COMMIT=' + buildCommit
-        && backend.Config.Env.filter(value => value.startsWith('DEPLOYMENT_RELEASE_ID=')).join('') === 'DEPLOYMENT_RELEASE_ID=' + releaseId);
+      if (mode === 'verify-started') verifyStarted(containers, ...args);
+      else verifyRetained(containers, ...args);
     } else {
       process.stdout.write(JSON.stringify(qualify([mode, ...args])));
     }

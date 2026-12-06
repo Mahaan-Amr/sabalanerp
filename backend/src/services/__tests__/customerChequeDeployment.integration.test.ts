@@ -23,7 +23,7 @@ test('the protected controller records one cheque decision only with the exact o
     restoreVerified: true, manifestReadable: true,
   };
   const qualification = { receipt: false, lifecycle: true as const, manifestSha256: 'c'.repeat(64) };
-  const owned = { deploymentId, releaseId, buildCommit, leaseToken, checkpoint, qualification };
+  const owned = { deploymentId, releaseId, buildCommit, leaseToken, checkpoint, qualification, mutationDeadlineMs: Date.now() + 60_000 };
   const postgres = new URL(url!);
   postgres.pathname = '/postgres';
   postgres.searchParams.set('application_name', 'sabalan-lock-' + deploymentId);
@@ -43,6 +43,12 @@ test('the protected controller records one cheque decision only with the exact o
     await assert.rejects(recordCustomerChequeAdmission(db, {
       ...owned, checkpoint: { ...checkpoint, checksum: 'f'.repeat(64) },
     }), rejection);
+    await assert.rejects(recordCustomerChequeAdmission(db, { ...owned, mutationDeadlineMs: Date.now() - 1 }),
+      /CUSTOMER_CHEQUE_ADMISSION_DEADLINE_EXCEEDED/);
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM public.deployment_operations WHERE id = ${deploymentId} FOR UPDATE`;
+      await assert.rejects(recordCustomerChequeAdmission(db, owned), /lock timeout/);
+    }, { timeout: 5000 });
     assert.deepEqual(await recordCustomerChequeAdmission(db, owned), {
       format: 'sabalan-customer-cheque-admission/v1', deploymentId, releaseId, buildCommit,
       checkpointSha256: checkpoint.checksum, ...qualification,
@@ -59,6 +65,10 @@ test('the protected controller records one cheque decision only with the exact o
     assert.deepEqual(await check(), { receipt: false, lifecycle: false });
     await db.deploymentOperation.update({ where: { id: deploymentId }, data: { phase: 'COMPLETED', activeKey: null } });
     assert.deepEqual(await check(), { receipt: false, lifecycle: true });
+    await db.deploymentOperation.update({ where: { id: deploymentId }, data: { phase: 'COMPLETED_WITH_NOTIFICATION_FAILURE' } });
+    assert.deepEqual(await check(), { receipt: false, lifecycle: true });
+    await db.deploymentOperation.update({ where: { id: deploymentId }, data: { phase: 'RECOVERY_REQUIRED' } });
+    assert.deepEqual(await check(), { receipt: false, lifecycle: false });
   } finally {
     await lockOwner.end();
     await db.$disconnect();

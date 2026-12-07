@@ -67,8 +67,8 @@ export async function currentTreasuryShares({db, month}: CommitmentEvidenceConte
     )
     SELECT receipt.id AS "receiptId", line."openItemId", line.amount,
       CASE WHEN checks.valid IS NOT TRUE OR source.valid IS NOT TRUE OR refund.invalid THEN NULL ELSE
-        GREATEST(0, LEAST(receipt."amountRials" + corrections.delta,
-          CASE WHEN instrument.id IS NULL THEN receipt."amountRials" ELSE checks.collected END) - refund.amount) END AS collected,
+        GREATEST(0, CASE WHEN instrument.id IS NULL THEN receipt."amountRials" + corrections.delta
+          ELSE LEAST(receipt."amountRials" + corrections.delta, checks.collected) END - refund.amount) END AS collected,
       CASE WHEN receipt."sourceType" = 'CUSTOMER_PAYMENT_STATUS' THEN receipt."sourceId"
         WHEN parent."sourceType" = 'CUSTOMER_PAYMENT_STATUS' THEN parent."sourceId" END AS "legacySourceId"
     FROM candidates

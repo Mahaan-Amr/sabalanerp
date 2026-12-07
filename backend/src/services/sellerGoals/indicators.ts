@@ -1,4 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { FEATURES } from '../../middleware/featureCatalog';
+import { getEffectiveUserAccess } from '../effectiveAccessService';
 import type { SalesReportAccess } from '../salesReportingService';
 import { eligibleCommitmentSellers } from '../sellerCommitments/service';
 import { CommitmentError } from '../sellerCommitments/types';
@@ -50,18 +52,24 @@ export function validatedMetric(templateKey: unknown, filters: unknown) {
   return { template, filters: validateGoalFilters(template.key, filters) };
 }
 
-export async function requireMetricProduct(db: Prisma.TransactionClient, filters: Record<string, string>) {
-  if (filters.productId && !await db.product.findUnique({ where: { id: filters.productId }, select: { id: true } }))
+export async function requireMetricProduct(db: Prisma.TransactionClient, access: SalesReportAccess, filters: Record<string, string>) {
+  if (!filters.productId) return;
+  const permissions = await getEffectiveUserAccess(db, { userId: access.userId, userRole: access.role });
+  if (permissions.disabledFeatures?.includes(FEATURES.SALES_PRODUCTS_VIEW) ||
+      !permissions.features.some(feature => feature.feature === FEATURES.SALES_PRODUCTS_VIEW &&
+        ['view', 'edit', 'admin'].includes(feature.permission)))
+    throw new CommitmentError(403, 'به فهرست محصولات فروش دسترسی ندارید.');
+  if (!await db.product.findUnique({ where: { id: filters.productId }, select: { id: true } }))
     throw new CommitmentError(400, 'محصول انتخاب‌شده پیدا نشد.');
 }
 
-async function definitionInput(db: Prisma.TransactionClient, input: Record<string, unknown>, actorId: string) {
+async function definitionInput(db: Prisma.TransactionClient, input: Record<string, unknown>, access: SalesReportAccess) {
   const label = typeof input.label === 'string' ? input.label.trim() : '';
   if (!label || label.length > 120 || /[\u0000-\u001f]/.test(label))
     throw new CommitmentError(400, 'عنوان شاخص را بررسی کنید.');
   const { template, filters } = validatedMetric(input.templateKey, input.filters);
-  await requireMetricProduct(db, filters);
-  return { label, templateKey: template.key, filters, actorId, unit: template.unit, direction: template.direction };
+  await requireMetricProduct(db, access, filters);
+  return { label, templateKey: template.key, filters, actorId: access.userId, unit: template.unit, direction: template.direction };
 }
 
 export async function readGoalCatalog(database: PrismaClient, access: SalesReportAccess) {
@@ -81,7 +89,7 @@ export async function createGoalIndicator(database: PrismaClient, access: SalesR
   requireGoalManagement(access);
   const command = record(input, ['label', 'templateKey', 'filters']);
   return database.$transaction(async db => {
-    const definition = await definitionInput(db, command, access.userId);
+    const definition = await definitionInput(db, command, access);
     const indicator = await db.sellerGoalIndicator.create({
       data: {
         departmentId: access.canCompany ? null : access.departmentId,
@@ -109,7 +117,7 @@ export async function changeGoalIndicator(database: PrismaClient, access: SalesR
     const data = archive
       ? { archivedAt: new Date(), archivedById: access.userId }
       : { version: expectedVersion + 1, versions: { create: {
-        version: expectedVersion + 1, ...await definitionInput(db, command, access.userId),
+        version: expectedVersion + 1, ...await definitionInput(db, command, access),
       } } };
     const changed = await db.sellerGoalIndicator.update({ where: { id }, data, include: indicatorDefinition });
     return publicIndicator(access, changed);

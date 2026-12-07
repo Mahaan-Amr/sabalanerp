@@ -1,5 +1,4 @@
-import PersianCalendar from '@/components/PersianCalendar';
-import { ErpField, ErpInput } from '@/components/erp';
+import { ErpField, ErpInput, ErpPersianDateField } from '@/components/erp';
 import { goalUnits, type GoalRange, type GoalUnit } from './configurable-goals-data';
 
 export function GoalRangeFields({ value, onChange, disabled, clearable, earliestEnd }: {
@@ -9,10 +8,10 @@ export function GoalRangeFields({ value, onChange, disabled, clearable, earliest
     ? 'پایان بازه باید هم‌زمان با شروع یا پس از آن باشد.'
     : earliestEnd && value.endsOn && value.endsOn < earliestEnd ? 'بازه پایان یافته است.' : undefined;
   return <div className="grid gap-3 sm:grid-cols-2">
-    <ErpField label="شروع بازه"><PersianCalendar valueFormat="gregorian" value={value.startsOn} onChange={startsOn => onChange({...value, startsOn})}
-      disabled={disabled} clearable={clearable} enableYearSelection/></ErpField>
-    <ErpField label="پایان بازه" error={rangeError}><PersianCalendar valueFormat="gregorian" value={value.endsOn} onChange={endsOn => onChange({...value, endsOn})}
-      disabled={disabled} clearable={clearable} enableYearSelection/></ErpField>
+    <ErpField label="شروع بازه"><ErpPersianDateField valueFormat="iso-date" value={value.startsOn} onChange={startsOn => onChange({...value, startsOn})}
+      disabled={disabled} clearable={clearable}/></ErpField>
+    <ErpField label="پایان بازه" error={rangeError}><ErpPersianDateField valueFormat="iso-date" value={value.endsOn} onChange={endsOn => onChange({...value, endsOn})}
+      disabled={disabled} clearable={clearable}/></ErpField>
   </div>;
 }
 

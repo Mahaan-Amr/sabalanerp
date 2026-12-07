@@ -12,6 +12,7 @@ import { processContractCreditReminders } from './contractCreditReminders';
 import { authorizeSpecialCustomerCredit } from './specialCustomerCredit';
 import { hasSpecialCustomerCreditAuthorization } from './specialCustomerCreditPolicy';
 import { reconcileOrdinaryFinancialRealization } from './salesAttributionService';
+import type { OptimizerDerivedQuantityEvidence } from './optimizerDerivedQuantityEvidence';
 
 type Database = PrismaClient | Prisma.TransactionClient;
 export type CommercialContract = {
@@ -83,6 +84,15 @@ const audit = (tx: Database, contractId: string, actorId: string, action: string
   tx.accountingAuditLog.create({ data: { contractId, actorId, action, entityType: 'SalesContract', entityId: contractId,
     beforeState: JSON.parse(JSON.stringify(before)), afterState: JSON.parse(JSON.stringify(after)), note: note || null } });
 
+function finalityAuditSnapshot<T extends object>(contract: T, certificate: readonly OptimizerDerivedQuantityEvidence[]) {
+  if (!certificate.length) return contract;
+  return {
+    ...contract,
+    certifiedCommercialQuantities: certificate.map(({ productRowId, sealedQuantity, unit, evidenceOrigin }) =>
+      ({ productRowId, sealedQuantity, unit, evidenceOrigin })),
+  };
+}
+
 export const finishCommercialCorrection = async (tx: Database, contractId: string, actorId: string, specialCredit = false) => {
   const correction = await tx.accountingCorrectionRequest.findFirst({ where: { contractId, status: 'APPROVED_FOR_SALES_EDIT' } });
   if (!correction) return;
@@ -111,13 +121,14 @@ export const approveOrdinarySales = async (tx: Database, contractId: string, act
   if (contract.salesApprovalRevision === revision) return contract;
   await assertContractOperationMinimums(tx, contractId);
   const status = commercialApprovalStatus(revision, revision, contract.customerAcceptanceRevision);
-  if (status === 'SIGNED') await assertContractQuantityEvidenceReadyForFinalization(tx as Prisma.TransactionClient, contractId);
+  const certificate = status === 'SIGNED'
+    ? await assertContractQuantityEvidenceReadyForFinalization(tx as Prisma.TransactionClient, contractId) : [];
   let updated = await tx.salesContract.update({ where: { id: contractId }, data: {
     salesApprovalRevision: revision, approvedBy: actorId, status,
     signatures: { ...((contract.signatures as any) || {}), approve: { by: actorId, at: new Date().toISOString(), revision, note: note || null } },
   } });
   updated = await authorizeSpecialCustomerCredit(tx, updated, actorId);
-  await audit(tx, contractId, actorId, 'COMMERCIAL_SALES_APPROVED', contract, updated, note);
+  await audit(tx, contractId, actorId, 'COMMERCIAL_SALES_APPROVED', contract, finalityAuditSnapshot(updated, certificate), note);
   if (status === 'SIGNED' || hasSpecialCustomerCreditAuthorization(updated)) {
     await finishCommercialCorrection(tx, contractId, actorId, status !== 'SIGNED');
     updated.dispatchExpiryExempt = await ordinaryContractDispatchEligible(tx, updated);
@@ -136,7 +147,8 @@ export const markCustomerAcceptance = async (tx: Database, input: {
   if (contract.commercialRevision !== input.revision) throw new Error('Contract changed concurrently; reload before saving');
   if (contract.customerAcceptanceRevision === input.revision) return contract;
   const status = commercialApprovalStatus(input.revision, contract.salesApprovalRevision, input.revision);
-  if (status === 'SIGNED') await assertContractQuantityEvidenceReadyForFinalization(tx as Prisma.TransactionClient, contract.id);
+  const certificate = status === 'SIGNED'
+    ? await assertContractQuantityEvidenceReadyForFinalization(tx as Prisma.TransactionClient, contract.id) : [];
   const updated = await tx.salesContract.update({ where: { id: contract.id }, data: {
     customerAcceptanceRevision: input.revision, customerAcceptanceMethod: input.method, status,
     signedAt: new Date(),
@@ -145,7 +157,8 @@ export const markCustomerAcceptance = async (tx: Database, input: {
       sessionId: input.sessionId || null, note: input.note || null,
     } },
   } });
-  await audit(tx, contract.id, input.actorId, `COMMERCIAL_CUSTOMER_${input.method}_ACCEPTED`, contract, updated, input.note);
+  await audit(tx, contract.id, input.actorId, `COMMERCIAL_CUSTOMER_${input.method}_ACCEPTED`, contract,
+    finalityAuditSnapshot(updated, certificate), input.note);
   if (input.method === 'PAPER') await invalidateCommercialApprovals(tx, contract.id);
   if (status === 'SIGNED') {
     await finishCommercialCorrection(tx, contract.id, input.actorId);

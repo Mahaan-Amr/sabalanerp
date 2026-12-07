@@ -240,7 +240,7 @@ export async function previewSellerGoal(database: PrismaClient, access: SalesRep
         requireDepartmentMembership: true, sellerIds: [selectedSellerId],
       });
       if (!sellers.length) throw sellerForbidden();
-      await requireMetricProduct(db, definition.filters);
+      await requireMetricProduct(db, access, definition.filters);
       return evaluateGoalMetric(definition.template.key, definition.filters, {
         db, access, sellerId: selectedSellerId, ...range,
       });

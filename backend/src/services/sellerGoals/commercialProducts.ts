@@ -2,6 +2,7 @@ import { parseCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import { productQuantityPolicy } from '../approvedPricing/domain';
 import { isContractRowDiscountEligible } from '../contractDiscountEvidence';
 import { assertContractPayableTotal } from '../contractPayableTotal';
+import { OPTIMIZER_DERIVED_QUANTITY_EVIDENCE_ORIGIN } from '../optimizerDerivedQuantityEvidence';
 import { readPartnerRevisionProjections } from '../partnerSales/cases/lifecycle';
 import type { CommercialFinalityFact } from '../sellerCommitments/finalizedContracts';
 import { amountInToman, CommitmentDecimal } from '../sellerCommitments/money';
@@ -30,11 +31,25 @@ function ordinaryLines(fact: CommercialFinalityFact, productId: string, unit: Pr
   const matching = frozen.filter(row => row.productId === productId);
   if (!matching.length) return [];
   try {
-    if (unit !== 'TOMAN') return matching.flatMap(row => {
-      if (typeof row.productType !== 'string') throw new Error('Unverified commercial unit');
+    if (unit !== 'TOMAN') return decoded.flatMap(({ row, id }) => {
+      if (row?.productId !== productId) return [];
+      if (typeof row.productType !== 'string' || typeof id !== 'string') throw new Error('Unverified commercial unit');
+      const quantity = row.quantity;
+      if (row.productType === 'longitudinal' && (quantity === 0 || typeof quantity === 'string' && /^0(?:\.0+)?$/.test(quantity))) {
+        if (unit !== 'M') return [];
+        const certificates = Array.isArray(fact.certifiedCommercialQuantities) ? fact.certifiedCommercialQuantities : [];
+        const witnessed = certificates.map(object).filter(entry => entry?.productRowId === id);
+        const certificate = witnessed[0];
+        if (witnessed.length !== 1 || certificate?.unit !== 'meter' ||
+          certificate.evidenceOrigin !== OPTIMIZER_DERIVED_QUANTITY_EVIDENCE_ORIGIN)
+          throw new Error('Unverified optimizer-derived commercial quantity');
+        const sealed = exactAmount(certificate.sealedQuantity);
+        if (!sealed.gt(0)) throw new Error('Unverified optimizer-derived commercial quantity');
+        return [sealed.toFixed()];
+      }
       // A stair set is not interchangeable with a physical piece.
       if (row.productType === 'stair' && object(row.meta)?.isLayer === true && unit === 'PIECE') return [];
-      const measured = productQuantityPolicy(row.productType, String(row.productRowId ?? row.rowId)).snapshot(row, 'Commercial line');
+      const measured = productQuantityPolicy(row.productType, id).snapshot(row, 'Commercial line');
       return measured.unit === unitFor[unit] ? [measured.quantity] : [];
     });
     if (fact.amount === null || !fact.currency) return null;

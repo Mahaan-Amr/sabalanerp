@@ -129,10 +129,19 @@ export function GoalAssignment({ catalog, close, saved }: {catalog: GoalCatalog;
   const {pending, error, stale, submit} = useGoalMutation(saved);
   const indicators = catalog.indicators.filter(item => !item.archived);
   const indicator = indicators.find(item => item.id === indicatorId);
-  const selected = catalog.sellers.filter(item => targets[item.id] !== undefined);
-  const visibleSellers = catalog.sellers.filter(item => `${sellerName(item)} ${item.username}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const eligible = catalog.sellers.filter(item => !indicator?.departmentId || item.departmentId === indicator.departmentId);
+  const selected = eligible.filter(item => targets[item.id] !== undefined);
+  function chooseIndicator(id: string) {
+    setIndicatorId(id);
+    const departmentId = indicators.find(item => item.id === id)?.departmentId;
+    if (!departmentId) return;
+    setTargets(current => Object.fromEntries(catalog.sellers
+      .filter(item => item.departmentId === departmentId && current[item.id] !== undefined)
+      .map(item => [item.id, current[item.id]])));
+  }
+  const visibleSellers = eligible.filter(item => `${sellerName(item)} ${item.username}`.toLowerCase().includes(search.trim().toLowerCase()));
   const endLimit = today();
-  const valid = Boolean(indicator && validRange(range) && range.endsOn >= endLimit && selected.length &&
+  const valid = Boolean(indicator && validRange(range) && range.endsOn >= endLimit && selected.length > 0 && selected.length <= 100 &&
     selected.every(item => validGoalTarget(targets[item.id], indicator.unit, indicator.direction, indicator.templateKey)));
   const save = () => {
     if (!indicator || !valid) return;
@@ -157,7 +166,7 @@ export function GoalAssignment({ catalog, close, saved }: {catalog: GoalCatalog;
         </li>)}</ul>
         <GoalPreview range={range} indicator={indicator} sellers={selected}/>
       </> : <>
-        <ErpField label="شاخص هدف" required><ErpSearchableSelect aria-label="شاخص هدف" value={indicatorId} onChange={event => setIndicatorId(event.target.value)}>
+        <ErpField label="شاخص هدف" required><ErpSearchableSelect aria-label="شاخص هدف" value={indicatorId} onChange={event => chooseIndicator(event.target.value)}>
           <option value="">انتخاب شاخص</option>
           {indicators.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
         </ErpSearchableSelect></ErpField>
@@ -166,8 +175,9 @@ export function GoalAssignment({ catalog, close, saved }: {catalog: GoalCatalog;
           <div className="space-y-3">
             <ErpField label="جست‌وجوی فروشنده"><ErpInput value={search} onChange={event => setSearch(event.target.value)}/></ErpField>
             {!visibleSellers.length && <ErpInlineState kind="empty" title="فروشنده‌ای یافت نشد."/>}
+            {selected.length >= 100 && <p className="sds-text-secondary">حداکثر ۱۰۰ فروشنده در یک ثبت گروهی.</p>}
             <div className="grid gap-1 sm:grid-cols-2">
-              {visibleSellers.map(item => <ErpCheckbox key={item.id} label={sellerName(item)} checked={targets[item.id] !== undefined}
+              {visibleSellers.map(item => <ErpCheckbox key={item.id} label={sellerName(item)} checked={targets[item.id] !== undefined} disabled={selected.length >= 100 && targets[item.id] === undefined}
                 onChange={event => { const checked = event.target.checked; setTargets(current => {
                   const next = {...current};
                   if (checked) next[item.id] = '';

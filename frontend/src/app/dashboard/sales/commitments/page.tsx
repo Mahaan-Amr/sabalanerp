@@ -19,7 +19,8 @@ export default function SellerCommitmentsPage() {
       <ErpSegmentedControl value={view} onChange={setView} options={[
         {value: 'monthly', label: 'اهداف ماهانه'}, {value: 'configurable', label: 'اهداف بازه‌ای'},
       ]}/>
-      {view === 'monthly' ? <MonthlyCommitments/> : user?.id ? <ConfigurableGoals key={user.id}/> : <ErpLoading/>}
+      <div hidden={view !== 'monthly'}><MonthlyCommitments/></div>
+      {view === 'configurable' && (user?.id ? <ConfigurableGoals key={user.id}/> : <ErpLoading/>)}
     </div>
   </ErpWorkspacePage>;
 }

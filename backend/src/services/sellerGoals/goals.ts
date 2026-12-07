@@ -35,7 +35,7 @@ function scopeGoals(access: SalesReportAccess, personal = false): Prisma.SellerG
 }
 
 function displayGoal(row: GoalRow, access: SalesReportAccess, actual: string | null, today: Date, ownedScope: boolean) {
-  const { label, unit, direction } = row.definition;
+  const { label, unit, direction, templateKey } = row.definition;
   const target = new CommitmentDecimal(row.revisions[0].target);
   const measured = actual === null ? null : new CommitmentDecimal(actual);
   const atMost = direction === 'AT_MOST';
@@ -54,7 +54,7 @@ function displayGoal(row: GoalRow, access: SalesReportAccess, actual: string | n
   const archived = row.archivedAt !== null;
   return {
     id: row.id, sellerId: row.sellerId, sellerName: personDisplayName(row.seller), indicatorId: row.indicatorId,
-    indicatorVersion: row.indicatorVersion, label, unit, direction, startsOn: isoDay(row.startsOn), endsOn: isoDay(row.endsOn),
+    indicatorVersion: row.indicatorVersion, label, unit, direction, templateKey, startsOn: isoDay(row.startsOn), endsOn: isoDay(row.endsOn),
     version: row.version, target: target.toFixed(), actual, percentage, remaining, archived,
     editable: ownedScope && hasGoalManagement(access) && !archived && row.endsOn >= today,
   };
@@ -180,10 +180,10 @@ export async function assignSellerGoals(database: PrismaClient, access: SalesRep
       const allowed = await eligibleCommitmentSellers(db, sellerScope, { requireDepartmentMembership: true, sellerIds });
       const eligible = new Set(allowed.map(row => row.id));
       if (sellerIds.some(sellerId => !eligible.has(sellerId))) throw sellerForbidden();
-      const { unit, direction } = indicator.versions[0];
+      const { unit, direction, templateKey } = indicator.versions[0];
       const rows = targets.map(({ sellerId, value }) => ({
         id: randomUUID(), sellerId, indicatorId, indicatorVersion: indicator.version, ...period,
-        target: goalTarget(value, unit, direction),
+        target: goalTarget(value, unit, direction, templateKey),
       }));
       await db.sellerGoal.createMany({ data: rows.map(({ target, ...row }) => row) });
       await db.sellerGoalRevision.createMany({ data: rows.map(({ id, target }) => ({
@@ -211,7 +211,7 @@ export async function changeSellerGoal(database: PrismaClient, access: SalesRepo
     if (goal.archivedAt || goal.version !== expectedVersion) throw goalConflict();
     const target = archive
       ? goal.revisions[0].target
-      : goalTarget(command.target, goal.definition.unit, goal.definition.direction);
+      : goalTarget(command.target, goal.definition.unit, goal.definition.direction, goal.definition.templateKey);
     const version = expectedVersion + 1;
     return db.sellerGoal.update({
       where: { id },

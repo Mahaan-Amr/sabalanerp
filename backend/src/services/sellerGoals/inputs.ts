@@ -75,12 +75,13 @@ export function requireOpenPeriod(endsOn: Date) {
   if (endsOn < tehranToday()) throw new CommitmentError(409, 'بازهٔ این تعهد فروش پایان یافته است.');
 }
 
-export function goalTarget(input: unknown, unit: string, direction: string) {
+export function goalTarget(input: unknown, unit: string, direction: string, templateKey: string) {
   const error = new CommitmentError(400, 'مقدار هدف را متناسب با واحد شاخص وارد کنید.');
   if (typeof input !== 'string' || !/^\d{1,16}(?:\.\d{1,12})?$/.test(input)) throw error;
   const target = new CommitmentDecimal(input);
   const scale = unit === 'COUNT' || unit === 'PIECE' ? 0 : unit === 'PERCENT' ? 2 : 12;
-  if (target.decimalPlaces() > scale || (unit === 'PERCENT' && target.gt(100))
+  const isRate = unit === 'PERCENT' && templateKey !== 'SALES_REALIZATION_COUNT_GROWTH';
+  if (target.decimalPlaces() > scale || (isRate && target.gt(100))
     || (direction === 'AT_LEAST' && target.isZero())) throw error;
   return target.toFixed();
 }

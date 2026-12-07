@@ -24,8 +24,12 @@ test('protected release runner records legacy risk before maintenance and keeps 
   assert.ok(chequePreflight > 0 && chequePreflight < sessionPreparation);
   assert.ok(chequeAdmission > migration && chequeAdmission < releaseGate);
   assert.match(source, /DEPLOYMENT_RUNTIME_RELEASE_ID=\nexport DEPLOYMENT_RUNTIME_RELEASE_ID/);
-  assert.match(source, /customer-cheque-release\.mjs" verify-started[\s\S]+phase GATES_PASSED\s+if/);
+  const exactRuntime = source.indexOf('customer-cheque-release.mjs" verify-started');
+  const gatesPassed = source.indexOf('\nphase GATES_PASSED\n', releaseGate);
+  const chequeReadback = source.indexOf('verify_cheque_admission_readback || exit 1');
+  assert.ok(releaseGate < exactRuntime && exactRuntime < gatesPassed && gatesPassed < chequeReadback && chequeReadback < opened);
   assert.match(source, /phase REMOTE_CHECKPOINT_VERIFIED[\s\S]+verify_cheque_promotion_allowed[\s\S]+admit-customer-cheques/);
+  assert.doesNotMatch(source, /DEPLOYMENT_CUSTOMER_CHEQUE_(EVIDENCE_DIR|AUTHORITY_DIR|APPROVER_SHA256|QUALIFICATION_SHA256)/);
   assert.doesNotMatch(source, /deployment-online-bootstrap-gate\.js|online_bootstrap_boundary|docker-compose\.online(?:-storage)?\.yml|retire-protected-online-legacy-records\.py/);
 });
 

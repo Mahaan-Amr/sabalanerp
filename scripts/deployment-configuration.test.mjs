@@ -226,7 +226,7 @@ else{process.exit(99);}`);
     const commands = fs.readFileSync(log, 'utf8');
     assert.ok(!commands.includes('"build"'));
     if (['database-role', 'active-allocation', 'active-cheques'].includes(failure)) {
-      if (failure === 'active-cheques') assert.match(result.stderr, /Qualify lifecycle for the successor/);
+      if (failure === 'active-cheques') assert.match(result.stderr, /serving cheque lifecycle requires the established restricted runtime role/);
       assert.ok(!commands.includes('storage-preflight'));
       assert.ok(!commands.includes('deployment-control.js'));
       assert.ok(!commands.includes('"up"'));

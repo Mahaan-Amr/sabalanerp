@@ -1,13 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canonicalGoPayload } from './lib/customer-allocation-go-manifest.mjs';
-import { verifyCustomerChequeQualification } from './customer-cheque-release.mjs';
 
 const hash = (digit, length = 64) => digit.repeat(length);
 const image = digit => 'sha256:' + hash(digit);
@@ -17,65 +16,66 @@ const expected = {
   buildCommit: hash('1', 40), retainedCommit: hash('2', 40),
   candidateImages, retainedImages, migrationSha256: hash('3'),
 };
-const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-const approval = { keyId: 'independent-qa', publicKey };
-const evidence = {
-  populatedMigration: { format: 'sabalan-customer-cheque-populated-migration/v1', ...expected,
-    checks: { populatedMigration: true, receiptReadback: true, instrumentReadback: true, ledgerReadback: true } },
-  retainedRollback: { format: 'sabalan-customer-cheque-retained-rollback/v1', ...expected,
-    checks: { currentDataRollback: true, receiptReadback: true, instrumentReadback: true, ledgerReadback: true } },
-  lifecycleAfterClosure: { format: 'sabalan-customer-cheque-lifecycle-after-closure/v1', ...expected,
-    checks: { intakeClosed: true, coordinatedLifecycle: true, ledgerReadback: true } },
+const deploymentId = 'deploy-current-release';
+const releaseId = 'current-release';
+const previous = {
+  PERFORMANCE_RELEASE_COMMIT: expected.retainedCommit,
+  DEPLOYMENT_RELEASE_ID: 'previous-release',
 };
-const evidenceBytes = artifacts => Object.fromEntries(Object.entries(artifacts).map(([field, artifact]) => [
-  field, Buffer.from(typeof artifact === 'string' ? artifact : JSON.stringify(artifact)),
-]));
-const evidenceHashes = artifacts => Object.fromEntries(Object.entries(evidenceBytes(artifacts)).map(([field, bytes]) => [
-  field, createHash('sha256').update(bytes).digest('hex'),
-]));
-const payload = {
-  format: 'sabalan-customer-cheque-qualification/v1',
-  keyId: approval.keyId,
-  ...expected,
-  receipt: false, lifecycle: true,
-  evidence: evidenceHashes(evidence),
+const script = fileURLToPath(new URL('./customer-cheque-release.mjs', import.meta.url));
+
+const prepare = (mode, state, overrides = {}) => {
+  const values = { ...expected, deploymentId, releaseId, previous, ...overrides };
+  return spawnSync(process.execPath, [
+    script, 'prepare-admission', mode, state, values.deploymentId, values.releaseId, values.buildCommit,
+    ...Object.values(values.candidateImages), JSON.stringify(values.previous),
+    ...Object.values(values.retainedImages), values.migrationSha256,
+  ], { encoding: 'utf8' });
 };
-const envelope = (contents = payload) => ({
-  payload: contents,
-  signature: sign(null, Buffer.from(canonicalGoPayload(contents)), privateKey).toString('base64'),
+
+test('prepares intake and lifecycle for an ordinary release without a cheque approval', () => {
+  const result = prepare('ordinary', 'CLOSED');
+  assert.equal(result.status, 0, result.stderr);
+  const manifest = {
+    format: 'sabalan-customer-cheque-protected-release/v1',
+    ...expected, retainedReleaseId: previous.DEPLOYMENT_RELEASE_ID, deploymentId, releaseId,
+    mode: 'ordinary', previousScope: 'CLOSED', receipt: true, lifecycle: true,
+  };
+  assert.deepEqual(JSON.parse(result.stdout), {
+    receipt: true, lifecycle: true,
+    manifestSha256: createHash('sha256').update(canonicalGoPayload(manifest)).digest('hex'),
+  });
 });
 
-test('accepts a lifecycle-only qualification for the exact release and rollback reader', () => {
-  const result = verifyCustomerChequeQualification(envelope(), expected, approval, field => evidenceBytes(evidence)[field]);
-  assert.equal(result.receipt, false);
-  assert.equal(result.lifecycle, true);
-  assert.match(result.manifestSha256, /^[a-f0-9]{64}$/);
-});
-
-test('rejects changed signatures, rollback images, migration catalog, and intake without lifecycle', () => {
-  const { signature } = envelope();
-  for (const [decision, observation] of [
-    [{ payload: { ...payload, receipt: true }, signature }, expected],
-    [envelope(), { ...expected, retainedImages: { ...retainedImages, backend: image('7') } }],
-    [envelope(), { ...expected, migrationSha256: hash('8') }],
-    [envelope({ ...payload, receipt: true, lifecycle: false }), expected],
-    [envelope({ ...payload, evidence: { ...payload.evidence, lifecycleAfterClosure: '' } }), expected],
-  ]) assert.throws(() => verifyCustomerChequeQualification(decision, observation, approval,
-    field => evidenceBytes(evidence)[field]), /CUSTOMER_CHEQUE_QUALIFICATION_REJECTED/);
-});
-
-test('requires successful evidence for the exact release and rollback images even with independently signed hashes', () => {
-  for (const artifacts of [
-    { ...evidence, populatedMigration: 'arbitrary bytes' },
-    { ...evidence, retainedRollback: { ...evidence.retainedRollback, retainedImages: candidateImages } },
-    { ...evidence, lifecycleAfterClosure: { ...evidence.lifecycleAfterClosure,
-      checks: { ...evidence.lifecycleAfterClosure.checks, intakeClosed: false } } },
-  ]) {
-    const signed = envelope({ ...payload, evidence: evidenceHashes(artifacts) });
-    const bytes = evidenceBytes(artifacts);
-    assert.throws(() => verifyCustomerChequeQualification(signed, expected, approval, field => bytes[field]),
-      /CUSTOMER_CHEQUE_QUALIFICATION_REJECTED/);
+test('preserves established cheque scopes through configuration and other continuity-only releases', () => {
+  for (const [state, expectedReceipt] of [['CLOSED', undefined], ['LIFECYCLE', false], ['RECEIPT', true]]) {
+    const result = prepare('continuity', state);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout ? JSON.parse(result.stdout).receipt : undefined, expectedReceipt);
   }
+  assert.equal(JSON.parse(prepare('ordinary', 'LIFECYCLE').stdout).receipt, true);
+});
+
+test('binds admission to exact operation, migration and immutable image identities', () => {
+  const result = prepare('ordinary', 'RECEIPT');
+  assert.equal(result.status, 0, result.stderr);
+  for (const overrides of [
+    { releaseId: 'another-release', deploymentId: 'deploy-another-release' },
+    { retainedImages: { ...retainedImages, inquiry: image('7') } },
+    { migrationSha256: hash('8') },
+    { previous: { ...previous, DEPLOYMENT_RELEASE_ID: 'different-retained-release' } },
+  ]) {
+    const changed = prepare('ordinary', 'RECEIPT', overrides);
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.notEqual(changed.stdout, result.stdout);
+  }
+  for (const overrides of [
+    { deploymentId: 'deploy-not-this-release' },
+    { migrationSha256: 'unverified' },
+    { candidateImages: { ...candidateImages, backend: 'backend:latest' } },
+    { previous: { ...previous, DEPLOYMENT_RELEASE_ID: '' } },
+  ]) assert.equal(prepare('ordinary', 'CLOSED', overrides).status, 1);
+  assert.equal(prepare('ordinary', 'UNPROVEN').status, 1);
 });
 
 test('checks the running backend image, commit and release identity before publication', () => {

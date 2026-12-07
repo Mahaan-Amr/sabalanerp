@@ -305,3 +305,16 @@
     transform: translateX(-0.25rem);
   }
 }
+
+.period {
+  color: var(--sds-text-secondary);
+  font-size: 0.625rem;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+@container (width < 10.25rem) {
+  .content[data-ranged='true'] {
+    gap: 0.0625rem;
+  }
+}

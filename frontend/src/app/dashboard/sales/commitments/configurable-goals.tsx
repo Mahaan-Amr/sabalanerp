@@ -33,6 +33,7 @@ export function ConfigurableGoals() {
   };
   const clearComparison = () => { setDraft(emptyComparison); apply(); };
   const now = today();
+  const visiblePage = listing.data?.page ?? page;
   const canAssign = Boolean(catalog?.sellers.length && catalog.indicators.some(item => !item.archived));
 
   if (catalogResource.error) return <ErpInlineState kind="error" title={catalogResource.error} action={{label: 'تلاش دوباره', onClick: catalogResource.refresh}}/>;
@@ -113,9 +114,9 @@ export function ConfigurableGoals() {
             </ErpCard>;
           })}</div>}
         {listing.data?.pages && listing.data.pages > 1 ? <div className="flex flex-wrap items-center gap-2">
-          <ErpButton label="قبلی" disabled={page <= 1} onClick={() => setPage(current => current - 1)}/>
-          <span>{page.toLocaleString('fa-IR')} از {listing.data.pages.toLocaleString('fa-IR')}</span>
-          <ErpButton label="بعدی" disabled={page >= listing.data.pages} onClick={() => setPage(current => current + 1)}/>
+          <ErpButton label="قبلی" disabled={visiblePage <= 1} onClick={() => setPage(visiblePage - 1)}/>
+          <span>{visiblePage.toLocaleString('fa-IR')} از {listing.data.pages.toLocaleString('fa-IR')}</span>
+          <ErpButton label="بعدی" disabled={visiblePage >= listing.data.pages} onClick={() => setPage(visiblePage + 1)}/>
         </div> : null}
       </div>
     </ErpSection>

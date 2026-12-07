@@ -81,10 +81,10 @@ async function withGoalsApi(run: (fixture: {
   }
 }
 
-type Indicator = { id: string; version: number; label: string; archived: boolean; editable: boolean };
+type Indicator = { id: string; version: number; label: string; archived: boolean; editable: boolean; departmentId: string | null };
 type Catalog = {
   canManage: boolean; templates: Array<{ key: string; filters: string[] }>;
-  sellers: Array<{ id: string }>; indicators: Indicator[];
+  sellers: Array<{ id: string; departmentId: string | null }>; indicators: Indicator[];
 };
 type Goal = { id: string; sellerId: string; indicatorVersion: number; label: string; target: string;
   actual: string | null; percentage: number | null; remaining: string | null; version: number; editable: boolean; archived: boolean };
@@ -98,11 +98,19 @@ const todayInTehran = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/T
 }).format();
 
 test('a Sales manager can open the configurable catalog and see eligible sellers in their own department', () =>
-  withGoalsApi(async ({ api, managerId, sellerId }) => {
+  withGoalsApi(async ({ api, managerId, sellerId, outsideId, departmentId }) => {
     const { canManage, templates, sellers } = await api<Catalog>('manager', '/catalog', 200);
     assert.equal(canManage, true);
     assert.ok(templates.some(template => template.key === 'FINALIZED_CONTRACT'));
     assert.deepEqual(sellers.map(seller => seller.id).sort(), [managerId, sellerId].sort());
+    assert.ok(sellers.every(seller => seller.departmentId === departmentId));
+    const indicator = await api<Indicator>('manager', '/indicators', 200, 'POST', finalizedCount);
+    const company = await api<Catalog>('admin', '/catalog', 200);
+    assert.equal(company.indicators.find(item => item.id === indicator.id)?.departmentId, departmentId);
+    assert.equal(company.sellers.find(item => item.id === sellerId)?.departmentId, departmentId);
+    const outsideSeller = company.sellers.find(item => item.id === outsideId);
+    assert.ok(outsideSeller?.departmentId);
+    assert.notEqual(outsideSeller.departmentId, departmentId);
     const personal = await api<Catalog>('seller', '/catalog', 200);
     assert.equal(personal.canManage, false);
     assert.deepEqual(personal.sellers, []);

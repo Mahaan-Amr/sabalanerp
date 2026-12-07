@@ -13,7 +13,7 @@ export type GoalTemplate = {
   key: string; category: string; label: string; unit: GoalUnit; direction: GoalDirection; filters: string[];
 };
 export type GoalIndicator = {
-  id: string; label: string; templateKey: string; filters: Record<string, string>; version: number;
+  id: string; departmentId: string | null; label: string; templateKey: string; filters: Record<string, string>; version: number;
   archived: boolean; editable: boolean; unit: GoalUnit; direction: GoalDirection;
 };
 export type Goal = GoalRange & {
@@ -21,7 +21,7 @@ export type Goal = GoalRange & {
   unit: GoalUnit; direction: GoalDirection; target: string; actual: string | null; percentage: number | null;
   remaining: string | null; archived: boolean; editable: boolean; version: number;
 };
-export type GoalCatalog = { canManage: boolean; templates: GoalTemplate[]; indicators: GoalIndicator[]; sellers: MonthView['sellers'] };
+export type GoalCatalog = { canManage: boolean; templates: GoalTemplate[]; indicators: GoalIndicator[]; sellers: (MonthView['sellers'][number] & {departmentId: string | null})[] };
 export type GoalList = { goals: Goal[]; page?: number; pages?: number };
 export type GoalEvidence = { id: string; occurredAt: string; reference: string; value: string; note?: string };
 export type GoalDetails = {

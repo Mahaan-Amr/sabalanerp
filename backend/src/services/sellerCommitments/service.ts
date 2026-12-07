@@ -10,7 +10,7 @@ type Query = { month?: unknown; sellerId?: unknown; metric?: unknown };
 type TargetCommand = Query & {targetToman?: unknown; expectedRevision?: unknown; requestId?: unknown};
 
 export async function eligibleCommitmentSellers(db: Prisma.TransactionClient, access: SalesReportAccess,
-  options: { requireDepartmentMembership?: boolean; sellerIds?: string[] } = {}) {
+  options: { requireDepartmentMembership?: boolean; sellerIds?: string[]; includeDepartment?: boolean } = {}) {
   if (!access.canManage) return [];
   const departmentId = access.canCompany ? null : access.departmentId || '__no_department__';
   const sellerScope = options.requireDepartmentMembership && departmentId
@@ -28,7 +28,7 @@ export async function eligibleCommitmentSellers(db: Prisma.TransactionClient, ac
       {role: 'ADMIN'}, {workspacePermissions: {some: {...valid, permissionLevel: {in: levels}}}},
       {role: {in: allowedRoles}, workspacePermissions: {none: valid}},
     ]}]},
-    select: {id: true, firstName: true, lastName: true, username: true},
+    select: {id: true, firstName: true, lastName: true, username: true, departmentId: options.includeDepartment ?? false},
     orderBy: [{firstName: 'asc'}, {lastName: 'asc'}, {id: 'asc'}],
   });
 }

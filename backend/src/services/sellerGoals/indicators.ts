@@ -39,7 +39,7 @@ function canChangeIndicator(access: SalesReportAccess, indicator: Indicator) {
 function publicIndicator(access: SalesReportAccess, indicator: Indicator) {
   const { label, templateKey, filters, unit, direction } = indicator.versions[0];
   return {
-    id: indicator.id, label, templateKey, filters, unit, direction, version: indicator.version,
+    id: indicator.id, departmentId: indicator.departmentId, label, templateKey, filters, unit, direction, version: indicator.version,
     archived: indicator.archivedAt !== null, editable: canChangeIndicator(access, indicator),
   };
 }
@@ -67,7 +67,7 @@ async function definitionInput(db: Prisma.TransactionClient, input: Record<strin
 export async function readGoalCatalog(database: PrismaClient, access: SalesReportAccess) {
   if (!hasGoalManagement(access)) return { canManage: false, templates: [], indicators: [], sellers: [] };
   return database.$transaction(async db => {
-    const sellers = await eligibleCommitmentSellers(db, access, { requireDepartmentMembership: true });
+    const sellers = await eligibleCommitmentSellers(db, access, { requireDepartmentMembership: true, includeDepartment: true });
     const rows = await db.sellerGoalIndicator.findMany({
       where: goalIndicatorScope(access), include: indicatorDefinition, orderBy: { id: 'asc' },
     });

@@ -118,6 +118,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261202113000_project_return_invoice_serial',
     '20261202114000_project_return_invoice_serial_runtime_permission',
     '20261206100000_customer_cheque_runtime_admission',
+    '20261207120000_configurable_seller_goals',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
@@ -125,7 +126,11 @@ test('the complete current release is admitted only with its reviewed ordered SQ
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
   assert.deepEqual(release.slice(54).map(row => row.statements.length),
-    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9]);
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23]);
+  assert.deepEqual(release[91].tables, [
+    'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
+  ]);
+  assert.match(release[91].statements.at(-1)!, /^DO \$\$[\s\S]+END \$\$;$/);
   assert.deepEqual(release[85].tables, ['seller_commitment_revisions', 'seller_commitment_bulk_requests']);
   assert.deepEqual(release[86].tables, ['project_return_version_items']);
   assert.deepEqual(release[87].tables, ['project_return_invoice_pdfs']);

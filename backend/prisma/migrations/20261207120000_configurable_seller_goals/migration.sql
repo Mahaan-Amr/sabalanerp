@@ -118,4 +118,3 @@ BEGIN
     GRANT UPDATE ("version", "archivedAt") ON public.seller_goals TO sabalan_application_runtime;
   END IF;
 END $$;
-

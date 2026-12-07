@@ -92,7 +92,7 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await sellerPage.getByRole('button', {name: /^پیشرفت اهداف فروش/}).click();
       await personalGoal.getByRole('button', {name: 'ریز عملکرد و سابقه'}).click();
       const history = sellerPage.getByRole('dialog', {name: indicatorLabel, exact: true});
-      const revisions = history.getByRole('listitem');
+      const revisions = history.getByRole('list').filter({ hasText: '۳ مورد' }).getByRole('listitem');
       await expect(revisions).toHaveCount(2);
       await expect(revisions.nth(0)).toContainText('۳ مورد');
       await expect(revisions.nth(1)).toContainText('۲ مورد');

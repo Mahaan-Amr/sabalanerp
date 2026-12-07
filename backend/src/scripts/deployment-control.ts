@@ -13,6 +13,8 @@ import {
   type DeploymentPhase,
 } from '../services/deploymentControl';
 import { appendDeploymentHostJournal, validateDeploymentHostJournal } from '../services/deploymentHostJournal';
+import { recordCustomerChequeAdmission, type CustomerChequeQualification } from '../services/customerChequeDeployment';
+import { assertRuntimeControlOwnership } from '../services/runtimeControlOwnership';
 import { completePreviousUnchangedDeploymentGateReport } from '../services/deploymentGates';
 import {
   activateDeploymentMaintenance,
@@ -55,6 +57,7 @@ type Session = {
   clamavIncidentReceiptSha256?: string;
   rollbackReleaseSet: Record<'backend' | 'frontend' | 'inquiry' | 'nginx' | 'postgres', string> & { clamav?: string };
   rollbackPerformanceEnvironment?: Record<string, string>;
+  customerChequeQualification?: CustomerChequeQualification;
 };
 
 const required = (name: string) => {
@@ -181,9 +184,21 @@ const prepare = async (firstSplit = false) => {
   const rollbackPerformanceEnvironment = JSON.parse(process.env.DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT || '{}');
   const identityKey = /^PERFORMANCE_(RELEASE_(COMMIT|SOURCE_HASH|SCHEMA_HASH|POLICY_HASH|INFRASTRUCTURE_HASH|BACKEND_IMAGE|FRONTEND_IMAGE|INQUIRY_IMAGE)|RUNTIME_INFRASTRUCTURE_HASH)$/;
   if (!rollbackPerformanceEnvironment || typeof rollbackPerformanceEnvironment !== 'object' || Array.isArray(rollbackPerformanceEnvironment)
-    || Object.entries(rollbackPerformanceEnvironment).some(([key, value]) => !identityKey.test(key)
-      || typeof value !== 'string' || (value !== '' && !/^(sha256:)?[a-f0-9]{40,64}$/.test(value)))) {
+    || Object.entries(rollbackPerformanceEnvironment).some(([key, value]) => typeof value !== 'string'
+      || (key === 'DEPLOYMENT_RELEASE_ID' ? !/^[a-zA-Z0-9_-]{1,160}$/.test(value)
+        : !identityKey.test(key) || (value !== '' && !/^(sha256:)?[a-f0-9]{40,64}$/.test(value))))) {
     throw new Error('Invalid previous performance runtime identity.');
+  }
+  const rawChequeQualification = process.env.DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION;
+  const customerChequeQualification = rawChequeQualification
+    ? JSON.parse(rawChequeQualification) as CustomerChequeQualification : undefined;
+  if (rawChequeQualification && (!customerChequeQualification
+    || Object.keys(customerChequeQualification).sort().join(',') !== 'lifecycle,manifestSha256,receipt'
+    || typeof customerChequeQualification.receipt !== 'boolean' || customerChequeQualification.lifecycle !== true
+    || typeof customerChequeQualification.manifestSha256 !== 'string'
+    || !/^[a-f0-9]{64}$/.test(customerChequeQualification.manifestSha256)
+    || firstSplit || !['release', 'configuration'].includes(process.env.DEPLOYMENT_MODE || ''))) {
+    throw new Error('CUSTOMER_CHEQUE_QUALIFICATION_REJECTED');
   }
   const preservedClamav = environmentPreservation();
   const maintenanceImages = environmentMaintenanceImages();
@@ -214,6 +229,7 @@ const prepare = async (firstSplit = false) => {
     clamavOperation: clamavOperation as 'repair' | 'incident-recovery',
     ...(clamavOperation === 'incident-recovery' ? { clamavIncidentSnapshotSha256: incidentSha, clamavIncidentReceiptSha256: incidentReceiptSha } : {}),
     rollbackPerformanceEnvironment,
+    ...(customerChequeQualification ? { customerChequeQualification } : {}),
     ...(preservedClamav ? {preservedClamav} : {}),
     ...(maintenanceImages ? {maintenanceImages} : {}),
     rollbackReleaseSet: {
@@ -256,6 +272,13 @@ const prepare = async (firstSplit = false) => {
   await fs.promises.rm(JOURNAL_PATH, { force: true });
   await journal(session, 'deployment-prepared', {
     clamavOperation: session.clamavOperation,
+    ...(customerChequeQualification ? { customerChequeQualification } : {}),
+    ...(rollbackPerformanceEnvironment.DEPLOYMENT_RELEASE_ID
+      ? {
+        rollbackRuntimeReleaseId: rollbackPerformanceEnvironment.DEPLOYMENT_RELEASE_ID,
+        rollbackRuntimeCommit: rollbackPerformanceEnvironment.PERFORMANCE_RELEASE_COMMIT,
+        rollbackRuntimeBackendImage: session.rollbackReleaseSet.backend,
+      } : {}),
     ...(firstRoleCutover ? { firstRoleCutover, firstRoleRuntime } : {}),
     ...(maintenanceImages ? {maintenanceImages} : {}),
     ...(preservedClamav ? {preservedClamav} : {}),
@@ -538,6 +561,37 @@ const main = async () => {
     await writeSession(session);
     await journal(session, 'bootstrap-phase-transition');
     console.log(JSON.stringify({ ok: true, session }));
+  } else if (command === 'admit-customer-cheques') {
+    assertRuntimeControlOwnership();
+    const qualification = session.customerChequeQualification;
+    const marker = await readDeploymentMaintenance(RECOVERY_COORDINATION_DIR);
+    const entries = await validateDeploymentHostJournal(JOURNAL_PATH);
+    const { metadata } = readCanonicalCheckpointMetadata(JSON.parse(await fs.promises.readFile(
+      path.join(RECOVERY_COORDINATION_DIR, 'deployment-checkpoint.json'), 'utf8')));
+    const checkpointSha256 = metadata.checksum;
+    const buildCommit = (await fs.promises.readFile('/app/.allocation-build-commit', 'utf8')).trim();
+    const prepared = entries[0];
+    if (!qualification || prepared?.event !== 'deployment-prepared' || prepared.deploymentId !== session.deploymentId
+      || canonical(prepared.details?.customerChequeQualification) !== canonical(qualification)
+      || !/^[a-f0-9]{40}$/.test(buildCommit) || session.targetCommit !== buildCommit
+      || session.bootstrap || session.phase !== 'MIGRATIONS_APPLIED'
+      || !['release', 'configuration'].includes(process.env.DEPLOYMENT_MODE || '')
+      || session.controlImage !== required('DEPLOYMENT_CONTROL_IMAGE')
+      || session.deploymentId !== required('DEPLOYMENT_ID') || session.releaseId !== required('DEPLOYMENT_RELEASE_ID')
+      || session.leaseToken !== required('DEPLOYMENT_LEASE_TOKEN')
+      || marker?.deploymentId !== session.deploymentId || marker.releaseId !== session.releaseId
+      || !entries.some(entry => entry.phase === 'REMOTE_CHECKPOINT_VERIFIED' && entry.deploymentId === session.deploymentId)
+      || metadata.deploymentId !== session.deploymentId || metadata.releaseId !== session.releaseId
+      || !/^[a-f0-9]{64}$/.test(checkpointSha256)
+      || ![metadata.localVerified, metadata.remoteVerified, metadata.restoreVerified, metadata.manifestReadable].every(flag => flag === true)) {
+      throw new Error('CUSTOMER_CHEQUE_ADMISSION_BOUNDARY_UNPROVEN');
+    }
+    const decision = await recordCustomerChequeAdmission(prisma, {
+      deploymentId: session.deploymentId, releaseId: session.releaseId, leaseToken: session.leaseToken,
+      buildCommit, checkpoint: metadata, qualification,
+      mutationDeadlineMs: Number(required('DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS')),
+    });
+    console.log(JSON.stringify({ ok: true, manifestSha256: decision.manifestSha256 }));
   } else if (command === 'heartbeat') {
     const deployment = await heartbeatDeployment(store, { ...session, now: new Date(), leaseMs: LEASE_MS });
     await journal(session, 'lease-heartbeat', { leaseExpiresAt: deployment.leaseExpiresAt.toISOString() });

@@ -199,6 +199,25 @@ elif [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   }
 fi
 
+DEPLOYMENT_RUNTIME_RELEASE_ID=
+export DEPLOYMENT_RUNTIME_RELEASE_ID
+unset DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION
+unset DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS
+CHEQUE_EVIDENCE_DIR="${DEPLOYMENT_CUSTOMER_CHEQUE_EVIDENCE_DIR:-}"
+CHEQUE_AUTHORITY_DIR="${DEPLOYMENT_CUSTOMER_CHEQUE_AUTHORITY_DIR:-}"
+CHEQUE_APPROVER_SHA256="${DEPLOYMENT_CUSTOMER_CHEQUE_APPROVER_SHA256:-}"
+CHEQUE_QUALIFICATION_SHA256="${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION_SHA256:-}"
+if [ -n "${CHEQUE_EVIDENCE_DIR}${CHEQUE_AUTHORITY_DIR}${CHEQUE_APPROVER_SHA256}${CHEQUE_QUALIFICATION_SHA256}" ]; then
+  [ -n "${CHEQUE_EVIDENCE_DIR}" ] && [ -n "${CHEQUE_AUTHORITY_DIR}" ] \
+    && [ -n "${CHEQUE_APPROVER_SHA256}" ] && [ -n "${CHEQUE_QUALIFICATION_SHA256}" ] \
+    && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${SYSTEM_RECOVERY_BACKUP}" -eq 0 ] \
+    && [ "${FIRST_ROLE_FORWARD}" -eq 0 ] && [ "${FIRST_ROLE_FORWARD_RESUME}" -eq 0 ] \
+    && [ "${FIRST_ROLE_ROLLBACK_RESUME}" -eq 0 ] || {
+    echo 'Cheque qualification requires complete settings and an established protected application release.' >&2
+    exit 1
+  }
+fi
+
 # A requested activation must use the ordinary protected release path. The
 # signed decision and its receipt are required for this invocation only.
 unset DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256
@@ -206,6 +225,11 @@ ALLOCATION_EVIDENCE_DIR="${DEPLOYMENT_CUSTOMER_ALLOCATION_EVIDENCE_DIR:-}"
 ALLOCATION_AUTHORITY_DIR="${DEPLOYMENT_CUSTOMER_ALLOCATION_AUTHORITY_DIR:-}"
 ALLOCATION_APPROVER_SHA256="${DEPLOYMENT_CUSTOMER_ALLOCATION_APPROVER_SHA256:-}"
 ALLOCATION_RELEASE_SCRIPT="${OPERATIONS_ROOT}/deploy/scripts/customer-allocation-release.mjs"
+CHEQUE_CONTINUITY_ONLY=0
+if [ "${DEPLOYMENT_MODE}" = configuration ] || [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] \
+  || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] || [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
+  CHEQUE_CONTINUITY_ONLY=1
+fi
 SEPIDAR_OPENING_SCOPE="${DEPLOYMENT_SEPIDAR_OPENING_SCOPE:-customers}"
 case "${SEPIDAR_OPENING_SCOPE}" in customers|cheques|approved-57-customers) ;; *) echo 'Invalid Sepidar opening scope.' >&2; exit 1 ;; esac
 SEPIDAR_OPENING_RELEASE_SCRIPT="${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-release.mjs"
@@ -330,6 +354,85 @@ SQL
   return 1
 }
 
+customer_cheque_serving_state() {
+  compose exec -T postgres sh -c '
+    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
+      psql -XqAt -v ON_ERROR_STOP=1 -v observed="$1" -v deployment_id="$2" \
+        -v check_publication="$3" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  ' sh "$1" "${2:-}" "${3:-false}" <<'SQL'
+BEGIN READ ONLY;
+SELECT to_regclass('public.deployment_operations') IS NOT NULL AS present \gset
+\if :present
+-- RECOVERY_REQUIRED can follow publication. Its evidence requires continuity
+-- even though that phase itself cannot authorize runtime operations.
+SELECT count(*) > 0 AS activated, COALESCE(bool_or(d.id = :'deployment_id'), false) AS current_publication
+FROM public.deployment_operations AS d
+WHERE d.phase IN ('TRAFFIC_OPENED', 'COMPLETED', 'COMPLETED_WITH_NOTIFICATION_FAILURE', 'RECOVERY_REQUIRED')
+  AND to_jsonb(d)->'customerChequeAdmission'->'lifecycle' = 'true'::jsonb \gset
+\if :check_publication
+SELECT CASE WHEN :'current_publication'::boolean THEN 'POSSIBLE' ELSE 'UNPUBLISHED' END;
+\else
+\if :activated
+SET LOCAL SESSION AUTHORIZATION sabalan_application_runtime;
+SELECT CASE WHEN public.customer_cheque_receipt_runtime_admitted(
+  (:'observed'::jsonb)->>'PERFORMANCE_RELEASE_COMMIT', (:'observed'::jsonb)->>'DEPLOYMENT_RELEASE_ID'
+) THEN 'RECEIPT' WHEN public.customer_cheque_lifecycle_runtime_admitted(
+  (:'observed'::jsonb)->>'PERFORMANCE_RELEASE_COMMIT', (:'observed'::jsonb)->>'DEPLOYMENT_RELEASE_ID'
+) THEN 'LIFECYCLE' ELSE 'UNPROVEN' END;
+\else
+SELECT 'CLOSED';
+\endif
+\endif
+\else
+SELECT CASE WHEN :'check_publication'::boolean THEN 'UNPUBLISHED' ELSE 'CLOSED' END;
+\endif
+ROLLBACK;
+SQL
+}
+
+verify_cheque_promotion_allowed() {
+  [ "${CAPTURE_ONLY}" -eq 0 ] || return 0
+  cheque_serving_state="$(customer_cheque_serving_state "${DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT}")" || return 1
+  case "${cheque_serving_state}" in
+    CLOSED)
+      if [ "${CHEQUE_CONTINUITY_ONLY}" -eq 0 ] || [ -z "${CHEQUE_EVIDENCE_DIR}" ]; then return 0; fi
+      echo 'First cheque admission requires an ordinary application release.' >&2 ;;
+    LIFECYCLE|RECEIPT)
+      [ -n "${CHEQUE_EVIDENCE_DIR}" ] && return 0
+      echo 'The serving release has admitted cheque lifecycle operations. Qualify lifecycle for the successor.' >&2 ;;
+    *) echo 'The serving cheque lifecycle identity could not be proven.' >&2 ;;
+  esac
+  return 1
+}
+
+verify_cheque_rollback_runtime() {
+  rollback_backend_id="$(compose ps -q backend)" || return 1
+  rollback_cheque_inspect="$(docker inspect --type container "${rollback_backend_id}")" || return 1
+  rollback_cheque_runtime="$(printf '%s\n' "${rollback_cheque_inspect}" | node "${OPERATIONS_ROOT}/scripts/performance-deployment-environment.mjs" capture)" || return 1
+  rollback_cheque_state="$(customer_cheque_serving_state "${rollback_cheque_runtime}")" || return 1
+  case "${rollback_cheque_state}" in
+    CLOSED) return 0 ;;
+    LIFECYCLE|RECEIPT)
+      verify_database_role_pin "${rollback_backend_id}" "$(compose ps -q postgres)" || return 1
+      printf '%s\n' "${rollback_cheque_inspect}" | node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" verify-retained \
+        "${SESSION_HOST_PATH}" "${DEPLOYMENT_ID}" || return 1
+      retained_cheque_commit="$(session_value rollbackPerformanceEnvironment.PERFORMANCE_RELEASE_COMMIT)" || return 1
+      [ "$(docker exec "${rollback_backend_id}" cat /app/.allocation-build-commit)" = "${retained_cheque_commit}" ] || return 1
+      return 0 ;;
+    *) echo 'The retained release must preserve admitted cheque lifecycle operations before traffic can reopen.' >&2 ;;
+  esac
+  return 1
+}
+
+customer_cheque_interrupted_publication() {
+  if session_value customerChequeQualification.manifestSha256 >/dev/null; then
+    customer_cheque_serving_state '{}' "${DEPLOYMENT_ID}" true
+  else
+    [ "$?" -eq 2 ] || return 1
+    printf '%s\n' UNPUBLISHED
+  fi
+}
+
 select_customer_allocation_predecessor() {
   allocation_reference="$(customer_allocation_retention_path)" || return 1
   node "${OPERATIONS_ROOT}/deploy/scripts/lib/customer-allocation-current-data.mjs" select \
@@ -393,7 +496,7 @@ start_release_services() {
   # after application containers have their final addresses so rollout and
   # rollback cannot reopen traffic through stale upstream IPs.
   compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
-  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)"
+  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
 }
 
 run_backend() {
@@ -451,6 +554,8 @@ run_backend() {
       -e "DEPLOYMENT_RELEASE_ID=${DEPLOYMENT_RELEASE_ID}" \
       -e "DEPLOYMENT_TARGET_COMMIT=${DEPLOYMENT_TARGET_COMMIT}" \
       -e DEPLOYMENT_LEASE_TOKEN \
+      -e DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION \
+      -e DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS \
       -e "DEPLOYMENT_OWNER=${DEPLOYMENT_OWNER}" \
       -e "DEPLOYMENT_PHASE=${DEPLOYMENT_PHASE:-}" \
       -e "DEPLOYMENT_RESULT=${DEPLOYMENT_RESULT:-}" \
@@ -1415,6 +1520,7 @@ complete_capture_only() {
   verify_capture_only_configuration || return 1
   capture_remaining_seconds 900 >/dev/null || return 1
   DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js || return 1
+  verify_cheque_rollback_runtime || return 1
   capture_remaining_seconds 900 >/dev/null || return 1
   control maintenance-off || return 1
   MAINTENANCE_ACTIVE=0
@@ -1467,6 +1573,21 @@ recover_failure() {
     fi
     cleanup_locks
     exit "${exit_code}"
+  fi
+
+  # The DB transition commits before the host phase file and journal. Resolve
+  # that crash window before allowing a restore of pre-publication data.
+  if [ "${PUBLIC_TRAFFIC_OPEN}" -eq 0 ]; then
+    cheque_publication="$(customer_cheque_interrupted_publication)" || cheque_publication=UNPROVEN
+    case "${cheque_publication}" in
+      POSSIBLE) PUBLIC_TRAFFIC_OPEN=1 ;;
+      UNPUBLISHED) ;;
+      *)
+        control maintenance-on && verify_public_maintenance || true
+        echo 'Cheque publication could not be excluded. Retaining maintenance and the deployment journal for recovery.' >&2
+        cleanup_locks
+        exit "${exit_code}" ;;
+    esac
   fi
 
   if [ "${PUBLIC_TRAFFIC_OPEN}" -eq 1 ]; then
@@ -1579,6 +1700,7 @@ recover_failure() {
       && verify_capture_only_configuration \
       && { [ "${CAPTURE_ONLY}" -eq 0 ] || capture_remaining_seconds 900 >/dev/null; } \
       && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
+      && verify_cheque_rollback_runtime \
       && { [ "${CAPTURE_ONLY}" -eq 0 ] || capture_remaining_seconds 900 >/dev/null; }; then
       if ! control maintenance-off; then
         DEPLOYMENT_PHASE=RECOVERY_REQUIRED; DEPLOYMENT_RESULT=RECOVERY_REQUIRED
@@ -1639,7 +1761,7 @@ recover_failure() {
           echo "Rollback succeeded, but durable financial-evidence referral failed; maintenance remains active." >&2
         fi
       fi
-      if [ "${referral_ready}" -eq 1 ] && control maintenance-off; then
+      if [ "${referral_ready}" -eq 1 ] && verify_cheque_rollback_runtime && control maintenance-off; then
         MAINTENANCE_ACTIVE=0
         finish_with_notification_result ROLLED_BACK || true
         cleanup_locks
@@ -1866,7 +1988,8 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
         dispatch_volume_transition attest || { echo 'Interrupted dispatch transition remains in maintenance.' >&2; exit 1; }
       fi
       if start_release_services 300 \
-        && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js; then
+        && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
+        && verify_cheque_rollback_runtime; then
         control maintenance-off
         MAINTENANCE_ACTIVE=0
         if [ "${DEPLOYMENT_PHASE}" = "PREFLIGHT" ]; then control cancel-preflight; else DEPLOYMENT_PHASE=ABORTED control finish; fi
@@ -2015,6 +2138,7 @@ database_role_pin="$(database_role_pin_path)" || exit 1
 protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
   "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)" || exit 1
 verify_allocation_promotion_allowed || exit 1
+verify_cheque_promotion_allowed || exit 1
 if [ "${DEPLOYMENT_MODE}" = "configuration" ] && [ "${FIRST_ROLE_FORWARD}" -eq 0 ]; then
   sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}"
 fi
@@ -2266,6 +2390,27 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   node "${ALLOCATION_RELEASE_SCRIPT}" publish-request "${ALLOCATION_EVIDENCE_DIR}" "${allocation_request}" || exit 1
 fi
 
+if [ -n "${CHEQUE_EVIDENCE_DIR}" ]; then
+  [ "$(env_value BACKEND_DATABASE_USER)" = sabalan_application_runtime ] \
+    && [ "${DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP:-false}" != true ] || {
+    echo 'Cheque admission requires the established restricted runtime role.' >&2; exit 1;
+  }
+  cheque_catalog_sha256="$(run_backend node --input-type=module -e '
+    import { migrationCatalogSha256 } from "./operations/deploy/scripts/customer-allocation-release.mjs";
+    process.stdout.write(migrationCatalogSha256("/app/prisma/migrations"));
+  ')" || exit 1
+  DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION="$(node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" \
+    "${CHEQUE_EVIDENCE_DIR}" "${CHEQUE_AUTHORITY_DIR}" "${CHEQUE_APPROVER_SHA256}" "${CHEQUE_QUALIFICATION_SHA256}" \
+    "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}" "${DEPLOYMENT_INQUIRY_IMAGE}" \
+    "${DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
+    "${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" "${cheque_catalog_sha256}")" || exit 1
+  if [ "${CHEQUE_CONTINUITY_ONLY}" -eq 1 ] && [ "${cheque_serving_state}" != RECEIPT ]; then
+    node -e 'if (JSON.parse(process.argv[1]).receipt !== false) process.exit(1);' "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" || {
+      echo 'A continuity qualification in this mode cannot open cheque intake.' >&2; exit 1;
+    }
+  fi
+fi
+
 node "${OPERATIONS_ROOT}/deploy/scripts/dispatch-volume-preflight.mjs" "${ENV_FILE}" "${COMPOSE_FILE}"
 run_backend node dist/scripts/validate-production-environment.js
 if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ] \
@@ -2325,7 +2470,11 @@ if [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ]; then
   maintenance_binding="$(verify_prebuilt_release bind)" || exit 1
   eval "${maintenance_binding}"
 fi
-if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then control prepare-first-database-role-cutover; else control prepare; fi
+if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+  control prepare-first-database-role-cutover
+else
+  DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION="${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" control prepare
+fi
 SESSION_PREPARED=1
 
 if ! try_acquire_advisory; then
@@ -2441,6 +2590,7 @@ LEGACY_BACKEND_SIGNAL_PENDING=0
 assert_qa_remote_checkpoint_mount
 verify_database_role_pin || exit 1
 verify_allocation_promotion_allowed || exit 1
+verify_cheque_promotion_allowed || exit 1
 if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
   complete_first_role_forward || exit 1
   FINISHED=1
@@ -2679,6 +2829,20 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
 fi
 fi
 
+if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
+  remaining_mutation_seconds >/dev/null || exit 1
+  verify_public_maintenance || exit 1
+  assert_original_legacy_still_stopped || exit 1
+  assert_qa_remote_checkpoint_mount || exit 1
+  control heartbeat || exit 1
+  DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS="$(( (mutation_started_at + 900) * 1000 ))"
+  export DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS
+  run_original_owned_with_heartbeat run_backend sh scripts/with-backend-control-ownership.sh \
+    node dist/scripts/deployment-control.js admit-customer-cheques
+  unset DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS
+  remaining_mutation_seconds >/dev/null || exit 1
+fi
+
 phase RELEASE_STARTED
 refresh_performance_database_identity
 remaining="$(remaining_mutation_seconds)" || exit 1
@@ -2719,6 +2883,11 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   [ "${checked_allocation_runtime_address}" = "${allocation_runtime_address}" ] || exit 1
 fi
 verify_database_role_pin || exit 1
+if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
+  cheque_backend_id="$(compose ps -q backend)" || exit 1
+  docker inspect --type container "${cheque_backend_id}" | node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" verify-started \
+    "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_RELEASE_ID}" || exit 1
+fi
 phase GATES_PASSED
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" mark-open "${REPO_ROOT}"

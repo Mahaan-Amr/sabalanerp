@@ -14,6 +14,36 @@ For an already qualified exact image set, use `sh deploy/scripts/deploy.sh --mai
 
 The plan pins the clean application commit/tree, Inquiry gitlink, measured native build-source hash, all three installed execution identities and archive graphs, compiled ERP/Inquiry identities, the actual backend upload policy and corresponding rendered source graph, and the complete ordinary operations source map with its clean Git commit/tree. Both source identities must be reviewed, frozen and published before qualification. This path accepts either a scanner-retaining source and backend or a scanner-free source and backend; a mismatch refuses. The ordinary operations checkout must render the same scanner-retention graph as the application source; use the backported predecessor operations checkout for a scanner-retaining predecessor. Incompatible scanner-free operations refuse before runtime changes. It uses an ordinary Git operations checkout; the historical generated online host pack is not accepted. It preserves compiled browser IDs while creating a distinct deployment session. It revalidates before release preparation and mutation and fsyncs a root-only `maintenance-images-<deployment-id>.json` record containing the original plan bytes in the existing reports directory. The original deployment session and its first chained journal entry bind the plan SHA and selected immutable content. Preparation verifies that record and copies it durably into recovery coordination, so the normal complete checkpoint includes it. Every control invocation verifies both records against the session and journal. Interrupted recovery authenticates these original records, source and operations identities, and installed selected graphs before any Compose action or newly supplied CLI plan. Missing or changed binding refuses recovery; the existing journal retains authority over its immutable rollback set. Active-lease content verification uses the existing owned-child heartbeat path. All steps above still apply, including both storage hosts, retention, FD9 and database/advisory leases, public 503, drains, environment/drill gates, fresh independently verified checkpoint, migrations, fifteen-minute mutation deadline, health and fail-closed rollback. Allocation activation still requires its separate private evidence, independent signed decision for the actual selected images and session, runtime qualification and retained current-data rollback evidence. The old `--prebuilt-release` entry and all original online bootstrap descriptors remain blocked.
 
+## Customer cheque receipt admission
+
+The first ordinary protected release leaves cheque intake and lifecycle closed. To enable either scope, use the normal protected release command or its `--maintenance-images` form with these four exported settings.
+
+| Setting | Value |
+| --- | --- |
+| `DEPLOYMENT_CUSTOMER_CHEQUE_EVIDENCE_DIR` | Absolute private qualification directory |
+| `DEPLOYMENT_CUSTOMER_CHEQUE_AUTHORITY_DIR` | Separate absolute private directory containing `approver.json` with `keyId` and `publicKeyPem` |
+| `DEPLOYMENT_CUSTOMER_CHEQUE_APPROVER_SHA256` | Independently verified SHA-256 of the public PEM bytes |
+| `DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION_SHA256` | Independently verified SHA-256 of the exact signed `qualification.json` file |
+
+Use operator-owned mode-0700 directories and single-link private files. The independent approver signs the canonical JSON payload with Ed25519. Use the existing `canonicalGoPayload` function from `deploy/scripts/lib/customer-allocation-go-manifest.mjs`. Write the payload and the base64 signature together as `{payload, signature}` in `qualification.json`. The payload contains these fields.
+
+- Set `format` to `sabalan-customer-cheque-qualification/v1`. Set `keyId` to the independently pinned approver’s identifier.
+- Supply `buildCommit`, `retainedCommit`, and `candidateImages` and `retainedImages` with the exact `backend`, `frontend`, and `inquiry` image IDs. Use `migrationCatalogSha256` from `deploy/scripts/customer-allocation-release.mjs` to calculate `migrationSha256` from the exact candidate image’s `/app/prisma/migrations`.
+- Set `lifecycle` to `true`. Set `receipt` to `true` for intake and lifecycle or `false` for lifecycle only.
+- Record the SHA-256 of each private result file under its `evidence` key. Each JSON file contains `format`, the same five identity fields as the signed payload, and a `checks` object with every listed field set to `true`. Record these results after the exact-image rehearsal and retain the underlying evidence separately.
+
+| Evidence key | File and format suffix for `sabalan-customer-cheque-…/v1` | Required checks |
+| --- | --- | --- |
+| `populatedMigration` | `populated-migration.json` and `populated-migration` | `populatedMigration`, `receiptReadback`, `instrumentReadback`, `ledgerReadback` |
+| `retainedRollback` | `retained-rollback.json` and `retained-rollback` | `currentDataRollback`, `receiptReadback`, `instrumentReadback`, `ledgerReadback` |
+| `lifecycleAfterClosure` | `lifecycle-after-closure.json` and `lifecycle-after-closure` | `intakeClosed`, `coordinatedLifecycle`, `ledgerReadback` |
+
+The runner verifies the signature and evidence before maintenance. The prepared host journal records the qualification digest and scopes. Under the original protected lease the runner records admission on the deployment operation, bound to the fresh independently verified checkpoint and exact release. Verify that decision and the exact running backend after promotion.
+
+Every successor requires qualified lifecycle admission once a release may have published it. Use a lifecycle-only protected release to close intake and keep processing existing cheques. For current-data rollback, qualify the selected reader as a new lifecycle release. Establish a controller-compatible retained reader with an ordinary closed release before the first activation. Grouped allocation activation and closure, configuration, and ClamAV repair can carry qualification for existing cheque scopes under their normal controls. Grouped allocation keeps its independent approval and readback. The first database role cutover retains its dedicated procedure.
+
+Automatic rollback before publication verifies the exact journaled previous backend image, embedded commit, release ID and restricted database role when lifecycle continuity is required. If a deployment may have published, including when its final state is `RECOVERY_REQUIRED`, keep its data and maintain the public boundary pending controlled recovery.
+
 ## Sepidar customer opening enrollment
 
 An ordinary protected release can enroll the Accounting-approved customer opening package after migrations and before starting the candidate. Keep both the private evidence and authority directories on the operator host with mode 0700 and single-link files readable only by the operator. Supply their canonical absolute paths through `DEPLOYMENT_SEPIDAR_OPENING_EVIDENCE_DIR` and `DEPLOYMENT_SEPIDAR_OPENING_AUTHORITY_DIR`. Supply the independently verified SHA-256 pins of the approver's PEM bytes and qualification file through `DEPLOYMENT_SEPIDAR_OPENING_APPROVER_SHA256` and `DEPLOYMENT_SEPIDAR_OPENING_QUALIFICATION_SHA256`. Use a fresh evidence directory for each attempt. Ordinary releases without these settings skip enrollment.

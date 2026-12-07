@@ -140,6 +140,10 @@ test('closure passes the exact activation digest and rolls back a mismatched rec
   const [deploymentId, leaseToken, releaseId, manifestSha256] = values;
   await assert.rejects(closeCustomerAllocation({ db, deploymentId, leaseToken, releaseId, manifestSha256 }));
   assert.equal(calls.at(-1), 'ROLLBACK');
+  for (const name of ['customer_cheque_receipt_runtime_admitted', 'customer_cheque_lifecycle_runtime_admitted']) {
+    assert.ok(calls[1].includes("p.oid IS DISTINCT FROM pg_catalog.to_regprocedure('public." + name + "(text,text)')"));
+  }
+  assert.ok(calls[1].includes("p.prosecdef AND (p.proowner = r.oid OR"));
 });
 
 custodyTest('wrong phase, lease, image, signature and replay never write control', async () => {

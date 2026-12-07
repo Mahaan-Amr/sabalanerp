@@ -27,10 +27,23 @@ const script = fileURLToPath(new URL('./customer-cheque-release.mjs', import.met
 const prepare = (mode, state, overrides = {}) => {
   const values = { ...expected, deploymentId, releaseId, previous, ...overrides };
   return spawnSync(process.execPath, [
-    script, 'prepare-admission', mode, state, values.deploymentId, values.releaseId, values.buildCommit,
-    ...Object.values(values.candidateImages), JSON.stringify(values.previous),
-    ...Object.values(values.retainedImages), values.migrationSha256,
-  ], { encoding: 'utf8' });
+    script, 'prepare-admission', mode, state, values.migrationSha256,
+  ], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      DEPLOYMENT_ID: values.deploymentId,
+      DEPLOYMENT_RELEASE_ID: values.releaseId,
+      DEPLOYMENT_TARGET_COMMIT: values.buildCommit,
+      DEPLOYMENT_BACKEND_IMAGE: values.candidateImages.backend,
+      DEPLOYMENT_FRONTEND_IMAGE: values.candidateImages.frontend,
+      DEPLOYMENT_INQUIRY_IMAGE: values.candidateImages.inquiry,
+      DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT: JSON.stringify(values.previous),
+      DEPLOYMENT_PREVIOUS_BACKEND_IMAGE: values.retainedImages.backend,
+      DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE: values.retainedImages.frontend,
+      DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE: values.retainedImages.inquiry,
+    },
+  });
 };
 
 test('prepares intake and lifecycle for an ordinary release without a cheque approval', () => {
@@ -54,6 +67,17 @@ test('preserves established cheque scopes through configuration and other contin
     assert.equal(result.stdout ? JSON.parse(result.stdout).receipt : undefined, expectedReceipt);
   }
   assert.equal(JSON.parse(prepare('ordinary', 'LIFECYCLE').stdout).receipt, true);
+});
+
+test('an explicit lifecycle-only release closes intake and preserves established lifecycle operations', () => {
+  for (const state of ['RECEIPT', 'LIFECYCLE']) {
+    const result = prepare('lifecycle-only', state);
+    assert.equal(result.status, 0, result.stderr);
+    const admission = JSON.parse(result.stdout);
+    assert.equal(admission.receipt, false);
+    assert.equal(admission.lifecycle, true);
+  }
+  assert.equal(prepare('lifecycle-only', 'CLOSED').status, 1);
 });
 
 test('binds admission to exact operation, migration and immutable image identities', () => {

@@ -14,10 +14,17 @@ const requireProof = condition => {
   if (!condition) throw new Error('CUSTOMER_CHEQUE_RELEASE_UNPROVEN');
 };
 
-function prepareAdmission([mode, previousScope, deploymentId, releaseId, buildCommit, backend, frontend,
-  inquiry, previousRuntimeJson, retainedBackend, retainedFrontend, retainedInquiry, migrationSha256]) {
-  requireProof(['ordinary', 'continuity'].includes(mode) && ['CLOSED', 'LIFECYCLE', 'RECEIPT'].includes(previousScope));
+function prepareAdmission(mode, previousScope, migrationSha256, {
+  DEPLOYMENT_ID: deploymentId, DEPLOYMENT_RELEASE_ID: releaseId, DEPLOYMENT_TARGET_COMMIT: buildCommit,
+  DEPLOYMENT_BACKEND_IMAGE: backend, DEPLOYMENT_FRONTEND_IMAGE: frontend, DEPLOYMENT_INQUIRY_IMAGE: inquiry,
+  DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT: previousRuntimeJson,
+  DEPLOYMENT_PREVIOUS_BACKEND_IMAGE: retainedBackend, DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE: retainedFrontend,
+  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE: retainedInquiry,
+}) {
+  requireProof(['ordinary', 'continuity', 'lifecycle-only'].includes(mode)
+    && ['CLOSED', 'LIFECYCLE', 'RECEIPT'].includes(previousScope));
   if (mode === 'continuity' && previousScope === 'CLOSED') return undefined;
+  requireProof(mode !== 'lifecycle-only' || previousScope !== 'CLOSED');
 
   const previous = JSON.parse(previousRuntimeJson);
   const retainedCommit = previous.PERFORMANCE_RELEASE_COMMIT;
@@ -29,7 +36,7 @@ function prepareAdmission([mode, previousScope, deploymentId, releaseId, buildCo
     && [buildCommit, retainedCommit].every(commit) && hash(migrationSha256)
     && [...Object.values(candidateImages), ...Object.values(retainedImages)].every(image));
 
-  const receipt = mode === 'ordinary' || previousScope === 'RECEIPT';
+  const receipt = mode === 'ordinary' || (mode === 'continuity' && previousScope === 'RECEIPT');
   const manifest = {
     format: 'sabalan-customer-cheque-protected-release/v1',
     mode, previousScope, deploymentId, releaseId, buildCommit, retainedCommit, retainedReleaseId,
@@ -72,8 +79,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (mode === 'verify-started') verifyStarted(containers, ...args);
       else verifyRetained(containers, ...args);
     } else if (mode === 'prepare-admission') {
-      requireProof(args.length === 13);
-      const admission = prepareAdmission(args);
+      requireProof(args.length === 3);
+      const admission = prepareAdmission(...args, process.env);
       if (admission) process.stdout.write(JSON.stringify(admission));
     } else {
       requireProof(false);

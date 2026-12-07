@@ -6,7 +6,11 @@ import { persianMonthKey } from '../../../backend/src/services/sellerCommitments
 import { loginThroughBrowser } from '../../support/browser-login';
 import { assertNoHorizontalOverflow } from './design-system';
 
-export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page) {
+type ConfigurableJourney = (setup: {
+  managerPage: Page; sellerPage: Page; sellerName: string; secondSellerName: string; outsiderName: string; indicatorLabel: string;
+}) => Promise<void>;
+
+export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page, configurableJourney?: ConfigurableJourney) {
   const url = process.env.LOCAL_QA_DATABASE_URL || 'postgresql://postgres:sabalanerp-local-only@127.0.0.1:55432/sabalanerp?connection_limit=4&pool_timeout=10';
   const location = new URL(url);
   if (!['localhost','127.0.0.1','postgres'].includes(location.hostname) || !/^\/(?:sabalanerp|sab520_qa_\d+)$/.test(location.pathname))
@@ -23,6 +27,7 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
   const contractId = randomUUID();
   const reference = 'QA-' + suffix;
   const metric = 'مبلغ قراردادهای قطعی';
+  let configurableJourneyStarted = false;
   try {
     const hash = await bcrypt.hash(password, 4);
     await db.$transaction(async tx => {
@@ -50,6 +55,13 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
       await page.getByRole('link', {name: /برنامه و بودجه فروشندگان/}).click();
     };
     await open(managerPage, manager);
+    if (configurableJourney) {
+      await open(sellerPage, seller);
+      configurableJourneyStarted = true;
+      await configurableJourney({managerPage, sellerPage, sellerName: label(seller), secondSellerName: label(kept),
+        outsiderName: label(outsider), indicatorLabel: 'شمار قرارداد آزمون ' + suffix});
+      return;
+    }
     await expect(managerPage.getByRole('combobox', {name: 'ماه شمسی'})).toBeVisible();
     await expect(managerPage.getByRole('combobox', {name: 'سال', exact: true})).toBeVisible();
     const metricFilter = managerPage.getByRole('combobox', {name: 'شاخص مقایسه'});
@@ -169,6 +181,14 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
   } finally {
     try {
       await db.$transaction(async tx => {
+        if (configurableJourneyStarted) {
+          const goals = await tx.sellerGoal.findMany({where: {sellerId: {in: ids}}, select: {id: true}});
+          await tx.sellerGoalRevision.deleteMany({where: {goalId: {in: goals.map(goal => goal.id)}}});
+          await tx.sellerGoal.deleteMany({where: {sellerId: {in: ids}}});
+          const indicators = await tx.sellerGoalIndicator.findMany({where: {departmentId}, select: {id: true}});
+          await tx.sellerGoalIndicatorVersion.deleteMany({where: {indicatorId: {in: indicators.map(indicator => indicator.id)}}});
+          await tx.sellerGoalIndicator.deleteMany({where: {departmentId}});
+        }
         await tx.sellerCommitmentRevision.deleteMany({where: {sellerId: {in: ids}}});
         await tx.accountingAuditLog.deleteMany({where: {contractId}});
         await tx.salesContract.deleteMany({where: {id: contractId}});

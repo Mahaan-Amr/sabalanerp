@@ -1,20 +1,24 @@
-'use client';
-
 import { useEffect, useId, useRef, useState } from 'react';
 import { FaChevronLeft } from 'react-icons/fa';
 import { ErpCard, ErpPressable } from '@/components/erp';
 import api from '@/lib/api';
-import { money, moneyValue, months } from './presentation';
+import { configurableGoalsChanged, configurableGoalsPath, formatGoalValue, goalUnits, rangeLabel, unavailable,
+  type Goal, type GoalList, type GoalUnit } from './configurable-goals-data';
+import { moneyValue, months } from './presentation';
 import styles from './sales-commitment-progress.module.css';
 
-type PersonalProgress = {
+type MonthlyProgress = {
   metric: string;
   label: string;
   percentage: number;
   actualToman: string;
   remainingToman: string;
 };
-type ProgressView = { month: string; commitments: PersonalProgress[] };
+type ProgressView = { month: string; commitments: MonthlyProgress[] };
+type Progress = {
+  id: string; label: string; shortLabel: string; period: string; unit: GoalUnit; percentage: number | null;
+  actual: string | null; remaining: string | null; ranged: boolean;
+};
 type Disclosure = 'closed' | 'preview' | 'manual';
 
 const previewInterval = 60_000;
@@ -31,29 +35,61 @@ const shortMetricLabels: Record<string, string> = {
 };
 const percent = (value: number) => percentFormat.format(value / 100);
 const fill = (value: number) => Math.min(100, Math.max(0, value));
+const permissionDenied = (error: unknown) => {
+  const status = (error as { response?: { status?: number } }).response?.status;
+  return status === 401 || status === 403;
+};
 
-function ProgressAmount({value}: {value: string}) {
+function monthlyRows(view?: ProgressView): Progress[] {
+  if (!view) return [];
+  const [year, month] = view.month.split('-').map(Number);
+  const period = `${months[month - 1]} ${year.toLocaleString('fa-IR', { useGrouping: false })}`;
+  const primary = view.commitments.find(row => row.metric === 'FINALIZED_CONTRACT');
+  const rows = primary ? [primary, ...view.commitments.filter(row => row !== primary)] : view.commitments;
+  return rows.map(row => ({id: row.metric, label: row.label, shortLabel: shortMetricLabels[row.metric] ?? row.label,
+    actual: row.actualToman, remaining: row.remainingToman, percentage: row.percentage, unit: 'TOMAN', period, ranged: false}));
+}
+
+function activeGoalRow(goal: Goal): Progress {
+  return {id: goal.id, label: goal.label, shortLabel: goal.label, actual: goal.actual, remaining: goal.remaining,
+    percentage: goal.percentage, unit: goal.unit, period: rangeLabel(goal), ranged: true};
+}
+
+async function getActiveGoals(signal: AbortSignal): Promise<Goal[]> {
+  const readPage = async (page: number) => {
+    const reply = await api.get<{ data: GoalList }>(`${configurableGoalsPath}/goals`, {
+      params: { personal: true, active: true, page, pageSize: 100 }, signal,
+    });
+    return reply.data.data;
+  };
+  const first = await readPage(1);
+  const pages = await Promise.all(Array.from({ length: Math.max(0, (first.pages ?? 1) - 1) }, (_, index) => readPage(index + 2)));
+  return [...first.goals, ...pages.flatMap(page => page.goals)];
+}
+
+function ProgressAmount({value, unit}: {value: string | null; unit: GoalUnit}) {
   const amount = Number(value);
-  const exact = money(value);
-  const formatted = moneyValue(value);
+  const exact = formatGoalValue(value, unit);
+  const formatted = value === null ? unavailable : moneyValue(value);
+  const compact = Math.abs(amount) >= 10_000 ? compactAmountFormat.format(amount) : formatted;
   return (
     <dd title={exact}>
       <span className="sr-only">{exact}</span>
       <span className={styles.fullText} aria-hidden="true">{formatted}</span>
-      <span className={styles.compactText} aria-hidden="true">
-        {Math.abs(amount) >= 10_000 ? compactAmountFormat.format(amount) : formatted}
-      </span>
+      <span className={styles.compactText} aria-hidden="true">{compact}</span>
     </dd>
   );
 }
 
 export default function SalesCommitmentProgress() {
   const [view, setView] = useState<ProgressView>();
+  const [goals, setGoals] = useState<Goal[]>([]);
   const [disclosure, setDisclosure] = useState<Disclosure>('closed');
   const [selectedMetric, setSelectedMetric] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
-  const primary = view?.commitments.find(row => row.metric === 'FINALIZED_CONTRACT') ?? view?.commitments[0];
+  const rows = [...monthlyRows(view), ...goals.map(activeGoalRow)];
+  const primary = rows[0];
   const open = disclosure !== 'closed' && Boolean(primary);
 
   useEffect(() => {
@@ -63,27 +99,21 @@ export default function SalesCommitmentProgress() {
       if (request) return;
       const current = new AbortController();
       request = current;
-      try {
-        const { data } = await api.get<{ data: ProgressView }>('/sales/commitments/personal', { signal: current.signal });
-        if (!current.signal.aborted) {
-          setView(data.data);
-          if (!data.data.commitments.length) setDisclosure('closed');
-        }
-      } catch (error) {
-        const status = (error as { response?: { status?: number } }).response?.status;
-        if (!current.signal.aborted && (status === 401 || status === 403)) {
-          setView(undefined);
-          setDisclosure('closed');
-        }
-      } finally {
-        if (request === current) request = undefined;
-      }
+      const monthly = api.get<{ data: ProgressView }>('/sales/commitments/personal', { signal: current.signal })
+        .then(reply => { if (!current.signal.aborted) setView(reply.data.data); })
+        .catch(error => { if (!current.signal.aborted && permissionDenied(error)) setView(undefined); });
+      const ranged = getActiveGoals(current.signal)
+        .then(data => { if (!current.signal.aborted) setGoals(data); })
+        .catch(error => { if (!current.signal.aborted && permissionDenied(error)) setGoals([]); });
+      await Promise.all([monthly, ranged]);
+      if (request === current) request = undefined;
     };
+    const clearRequest = () => { request?.abort(); request = undefined; };
+    const onGoalChange = () => { clearRequest(); void refresh(); };
     const schedule = () => {
       window.clearInterval(interval);
       if (document.visibilityState !== 'visible') {
-        request?.abort();
-        request = undefined;
+        clearRequest();
         setDisclosure(current => current === 'preview' ? 'closed' : current);
         return;
       }
@@ -95,10 +125,12 @@ export default function SalesCommitmentProgress() {
     };
     schedule();
     document.addEventListener('visibilitychange', schedule);
+    window.addEventListener(configurableGoalsChanged, onGoalChange);
     return () => {
       document.removeEventListener('visibilitychange', schedule);
+      window.removeEventListener(configurableGoalsChanged, onGoalChange);
       window.clearInterval(interval);
-      request?.abort();
+      clearRequest();
     };
   }, []);
 
@@ -110,13 +142,14 @@ export default function SalesCommitmentProgress() {
     return () => window.clearTimeout(timer);
   }, [disclosure]);
 
-  if (!view || !primary) return null;
-  const [year, month] = view.month.split('-').map(Number);
-  const heading = `اهداف فروش · ${months[month - 1]} ${year.toLocaleString('fa-IR', { useGrouping: false })}`;
-  const rows = view.commitments;
-  const row = rows.find(item => item.metric === selectedMetric) ?? primary;
+  if (!primary) return null;
+  const row = rows.find(item => item.id === selectedMetric) ?? primary;
+  const heading = `اهداف فروش · ${row.period}`;
   const ringMetric = open ? row : primary;
+  const ringPercentage = ringMetric.percentage;
   const nextRow = rows[(rows.indexOf(row) + 1) % rows.length];
+  const achievement = row.percentage === null ? '' : percent(row.percentage);
+  const remaining = row.ranged || row.percentage === null ? '' : percent(Math.max(0, 100 - row.percentage));
   const close = () => {
     setDisclosure('closed');
     setSelectedMetric(undefined);
@@ -128,7 +161,7 @@ export default function SalesCommitmentProgress() {
         ref={trigger}
         type="button"
         className={`${styles.trigger} rounded-full`}
-        aria-label={`پیشرفت اهداف فروش · ${ringMetric.label} · ${percent(ringMetric.percentage)}`}
+        aria-label={`پیشرفت اهداف فروش · ${ringMetric.label} · ${ringPercentage === null ? unavailable : percent(ringPercentage)}`}
         aria-controls={panelId}
         aria-expanded={open}
         onClick={() => open ? close() : setDisclosure('manual')}
@@ -139,8 +172,8 @@ export default function SalesCommitmentProgress() {
           }
         }}
       >
-        <span className={`${styles.ring} rounded-full`} style={{ backgroundImage: `conic-gradient(var(--sds-accent) ${fill(ringMetric.percentage)}%, var(--sds-border-strong) 0)` }} aria-hidden="true">
-          <span className="rounded-full">{ringFormat.format(ringMetric.percentage)}٪</span>
+        <span className={`${styles.ring} rounded-full`} style={{ backgroundImage: ringPercentage === null ? undefined : `conic-gradient(var(--sds-accent) ${fill(ringPercentage)}%, var(--sds-border-strong) 0)` }} aria-hidden="true">
+          <span className="rounded-full">{ringPercentage === null ? '—' : `${ringFormat.format(ringPercentage)}٪`}</span>
         </span>
       </ErpPressable>
       <section
@@ -162,49 +195,50 @@ export default function SalesCommitmentProgress() {
           }
         }}
       >
-        <div className={styles.content} data-multiple={rows.length > 1}>
+        <div className={styles.content} data-multiple={rows.length > 1} data-ranged={row.ranged}>
           <div className={styles.caption}>
-            <h2 className={styles.metricName} title={row.label} key={row.metric}>
+            <h2 className={styles.metricName} title={row.label} key={row.id}>
               <span className="sr-only">{row.label}</span>
               <span className={styles.fullText} aria-hidden="true">{row.label}</span>
-              <span className={styles.compactText} aria-hidden="true">{shortMetricLabels[row.metric] ?? row.label}</span>
+              <span className={styles.compactText} aria-hidden="true">{row.shortLabel}</span>
             </h2>
-            <span className={styles.unit} aria-hidden="true">تومان</span>
+            <span className={styles.unit} aria-hidden="true">{goalUnits[row.unit]}</span>
           </div>
-          <div
+          {row.ranged && <p className={styles.period}>{row.period}</p>}
+          {row.percentage !== null && <div
             className={`${styles.track} rounded-full`}
             role="progressbar"
             aria-label={row.label}
             aria-valuenow={fill(row.percentage)}
-            aria-valuetext={percent(row.percentage)}
+            aria-valuetext={achievement}
           >
             <div className={`${styles.fill} rounded-full`} style={{ width: `${fill(row.percentage)}%` }} />
-          </div>
-          <dl className={styles.values} key={row.metric}>
+          </div>}
+          <dl className={styles.values} key={row.id}>
             <div>
               <dt>
-                <span className="sr-only">تحقق‌یافته {percent(row.percentage)}</span>
-                <span className={styles.fullText} aria-hidden="true">تحقق‌یافته <strong>{percent(row.percentage)}</strong></span>
+                <span className="sr-only">تحقق‌یافته {achievement}</span>
+                <span className={styles.fullText} aria-hidden="true">تحقق‌یافته <strong>{achievement}</strong></span>
                 <span className={styles.compactText} aria-hidden="true">انجام</span>
               </dt>
-              <ProgressAmount value={row.actualToman} />
+              <ProgressAmount value={row.actual} unit={row.unit} />
             </div>
             <div>
               <dt>
-                <span className="sr-only">باقی‌مانده {percent(Math.max(0, 100 - row.percentage))}</span>
-                <span className={styles.fullText} aria-hidden="true">باقی‌مانده <strong>{percent(Math.max(0, 100 - row.percentage))}</strong></span>
+                <span className="sr-only">باقی‌مانده {remaining}</span>
+                <span className={styles.fullText} aria-hidden="true">باقی‌مانده <strong>{remaining}</strong></span>
                 <span className={styles.compactText} aria-hidden="true">مانده</span>
               </dt>
-              <ProgressAmount value={row.remainingToman} />
+              <ProgressAmount value={row.remaining} unit={row.unit} />
             </div>
           </dl>
           {rows.length > 1 && (
             <ErpPressable
               type="button"
               className={styles.next}
-              aria-label={`شاخص بعدی · ${nextRow.label}`}
+              aria-label={`شاخص بعدی · ${nextRow.label}${nextRow.ranged ? ` · ${nextRow.period}` : ''}`}
               onClick={() => {
-                setSelectedMetric(nextRow.metric);
+                setSelectedMetric(nextRow.id);
                 setDisclosure('manual');
               }}
             >

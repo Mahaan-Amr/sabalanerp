@@ -148,6 +148,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const { before, after } = rendered;
       if (![5, 6].includes(commandArgs.length)) changed();
       process.stdout.write(JSON.stringify(preflightFirstDatabaseRoleSplitRelease(before, after, inspectContainers(commandArgs))) + '\n');
+    } else if (mode === 'runtime-role' && commandArgs.length === 0) {
+      const { runtime, bootstrap } = databaseConfiguration(rendered);
+      const url = new URL(runtime);
+      if (!isComposeDatabaseUrl(url, bootstrap[2])) changed();
+      const restricted = decodeURIComponent(url.username) === 'sabalan_application_runtime';
+      process.stdout.write(restricted ? 'RESTRICTED\n' : 'OTHER\n');
     } else {
       const [file, ...args] = commandArgs;
       if (mode === 'pin') writePin(file, pinExistingDatabaseRoles(rendered, ...observe(args)));

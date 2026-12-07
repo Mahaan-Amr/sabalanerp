@@ -9,8 +9,13 @@ import { CommitmentError, type CommitmentEvidence, type CommitmentEvidenceContex
 type Query = { month?: unknown; sellerId?: unknown; metric?: unknown };
 type TargetCommand = Query & {targetToman?: unknown; expectedRevision?: unknown; requestId?: unknown};
 
-export async function eligibleCommitmentSellers(db: Prisma.TransactionClient, access: SalesReportAccess) {
+export async function eligibleCommitmentSellers(db: Prisma.TransactionClient, access: SalesReportAccess,
+  options: { requireDepartmentMembership?: boolean; sellerIds?: string[] } = {}) {
   if (!access.canManage) return [];
+  const departmentId = access.canCompany ? null : access.departmentId || '__no_department__';
+  const sellerScope = options.requireDepartmentMembership && departmentId
+    ? {isActive: true, erasedAt: null, departmentId}
+    : salesReportSellerWhere(departmentId);
   const now = new Date();
   const valid = {workspace: 'sales', isActive: true, OR: [{expiresAt: null}, {expiresAt: {gt: now}}]};
   const levels = ['view', 'edit', 'admin'];
@@ -19,7 +24,7 @@ export async function eligibleCommitmentSellers(db: Prisma.TransactionClient, ac
   });
   const allowedRoles = Object.values(UserRole).filter(role => roles.some(grant => grant.role === role));
   return db.user.findMany({
-    where: {AND: [salesReportSellerWhere(access.canCompany ? null : access.departmentId || '__no_department__'), {OR: [
+    where: {id: options.sellerIds ? {in: options.sellerIds} : undefined, AND: [sellerScope, {OR: [
       {role: 'ADMIN'}, {workspacePermissions: {some: {...valid, permissionLevel: {in: levels}}}},
       {role: {in: allowedRoles}, workspacePermissions: {none: valid}},
     ]}]},

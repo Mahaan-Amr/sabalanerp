@@ -61,6 +61,25 @@ test('Sales realization counts use recorded realization even when several histor
   assert.equal(result.evidence[0]?.value, '1');
 });
 
+test('a later valid financial approval supersedes an earlier contract registration', async () => {
+  const approval = (id: string, contractId: string, financiallyApprovedAt: Date, amount: string) => ({
+    id, contractId, financiallyApprovedAt, amount: new Prisma.Decimal(amount), currency: 'IRR',
+    kind: 'INVOICE_CANDIDATE', status: 'POSTED', metadata: {},
+  });
+  const result = await evaluateGoalMetric('ACCOUNTING_REGISTERED_AMOUNT', {saleKind: 'ORDINARY'}, context({
+    partnerProfile: {findUnique: async () => null},
+    $queryRaw: async () => [],
+    salesContract: {findMany: async () => [{id: 'first', partnerCaseId: null}, {id: 'second', partnerCaseId: null}]},
+    accountingFinancialRecord: {findMany: async () => [
+      approval('previous', 'first', start, '950'),
+      {...approval('replacement', 'first', end, '850'), metadata: {replacesRecordId: 'previous'}},
+      approval('current', 'second', start, '250'),
+    ]},
+  }));
+  assert.equal(result.actual, '25');
+  assert.deepEqual(result.evidence.map(row => row.value), ['25']);
+});
+
 test('product volume uses the frozen line unit and commercial net excludes the attributable discount', async () => {
   const fact = {id: 'audit', contractId: 'contract', sellerId: 'seller', occurredAt: start, reference: 'private-number',
     amount: '160', currency: 'TOMAN', customerId: 'customer', contractData: {products: [

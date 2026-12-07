@@ -9,6 +9,7 @@ import { commercialFinalityFacts } from '../sellerCommitments/finalizedContracts
 import { CommitmentError, type CommitmentEvidenceContext } from '../sellerCommitments/types';
 import { commercialProductValues } from './commercialProducts';
 import { collectionRate } from './collectionRate';
+import { accountingRegistrations, createdOrdinaryContracts } from './contractIndicators';
 import { realizationCountGrowth } from './realizationGrowth';
 
 export type GoalMetricUnit = 'TOMAN' | 'COUNT' | 'PERCENT' | 'DAY' | 'M2' | 'M' | 'PIECE';
@@ -36,6 +37,7 @@ const template = (key: string, category: string, label: string, unit: GoalMetric
 export const goalTemplates: GoalTemplate[] = [
   template('FINALIZED_CONTRACT', sales, commitmentProviders.FINALIZED_CONTRACT.label, 'TOMAN', ['saleKind']),
   template('FINALIZED_CONTRACT_COUNT', sales, 'تعداد قراردادهای قطعی', 'COUNT', ['saleKind']),
+  template('ORDINARY_CONTRACT_CREATED_COUNT', sales, 'تعداد قراردادهای عادی ثبت‌شده توسط فروشنده', 'COUNT'),
   template('SALES_REALIZATION_COUNT', outcomes, 'تعداد فروش‌های محقق‌شده', 'COUNT', ['saleKind']),
   template('SALES_REALIZATION_COUNT_GROWTH', outcomes, 'رشد تعداد تحقق فروش نسبت به بازهٔ قبل', 'PERCENT', ['saleKind']),
   template('FINALIZED_CUSTOMER_COUNT', customers, 'تعداد مشتریان قراردادهای قطعی', 'COUNT', ['saleKind']),
@@ -46,6 +48,8 @@ export const goalTemplates: GoalTemplate[] = [
   template('CASH_RECEIPTS', accounting, commitmentProviders.CASH_RECEIPTS.label, 'TOMAN'),
   template('CHEQUES_RECEIVED', accounting, commitmentProviders.CHEQUES_RECEIVED.label, 'TOMAN'),
   template('COLLECTION_RATE', accounting, 'نرخ وصول مطالبات سررسیدشده', 'PERCENT', ['saleKind']),
+  template('ACCOUNTING_REGISTERED_COUNT', accounting, 'تعداد قراردادهای ثبت‌شدهٔ معتبر در حسابداری', 'COUNT', ['saleKind']),
+  template('ACCOUNTING_REGISTERED_AMOUNT', accounting, 'مبلغ قراردادهای ثبت‌شدهٔ معتبر در حسابداری', 'TOMAN', ['saleKind']),
   template('ISSUED_INVOICES', sales, commitmentProviders.ISSUED_INVOICES.label, 'TOMAN'),
   template('OUTBOUND_CARGO', sales, commitmentProviders.OUTBOUND_CARGO.label, 'TOMAN'),
 ];
@@ -125,6 +129,14 @@ export async function evaluateGoalMetric(templateKey: string, input: Record<stri
   }
   const range: CommitmentEvidenceContext = {...context, month: {key: '', start: context.start, end: context.end}};
   if (templateKey === 'COLLECTION_RATE') return collectionRate(range, filters.saleKind);
+  if (templateKey === 'ORDINARY_CONTRACT_CREATED_COUNT') {
+    const rows = await createdOrdinaryContracts(range);
+    return rows ? sumEvidence(rows) : unavailable;
+  }
+  if (templateKey === 'ACCOUNTING_REGISTERED_COUNT' || templateKey === 'ACCOUNTING_REGISTERED_AMOUNT') {
+    const rows = await accountingRegistrations(range, filters.saleKind, templateKey === 'ACCOUNTING_REGISTERED_COUNT');
+    return rows ? sumEvidence(rows) : unavailable;
+  }
   if (templateKey === 'SALES_REALIZATION_COUNT_GROWTH') {
     return realizationCountGrowth(context, async period => String((await salesRealizations({
       ...range, month: {...range.month, ...period},

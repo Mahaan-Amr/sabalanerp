@@ -8,8 +8,9 @@ async function select(page: Page, field: string, option: string) {
 }
 
 async function chooseGoalDate(page: Page, field: string, nextMonth = false) {
+  const calendar = page.getByRole('dialog', {name: 'انتخاب تاریخ شمسی', exact: true});
+  await expect(calendar).toHaveCount(0);
   await page.getByRole('dialog', {name: 'هدف جدید'}).getByLabel(field, {exact: true}).click();
-  const calendar = page.getByRole('dialog', {name: 'انتخاب تاریخ شمسی'});
   if (nextMonth) {
     await calendar.getByRole('button', {name: 'ماه بعد'}).click();
     await calendar.getByRole('gridcell').first().click();
@@ -37,8 +38,8 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await expect(goal.getByRole('checkbox', {name: outsiderName})).toHaveCount(0);
       await goal.getByRole('checkbox', {name: sellerName}).check();
       await goal.getByRole('checkbox', {name: secondSellerName}).check();
-      await goal.getByLabel('هدف · ' + sellerName, {exact: true}).fill('۲');
-      await goal.getByLabel('هدف · ' + secondSellerName, {exact: true}).fill('۴');
+      await goal.getByRole('textbox', {name: 'هدف · ' + sellerName, exact: true}).fill('۲');
+      await goal.getByRole('textbox', {name: 'هدف · ' + secondSellerName, exact: true}).fill('۴');
       await goal.getByRole('button', {name: 'بررسی هدف‌ها'}).click();
       await expect(goal.getByText('بازه هدف', {exact: true})).toBeVisible();
       await goal.getByRole('button', {name: 'ثبت هدف‌ها'}).click();
@@ -64,7 +65,7 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await chooseGoalDate(managerPage, 'شروع بازه');
       await chooseGoalDate(managerPage, 'پایان بازه', true);
       await goal.getByRole('checkbox', {name: sellerName}).check();
-      await goal.getByLabel('هدف · ' + sellerName, {exact: true}).fill('۵');
+      await goal.getByRole('textbox', {name: 'هدف · ' + sellerName, exact: true}).fill('۵');
       await goal.getByRole('button', {name: 'بررسی هدف‌ها'}).click();
       await goal.getByRole('button', {name: 'ثبت هدف‌ها'}).click();
       const overlappingGoal = managerPage.getByRole('group', {name: renamed + ' · ' + sellerName, exact: true});
@@ -91,8 +92,10 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await sellerPage.getByRole('button', {name: /^پیشرفت اهداف فروش/}).click();
       await personalGoal.getByRole('button', {name: 'ریز عملکرد و سابقه'}).click();
       const history = sellerPage.getByRole('dialog', {name: indicatorLabel, exact: true});
-      await expect(history.getByText('۲ مورد', {exact: true})).toBeVisible();
-      await expect(history.getByText('۳ مورد', {exact: true}).last()).toBeVisible();
+      const revisions = history.getByRole('listitem');
+      await expect(revisions).toHaveCount(2);
+      await expect(revisions.nth(0)).toContainText('۳ مورد');
+      await expect(revisions.nth(1)).toContainText('۲ مورد');
       await sellerPage.keyboard.press('Escape');
 
       await overlappingGoal.getByRole('button', {name: 'بایگانی هدف'}).click();

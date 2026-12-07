@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { amountInToman } from '../sellerCommitments/money';
 import type { CommercialFinalityFact } from '../sellerCommitments/finalizedContracts';
-import { correctCustomerReceiptWithin } from '../accountingCustomerReceiptCorrection';
 import { allocateCustomerReceiptPrisma } from '../accountingCustomerTreasuryPrisma';
 import { OPTIMIZER_DERIVED_QUANTITY_EVIDENCE_ORIGIN } from '../optimizerDerivedQuantityEvidence';
 import { commercialProductValues } from '../sellerGoals/commercialProducts';
@@ -42,10 +41,15 @@ test('range collection rate counts only valid cash allocated to a posted due obl
     assert.deepEqual(await rate(before), {actual: '50', evidence: [{id: 'row-1', occurredAt: received,
       reference: 'مطالبه سررسیدشده', value: '50', note: 'وصول 10 از 20 تومان'}]});
     const correctedOn = new Date('2026-10-16T10:00:00Z');
-    await correctCustomerReceiptWithin(tx, {receiptId: receipt.id, profileId: profile.id, kind: 'CORRECT_RECEIPT',
-      amountRials: 140n, expectedAmountRials: 100n, reversals: [], bookId: f.book.id, fiscalYearId: f.year.id,
-      periodId: f.common.periodId, customerAdvanceLedgerId: f.advance.id, receivableLedgerId: f.receivable.id,
-      occurredAt: correctedOn, reason: f.common.reason, reference: f.common.reference, idempotencyKey: randomUUID(), actor: f.actor});
+    // The correction writer is release-gated. Replay its historical posted evidence.
+    const correctionId = randomUUID();
+    const evidence = {receiptId: receipt.id, profileId: profile.id, kind: 'CORRECT_RECEIPT', amountRials: '140',
+      expectedAmountRials: '100', reversals: [], occurredAt: correctedOn.toISOString(), reason: f.common.reason,
+      reference: f.common.reference, idempotencyKey: correctionId};
+    const correction = await post('CUSTOMER_RECEIPT_CORRECTION', correctionId, 40n, evidence, correctedOn);
+    await tx.accountingCustomerReceiptAdjustment.create({data: {receiptId: receipt.id, kind: 'CORRECT_RECEIPT',
+      deltaRials: '40', occurredAt: correctedOn, ledgerVoucherId: correction.id, idempotencyKey: correctionId,
+      commandHash: correction.source.hash, reason: f.common.reason, reference: f.common.reference, createdBy: f.actor.id}});
     await allocate(40n, correctedOn);
     assert.equal((await rate(before)).actual, '50');
     assert.deepEqual(await rate(new Date('2026-10-20T20:30:00Z')), {actual: '70', evidence: [{id: 'row-1', occurredAt: received,
@@ -56,10 +60,9 @@ test('range collection rate counts only valid cash allocated to a posted due obl
 test('approved Partner invoices count through the internal record without a customer contract id', {skip: !url}, async () => {
   await inFixture(async (db, tx) => {
     const received = new Date('2026-10-12T10:00:00Z');
-    const {invoice, actorId} = await partnerReceiptFixture(db, tx, received);
-    const actor = await tx.user.findUniqueOrThrow({where: {id: actorId}, select: {role: true, departmentId: true}});
+    const {invoice, actorId, row} = await partnerReceiptFixture(db, tx, received);
     const context = {db: tx, sellerId: actorId,
-      access: {userId: actorId, role: actor.role, departmentId: actor.departmentId, canManage: false, canCompany: false},
+      access: {userId: actorId, role: 'ADMIN', canManage: true, canCompany: true},
       start: new Date('2026-10-10T20:30:00Z'), end: new Date('2026-10-14T20:30:00Z')};
     const persisted = await tx.accountingFinancialRecord.findUniqueOrThrow({where: {id: invoice.id}, select: {contractId: true}});
     assert.equal(persisted.contractId, null);
@@ -67,6 +70,12 @@ test('approved Partner invoices count through the internal record without a cust
     assert.equal((await evaluateGoalMetric('ACCOUNTING_REGISTERED_COUNT', filters, context)).actual, '1');
     assert.equal((await evaluateGoalMetric('ACCOUNTING_REGISTERED_AMOUNT', filters, context)).actual,
       amountInToman(invoice.amount, invoice.currency)?.toFixed());
+    const ownerId = row.profile.userId;
+    await tx.salesContract.update({where: {id: row.customerContractId}, data: {realizedSellerId: ownerId}});
+    const ownContext = {...context, sellerId: ownerId,
+      access: {userId: ownerId, role: 'USER', departmentId: 'historical-department', canManage: false, canCompany: false}};
+    assert.equal((await evaluateGoalMetric('ACCOUNTING_REGISTERED_COUNT', filters, ownContext)).actual, '1');
+    assert.equal((await evaluateGoalMetric('ACCOUNTING_REGISTERED_COUNT', filters, context)).actual, '0');
   });
 });
 

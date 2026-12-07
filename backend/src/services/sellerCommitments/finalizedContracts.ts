@@ -20,13 +20,14 @@ export type CommercialFinalityFact = FinalityFact & {
   source: NonNullable<CommitmentEvidence['source']>;
   saleKind: 'ORDINARY' | 'PARTNER';
   contractData?: Prisma.JsonValue;
+  certifiedCommercialQuantities?: Prisma.JsonValue;
   partnerRevision?: {caseId: string; revision: number; integrityHash: string};
 };
 
 async function ordinaryFinality({db, month, sellerIds, access}: BatchEvidenceContext, includeSnapshot: boolean): Promise<CommercialFinalityFact[]> {
   // The approval writer records a full frozen contract in its transaction. Select the first final
   // revision across all months before attributing it, even after an edit or a reassignment.
-  const facts = await db.$queryRaw<Array<FinalityFact & {contractData?: Prisma.JsonValue}>>`
+  const facts = await db.$queryRaw<Array<FinalityFact & Pick<CommercialFinalityFact, 'contractData' | 'certifiedCommercialQuantities'>>>`
     WITH candidates AS (
       SELECT DISTINCT "contractId" FROM accounting_audit_logs
       WHERE ${finality} AND "createdAt" >= ${month.start} AND "createdAt" < ${month.end}
@@ -36,7 +37,8 @@ async function ordinaryFinality({db, month, sellerIds, access}: BatchEvidenceCon
       first."afterState"->>'totalAmount' AS amount, first."afterState"->>'currency' AS currency,
       first."afterState"->>'contractNumber' AS reference, first."afterState"->>'responsibleSellerId' AS "sellerId",
       first."afterState"->>'customerId' AS "customerId"
-      ${includeSnapshot ? Prisma.sql`, first."afterState"->'contractData' AS "contractData"` : Prisma.empty}
+      ${includeSnapshot ? Prisma.sql`, first."afterState"->'contractData' AS "contractData",
+        first."afterState"->'certifiedCommercialQuantities' AS "certifiedCommercialQuantities"` : Prisma.empty}
     FROM candidates CROSS JOIN LATERAL (
       SELECT id, "createdAt", "afterState" FROM accounting_audit_logs
       WHERE "contractId" = candidates."contractId" AND ${finality}

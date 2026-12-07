@@ -116,6 +116,23 @@ test('a Sales manager can open the configurable catalog and see eligible sellers
     assert.deepEqual(personal.sellers, []);
   }));
 
+test('a narrow product-view denial applies before a product goal can probe catalog identities', () =>
+  withGoalsApi(async ({ api, prisma, managerId, sellerId }) => {
+    const metric = { templateKey: 'FINALIZED_PRODUCT_QUANTITY_M', filters: { productId: randomUUID() } };
+    const day = todayInTehran();
+    const preview = { ...metric, sellerId, startsOn: day, endsOn: day };
+    const indicator = await api<Indicator>('manager', '/indicators', 200, 'POST', finalizedCount);
+    const edit = { ...metric, label: 'هدف طول', expectedVersion: indicator.version };
+    await api('manager', '/preview', 400, 'POST', preview);
+    await prisma.featurePermission.create({ data: {
+      userId: managerId, workspace: 'sales', feature: 'sales_products_view', permissionLevel: 'none',
+    } });
+    await api('manager', '/preview', 403, 'POST', preview);
+    await api('manager', '/indicators', 403, 'POST', { ...metric, label: edit.label });
+    await api('manager', '/indicators/' + indicator.id, 403, 'PUT', edit);
+    await api('manager', '/indicators/' + indicator.id, 200, 'DELETE', { expectedVersion: indicator.version });
+  }));
+
 test('an atomic assignment pins its definition and scoped sellers can read only their own goals', () =>
   withGoalsApi(async ({ api, managerId, sellerId, outsideId }) => {
     const today = todayInTehran();

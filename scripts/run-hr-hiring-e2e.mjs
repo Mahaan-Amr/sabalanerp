@@ -1,163 +1,61 @@
-import fs from "node:fs";
-import path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
-import { Client } from "pg";
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { Client } from 'pg';
 
-const repositoryRoot = path.resolve(import.meta.dirname, "..");
-const environmentPath = path.join(repositoryRoot, "backend", ".env");
-
-const readDatabaseUrl = () => {
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  if (!fs.existsSync(environmentPath)) return null;
-  const line = fs
-    .readFileSync(environmentPath, "utf8")
-    .split(/\r?\n/)
-    .find((candidate) => candidate.trim().startsWith("DATABASE_URL="));
-  if (!line) return null;
-  return line
-    .slice(line.indexOf("=") + 1)
-    .trim()
-    .replace(/^["']|["']$/g, "");
-};
-
-const testDatabaseName = "sabalanerp_e2e";
-const resetTestDatabase = async (admin) => {
-  await admin.query(
-    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-    [testDatabaseName],
-  );
-  await admin.query(`DROP DATABASE IF EXISTS "${testDatabaseName}"`);
-  await admin.query(`CREATE DATABASE "${testDatabaseName}"`);
-};
-const configuredUrl = readDatabaseUrl();
-let localPgControl = null;
-let localDatabaseDir = null;
-let testUrl;
-
-if (configuredUrl) {
-  const sourceUrl = new URL(configuredUrl);
-  if (!["127.0.0.1", "localhost"].includes(sourceUrl.hostname)) {
-    throw new Error(
-      "Local HR hiring browser tests refuse to derive a test database from a non-loopback PostgreSQL server.",
-    );
+const root = path.resolve(import.meta.dirname, '..');
+const compose = ['compose', '-p', 'sabalanerp-local', '-f', 'docker-compose.local.yml'];
+const docker = args => execFileSync('docker', [...compose, ...args], { cwd: root, encoding: 'utf8' }).trim();
+function localPort(name, targetPort) {
+  const rows = docker(['ps', '--format', 'json', name]);
+  const service = rows && JSON.parse(rows);
+  const instance = Array.isArray(service) ? service[0] : service;
+  const port = instance?.Publishers?.find(p => p.URL === '127.0.0.1' && p.TargetPort === targetPort);
+  if (instance?.Project !== 'sabalanerp-local' || instance.Service !== name ||
+      instance.State !== 'running' || instance.Health !== 'healthy' || !port) {
+    throw Error(`Start the healthy sabalanerp-local ${name} with npm run docker:local:up before running hiring tests.`);
   }
-
-  testUrl = new URL(sourceUrl);
-  testUrl.pathname = `/${testDatabaseName}`;
-  testUrl.searchParams.set("schema", "public");
-
-  const adminUrl = new URL(sourceUrl);
-  adminUrl.pathname = "/postgres";
-  adminUrl.search = "";
-
-  const admin = new Client({ connectionString: adminUrl.toString() });
-  await admin.connect();
-  try {
-    await resetTestDatabase(admin);
-  } finally {
-    await admin.end();
-  }
-} else {
-  if (process.platform !== "win32" || process.arch !== "x64") {
-    throw new Error(
-      "Set DATABASE_URL to a loopback test PostgreSQL server or use the Docker test command on this platform.",
-    );
-  }
-  localDatabaseDir = path.join(
-    repositoryRoot,
-    ".scratch",
-    "hr-hiring-e2e",
-    "postgres-direct",
-  );
-  fs.mkdirSync(localDatabaseDir, { recursive: true });
-  const postgresBin = path.join(
-    repositoryRoot,
-    "node_modules",
-    "@embedded-postgres",
-    "windows-x64",
-    "native",
-    "bin",
-  );
-  const initdb = path.join(postgresBin, "initdb.exe");
-  localPgControl = path.join(postgresBin, "pg_ctl.exe");
-  if (!fs.existsSync(path.join(localDatabaseDir, "PG_VERSION"))) {
-    const passwordFile = path.join(
-      repositoryRoot,
-      ".scratch",
-      "hr-hiring-e2e",
-      "postgres-password.txt",
-    );
-    fs.writeFileSync(passwordFile, "postgres", "utf8");
-    try {
-      execFileSync(
-        initdb,
-        [
-          "-D",
-          localDatabaseDir,
-          "--username=postgres",
-          `--pwfile=${passwordFile}`,
-          "--auth-host=scram-sha-256",
-          "--encoding=UTF8",
-        ],
-        { stdio: "inherit" },
-      );
-    } finally {
-      fs.rmSync(passwordFile, { force: true });
-    }
-  }
-  execFileSync(
-    localPgControl,
-    [
-      "-D",
-      localDatabaseDir,
-      "-o",
-      "-p 55434 -h 127.0.0.1",
-      "-w",
-      "start",
-    ],
-    { stdio: "inherit" },
-  );
-  const admin = new Client({
-    connectionString:
-      "postgresql://postgres:postgres@127.0.0.1:55434/postgres",
-  });
-  await admin.connect();
-  try {
-    await resetTestDatabase(admin);
-  } finally {
-    await admin.end();
-  }
-  testUrl = new URL(
-    `postgresql://postgres:postgres@127.0.0.1:55434/${testDatabaseName}?schema=public`,
-  );
+  return port.PublishedPort;
 }
 
-let exitCode = 1;
+const frontendPort = localPort('frontend', 3000);
+const url = new URL(`postgresql://postgres@127.0.0.1:${localPort('postgres', 5432)}/postgres`);
+url.password = encodeURIComponent(docker(['exec', '-T', 'postgres', 'printenv', 'POSTGRES_PASSWORD']));
+const admin = new Client({ connectionString: url.toString() });
+const id = randomUUID().replaceAll('-', '');
+const database = 'sabalanerp_hr_e2e_' + id;
+
+await admin.connect();
 try {
-  const result = spawnSync(
-    process.execPath,
-    [
-      path.join(repositoryRoot, "node_modules", "@playwright", "test", "cli.js"),
-      "test",
-      "--config=playwright.hr-hiring.config.ts",
-      ...process.argv.slice(2),
-    ],
-    {
-      cwd: repositoryRoot,
-      env: { ...process.env, DATABASE_URL: testUrl.toString() },
-      stdio: "inherit",
-    },
-  );
-  if (result.error) throw result.error;
-  exitCode = result.status ?? 1;
-} finally {
-  if (localPgControl && localDatabaseDir) {
-    execFileSync(
-      localPgControl,
-      ["-D", localDatabaseDir, "-m", "fast", "-w", "stop"],
-      { stdio: "inherit" },
-    );
+  await admin.query(`CREATE DATABASE "${database}"`);
+  try {
+    url.pathname = '/' + database;
+    url.searchParams.set('schema', 'public');
+    const child = spawn(process.execPath, [
+      path.join(root, 'node_modules/@playwright/test/cli.js'), 'test',
+      '--config=playwright.hr-hiring.config.ts', ...process.argv.slice(2),
+    ], {
+      cwd: root, stdio: 'inherit',
+      env: {
+        ...process.env, DATABASE_URL: url.toString(), HR_HIRING_E2E_RUN_ID: id,
+        HR_HIRING_E2E_FRONTEND_PORT: String(frontendPort),
+      },
+    });
+    const interrupt = () => child.kill('SIGINT');
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+    try {
+      process.exitCode = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('exit', code => resolve(code ?? 1));
+      });
+    } finally {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', interrupt);
+    }
+  } finally {
+    await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);
   }
+} finally {
+  await admin.end();
 }
-
-process.exitCode = exitCode;

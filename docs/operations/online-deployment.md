@@ -1,6 +1,6 @@
 # Online deployment implementation and admission
 
-The owner-approved outcome is specified in [Issue #405](https://github.com/Mahaan-Amr/sabalanerp/issues/405) and [ADR-0131](../adr/0131-compatible-online-deployment-and-independent-recovery.md). This record distinguishes implemented foundations from evidence required before online production changes.
+This is the historical implementation record for [Issue #405](https://github.com/Mahaan-Amr/sabalanerp/issues/405). [ADR-0131](../adr/0131-compatible-online-deployment-and-independent-recovery.md) records the retirement of online deployment and the recovery-point retention rules that still apply. For current production updates, follow the [protected maintenance procedure](protected-maintenance-next-update.md).
 
 ## Permanent original server owner
 

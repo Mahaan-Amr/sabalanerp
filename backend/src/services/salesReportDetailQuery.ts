@@ -98,4 +98,3 @@ export async function selectSalesDetailPage(db: Prisma.TransactionClient, access
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   return { matches: rows.flatMap(row => row.id ? [{ ...row, id: row.id }] : []), total, totalPages, pageSize, page: Math.min(page, totalPages) };
 }
-

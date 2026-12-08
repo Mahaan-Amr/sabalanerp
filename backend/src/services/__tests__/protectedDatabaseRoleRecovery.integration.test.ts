@@ -66,6 +66,19 @@ for (const scope of ['none', 'customers', 'cheques']) test(`protected staging re
         REVOKE USAGE ON SCHEMA public FROM PUBLIC;
         GRANT USAGE ON SCHEMA public TO ${roles.runtime}, ${roles.controller};
       `);
+      if (scope === 'cheques') {
+        await sourceClient.query(`
+          CREATE TABLE public.seller_goal_indicators ("version" integer, "archivedAt" timestamptz, "archivedById" text, "label" text);
+          CREATE TABLE public.seller_goals ("version" integer, "archivedAt" timestamptz, "sellerId" text);
+          GRANT SELECT, INSERT ON public.seller_goal_indicators, public.seller_goals TO ${roles.runtime};
+          GRANT UPDATE ("version", "archivedAt", "archivedById") ON public.seller_goal_indicators TO ${roles.runtime};
+          GRANT UPDATE ("version", "archivedAt") ON public.seller_goals TO ${roles.runtime};
+          GRANT UPDATE ("label") ON public.seller_goal_indicators TO ${roles.runtime};
+        `);
+        await assert.rejects(captureProtectedDatabaseRoles(urlFor(source), roles, async () => {}),
+          /ACL objects outside the supported role contract/);
+        await sourceClient.query(`REVOKE UPDATE ("label") ON public.seller_goal_indicators FROM ${roles.runtime}`);
+      }
       if (withSepidar) {
         await sourceClient.query(`
           CREATE TABLE public.sepidar_customer_opening_admissions (id text PRIMARY KEY);
@@ -122,6 +135,11 @@ for (const scope of ['none', 'customers', 'cheques']) test(`protected staging re
       await assert.rejects(applyProtectedDatabaseRoles(urlFor(stage), roles, broadened, source), /grants differ/);
     }
     if (scope === 'cheques') {
+      assert.equal(captured.objects.filter(object => object.kind === 'COLUMN').length, 5);
+      const broadenedColumn = structuredClone(captured);
+      const scopedColumn = broadenedColumn.objects.find(object => object.kind === 'COLUMN')!;
+      scopedColumn.grants[0].grantee = roles.controller;
+      await assert.rejects(applyProtectedDatabaseRoles(urlFor(stage), roles, broadenedColumn, source), /column grants differ/);
       const broadened = structuredClone(captured);
       const gate = broadened.objects.find(object => object.name === 'sepidar_cheque_batch_register')!;
       gate.grants.push({ grantee: roles.runtime, privilege: 'EXECUTE', grantable: false, grantor: captured.control });
@@ -161,6 +179,15 @@ for (const scope of ['none', 'customers', 'cheques']) test(`protected staging re
       `, [roles.runtime, roles.controller]);
       assert.deepEqual(rows, [{ exact_snapshot: 1, schema_usage: true, schema_create: false, business_read: true, business_delete: false, sequence_use: true, connect: true,
         temp: false, controller_denied: false, controller_allowed: true, overload_allowed: true, revoke_only: false }]);
+      if (scope === 'cheques') {
+        const { rows: columnGrants } = await db.query(`
+          SELECT has_column_privilege($1, 'public.seller_goal_indicators', 'archivedById', 'UPDATE') AS archived_by,
+                 has_column_privilege($1, 'public.seller_goals', 'version', 'UPDATE') AS version,
+                 has_column_privilege($1, 'public.seller_goals', 'sellerId', 'UPDATE') AS seller_id,
+                 has_table_privilege($1, 'public.seller_goals', 'UPDATE') AS table_update
+        `, [roles.runtime]);
+        assert.deepEqual(columnGrants, [{ archived_by: true, version: true, seller_id: false, table_update: false }]);
+      }
       if (withSepidar) {
         const { rows: access } = await db.query(`
           SELECT has_function_privilege($1, $3, 'EXECUTE') AS controller_can_enroll,

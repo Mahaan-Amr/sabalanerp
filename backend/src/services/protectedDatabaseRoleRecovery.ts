@@ -45,6 +45,7 @@ const privileges = {
   DATABASE: ['CONNECT', 'CREATE', 'TEMPORARY'],
   SCHEMA: ['CREATE', 'USAGE'],
   TABLE: ['DELETE', 'INSERT', 'REFERENCES', 'SELECT', 'TRIGGER', 'TRUNCATE', 'UPDATE'],
+  COLUMN: ['UPDATE'],
   SEQUENCE: ['SELECT', 'UPDATE', 'USAGE'],
   FUNCTION: ['EXECUTE'],
   PROCEDURE: ['EXECUTE'],
@@ -70,6 +71,12 @@ const fail = (reason: string): never => {
 const quoteIdentifier = (name: string) => '"' + name.replace(/"/g, '""') + '"';
 const objectIdentity = (object: ObjectAcl) => JSON.stringify([object.kind, object.name, object.arguments]);
 const byText = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
+const sellerGoalColumns = new Map([
+  ['seller_goal_indicators', ['archivedAt', 'archivedById', 'version']],
+  ['seller_goals', ['archivedAt', 'version']],
+]);
+const protectedColumnValues = [...sellerGoalColumns].flatMap(([table, columns]) =>
+  columns.map(column => `('${table}', '${column}')`)).join(', ');
 
 const aclCatalog = `
   WITH objects AS (
@@ -86,6 +93,13 @@ const aclCatalog = `
     FROM pg_class c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
     UNION ALL
+    SELECT 'COLUMN', c.relname, a.attname, format('%I.%I', 'public', c.relname), c.relowner,
+      'c'::"char", a.attacl, false
+    FROM (VALUES ${protectedColumnValues}) AS reviewed(relation, column_name)
+    JOIN pg_class c ON c.relname = reviewed.relation
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = reviewed.column_name
+    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL
     SELECT CASE WHEN p.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
       p.proname, oidvectortypes(p.proargtypes), format('%I.%I(%s)', 'public', p.proname, oidvectortypes(p.proargtypes)),
       p.proowner, 'f', p.proacl, p.prosecdef
@@ -96,7 +110,7 @@ const aclCatalog = `
       SELECT jsonb_agg(jsonb_build_object(
         'grantee', CASE WHEN a.grantee = 0 THEN '' ELSE pg_get_userbyid(a.grantee) END,
         'privilege', a.privilege_type, 'grantable', a.is_grantable, 'grantor', pg_get_userbyid(a.grantor)))
-      FROM aclexplode(COALESCE(acl, acldefault(code, owner))) a
+      FROM aclexplode(CASE WHEN kind = 'COLUMN' THEN acl ELSE COALESCE(acl, acldefault(code, owner)) END) a
     ), '[]'::jsonb) AS grants
   FROM objects
 `;
@@ -167,9 +181,13 @@ async function readIdentity(client: Client, roles: RoleSplit, requireRuntimeLogi
 
 async function readCatalog(client: Client): Promise<CatalogAcl[]> {
   const { rows: [unsupported] } = await client.query(`
+    WITH protected_columns(relation, column_name) AS (VALUES ${protectedColumnValues})
     SELECT EXISTS(SELECT FROM pg_default_acl)
       OR EXISTS(SELECT FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid
-        WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL)
+        WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL
+          AND NOT EXISTS (SELECT FROM protected_columns reviewed
+            WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+              AND reviewed.relation = c.relname AND reviewed.column_name = a.attname))
       OR EXISTS(SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typacl IS NOT NULL)
       OR EXISTS(SELECT FROM pg_largeobject_metadata)
       OR EXISTS(SELECT FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('public', 'information_schema'))
@@ -188,6 +206,7 @@ function canonicalObjects(objects: ObjectAcl[], control: string, roles: RoleSpli
   return objects.map(({ kind, name, arguments: argumentTypes, owner, securityDefiner, grants }) => {
     if (!isKind(kind) || typeof name !== 'string' || typeof argumentTypes !== 'string' || typeof securityDefiner !== 'boolean'
       || (owner !== control && !(kind === 'SCHEMA' && name === 'public' && owner === 'pg_database_owner'))
+      || (kind === 'COLUMN' && (securityDefiner || !sellerGoalColumns.get(name)?.includes(argumentTypes)))
       || !Array.isArray(grants)) return fail('An ACL object has unsupported identity or ownership.');
     const grantees = new Set([owner, '', roles.runtime, roles.controller]);
     if (sepidarRolePrivileges(kind, name, argumentTypes, securityDefiner).length) grantees.add(sepidarController);
@@ -234,6 +253,10 @@ function assertRestrictedAccess(catalog: ObjectAcl[], roles: RoleSplit) {
     fail('The protected customer cheque routine set is incomplete.');
   }
   for (const object of catalog) {
+    if (object.kind === 'COLUMN' && (object.grants.length !== 1 || object.grants.some(grant =>
+      grant.grantee !== roles.runtime || grant.privilege !== 'UPDATE' || grant.grantable || grant.grantor !== object.owner))) {
+      fail('The sales goals column grants differ from the reviewed capability.');
+    }
     const sepidarRoutine = chequeBatch ? sepidarRoutineArguments(object.name) : sepidarRoutines.get(object.name);
     const openingRuntimeCheck = sepidarRuntimeRoutines.has(object.name);
     const customerChequeRuntimeCheck = customerChequeRuntimeRoutines.has(object.name);
@@ -618,20 +641,30 @@ export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSpli
     const current = canonicalObjects(catalog, identity.control, roles);
     if (desired.length !== current.length) fail('The staged catalog differs from the protected database object set.');
     const statements: string[] = [];
+    const columnStatements: string[] = [];
+    const replacedTableGrants = new Set(current.flatMap((object, index) =>
+      object.kind === 'TABLE' && JSON.stringify(object.grants) !== JSON.stringify(desired[index].grants)
+        ? [object.name] : []));
     for (const [index, restored] of catalog.entries()) {
       const captured = desired[index];
       if (objectIdentity(captured) !== objectIdentity(restored) || captured.owner !== restored.owner
         || captured.securityDefiner !== restored.securityDefiner) {
         fail('The staged database object identity or ownership differs from the checkpoint.');
       }
-      if (JSON.stringify(captured.grants) === JSON.stringify(current[index].grants)) continue;
-      const target = `${restored.kind} ${restored.target}`;
+      const isColumn = restored.kind === 'COLUMN';
+      if (JSON.stringify(captured.grants) === JSON.stringify(current[index].grants)
+        && !(isColumn && replacedTableGrants.has(restored.name))) continue;
+      const column = isColumn ? ` (${quoteIdentifier(restored.arguments)})` : '';
+      const target = `${isColumn ? 'TABLE' : restored.kind} ${restored.target}`;
+      const changes = isColumn ? columnStatements : statements;
       const recipients = new Set([...captured.grants, ...current[index].grants].map(grant => grant.grantee));
       const granteeSql = (grantee: string) => grantee ? quoteIdentifier(grantee) : 'PUBLIC';
-      for (const recipient of recipients) statements.push(`REVOKE ALL PRIVILEGES ON ${target} FROM ${granteeSql(recipient)}`);
-      for (const grant of captured.grants) statements.push(`GRANT ${grant.privilege} ON ${target} TO ${granteeSql(grant.grantee)}`);
+      for (const recipient of recipients) changes.push(`REVOKE ALL PRIVILEGES${column} ON ${target} FROM ${granteeSql(recipient)}`);
+      for (const grant of captured.grants) changes.push(`GRANT ${grant.privilege}${column} ON ${target} TO ${granteeSql(grant.grantee)}`);
     }
     assertRestrictedAccess(catalog.map((object, index) => ({ ...object, grants: desired[index].grants })), roles);
+    // PostgreSQL table revocations also clear grants on individual columns.
+    statements.push(...columnStatements);
     if (statements.length) await client.query(statements.join(';\n'));
     const verified = await readCatalog(client);
     if (JSON.stringify(canonicalObjects(verified, identity.control, roles)) !== JSON.stringify(desired)) {

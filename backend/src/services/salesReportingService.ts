@@ -173,7 +173,7 @@ export const resolveAllTimeSalesReportPeriod = (
       ...(contract.reportingEvents || []).map((event) => event.effectiveAt),
     ].filter(Boolean).map((value) => new Date(value as Date | string).getTime());
     return Math.min(earliest, ...candidates);
-  }, Number.POSITIVE_INFINITY);
+  }, now.getTime());
   const from = Number.isFinite(earliestTime) ? startDay(new Date(earliestTime)) : startDay(now);
   return { from, to: endDay(now), previousFrom: from, previousTo: new Date(from.getTime() - 1) };
 };

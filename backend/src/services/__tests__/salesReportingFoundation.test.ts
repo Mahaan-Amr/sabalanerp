@@ -127,6 +127,11 @@ const run = async () => {
     'all-time reports begin at the earliest authorized fact',
   );
   assert.equal(allTime.to.toISOString(), '2026-08-01T20:29:59.999Z');
+  const emptyAtCapture = resolveAllTimeSalesReportPeriod([
+    { createdAt: '2026-08-02T00:00:00.000Z' },
+  ], allTime.to);
+  assert.equal(emptyAtCapture.from.toISOString(), '2026-07-31T20:30:00.000Z');
+  assert.equal(emptyAtCapture.to.toISOString(), allTime.to.toISOString());
 
   const headline = buildRealizedSalesHeadline({
     sellerId: 'seller-1',

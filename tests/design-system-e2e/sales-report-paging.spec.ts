@@ -81,7 +81,7 @@ test('selecting a Persian month on the sales chart opens the corresponding detai
   await page.clock.setFixedTime(new Date('2026-03-20T20:30:01Z'));
   for (const [key, label] of [['1405-01', 'فروردین'], ['1404-12', 'اسفند']]) {
     const point = chart.locator(`[data-trend-key="${key}"]`).first();
-    await point.click({ force: true });
+    await point.click();
     const dialog = page.getByRole('dialog', { name: new RegExp(label) });
     await expect(dialog).toBeVisible();
     await expect.poll(() => keys.at(-1)).toBe(key);

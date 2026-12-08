@@ -94,7 +94,10 @@ test('sales detail counts the authorized population and reads one page at 4,096 
     const invoice = conflict.rows[0];
     assert.ok('validLeafCount' in invoice);
     assert.deepEqual([invoice.id, invoice.amount, invoice.validLeafCount], [contractId, 300, 2]);
-    await tx.partnerProfile.create({ data: { id, userId: id, state: 'ACTIVE' } });
+    const partnerUserId = id + '-partner-user';
+    await tx.user.create({ data: { id: partnerUserId, username: partnerUserId, email: partnerUserId + '@example.invalid',
+      firstName: 'Partner', lastName: 'Fixture', password: 'no-login', role: 'USER' } });
+    await tx.partnerProfile.create({ data: { id, userId: partnerUserId, state: 'ACTIVE' } });
     await tx.partnerCommercialAccount.create({ data: { id, profileId: id } });
     const integrityHash = 'sha256-v1:' + 'a'.repeat(64);
     async function seedPartner(version: number, suffix: string, commits = true) {

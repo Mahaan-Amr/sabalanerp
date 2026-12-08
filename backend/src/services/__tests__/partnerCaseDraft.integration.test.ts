@@ -1751,6 +1751,17 @@ test('Partner preparation lists preserve amounts and advisory audit with one bou
     assert.equal(revisionQueries.length, 1, 'preparation evidence is loaded once for the selected Case population');
     assert.ok(!revisionQueries.some(query => query.includes('"graph"') || query.includes('"customerProjection"')),
       'preparation list reads no graph or customer output snapshot');
+    const { listAccountingContracts } = await import('../accountingService');
+    const reviewable = await withAccountingReadScope(database, { userId: actorId }, scope =>
+      listAccountingContracts({ view: 'reviewable', sourceKind: 'PARTNER_INTERNAL_RECORD' }, { userId: actorId }, scope));
+    const awaitingSignature = reviewable.items.find(row => row.partnerContext?.caseId === draft.caseId);
+    assert.ok(awaitingSignature, 'the Accounting workspace can open a prepared contract before customer acceptance');
+    assert.equal(awaitingSignature.preparationOnly, true);
+    assert.equal(awaitingSignature.accounting.eligibleForFinancialRecords, false);
+    const { readPartnerPreparationDocument } = await import('../partnerSales/accounting/preFinancialDocument');
+    const detail = await database.$transaction(tx => readPartnerPreparationDocument(tx, actorId, draft.caseId));
+    assert.equal(detail?.customerSignature?.canRecordPaperSignature, true);
+    assert.equal(detail?.canRegister, false);
     await database.salesContractEditSession.createMany({ data: [draft, finished].map(ids => ({
       draftId: ids.caseId, ownerUserId: ids.partnerId, purpose: 'PARTNER_TECHNICAL',
       browserSessionId: randomUUID(), leaseToken: randomUUID(), schemaVersion: 1, baseRevision: 1,

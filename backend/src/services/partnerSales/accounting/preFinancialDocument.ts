@@ -135,7 +135,8 @@ function currentPreparationFacts(facts: Map<string, PreparationFacts>, caseId: s
 }
 
 async function readPreparationListSummary(scope: AccountingReadScope, actorId: string, root: PreparationListRoot,
-  caseAuthority: AccountingCaseAuthority, factsByCase: Map<string, PreparationFacts>, recordDecision: RecordPreparationDecision) {
+  caseAuthority: AccountingCaseAuthority, factsByCase: Map<string, PreparationFacts>, recordDecision: RecordPreparationDecision,
+  reviewable: boolean) {
   const tx = scope.database, caseId = root.id;
   const source = caseAuthority.preparationSource;
   if (!(await authorizePartnerPreparationRead(tx, actorId, caseId, source, recordDecision)).ok) return null;
@@ -147,13 +148,12 @@ async function readPreparationListSummary(scope: AccountingReadScope, actorId: s
   if (!commercialStatus) return null;
   const isInactive = root.customerContract.isInactive;
   const canRegister = await canRegisterPartnerPreparation(tx, actorId, caseId, isInactive, commercialStatus, source, recordDecision, caseAuthority.permissionClient);
-  const owner = { caseId, revision: root.headRevision, integrityHash: root.integrityHash };
-  const content = projectPartnerInternalSummary({ partnerPreparation: { ...facts, owner } });
-  // Preserve the advisory paper-signature audit after registration and
-  // financial evidence have been evaluated.
-  await readPartnerPaperSignatureAvailability(tx, caseId, actorId, root.state, root.customerContract,
+  const signature = await readPartnerPaperSignatureAvailability(tx, caseId, actorId, root.state, root.customerContract,
     facts.preparationCompleted !== false, { caseAuthority: caseAuthority.signatureSource,
       permissionClient: caseAuthority.permissionClient, recordDecision });
+  if (reviewable && root.state !== 'COMMITTED' && !signature?.canRecordPaperSignature) return null;
+  const owner = { caseId, revision: root.headRevision, integrityHash: root.integrityHash };
+  const content = projectPartnerInternalSummary({ partnerPreparation: { ...facts, owner } });
 
   return { id: root.internalRecord.id, owner, caseState: root.state, isInactive, commercialStatus, canRegister,
     status: 'DRAFT', amountKnown: Boolean(content.totals), amount: content.totals?.payable ?? '0',
@@ -184,7 +184,7 @@ export async function listPartnerPreparationDocumentsInScope(scope: AccountingRe
   const roots = await scope.database.partnerSaleCase.findMany({ where: { commercialFlowVersion: 1,
     internalRecordId: { not: null }, customerContractId: { not: null }, customerContract: lifecycleView === 'pending'
       ? { id: { in: pending.map(row => row.contractId) } } : { isInactive: lifecycleView === 'inactive' },
-    ...(reviewable ? { state: 'COMMITTED', NOT: { internalRecordId: { in: [...reviewable.existingInternalIds] } } } : {}) },
+    ...(reviewable ? { NOT: { internalRecordId: { in: [...reviewable.existingInternalIds] } } } : {}) },
     select: preparationListRootSelect, orderBy: { id: 'asc' } });
   const authorized = new Set(scope.authorizedPartnerInternalIds);
   const authorizedCaseIds = roots.flatMap(root => root.internalRecord && authorized.has(root.internalRecord.id) ? [root.id] : []);
@@ -193,7 +193,7 @@ export async function listPartnerPreparationDocumentsInScope(scope: AccountingRe
   const recordDecision: RecordPreparationDecision = async decision => { decisions.push(decision); };
   const documents: NonNullable<Awaited<ReturnType<typeof readPreparationListSummary>>>[] = [];
   for (const root of roots) {
-    const row = await readPreparationListSummary(scope, actorId, root, caseAuthority, facts, recordDecision);
+    const row = await readPreparationListSummary(scope, actorId, root, caseAuthority, facts, recordDecision, Boolean(reviewable));
     if (row) documents.push(row);
   }
   await measureAccountingReadPhase('authorizationAudit', () => appendAuthorizationDecisions(scope.database, decisions));

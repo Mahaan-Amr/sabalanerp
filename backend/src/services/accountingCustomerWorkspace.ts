@@ -169,7 +169,7 @@ export type CustomerAccountOperation = {
   openingReview?: CustomerOpeningReview;
 };
 
-export async function readCustomerWorkspaceContext(database: PrismaClient, id: string) {
+export async function readCustomerWorkspaceContext(database: PrismaClient, id: string, scope?: { operation: string; supplierPartyId?: string }) {
   const { book } = await resolveCustomerWorkspace(database, id);
   const sourceShareWrites = closedCustomerSourceShareWrites;
   const availability = async (operation: 'single-cheque-receipt' | 'single-cheque-lifecycle') => {
@@ -184,6 +184,8 @@ export async function readCustomerWorkspaceContext(database: PrismaClient, id: s
   const chequeLifecycleWrites = await availability('single-cheque-lifecycle');
   const chequeReceiptWrites = chequeLifecycleWrites.status === 'AVAILABLE' ? await availability('single-cheque-receipt') : closedCustomerSourceShareWrites;
   if (!book) return { sourceShareWrites, chequeReceiptWrites, chequeLifecycleWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [], chequeFinancialAccounts: [] };
+  // Retained browsers request the original full context without operation parameters.
+  const needsSuppliers = !scope || scope.operation === 'CHECK_ENDORSE';
   const [periods, rules, accounts, financialAccountCandidates, suppliers, supplierItems] = await Promise.all([
     database.accountingPostingPeriod.findMany({ where: { fiscalYear: { bookId: book.id }, status: 'OPEN' }, include: { fiscalYear: { select: { titlePersian: true } } }, orderBy: { startsAt: 'desc' } }),
     database.accountingCustomerPostingRule.findMany({ where: { legalEntityId: book.legalEntityId }, orderBy: { effectiveFrom: 'desc' } }),
@@ -194,8 +196,12 @@ export async function readCustomerWorkspaceContext(database: PrismaClient, id: s
       select: { id: true, titlePersian: true, currency: true, kind: true, activeFrom: true, activeTo: true },
       orderBy: { titlePersian: 'asc' },
     }),
-    database.accountingParty.findMany({ where: { legalEntityId: book.legalEntityId, activeTo: null, roles: { some: { role: 'SUPPLIER', effectiveTo: null } } }, select: { id: true, displayName: true }, orderBy: { displayName: 'asc' } }),
-    database.accountingSupplierOpenItem.findMany({ where: { invoice: { bookId: book.id } }, include: { invoice: { select: { supplierInvoiceNumber: true } }, allocations: { where: { reversalOfId: null, reversal: null } } } }),
+    needsSuppliers ? database.accountingParty.findMany({ where: { legalEntityId: book.legalEntityId, activeTo: null, roles: { some: { role: 'SUPPLIER', effectiveTo: null } } }, select: { id: true, displayName: true }, orderBy: { displayName: 'asc' } }) : [],
+    !scope || (needsSuppliers && scope.supplierPartyId) ? database.accountingSupplierOpenItem.findMany({
+      where: { invoice: { bookId: book.id }, supplierPartyId: scope?.supplierPartyId },
+      select: { id: true, supplierPartyId: true, amountRials: true, invoice: { select: { supplierInvoiceNumber: true } },
+        allocations: { where: { reversalOfId: null, reversal: null }, select: { amountRials: true } } },
+    }) : [],
   ]);
   const financialAccounts = financialAccountCandidates.filter(row => row.activeTo === null);
   const bankFinancialAccounts = financialAccountCandidates.filter(row => row.kind === 'BANK' && row.currency === 'IRR');

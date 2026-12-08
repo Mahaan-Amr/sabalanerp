@@ -130,6 +130,35 @@ test('bank receipt posts one simple command and preserves confirmation during th
   await expect(page.getByText('بازخوانی مانده‌ها پس از ثبت انجام نشد.', { exact: true })).toBeVisible();
 });
 
+test('cheque endorsement loads the selected supplier obligations and submits their allocation', async ({ page }) => {
+  await login(page);
+  const commands = await installFixture(page);
+  const requests: Record<string, string>[] = [];
+  await page.route('**/customer-accounts/profile/context*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    requests.push(Object.fromEntries(params));
+    return route.fulfill({ json: { success: true, data: { ...context, sourceShareWrites: { status: 'AVAILABLE' },
+      supplierOpenItems: params.get('supplierPartyId') === 'supplier' ? context.supplierOpenItems : [] } } });
+  });
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
+  await page.getByRole('button', { name: 'خرج‌کردن چک مشتری', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'خرج‌کردن چک مشتری' });
+  await expect(dialog.getByRole('combobox', { name: 'گیرنده چک' })).toBeVisible();
+  expect(requests.length).toBeGreaterThan(0);
+  for (const request of requests) expect(request).toEqual({ operation: 'CHECK_ENDORSE' });
+  await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();
+  await page.getByRole('option', { name: /چک/ }).click();
+  await choose(page, 'گیرنده چک', 'تأمین‌کننده آزمون');
+  await dialog.getByRole('textbox', { name: 'تخصیص به فاکتور S-1' }).fill('50');
+  expect(requests.at(-1)).toEqual({ operation: 'CHECK_ENDORSE', supplierPartyId: 'supplier' });
+  await commonEvidence(page);
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
+  await expect.poll(() => commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({ kind: 'CHECK_ENDORSE', supplierPartyId: 'supplier', receiptId: 'cheque',
+    allocations: [{ openItemId: 'supplier-debt', amountRials: '50' }] });
+});
+
 test('source-share operations report closure before collecting any evidence', async ({ page }) => {
   await login(page);
   const commands = await installFixture(page, { openingReview: { evidence: { review: { lines: [] } } } });
@@ -160,7 +189,7 @@ test('resolved receipt history retains the original amount and linked correction
 
 test('missing customer rule points to rule setup while an open period is preserved', async ({ page }) => {
   await login(page); await installFixture(page);
-  await page.route('**/api/accounting/ledger/customer-accounts/profile/context', route => route.fulfill({ json: { success: true, data: { ...context, rules: [] } } }));
+  await page.route('**/api/accounting/ledger/customer-accounts/profile/context*', route => route.fulfill({ json: { success: true, data: { ...context, rules: [] } } }));
   await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await page.getByRole('button', { name: 'مانده افتتاحیه', exact: true }).click();
   await expect(page.getByText('قاعده ثبت حسابداری مشتری تعریف نشده است.', { exact: true })).toBeVisible();

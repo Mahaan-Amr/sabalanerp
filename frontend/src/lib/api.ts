@@ -1130,7 +1130,7 @@ export const createAccountingAPI = (api: RequestClient) => ({
   getCustomerAccounts: (params?: { search?: string; asOf?: string }) => api.get('/accounting/ledger/customer-profiles', { params }),
   getCustomerWorkspaceAccounts: (params?: { search?: string; asOf?: string; page?: number }) => api.get('/accounting/ledger/customer-accounts', { params }),
   getCustomerWorkspace: (id: string, params?: { openingBasisAt?: string }) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}`, { params }),
-  getCustomerWorkspaceContext: (id: string) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/context`),
+  getCustomerWorkspaceContext: (id: string, params: { operation: string; supplierPartyId?: string }) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/context`, { params }),
   recordCustomerAccountOperation: (id: string, data: unknown) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/operations`, data),
   recordCustomerWorkspaceTreasury: (id: string, data: unknown, expected?: { userId: string; sessionId: string }) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/treasury`, data,
     expected ? { headers: { 'x-sabalan-expected-user': expected.userId, 'x-sabalan-expected-session': expected.sessionId } } : undefined),

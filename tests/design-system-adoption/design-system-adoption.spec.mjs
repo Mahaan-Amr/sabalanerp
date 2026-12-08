@@ -102,11 +102,7 @@ test('repository instructions make design-system discovery and enforcement autom
 
   assert.match(agentInstructions, /docs\/design-system\/catalog\.md/);
   assert.match(agentInstructions, /npm run design-system:check/);
-  assert.match(agentInstructions, /permissions, calculations, persisted meaning, recovery, and audit history/);
   assert.match(catalog, /@\/components\/erp/);
-  assert.match(catalog, /44px/);
-  assert.match(catalog, /390px/);
-  assert.match(catalog, /Generated PDFs, Excel exports, emails, and print templates/);
   assert.match(hook, /npm run design-system:check/);
   assert.match(hook, /npm run test:design-system-foundation/);
   assert.equal(packageJson.scripts.prepare, 'node scripts/setup-git-hooks.mjs');

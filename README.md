@@ -49,73 +49,25 @@ sabalanerp/
 │   │   ├── prisma/          # Database schema and migrations
 │   │   └── index.ts         # Server entry point
 │   └── package.json
-├── docker-compose.yml        # Docker services (PostgreSQL, Redis)
+├── docker-compose.local.yml  # Local Docker Compose project
 └── package.json             # Root package.json with scripts
 ```
 
 ## Getting Started
 
-### Prerequisites
-
-- Node.js 18+ 
-- Docker and Docker Compose
-- npm or yarn
-
 ### Installation
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd sabalanerp
-   ```
-
-2. **Install dependencies**
-   ```bash
-   npm run install:all
-   ```
-
-3. **Set up environment variables**
-   ```bash
-   cp backend/.env.example backend/.env
-   ```
-   Edit `backend/.env` with your configuration:
-   ```env
-   DATABASE_URL="postgresql://postgres:postgres@localhost:5432/sabalanerp?schema=public"
-   PORT=5000
-   NODE_ENV="development"
-   FRONTEND_URL="http://localhost:3000"
-   ```
-
-4. **Start Docker services**
-   ```bash
-   npm run docker:up
-   ```
-
-5. **Set up the database**
-   ```bash
-   npm run db:migrate
-   npm run db:generate
-   ```
-
-6. **Start the development servers**
-   ```bash
-   npm run dev
-   ```
-
-This will start:
-- Frontend: http://localhost:3000
-- Backend API: http://localhost:5000
-- PostgreSQL: localhost:5432
-- Redis: localhost:6379
-
-### Full local Docker stack
-
-To build and run the frontend, backend, inquiry app, PostgreSQL, and Redis entirely
-in Docker:
+Install Node.js 20.19+ with npm and Docker with the Compose plugin. From the
+repository root, check the project and run setup:
 
 ```bash
-npm run docker:local:up
+npm run docker:local:ps
+npm run setup
 ```
+
+Setup initializes the Inquiry submodule, then runs `npm run docker:local:up`, which builds the applications, starts the
+`sabalanerp-local` project, and waits for service health. The backend applies
+pending migrations during startup.
 
 The frontend is available at `http://localhost:3000`, the inquiry app at
 `http://localhost:3001`, and the backend health check at
@@ -168,17 +120,16 @@ waits for healthy containers, and smoke-tests the backend, both UIs, and API pro
 ## Available Scripts
 
 ### Root Level
-- `npm run dev` - Start both frontend and backend in development mode
+- `npm run docker:dev` - Start the local project with source watching
 - `npm run build` - Build both frontend and backend for production
-- `npm run start` - Start both frontend and backend in production mode
 - `npm run install:all` - Install dependencies for all packages
-- `npm run docker:up` - Start Docker services
-- `npm run docker:down` - Stop Docker services
+- `npm run docker:local:up` - Build and start the local project
+- `npm run docker:local:down` - Verify backend shutdown and stop the local project
 
-### Database
-- `npm run db:migrate` - Run database migrations
-- `npm run db:generate` - Generate Prisma client
-- `npm run db:studio` - Open Prisma Studio
+### Hiring browser tests
+
+Run `npm run test:hr-hiring:e2e` with the local project running. See the
+[hiring test guide](tests/hr-hiring/README.md) for host dependency setup.
 
 ## API Endpoints
 

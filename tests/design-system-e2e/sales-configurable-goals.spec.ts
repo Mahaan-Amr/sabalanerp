@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { runCommitmentsJourney } from './support/commitments-journey';
-import { assertNoHorizontalOverflow } from './support/design-system';
+import { assertNoHorizontalOverflow, loginAsAdmin } from './support/design-system';
 
 async function select(page: Page, field: string, option: string) {
   await page.getByRole('combobox', { name: field, exact: true }).click();
@@ -38,7 +38,10 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await expect(goal.getByRole('checkbox', {name: outsiderName})).toHaveCount(0);
       await goal.getByRole('checkbox', {name: sellerName}).check();
       await goal.getByRole('checkbox', {name: secondSellerName}).check();
-      await goal.getByRole('textbox', {name: 'هدف · ' + sellerName, exact: true}).fill('۲');
+      const firstTarget = goal.getByRole('textbox', {name: 'هدف · ' + sellerName, exact: true});
+      await firstTarget.fill('۲٫۵');
+      await expect(firstTarget).toHaveAttribute('aria-invalid', 'true');
+      await firstTarget.fill('۲٫۰۰');
       await goal.getByRole('textbox', {name: 'هدف · ' + secondSellerName, exact: true}).fill('۴');
       await goal.getByRole('button', {name: 'بررسی هدف‌ها'}).click();
       await expect(goal.getByText('بازه هدف', {exact: true})).toBeVisible();
@@ -49,7 +52,7 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await expect(managerPage.getByRole('group', {name: indicatorLabel + ' · ' + secondSellerName, exact: true})).toContainText('۴ مورد');
       await sellerGoal.getByRole('button', {name: 'ویرایش مقدار هدف'}).click();
       const editor = managerPage.getByRole('dialog', {name: 'ویرایش مقدار هدف'});
-      await editor.getByLabel('مقدار هدف').fill('۳');
+      await editor.getByLabel('مقدار هدف').fill('۳٫۰');
       await editor.getByRole('button', {name: 'ثبت تغییر'}).click();
       await expect(sellerGoal).toContainText('۳ مورد');
 
@@ -113,4 +116,42 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
       await expect(sellerGoal).toContainText('نسخه شاخص ۱');
     });
   } finally { await context.close(); }
+});
+
+test('target editing respects percentage caps, growth and decimal precision', async ({page}) => {
+  const cases = [
+    {templateKey: 'COLLECTION_RATE', unit: 'PERCENT', valid: ['100.000', '0.0100'], invalid: ['100.01', '99.001', '0.000']},
+    {templateKey: 'SALES_REALIZATION_COUNT_GROWTH', unit: 'PERCENT', valid: ['125.7500'], invalid: ['125.751']},
+    {templateKey: 'FINALIZED_PRODUCT_QUANTITY_M2', unit: 'M2', valid: ['0.000000000001'], invalid: ['0.0000000000010']},
+  ];
+  await loginAsAdmin(page);
+  await page.route('**/configurable/catalog*', route => route.fulfill({json: {
+    data: {canManage: true, sellers: [], indicators: [], templates: []},
+  }}));
+  await page.route('**/configurable/goals?*', route => route.fulfill({json: {data: {
+    goals: cases.map(({templateKey, unit}) => ({
+      id: templateKey, label: templateKey, templateKey, unit, direction: 'AT_LEAST', editable: true, archived: false,
+      sellerName: 'فروشنده', target: '1', actual: null, percentage: null, remaining: null,
+      indicatorVersion: 1, version: 1, startsOn: '2026-01-01', endsOn: '2099-12-31',
+    })),
+  }}}));
+  await page.goto('/dashboard/sales/commitments');
+  await page.getByRole('button', {name: 'اهداف بازه‌ای'}).click();
+  for (const {templateKey, valid, invalid} of cases) {
+    await page.getByRole('group', {name: templateKey + ' · فروشنده', exact: true})
+      .getByRole('button', {name: 'ویرایش مقدار هدف'}).click();
+    const editor = page.getByRole('dialog', {name: 'ویرایش مقدار هدف'});
+    const target = editor.getByLabel('مقدار هدف');
+    const save = editor.getByRole('button', {name: 'ثبت تغییر'});
+    for (const value of invalid) {
+      await target.fill(value);
+      await expect(save, value).toBeDisabled();
+    }
+    for (const value of valid) {
+      await target.fill(value);
+      await expect(save, value).toBeEnabled();
+    }
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeHidden();
+  }
 });

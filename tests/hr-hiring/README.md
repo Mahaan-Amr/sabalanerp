@@ -1,24 +1,25 @@
-# HR hiring browser workflow
+# HR hiring tests
 
-This suite runs the real Next.js frontend and Express/Prisma backend against an
-isolated PostgreSQL database. It covers the applicant `/apply` entry and the HR
-hiring workspace without contacting the production SMS provider.
+## Local development
 
-## Local run
+Run `npm run setup` from the [root setup guide](../../README.md#getting-started).
+Install the host dependencies, generate the Prisma client and install Chrome:
 
-```powershell
+```sh
+npm run install:all
+npm run db:generate
+npx playwright install chrome
 npm run test:hr-hiring:e2e
 ```
 
-On Windows, the runner starts the bundled PostgreSQL binary on port `55434`.
-When `DATABASE_URL` is set, it must point to a loopback database whose name
-contains `e2e` or `test`. Docker users may instead run:
+The browser checks applicant entry on the running `sabalanerp-local` frontend
+without submitting an OTP. The database test migrates and seeds a unique database
+on that project's PostgreSQL service, then reads the application's current invitation.
+The runner drops only its own database when Playwright exits, including on failure.
+Traces and screenshots are kept under `test-results/hr-hiring/<run-id>`.
 
-```powershell
-npm run test:hr-hiring:e2e:docker
-npm run test:hr-hiring:e2e:down
-```
+## Hosted CI
 
-The controllable SMS route is registered only when `NODE_ENV=test`,
-`HR_HIRING_E2E=true`, and `HR_HIRING_SMS_ADAPTER=memory`; production startup
-cannot expose it.
+The HR hiring GitHub workflow runs `npm run test:hr-hiring:e2e:ci` with its own
+PostgreSQL service, frontend, backend and in-memory SMS adapter. It exercises OTP
+submission and authenticated hiring workflows using the fixtures in that database.

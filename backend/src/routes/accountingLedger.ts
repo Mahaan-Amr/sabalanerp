@@ -208,7 +208,11 @@ router.get('/customer-accounts/:id', ...viewAccess, run(async req => {
   return { ...data, capabilities: { canExport: Boolean(data.profile && exportCapability.allowed),
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
-router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id)));
+router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,
+  req.query.operation === undefined && req.query.supplierPartyId === undefined ? undefined : {
+    operation: String(req.query.operation ?? ''),
+    supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
+  })));
 router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => req.body.kind === 'REFUND' ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
 function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
   if (!value || Array.isArray(value) || typeof value !== 'object') {

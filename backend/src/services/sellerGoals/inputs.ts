@@ -1,6 +1,6 @@
 import { CommitmentDecimal } from '../sellerCommitments/money';
 import { CommitmentError } from '../sellerCommitments/types';
-import { tehranCivilDateKey } from '../tehranBusinessCalendar';
+import { tehranCivilDateKey, tehranDayBoundary } from '../tehranBusinessCalendar';
 
 const invalidInput = () => new CommitmentError(400, 'اطلاعات تعهد فروش را بررسی کنید.');
 const invalidDates = () => new CommitmentError(400, 'بازهٔ تاریخ تعهد فروش را بررسی کنید.');
@@ -48,25 +48,10 @@ export function goalDates(start: unknown, end: unknown) {
   return { startsOn, endsOn };
 }
 
-// Search for the first instant of the local civil day. Historic Tehran offset
-// changes can skip midnight, but the first instant still belongs to that day.
-function tehranBoundary(date: Date) {
-  const key = isoDay(date);
-  const day = 86_400_000;
-  let low = date.getTime() - day;
-  let high = date.getTime() + day;
-  while (low < high) {
-    const midpoint = Math.floor((low + high) / 2);
-    if (tehranCivilDateKey(new Date(midpoint)) < key) low = midpoint + 1;
-    else high = midpoint;
-  }
-  return new Date(low);
-}
-
 export function evidenceRange(startsOn: Date, endsOn: Date) {
   const nextDay = new Date(endsOn);
   nextDay.setUTCDate(nextDay.getUTCDate() + 1);
-  return { start: tehranBoundary(startsOn), end: tehranBoundary(nextDay) };
+  return { start: tehranDayBoundary(startsOn), end: tehranDayBoundary(nextDay) };
 }
 
 export const tehranToday = () => new Date(tehranCivilDateKey(new Date()) + 'T00:00:00.000Z');

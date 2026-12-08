@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 
-export const localCompose = ['compose', '-f', 'docker-compose.local.yml'];
+export const localCompose = ['compose', '-f', 'docker-compose.local.yml', '-p', 'sabalanerp-local'];
 
 export function assertStandardLocalStartup(compose, { cwd = process.cwd(), run = spawnSync } = {}) {
   // Compose resolves shell precedence, project .env files, and COMPOSE_ENV_FILES.

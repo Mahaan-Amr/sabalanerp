@@ -42,9 +42,13 @@ export const formatGoalValue = (value: string | null, unit: GoalUnit) => {
 };
 export const goalDirection = (direction: GoalDirection) => direction === 'AT_LEAST' ? 'حداقل' : 'حداکثر';
 export const validGoalTarget = (value: string, unit: GoalUnit, direction: GoalDirection, templateKey: string) => {
+  if (!/^\d{1,16}(?:\.\d{1,12})?$/.test(value)) return false;
+  const [, fraction = ''] = value.split('.');
+  const significantFraction = fraction.replace(/0+$/, '');
   const scale = unit === 'COUNT' || unit === 'PIECE' ? 0 : unit === 'PERCENT' ? 2 : 12;
-  const pattern = scale ? new RegExp(`^\\d{1,16}(?:\\.\\d{1,${scale}})?$`) : /^\d{1,16}$/;
-  return pattern.test(value) && (unit !== 'PERCENT' || templateKey === 'SALES_REALIZATION_COUNT_GROWTH' || Number(value) <= 100) && (direction === 'AT_MOST' || /[1-9]/.test(value));
+  if (significantFraction.length > scale) return false;
+  const cappedRate = unit === 'PERCENT' && templateKey !== 'SALES_REALIZATION_COUNT_GROWTH';
+  return (!cappedRate || Number(value) <= 100) && (direction === 'AT_MOST' || /[1-9]/.test(value));
 };
 export const saleKinds = { ORDINARY: 'عادی', PARTNER: 'همکار' };
 

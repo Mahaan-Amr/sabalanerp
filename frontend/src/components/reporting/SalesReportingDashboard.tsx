@@ -17,6 +17,7 @@ import { useActorScopedHttp } from '@/hooks/useActorScopedHttp';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWorkspace, WORKSPACES } from '@/contexts/WorkspaceContext';
 import { formatMoneyNumber, formatPrice } from '@/lib/numberFormat';
+import { contractsForTrendPoint } from './salesTrendSelection';
 import { resolveChartLabel, RtlHorizontalBarChart, RtlTrendChart } from './RtlCharts';
 import { getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 
@@ -94,37 +95,10 @@ const rial = (value: unknown) => `${formatMoneyNumber(Number(value || 0))} ری�
 const rialNumber = (value: unknown) => formatMoneyNumber(Number(value || 0));
 const count = (value: unknown) => Number(value || 0).toLocaleString('fa-IR');
 const dateFa = (value?: string | null) => value ? PersianCalendar.formatForDisplay(value) : 'ثبت نشده';
-const trendKeyForDate = (value: string, monthly: boolean) => {
-  const date = new Date(value);
-  return monthly
-    ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-    : date.toISOString().slice(0, 10);
-};
-
-const contractsForTrendPoint = (contracts: any[], row: any) => {
-  const monthly = /^\d{4}-\d{2}$/.test(row.key);
-  return contracts.filter((contract) => [contract.createdAt, ...(contract.reportingEventDates || [])]
-    .filter(Boolean)
-    .some((value) => trendKeyForDate(value, monthly) === row.key));
-};
-
 const resolveRange = (range: string, customFrom: string, customTo: string) => {
-  if (range === 'all') return { period: range };
-  if (range === 'month' || range === 'previousMonth') {
-    const resolved = PersianCalendar.getMonthRange(range === 'previousMonth' ? -1 : 0, range === 'month');
-    return { from: resolved.start.toISOString(), to: resolved.end.toISOString(), period: range };
-  }
-  const now = moment();
-  let from = moment().startOf('jMonth');
-  let to = moment().endOf('day');
-  if (range === 'today') from = moment().startOf('day');
-  if (range === 'yesterday') { from = moment().subtract(1, 'day').startOf('day'); to = moment().subtract(1, 'day').endOf('day'); }
-  if (range === 'week') from = moment().subtract(6, 'day').startOf('day');
-  if (range === 'quarter') from = moment().jMonth(Math.floor(now.jMonth() / 3) * 3).startOf('jMonth');
-  if (range === 'year') from = moment().startOf('jYear');
-  if (range === 'last12') from = moment().subtract(11, 'jMonth').startOf('jMonth');
-  if (range === 'custom' && customFrom && customTo) { from = moment(customFrom, 'jYYYY/jMM/jDD').startOf('day'); to = moment(customTo, 'jYYYY/jMM/jDD').endOf('day'); }
-  return { from: from.toDate().toISOString(), to: to.toDate().toISOString(), period: range };
+  if (range !== 'custom' || !customFrom || !customTo) return { period: range };
+  const civilDate = (value: string) => moment(value, 'jYYYY/jMM/jDD').locale('en').format('YYYY-MM-DD');
+  return { from: civilDate(customFrom), to: civilDate(customTo), period: range };
 };
 
 const downloadBlob = (blob: Blob, filename: string, open = false) => {
@@ -249,6 +223,9 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
     : ['contracts', 'export'].includes(activeTab) ? 'metadata' : activeTab;
   const requestKey = JSON.stringify([mode, filters, mode === 'sales' ? section : null]);
   const report = received?.key === requestKey ? received.report : null;
+  const displayedFilters = useMemo<ReportFilters>(() => report?.period?.to
+    ? { ...filters, ...(report.period.from && { from: report.period.from }), to: report.period.to }
+    : filters, [filters, report]);
   const permissions = received?.report.permissions;
   const load = useCallback(async () => {
     if (!filtersReady) return;
@@ -338,7 +315,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
     setExporting(true);
     setExportFeedback(null);
     try {
-      const response = kind === 'xlsx' ? await salesReportsAPI.downloadExcel(filters, config) : await salesReportsAPI.downloadPdf(filters, config);
+      const response = kind === 'xlsx' ? await salesReportsAPI.downloadExcel(displayedFilters, config) : await salesReportsAPI.downloadPdf(displayedFilters, config);
       downloadBlob(response.data, kind === 'xlsx' ? 'sales-report.xlsx' : 'sales-report.pdf', kind === 'print');
       if (kind !== 'print') setExportFeedback({ kind: 'success', title: 'دانلود فایل شروع شد.' });
     } catch (error) {
@@ -423,7 +400,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
           <Metric label="قرارداد قطعی" value={count(report.cards.realizedCount)} hint="امضا یا چاپ تجاری" />
           <Metric label="مشتری قطعی" value={count(report.cards.customerCount)} hint="مشتریان یکتا در فروش قطعی" tone="blue" />
           <Metric label="نرخ موفقیت قراردادهای تعیین‌تکلیف‌شده" value={report.cards.successRate == null ? 'نامشخص' : `${count(report.cards.successRate)}٪`} hint="پیش‌نویس و پایپ‌لاین باز حذف شده‌اند" tone="amber" />
-        </div><Panel title="روند فروش" description="قدیمی‌ترین تاریخ در سمت راست و جدیدترین تاریخ در سمت چپ قرار دارد. برای مشاهده شواهد روی نمودار کلیک کنید."><RtlTrendChart data={report.trend} onSelect={(row) => openRows(`جزئیات ${row.label}`, `فیلتر نمودار: ${row.label} در دامنه ${report.scope.label}`, { kind: 'trend', key: row.key }, () => contractsForTrendPoint(report.contracts, row))} /></Panel>
+        </div><Panel title="روند فروش" description="قدیمی‌ترین تاریخ در سمت راست و جدیدترین تاریخ در سمت چپ قرار دارد. برای مشاهده شواهد روی نمودار کلیک کنید."><RtlTrendChart data={report.trend} onSelect={(row) => openRows(`جزئیات ${row.label}`, `فیلتر نمودار: ${row.label} در دامنه ${report.scope.label}`, { kind: 'trend', key: row.key }, () => contractsForTrendPoint(report.contracts, row.key))} /></Panel>
         <Panel title="وضعیت واقعی قراردادها" description="هر وضعیت همراه با معنای عملیاتی خودش نمایش داده می‌شود."><RtlHorizontalBarChart data={report.statusDistribution.map((row: any) => ({ ...row, label: `${resolveChartLabel(row)} · ${count(row.count)}` }))} onSelect={(row) => openRows(resolveChartLabel(row), row.description, { kind: 'status', key: row.status, commercialFlowVersion: row.commercialFlowVersion }, () => report.contracts.filter((contract: any) => contract.status === row.status && (row.commercialFlowVersion === undefined || (contract.commercialFlowVersion ?? 0) === row.commercialFlowVersion)))} /></Panel></div>}
 
         {activeTab === 'accounting-registered' && report.permissions.canViewSellerComparisons && <div className="space-y-5">
@@ -456,7 +433,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
         </div>}
 
         {activeTab === 'contracts' && <Panel title="قراردادها">{mode === 'sales'
-          ? <PagedReportRows salesReportsAPI={salesReportsAPI} key={requestKey} filters={filters} selection={allContracts}>{contractTable}</PagedReportRows>
+          ? <PagedReportRows salesReportsAPI={salesReportsAPI} key={requestKey} filters={displayedFilters} selection={allContracts}>{contractTable}</PagedReportRows>
           : contractTable(report.contracts)}</Panel>}
 
         {activeTab === 'customers' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]"><Panel title="مشتریان بر اساس فروش قطعی"><RtlHorizontalBarChart data={report.customers.slice(0, 15).map((row: any) => ({ ...row, label: row.name }))} onSelect={(row) => openRows(`مشتری: ${row.name}`, `قراردادهای مجاز مرتبط با مشتری ${row.name}`, { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} /></Panel><Panel title="جزئیات مشتریان"><Table rows={report.customers} onRow={(row) => openRows(`مشتری: ${row.name}`, 'جزئیات قراردادهای مجاز این مشتری', { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} columns={[{ key: 'name', label: 'مشتری' }, { key: 'value', label: 'فروش قطعی', render: (row) => money(row.value) }, { key: 'contracts', label: 'قرارداد', render: (row) => count(row.contracts) }]} /></Panel></div>}
@@ -476,7 +453,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
       title={activeDrilldown.title} presentation="modal" size="wide">
       {activeDrilldown.description && <p className="mb-3 text-sm text-[var(--sds-text-secondary)]">{activeDrilldown.description}</p>}
       {activeDrilldown.rows ? <ContractDrilldownRows rows={activeDrilldown.rows} /> :
-        <PagedReportRows salesReportsAPI={salesReportsAPI} key={JSON.stringify(activeDrilldown.selection)} filters={filters} selection={activeDrilldown.selection}>
+        <PagedReportRows salesReportsAPI={salesReportsAPI} key={JSON.stringify(activeDrilldown.selection)} filters={displayedFilters} selection={activeDrilldown.selection}>
           {(rows) => activeDrilldown.accounting ? <AccountingDrilldownRows rows={rows} />
             : <ContractDrilldownRows rows={rows} showTrendEvents={activeDrilldown.selection.kind === 'trend'} />}
         </PagedReportRows>}

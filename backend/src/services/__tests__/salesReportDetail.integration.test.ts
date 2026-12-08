@@ -15,9 +15,24 @@ test('sales detail counts the authorized population and reads one page at 4,096 
   const query = { from: '2026-03-01', to: '2026-04-01' };
   const rollback = new Error('roll back measurement');
   const reads: number[] = [];
-  const measured = prisma.$extends({ query: { salesContract: { async findMany({ args, query: run }) {
+  const factTransfers: number[] = [];
+  const evidenceReads: number[] = [];
+  const cursorReads: number[] = [];
+  const measured = prisma.$extends({ query: { async $queryRaw({ args, query: run }) {
+    const values = (args as unknown as Prisma.Sql).values || [];
+    for (const value of values) {
+      if (typeof value === 'string' && value.startsWith('[{"id":')) factTransfers.push(JSON.parse(value).length);
+    }
+    const rows = await run(args);
+    if (/^FETCH/.test((args as unknown as Prisma.Sql).sql) && Array.isArray(rows)) cursorReads.push(rows.length);
+    return rows;
+  }, salesContract: { async findMany({ args, query: run }) {
     const rows = await run(args);
     reads.push(rows.length);
+    if (args.select?.partnerCase) evidenceReads.push(rows.reduce((sum, item) => {
+      const row = item as unknown as { partnerCase: { events: unknown[] } };
+      return sum + row.partnerCase.events.length;
+    }, 0));
     return rows;
   } } } });
   await assert.rejects(measured.$transaction(async measuredTx => {
@@ -82,8 +97,8 @@ test('sales detail counts the authorized population and reads one page at 4,096 
     await tx.partnerProfile.create({ data: { id, userId: id, state: 'ACTIVE' } });
     await tx.partnerCommercialAccount.create({ data: { id, profileId: id } });
     const integrityHash = 'sha256-v1:' + 'a'.repeat(64);
-    for (const version of [0, 2]) {
-      const key = id + '-partner-' + version;
+    async function seedPartner(version: number, suffix: string, commits = true) {
+      const key = id + '-partner-' + suffix;
       const owner = { caseId: key, revision: 1, integrityHash };
       const publicEvent = { schemaVersion: 1, type: 'CASE_COMMITTED', eventId: key + '-commit', commandId: key,
         correlationId: key, actorId: id, recordedAt: '2026-03-22T00:00:00.000Z', effectiveDate: '2026-03-22',
@@ -101,7 +116,7 @@ test('sales detail counts the authorized population and reads one page at 4,096 
         partnerCaseId: key, partnerRevision: 1, partnerIntegrityHash: integrityHash } });
       if (version === 2) await tx.salesReportingEvent.create({ data: { contractId: key, sourceKey: key,
         eventType: 'REALIZED', sellerId: id, amount: 90, effectiveAt: new Date('2026-03-22') } });
-      else {
+      else if (commits) {
         const adjustment = { ...publicEvent, eventId: key + '-adjust', type: 'SABALAN_ADJUSTMENT', recordedAt: '2026-03-23T00:00:00.000Z',
           effectiveDate: '2026-03-23', delta: '-5.5', currency: 'IRR', originalRealizationEventId: publicEvent.eventId,
           correctionId: key, reason: 'اصلاح مبلغ قرارداد', trigger: undefined, salesCreditOwnerId: undefined, sabalanNetAmount: undefined };
@@ -111,12 +126,65 @@ test('sales detail counts the authorized population and reads one page at 4,096 
           evidence: JSON.parse(JSON.stringify({ publicEvent: e })) } });
       }
     }
+    await seedPartner(0, '0');
+    await seedPartner(2, '2');
     const mixed = await buildSalesReportPage(access, trendQuery, { kind: 'trend', key: '1405-01' }, { page: 1, pageSize: 2 }, tx);
     assert.deepEqual([mixed.total, mixed.rows.map(r => [r.id, r.amount])],
       [3, [[id + '-partner-0', 75.5], [id + '-partner-2', 90]]]);
+    // A displayed all-history chart keeps its original cutoff when legacy evidence is streamed.
+    for (const bounds of [{ from: '2026-03-21', to: '2026-03-21' }, { to: '2026-03-21' }]) {
+      const pinned = await buildSalesReportPage(access, { period: 'all', ...bounds }, { kind: 'trend', key: '1405-01' },
+        { page: 1, pageSize: 10 }, tx);
+      assert.deepEqual([pinned.total, pinned.rows.map(row => row.id)], [1, [contractId]]);
+      const row = pinned.rows[0];
+      assert.deepEqual('trendEvents' in row && row.trendEvents?.map(event => event.amount), [10]);
+    }
     const adjustment = await buildSalesReportPage(access, query, { kind: 'trend', key: '2026-03-23' }, { page: 1, pageSize: 1 }, tx);
     assert.equal(adjustment.rows[0].id, id + '-partner-0');
     assert.deepEqual('trendEvents' in adjustment.rows[0] && adjustment.rows[0].trendEvents?.map(e => e.amount), [-5.5]);
+    // Each legacy case contributes a realization and an adjustment. Put the
+    // current Partner amongst tied legacy dates, and the ordinary contract last.
+    for (let i = 0; i < 80; i++) await seedPartner(0, '1-' + String(i).padStart(2, '0'));
+    await seedPartner(0, '1-72-uncommitted', false);
+    const interleavedId = id + '-partner-1-63-X';
+    await tx.salesContract.create({ data: { id: interleavedId, contractNumber: interleavedId, title: 'test', titlePersian: 'test',
+      content: 'test', status: 'PRINTED', customerId: id, departmentId: id, createdBy: id, responsibleSellerId: id, totalAmount: 123,
+      realizedAt: new Date('2026-03-22') } });
+    await tx.salesReportingEvent.create({ data: { contractId: interleavedId, sourceKey: interleavedId,
+      eventType: 'REALIZED', sellerId: id, amount: 123, effectiveAt: new Date('2026-03-22') } });
+    const expected = [id + '-partner-0', ...Array.from({ length: 80 }, (_, i) => id + '-partner-1-' + String(i).padStart(2, '0')),
+      id + '-partner-2', interleavedId].sort((a, b) => a.localeCompare(b)).concat(contractId);
+    factTransfers.length = 0;
+    evidenceReads.length = 0;
+    cursorReads.length = 0;
+    for (const [filters, requestedPage] of [[trendQuery, 5], [trendQuery, 6], [trendQuery, 100000], [{ period: 'all' }, 100000]] as const) {
+      const result = await buildSalesReportPage(access, filters, { kind: 'trend', key: '1405-01' }, { page: requestedPage, pageSize: 15 }, tx);
+      const offset = (Math.min(requestedPage, 6) - 1) * 15;
+      assert.deepEqual(result.rows.map(r => r.id), expected.slice(offset, offset + 15));
+      assert.deepEqual([result.page, result.total, result.totalPages], [Math.min(requestedPage, 6), 84, 6]);
+    }
+    assert.ok(evidenceReads.length > 4 && cursorReads.length > 4);
+    assert.ok(Math.max(...cursorReads) <= 16);
+    assert.ok(Math.max(...evidenceReads) <= 32, JSON.stringify(evidenceReads));
+    assert.equal(Math.max(0, ...factTransfers), 0);
+    console.info(JSON.stringify({ legacyCases: 82, eligibleLegacyCases: 81, legacyFacts: 162,
+      largestCursorFetch: Math.max(...cursorReads), largestEvidenceRead: Math.max(...evidenceReads), largestFactTransferToSql: Math.max(0, ...factTransfers) }));
+
+    for (const suffix of ['0', '1-72-uncommitted']) {
+      const partnerId = id + '-partner-' + suffix;
+      await tx.accountingFinancialRecord.createMany({ data: [1, 2].map(n => ({
+        id: partnerId + '-cycle-' + n, sourceKind: 'SALES_CONTRACT', kind: 'INVOICE_CANDIDATE', status: 'POSTED', createdBy: id,
+        contractId: partnerId, financiallyApprovedAt: new Date('2026-03-10'), amount: n * 100,
+        metadata: { replacesRecordId: partnerId + '-cycle-' + (3 - n) },
+      })) });
+    }
+    const cycle = await buildSalesReportPage(access, query, { kind: 'accountingConflict' }, { page: 1, pageSize: 1 }, tx);
+    const winning = cycle.rows[0];
+    assert.ok('validLeafCount' in winning);
+    assert.deepEqual([cycle.total, winning.id, winning.financialRecordId, winning.validLeafCount, winning.amount],
+      [2, id + '-partner-0', id + '-partner-0-cycle-2', 2, 200]);
+    const clampedConflict = await buildSalesReportPage(access, query, { kind: 'accountingConflict' }, { page: 99, pageSize: 1 }, tx);
+    assert.deepEqual([clampedConflict.total, clampedConflict.page, clampedConflict.rows[0].id], [2, 2, contractId]);
     throw rollback;
   }, { timeout: 60000 }), error => error === rollback);
 });

@@ -52,6 +52,10 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [contractId, setContractId] = useState('');
   const [recordId, setRecordId] = useState('');
   const [supplierId, setSupplierId] = useState('');
+  const [supplierItems, setSupplierItems] = useState<CustomerFinanceContext['supplierOpenItems']>();
+  const [supplierError, setSupplierError] = useState<string>();
+  const [supplierRetry, setSupplierRetry] = useState(0);
+  const supplierItemsPending = kind === 'CHECK_ENDORSE' && Boolean(supplierId) && !supplierItems;
   const [refundShares, setRefundShares] = useState<Record<string, Record<string, string>>>({});
   const request = useRef<{ fingerprint: string; key: string }>();
   const inFlight = useRef(false);
@@ -92,10 +96,19 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   useEffect(() => {
     let current = true;
     setContextError(undefined);
-    accountingAPI.getCustomerWorkspaceContext(accountId).then(response => { if (current) setContext(response.data.data); })
+    accountingAPI.getCustomerWorkspaceContext(accountId, { operation: kind }).then(response => { if (current) setContext(response.data.data); })
       .catch(reason => { if (current) setContextError(accountingFailureMessage(reason, 'اطلاعات ثبت مالی بارگیری نشد.')); });
     return () => { current = false; };
-  }, [accountId, retry]);
+  }, [accountId, kind, retry]);
+  useEffect(() => {
+    if (kind !== 'CHECK_ENDORSE' || !supplierId) return;
+    let current = true;
+    setSupplierError(undefined);
+    accountingAPI.getCustomerWorkspaceContext(accountId, { operation: kind, supplierPartyId: supplierId })
+      .then(response => { if (current) setSupplierItems(response.data.data.supplierOpenItems ?? []); })
+      .catch(failure => { if (current) setSupplierError(accountingFailureMessage(failure, 'بدهی‌های تأمین‌کننده بارگیری نشد.')); });
+    return () => { current = false; };
+  }, [accountId, kind, supplierId, supplierRetry]);
   useEffect(() => {
     if (!context) return;
     const at = new Date(operationDate);
@@ -120,7 +133,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   useEffect(() => { setConfirmed(false); }, [value, date, receiptMethod, chequeDraft, debtAmounts, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, parts, openingLines, shares, reversals, unpaid, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || sourceSharesUnavailable || chequeUnavailable) return;
+    if (inFlight.current || supplierItemsPending || sourceSharesUnavailable || chequeUnavailable) return;
     setError(undefined);
     let payload;
     try {
@@ -220,8 +233,13 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           </div></ErpDisclosure>)}
         </>}
         {kind === 'CHECK_ENDORSE' && <>
-          <ErpField label="گیرنده چک" required><ErpSearchableSelect required aria-label="گیرنده چک" value={supplierId} onChange={event => { setSupplierId(event.target.value); setShares({}); }}><option value="">انتخاب تأمین‌کننده</option>{context.suppliers?.map(row => <option key={row.id} value={row.id}>{row.displayName}</option>)}</ErpSearchableSelect></ErpField>
-          {context.supplierOpenItems?.filter(row => row.supplierPartyId === supplierId).map(row => <ErpField key={row.id} label={`تخصیص به فاکتور ${row.invoiceNumber}`} hint={`مانده ${accountMoney(row.remainingRials)}`}><FormattedNumberInput decimalScale={null} value={shares.supplier?.[row.id] || ''} onTextChange={next => setShares(current => ({ ...current, supplier: { ...current.supplier, [row.id]: next } }))} /></ErpField>)}
+          <ErpField label="گیرنده چک" required><ErpSearchableSelect required aria-label="گیرنده چک" value={supplierId} onChange={event => {
+            if (event.target.value === supplierId) return;
+            setSupplierId(event.target.value); setSupplierItems(undefined); setSupplierError(undefined); setShares({});
+          }}><option value="">انتخاب تأمین‌کننده</option>{context.suppliers?.map(row => <option key={row.id} value={row.id}>{row.displayName}</option>)}</ErpSearchableSelect></ErpField>
+          {supplierError ? <ErpInlineState kind="error" title={supplierError} action={{ label: 'تلاش دوباره', onClick: () => setSupplierRetry(value => value + 1) }} />
+            : supplierItemsPending && <ErpInlineState kind="empty" title="در حال بارگیری بدهی‌های تأمین‌کننده…" />}
+          {supplierItems?.filter(row => row.supplierPartyId === supplierId).map(row => <ErpField key={row.id} label={`تخصیص به فاکتور ${row.invoiceNumber}`} hint={`مانده ${accountMoney(row.remainingRials)}`}><FormattedNumberInput decimalScale={null} value={shares.supplier?.[row.id] || ''} onTextChange={next => setShares(current => ({ ...current, supplier: { ...current.supplier, [row.id]: next } }))} /></ErpField>)}
           <ErpInlineState kind="empty" title="تمام مبلغ چک به گیرنده واگذار می‌شود؛ بخش تخصیص‌نیافته پیش‌پرداخت همان تأمین‌کننده است. تخصیص‌های مشتری حفظ می‌شوند." />
         </>}
         {kind === 'CHECK_RECIPIENT_RETURN' && <ErpInlineState kind="stale" title="بازگشت از گیرنده، حضانت چک و بدهی به گیرنده را برمی‌گرداند؛ عدم پرداخت بانک باید با مدرک مستقل ثبت شود." />}
@@ -260,7 +278,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label="اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود." />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />
-          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={pending || !confirmed || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
+          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={pending || supplierItemsPending || !confirmed || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
         </>}
       </fieldset></form>}
   </ErpSheet>;

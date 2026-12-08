@@ -133,7 +133,7 @@ test('sales detail counts the authorized population and reads one page at 4,096 
       [3, [[id + '-partner-0', 75.5], [id + '-partner-2', 90]]]);
     // A displayed all-history chart keeps its original cutoff when legacy evidence is streamed.
     for (const bounds of [{ from: '2026-03-21', to: '2026-03-21' }, { to: '2026-03-21' }]) {
-      const pinned = await buildSalesReportPage(access, { period: 'all', ...bounds }, { kind: 'trend', key: '1405-01' },
+      const pinned = await buildSalesReportPage(access, { period: 'all', ...bounds }, { kind: 'trend', key: 'tehran:2026-03-21' },
         { page: 1, pageSize: 10 }, tx);
       assert.deepEqual([pinned.total, pinned.rows.map(row => row.id)], [1, [contractId]]);
       const row = pinned.rows[0];

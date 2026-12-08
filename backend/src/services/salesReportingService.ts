@@ -1,4 +1,4 @@
-import { earliestDetailDate, selectSalesDetailPage, type LegacySalesFact } from './salesReportDetailQuery';
+import { earliestDetailDate, selectSalesDetailPage, LEGACY_DETAIL_BATCH_SIZE } from './salesReportDetailQuery';
 import { prisma } from '../lib/prisma';
 import { AccountingRecordStatus, FinancialRecordKind, Prisma } from '@prisma/client';
 import { rankBiSellers } from './biRecommendationService';
@@ -961,39 +961,27 @@ export const buildSalesReportSummary = async (access: SalesReportAccess, query: 
   }
 };
 
-// Legacy Partner revenue must replay its bound public evidence. Keep that
-// verification in the domain projector and send only minimal ledger facts to
-// PostgreSQL. Current Partner and ordinary contracts use indexed stored events.
-function legacyDetailFilter(drilldown: SalesReportDrilldown): Prisma.SalesContractWhereInput {
-  switch (drilldown.kind) {
-    case 'customer': return { customerId: drilldown.key };
-    case 'product': return { items: { some: { productId: drilldown.key, retiredAt: null } } };
-    case 'status': return drilldown.commercialFlowVersion === 1 || !Object.prototype.hasOwnProperty.call(statusInfo, drilldown.key) ? { id: { in: [] } } : { status: drilldown.key as ContractMetric['status'] };
-    case 'accountingSeller': return { realizedSellerId: drilldown.key };
-    case 'accountingUnassigned': return { realizedSellerId: null };
-    default: return {};
+// Project only a bounded cohort at a time. Each case must keep its own full
+// public ledger while verifying correction identities and ownership.
+async function legacyDetailBatch(db: Prisma.TransactionClient, where: Prisma.SalesContractWhereInput, capturedAt: string) {
+  const rows = await db.salesContract.findMany({
+    where: { AND: [where, { partnerKind: 'PARTNER_CUSTOMER', commercialFlowVersion: { not: 2 } }] },
+    take: LEGACY_DETAIL_BATCH_SIZE, orderBy: { id: 'asc' }, select: { id: true, createdAt: true, realizedAt: true, lostAt: true,
+      partnerCase: { select: { id: true, internalRecordId: true, events: { orderBy: { sequence: 'asc' },
+        select: { id: true, type: true, caseRevision: true, integrityHash: true, evidence: true } } } } },
+  });
+  const ledgers = new Map<string, NonNullable<ReturnType<typeof projectPartnerRevenueForSales>>>();
+  let first = Infinity;
+  for (const { id, createdAt, realizedAt, lostAt, partnerCase } of rows) {
+    if (!partnerCase?.internalRecordId) throw new Error('Partner sales reporting root integrity conflict');
+    const events = readPersistedPartnerEvents({ id: partnerCase.id, internalRecordId: partnerCase.internalRecordId }, partnerCase.events);
+    const ledger = projectPartnerRevenueForSales(events, capturedAt);
+    if (!ledger) continue;
+    ledgers.set(id, ledger);
+    first = Math.min(first, createdAt.getTime(), realizedAt?.getTime() ?? Infinity, lostAt?.getTime() ?? Infinity);
+    for (const event of ledger.events) first = Math.min(first, Date.parse(event.effectiveDate));
   }
-}
-
-async function legacyDetailFacts(db: Prisma.TransactionClient, where: Prisma.SalesContractWhereInput, capturedAt: string) {
-  const facts: LegacySalesFact[] = [];
-  let after: string | undefined;
-  while (true) {
-    const rows = await db.salesContract.findMany({
-      where: { AND: [where, { partnerKind: 'PARTNER_CUSTOMER', commercialFlowVersion: { not: 2 },
-        ...(after && { id: { gt: after } }) }] },
-      take: 64, orderBy: { id: 'asc' }, select: { id: true, partnerCase: { select: { id: true, internalRecordId: true,
-        events: { orderBy: { sequence: 'asc' }, select: { id: true, type: true, caseRevision: true, integrityHash: true, evidence: true } } } } },
-    });
-    for (const { id, partnerCase } of rows) {
-      if (!partnerCase?.internalRecordId) throw new Error('Partner sales reporting root integrity conflict');
-      const events = readPersistedPartnerEvents({ id: partnerCase.id, internalRecordId: partnerCase.internalRecordId }, partnerCase.events);
-      const projection = projectPartnerRevenueForSales(events, capturedAt);
-      for (const event of projection?.events || []) facts.push({ id, effectiveAt: event.effectiveDate, sellerId: event.sellerId, eventType: event.type, amount: event.amount });
-    }
-    if (rows.length < 64) return facts;
-    after = rows[rows.length - 1].id;
-  }
+  return { ledgers, first, after: rows.length === LEGACY_DETAIL_BATCH_SIZE ? rows[rows.length - 1].id : null };
 }
 
 function trendSelectionRange(period: ReturnType<typeof resolveSalesReportPeriod>, key: string) {
@@ -1039,15 +1027,20 @@ export const buildSalesReportPage = async (access: SalesReportAccess, query: Sal
       partnerKind: 'PARTNER_CUSTOMER', OR: [{ partnerCase: null }, { partnerCase: { internalRecordId: null } }],
     }] }, select: { id: true } });
     if (brokenPartner) throw new Error('Partner sales reporting root integrity conflict');
-    const candidateWhere = query.period === 'all' ? authorized : { AND: [authorized, legacyDetailFilter(drilldown)] };
-    const facts = await legacyDetailFacts(db, candidateWhere, capturedAt);
+    const readLedgers = async (ids: string[]) => (await legacyDetailBatch(db, { AND: [authorized, { id: { in: ids } }] }, capturedAt)).ledgers;
     let period = resolveSalesReportPeriod(query, new Date(capturedAt));
     if (query.period === 'all') {
-      const first = await earliestDetailDate(db, access, scope, facts);
-      period = resolveAllTimeSalesReportPeriod(first ? [{ createdAt: first }] : [], new Date(capturedAt));
+      let first = (await earliestDetailDate(db, access, scope))?.getTime() ?? Infinity;
+      let after: string | null = null;
+      do {
+        const batch = await legacyDetailBatch(db, { AND: [authorized, after ? { id: { gt: after } } : {}] }, capturedAt);
+        first = Math.min(first, batch.first);
+        after = batch.after;
+      } while (after);
+      period = resolveAllTimeSalesReportPeriod(Number.isFinite(first) ? [{ createdAt: new Date(first) }] : [], new Date(capturedAt));
     }
     const trend = drilldown.kind === 'trend' ? trendSelectionRange(period, drilldown.key) : null;
-    const { matches, ...pagination } = await selectSalesDetailPage(db, access, scope, facts, period, trend, drilldown, page.page, page.pageSize);
+    const { matches, ...pagination } = await selectSalesDetailPage(db, access, scope, period, trend, drilldown, page.page, page.pageSize, readLedgers);
     const ids = matches.map(row => row.id);
     const where = { ...authorized, id: { in: ids } };
     if (drilldown.kind.startsWith('accounting')) {
@@ -1067,18 +1060,22 @@ export const buildSalesReportPage = async (access: SalesReportAccess, query: Sal
       ...contractMetricSelect, ...contractDisplaySelect, reportingEvents: { ...contractMetricSelect.reportingEvents,
         where: { ...(query.period !== 'all' && { effectiveAt: { gte: period.from, lte: period.to } }), ...(scope.sellerId && { sellerId: scope.sellerId }) } },
     } }) : [];
+    const legacyIds = contracts.filter(c => c.partnerKind === 'PARTNER_CUSTOMER' && c.commercialFlowVersion !== 2).map(c => c.id);
     const byId = new Map(contracts.map(contract => [contract.id, contract]));
+    for (const c of contracts) {
+      if (c.partnerKind === 'PARTNER_CUSTOMER' && c.commercialFlowVersion === 2) c.totalAmount = c.realizedAmount ?? new Prisma.Decimal(0);
+    }
+    for (let offset = 0; offset < legacyIds.length; offset += LEGACY_DETAIL_BATCH_SIZE) {
+      const ledgers = await readLedgers(legacyIds.slice(offset, offset + LEGACY_DETAIL_BATCH_SIZE));
+      for (const [id, ledger] of ledgers) {
+        const c = byId.get(id)!;
+        c.totalAmount = new Prisma.Decimal(ledger.amount);
+        c.reportingEvents = ledger.events.map(event => ({ contractId: id, eventType: event.type, amount: new Prisma.Decimal(event.amount),
+          effectiveAt: new Date(event.effectiveDate), sellerId: event.sellerId }));
+      }
+    }
     const rows = matches.map(match => {
       const c = byId.get(match.id)!;
-      if (c.partnerKind === 'PARTNER_CUSTOMER') {
-        if (c.commercialFlowVersion === 2) c.totalAmount = c.realizedAmount ?? new Prisma.Decimal(0);
-        else {
-          const ledger = facts.filter(fact => fact.id === c.id);
-          c.totalAmount = new Prisma.Decimal(ledger.find(event => event.eventType === 'REALIZED')!.amount);
-          c.reportingEvents = ledger.map(event => ({ contractId: c.id, eventType: event.eventType, amount: new Prisma.Decimal(event.amount),
-            effectiveAt: new Date(event.effectiveAt), sellerId: event.sellerId }));
-        }
-      }
       return { ...toContractDetail(c, c, access, scope.sellerId, []),
         ...(drilldown.kind === 'trend' && { trendEvents: c.reportingEvents.filter(e => trend && inRange(e.effectiveAt, trend.from, trend.to)
           && (!scope.sellerId || e.sellerId === scope.sellerId)).map(e => ({ eventType: e.eventType, effectiveAt: e.effectiveAt, amount: n(e.amount) })) }) };

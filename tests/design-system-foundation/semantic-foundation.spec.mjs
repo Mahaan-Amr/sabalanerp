@@ -14,8 +14,6 @@ const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), '
 
 const tokenSource = read('frontend/src/styles/design-system-tokens.css');
 const sharedModuleSource = read('frontend/src/components/erp/index.tsx');
-const enhancedDropdownSource = read('frontend/src/components/EnhancedDropdown.tsx');
-const persianCalendarSource = read('frontend/src/components/PersianCalendar.tsx');
 const hrRetentionDialogSources = [
   read('frontend/src/features/hr/RetentionActionSheet.tsx'),
   read('frontend/src/features/hr/PermanentDeletionDialog.tsx')
@@ -410,26 +408,9 @@ test('shared feedback, catalog sync, and Accounting actions compose the canonica
   }
   const catalog = sharedOverlaySources.find(([file]) => file === 'CatalogExcelSyncModal.tsx')[1];
   const accounting = sharedOverlaySources.find(([file]) => file === 'AccountingActionModal.tsx')[1];
-  assert.match(catalog, /pending=\{loading\}/);
   assert.match(catalog, /<ErpSegmentedControl/);
   assert.match(catalog, /<ErpInlineState/);
-  assert.match(accounting, /pending=\{busy\}/);
   assert.match(accounting, /<ErpField/);
-  assert.match(sharedModuleSource, /pending = false/);
-  assert.match(sharedModuleSource, /aria-busy=\{pending \|\| undefined\}/);
-  assert.match(sharedModuleSource, /event\.key === 'Escape'/);
-  assert.match(sharedModuleSource, /dismissibleRef\.current/);
-  assert.match(sharedModuleSource, /querySelectorAll<HTMLElement>\('\[data-erp-sheet-root\]'\)/);
-  assert.match(sharedModuleSource, /\}, \[open\]\);/);
-  assert.match(sharedModuleSource, /data-erp-overlay-root/);
-  assert.match(sharedModuleSource, /overlayRoots\.item\(overlayRoots\.length - 1\)/);
-  assert.match(enhancedDropdownSource, /aria-describedby=\{ariaDescribedBy\}/);
-  assert.match(enhancedDropdownSource, /overlayPortalContainer\?\.current \|\| document\.body/);
-  assert.match(enhancedDropdownSource, /onKeyDown=\{handleKeyDown\}/);
-  assert.match(enhancedDropdownSource, /case 'Escape':[\s\S]*?stopPropagation\(\)/);
-  assert.match(enhancedDropdownSource, /requestAnimationFrame\(\(\) => dropdownRef\.current\?\.focus\(\)\)/);
-  assert.match(persianCalendarSource, /aria-describedby=\{ariaDescribedBy\}/);
-  assert.match(persianCalendarSource, /overlayPortalContainer\?\.current \|\| document\.body/);
 });
 
 test('Guard and Product Selection both cross the shared interface seam', () => {

@@ -36,11 +36,6 @@ interface UseRemainingStoneModalOptions {
   wizardData: ContractWizardData;
   updateWizardData: (updates: Partial<ContractWizardData>) => void;
   getCuttingTypePricePerMeter: (code: string) => number | null;
-  calculatePartitionPositions: (
-    partitions: StonePartition[],
-    availableWidth: number,
-    availableLength: number
-  ) => StonePartition[];
   setErrors: (errors: Record<string, string>) => void;
   handleSmartCalculation?: (
     changedField: 'length' | 'width' | 'squareMeters' | 'quantity',
@@ -67,7 +62,6 @@ export const useRemainingStoneModal = (options: UseRemainingStoneModalOptions) =
     wizardData,
     updateWizardData,
     getCuttingTypePricePerMeter,
-    calculatePartitionPositions,
     setErrors,
     handleSmartCalculation,
     getEffectiveQuantity,

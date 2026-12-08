@@ -40,6 +40,7 @@ function fixture() {
     async connect() {},
     async end() {},
     async query(command) {
+      if (command === 'SET LOCAL search_path = pg_catalog, public') return { rows: [] };
       if (command.includes('current_user = session_user AND r.rolsuper')) {
         return { rows: [{ database: 'sepidar_qa', control, admitted: true, connectionLimit: -1 }] };
       }

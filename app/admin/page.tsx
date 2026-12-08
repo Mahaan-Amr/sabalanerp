@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
-import { filterProductsBySearch } from "@/lib/productSearch";
+import { readProductPage } from "@/lib/productSearch";
 import {
   displayDiscountAvailability,
   displayText,
@@ -23,10 +23,11 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
   const qValue = params.q;
   const query = (Array.isArray(qValue) ? qValue[0] : qValue)?.trim() ?? "";
 
-  const productCandidates = await prisma.product.findMany({
-    orderBy: [{ updatedAt: "desc" }, { name: "asc" }],
+  const { products, next, previous } = await readProductPage(prisma, {
+    audience: "admin", query,
+    before: typeof params.before === "string" ? params.before : undefined,
+    after: typeof params.after === "string" ? params.after : undefined,
   });
-  const products = filterProductsBySearch(productCandidates, query);
 
   return (
     <AdminShell>
@@ -124,6 +125,13 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
             <div className="p-8 text-center text-slate-300">محصولی ثبت نشده است.</div>
           )}
         </div>
+        {(previous || next || params.after || params.before) && (
+          <nav aria-label="صفحه‌های فهرست محصولات" className="flex items-center gap-4 text-sm text-teal-200">
+            {previous && <Link href={{ pathname: "/admin", query: { q: query, before: previous } }}>صفحه قبل</Link>}
+            {next && <Link href={{ pathname: "/admin", query: { q: query, after: next } }}>صفحه بعد</Link>}
+            {!products.length && <Link href={{ pathname: "/admin", query: { q: query } }}>صفحه اول</Link>}
+          </nav>
+        )}
       </section>
     </AdminShell>
   );

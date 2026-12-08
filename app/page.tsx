@@ -5,7 +5,7 @@ import { PublicSearchForm } from "@/app/components/PublicSearchForm";
 import { LoginForm } from "@/app/login/LoginForm";
 import { prisma } from "@/lib/prisma";
 import { getUserSession } from "@/lib/auth";
-import { filterProductsBySearch } from "@/lib/productSearch";
+import { readProductPage } from "@/lib/productSearch";
 import {
   displayDiscountAvailability,
   formatDiscountPercent,
@@ -65,17 +65,7 @@ export default async function Home({ searchParams }: HomeProps) {
   const minPrice = toSafeInt(getParam(params, "min"));
   const maxPrice = toSafeInt(getParam(params, "max"));
 
-  const productCandidates = await prisma.product.findMany({
-    where: {
-      AND: [
-        minPrice !== undefined ? { finalPrice: { gte: minPrice } } : {},
-        maxPrice !== undefined ? { finalPrice: { lte: maxPrice } } : {},
-      ],
-    },
-    orderBy: [{ rowNumber: "asc" }, { name: "asc" }],
-    take: query ? undefined : 50,
-  });
-  const products = filterProductsBySearch(productCandidates, query).slice(0, 50);
+  const { products } = await readProductPage(prisma, { audience: "public", query, minPrice, maxPrice });
 
   const hasFilters = query || minPrice !== undefined || maxPrice !== undefined;
 

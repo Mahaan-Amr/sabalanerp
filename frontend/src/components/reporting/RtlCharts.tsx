@@ -75,6 +75,13 @@ export function RtlTrendChart<T extends TrendPoint>({ data, onSelect, valueAxisS
     if (row) onSelect?.(row);
   };
 
+  const trendDot = (radius: number, active = false) => function TrendDot({ cx, cy, fill, stroke, strokeWidth, payload }: any) {
+    return <circle className="recharts-line-dot" cx={cx} cy={cy} r={radius} fill={fill} stroke={stroke} strokeWidth={strokeWidth}
+      pointerEvents={active ? 'none' : undefined} data-trend-key={payload.key} onClick={(event) => {
+        event.stopPropagation();
+        onSelect?.(payload);
+      }} />;
+  };
   return (
     <div dir="rtl" className={report ? 'sds-report-chart min-w-0 space-y-3' : 'min-w-0 w-full overflow-hidden'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -90,10 +97,11 @@ export function RtlTrendChart<T extends TrendPoint>({ data, onSelect, valueAxisS
         </div>}
       </div>
       {report && <p className="text-xs sds-text-secondary">مبلغ به تومان</p>}
-      <div dir={report ? 'ltr' : undefined} className={report ? 'sds-report-chart-plot h-[17rem] min-w-0 sm:h-[21rem]' : 'h-[300px] min-w-0 w-full'}>
+      <div dir={report ? 'ltr' : undefined} role="img"
+        aria-label="روند زمانی؛ قدیمی‌ترین بازه در سمت راست و جدیدترین بازه در سمت چپ است"
+        className={report ? 'sds-report-chart-plot h-[17rem] min-w-0 sm:h-[21rem]' : 'h-[300px] min-w-0 w-full'}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={data} margin={report ? { top: 16, right: 12, left: 12, bottom: 8 } : { top: 8, right: 12, left: 16, bottom: 28 }}
-            aria-label="روند زمانی؛ قدیمی‌ترین بازه در سمت راست و جدیدترین بازه در سمت چپ است"
             onClick={onSelect ? state => selectFromIndex(state.activeTooltipIndex) : undefined}>
             {report && <defs>
               <linearGradient id={report.fillId} x1="0" x2="0" y1="0" y2="1">
@@ -129,8 +137,8 @@ export function RtlTrendChart<T extends TrendPoint>({ data, onSelect, valueAxisS
               <Line key={item.key} type={report ? 'linear' : 'monotone'} dataKey={item.key} name={item.label}
                 stroke={item.color} strokeWidth={index === 0 ? 3 : 2}
                 strokeDasharray={'dashed' in item ? '7 5' : undefined}
-                dot={report ? (data.length <= 8 ? { r: index === 0 ? 3 : 2 } : false) : (index < 2 ? { r: index === 0 ? 3 : 2 } : false)}
-                activeDot={{ r: index === 0 ? 5 : 4, cursor: onSelect ? 'pointer' : 'default' }}
+                dot={(report ? data.length <= 8 : index < 2) ? trendDot(index === 0 ? 3 : 2) : false}
+                activeDot={trendDot(index === 0 ? 5 : 4, true)}
                 isAnimationActive={!report} />
             ))}
           </ComposedChart>

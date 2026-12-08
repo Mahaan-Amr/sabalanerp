@@ -2,14 +2,30 @@
 
 import { useEffect, useState } from 'react';
 import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpSection,
-  ErpAdaptiveSelect, ErpPage, ErpSummaryGrid } from '@/components/erp';
+  ErpAdaptiveSelect, ErpPage, ErpSegmentedControl, ErpSummaryGrid } from '@/components/erp';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/lib/api';
 import { errorText, money, months, refreshTime, type MonthView } from './presentation';
 import { CommitmentEvidence } from './commitment-sheets';
 import { ManagerComparison } from './manager-comparison';
 
+import { ConfigurableGoals } from './configurable-goals';
+
 export default function SellerCommitmentsPage() {
+  const {user} = useAuth();
+  const [view, setView] = useState<'monthly' | 'configurable'>('monthly');
+  return <ErpPage appearance="glass" title="برنامه و بودجه فروشندگان" backHref="/dashboard/sales">
+    <div dir="rtl" className="space-y-4">
+      <ErpSegmentedControl value={view} onChange={setView} options={[
+        {value: 'monthly', label: 'اهداف ماهانه'}, {value: 'configurable', label: 'اهداف بازه‌ای'},
+      ]}/>
+      <div hidden={view !== 'monthly'}><MonthlyCommitments/></div>
+      {view === 'configurable' && (user?.id ? <ConfigurableGoals key={user.id}/> : <ErpLoading/>)}
+    </div>
+  </ErpPage>;
+}
+
+function MonthlyCommitments() {
   const {user} = useAuth();
   const [month,setMonth] = useState('');
   const [attempt,setAttempt] = useState(0);
@@ -28,7 +44,7 @@ export default function SellerCommitmentsPage() {
   }, [key,month,user?.id]);
   const refresh = () => {setSheet(undefined); setAttempt(value => value + 1);};
   const [year, selectedMonth] = (view?.month ?? '').split('-');
-  return <ErpPage appearance="glass" title="برنامه و بودجه فروشندگان" backHref="/dashboard/sales">
+  return <>
     {error ? <ErpInlineState kind="error" title={error} action={{label: 'تلاش دوباره', onClick: refresh}}/> :
       !view ? <ErpLoading/> : <div dir="rtl" className="space-y-4">
         <ErpCard className="grid gap-3 p-4 sm:grid-cols-2">
@@ -64,5 +80,5 @@ export default function SellerCommitmentsPage() {
         {sheet && <CommitmentEvidence view={view} metric={sheet} close={() => setSheet(undefined)}/>}
         </>}
       </div>}
-  </ErpPage>;
+  </>;
 }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   databaseRoleIdentity, pinExistingDatabaseRoles, preflightFirstDatabaseRoleSplit, preflightFirstDatabaseRoleSplitRelease,
 } from '../../deploy/scripts/protected-database-role-pin.mjs';
@@ -14,6 +16,23 @@ const compose = (runtime = runtimeUrl, control = controlUrl, postgres = bootstra
   deployment: { environment: { DATABASE_URL: control } },
   postgres: { environment: postgres },
 } });
+
+test('reports only the backend role classification from rendered Compose configuration', () => {
+  const script = fileURLToPath(new URL('../../deploy/scripts/protected-database-role-pin.mjs', import.meta.url));
+  const lookup = runtime => spawnSync(process.execPath, [script, 'runtime-role'], {
+    input: JSON.stringify(compose(runtime)), encoding: 'utf8',
+  });
+  for (const [url, label] of [[runtimeUrl, 'RESTRICTED'], [controlUrl, 'OTHER']]) {
+    const result = lookup(url);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, label + '\n');
+    assert.equal(result.stderr, '');
+  }
+  const malformed = lookup(runtimeUrl.replace('@postgres:', '@foreign:'));
+  assert.equal(malformed.status, 1);
+  assert.equal(malformed.stdout, '');
+  assert.equal(malformed.stderr, 'PROTECTED_DATABASE_ROLE_CONFIGURATION_CHANGED\n');
+});
 
 test('ordinary rollout accepts existing legacy or already split runtime with the established bootstrap control', () => {
   for (const existingRuntime of [controlUrl, runtimeUrl]) {

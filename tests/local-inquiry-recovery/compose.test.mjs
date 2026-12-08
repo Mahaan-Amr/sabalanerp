@@ -80,6 +80,14 @@ for (const key of Object.keys(cleanEnvironment)) {
   }
 }
 
+test('standard Compose keeps the local project when the shell selects another name', { skip: composeSkip }, () => {
+  const result = spawnSync('docker', [...localCompose, 'config', '--no-env-resolution', '--format', 'json'], {
+    cwd: root, encoding: 'utf8', env: { ...cleanEnvironment, COMPOSE_PROJECT_NAME: 'other-project' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).name, 'sabalanerp-local');
+});
+
 test('Compose detects selection in project .env with shell precedence', { skip: composeSkip }, () => {
   withDirectory((cwd) => {
     writeFileSync(path.join(cwd, baseFile), 'name: sabalanerp-local\nservices:\n  fixture:\n    image: scratch\n');

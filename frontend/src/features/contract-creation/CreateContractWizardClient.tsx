@@ -163,7 +163,6 @@ import {
   sanitizeRemainingStoneEntry
 } from '@/features/contract-creation/utils/remainingStoneGuards';
 import { validatePartitions, calculateRemainingAreasAfterPartitions } from '@/features/contract-creation/services/stoneCuttingService';
-import { calculatePartitionPositions } from '@/features/contract-creation/services/partitionPositioningService';
 import {
   resolveLayerBulkOperationView,
   selectNewLayerStone
@@ -2194,7 +2193,6 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     wizardData,
     updateWizardData,
     getCuttingTypePricePerMeter: productCalculations.getCuttingTypePricePerMeter,
-    calculatePartitionPositions,
     setErrors,
     handleSmartCalculation: productCalculations.handleSmartCalculation,
     getEffectiveQuantity: productCalculations.getEffectiveQuantity,

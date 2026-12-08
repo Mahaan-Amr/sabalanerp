@@ -53,7 +53,7 @@ try {
 const deploy = fs.readFileSync(path.resolve(process.cwd(), '../deploy/scripts/deploy.sh'), 'utf8');
 const preflight = deploy.indexOf('run_backend node dist/scripts/validate-production-environment.js');
 assert.ok(preflight > 0);
-assert.ok(preflight < deploy.indexOf('\ncontrol prepare\n'), 'invalid startup configuration must fail before the maintenance session exists');
+assert.ok(preflight < deploy.indexOf(' control prepare\n'), 'invalid startup configuration must fail before the maintenance session exists');
 const startup = fs.readFileSync(path.resolve(process.cwd(), 'src/index.ts'), 'utf8');
 const application = fs.readFileSync(path.resolve(process.cwd(), 'src/application.ts'), 'utf8');
 assert.match(startup, /import \{ createApplication \} from '\.\/application'/);

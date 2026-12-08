@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { buildSalesReport, buildSalesReportPage, buildSalesReportSummary } from '../salesReportingService';
 
-test('sales summary and paginated trend preserve the reference effective-date amounts', async (t) => {
+test('sales summary and full-report trend evidence preserve effective-date amounts', async (t) => {
   const access = { userId: 'manager', role: 'ADMIN', canManage: true, canCompany: true, canOpenSalesSource: true };
   const query = { from: '2026-04-01T12:00:00Z', to: '2026-04-12T12:00:00Z' };
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-04-12T10:00:00Z') });
@@ -88,18 +88,32 @@ test('sales summary and paginated trend preserve the reference effective-date am
   assert.equal(summary.cards.customerCount, 3);
   assert.deepEqual(summary.statusDistribution, reference.statusDistribution);
 
-  const point = { kind: 'trend' as const, key: '2026-04-03' };
-  const first = await buildSalesReportPage(access, query, point, { page: 1, pageSize: 1 });
-  const second = await buildSalesReportPage(access, query, point, { page: 2, pageSize: 1 });
-  const third = await buildSalesReportPage(access, query, point, { page: 3, pageSize: 1 });
-  assert.equal(first.total, 3);
-  assert.deepEqual([...first.rows, ...second.rows, ...third.rows].map(({ id }) => id), ['adjusted', 'legacy-partner', 'realized']);
-  assert.deepEqual(first.rows[0] && 'trendEvents' in first.rows[0] ? first.rows[0].trendEvents : [],
-    [{ eventType: 'ADJUSTMENT', amount: -19.75, effectiveAt: new Date('2026-04-03T11:00:00Z') }]);
-  const adjustmentPage = await buildSalesReportPage(access, query, { kind: 'trend', key: '2026-04-04' }, { page: 1, pageSize: 1 });
-  assert.deepEqual(adjustmentPage.rows.map(({ id }) => id), ['legacy-partner']);
-  const partnerPage = await buildSalesReportPage(access, query, { kind: 'trend', key: '2026-04-06' }, { page: 1, pageSize: 1 });
-  assert.equal(partnerPage.rows[0].amount, 90);
+  const nowruzQuery = { from: '2026-02-01', to: '2026-05-01' };
+  const effectiveAt = contracts[0].reportingEvents[0].effectiveAt;
+  contracts[0].reportingEvents[0].effectiveAt = new Date('2026-03-20T20:30:00Z');
+  const nowruzReport = await buildSalesReportSummary(access, nowruzQuery, 'overview');
+  assert.ok('trend' in nowruzReport);
+  assert.deepEqual(nowruzReport.trend.map(row => row.key), ['1405-02', '1405-01', '1404-12', '1404-11']);
+  assert.equal(nowruzReport.period.from, '2026-01-31T20:30:00.000Z');
+  const fullNowruz = await buildSalesReport(access, nowruzQuery);
+  assert.deepEqual(fullNowruz.contracts.find(row => row.id === 'realized')?.trendKeys, ['1405-01']);
+  const metadata = await buildSalesReportSummary(access, { period: 'today' }, 'metadata');
+  assert.deepEqual(metadata.period, { from: '2026-04-11T20:30:00.000Z', to: '2026-04-12T20:29:59.999Z' });
+  const allMetadata = await buildSalesReportSummary(access, { period: 'all' }, 'metadata');
+  assert.deepEqual(allMetadata.period, { to: '2026-04-12T20:29:59.999Z' });
+  const dailyQuery = { from: '2026-03-20', to: '2026-03-21' };
+  const daily = await buildSalesReport(access, dailyQuery);
+  assert.deepEqual(daily.trend.map(row => row.key), ['tehran:2026-03-21', 'tehran:2026-03-20']);
+  assert.deepEqual(daily.contracts.find(row => row.id === 'realized')?.trendKeys, ['tehran:2026-03-21']);
+  const pinned = { period: 'all', from: daily.period.from, to: daily.period.to };
+  const later = await buildSalesReport(access, pinned);
+  assert.equal(later.period.from, daily.period.from);
+  assert.equal(later.period.to, daily.period.to);
+  assert.equal(later.period.previousLabel, undefined);
+  const allThroughDay = await buildSalesReport(access, { period: 'all', to: daily.period.to });
+  assert.equal(allThroughDay.period.to, daily.period.to);
+  assert.ok(allThroughDay.period.from < daily.period.from);
+  contracts[0].reportingEvents[0].effectiveAt = effectiveAt;
 
   const personalAccess = { ...access, userId: 'seller', canManage: false, canCompany: false };
   await assert.rejects(buildSalesReportPage(personalAccess, query, { kind: 'seller', key: 'partner-seller' }, { page: 1, pageSize: 25 }), /not permitted/);

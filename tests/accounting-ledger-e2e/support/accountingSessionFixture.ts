@@ -5,7 +5,8 @@ export async function installAccountingSessionFixture(page: Page) {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     const user = { id: 'accounting-ui-fixture', firstName: 'حسابدار', lastName: 'آزمون', role: 'ADMIN', isActive: true };
-    const data = path.endsWith('/auth/me') ? user
+    const data = (path.endsWith('/auth/me') || path.endsWith('/dashboard/profile')) ? user
+      : path.endsWith('/dashboard/route-availability') ? { allowed: true }
       : path.endsWith('/auth/login') ? { user, mustChangePassword: false }
       : path.endsWith('/workspace-permissions/user-workspaces') ? [{ workspace: 'accounting', permission: 'admin' }]
       : { items: [], total: 0, notifications: [], unreadCount: 0 };

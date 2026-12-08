@@ -4,13 +4,14 @@ import { assertNoHorizontalOverflow, loginAsAdmin, setTheme, setViewportAndZoom 
 const reply = (route: Route, data: unknown) => route.fulfill({ json: { success: true, data } });
 const metadata = {
   generatedAtLabel: 'زمان آزمون',
+  period: { from: '2026-03-19T20:30:00.000Z', to: '2026-03-20T20:29:59.999Z' },
   scope: { label: 'دامنهٔ مجاز آزمون' },
   permissions: { canCompany: false, canManage: false, canSelectSeller: false, canViewSellerComparisons: false },
 };
 const overview = (label: string) => ({
   ...metadata,
   generatedAtLabel: label,
-  period: { label, previousLabel: 'بازهٔ قبل آزمون' },
+  period: { ...metadata.period, label, previousLabel: 'بازهٔ قبل آزمون' },
   cards: { grossRealized: 200, adjustments: -25, netRealized: 175, previousNetRealized: 140, growthPercent: 25, pipelineValue: 50, pipelineCount: 1 },
   trend: [],
   statusDistribution: [],
@@ -69,6 +70,39 @@ test('sales report applies and stores only the newest filters when responses arr
   await page.goto('/dashboard/sales/reports');
   await expect(filter).toContainText('دیروز');
   expect(detailReads).toEqual([]);
+});
+
+test('selecting a Persian month on the sales chart opens the corresponding detail page', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.clock.setFixedTime(new Date('2026-03-20T20:29:59Z'));
+  const period = { from: '2025-03-20T20:30:00.000Z', to: '2026-03-21T20:29:59.999Z' };
+  await page.route('**/api/sales/reports/summary?*', route => reply(route, {
+    ...overview('آزمون نوروز'), period,
+    trend: [
+      { key: '1405-01', label: 'فروردین', net: 100, pipeline: 0, adjustments: 0 },
+      { key: '1404-12', label: 'اسفند', net: 50, pipeline: 0, adjustments: 0 },
+    ],
+  }));
+  const keys: string[] = [];
+  await page.route('**/api/sales/reports/details?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect([params.get('kind'), params.get('from'), params.get('to')]).toEqual(['trend', period.from, period.to]);
+    keys.push(params.get('key')!);
+    return reply(route, { rows: [], total: 0, page: 1, totalPages: 1, pageSize: 25 });
+  });
+  await page.goto('/dashboard/sales/reports?period=last12');
+  const chart = page.getByRole('img', { name: /روند زمانی/ });
+  await expect(chart).toBeVisible();
+  await page.clock.setFixedTime(new Date('2026-03-20T20:30:01Z'));
+  for (const [key, label] of [['1405-01', 'فروردین'], ['1404-12', 'اسفند']]) {
+    const point = chart.locator(`[data-trend-key="${key}"]`).first();
+    await point.click();
+    const dialog = page.getByRole('dialog', { name: new RegExp(label) });
+    await expect(dialog).toBeVisible();
+    await expect.poll(() => keys.at(-1)).toBe(key);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+  }
 });
 
 test('customer drilldown opens the authorized result in bounded pages and closes by keyboard', async ({ page }) => {
@@ -233,7 +267,7 @@ test('Excel download shows preparation, reports a busy exporter, and downloads o
   let releaseBusy: (() => void) | undefined;
   let attempts = 0;
   await page.route('**/api/sales/reports/export.xlsx', async (route) => {
-    expect(route.request().postDataJSON().filters.period).toBe('today');
+    expect(route.request().postDataJSON().filters).toEqual({ period: 'today', ...metadata.period });
     if (++attempts === 1) {
       await new Promise<void>((resolve) => { releaseBusy = resolve; });
       await route.fulfill({ status: 429, json: { success: false, code: 'SALES_WORKBOOK_BUSY' } });

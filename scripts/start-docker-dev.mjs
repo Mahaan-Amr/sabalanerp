@@ -1,11 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { startStandardLocal } from './lib/standard-local-docker.mjs';
+import { localCompose, startStandardLocal } from './lib/standard-local-docker.mjs';
 
 const compose = [
-  'compose',
-  '-f',
-  resolve('docker-compose.local.yml'),
+  ...localCompose,
   '-f',
   resolve('docker-compose.dev.yml'),
 ];

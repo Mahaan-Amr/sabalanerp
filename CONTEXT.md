@@ -13,6 +13,15 @@ _Avoid_: یکی‌دانستن ثبت تحویل در خزانه با ثبت م�
 با پایان ماه، مقدار هدف قفل می‌شود. عملکرد واقعی همچنان طبق اسناد معتبر و قواعد انتساب هر شاخص به‌روز می‌شود.
 _Avoid_: هدف مشترک گروه، بازه شناور سی‌روزه، یا یکی‌دانستن تعهد عملیاتی با هدف رسمی ارزیابی پرسنل
 
+**شاخص قابل‌تنظیم تعهد فروش**:
+معیار نام‌گذاری‌شده‌ای است که مدیر مجاز در دامنه فروش خود از یک مبنای سنجش تأییدشده و فیلترهای مجاز آن تعریف می‌کند. عملکرد واقعی آن از شواهد عملیاتی دارای واحد، تاریخ و انتساب معتبر به دست می‌آید و مقدار هدف برای هر فروشنده جداگانه تعیین می‌شود؛ مدیر واجد شرایط می‌تواند فروشندهٔ همان تعهد نیز باشد.
+_Avoid_: تغییر واحد یا معنای مبنای سنجش، ورود دستی عملکرد، یا یکی‌دانستن تعریف شاخص با مقدار هدف فروشنده
+
+**تعهد فروش با بازهٔ دلخواه**:
+هدف عملیاتی یک فروشنده برای یک شاخص با تاریخ شروع و پایان مشخص است که هر دو روز را به وقت تهران در بر می‌گیرد. تعهدها می‌توانند هم‌پوشانی داشته باشند؛ یک رویداد واجد شرایط در هر تعهد مستقل سنجیده می‌شود.
+مدیر می‌تواند هدف را در بازهٔ جاری یا آینده تعیین کند. با پایان بازه، مقدار هدف قفل می‌شود و عملکرد فقط طبق شواهد معتبر و قواعد همان شاخص به‌روز می‌ماند.
+_Avoid_: جابه‌جایی خودکار بازه با گذر زمان، ثبت هدف برای بازهٔ پایان‌یافته، ادغام هدف‌های هم‌پوشان، یا استفاده از تاریخ ثبت هدف به‌عنوان تاریخ شروع سنجش
+
 **درصد تحقق تعهد ماهانه فروشنده**:
 نسبت عملکرد واقعی همان فروشنده در شاخص و ماه تعهد به مقدار هدف، به درصد است. عملکرد بالاتر از هدف با درصد واقعی آن نمایش داده می‌شود؛ برای نمونه، وصول ۲۴ میلیارد تومان از هدف ۲۰ میلیارد تومانی معادل تحقق ۱۲۰ درصد است.
 
@@ -2471,6 +2480,10 @@ _Avoid_: treating a mutable current CRM owner as historical proof, silently cred
 **شاخص‌های عملکرد فروشنده**:
 Seller performance is a transparent set of contract creation, pipeline, realized sales, realization time, lost outcomes, customer mix, product/service mix, and period-comparison metrics rather than one composite score. Seller discount behavior and cross-seller comparison are restricted to manager/admin reporting, while accounting and delivery outcomes remain contextual unless Sales responsibility is defined separately.
 _Avoid_: an opaque performance score, penalizing sellers for downstream work they do not own, or exposing sensitive comparisons to ordinary Sales users
+
+**تعهد ماهانه فروشنده**:
+A Toman target assigned to one seller for one Sales metric in one Jalali month. Achievement compares the seller’s recorded performance for that metric and month with the assigned target. The remaining amount is the shortfall to the target, with zero remaining once it is met.
+_Avoid_: combining targets across metrics, treating an unassigned target as zero progress, or using another seller’s target as personal progress
 
 **نرخ موفقیت قراردادهای تعیین‌تکلیف‌شده**:
 The share of contracts reaching `SIGNED` or `PRINTED` among contracts that reached either a realized outcome or `CANCELLED`/`EXPIRED` during the selected period. Draft and active pipeline contracts are excluded, CRM potential-project conversion remains a separately labeled metric, and a period with no decided outcomes has no percentage.

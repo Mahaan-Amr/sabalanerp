@@ -54,3 +54,18 @@ export const addTehranWorkingDays = (
   ));
   return new Date(roughUtc.getTime() - offsetMilliseconds(roughUtc));
 };
+
+// Search for the first instant of the local civil day. Historic Tehran offset
+// changes can skip midnight, but the first instant still belongs to that day.
+export function tehranDayBoundary(date: Date) {
+  const key = date.toISOString().slice(0, 10);
+  const day = 86_400_000;
+  let low = date.getTime() - day;
+  let high = date.getTime() + day;
+  while (low < high) {
+    const midpoint = Math.floor((low + high) / 2);
+    if (tehranCivilDateKey(new Date(midpoint)) < key) low = midpoint + 1;
+    else high = midpoint;
+  }
+  return new Date(low);
+}

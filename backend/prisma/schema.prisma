@@ -77,6 +77,10 @@ model User {
   sellerCommitmentBulkRequests SellerCommitmentBulkRequest[]
   sellerCommitmentTargets SellerCommitmentRevision[] @relation("CommitmentSeller")
   sellerCommitmentChanges SellerCommitmentRevision[] @relation("CommitmentManager")
+  sellerGoals SellerGoal[]
+  sellerGoalChanges SellerGoalRevision[]
+  sellerGoalIndicatorChanges SellerGoalIndicatorVersion[]
+  archivedSellerGoalIndicators SellerGoalIndicator[]
   sellerCreditAccount                        SellerCreditAccount?
   creditGuarantees                           ContractDispatchAuthority[] @relation("DispatchCreditSeller")
   requestedCreditTransfers                   ContractDispatchAuthority[] @relation("DispatchCreditTargetSeller")
@@ -1466,6 +1470,7 @@ model Department {
   salesContracts SalesContract[] @relation("SalesContractDepartment")
   users          User[]
   personnel      Personnel[]
+  sellerGoalIndicators SellerGoalIndicator[]
 
   @@map("departments")
 }
@@ -2234,6 +2239,72 @@ model SellerCommitmentRevision {
   @@id([sellerId, month, metric, revision])
   @@unique([actorId, requestId])
   @@map("seller_commitment_revisions")
+}
+
+model SellerGoalIndicator {
+  id           String    @id @default(cuid())
+  departmentId String?
+  version      Int       @default(1)
+  archivedAt   DateTime? @db.Timestamptz(3)
+  archivedById String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  archivedBy   User? @relation(fields: [archivedById], references: [id], onDelete: Restrict)
+  versions     SellerGoalIndicatorVersion[]
+
+  @@index([departmentId])
+  @@map("seller_goal_indicators")
+}
+
+model SellerGoalIndicatorVersion {
+  indicatorId String
+  version     Int
+  label       String
+  templateKey String
+  filters     Json
+  unit        String
+  direction   String
+  actorId     String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  indicator   SellerGoalIndicator @relation(fields: [indicatorId], references: [id], onDelete: Restrict)
+  actor       User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  goals       SellerGoal[]
+
+  @@id([indicatorId, version])
+  @@index([actorId])
+  @@map("seller_goal_indicator_versions")
+}
+
+model SellerGoal {
+  id               String    @id @default(cuid())
+  sellerId         String
+  indicatorId      String
+  indicatorVersion Int
+  startsOn         DateTime  @db.Date
+  endsOn           DateTime  @db.Date
+  version          Int       @default(1)
+  archivedAt       DateTime? @db.Timestamptz(3)
+  seller           User @relation(fields: [sellerId], references: [id], onDelete: Restrict)
+  definition       SellerGoalIndicatorVersion @relation(fields: [indicatorId, indicatorVersion], references: [indicatorId, version], onDelete: Restrict)
+  revisions        SellerGoalRevision[]
+
+  @@unique([sellerId, indicatorId, startsOn, endsOn], map: "seller_goals_seller_indicator_range_key")
+  @@index([indicatorId, indicatorVersion, startsOn, endsOn], map: "seller_goals_indicator_version_range_idx")
+  @@map("seller_goals")
+}
+
+model SellerGoalRevision {
+  goalId    String
+  version   Int
+  target    Decimal  @db.Decimal(28, 12)
+  actorId   String
+  archived  Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  goal      SellerGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  actor     User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, version])
+  @@index([actorId])
+  @@map("seller_goal_revisions")
 }
 
 model SalesReportPreset {

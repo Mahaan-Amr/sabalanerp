@@ -1,0 +1,320 @@
+.island {
+  --progress-open-height: 76px;
+  --progress-open-width: 18rem;
+  position: relative;
+  display: flex;
+  align-items: center;
+  direction: ltr;
+  min-inline-size: 46px;
+  transition:
+    background-color var(--sds-motion-standard) var(--sds-ease-standard),
+    border-color var(--sds-motion-standard) var(--sds-ease-standard);
+}
+
+.island:has(.trigger[aria-expanded='true']) {
+  background-color: var(--sds-surface-raised);
+  border-color: color-mix(in srgb, var(--sds-accent) 32%, var(--sds-border-subtle));
+}
+
+.trigger {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  block-size: 44px;
+  padding: 0;
+}
+
+.embers {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.embers::before,
+.embers::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  transform: translateX(-105%);
+  transition: transform var(--sds-motion-slow) ease-in-out;
+}
+
+.embers::before {
+  background-color: color-mix(in srgb, var(--sds-warning) 64%, var(--sds-danger));
+  mask-image: linear-gradient(103deg, transparent 24%, var(--sds-warning) 50%, transparent 59%);
+  opacity: 0.62;
+}
+
+.embers::after {
+  background-color: light-dark(var(--sds-warning), color-mix(in srgb, var(--sds-warning) 68%, var(--sds-text-primary)));
+  mask-image:
+    linear-gradient(103deg, transparent 46%, var(--sds-warning) 50%, transparent 52%),
+    radial-gradient(0.35rem 0.18rem at 44% 17%, var(--sds-warning), transparent),
+    radial-gradient(0.25rem 0.3rem at 51% 31%, var(--sds-warning), transparent),
+    radial-gradient(0.22rem 0.16rem at 38% 59%, var(--sds-warning), transparent),
+    radial-gradient(0.35rem 0.22rem at 46% 79%, var(--sds-warning), transparent);
+  opacity: 0.78;
+}
+
+.trigger[aria-expanded='true'] ~ .embers::before,
+.trigger[aria-expanded='true'] ~ .embers::after {
+  transform: translateX(105%);
+}
+
+.ring {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  transition: transform var(--sds-motion-standard) var(--sds-ease-standard);
+}
+
+.trigger:hover .ring,
+.trigger[aria-expanded='true'] .ring {
+  transform: scale(1.08);
+}
+
+.ring > span {
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  background: var(--sds-surface-panel);
+  color: var(--sds-text-primary);
+  font-size: 0.6875rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel {
+  container-type: inline-size;
+  inline-size: 0;
+  min-inline-size: 0;
+  block-size: 44px;
+  overflow: hidden;
+  visibility: hidden;
+  transition:
+    inline-size var(--sds-motion-slow) var(--sds-ease-standard),
+    block-size var(--sds-motion-slow) var(--sds-ease-standard),
+    visibility 0s var(--sds-motion-slow);
+}
+
+.panel[data-open='true'] {
+  inline-size: var(--progress-open-width);
+  block-size: var(--progress-open-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.panel:focus-visible {
+  outline: 2px solid var(--sds-focus-ring);
+  outline-offset: -2px;
+}
+
+.content {
+  position: relative;
+  display: grid;
+  align-content: center;
+  gap: 0.1875rem;
+  min-block-size: var(--progress-open-height);
+  padding-inline: 0.5rem 0.125rem;
+  mask-image: linear-gradient(to right, var(--sds-warning) 46.5%, transparent 53.5%);
+  mask-size: 220% 100%;
+  mask-position: 100% 50%;
+  mask-repeat: no-repeat;
+  transition: mask-position var(--sds-motion-slow) ease-in-out;
+}
+
+.panel[data-open='true'] .content {
+  mask-position: 0% 50%;
+}
+
+.caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem;
+}
+
+.metricName {
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 750;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unit {
+  color: var(--sds-text-secondary);
+  font-size: 0.625rem;
+}
+
+.content[data-multiple='true'] .caption {
+  padding-inline-end: 1.25rem;
+}
+
+.track {
+  block-size: 0.25rem;
+  overflow: hidden;
+  background: var(--sds-border-strong);
+}
+
+.fill {
+  block-size: 100%;
+  background: var(--sds-accent);
+  transition: width var(--sds-motion-slow) var(--sds-ease-standard);
+}
+
+.values {
+  display: grid;
+  gap: 0.125rem 0.375rem;
+  font-size: 0.625rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.values > div {
+  min-inline-size: 0;
+}
+
+.values dt {
+  color: var(--sds-text-secondary);
+}
+
+.values dd {
+  color: var(--sds-text-primary);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.values > div:first-child dt strong {
+  color: var(--sds-accent);
+}
+
+.metricName,
+.values {
+  animation: metric-in var(--sds-motion-standard) var(--sds-ease-standard);
+}
+
+.next {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0.375rem 0.1875rem 0 0.375rem;
+  font-size: 0.625rem;
+}
+
+.next:focus-visible {
+  outline-offset: -2px;
+}
+
+.compactText {
+  display: none;
+}
+
+@media (width < 480px) {
+  .island {
+    --progress-open-height: 54px;
+    --progress-open-width: 10rem;
+  }
+}
+
+@container (width < 10.25rem) {
+  .content {
+    gap: 0.125rem;
+    padding-inline: 0.3125rem 0.125rem;
+  }
+
+  .metricName,
+  .unit {
+    font-size: 0.625rem;
+  }
+
+  .track {
+    block-size: 0.1875rem;
+  }
+
+  .fullText {
+    display: none;
+  }
+
+  .compactText {
+    display: inline;
+  }
+
+  .values {
+    gap: 0.0625rem;
+    white-space: nowrap;
+  }
+
+  .values > div {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.25rem;
+  }
+
+  .values dd {
+    overflow: hidden;
+    text-align: end;
+    text-overflow: ellipsis;
+  }
+
+  .values > div:first-child dd {
+    color: var(--sds-accent);
+  }
+
+  .next {
+    padding-block-start: 0.25rem;
+  }
+}
+
+@container (width >= 10.25rem) {
+  .content {
+    gap: 0.3125rem;
+    padding-inline: 0.75rem 0.375rem;
+  }
+
+  .metricName {
+    font-size: 0.8125rem;
+  }
+
+  .values {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    font-size: 0.6875rem;
+  }
+
+  .values dd {
+    margin-block-start: 0.125rem;
+    font-size: 0.75rem;
+  }
+}
+
+@keyframes metric-in {
+  from {
+    opacity: 0.35;
+    transform: translateX(-0.25rem);
+  }
+}
+
+.period {
+  color: var(--sds-text-secondary);
+  font-size: 0.625rem;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+@container (width < 10.25rem) {
+  .content[data-ranged='true'] {
+    gap: 0.0625rem;
+  }
+}

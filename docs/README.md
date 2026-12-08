@@ -204,25 +204,10 @@ Soblan ERP
 
 ## 🚀 Getting Started
 
-### Prerequisites
-- Node.js 18+
-- Docker and Docker Compose
-- PostgreSQL
-- Redis
-
-### Installation
-1. Clone the repository
-2. Run `npm run install:all`
-3. Set up environment variables
-4. Start Docker services: `npm run docker:up`
-5. Run database migrations: `npm run db:migrate`
-6. Start development servers: `npm run dev`
-
-### Development
-- **Frontend**: http://localhost:3000
-- **Backend API**: http://localhost:5000
-- **Database**: PostgreSQL on port 5432
-- **Cache**: Redis on port 6379
+Follow the [root setup guide](../README.md#getting-started) to initialize the Inquiry
+submodule and start the `sabalanerp-local` project with `npm run setup`.
+The frontend and API use ports 3000 and 5000 by default. Local PostgreSQL and
+Redis are published on loopback ports 55432 and 56379.
 
 ## 📞 Support & Contact
 

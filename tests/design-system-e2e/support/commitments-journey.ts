@@ -6,7 +6,11 @@ import { persianMonthKey } from '../../../backend/src/services/sellerCommitments
 import { loginThroughBrowser } from '../../support/browser-login';
 import { assertNoHorizontalOverflow } from './design-system';
 
-export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page) {
+type ConfigurableJourney = (setup: {
+  managerPage: Page; sellerPage: Page; sellerName: string; secondSellerName: string; outsiderName: string; indicatorLabel: string;
+}) => Promise<void>;
+
+export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page, configurableJourney?: ConfigurableJourney) {
   const url = process.env.LOCAL_QA_DATABASE_URL || 'postgresql://postgres:sabalanerp-local-only@127.0.0.1:55432/sabalanerp?connection_limit=4&pool_timeout=10';
   const location = new URL(url);
   if (!['localhost','127.0.0.1','postgres'].includes(location.hostname) || !/^\/(?:sabalanerp|sab520_qa_\d+)$/.test(location.pathname))
@@ -23,6 +27,7 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
   const contractId = randomUUID();
   const reference = 'QA-' + suffix;
   const metric = 'مبلغ قراردادهای قطعی';
+  let configurableJourneyStarted = false;
   try {
     const hash = await bcrypt.hash(password, 4);
     await db.$transaction(async tx => {
@@ -37,8 +42,12 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
         salesApprovalRevision: 1, customerAcceptanceRevision: 1, status: 'SIGNED'}});
       await tx.accountingAuditLog.create({data: {action: 'COMMERCIAL_CUSTOMER_PAPER_ACCEPTED', actorId: seller,
         entityType: 'SalesContract', entityId: contractId, contractId, afterState: JSON.parse(JSON.stringify(contract))}});
-      await tx.sellerCommitmentRevision.createMany({data: [seller, kept].map(sellerId => ({sellerId, metric: 'FINALIZED_CONTRACT',
-        month: persianMonthKey(new Date()), targetToman: '10000000000', revision: 1, actorId: manager, requestId: randomUUID()}))});
+      const month = persianMonthKey(new Date());
+      await tx.sellerCommitmentRevision.createMany({data: [
+        {sellerId: seller, metric: 'FINALIZED_CONTRACT', targetToman: '10000000000'},
+        {sellerId: kept, metric: 'FINALIZED_CONTRACT', targetToman: '10000000000'},
+        {sellerId: seller, metric: 'CASH_RECEIPTS', targetToman: '1000.25'},
+      ].map(target => ({...target, month, revision: 1, actorId: manager, requestId: randomUUID()}))});
     });
     const open = async (page: Page, id: string) => {
       await loginThroughBrowser(page, id, password);
@@ -46,6 +55,22 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
       await page.getByRole('link', {name: /برنامه و بودجه فروشندگان/}).click();
     };
     await open(managerPage, manager);
+    if (configurableJourney) {
+      await open(sellerPage, seller);
+      configurableJourneyStarted = true;
+      await configurableJourney({managerPage, sellerPage, sellerName: label(seller), secondSellerName: label(kept),
+        outsiderName: label(outsider), indicatorLabel: 'شمار قرارداد آزمون ' + suffix});
+      return;
+    }
+    await expect(managerPage.getByRole('combobox', {name: 'ماه شمسی'})).toBeVisible();
+    await expect(managerPage.getByRole('combobox', {name: 'سال', exact: true})).toBeVisible();
+    const metricFilter = managerPage.getByRole('combobox', {name: 'شاخص مقایسه'});
+    await metricFilter.click();
+    await managerPage.getByRole('option', {name: 'وصول نقدی', exact: true}).click();
+    await expect(metricFilter).toHaveText('وصول نقدی');
+    await metricFilter.click();
+    await managerPage.getByRole('option', {name: metric, exact: true}).click();
+    await expect(managerPage.getByRole('button', {name: /^پیشرفت اهداف فروش/})).toHaveCount(0);
     await managerPage.getByRole('button', {name: 'تعیین گروهی اهداف'}).click();
     const sheet = managerPage.getByRole('dialog', {name: 'تعیین گروهی اهداف'});
     await sheet.getByRole('checkbox', {name: 'همه فروشندگان'}).check();
@@ -74,10 +99,71 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
     await expect(comparison(added)).toContainText('۲۵٬۰۰۰٬۰۰۰٬۰۰۰ تومان');
 
     await sellerPage.setViewportSize({width: 390, height: 844});
-    await open(sellerPage, seller);
+    await loginThroughBrowser(sellerPage, seller, password);
+    await sellerPage.clock.install();
+    await sellerPage.goto('/dashboard/sales');
+    const ring = sellerPage.getByRole('button', {name: /^پیشرفت اهداف فروش/});
+    const progress = sellerPage.getByRole('region', {name: /^اهداف فروش/});
+    await expect(ring).toHaveAttribute('aria-expanded', 'false');
+    await expect(ring).toHaveAccessibleName(/۱۲۰٪/);
+    const embers = ring.locator('..').locator(':scope > span[aria-hidden="true"]');
+    const emberOffset = () => embers.evaluate(element => new DOMMatrix(getComputedStyle(element, '::before').transform).m41);
+    const maskedDetails = sellerPage.locator(`[id="${await ring.getAttribute('aria-controls')}"] > div`).first();
+    for (const width of [390, 426, 584, 1280]) {
+      await sellerPage.setViewportSize({width, height: 844});
+      const topbar = sellerPage.locator('[data-dashboard-topbar]');
+      const collapsedHeight = (await topbar.boundingBox())!.height;
+      await ring.click();
+      await expect(progress).toBeVisible();
+      const [ringBox, panelBox, headerBox] = await Promise.all([
+        ring.boundingBox(), progress.boundingBox(), topbar.boundingBox(),
+      ]);
+      expect(headerBox!.height).toBe(collapsedHeight);
+      expect(panelBox!.x).toBeGreaterThanOrEqual(ringBox!.x + ringBox!.width);
+      expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(headerBox!.x + headerBox!.width);
+      expect(panelBox!.y).toBeLessThan(ringBox!.y + ringBox!.height / 2);
+      expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(headerBox!.y + headerBox!.height);
+      if (width <= 426) {
+        await expect(progress).toHaveCSS('height', '54px');
+        await expect(progress.getByText('قرارداد قطعی', {exact: true})).toBeVisible();
+        await expect(progress.getByText('۲۴ میلیارد', {exact: true})).toBeVisible();
+        expect(await progress.evaluate(panel => panel.scrollHeight - panel.clientHeight)).toBeLessThanOrEqual(1);
+      }
+      if (width === 426) {
+        await expect.poll(emberOffset).toBeGreaterThan(0);
+        await expect(maskedDetails).toHaveCSS('mask-position', '0% 50%');
+      }
+      await assertNoHorizontalOverflow(sellerPage);
+      await ring.click();
+      await expect(progress).toBeHidden();
+      if (width === 426) {
+        await expect.poll(emberOffset).toBeLessThan(0);
+        await expect(maskedDetails).toHaveCSS('mask-position', '100% 50%');
+      }
+    }
+    await sellerPage.emulateMedia({reducedMotion: 'reduce'});
+    expect(await embers.evaluate(element => getComputedStyle(element, '::before').transitionDuration)).toBe('0s');
+    await sellerPage.setViewportSize({width: 390, height: 844});
+    await ring.click();
+    await expect(progress.getByRole('progressbar', {name: metric})).toHaveAttribute('aria-valuetext', '۱۲۰٪');
+    await expect(progress).toContainText('۲۴٬۰۰۰٬۰۰۰٬۰۰۰ تومان');
+    await progress.getByRole('button', {name: 'شاخص بعدی · وصول نقدی'}).click();
+    await expect(progress.getByRole('progressbar', {name: 'وصول نقدی'})).toHaveAttribute('aria-valuetext', '۰٪');
+    await expect(progress).toContainText('۱٬۰۰۰٫۲۵ تومان');
+    await sellerPage.clock.fastForward(65_000);
+    await expect(progress).toBeVisible();
+    await ring.click();
+    await expect(progress).toBeHidden();
+    await sellerPage.clock.fastForward(60_000);
+    await expect(progress).toBeVisible();
+    await sellerPage.clock.fastForward(5_000);
+    await expect(progress).toBeHidden();
+    await sellerPage.getByRole('link', {name: /برنامه و بودجه فروشندگان/}).click();
+    await expect(ring).toHaveAccessibleName(/۱۲۰٪/);
     await expect(sellerPage.getByText(/^آخرین به‌روزرسانی/)).toBeVisible();
-    await expect(sellerPage.getByText('۱۲۰٪', {exact: true})).toBeVisible();
-    await expect(sellerPage.getByText('۲۴٬۰۰۰٬۰۰۰٬۰۰۰ تومان', {exact: true})).toBeVisible();
+    const pageContent = sellerPage.locator('[data-dashboard-main]');
+    await expect(pageContent.getByText('۱۲۰٪', {exact: true})).toBeVisible();
+    await expect(pageContent.getByText('۲۴٬۰۰۰٬۰۰۰٬۰۰۰ تومان', {exact: true})).toBeVisible();
     await expect(sellerPage.getByRole('button', {name: 'تعیین گروهی اهداف'})).toHaveCount(0);
     const details = sellerPage.getByRole('button', {name: 'ریز عملکرد و سابقه'}).first();
     await expect(details).toHaveCSS('direction','rtl');
@@ -95,6 +181,14 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page)
   } finally {
     try {
       await db.$transaction(async tx => {
+        if (configurableJourneyStarted) {
+          const goals = await tx.sellerGoal.findMany({where: {sellerId: {in: ids}}, select: {id: true}});
+          await tx.sellerGoalRevision.deleteMany({where: {goalId: {in: goals.map(goal => goal.id)}}});
+          await tx.sellerGoal.deleteMany({where: {sellerId: {in: ids}}});
+          const indicators = await tx.sellerGoalIndicator.findMany({where: {departmentId}, select: {id: true}});
+          await tx.sellerGoalIndicatorVersion.deleteMany({where: {indicatorId: {in: indicators.map(indicator => indicator.id)}}});
+          await tx.sellerGoalIndicator.deleteMany({where: {departmentId}});
+        }
         await tx.sellerCommitmentRevision.deleteMany({where: {sellerId: {in: ids}}});
         await tx.accountingAuditLog.deleteMany({where: {contractId}});
         await tx.salesContract.deleteMany({where: {id: contractId}});

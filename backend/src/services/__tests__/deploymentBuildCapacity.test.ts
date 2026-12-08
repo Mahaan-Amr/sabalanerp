@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const script = fs.readFileSync(path.resolve(process.cwd(), '../deploy/scripts/deploy.sh'), 'utf8');
+const script = fs.readFileSync(path.resolve(process.cwd(), '../deploy/scripts/deploy.sh'), 'utf8').replace(/\r\n/g, '\n');
 assert.doesNotMatch(script, /\bdocker\b[^\n]*\bprune\b/,
   'deployment must never run a global Docker prune');
 const preStart = script.indexOf('docker_root="$(docker info');
@@ -13,7 +13,7 @@ const buildStart = script.indexOf('for release_service in backend frontend inqui
 const buildEnd = script.indexOf('\ndone', buildStart) + '\ndone'.length;
 const postStart = script.indexOf('# Re-measure actual capacity');
 const postEnd = script.indexOf('DEPLOYMENT_TARGET_BACKEND_IMAGE=', postStart);
-const maintenance = script.indexOf('else control prepare; fi');
+const maintenance = script.indexOf(' control prepare\n');
 const preflight = script.indexOf('sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" "${docker_required_bytes}" 0');
 assert.ok(preflight > 0 && preflight < preStart);
 assert.ok(preStart > 0 && preStart < preEnd && preEnd < buildStart);

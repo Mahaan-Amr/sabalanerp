@@ -167,7 +167,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     const sequence = ++contextSequence.current;
     setContext(undefined); setContextError(undefined); setConfirmed(false);
     try {
-      const response = await accountingAPI.getCustomerWorkspaceContext(accountId);
+      const response = await accountingAPI.getCustomerWorkspaceContext(accountId, { operation: 'ALLOCATION' });
       if (mounted.current && sequence === contextSequence.current) {
         const next: CustomerFinanceContext = response.data.data;
         const { periods, rules } = accountingContextAt(next, date);

@@ -43,7 +43,11 @@ export function RtlTrendChart({ data, onSelect, valueAxisSide = 'right' }: {
       ]} />
       <div className="h-[300px] min-w-0 w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 8, right: 12, left: 16, bottom: 28 }} onClick={(state: any) => state?.activePayload?.[0]?.payload && onSelect?.(state.activePayload[0].payload)}>
+          <LineChart data={data} margin={{ top: 8, right: 12, left: 16, bottom: 28 }} onClick={({ activeTooltipIndex }) => {
+            if (activeTooltipIndex == null) return;
+            const row = data[Number(activeTooltipIndex)];
+            if (row) onSelect?.(row);
+          }}>
           <CartesianGrid stroke="var(--sds-border-subtle)" vertical={false} />
           <XAxis dataKey="label" tick={{ fontSize: 10, fill: 'var(--sds-text-secondary)' }} interval={chartTickInterval(data.length, 3)} minTickGap={36} tickMargin={10} height={50} />
           <YAxis orientation={valueAxisSide} tickFormatter={faNumber} tick={{ fontSize: 10, fill: 'var(--sds-text-secondary)', textAnchor: valueAxisSide === 'left' ? 'start' : undefined }} tickMargin={8} width={92} />

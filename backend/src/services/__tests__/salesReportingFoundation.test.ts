@@ -58,12 +58,12 @@ const run = async () => {
   assert.equal(previousDuration, selectedDuration, 'comparison period has equal duration');
 
   const defaultPeriod = resolveSalesReportPeriod({ period: 'month' });
-  const persianDay = Number(new Intl.DateTimeFormat('en-US-u-ca-persian', { day: 'numeric' }).format(defaultPeriod.from));
+  const persianDay = Number(new Intl.DateTimeFormat('en-US-u-ca-persian', { timeZone: 'Asia/Tehran', day: 'numeric' }).format(defaultPeriod.from));
   assert.equal(persianDay, 1, 'default report begins on the first day of the current Jalali month');
 
   const previousMonth = resolveSalesReportPeriod({ period: 'previousMonth' }, new Date('2026-08-08T12:00:00+03:30'));
   const previousPersianParts = (date: Date) => Object.fromEntries(
-    new Intl.DateTimeFormat('en-US-u-ca-persian', { year: 'numeric', month: 'numeric', day: 'numeric' })
+    new Intl.DateTimeFormat('en-US-u-ca-persian', { timeZone: 'Asia/Tehran', year: 'numeric', month: 'numeric', day: 'numeric' })
       .formatToParts(date)
       .filter((part) => ['year', 'month', 'day'].includes(part.type))
       .map((part) => [part.type, Number(part.value)]),
@@ -122,11 +122,11 @@ const run = async () => {
     { createdAt: '2024-01-10T12:00:00.000Z', reportingEvents: [{ effectiveAt: '2023-12-20T08:00:00.000Z' }] },
   ], new Date('2026-08-01T12:00:00.000Z'));
   assert.deepEqual(
-    [allTime.from.getFullYear(), allTime.from.getMonth() + 1, allTime.from.getDate()],
-    [2023, 12, 20],
+    allTime.from.toISOString(),
+    '2023-12-19T20:30:00.000Z',
     'all-time reports begin at the earliest authorized fact',
   );
-  assert.deepEqual([allTime.to.getFullYear(), allTime.to.getMonth() + 1, allTime.to.getDate()], [2026, 8, 1]);
+  assert.equal(allTime.to.toISOString(), '2026-08-01T20:29:59.999Z');
 
   const headline = buildRealizedSalesHeadline({
     sellerId: 'seller-1',

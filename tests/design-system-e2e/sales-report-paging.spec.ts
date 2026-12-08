@@ -56,6 +56,26 @@ test('sales report applies and stores only the newest filters when responses arr
   expect(detailReads).toEqual([]);
 });
 
+test('selecting a Persian month on the sales chart opens the corresponding detail page', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.route('**/api/sales/reports/summary?*', route => reply(route, {
+    ...overview('آزمون نوروز'),
+    trend: [
+      { key: '1405-01', label: 'فروردین', net: 100, pipeline: 0, adjustments: 0 },
+      { key: '1404-12', label: 'اسفند', net: 50, pipeline: 0, adjustments: 0 },
+    ],
+  }));
+  await page.route('**/api/sales/reports/details?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect([params.get('kind'), params.get('key')]).toEqual(['trend', '1405-01']);
+    return reply(route, { rows: [], total: 0, page: 1, totalPages: 1, pageSize: 25 });
+  });
+  await page.goto('/dashboard/sales/reports?period=last12');
+  const chart = page.getByRole('img', { name: /روند زمانی/ });
+  await chart.locator('.recharts-line-dot').first().click({ force: true });
+  await expect(page.getByRole('dialog', { name: /فروردین/ })).toBeVisible();
+});
+
 test('customer drilldown opens the authorized result in bounded pages and closes by keyboard', async ({ page }) => {
   await loginAsAdmin(page);
   const pages: string[] = [];

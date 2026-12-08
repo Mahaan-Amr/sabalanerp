@@ -1,3 +1,4 @@
+import { earliestDetailDate, selectSalesDetailPage, type LegacySalesFact } from './salesReportDetailQuery';
 import { prisma } from '../lib/prisma';
 import { AccountingRecordStatus, FinancialRecordKind, Prisma } from '@prisma/client';
 import { rankBiSellers } from './biRecommendationService';
@@ -5,6 +6,7 @@ import * as partnerContracts from '@sabalanerp/partner-sales-contracts';
 import { projectSabalanRevenue } from './partnerSales/reporting/revenue';
 import { readPersistedPartnerEvents } from './partnerSales/events/persisted';
 import { isOrdinaryCommercialFlow } from './ordinaryContractLifecycle';
+import { tehranCivilDateKey, tehranDayBoundary } from './tehranBusinessCalendar';
 import { assignedOrdinaryContractWhere } from './salesContractAccess';
 
 const DAY = 86_400_000;
@@ -80,66 +82,47 @@ const n = (value: unknown) => {
 };
 
 const faDate = (date: Date) => new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
-  year: 'numeric', month: '2-digit', day: '2-digit'
+  timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit'
 }).format(date);
 
 const faDateTime = (date: Date) => new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
-  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+  timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
 }).format(date);
 
+const persianFormatter = new Intl.DateTimeFormat('en-US-u-ca-persian', {
+  timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const persianMonthLabel = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+  timeZone: 'Asia/Tehran', year: 'numeric', month: 'short',
+});
 const persianParts = (date: Date) => {
-  const parts = new Intl.DateTimeFormat('en-US-u-ca-persian', { year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(date);
+  const parts = persianFormatter.formatToParts(date);
   const read = (type: string) => Number(parts.find((part) => part.type === type)?.value || 0);
   return { year: read('year'), month: read('month'), day: read('day') };
 };
 
-const startDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
-const endDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+const civilDay = (date: Date) => new Date(tehranCivilDateKey(date) + 'T00:00:00.000Z');
+const startDay = (date: Date) => tehranDayBoundary(civilDay(date));
+const endDay = (date: Date) => new Date(tehranDayBoundary(new Date(civilDay(date).getTime() + DAY)).getTime() - 1);
 const parseDate = (value: unknown) => {
   if (typeof value !== 'string' || !value) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
-const startOfPersianMonth = (date: Date) => {
-  let cursor = startDay(date);
-  const target = persianParts(cursor);
-  while (true) {
-    const previous = new Date(cursor.getTime() - DAY);
-    const parts = persianParts(previous);
-    if (parts.year !== target.year || parts.month !== target.month) return cursor;
-    cursor = previous;
-  }
-};
-
-const startOfPersianYear = (date: Date) => {
-  let cursor = startDay(date);
-  const year = persianParts(cursor).year;
-  while (persianParts(new Date(cursor.getTime() - DAY)).year === year) cursor = new Date(cursor.getTime() - DAY);
-  return cursor;
-};
-
-const startOfPersianQuarter = (date: Date) => {
-  const parts = persianParts(date);
-  const targetMonth = Math.floor((parts.month - 1) / 3) * 3 + 1;
-  let cursor = startDay(date);
-  while (true) {
-    const value = persianParts(cursor);
-    if (value.month === targetMonth && value.day === 1) return cursor;
-    cursor = new Date(cursor.getTime() - DAY);
-  }
-};
-
+// Use UTC noon as a stable sample within each Tehran civil date. Only the
+// resulting boundary requires resolving the historical Tehran offset.
 const startOfPersianMonthsAgo = (date: Date, monthsAgo: number) => {
-  const current = persianParts(date);
-  const targetIndex = current.year * 12 + current.month - 1 - monthsAgo;
-  let cursor = startDay(date);
-  while (true) {
-    const value = persianParts(cursor);
-    if (value.year * 12 + value.month - 1 === targetIndex && value.day === 1) return cursor;
-    cursor = new Date(cursor.getTime() - DAY);
+  let day = civilDay(date).getTime() + DAY / 2;
+  for (let month = 0; month <= monthsAgo; month++) {
+    day -= (persianParts(new Date(day)).day - 1) * DAY;
+    if (month < monthsAgo) day -= DAY;
   }
+  return startDay(new Date(day));
 };
+const startOfPersianMonth = (date: Date) => startOfPersianMonthsAgo(date, 0);
+const startOfPersianYear = (date: Date) => startOfPersianMonthsAgo(date, persianParts(date).month - 1);
+const startOfPersianQuarter = (date: Date) => startOfPersianMonthsAgo(date, (persianParts(date).month - 1) % 3);
 
 export const resolveSalesReportPeriod = (query: SalesReportQuery, now = new Date()) => {
   const requestedFrom = parseDate(query.from);
@@ -150,8 +133,8 @@ export const resolveSalesReportPeriod = (query: SalesReportQuery, now = new Date
     switch (String(query.period || 'month')) {
       case 'all': from = startDay(now); break;
       case 'today': from = startDay(now); break;
-      case 'yesterday': from = startDay(new Date(now.getTime() - DAY)); to = endDay(from); break;
-      case 'week': from = startDay(new Date(now.getTime() - 6 * DAY)); break;
+      case 'yesterday': from = tehranDayBoundary(new Date(civilDay(now).getTime() - DAY)); to = endDay(from); break;
+      case 'week': from = tehranDayBoundary(new Date(civilDay(now).getTime() - 6 * DAY)); break;
       case 'quarter': from = startOfPersianQuarter(now); break;
       case 'year': from = startOfPersianYear(now); break;
       case 'last12': from = startOfPersianMonthsAgo(now, 11); break;
@@ -167,10 +150,10 @@ export const resolveSalesReportPeriod = (query: SalesReportQuery, now = new Date
   from = startDay(from);
   to = endDay(to);
   if (from > to) throw new Error('Invalid report period');
-  const duration = to.getTime() - from.getTime() + 1;
+  const duration = civilDay(to).getTime() - civilDay(from).getTime() + DAY;
   const previousTo = new Date(from.getTime() - 1);
-  const previousFrom = new Date(previousTo.getTime() - duration + 1);
-  return { from, to, previousFrom: startDay(previousFrom), previousTo: endDay(previousTo) };
+  const previousFrom = tehranDayBoundary(new Date(civilDay(from).getTime() - duration));
+  return { from, to, previousFrom, previousTo };
 };
 
 export const resolveAllTimeSalesReportPeriod = (
@@ -229,7 +212,7 @@ export const buildSalesReportScope = (access: SalesReportAccess, query: SalesRep
   };
 };
 
-export const validateSalesReportScope = async (access: SalesReportAccess, query: SalesReportQuery) => {
+export const validateSalesReportScope = async (access: SalesReportAccess, query: SalesReportQuery, db: Prisma.TransactionClient = prisma) => {
   const scope = buildSalesReportScope(access, query);
   const requestedDepartment = typeof query.departmentId === 'string' && query.departmentId ? query.departmentId : null;
   const requestedSeller = typeof query.sellerId === 'string' && query.sellerId ? query.sellerId : null;
@@ -238,17 +221,17 @@ export const validateSalesReportScope = async (access: SalesReportAccess, query:
     throw new Error('Department scope is not permitted');
   }
   if (requestedDepartment && access.canCompany) {
-    const department = await prisma.department.findUnique({ where: { id: requestedDepartment }, select: { id: true } });
+    const department = await db.department.findUnique({ where: { id: requestedDepartment }, select: { id: true } });
     if (!department) throw new Error('Department scope is not permitted');
   }
   if (requestedSeller) {
-    const seller = await prisma.user.findUnique({
+    const seller = await db.user.findUnique({
       where: { id: requestedSeller },
       select: { id: true, isActive: true, departmentId: true },
     });
     const requiredDepartment = scope.departmentId && scope.departmentId !== '__no_department__' ? scope.departmentId : null;
     const ownsDepartmentContract = seller?.isActive && requiredDepartment && seller.departmentId !== requiredDepartment
-      ? await prisma.salesContract.findFirst({ where: { departmentId: requiredDepartment,
+      ? await db.salesContract.findFirst({ where: { departmentId: requiredDepartment,
         ...assignedOrdinaryContractWhere(seller.id) }, select: { id: true } }) : null;
     if (!seller?.isActive || (requiredDepartment && seller.departmentId !== requiredDepartment && !ownsDepartmentContract)) {
       throw new Error('Seller scope is not permitted');
@@ -390,9 +373,11 @@ export const buildSalesPipelineHeadline = ({
   };
 };
 
-const bucketKey = (date: Date, monthly: boolean) => monthly
-  ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-  : date.toISOString().slice(0, 10);
+const bucketKey = (date: Date, monthly: boolean) => {
+  if (!monthly) return tehranCivilDateKey(date);
+  const { year, month } = persianParts(date);
+  return `${year}-${String(month).padStart(2, '0')}`;
+};
 
 export const SALES_REPORT_SECTIONS = ['overview', 'customers', 'products', 'finance', 'delivery', 'sellers', 'accountingRegistered', 'metadata'] as const;
 type SalesReportSection = typeof SALES_REPORT_SECTIONS[number];
@@ -403,7 +388,7 @@ export type SalesReportDrilldown =
   | { kind: 'status'; key: string; commercialFlowVersion: 0 | 1 };
 
 type SalesReportPage = { page: number; pageSize: number };
-type ReportView = 'full' | SalesReportSection | { drilldown: SalesReportDrilldown; page: SalesReportPage };
+type ReportView = 'full' | SalesReportSection;
 const customerSelect = { firstName: true, lastName: true, companyName: true } as const;
 const sellerSelect = { firstName: true, lastName: true, username: true } as const;
 const contractDisplaySelect = {
@@ -494,20 +479,9 @@ const toContractDetail = (contract: ContractMetric, display: ContractDisplay, ac
   canOpenSource: Boolean(access.canOpenSalesSource),
 });
 
-const sliceReportPage = <T>(rows: T[], { page, pageSize }: SalesReportPage) => {
-  const total = rows.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const currentPage = Math.min(page, totalPages);
-  const offset = (currentPage - 1) * pageSize;
-  return { rows: rows.slice(offset, offset + pageSize), page: currentPage, pageSize, total, totalPages };
-};
-
 const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuery, view: ReportView) => {
   const full = view === 'full';
-  const drilldown = typeof view === 'object' ? view.drilldown : null;
-  const accountingDetailsRequested = drilldown?.kind === 'accountingSeller'
-    || drilldown?.kind === 'accountingUnassigned' || drilldown?.kind === 'accountingConflict';
-  const needsAccountingRegistered = full || view === 'accountingRegistered' || accountingDetailsRequested;
+  const needsAccountingRegistered = full || view === 'accountingRegistered';
   const needsFinance = full || view === 'finance';
   const needsAccounting = needsFinance || needsAccountingRegistered;
   const needsLoading = full || view === 'delivery';
@@ -515,8 +489,7 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
   const needsCrm = full || view === 'sellers';
   const needsCustomer = view === 'customers' || needsAccountingRegistered;
   const needsItems = full || view === 'products';
-  const needsProductIds = needsItems || drilldown?.kind === 'product';
-  if ((view === 'sellers' || view === 'accountingRegistered' || accountingDetailsRequested || drilldown?.kind === 'seller') && !access.canManage) {
+  if ((view === 'sellers' || view === 'accountingRegistered') && !access.canManage) {
     throw new Error('Sales report view is not permitted');
   }
   const allTime = String(query.period || '') === 'all';
@@ -542,7 +515,7 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
     responsibleSeller: needsSellerRows && { select: sellerSelect },
     realizedSeller: needsAccountingRegistered && { select: sellerSelect },
     wonCrmPotentialProject: full && { select: { title: true } },
-    items: needsProductIds && { where: { retiredAt: null }, select: reportItemSelect },
+    items: needsItems && { where: { retiredAt: null }, select: reportItemSelect },
     deliveries: needsLoading && { select: { deliveryDate: true, status: true, customerConfirmation: true } },
     payments: needsFinance && { select: { status: true, totalAmount: true } },
   } as const satisfies Prisma.SalesContractSelect;
@@ -591,55 +564,6 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
     || contract.reportingEvents.some((event) => eventInScope(event) && dateInPeriod(event.effectiveAt))
     || dateInPeriod(contract.createdAt) || dateInPeriod(contract.lostAt);
   const monthly = (period.to.getTime() - period.from.getTime()) / DAY > 62;
-
-  if (typeof view === 'object' && !accountingDetailsRequested) {
-    const selection = view.drilldown;
-    const trendEvents = (contract: ContractMetric, key: string) => contract.reportingEvents
-      .filter((event) => eventInScope(event) && dateInPeriod(event.effectiveAt) && bucketKey(event.effectiveAt, monthly) === key);
-    const selectedContracts = metricContracts.filter((contract) => {
-      switch (selection.kind) {
-        case 'trend':
-          return trendEvents(contract, selection.key).length > 0
-            || (isSalesPipelineContract(contract) && dateInPeriod(contract.createdAt)
-              && (!scope.sellerId || contract.responsibleSellerId === scope.sellerId)
-              && bucketKey(contract.createdAt, monthly) === selection.key);
-        case 'status':
-          return isInStatusDistribution(contract, selection.key, selection.commercialFlowVersion === 1, period);
-        case 'customer':
-          return isReportDetail(contract) && contract.customerId === selection.key;
-        case 'product':
-          return isReportDetail(contract) && Boolean(contract.items?.some((item) => item.productId === selection.key));
-        case 'seller':
-          return isReportDetail(contract) && (contract.responsibleSellerId === selection.key || contract.realizedSellerId === selection.key
-            || contract.reportingEvents.some((event) => eventInScope(event) && dateInPeriod(event.effectiveAt) && event.sellerId === selection.key));
-        case 'contracts':
-          return isReportDetail(contract);
-        default:
-          return false;
-      }
-    }).sort((a, b) => contractTime(b) - contractTime(a) || a.id.localeCompare(b.id));
-    const page = sliceReportPage(selectedContracts, view.page);
-    const display = page.rows.length ? await prisma.salesContract.findMany({
-      where: { ...where, id: { in: page.rows.map(({ id }) => id) } },
-      select: { id: true, ...contractDisplaySelect },
-    }) : [];
-    const displayById = new Map(display.map((row) => [row.id, row]));
-    return { detailPage: {
-      ...page,
-      rows: page.rows.flatMap((row) => {
-        const fields = displayById.get(row.id);
-        if (!fields) return [];
-        const detail = toContractDetail(row, fields, access, scope.sellerId, []);
-        return [{
-          ...detail,
-          ...(selection.kind === 'trend' ? {
-            trendEvents: trendEvents(row, selection.key).map(({ eventType, effectiveAt, amount }) =>
-              ({ eventType, effectiveAt, amount: n(amount) })),
-          } : {}),
-        }];
-      }),
-    } };
-  }
 
   const contractIds = contracts.map((contract) => contract.id);
   const crmProjectWhere = {
@@ -712,11 +636,13 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
   const successRate = headline.successRate;
 
   const trendMap = new Map<string, { key: string; label: string; realized: number; adjustments: number; net: number; pipeline: number }>();
-  let cursor = startDay(period.from);
-  while (cursor <= period.to) {
+  let cursor = new Date(civilDay(period.from).getTime() + DAY / 2);
+  const lastDay = civilDay(period.to).getTime() + DAY / 2;
+  while (cursor.getTime() <= lastDay) {
     const key = bucketKey(cursor, monthly);
-    if (!trendMap.has(key)) trendMap.set(key, { key, label: monthly ? new Intl.DateTimeFormat('fa-IR-u-ca-persian', { year: 'numeric', month: 'short' }).format(cursor) : faDate(cursor), realized: 0, adjustments: 0, net: 0, pipeline: 0 });
-    cursor = new Date(cursor.getTime() + DAY);
+    if (!trendMap.has(key)) trendMap.set(key, { key, label: monthly ? persianMonthLabel.format(cursor) : faDate(cursor), realized: 0, adjustments: 0, net: 0, pipeline: 0 });
+    const step = monthly ? Math.max(1, 30 - persianParts(cursor).day) : 1;
+    cursor = new Date(cursor.getTime() + step * DAY);
   }
   currentEvents.forEach((event) => {
     const row = trendMap.get(bucketKey(event.effectiveAt, monthly));
@@ -821,16 +747,6 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
     };
   })();
 
-  if (typeof view === 'object') {
-    if (!accountingRegistered.available) throw new Error('Accounting data is unavailable');
-    const selection = view.drilldown;
-    return { detailPage: sliceReportPage(accountingRegistered.details.filter((row) =>
-      selection.kind === 'accountingConflict' ? row.hasConflict
-        : selection.kind === 'accountingUnassigned' ? !row.sellerId
-          : selection.kind === 'accountingSeller' && row.sellerId === selection.key,
-    ), view.page) };
-  }
-
   const loadingById = new Map<string, any>();
   loadingLines.forEach((line: any) => loadingById.set(line.loading.id, line.loading));
   const loadings = Array.from(loadingById.values());
@@ -913,9 +829,17 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
     });
   }
 
+  const pipelineIds = new Set(pipelineContracts.map(contract => contract.id));
   const details = full ? metricContracts.filter(isReportDetail)
     .sort((a, b) => contractTime(b) - contractTime(a))
-    .map((contract) => toContractDetail(contract, contract, access, scope.sellerId, contract.items?.map((item) => item.productId) || [])) : [];
+    .map((contract) => ({
+      ...toContractDetail(contract, contract, access, scope.sellerId, contract.items?.map((item) => item.productId) || []),
+      trendKeys: [...new Set([
+        ...contract.reportingEvents.filter(event => eventInScope(event) && dateInPeriod(event.effectiveAt))
+          .map(event => bucketKey(event.effectiveAt, monthly)),
+        ...(pipelineIds.has(contract.id) ? [bucketKey(contract.createdAt, monthly)] : []),
+      ])],
+    })) : [];
 
   const sellers = rankBiSellers(Array.from(sellerMap.values())
     .filter((row) => row.id !== 'legacy-unassigned')
@@ -1037,9 +961,132 @@ export const buildSalesReportSummary = async (access: SalesReportAccess, query: 
   }
 };
 
+// Legacy Partner revenue must replay its bound public evidence. Keep that
+// verification in the domain projector and send only minimal ledger facts to
+// PostgreSQL. Current Partner and ordinary contracts use indexed stored events.
+function legacyDetailFilter(drilldown: SalesReportDrilldown): Prisma.SalesContractWhereInput {
+  switch (drilldown.kind) {
+    case 'customer': return { customerId: drilldown.key };
+    case 'product': return { items: { some: { productId: drilldown.key, retiredAt: null } } };
+    case 'status': return drilldown.commercialFlowVersion === 1 || !Object.prototype.hasOwnProperty.call(statusInfo, drilldown.key) ? { id: { in: [] } } : { status: drilldown.key as ContractMetric['status'] };
+    case 'accountingSeller': return { realizedSellerId: drilldown.key };
+    case 'accountingUnassigned': return { realizedSellerId: null };
+    default: return {};
+  }
+}
+
+async function legacyDetailFacts(db: Prisma.TransactionClient, where: Prisma.SalesContractWhereInput, capturedAt: string) {
+  const facts: LegacySalesFact[] = [];
+  let after: string | undefined;
+  while (true) {
+    const rows = await db.salesContract.findMany({
+      where: { AND: [where, { partnerKind: 'PARTNER_CUSTOMER', commercialFlowVersion: { not: 2 },
+        ...(after && { id: { gt: after } }) }] },
+      take: 64, orderBy: { id: 'asc' }, select: { id: true, partnerCase: { select: { id: true, internalRecordId: true,
+        events: { orderBy: { sequence: 'asc' }, select: { id: true, type: true, caseRevision: true, integrityHash: true, evidence: true } } } } },
+    });
+    for (const { id, partnerCase } of rows) {
+      if (!partnerCase?.internalRecordId) throw new Error('Partner sales reporting root integrity conflict');
+      const events = readPersistedPartnerEvents({ id: partnerCase.id, internalRecordId: partnerCase.internalRecordId }, partnerCase.events);
+      const projection = projectPartnerRevenueForSales(events, capturedAt);
+      for (const event of projection?.events || []) facts.push({ id, effectiveAt: event.effectiveDate, sellerId: event.sellerId, eventType: event.type, amount: event.amount });
+    }
+    if (rows.length < 64) return facts;
+    after = rows[rows.length - 1].id;
+  }
+}
+
+function trendSelectionRange(period: ReturnType<typeof resolveSalesReportPeriod>, key: string) {
+  const monthly = (period.to.getTime() - period.from.getTime()) / DAY > 62;
+  if (!(monthly ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(key)) return null;
+  // Both key formats sort chronologically. Find their clipped UTC interval
+  // without scanning days between the beginning of history and this bucket.
+  const boundary = (after: boolean) => {
+    let low = period.from.getTime();
+    let high = period.to.getTime() + 1;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const value = bucketKey(new Date(mid), monthly);
+      if (value < key || (after && value === key)) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+  // A dashboard opened before the Persian-key change may still request an
+  // earlier release's Gregorian month. Clip that historical key to its report.
+  if (monthly && (key < bucketKey(period.from, true) || key > bucketKey(period.to, true))) {
+    const [year, month] = key.split('-').map(Number);
+    if (month < 1 || month > 12) return null;
+    const from = Math.max(period.from.getTime(), new Date(year, month - 1, 1).getTime());
+    const end = Math.min(period.to.getTime() + 1, new Date(year, month, 1).getTime());
+    return from < end ? { from: new Date(from), to: new Date(end - 1) } : null;
+  }
+  const from = boundary(false);
+  const end = boundary(true);
+  return from < end ? { from: new Date(from), to: new Date(end - 1) } : null;
+}
+
 export const buildSalesReportPage = async (access: SalesReportAccess, query: SalesReportQuery,
-  drilldown: SalesReportDrilldown, page: SalesReportPage) =>
-  (await readSalesReport(access, query, { drilldown, page })).detailPage!;
+  drilldown: SalesReportDrilldown, page: SalesReportPage, database?: Prisma.TransactionClient) => {
+  if ((drilldown.kind === 'seller' || drilldown.kind.startsWith('accounting')) && !access.canManage) {
+    throw new Error('Sales report view is not permitted');
+  }
+  const read = async (db: Prisma.TransactionClient) => {
+    const scope = await validateSalesReportScope(access, query, db);
+    const capturedAt = new Date().toISOString();
+    const authorized = buildSalesReportContractWhere(access, query);
+    const brokenPartner = await db.salesContract.findFirst({ where: { AND: [authorized, {
+      partnerKind: 'PARTNER_CUSTOMER', OR: [{ partnerCase: null }, { partnerCase: { internalRecordId: null } }],
+    }] }, select: { id: true } });
+    if (brokenPartner) throw new Error('Partner sales reporting root integrity conflict');
+    const candidateWhere = query.period === 'all' ? authorized : { AND: [authorized, legacyDetailFilter(drilldown)] };
+    const facts = await legacyDetailFacts(db, candidateWhere, capturedAt);
+    let period = resolveSalesReportPeriod(query, new Date(capturedAt));
+    if (query.period === 'all') {
+      const first = await earliestDetailDate(db, access, scope, facts);
+      period = resolveAllTimeSalesReportPeriod(first ? [{ createdAt: first }] : [], new Date(capturedAt));
+    }
+    const trend = drilldown.kind === 'trend' ? trendSelectionRange(period, drilldown.key) : null;
+    const { matches, ...pagination } = await selectSalesDetailPage(db, access, scope, facts, period, trend, drilldown, page.page, page.pageSize);
+    const ids = matches.map(row => row.id);
+    const where = { ...authorized, id: { in: ids } };
+    if (drilldown.kind.startsWith('accounting')) {
+      const contracts = ids.length ? await db.salesContract.findMany({ where, select: { id: true, contractNumber: true,
+        customer: { select: customerSelect }, realizedSellerId: true, realizedSeller: { select: sellerSelect } } }) : [];
+      const byId = new Map(contracts.map(contract => [contract.id, contract]));
+      const rows = matches.map(match => {
+        const c = byId.get(match.id)!;
+        return { id: c.id, contractNumber: c.contractNumber, customer: customerName(c.customer), sellerId: c.realizedSellerId,
+          sellerName: c.realizedSeller ? userName(c.realizedSeller) : 'فروشندهٔ قطعی تخصیص‌نیافته',
+          financialRecordId: match.invoiceId!, financiallyApprovedAt: match.stamp.toISOString(), amount: n(match.amount),
+          hasConflict: match.validLeafCount! > 1, validLeafCount: match.validLeafCount!, canOpenSource: Boolean(access.canOpenSalesSource) };
+      });
+      return { ...pagination, rows };
+    }
+    const contracts = ids.length ? await db.salesContract.findMany({ where, select: {
+      ...contractMetricSelect, ...contractDisplaySelect, reportingEvents: { ...contractMetricSelect.reportingEvents,
+        where: { ...(query.period !== 'all' && { effectiveAt: { gte: period.from, lte: period.to } }), ...(scope.sellerId && { sellerId: scope.sellerId }) } },
+    } }) : [];
+    const byId = new Map(contracts.map(contract => [contract.id, contract]));
+    const rows = matches.map(match => {
+      const c = byId.get(match.id)!;
+      if (c.partnerKind === 'PARTNER_CUSTOMER') {
+        if (c.commercialFlowVersion === 2) c.totalAmount = c.realizedAmount ?? new Prisma.Decimal(0);
+        else {
+          const ledger = facts.filter(fact => fact.id === c.id);
+          c.totalAmount = new Prisma.Decimal(ledger.find(event => event.eventType === 'REALIZED')!.amount);
+          c.reportingEvents = ledger.map(event => ({ contractId: c.id, eventType: event.eventType, amount: new Prisma.Decimal(event.amount),
+            effectiveAt: new Date(event.effectiveAt), sellerId: event.sellerId }));
+        }
+      }
+      return { ...toContractDetail(c, c, access, scope.sellerId, []),
+        ...(drilldown.kind === 'trend' && { trendEvents: c.reportingEvents.filter(e => trend && inRange(e.effectiveAt, trend.from, trend.to)
+          && (!scope.sellerId || e.sellerId === scope.sellerId)).map(e => ({ eventType: e.eventType, effectiveAt: e.effectiveAt, amount: n(e.amount) })) }) };
+    });
+    return { ...pagination, rows };
+  };
+  return database ? read(database) : prisma.$transaction(read, { isolationLevel: 'RepeatableRead', timeout: 30000 });
+};
 
 export const salesReportSellerWhere = (departmentId?: string | null): Prisma.UserWhereInput => ({
   isActive: true,

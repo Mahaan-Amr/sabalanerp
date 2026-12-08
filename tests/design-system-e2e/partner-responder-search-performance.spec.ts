@@ -14,10 +14,9 @@ test('responder search sends one scoped request after typing settles', async ({ 
   });
   await page.goto('/dashboard/sales/partner-inquiries');
   await expect(page.getByRole('heading', { name: 'استعلام های همکار', exact: true })).toBeVisible();
-  await page.waitForTimeout(350);
-  const before = queries.length;
+  await expect.poll(() => queries.some(query => query.search === '')).toBe(true);
   const search = page.getByRole('searchbox', { name: 'جستجو', exact: true });
   await search.fill('م'); await search.fill('مه'); await search.fill('مهدی');
   await expect.poll(() => queries.at(-1)?.search).toBe('مهدی');
-  expect(queries.length - before).toBe(1);
+  expect(queries.filter(query => query.search).map(query => query.search)).toEqual(['مهدی']);
 });

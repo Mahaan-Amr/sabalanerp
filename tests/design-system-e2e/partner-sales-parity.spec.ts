@@ -22,6 +22,7 @@ test('Partner customer editor preserves fields after a denied atomic save in bot
     return route.fulfill({ status: 403, json: { success: false, error: 'اجازه انجام این اقدام را ندارید.' } });
   });
   await page.goto('/dashboard/sales/partner-customers');
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   const edit = page.getByRole('link', { name: 'ویرایش', exact: true });
   await expect(edit).toHaveAttribute('href', '/dashboard/sales/partner-customers/parity-customer/edit');
   await edit.click();

@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ErpInput } from '@/components/erp';
+import { ErpField, ErpInput } from '@/components/erp';
 import {
   calculateLongitudinalProduct,
   calculateProductOperations,
@@ -907,6 +907,8 @@ export function CompactProductConfigurationModal({
     <CentralProductModalShell
       open
       title={title}
+      appearance="configuration"
+      context={currentProductType !== 'prepared' ? facts : undefined}
       view="main"
       onClose={onClose}
       primaryLabel={isEditMode ? 'ذخیره تغییرات' : 'افزودن محصول'}
@@ -928,9 +930,9 @@ export function CompactProductConfigurationModal({
         }
       }}
     >
-        <div className="px-0 py-0 sm:px-2">
-          <div className="flex min-h-10 items-center justify-between gap-3 border-b border-[var(--sds-border-default)] pb-3 border-[var(--sds-border-subtle)]">
-            <span className="text-xs font-semibold text-[var(--sds-text-muted)]">نوع محصول</span>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="sds-record-text-secondary text-sm font-semibold">نوع محصول</span>
             {isEditMode ? (
               <strong className="text-sm">
                 {currentProductType === 'longitudinal'
@@ -972,20 +974,15 @@ export function CompactProductConfigurationModal({
             />
           ) : (
             <>
-              <div className="border-b border-[var(--sds-border-default)] py-3 text-xs text-[var(--sds-text-muted)] border-[var(--sds-border-subtle)]">
-                {facts}
-              </div>
-              <label className="block border-b border-[var(--sds-border-default)] py-3 text-xs font-semibold border-[var(--sds-border-subtle)]">
-                عنوان محصول
+              <ErpField label="عنوان محصول">
                 <ErpInput
                   value={productConfig.stoneName || selectedProduct.namePersian || ''}
                   onChange={event => setProductConfig(previous => ({
                     ...previous,
                     stoneName: event.target.value
                   }))}
-                  className="mt-1 min-h-10 w-full rounded-lg border border-[var(--sds-border-default)] bg-transparent px-3 text-sm font-normal outline-none focus:border-[var(--sds-accent)] border-[var(--sds-border-default)]"
                 />
-              </label>
+              </ErpField>
 
               {currentProductType === 'longitudinal' &&
                 productConfig.longitudinalPolicyInput && (

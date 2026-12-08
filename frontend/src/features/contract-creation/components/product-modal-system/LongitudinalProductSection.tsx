@@ -21,7 +21,8 @@ import {
 } from '@sabalanerp/contract-product-graph';
 import {
   CompactSwitch,
-  CompactUnitSwitch
+  CompactUnitSwitch,
+  ProductMeasurements
 } from './productModalPrimitives';
 import { convertCompactLengthUnit } from './productModalState';
 import type { RemainingStoneDraftFieldErrors } from '../../services/remainingStoneAllocationReplayService';
@@ -85,8 +86,8 @@ function CompactDecimalField({
   }, [value]);
   return (
     <div>
-      <div className="mb-1 flex h-11 items-center justify-between gap-2">
-        <label htmlFor={id} className="text-xs font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-secondary)]">
+      <div className="sds-product-field-heading">
+        <label htmlFor={id} className="text-sm font-semibold sds-record-text-secondary">
           {label}
         </label>
         {unit && onUnitChange && (
@@ -179,7 +180,7 @@ function CompactDecimalField({
           className={fieldClass}
         />
       )}
-      <div id={`${id}-error`} className={errorClass}>{entryError ?? error ?? ''}</div>
+      {(entryError || error) && <div id={`${id}-error`} className={errorClass}>{entryError ?? error}</div>}
     </div>
   );
 }
@@ -377,7 +378,7 @@ export function LongitudinalProductSection<Input extends LongitudinalProductInpu
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-4">
+      <ProductMeasurements>
         <CompactDecimalField
           id="longitudinal-length"
           label="طول"
@@ -462,7 +463,7 @@ export function LongitudinalProductSection<Input extends LongitudinalProductInpu
           onValidityChange={invalid => onEntryValidityChange?.('longitudinal-area', invalid)}
           error={conflictFor('requestedAreaSquareMeters')}
         />
-      </div>
+      </ProductMeasurements>
       {conflictFor('dimensions') && (
         <div className={errorClass}>{conflictFor('dimensions')}</div>
       )}
@@ -477,6 +478,7 @@ export function LongitudinalProductSection<Input extends LongitudinalProductInpu
           title="هزینه سنگ مادر قبلاً در محصول منبع محاسبه شده است؛ این ردیف فقط هزینه برش و عملیات جدید را دارد."
         />
       ) : (
+        <div className="max-w-60">
         <CompactDecimalField
           id="longitudinal-base-rate"
           label="فی هر مترمربع (تومان)"
@@ -486,6 +488,7 @@ export function LongitudinalProductSection<Input extends LongitudinalProductInpu
           onValidityChange={invalid => onEntryValidityChange?.('longitudinal-base-rate', invalid)}
           error={conflictFor('baseRateToman')}
         />
+        </div>
       ))}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-[var(--sds-border-default)] py-2 dark:border-[var(--sds-border-subtle)]">
@@ -576,7 +579,7 @@ export function LongitudinalProductSection<Input extends LongitudinalProductInpu
         </div>
       )}
 
-      <section aria-label="خلاصه محاسبه" className="border-t border-[var(--sds-border-default)] dark:border-[var(--sds-border-subtle)]">
+      <section aria-label="خلاصه محاسبه" className="sds-product-calculation">
         <h3 className="py-2 text-sm font-bold">خلاصه محاسبه</h3>
         {calculating && (
           <div role="status" aria-label="در حال محاسبه" className="space-y-1.5 py-1">

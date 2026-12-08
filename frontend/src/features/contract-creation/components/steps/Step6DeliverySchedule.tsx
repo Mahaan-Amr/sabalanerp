@@ -296,8 +296,9 @@ export const Step6DeliverySchedule: React.FC<Step6DeliveryScheduleProps> = ({
                               {remaining > 0 && currentQty < remaining && (
                                 <ErpPressable
                                   type="button"
+                                  size="compact"
+                                  tone="primary"
                                   onClick={() => setQty(remaining)}
-                                  className="text-[var(--sds-accent)] dark:text-[var(--sds-accent)] hover:underline font-medium"
                                 >
                                   پر کردن ({formatAmount(remaining)})
                                 </ErpPressable>
@@ -339,8 +340,9 @@ export const Step6DeliverySchedule: React.FC<Step6DeliveryScheduleProps> = ({
                               {remaining > 0 && currentQty < remaining && (
                                 <ErpPressable
                                   type="button"
+                                  size="compact"
+                                  tone="primary"
                                   onClick={() => setQty(remaining)}
-                                  className="text-[var(--sds-accent)] dark:text-[var(--sds-accent)] hover:underline font-medium"
                                 >
                                   پر کردن ({formatAmount(remaining)})
                                 </ErpPressable>

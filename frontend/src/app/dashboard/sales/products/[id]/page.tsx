@@ -1,5 +1,5 @@
 'use client';
-import { ErpBadge, ErpCard, ErpField as SalesAuthoringField, ErpFieldView, ErpInlineState, ErpInput, ErpLoading, ErpPressable, ErpSelect, ErpTextarea } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpField as SalesAuthoringField, ErpFieldView, ErpInlineState, ErpInput, ErpLoading, ErpAdaptiveSelect, ErpSummaryGrid, ErpTextarea } from '@/components/erp';
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { Product } from '@/types/product';
@@ -172,16 +172,11 @@ const ProductDetailPage: React.FC = () => {
     }
   };
 
-  const formatPrice = (price: number | null) => {
-    if (!price) return 'قیمت تعیین نشده';
-    return new Intl.NumberFormat('fa-IR').format(price) + ' ریال';
-  };
-
   if (loading && !product) return <ErpLoading />;
 
   if (loadError && !product) {
     return (
-      <SalesAuthoringPage title="جزئیات محصول" backHref="/dashboard/sales/products">
+      <SalesAuthoringPage appearance="glass" title="جزئیات محصول" backHref="/dashboard/sales/products">
         <ErpInlineState kind={loadErrorKind} title={loadError} action={{ label: 'تلاش دوباره', onClick: fetchProduct }} />
       </SalesAuthoringPage>
     );
@@ -189,7 +184,7 @@ const ProductDetailPage: React.FC = () => {
 
   if (!product) {
     return (
-      <SalesAuthoringPage title="جزئیات محصول" backHref="/dashboard/sales/products">
+      <SalesAuthoringPage appearance="glass" title="جزئیات محصول" backHref="/dashboard/sales/products">
         <ErpInlineState kind="empty" title="محصول یافت نشد" action={{ label: 'بازگشت به لیست محصولات', href: '/dashboard/sales/products' }} />
       </SalesAuthoringPage>
     );
@@ -204,8 +199,19 @@ const ProductDetailPage: React.FC = () => {
 
   return (
     <SalesAuthoringPage
-      title="جزئیات محصول"
-      description="مشاهده و ویرایش اطلاعات محصول"
+      appearance="glass"
+      title={product.namePersian || generateFullProductName(product)}
+      description={product.namePersian !== generateFullProductName(product) ? generateFullProductName(product) : undefined}
+      actions={[{
+        label: editing ? 'لغو ویرایش' : 'ویرایش', onClick: editing ? cancelEditing : () => setEditing(true),
+        tone: editing ? 'neutral' : 'primary', variant: editing ? 'outline' : 'glass', disabled: saving,
+      }]}
+      headerDetails={<ErpSummaryGrid columns={3} items={[
+        { label: 'قیمت پایه', value: product.basePrice == null
+          ? 'قیمت تعیین نشده' : formatPrice(product.basePrice, product.currency) },
+        { label: 'موجودی', value: <ErpBadge tone={product.isAvailable ? 'success' : 'danger'}>{product.isAvailable ? 'موجود' : 'ناموجود'}</ErpBadge> },
+        { label: 'وضعیت کاتالوگ', value: <ErpBadge tone={product.isActive ? 'success' : 'neutral'}>{product.isActive ? 'فعال' : 'غیرفعال'}</ErpBadge> },
+      ]} />}
       backHref="/dashboard/sales/products"
       feedback={getSalesErrorSummary(fieldErrors)
         ? { kind: 'error', title: getSalesErrorSummary(fieldErrors) }
@@ -218,32 +224,12 @@ const ProductDetailPage: React.FC = () => {
           action={{ label: 'دریافت دوباره', onClick: fetchProduct }}
         />
       )}
-      <SalesAuthoringSection title="مشخصات و قیمت‌گذاری محصول">
+      <SalesAuthoringSection title="مشخصات محصول">
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           {/* Product Information */}
           <ErpCard className="min-w-0 p-5 lg:col-span-2">
             <div className="min-w-0 space-y-5">
-              <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-xl font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
-                  اطلاعات محصول
-                </h2>
-                <ErpPressable type="button"
-                  onClick={() => editing ? cancelEditing() : setEditing(true)}
-                  tone="primary"
-                  variant="solid"
-                  className="px-4 py-2"
-                >
-                  {editing ? 'لغو ویرایش' : 'ویرایش'}
-                </ErpPressable>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {/* Full Product Name */}
-                <ErpFieldView label="نام کامل محصول" value={<>{generateFullProductName(product)}</>} />
-
-                {/* Product Name Persian */}
-                <ErpFieldView label="نام فارسی" value={<>{product.namePersian}</>} />
-
+              <div className="grid gap-3 md:grid-cols-2">
                 {/* Product Name English */}
                 <ErpFieldView label="نام انگلیسی" value={<>{product.name}</>} />
 
@@ -304,23 +290,23 @@ const ProductDetailPage: React.FC = () => {
                       min={0}
                     />
                   </SalesAuthoringField>
-                ) : <ErpFieldView label="قیمت پایه (ریال)" value={formatPrice(product.basePrice)} />}
+                ) : null}
 
                 {/* Currency */}
                 <ErpFieldView label="واحد پول" value={<>{product.currency}</>} />
 
                 {editing ? <>
                   <SalesAuthoringField label="واحد فروش محصول آماده">
-                    <ErpSelect value={formData.preparedSalesUnit} onChange={event => setFormData({ ...formData,
-                      preparedSalesUnit: event.target.value as ProductEditValues['preparedSalesUnit'] })}>
+                    <ErpAdaptiveSelect label="واحد فروش محصول آماده" value={formData.preparedSalesUnit} onValueChange={value => setFormData({ ...formData,
+                      preparedSalesUnit: value as ProductEditValues['preparedSalesUnit'] })}>
                       <option value="count">عدد</option><option value="squareMeter">مترمربع</option><option value="ton">تن</option>
-                    </ErpSelect>
+                    </ErpAdaptiveSelect>
                   </SalesAuthoringField>
                   <SalesAuthoringField label="واحد فروش محصول حجمی">
-                    <ErpSelect value={formData.volumetricSalesUnit} onChange={event => setFormData({ ...formData,
-                      volumetricSalesUnit: event.target.value as ProductEditValues['volumetricSalesUnit'] })}>
+                    <ErpAdaptiveSelect label="واحد فروش محصول حجمی" value={formData.volumetricSalesUnit} onValueChange={value => setFormData({ ...formData,
+                      volumetricSalesUnit: value as ProductEditValues['volumetricSalesUnit'] })}>
                       <option value="count">عدد</option><option value="squareMeter">مترمربع</option><option value="ton">تن</option>
-                    </ErpSelect>
+                    </ErpAdaptiveSelect>
                   </SalesAuthoringField>
                 </> : <>
                   <ErpFieldView label="واحد فروش محصول آماده" value={{ count: 'عدد', squareMeter: 'مترمربع', ton: 'تن' }[product.preparedSalesUnit || 'count']} />
@@ -341,30 +327,25 @@ const ProductDetailPage: React.FC = () => {
               </div>
             </ErpCard>
 
-            {/* Status */}
-            <ErpCard className="p-5">
+            {editing && <ErpCard className="p-5">
               <h3 className="text-lg font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)] mb-4">
                 وضعیت
               </h3>
 
               <div className="space-y-4">
                 {/* Availability */}
-                {editing ? (
-                  <SalesAuthoringField label="وضعیت موجودی" error={fieldErrors.isAvailable}>
-                    <ErpSelect
+                <SalesAuthoringField label="وضعیت موجودی" error={fieldErrors.isAvailable}>
+                    <ErpAdaptiveSelect
+                      label="وضعیت موجودی"
                       value={formData.isAvailable.toString()}
-                      onChange={(e) => setFormData({ ...formData, isAvailable: e.target.value === 'true' })}
+                      onValueChange={value => setFormData({ ...formData, isAvailable: value === 'true' })}
                     >
                       <option value="true">موجود</option>
                       <option value="false">ناموجود</option>
-                    </ErpSelect>
+                    </ErpAdaptiveSelect>
                   </SalesAuthoringField>
-                ) : <ErpFieldView label="وضعیت موجودی" value={<ErpBadge tone={product.isAvailable ? 'success' : 'danger'}>{product.isAvailable ? 'موجود' : 'ناموجود'}</ErpBadge>} />}
-
-                {/* Active Status */}
-                <ErpFieldView label="وضعیت فعال" value={<ErpBadge tone={product.isActive ? 'success' : 'danger'}>{product.isActive ? 'فعال' : 'غیرفعال'}</ErpBadge>} />
               </div>
-            </ErpCard>
+            </ErpCard>}
 
             {/* Description */}
             <ErpCard className="p-5">
@@ -408,22 +389,9 @@ const ProductDetailPage: React.FC = () => {
             {/* Save Button */}
             {editing && (
               <div className="flex flex-col gap-3 sm:flex-row">
-                <ErpPressable type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  tone="primary"
-                  variant="solid"
-                  className="flex-1 px-6 py-3"
-                >
-                  {saving ? 'در حال ذخیره…' : 'ذخیره تغییرات'}
-                </ErpPressable>
-                <ErpPressable type="button"
-                  onClick={cancelEditing}
-                  variant="ghost"
-                  className="flex-1 px-6 py-3"
-                >
-                  لغو
-                </ErpPressable>
+                <ErpButton label={saving ? 'در حال ذخیره…' : 'ذخیره تغییرات'} onClick={handleSave}
+                  disabled={saving} tone="primary" variant="solid" />
+                <ErpButton label="لغو" onClick={cancelEditing} disabled={saving} variant="ghost" />
               </div>
             )}
           </div>

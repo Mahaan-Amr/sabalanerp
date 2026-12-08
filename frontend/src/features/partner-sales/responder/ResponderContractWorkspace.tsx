@@ -102,7 +102,7 @@ export function ResponderContractWorkspace({ contractId, inquiryId, queryPort, i
     if (Object.keys(validation).length || !jobs.length) { setErrors(Object.keys(validation).length ? validation : { selection: 'قیمت حداقل یک گروه را وارد کنید.' }); return; }
     setErrors({}); setFeedback(null); setReview(jobs);
   }
-  return <div className="mx-auto w-full max-w-5xl"><ErpPage title={contract?.label ?? 'استعلام های همکار'} eyebrow={contract?.customer} description={inquiries[0]?.partnerDisplayName}
+  return <ErpPage appearance="glass" title={contract?.label ?? 'استعلام های همکار'} description={[contract?.customer, inquiries[0]?.partnerDisplayName].filter(Boolean).join(' · ') || undefined}
     backHref="/dashboard/sales/partner-inquiries" actions={[{ label: 'به‌روزرسانی', variant: 'outline', disabled: locked || fresh.state === 'loading', onClick: () => void fresh.refresh() }]}>
     {resource.loading && !resource.view && <ErpLoading />}
     {resource.error && fresh.state === 'idle' && <ErpInlineState kind="error" title={resource.error} />}
@@ -140,7 +140,9 @@ export function ResponderContractWorkspace({ contractId, inquiryId, queryPort, i
         {row.noteOrReason && <p>{row.noteOrReason}</p>}
       </div>)}
     </ErpDisclosure>}
-    {editable.size > 0 && <ErpButton label="مرور و ثبت قیمت" disabled={locked || fresh.blocked || resource.loading || Boolean(resource.error)} onClick={prepare} />}
+    {editable.size > 0 && <div className="flex justify-end">
+      <ErpButton label="مرور و ثبت قیمت" variant="glass" disabled={locked || fresh.blocked || resource.loading || Boolean(resource.error)} onClick={prepare} />
+    </div>}
     <ErpSheet open={Boolean(review)} onClose={() => setReview(null)} title="مرور پاسخ قیمت" presentation="modal" pending={locked}
       footer={<ErpButton label="ثبت پاسخ‌ها" disabled={locked || resource.loading || Boolean(resource.error)} onClick={() => void send()} />}>
       {groups.filter(group => group.rows.some(row => review?.some(job => job.decisions.some(decision => decision.rowId === row.rowId)))).map(group => {
@@ -150,5 +152,5 @@ export function ResponderContractWorkspace({ contractId, inquiryId, queryPort, i
       })}
       {feedback?.kind === 'uncertain' && <CommandFeedbackView feedback={feedback} pending={pending} onRetry={() => void send(true)} onRefresh={() => void resource.refresh().catch(() => undefined)} />}
     </ErpSheet>
-  </ErpPage></div>;
+  </ErpPage>;
 }

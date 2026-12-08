@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ErpBadge, ErpCard, ErpEmptyState, ErpInlineState, ErpLoading, ErpSection, ErpSummaryGrid } from '@/components/erp';
+import { ErpBadge, ErpCard, ErpEmptyState, ErpInlineState, ErpListContent, ErpLoading, ErpSection, ErpSummaryGrid, type ErpColumn } from '@/components/erp';
 import { shipmentQuantityAPI } from '@/lib/api';
 import { formatShipmentQuantity, shipmentHealthPresentation, type ShipmentQuantityRow } from './shipmentQuantityPresentation';
 import { assertSuccessfulSalesResponse, getSalesOperationalErrorKind, getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
@@ -22,7 +22,34 @@ interface ProjectionResponse {
 
 const unitLabel = (unit: string) => ({ meter: 'متر طول', squareMeter: 'متر مربع', count: 'عدد', ton: 'تن' }[unit] || 'واحد ثبت‌شده');
 
-export function ShipmentQuantitySummary({ contractId, customerId }: { contractId?: string; customerId?: string }) {
+const quantityColumns: ErpColumn<ShipmentQuantityRow>[] = [
+  {
+    id: 'item',
+    header: 'قرارداد و ردیف',
+    priority: 'primary',
+    cell: row => <p className="font-semibold sds-text-primary">
+      <bdi>{row.contractNumber || '—'}</bdi> · {row.productName || 'محصول'}
+    </p>,
+  },
+  { id: 'unit', header: 'واحد', cell: row => unitLabel(row.unit) },
+  { id: 'contracted', header: 'قرارداد', cell: row => formatShipmentQuantity(row.quantities?.contracted) },
+  { id: 'reserved', header: 'رزروشده', cell: row => formatShipmentQuantity(row.quantities?.finalizedReserved) },
+  { id: 'dispatched', header: 'خارج‌شده', cell: row => formatShipmentQuantity(row.quantities?.physicallyDispatched) },
+  { id: 'available', header: 'قابل بارگیری', cell: row => formatShipmentQuantity(row.quantities?.availableToLoad) },
+  {
+    id: 'health',
+    header: 'سلامت',
+    cell: row => {
+      const health = shipmentHealthPresentation(row.health);
+      return <>
+        <ErpBadge tone={health.tone}>{health.label}</ErpBadge>
+        {row.healthReasons.length > 0 && <p className="sds-text-secondary mt-1 max-w-xs text-sm">{row.healthReasons.join('، ')}</p>}
+      </>;
+    },
+  },
+];
+
+export function ShipmentQuantitySummary({ contractId, customerId, compact = false }: { contractId?: string; customerId?: string; compact?: boolean }) {
   const [data, setData] = useState<ProjectionResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshError, setRefreshError] = useState('');
@@ -76,15 +103,8 @@ export function ShipmentQuantitySummary({ contractId, customerId }: { contractId
               ]} />
             </ErpCard>
           ))}
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-right text-sm">
-              <thead><tr className="border-b border-[var(--sds-border-default)] sds-text-muted"><th className="p-3">قرارداد و ردیف</th><th className="p-3">واحد</th><th className="p-3">قرارداد</th><th className="p-3">رزروشده</th><th className="p-3">خارج‌شده</th><th className="p-3">قابل بارگیری</th><th className="p-3">سلامت</th></tr></thead>
-              <tbody>{data.rows.map((row) => {
-                const health = shipmentHealthPresentation(row.health);
-                return <tr key={`${row.contractItemId}:${row.unit}`} className="border-b border-[var(--sds-border-subtle)]"><td className="p-3"><p className="font-medium">{row.contractNumber || '—'} · {row.productName || 'محصول'}</p></td><td className="p-3">{unitLabel(row.unit)}</td><td className="p-3">{formatShipmentQuantity(row.quantities?.contracted)}</td><td className="p-3">{formatShipmentQuantity(row.quantities?.finalizedReserved)}</td><td className="p-3">{formatShipmentQuantity(row.quantities?.physicallyDispatched)}</td><td className="p-3">{formatShipmentQuantity(row.quantities?.availableToLoad)}</td><td className="p-3"><ErpBadge tone={health.tone}>{health.label}</ErpBadge>{row.healthReasons.length > 0 && <p className="sds-text-muted mt-1 max-w-xs text-xs">{row.healthReasons.join('، ')}</p>}</td></tr>;
-              })}</tbody>
-            </table>
-          </div>
+          <ErpListContent rows={data.rows} rowKey={row => `${row.contractItemId}:${row.unit}`}
+            columns={quantityColumns} density="compact" mobileLayout={compact ? 'cards' : 'table'} />
         </div>
       )}
     </ErpSection>

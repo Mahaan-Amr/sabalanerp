@@ -33,11 +33,19 @@ for (const width of [1280, 390]) test(`recipient selection, failed-send retry an
     await reply(route, { phoneNumber: '09120000004' });
   });
   await page.goto(`/dashboard/sales/contracts/${id}`);
-  await page.getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true }).click();
+  const openResend = async () => {
+    const resend = page.getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true });
+    const direct = page.locator('main.sds-workspace > header').getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true });
+    await expect(direct.or(page.getByRole('button', { name: 'اقدامات بیشتر', exact: true })).first()).toBeVisible();
+    if (!await direct.isVisible()) await page.getByRole('button', { name: 'اقدامات بیشتر', exact: true }).click();
+    await resend.click();
+  };
+  await openResend();
   const dialog = page.getByRole('dialog', { name: 'ارسال دوباره کد تأیید', exact: true });
   const recipient = dialog.getByRole('combobox', { name: 'شماره گیرنده' });
-  await expect(recipient).toHaveValue('09120000002');
-  await recipient.selectOption('09120000004');
+  await expect(recipient).toContainText('09120000002');
+  await recipient.click();
+  await page.getByRole('option', { name: '09120000004', exact: true }).click();
   await expect(dialog).toContainText('گیرنده تغییر کرده است');
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(page, theme);
@@ -48,7 +56,7 @@ for (const width of [1280, 390]) test(`recipient selection, failed-send retry an
   await submit.click();
   await expect(dialog).toContainText('ارسال پیامک تایید انجام نشد');
   await expect(page.getByText('پیامک با موفقیت ارسال شد ✨', { exact: true })).toHaveCount(0);
-  await expect(recipient).toHaveValue('09120000004');
+  await expect(recipient).toContainText('09120000004');
   await submit.click();
   await expect.poll(() => attempts).toBe(2);
   await expect(submit).toBeDisabled();
@@ -63,8 +71,9 @@ for (const width of [1280, 390]) test(`recipient selection, failed-send retry an
   expect(box!.y + box!.height).toBeLessThanOrEqual(900);
   await page.waitForTimeout(2_000);
   await expect(success).toBeVisible();
-  await page.getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true }).click();
-  await recipient.selectOption('09120000004');
+  await openResend();
+  await recipient.click();
+  await page.getByRole('option', { name: '09120000004', exact: true }).click();
   await submit.click();
   await expect.poll(() => attempts).toBe(3);
   const renewedAt = Date.now();
@@ -76,7 +85,7 @@ for (const width of [1280, 390]) test(`recipient selection, failed-send retry an
   expect(Date.now() - renewedAt).toBeGreaterThanOrEqual(3_800);
   expect(Date.now() - renewedAt).toBeLessThan(5_000);
   numbers = [];
-  await page.getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true }).click();
+  await openResend();
   await expect(dialog).toContainText('موبایل فعال و معتبر ثبت نشده است');
   await expect(submit).toBeDisabled();
 });

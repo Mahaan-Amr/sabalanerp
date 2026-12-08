@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PartnerManagementWorkspaceViewV2Schema, partnerError } from '@sabalanerp/partner-sales-contracts';
 import type { PartnerCommandPort, PartnerManagementCommandV2Port, PartnerQueryV2Port } from '@sabalanerp/partner-sales-contracts';
-import { ErpButton, ErpField, ErpInlineState, ErpLoading, ErpSelect, ErpWorkspacePage, ErpSegmentedControl, ErpInput } from '@/components/erp';
+import { ErpButton, ErpField, ErpInlineState, ErpLoading, ErpAdaptiveSelect, ErpPage, ErpSegmentedControl, ErpInput } from '@/components/erp';
 import { actionPresentation } from './availability';
 import { PartnerCommandSession, type CommandFeedback } from './commandSession';
 import { CommandFeedbackView } from './CommandFeedbackView';
@@ -105,27 +105,28 @@ export function ManagementWorkspace({ queryPort, commandPort, managementPort }: 
       : choice?.action === 'CUSTOMER_TRANSFER_DECIDE' ? 'فقط مالکیت جاری مشتری تعیین می‌شود؛ تاریخچه، مسئولیت پروژه و اعتبار فروش تغییر نمی‌کند.'
         : choice?.action === 'RESPONDER_REASSIGN' ? 'فقط ردیف‌های منتظر پاسخ واگذار می‌شوند؛ سابقه تصمیم‌های قبلی تغییر نمی‌کند.'
           : 'این تصمیم با هویت شما و دلیل ثبت می‌شود. سامانه پیش از ثبت، مجوز و شرایط جاری را دوباره بررسی می‌کند.';
-  return <ErpWorkspacePage title="مدیریت همکاران">
-    <ErpSegmentedControl value={section} onChange={value => { setSection(value); setChoice(null); setSearch(''); setTransferId(undefined); }}
+  return <ErpPage appearance="glass" title="مدیریت همکاران" backHref="/dashboard/sales"
+    actions={[{ label: 'تازه‌سازی', variant: 'outline', disabled: locked || resource.loading, onClick: () => void refreshDecision() }]}>
+    <ErpSegmentedControl appearance="toolbar" value={section} onChange={value => { setSection(value); setChoice(null); setSearch(''); setTransferId(undefined); }}
       options={([{ value: 'PROFILES' as const, label: 'فروشندگان همکار', disabled: locked }, { value: 'TRANSFERS' as const, label: 'درخواست‌های انتقال مشتری', disabled: locked }]).filter(option => !resource.view?.availableSections || resource.view.availableSections.includes(option.value))} />
-    <div className="flex flex-wrap gap-3">
-      <ErpField label="جست‌وجو"><ErpInput value={search} onChange={event => { setSearch(event.target.value); setTransferId(undefined); }} /></ErpField>
+    <div className="grid items-end gap-3 sm:grid-cols-2">
+      <ErpField label="جست‌وجو"><ErpInput type="search" value={search} onChange={event => { setSearch(event.target.value); setTransferId(undefined); }} /></ErpField>
       {section === 'PROFILES' ? <ErpSegmentedControl value={history ? 'HISTORY' : 'CURRENT'} onChange={value => setHistory(value === 'HISTORY')}
         options={[{ value: 'CURRENT', label: 'همکاری‌های جاری' }, { value: 'HISTORY', label: 'سوابق' }]} />
-        : <ErpField label="وضعیت درخواست"><ErpSelect value={transferStatus} onChange={event => { setTransferStatus(event.target.value as typeof transferStatus); setTransferId(undefined); }}>
+        : <ErpField label="وضعیت درخواست"><ErpAdaptiveSelect label="وضعیت درخواست" value={transferStatus} onValueChange={value => { setTransferStatus(value as typeof transferStatus); setTransferId(undefined); }}>
           <option value="PENDING">در انتظار بررسی</option><option value="APPROVED">تأییدشده</option><option value="REJECTED">ردشده</option><option value="CANCELLED">لغوشده</option>
-        </ErpSelect></ErpField>}
+        </ErpAdaptiveSelect></ErpField>}
     </div>
     {resource.loading && !resource.view && <ErpLoading />}
     {resource.error && <ErpInlineState kind="error" className="flex-col items-start" title={resource.error}
       action={{ label: 'دریافت وضعیت تازه', disabled: locked || resource.loading, onClick: () => void refreshDecision() }} />}
     {!choice && <CommandFeedbackView feedback={feedback} pending={pending} onRetry={() => void submit('', true)} onRefresh={() => void refreshDecision()} />}
     {resource.view && <>
-      <div className="flex flex-wrap justify-end gap-2"><ErpButton label="تازه‌سازی" variant="outline" disabled={locked || resource.loading} onClick={() => void refreshDecision()} />
+      <ManagementView view={resource.view} now={now} disabled={locked || resource.loading || Boolean(resource.error)} onChoose={choose} />
+      {(resource.canGoBack || resource.view.nextCursor) && <div className="flex flex-wrap justify-end gap-2">
         {resource.canGoBack && <ErpButton label="صفحه قبل" disabled={locked || resource.loading || Boolean(choice)} onClick={resource.back} />}
         {resource.view.nextCursor && <ErpButton label="صفحه بعد" disabled={locked || resource.loading || Boolean(choice)} onClick={() => resource.next(resource.view!.nextCursor!)} />}
-      </div>
-      <ManagementView view={resource.view} now={now} disabled={locked || resource.loading || Boolean(resource.error)} onChoose={choose} />
+      </div>}
     </>}
     {choice && <PartnerDecision key={`${choice.action}:${choice.profile?.profile.profileId || choice.transfer?.transferId || 'create'}:${choice.outcome || ''}`}
       title={choice.action === 'IDENTITY_VERIFY' && choice.profile?.identityRevision ? 'ثبت نسخه جدید هویت' : actionLabels[choice.action] || 'ثبت تصمیم'} consequence={consequence} open pending={locked} danger={choice.action === 'PROFILE_TERMINATE'}
@@ -133,24 +134,24 @@ export function ManagementWorkspace({ queryPort, commandPort, managementPort }: 
       feedback={<CommandFeedbackView feedback={feedback} pending={pending} onRetry={() => void submit('', true)} onRefresh={() => void refreshDecision()} />}>
       {availability?.reason && <ErpInlineState kind="permission" title={availability.reason} />}
       {options && <ErpField label={choice.action === 'PROFILE_CREATE' ? 'هویت تأییدشده' : 'گزینه جدید'} required error={fieldError}>
-        <ErpSelect value={option} disabled={locked || mustReview} onChange={event => setOption(event.target.value)}>
+        <ErpAdaptiveSelect label={choice.action === 'PROFILE_CREATE' ? 'هویت تأییدشده' : 'گزینه جدید'} value={option} disabled={locked || mustReview} onValueChange={setOption}>
           <option value="">انتخاب کنید</option>{options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </ErpSelect>
+        </ErpAdaptiveSelect>
       </ErpField>}
       {choice.action === 'IDENTITY_VERIFY' && choice.profile?.identityRevision && option && <ErpInlineState kind="empty"
         title={`تغییرات نسخه جدید: ${choice.profile.identityRevision.options.find(item => item.id === option)?.changes.join('؛ ') || '—'}`} />}
       {choice.action === 'RESPONDER_REASSIGN' && <ErpField label="استعلام منتظر پاسخ" required error={fieldError}>
-        <ErpSelect value={inquiryId} disabled={locked || mustReview} onChange={event => setInquiryId(event.target.value)}><option value="">انتخاب کنید</option>
+        <ErpAdaptiveSelect label="استعلام منتظر پاسخ" value={inquiryId} disabled={locked || mustReview} onValueChange={setInquiryId}><option value="">انتخاب کنید</option>
           {inquiryOptions.map(item => <option key={item.inquiryId} value={item.inquiryId} disabled={!actionPresentation(item.actions, 'RESPONDER_REASSIGN', now)?.enabled}>{item.label}</option>)}
-        </ErpSelect>
+        </ErpAdaptiveSelect>
       </ErpField>}
       {choice.action === 'PROFILE_CONVERSION_MANAGE' && choice.profile?.conversion && <ErpField label="تصمیم تبدیل" required>
-        <ErpSelect value={conversion} disabled={locked || mustReview} onChange={event => setConversion(event.target.value as typeof conversion)}>
+        <ErpAdaptiveSelect label="تصمیم تبدیل" value={conversion} disabled={locked || mustReview} onValueChange={value => setConversion(value as typeof conversion)}>
           {!choice.profile.conversion.started && <option value="START">آغاز بررسی تبدیل</option>}
           {choice.profile.conversion.started && <option value="RESOLVE" disabled={!choice.profile.conversion.dispositionEvidenceIds.length}>ثبت تعیین تکلیف کارهای داخلی</option>}
           {choice.profile.conversion.started && !choice.profile.conversion.irreversible && <option value="ABANDON">انصراف از تبدیل</option>}
-        </ErpSelect>
+        </ErpAdaptiveSelect>
       </ErpField>}
     </PartnerDecision>}
-  </ErpWorkspacePage>;
+  </ErpPage>;
 }

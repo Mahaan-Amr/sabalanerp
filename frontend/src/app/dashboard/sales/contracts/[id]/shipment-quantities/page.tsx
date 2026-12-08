@@ -8,12 +8,11 @@ export default function ContractShipmentQuantitiesPage() {
   const contractId = useParams().id as string;
   return (
     <ErpPage
-      eyebrow="فروش"
+      appearance="glass"
       title="وضعیت ارسال قرارداد"
-      description="تفکیک رزرو بارگیری از خروج فیزیکی برای هر ردیف پایدار قرارداد"
       backHref={`/dashboard/sales/contracts/${contractId}`}
     >
-      <ShipmentQuantitySummary contractId={contractId} />
+      <ShipmentQuantitySummary contractId={contractId} compact />
     </ErpPage>
   );
 }

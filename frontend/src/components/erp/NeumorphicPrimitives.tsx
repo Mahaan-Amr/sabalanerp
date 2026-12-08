@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ErpPressable } from "./index";
 import { usePathname } from "next/navigation";
+import { motion, useReducedMotion } from "framer-motion";
 import React, {
   forwardRef,
   useEffect,
@@ -17,6 +18,8 @@ import React, {
 import { createPortal } from "react-dom";
 import { FaChevronLeft } from "react-icons/fa";
 import type { ErpTone } from "./index";
+import { useErpComplementWarnings, useErpGlassMaterial } from "./ErpPresentation";
+import { ErpDropdownOptics } from "./ErpDropdownOptics";
 
 type IconType = ComponentType<{ className?: string }>;
 
@@ -79,6 +82,8 @@ export function ErpNeumorphicDialog({
   children: ReactNode;
   className?: string;
 }) {
+  const complementWarnings = useErpComplementWarnings();
+  const glass = useErpGlassMaterial();
   const [mounted, setMounted] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -133,12 +138,17 @@ export function ErpNeumorphicDialog({
   if (!mounted) return null;
   const dialog = (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-[var(--sds-surface-overlay)] p-3"
+      data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
+      className={cx(
+        "fixed inset-0 z-[80] flex items-center justify-center p-3",
+        glass ? "sds-focused-dialog-overlay" : "bg-[var(--sds-surface-overlay)]",
+      )}
       role="presentation"
     >
       <div
         ref={dialogRef}
         role="dialog"
+        data-erp-material={glass ? 'glass' : undefined}
         aria-modal="true"
         aria-labelledby={labelledBy}
         tabIndex={-1}
@@ -521,16 +531,26 @@ export interface ErpMobileNavigationItem {
 export function ErpMobileBottomNavigation({
   items,
   ariaLabel,
+  variant = "labeled",
 }: {
   items: ErpMobileNavigationItem[];
   ariaLabel: string;
+  variant?: "labeled" | "compact";
 }) {
   const pathname = usePathname();
+  const indicatorId = useId();
+  const reducedMotion = useReducedMotion();
+  const compact = variant === "compact";
   return (
     <nav
       aria-label={ariaLabel}
-      className="sds-neumorphic-bottom-nav sds-neumorphic-scope fixed inset-x-3 bottom-[max(.75rem,env(safe-area-inset-bottom))] z-30 grid grid-cols-5 p-1.5 lg:hidden"
+      data-erp-material="glass"
+      className={cx(
+        "sds-mobile-nav-glass fixed bottom-[max(.75rem,env(safe-area-inset-bottom))] z-30 grid lg:hidden",
+        compact ? "sds-mobile-nav-compact" : "inset-x-3 grid-cols-5 p-1.5",
+      )}
     >
+      <span className="sds-mobile-nav-surface" aria-hidden="true"><ErpDropdownOptics /></span>
       {items.map((item) => {
         const Icon = item.icon;
         const activePath = item.activePath ?? item.href;
@@ -542,15 +562,21 @@ export function ErpMobileBottomNavigation({
             key={item.id}
             href={item.href}
             aria-current={active ? "page" : undefined}
-            className={cx(
-              "flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-1 text-xs font-bold outline-none focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)]",
-              active
-                ? "bg-[var(--sds-accent-soft)] text-[var(--sds-text-primary)] shadow-[var(--sds-neu-shadow-inset)]"
-                : "text-[var(--sds-text-secondary)] hover:text-[var(--sds-accent)]",
-            )}
+            aria-label={compact ? item.label : undefined}
+            title={compact ? item.label : undefined}
+            className={compact ? undefined : "flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 px-1 text-xs font-bold"}
           >
-            <Icon className="h-6 w-6" />
-            <span className="max-w-full truncate">{item.label}</span>
+            {active && (
+              <motion.span
+                aria-hidden="true"
+                className="sds-mobile-nav-indicator"
+                layoutId={reducedMotion ? undefined : indicatorId}
+                initial={false}
+                transition={{ layout: { duration: reducedMotion ? 0 : .22, ease: [0.22, 1, 0.36, 1] } }}
+              />
+            )}
+            <Icon aria-hidden="true" className={compact ? "h-5 w-5" : "h-6 w-6"} />
+            {!compact && <span className="max-w-full truncate">{item.label}</span>}
           </Link>
         );
       })}

@@ -52,11 +52,11 @@ const historyCopy: Record<string, string> = {
   CORRECTION_REQUESTED: 'درخواست اصلاح', VOID_REQUESTED: 'درخواست ابطال',
 };
 
-export function PartnerCaseDetail({ view, actions, customerOutput, history, commercial, children }: { view: PartnerCaseView; actions: PartnerCaseActions;
-  customerOutput?: CustomerContractOutput; history?: PartnerCaseRuntimeRow['history']; commercial?: PartnerCommercialState; children?: React.ReactNode }) {
+export function PartnerCaseDetail({ view, actions, customerOutput, history, commercial, appearance, children }: { view: PartnerCaseView; actions: PartnerCaseActions;
+  customerOutput?: CustomerContractOutput; history?: PartnerCaseRuntimeRow['history']; commercial?: PartnerCommercialState; appearance?: 'glass'; children?: React.ReactNode }) {
   const status = commercial ? { label: partnerCommercialLabels[commercial.status], tone: (commercial.status === 'FINAL' ? 'success' : 'neutral') as ErpTone } : stateCopy[view.state];
   const pageActions = partnerCasePageActions(actions);
-  return <ErpPage eyebrow="پرونده فروش همکار" title={`${view.customerContractNumber ? 'شماره قرارداد' : 'کد پیگیری'} ${partnerCustomerContractLabel(view.caseNumber, view.customerContractNumber, view.trackingNumber)}`} description={`کد پیگیری: ${partnerTrackingCode(view.caseNumber, view.trackingNumber)}`}
+  return <ErpPage appearance={appearance} eyebrow="پرونده فروش همکار" title={`${view.customerContractNumber ? 'شماره قرارداد' : 'کد پیگیری'} ${partnerCustomerContractLabel(view.caseNumber, view.customerContractNumber, view.trackingNumber)}`} description={`کد پیگیری: ${partnerTrackingCode(view.caseNumber, view.trackingNumber)}`}
     backHref="/dashboard/sales/contracts" actions={pageActions} metrics={partnerCaseMetrics(view, status)}><PartnerCaseDetailContent
       view={view} actions={actions} customerOutput={customerOutput} history={history} commercial={commercial} />{children}
   </ErpPage>;

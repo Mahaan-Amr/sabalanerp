@@ -130,7 +130,7 @@ test('product creation keeps all seven prerequisites while using the Sales step 
   await expect(progress).toBeVisible();
   for (let index = 0; index < master.length; index++) {
     await setViewportAndZoom(page, { width: 320, height: 568 });
-    await expect(progress).toContainText(`مرحله ${(index + 1).toLocaleString('fa-IR')} از ۷`);
+    await expect(progress).toContainText(`مرحلهٔ ${(index + 1).toLocaleString('fa-IR')} از ۷`);
     await page.getByRole('button', { name: new RegExp(`نمونه ${master[index]}`) }).click();
     await assertNoHorizontalOverflow(page);
     if (index < 6) await page.getByRole('button', { name: 'مرحله بعد', exact: true }).click();
@@ -145,7 +145,8 @@ test('product creation keeps all seven prerequisites while using the Sales step 
 
 test('shared product detail and editing retain rial prices and sales units on compact phones', async ({ page }) => {
   await page.goto(`/dashboard/sales/products/${sample.id}`);
-  await expect(page.getByRole('heading', { name: 'جزئیات محصول', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'محصول نمونه', exact: true })).toBeVisible();
+  await expect(page.getByText('۸٬۵۰۰٬۰۰۰ ریال', { exact: true })).toBeVisible();
   await setViewportAndZoom(page, { width: 320, height: 568 });
   await page.getByRole('button', { name: 'ویرایش', exact: true }).click();
   await expect(page.getByText('قیمت پایه (ریال)', { exact: true })).toBeVisible();

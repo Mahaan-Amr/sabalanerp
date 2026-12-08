@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { Fragment } from 'react';
+import { salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { FaBoxOpen, FaBoxes, FaFileContract, FaListUl, FaSearch, FaSlidersH } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpField, ErpIconButton, ErpInlineState, ErpInput, ErpListPage, ErpSearchableSelect, ErpSheet,
+import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpField, ErpIconButton, ErpInlineState, ErpInput, ErpGlassDropdowns, ErpListPage, ErpSearchableSelect, ErpSheet,
   type ErpColumn, type ErpFilter } from '@/components/erp';
 import { contractLifecycleLabel, type ContractLifecyclePresentation } from '@/features/sales/contractLifecyclePresentation';
 import api from '@/lib/api';
@@ -103,13 +105,17 @@ const columns: ErpColumn<BuyerItem>[] = [
 export default function CustomerBuyerItemsPage({ partner = false }: { partner?: boolean }) {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
+  const salesContext = useSearchParams().get('workspace') === 'sales';
+  const Material = salesContext ? ErpGlassDropdowns : Fragment;
   const [data, setData] = useState<BuyerItems>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [filters, setFilters] = useState(emptyFilters);
   const [priceRange, setPriceRange] = useState<PriceRange | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const customerHref = `${partner ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers'}/${id}`;
+  const customerPath = `${partner ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers'}/${id}`;
+
+  const customerHref = salesContext ? salesCustomerHref(customerPath) : customerPath;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -175,7 +181,8 @@ export default function CustomerBuyerItemsPage({ partner = false }: { partner?: 
     { label: 'قرارداد مرتبط', shortLabel: 'قرارداد', value: new Set(filtered.map(row => row.contract.id)).size, icon: FaFileContract },
   ];
 
-  return <ErpListPage title="اقلام خریدار" description={data?.customerName} onBack={() => router.push(customerHref)}
+  return <Material><ErpListPage appearance={partner || salesContext ? 'glass' : undefined}
+    density={partner || salesContext ? 'compact' : undefined} title="اقلام خریدار" description={data?.customerName} onBack={() => router.push(customerHref)}
     rows={filtered} rowKey={row => row.id} columns={columns}
     isLoading={!data && !error}
     emptyState={error
@@ -227,5 +234,5 @@ export default function CustomerBuyerItemsPage({ partner = false }: { partner?: 
         </div>
       </ErpSheet>
     </div>}
-  </ErpListPage>;
+  </ErpListPage></Material>;
 }

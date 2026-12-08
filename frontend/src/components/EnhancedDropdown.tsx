@@ -4,12 +4,16 @@ import { ErpInput, ErpPressable, useErpOverlayPortalContainer, useErpPresentatio
 import React, { useState, useRef, useEffect, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { FaChevronDown, FaSearch, FaCheck } from 'react-icons/fa';
+import { useErpComplementWarnings, useErpGlassDropdowns } from '@/components/erp/ErpPresentation';
+import { ErpDropdownOptics } from '@/components/erp/ErpDropdownOptics';
+import { dropdownSearchThreshold, normalizeDropdownSearch } from '@/components/erp/dropdownSearch';
 
 export interface DropdownOption {
   value: string;
   label: string;
   disabled?: boolean;
   group?: string;
+  icon?: React.ComponentType<{ className?: string }>;
 }
 
 interface EnhancedDropdownProps {
@@ -32,6 +36,9 @@ interface EnhancedDropdownProps {
   loading?: boolean;
   onSearchChange?: (query: string) => void;
   filterLocally?: boolean;
+  triggerContext?: React.ReactNode;
+  triggerClassName?: string;
+  calendarOwned?: boolean;
 }
 
 export default function EnhancedDropdown({
@@ -45,7 +52,7 @@ export default function EnhancedDropdown({
   placeholder = 'انتخاب کنید',
   className = '',
   disabled = false,
-  searchable = false,
+  searchable: searchOverride,
   error,
   label,
   required = false,
@@ -53,10 +60,16 @@ export default function EnhancedDropdown({
   noOptionsText = 'گزینه‌ای پیدا نشد',
   loading = false,
   onSearchChange,
-  filterLocally = true
+  filterLocally = true,
+  triggerContext,
+  triggerClassName = '',
+  calendarOwned,
 }: EnhancedDropdownProps) {
   const overlayPortalContainer = useErpOverlayPortalContainer();
   const presentationScope = useErpPresentationScope();
+  const glass = useErpGlassDropdowns();
+  const searchable = searchOverride ?? (!!onSearchChange || options.filter(option => option.value !== '').length >= dropdownSearchThreshold);
+  const complementWarnings = useErpComplementWarnings();
   const [isOpen, setIsOpen] = useState(false);
   const listboxId = useId();
   const [searchTerm, setSearchTerm] = useState('');
@@ -80,9 +93,9 @@ export default function EnhancedDropdown({
       return options;
     }
 
-    const q = searchTerm.toLowerCase();
+    const q = normalizeDropdownSearch(searchTerm);
     return options.filter(
-      (option) => option.label.toLowerCase().includes(q) || option.value.toLowerCase().includes(q)
+      (option) => normalizeDropdownSearch(option.label).includes(q) || normalizeDropdownSearch(option.value).includes(q)
     );
   }, [filterLocally, options, searchTerm, searchable]);
 
@@ -117,29 +130,30 @@ export default function EnhancedDropdown({
     }
 
     const rect = dropdownRef.current.getBoundingClientRect();
-    const viewportHeight = window.innerHeight;
+    if (!rect.width || !rect.height) {
+      setIsOpen(false);
+      return;
+    }
+    const viewport = searchable ? window.visualViewport : undefined;
+    const viewportTop = viewport?.offsetTop ?? 0;
+    const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
     const viewportWidth = window.innerWidth;
     const dropdownWidth = rect.width;
     const searchHeight = searchable ? 68 : 0;
     const minOptionsHeight = 120;
     const requiredHeight = Math.min(maxHeight, searchHeight + minOptionsHeight);
 
-    const spaceBelow = viewportHeight - rect.bottom - 16;
-    const spaceAbove = rect.top - 16;
+    const spaceBelow = viewportBottom - rect.bottom - 16;
+    const spaceAbove = rect.top - viewportTop - 16;
     const openAbove = spaceBelow < requiredHeight && spaceAbove > spaceBelow;
 
     let top = openAbove ? rect.top - Math.min(maxHeight, spaceAbove) - 8 : rect.bottom + 8;
     let left = rect.left;
 
-    const availableHeight = Math.max(
-      searchHeight + minOptionsHeight,
-      Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow)
-    );
-    const optionsMaxHeight = Math.max(96, availableHeight - searchHeight);
+    const availableHeight = Math.max(0, Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow));
+    const optionsMaxHeight = Math.max(0, availableHeight - searchHeight);
 
-    if (top < 8) {
-      top = 8;
-    }
+    top = Math.max(top, viewportTop + 8);
 
     if (left + dropdownWidth > viewportWidth) {
       left = viewportWidth - dropdownWidth - 16;
@@ -185,21 +199,27 @@ export default function EnhancedDropdown({
     document.addEventListener('mousedown', handleClickOutside);
     window.addEventListener('resize', handleResize);
     window.addEventListener('scroll', handleScroll, true);
+    const viewport = searchable ? window.visualViewport : undefined;
+    viewport?.addEventListener('resize', handleResize);
+    viewport?.addEventListener('scroll', handleScroll);
 
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('scroll', handleScroll, true);
+      viewport?.removeEventListener('resize', handleResize);
+      viewport?.removeEventListener('scroll', handleScroll);
     };
   }, [isOpen, maxHeight, searchable]);
 
   useEffect(() => {
-    if (isOpen && searchable && searchRef.current) {
-      setTimeout(() => searchRef.current?.focus(), 50);
-    }
+    if (!isOpen || !searchable) return;
+    const timer = window.setTimeout(() => searchRef.current?.focus({ preventScroll: true }), 50);
+    return () => window.clearTimeout(timer);
   }, [isOpen, searchable]);
 
   const handleOptionSelect = (optionValue: string) => {
+    if (glass) dropdownRef.current?.focus({ preventScroll: true });
     onChange(optionValue);
     setIsOpen(false);
     setSearchTerm('');
@@ -243,6 +263,13 @@ export default function EnhancedDropdown({
     }
   };
 
+  const renderOptionLabel = ({ icon: Icon, label }: DropdownOption) => Icon ? (
+    <span className="flex min-w-0 items-center gap-2 text-start">
+      <span aria-hidden="true"><Icon className="size-4 shrink-0" /></span>
+      <span className="break-words">{label}</span>
+    </span>
+  ) : <span>{label}</span>;
+
   const renderOptions = () => {
     if (loading) {
       return (
@@ -261,7 +288,8 @@ export default function EnhancedDropdown({
       <div>
         {groupedOptions.ungrouped.map((option, index) => (
           <ErpPressable
-            key={option.value}
+              key={option.value}
+              id={`${listboxId}-option-${index}`}
             ref={(el) => {
               optionRefs.current[index] = el;
             }}
@@ -278,7 +306,7 @@ export default function EnhancedDropdown({
                 : 'sds-text-primary hover:bg-[var(--sds-surface-subtle)]'
             }`}
           >
-            <span>{option.label}</span>
+            {renderOptionLabel(option)}
             {value === option.value && <FaCheck className="text-[var(--sds-accent)] text-sm" />}
           </ErpPressable>
         ))}
@@ -297,6 +325,7 @@ export default function EnhancedDropdown({
               return (
                 <ErpPressable
                   key={option.value}
+                  id={`${listboxId}-option-${globalIndex}`}
                   ref={(el) => {
                     optionRefs.current[globalIndex] = el;
                   }}
@@ -313,7 +342,7 @@ export default function EnhancedDropdown({
                       : 'sds-text-primary hover:bg-[var(--sds-surface-subtle)]'
                   }`}
                 >
-                  <span>{option.label}</span>
+                  {renderOptionLabel(option)}
                   {value === option.value && <FaCheck className="text-[var(--sds-accent)] text-sm" />}
                 </ErpPressable>
               );
@@ -346,25 +375,34 @@ export default function EnhancedDropdown({
         <ErpPressable
           id={id}
           ref={dropdownRef}
+          data-erp-dropdown-trigger={glass ? 'glass' : undefined}
           className={`sds-field flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-3 pl-10 ${
             disabled
               ? 'cursor-not-allowed opacity-55'
               : 'hover:border-[var(--sds-accent)]'
           } ${error ? 'border-[var(--sds-danger)]' : ''} ${
             isOpen ? 'border-[var(--sds-accent)] ring-2 ring-[var(--sds-focus-ring)]' : ''
-          }`}
-          onClick={() => !disabled && setIsOpen((prev) => !prev)}
+          } ${triggerClassName}`}
+          onClick={() => {
+            if (isOpen) { setSearchTerm(''); setHighlightedIndex(-1); }
+            setIsOpen(!isOpen);
+          }}
           onKeyDown={handleKeyDown}
           disabled={disabled}
           role="combobox"
           aria-expanded={isOpen}
           aria-controls={listboxId}
+          aria-activedescendant={isOpen && highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined}
           aria-haspopup="listbox"
           aria-describedby={ariaDescribedBy}
           aria-invalid={ariaInvalid}
+          aria-required={required || undefined}
           aria-label={ariaLabel || label || placeholder}
         >
-          <div className="flex items-center space-x-2 space-x-reverse flex-1 min-w-0">
+          <div className={triggerContext
+            ? 'grid min-w-0 flex-1 gap-0.5 py-1 text-start'
+            : 'flex min-w-0 flex-1 items-center'}>
+            {triggerContext && <span className="sds-text-secondary text-xs">{triggerContext}</span>}
             <span className={`truncate ${displayValue ? 'sds-text-primary ' : 'sds-text-muted '}`}>
               {displayValue || placeholder}
             </span>
@@ -386,10 +424,14 @@ export default function EnhancedDropdown({
             ref={portalRef}
             data-erp-overlay-root
             data-erp-presentation={presentationScope}
+            data-erp-dropdown-material={glass ? 'glass' : undefined}
+            data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
+            data-persian-calendar-owned-overlay={calendarOwned ? 'true' : undefined}
             onKeyDown={handleKeyDown}
             id={listboxId}
             role="listbox"
-            className={`enhanced-dropdown-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border border-[var(--sds-border-default)] bg-[var(--sds-surface-panel)] p-1 shadow-[var(--sds-shadow-raised)] ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
+            aria-label={ariaLabel || label || placeholder}
+            className={`enhanced-dropdown-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border p-1 ${glass ? '' : 'border-[var(--sds-border-default)] bg-[var(--sds-dropdown-surface)] shadow-[var(--sds-shadow-raised)]'} ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
             style={{
               top: `${portalPosition.top}px`,
               left: `${portalPosition.left}px`,
@@ -398,15 +440,16 @@ export default function EnhancedDropdown({
               transform: 'none'
             }}
           >
+            {glass && <ErpDropdownOptics />}
             {searchable && (
-              <div className="border-b border-[var(--sds-border-subtle)] p-2">
+              <div className="sds-dropdown-search border-b p-2">
                 <div className="relative">
                   <FaSearch className="absolute right-3 top-1/2 -translate-y-1/2 text-sm sds-text-muted" />
                   <ErpInput
                     ref={searchRef}
                     type="text"
                     value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
+                    onChange={(e) => { setSearchTerm(e.target.value); setHighlightedIndex(-1); }}
                     placeholder="جستجو..."
                     aria-label="جستجوی گزینه‌ها"
                     className="pr-10"

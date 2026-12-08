@@ -297,12 +297,17 @@ async function main() {
       assert.equal(baselines.length, 1, 'concurrent and repeated approval records exactly one baseline');
       const [baseline] = baselines;
       assert.equal(baseline.quantity.toString(), '2', 'the base comes from the contract row even when the delivery plans total less');
+      await promisify(execFile)(process.execPath, ['backend/node_modules/tsx/dist/cli.mjs',
+        'backend/src/services/__tests__/partnerFinalizationHttpProbe.ts'], {
+        timeout: process.env.PARTNER_TEST_AREA_BROWSER === '1' ? 75_000 : 40_000, env: { ...process.env,
+        PARTNER_TEST_EXISTING_LOADING_ID: loadingId, PARTNER_TEST_ACTOR_ID: adminId,
+        PARTNER_TEST_ACCOUNTANT_ID: accountantId, PARTNER_TEST_OWNER: JSON.stringify(expected) } });
       const reservedAt = new Date();
       const reservation = { id: 'fully-reserved-partner-row', sourceKind: 'PARTNER_CASE' as const,
         contractId: null, contractItemId: null, partnerCaseId: sale.id, partnerLineageId: baseline.partnerLineageId!,
         partnerCaseRevision: expected.revision, partnerIntegrityHash: expected.integrityHash,
         productRowId: baseline.productRowId, unit: baseline.unit, kind: 'ALLOCATION_FINALIZED' as const,
-        quantity: '2.000', effectiveAt: reservedAt.toISOString(), recordedAt: reservedAt.toISOString(),
+        quantity: '1.700', effectiveAt: reservedAt.toISOString(), recordedAt: reservedAt.toISOString(),
         sourceType: 'PARTNER_LOGISTICS_ALLOCATION_REVISION', sourceId: 'fully-reserved-partner-row', sourceVersion: 1,
         integrityHash: '', metadata: {} };
       await prisma.shipmentQuantityEvidence.create({ data: { ...reservation, effectiveAt: reservedAt, recordedAt: reservedAt,

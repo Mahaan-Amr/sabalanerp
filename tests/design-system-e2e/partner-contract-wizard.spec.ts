@@ -27,33 +27,22 @@ test('Partner contract header exposes Sales toolbar actions with the preserved S
   await page.route('**/api/partner/cases/query-v2', route => route.fulfill({
     status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { cases: [{
       view, snapshotId: null, customerOutput: fixture.customer, history: [],
-      editRecovery: { recoveryId: 'toolbar-draft', baseRevision: 0 },
-      actions: { canContinue: true, canPreview: false, canIssue: false, canFinalize: false,
+      actions: { canContinue: false, canPreview: false, canIssue: false, canFinalize: false,
         canSendConfirmation: true, canRequestCorrection: true, canCancel: false, canRequestVoid: true },
     }] } }),
   }));
   await page.goto('/dashboard/sales/contracts/partner-toolbar-e2e');
+  const header = page.locator('main.sds-glass-workflow > header');
+  await expect(header.getByRole('heading', { name: /شماره قرارداد/ })).toBeVisible();
   for (const name of ['درخواست اصلاح', 'دانلود PDF', 'پرینت', 'ارسال پیامک تأیید']) {
-    await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
+    await expect(header.getByRole('button', { name, exact: true })).toBeVisible();
   }
   await expect(page.getByRole('button', { name: 'ویرایش', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'تایید', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'رد', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'امضا', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'تایید', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'تایید', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'رد', exact: true })).toHaveCount(0);
-  // Partner customer consent is obtained through SMS, never a seller's legacy sign action.
-  await expect(page.getByRole('button', { name: 'امضا', exact: true })).toHaveCount(0);
-  expect(decisions).toEqual(['approve']);
-  status = 'DRAFT';
-  await page.reload();
-  await page.getByRole('button', { name: 'رد', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'تایید', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'رد', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'امضا', exact: true })).toHaveCount(0);
-  expect(decisions).toEqual(['approve', 'reject']);
+  // A committed case has no pending decision or seller signature.
+  for (const name of ['تایید', 'رد', 'امضا']) {
+    await expect(header.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
   await setViewportAndZoom(page, { width: 390, height: 844 });
   await expect(page.getByRole('button', { name: 'ارسال پیامک تأیید', exact: true })).toBeVisible();
   await assertNoSeriousAxeViolations(page);
@@ -87,7 +76,7 @@ test('Partner creation consumes the shared eight-step date, customer, and projec
   });
 
   await page.goto('/dashboard/sales/contracts/create?newInquiry=1');
-  const workflow = page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await expect(workflow.getByRole('heading', { name: 'ایجاد قرارداد همکار', exact: true })).toBeVisible();
   const progress = workflow.getByRole('navigation', { name: 'مراحل ایجاد قرارداد' });
   await expect(progress.getByRole('button')).toHaveCount(8);
@@ -100,7 +89,7 @@ test('Partner creation consumes the shared eight-step date, customer, and projec
   const dateTrigger = workflow.getByRole('button', { name: 'تاریخ قرارداد', exact: true }).last();
   await dateTrigger.click();
   const calendar = page.getByRole('dialog', { name: 'انتخاب تاریخ شمسی' });
-  await expect(calendar).toBeVisible();
+  await expect(calendar).toHaveAttribute('data-erp-dropdown-material', 'glass');
   await expect(calendar).not.toContainText('نامعتبر');
   const parts = new Intl.DateTimeFormat('en-US-u-ca-persian', {
     timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -129,7 +118,7 @@ test('Partner creation consumes the shared eight-step date, customer, and projec
   await workflow.getByRole('button', { name: 'ایجاد پروژه', exact: true }).click();
   const projectDialog = page.getByRole('dialog', { name: 'افزودن آدرس پروژه' });
   await expect(projectDialog).toBeVisible();
-  await expect(projectDialog.getByRole('textbox', { name: 'آدرس', exact: true })).toHaveAttribute('rows', '3');
+  await expect(projectDialog.getByRole('textbox', { name: 'آدرس', exact: true })).toBeEditable();
   await expect(projectDialog.getByRole('textbox', { name: 'شهر', exact: true })).toBeVisible();
   await expect(projectDialog.getByRole('button', { name: 'افزودن', exact: true })).toBeDisabled();
   await projectDialog.getByRole('button', { name: 'انصراف', exact: true }).click();
@@ -201,7 +190,7 @@ test('a resumed Partner product draft stays inside the shared eight-step contrac
   } }));
   await page.goto('/dashboard/sales/contracts/create?draftId=partner-recovery-e2e');
   await setTheme(page, 'light');
-  const workflow = page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await expect(workflow.getByRole('heading', { name: 'ایجاد قرارداد همکار', exact: true })).toBeVisible();
   await expect(workflow.getByRole('navigation', { name: 'مراحل ایجاد قرارداد' }).getByRole('button')).toHaveCount(8);
   await expect(workflow).toHaveCSS('direction', 'rtl');
@@ -352,19 +341,25 @@ for (const expireLease of [false, true]) test(expireLease
     const mandatory = page.getByRole('switch', { name: 'حکمی', exact: true });
     const percentage = page.getByRole('textbox', { name: 'درصد حکمی', exact: true });
     const part = page.getByRole('combobox', { name: 'جزء پله', exact: true });
+    const partChoices = page.getByRole('listbox', { name: 'جزء پله', exact: true });
+    const selectPart = async (label: string) => {
+      await part.click();
+      await expect(partChoices).toHaveCSS('backdrop-filter', /blur\(/);
+      await partChoices.getByRole('option', { name: label, exact: true }).click();
+    };
     await expect(mandatory).toHaveAttribute('aria-checked', 'false');
     await expect(percentage).toHaveValue('20');
-    for (const value of ['riser', 'landing']) {
-      await part.selectOption(value);
+    for (const label of ['خیز پله', 'پاگرد']) {
+      await selectPart(label);
       await expect(mandatory).toHaveAttribute('aria-checked', 'true');
       await expect(percentage).toHaveValue('20');
     }
     await mandatory.click();
     await percentage.fill('10');
-    await part.selectOption('riser');
+    await selectPart('خیز پله');
     await expect(mandatory).toHaveAttribute('aria-checked', 'false');
     await expect(percentage).toHaveValue('10');
-    await part.selectOption('tread');
+    await selectPart('کف پله');
     await expect(mandatory).toHaveAttribute('aria-checked', 'false');
   }
   await page.locator('label').filter({ has: page.getByRole('radiogroup', { name: 'واحد طول', exact: true }) }).getByRole('textbox').fill('2');

@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ErpNeumorphicCard, ErpNeumorphicWorkflowLayout } from '@/components/erp';
+import { ErpCard, ErpGlassWorkflowProgress, ErpNeumorphicCard, ErpNeumorphicWorkflowLayout } from '@/components/erp';
 import { WizardNavigation } from './WizardNavigation';
 import { WizardProgressBar, type WizardStep } from './WizardProgressBar';
 
@@ -16,7 +16,9 @@ export interface ContractWizardFrameProps {
   notices?: React.ReactNode;
   afterNavigation?: React.ReactNode;
   clickableSteps?: boolean;
+  progressLabel?: string;
   onStepClick?: (step: number) => void;
+  appearance?: 'default' | 'glass';
   children: React.ReactNode;
 }
 
@@ -32,28 +34,45 @@ export function ContractWizardStage({
   navigation,
   notices,
   clickableSteps = false,
+  progressLabel,
   onStepClick,
+  appearance = 'default',
   children,
 }: ContractWizardStageProps) {
   const nextStep = steps[steps.findIndex(step => step.id === currentStep) + 1];
+  const glass = appearance === 'glass';
+  const actions = <WizardNavigation
+    {...navigation}
+    inline={glass}
+    labels={{ ...navigation.labels, next: navigation.labels?.next ?? (nextStep ? `ادامه: ${nextStep.title}` : undefined) }}
+    currentStep={navigationStep}
+    totalSteps={steps.length}
+  />;
   return (
     <>
-      <WizardProgressBar
+      {glass ? <ErpGlassWorkflowProgress
+        currentStep={currentStep}
+        steps={steps.map(step => ({ id: step.id, label: step.title, icon: step.icon }))}
+        ariaLabel={progressLabel ?? 'مراحل ایجاد قرارداد'}
+        disabled={!clickableSteps}
+        onStepClick={step => onStepClick?.(step)}
+      /> : <WizardProgressBar
         currentStep={currentStep}
         steps={steps}
+        ariaLabel={progressLabel}
         clickable={clickableSteps}
         onStepClick={onStepClick}
-      />
+      />}
       {notices}
-      <ErpNeumorphicCard className="step-content-card relative z-0 mb-6 p-4 sm:mb-8 sm:p-6 lg:p-8">
-        {children}
-      </ErpNeumorphicCard>
-      <WizardNavigation
-        {...navigation}
-        labels={{ ...navigation.labels, next: navigation.labels?.next ?? (nextStep ? `ادامه: ${nextStep.title}` : undefined) }}
-        currentStep={navigationStep}
-        totalSteps={steps.length}
-      />
+      {glass ? <ErpCard className="step-content-card min-w-0">
+        <div className="min-w-0 p-4 sm:p-5">{children}</div>
+        {actions}
+      </ErpCard> : <>
+        <ErpNeumorphicCard className="step-content-card relative z-0 mb-6 p-4 sm:mb-8 sm:p-6 lg:p-8">
+          {children}
+        </ErpNeumorphicCard>
+        {actions}
+      </>}
     </>
   );
 }
@@ -67,11 +86,13 @@ export function ContractWizardFrame({
   notices,
   afterNavigation,
   clickableSteps = false,
+  progressLabel,
   onStepClick,
+  appearance,
   children,
 }: ContractWizardFrameProps) {
   return (
-    <ErpNeumorphicWorkflowLayout title={title}
+    <ErpNeumorphicWorkflowLayout title={title} appearance={appearance}
       context={`مرحله ${(navigationStep ?? currentStep).toLocaleString('fa-IR')} از ${steps.length.toLocaleString('fa-IR')} · ${steps.find(step => step.id === currentStep)?.title || ''}`}>
       <ContractWizardStage
         currentStep={currentStep}
@@ -80,7 +101,9 @@ export function ContractWizardFrame({
         navigation={navigation}
         notices={notices}
         clickableSteps={clickableSteps}
+        progressLabel={progressLabel}
         onStepClick={onStepClick}
+        appearance={appearance}
       >
         {children}
       </ContractWizardStage>

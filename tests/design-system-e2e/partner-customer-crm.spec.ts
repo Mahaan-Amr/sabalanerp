@@ -88,6 +88,7 @@ test('Partner list observation and edit are navigation links, not customer modal
     displayName: 'مشتری آزمایشی', firstName: 'مشتری', lastName: 'آزمایشی', customerType: 'Individual', personType: 'NATURAL', status: 'Active', isBlacklisted: false, isLocked: false, phone: '09120000001', projectCount: 0 }] } } }));
   await page.goto('/dashboard/sales/partner-customers');
   await expect(page.getByRole('link', { name: 'مشاهده مشتری' })).toHaveAttribute('href', '/dashboard/sales/partner-customers/partner-crm-fixture');
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await expect(page.getByRole('link', { name: 'ویرایش', exact: true })).toHaveAttribute('href', '/dashboard/sales/partner-customers/partner-crm-fixture/edit');
 });
 
@@ -108,7 +109,8 @@ test('real owning Partner creates a Contact and saves the shared full Customer f
     await page.getByRole('link', { name: 'ویرایش', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'ویرایش مشتری', exact: true })).toBeVisible();
     await page.getByRole('textbox', { name: 'نام', exact: true }).fill('نام اصلاح‌شده محلی');
-    await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری' }).selectOption('ARCHITECT');
+    await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری' }).click();
+    await page.getByRole('option', { name: 'معمار', exact: true }).click();
     const saved = page.waitForResponse(response => response.url().includes('/full-card') && response.request().method() === 'PUT');
     await page.getByRole('button', { name: 'ذخیره تغییرات', exact: true }).first().click();
     expect((await saved).ok()).toBeTruthy();

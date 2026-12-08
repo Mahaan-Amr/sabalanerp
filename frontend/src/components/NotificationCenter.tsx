@@ -47,17 +47,17 @@ function PreviewItem({ item, onOpen }: { item: NotificationItem; onOpen: (item: 
     <ErpPressable
       type="button"
       onClick={() => onOpen(item)}
-      className="sds-card block w-full rounded-xl p-3 text-right transition hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)] motion-reduce:hover:translate-y-0"
+      className="sds-overlay-row block w-full px-3 py-2.5 text-right"
     >
       <div className="flex items-start gap-3">
         <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${item.readAt ? 'bg-[var(--sds-border-strong)]' : 'bg-[var(--sds-accent)]'}`} aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-2 [&>*]:min-w-0 [&>*]:max-w-full [&>*]:break-words">
-            <p className="line-clamp-1 font-bold sds-text-primary">{item.title}</p>
+            <p className="text-sm font-bold sds-text-primary">{item.title}</p>
             <ErpBadge tone={toneByPriority[item.priority]}>{priorityLabel[item.priority]}</ErpBadge>
           </div>
-          <p className="mt-1 line-clamp-2 text-sm leading-6 sds-text-muted">{item.message}</p>
-          <time className="mt-1.5 block text-xs sds-text-muted">{new Date(item.createdAt).toLocaleString('fa-IR')}</time>
+          <p className="mt-1 line-clamp-2 break-words text-sm leading-5 sds-text-secondary">{item.message}</p>
+          <time dateTime={item.createdAt} className="mt-1 block text-xs sds-text-secondary">{new Date(item.createdAt).toLocaleString('fa-IR')}</time>
         </div>
       </div>
     </ErpPressable>
@@ -221,10 +221,13 @@ function ScopedNotificationCenter({ userId }: { userId: string }) {
         open={open}
         onClose={closePreview}
         title="اعلان‌ها"
+        presentation="modal"
+        appearance="preview"
+        scope="workspace"
         footer={(
-          <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-            <ErpButton label="خواندن همه" icon={FaCheckDouble} variant="outline" onClick={() => void markAllRead()} disabled={blocked || (!unreadCount && !unread.length)} />
-            <ErpButton label="مشاهده همه اعلان‌ها" icon={FaList} href="/dashboard/personal/notifications" onClick={closePreview} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ErpButton label="خواندن همه" icon={FaCheckDouble} variant="ghost" className="sds-overlay-row" onClick={() => void markAllRead()} disabled={blocked || (!unreadCount && !unread.length)} />
+            <ErpButton label="مشاهده همه اعلان‌ها" icon={FaList} variant="glass" href="/dashboard/personal/notifications" onClick={closePreview} />
           </div>
         )}
       >
@@ -236,11 +239,16 @@ function ScopedNotificationCenter({ userId }: { userId: string }) {
             <ErpEmptyState icon={FaBell} title="اعلانی ندارید" />
           ) : (
             <>
-              {unread.length > 0 && <div className="space-y-2">{unread.map((item) => <PreviewItem key={item.id} item={item} onOpen={(row) => void openNotification(row)} />)}</div>}
+              {unread.length > 0 && (
+                <section aria-labelledby="notification-unread-title">
+                  <h3 id="notification-unread-title" className="px-3 pb-1 text-xs font-bold sds-text-secondary">خوانده‌نشده</h3>
+                  <ul className="sds-overlay-list">{unread.map(item => <li key={item.id}><PreviewItem item={item} onOpen={(row) => void openNotification(row)} /></li>)}</ul>
+                </section>
+              )}
               {recentRead.length > 0 && (
                 <section aria-labelledby="notification-recent-title">
-                  <h3 id="notification-recent-title" className="mb-2 text-sm font-black sds-text-primary">اخیر</h3>
-                  <div className="space-y-2">{recentRead.map((item) => <PreviewItem key={item.id} item={item} onOpen={(row) => void openNotification(row)} />)}</div>
+                  <h3 id="notification-recent-title" className="px-3 pb-1 text-xs font-bold sds-text-secondary">اخیر</h3>
+                  <ul className="sds-overlay-list">{recentRead.map(item => <li key={item.id}><PreviewItem item={item} onOpen={(row) => void openNotification(row)} /></li>)}</ul>
                 </section>
               )}
             </>

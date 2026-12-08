@@ -261,7 +261,7 @@ export const RemainingStoneModal: React.FC<RemainingStoneModalProps> = ({
               <ErpPressable
                 type="button"
                 onClick={handleAddPartition}
-                className="text-xs font-semibold text-[var(--sds-accent)] hover:underline text-[var(--sds-accent)]"
+                size="compact" tone="primary" className="text-xs font-semibold"
               >
                 افزودن ردیف
               </ErpPressable>

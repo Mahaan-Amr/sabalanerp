@@ -1,8 +1,10 @@
 'use client';
 import { CustomerActivityCategoryBadge } from '@/features/crm/customer-workflow/CustomerActivityCategory';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
+import { useSearchParams } from 'next/navigation';
 import { FaBan, FaBuilding, FaCheckCircle, FaEdit, FaEnvelope, FaExclamationTriangle, FaEye, FaLock, FaMapMarkerAlt, FaPhone, FaPlus, FaTrash, FaUser, FaUsers } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpEmptyState, ErpFieldView, ErpListPage, ErpInlineState, type ErpColumn, type ErpMetric, type ErpTone } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpEmptyState, ErpDisclosure, ErpFieldView, ErpFilters, ErpGlassDropdowns, ErpListPage, ErpInlineState, ErpMetricGrid, type ErpColumn, type ErpFilter, type ErpMetric, type ErpTone } from '@/components/erp';
 import { crmAPI, dashboardAPI } from '@/lib/api';
 import { CustomerPermanentDeletion } from '@/features/crm/customer-workflow/CustomerPermanentDeletion';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -59,6 +61,9 @@ const statusTone: Record<string, ErpTone> = {
 };
 
 export default function CustomersPage() {
+  const salesDirectory = useSearchParams().get('workspace') === 'sales';
+  const customerHref = (path: string) => salesDirectory ? salesCustomerHref(path) : path;
+  const DropdownMaterial = salesDirectory ? ErpGlassDropdowns : Fragment;
   const [deletionId, setDeletionId] = useState<string | null>(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const [management, setManagement] = useState({ canViewAllCustomers: false, canDeleteCustomers: false });
@@ -232,10 +237,87 @@ export default function CustomersPage() {
 
   const metrics: ErpMetric[] = [
     { label: 'کل نتایج', value: pagination.total.toLocaleString('fa-IR'), icon: FaUsers, tone: 'primary' },
-    { label: 'نمایش فعلی', value: customers.length.toLocaleString('fa-IR'), icon: FaBuilding, tone: 'info' },
+    ...(!salesDirectory ? [{ label: 'نمایش فعلی', value: customers.length.toLocaleString('fa-IR'), icon: FaBuilding, tone: 'info' as const }] : []),
     { label: 'بلک‌لیست', value: summary.blacklisted.toLocaleString('fa-IR'), icon: FaBan, tone: 'danger', onClick: () => handleFilterChange('isBlacklisted', true) },
     { label: 'قفل‌شده', value: summary.locked.toLocaleString('fa-IR'), icon: FaLock, tone: 'warning', onClick: () => handleFilterChange('isLocked', true) },
   ];
+
+  const directoryFilters: ErpFilter[] = [
+    ...(management.canViewAllCustomers ? [{ id: 'ownership', label: 'مالکیت', type: 'select' as const, value: filters.ownership,
+      onChange: (value: string) => handleFilterChange('ownership', value), options: [
+        { label: 'همه مشتریان', value: '' }, { label: 'داخلی', value: 'internal' }, { label: 'همکار فروش', value: 'partner' },
+      ] }] : []),
+    {
+      id: 'search',
+      label: 'جستجو',
+      type: 'search',
+      value: filters.search,
+      placeholder: 'جستجو بر اساس نام، شماره تماس یا شرکت...',
+      onChange: handleSearch,
+    },
+    {
+      id: 'status',
+      label: 'وضعیت',
+      type: 'select',
+      value: filters.status,
+      onChange: (value) => handleFilterChange('status', value),
+      options: [
+        { label: 'همه وضعیت‌ها', value: '' },
+        { label: 'فعال', value: 'Active' },
+        { label: 'غیرفعال', value: 'Inactive' },
+        { label: 'بالقوه', value: 'Prospect' },
+        { label: 'سرنخ', value: 'Lead' },
+      ],
+    },
+    {
+      id: 'trustCategory', label: 'دسته مشتری', type: 'select', value: filters.trustCategory,
+      onChange: (value) => handleFilterChange('trustCategory', value),
+      options: [{ label: 'همه دسته‌ها', value: '' }, { label: 'مشتریان عادی', value: 'NORMAL' }, { label: 'مشتریان خاص', value: 'SPECIAL' }],
+    },
+    {
+      id: 'customerType',
+      label: 'نوع مشتری',
+      type: 'select',
+      value: filters.customerType,
+      onChange: (value) => handleFilterChange('customerType', value),
+      options: [
+        { label: 'همه انواع', value: '' },
+        { label: 'حقیقی', value: 'Individual' },
+        { label: 'حقوقی', value: 'Company' },
+        { label: 'دولتی', value: 'Government' },
+        { label: 'همکاری', value: 'Collaborative' },
+      ],
+    },
+    {
+      id: 'blacklist',
+      label: 'بلک‌لیست',
+      type: 'select',
+      value: filters.isBlacklisted === null ? '' : filters.isBlacklisted.toString(),
+      onChange: (value) => handleFilterChange('isBlacklisted', value === '' ? null : value === 'true'),
+      options: [
+        { label: 'همه', value: '' },
+        { label: 'خیر', value: 'false' },
+        { label: 'بله', value: 'true' },
+      ],
+    },
+    {
+      id: 'lock',
+      label: 'قفل',
+      type: 'select',
+      value: filters.isLocked === null ? '' : filters.isLocked.toString(),
+      onChange: (value) => handleFilterChange('isLocked', value === '' ? null : value === 'true'),
+      options: [
+        { label: 'همه وضعیت‌های قفل', value: '' },
+        { label: 'بدون قفل', value: 'false' },
+        { label: 'قفل‌شده', value: 'true' },
+      ],
+    },
+  ];
+
+  const primaryFilters = directoryFilters.filter(({ id }) => id === 'search' || id === 'status' || id === 'customerType');
+  const supplementaryFilters = directoryFilters.filter(filter => !primaryFilters.includes(filter));
+  const activeSupplementaryCount = supplementaryFilters.filter(({ value }) => value !== '').length;
+  const hasFilters = directoryFilters.some(({ value }) => value.trim() !== '');
 
   const columns: ErpColumn<CrmCustomer>[] = [
     {
@@ -244,12 +326,12 @@ export default function CustomersPage() {
       priority: 'primary',
       cell: (customer) => (
         <div>
-          <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{customer.firstName} {customer.lastName}</p>
-          {customer.companyName && <p className="mt-1 text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{customer.companyName}</p>}
+          <p className="sds-text-primary break-words font-semibold">{customer.firstName} {customer.lastName}</p>
+          {customer.companyName && <p className="mt-1 text-xs sds-text-secondary">{customer.companyName}</p>}
           <ErpBadge tone="neutral">{customer.partnerOwnerProfileId ? 'همکار فروش' : 'داخلی'}</ErpBadge>
           {!customer.partnerOwnerProfileId && <ErpBadge tone={customer.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{customer.trustCategory === 'SPECIAL' ? 'مشتری خاص' : 'مشتری عادی'}</ErpBadge>}
-          <p className="mt-1 text-xs text-[var(--sds-info)] dark:text-[var(--sds-info)]">مسئول فروش: {getOwnerLabel(customer)}</p>
-          {customer.nationalCode && <p className="mt-1 text-xs text-[var(--sds-text-muted)] dark:text-[var(--sds-text-secondary)]">کد ملی: {customer.nationalCode}</p>}
+          <p className="mt-1 text-xs sds-text-secondary">مسئول فروش: {getOwnerLabel(customer)}</p>
+          {customer.nationalCode && <p className="mt-1 text-xs sds-text-secondary">کد ملی: <bdi>{customer.nationalCode}</bdi></p>}
         </div>
       ),
     },
@@ -272,15 +354,15 @@ export default function CustomersPage() {
       mobileLabel: 'تماس',
       priority: 'secondary',
       cell: (customer) => (
-        <div className="space-y-1 text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
+        <div className="space-y-1 text-xs sds-text-secondary">
           {customer.primaryContact && (
             <p className="flex items-center gap-1"><FaUser className="h-3 w-3" />{customer.primaryContact.firstName} {customer.primaryContact.lastName}</p>
           )}
           {customer.primaryContact?.email && (
-            <p className="flex items-center gap-1"><FaEnvelope className="h-3 w-3" />{customer.primaryContact.email}</p>
+            <p className="flex items-center gap-1"><FaEnvelope className="h-3 w-3" /><bdi className="[overflow-wrap:anywhere]">{customer.primaryContact.email}</bdi></p>
           )}
           {customer.phoneNumbers.length > 0 && (
-            <p className="flex items-center gap-1"><FaPhone className="h-3 w-3" />{customer.phoneNumbers.find((phone) => phone.isPrimary)?.number || customer.phoneNumbers[0].number}</p>
+            <p className="flex items-center gap-1"><FaPhone className="h-3 w-3" /><bdi>{customer.phoneNumbers.find((phone) => phone.isPrimary)?.number || customer.phoneNumbers[0].number}</bdi></p>
           )}
         </div>
       ),
@@ -292,7 +374,7 @@ export default function CustomersPage() {
       priority: 'meta',
       cell: (customer) => {
         const projectCount = customer.projectCount ?? customer.projectAddresses?.length ?? 0;
-        return <div className="space-y-1 text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
+        return <div className="space-y-1 text-xs sds-text-secondary">
           {customer.projectManagerName && <p className="flex items-center gap-1"><FaUser className="h-3 w-3" />مدیر پروژه: {customer.projectManagerName}</p>}
           {projectCount > 0 && <p className="flex items-center gap-1"><FaMapMarkerAlt className="h-3 w-3" />{projectCount.toLocaleString('fa-IR')} پروژه</p>}
           {customer.brandName && <p className="flex items-center gap-1"><FaBuilding className="h-3 w-3" />برند: {customer.brandName}</p>}
@@ -308,7 +390,7 @@ export default function CustomersPage() {
         <div className="flex flex-wrap gap-1.5">
           {customer.isBlacklisted && <ErpBadge tone="danger">بلک‌لیست</ErpBadge>}
           {customer.isLocked && <ErpBadge tone="warning">قفل‌شده</ErpBadge>}
-          {!customer.isBlacklisted && !customer.isLocked && <span className="text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">بدون محدودیت</span>}
+          {!customer.isBlacklisted && !customer.isLocked && <span className="text-xs sds-text-secondary">بدون محدودیت</span>}
         </div>
       ),
     },
@@ -326,92 +408,27 @@ export default function CustomersPage() {
   }
 
   return (
-    <>
+    <DropdownMaterial>
     {receiptId && <ErpInlineState kind="success" title={`مشتری حذف شد. رسید حذف: ${receiptId}`} />}
     <ErpListPage
-      eyebrow="ارتباط با مشتری"
+      appearance={salesDirectory ? 'glass' : undefined}
+      eyebrow={salesDirectory ? undefined : 'ارتباط با مشتری'}
       title="مدیریت مشتریان"
-      metrics={metrics}
-      actions={canCreateCustomers ? [{ label: 'مشتری جدید', href: '/dashboard/crm/customers/create', icon: FaPlus, tone: 'primary', variant: 'solid' }] : []}
-      filters={[
-        ...(management.canViewAllCustomers ? [{ id: 'ownership', label: 'مالکیت', type: 'select' as const, value: filters.ownership,
-          onChange: (value: string) => handleFilterChange('ownership', value), options: [
-            { label: 'همه مشتریان', value: '' }, { label: 'داخلی', value: 'internal' }, { label: 'همکار فروش', value: 'partner' },
-          ] }] : []),
-        {
-          id: 'search',
-          label: 'جستجو',
-          type: 'search',
-          value: filters.search,
-          placeholder: 'جستجو بر اساس نام، شماره تماس یا شرکت...',
-          onChange: handleSearch,
-        },
-        {
-          id: 'status',
-          label: 'وضعیت',
-          type: 'select',
-          value: filters.status,
-          onChange: (value) => handleFilterChange('status', value),
-          options: [
-            { label: 'همه وضعیت‌ها', value: '' },
-            { label: 'فعال', value: 'Active' },
-            { label: 'غیرفعال', value: 'Inactive' },
-            { label: 'بالقوه', value: 'Prospect' },
-            { label: 'سرنخ', value: 'Lead' },
-          ],
-        },
-        {
-          id: 'trustCategory', label: 'دسته مشتری', type: 'select', value: filters.trustCategory,
-          onChange: (value) => handleFilterChange('trustCategory', value),
-          options: [{ label: 'همه دسته‌ها', value: '' }, { label: 'مشتریان عادی', value: 'NORMAL' }, { label: 'مشتریان خاص', value: 'SPECIAL' }],
-        },
-        {
-          id: 'customerType',
-          label: 'نوع مشتری',
-          type: 'select',
-          value: filters.customerType,
-          onChange: (value) => handleFilterChange('customerType', value),
-          options: [
-            { label: 'همه انواع', value: '' },
-            { label: 'حقیقی', value: 'Individual' },
-            { label: 'حقوقی', value: 'Company' },
-            { label: 'دولتی', value: 'Government' },
-            { label: 'همکاری', value: 'Collaborative' },
-          ],
-        },
-        {
-          id: 'blacklist',
-          label: 'بلک‌لیست',
-          type: 'select',
-          value: filters.isBlacklisted === null ? '' : filters.isBlacklisted.toString(),
-          onChange: (value) => handleFilterChange('isBlacklisted', value === '' ? null : value === 'true'),
-          options: [
-            { label: 'همه', value: '' },
-            { label: 'خیر', value: 'false' },
-            { label: 'بله', value: 'true' },
-          ],
-        },
-        {
-          id: 'lock',
-          label: 'قفل',
-          type: 'select',
-          value: filters.isLocked === null ? '' : filters.isLocked.toString(),
-          onChange: (value) => handleFilterChange('isLocked', value === '' ? null : value === 'true'),
-          options: [
-            { label: 'همه وضعیت‌های قفل', value: '' },
-            { label: 'بدون قفل', value: 'false' },
-            { label: 'قفل‌شده', value: 'true' },
-          ],
-        },
-      ]}
+      metrics={salesDirectory ? undefined : metrics}
+      density={salesDirectory ? 'compact' : 'default'}
+      rowActionMode={salesDirectory ? 'menu' : 'icons'}
+      actions={canCreateCustomers ? [{ label: 'مشتری جدید', href: customerHref('/dashboard/crm/customers/create'), icon: FaPlus, tone: 'primary', variant: salesDirectory ? 'glass' : 'solid' }] : []}
+      filterLayout={salesDirectory ? 'compact' : 'default'}
+      showFilterLabels={salesDirectory}
+      filters={salesDirectory ? primaryFilters : directoryFilters}
       isLoading={loading}
       rows={customers}
       rowKey={(customer) => customer.id}
       columns={columns}
       rowActions={(customer) => [
+        { label: 'مشاهده مشتری', href: customerHref(`/dashboard/crm/customers/${customer.id}`), icon: FaEye, title: 'مشاهده مشتری' },
         ...(management.canDeleteCustomers ? [{ label: 'حذف دائمی', onClick: () => { setReceiptId(null); setDeletionId(customer.id); }, icon: FaTrash, tone: 'danger' as ErpTone, title: 'حذف دائمی' }] : []),
-        { label: 'مشاهده مشتری', href: `/dashboard/crm/customers/${customer.id}`, icon: FaEye, title: 'مشاهده مشتری' },
-        ...((!customer.managementReadOnly || customer.canManageCustomerCard) && hasPermission('crm' as any, 'edit' as any) ? [{ label: 'ویرایش', href: `/dashboard/crm/customers/${customer.id}/edit`, icon: FaEdit, title: 'ویرایش' }] : []),
+        ...((!customer.managementReadOnly || customer.canManageCustomerCard) && hasPermission('crm' as any, 'edit' as any) ? [{ label: 'ویرایش', href: customerHref(`/dashboard/crm/customers/${customer.id}/edit`), icon: FaEdit, title: 'ویرایش' }] : []),
         ...((!customer.managementReadOnly || customer.canManageCustomerCard) && hasPermission('crm' as any, 'admin' as any)
           ? [
               {
@@ -435,19 +452,19 @@ export default function CustomersPage() {
         <ErpEmptyState
           icon={FaUsers}
           title="مشتری یافت نشد"
-          description={filters.search || filters.status || filters.customerType || filters.isBlacklisted !== null || filters.isLocked !== null ? 'با این فیلترها نتیجه‌ای پیدا نشد.' : 'هنوز مشتری ثبت نشده است.'}
-          action={canCreateCustomers ? { label: 'افزودن مشتری جدید', href: '/dashboard/crm/customers/create', icon: FaPlus, tone: 'primary', variant: 'solid' } : undefined}
+          description={hasFilters ? 'با این فیلترها نتیجه‌ای پیدا نشد.' : 'هنوز مشتری ثبت نشده است.'}
+          action={canCreateCustomers ? { label: 'افزودن مشتری جدید', href: customerHref('/dashboard/crm/customers/create'), icon: FaPlus, tone: 'primary', variant: 'solid' } : undefined}
         />
       }
-      footer={
+      footer={(!salesDirectory || pagination.pages > 1) && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {!salesDirectory && <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <ErpFieldView label="قفل" value={filters.isLocked === null ? 'همه' : filters.isLocked ? 'بله' : 'خیر'} tone="warning" />
             <ErpFieldView label="بلک‌لیست" value={filters.isBlacklisted === null ? 'همه' : filters.isBlacklisted ? 'بله' : 'خیر'} tone="danger" />
             <div className="flex items-end">
               <ErpButton label="پاک کردن فیلترها" onClick={clearFilters} tone="neutral" variant="outline" />
             </div>
-          </div>
+          </div>}
           {pagination.pages > 1 && (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <span className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
@@ -463,9 +480,21 @@ export default function CustomersPage() {
             </div>
           )}
         </div>
-      }
-    />
+      )}
+    >
+      {salesDirectory && <>
+        <ErpMetricGrid items={metrics} density="compact" />
+        <ErpDisclosure density="compact" title={activeSupplementaryCount
+          ? `فیلترهای بیشتر (${activeSupplementaryCount.toLocaleString('fa-IR')} فعال)`
+          : 'فیلترهای بیشتر'}>
+          <ErpFilters filters={supplementaryFilters} layout="compact" showLabels />
+          {hasFilters && <div className="mt-3">
+            <ErpButton label="پاک کردن فیلترها" onClick={clearFilters} tone="neutral" variant="outline" />
+          </div>}
+        </ErpDisclosure>
+      </>}
+    </ErpListPage>
     <CustomerPermanentDeletion customerId={deletionId} onClose={() => setDeletionId(null)} onDeleted={receipt => { setDeletionId(null); setReceiptId(receipt); refreshCustomers(); }} />
-    </>
+    </DropdownMaterial>
   );
 }

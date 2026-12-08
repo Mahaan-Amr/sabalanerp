@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { PartnerCreationContextSchema, type PartnerCreationContext } from '@sabalanerp/partner-sales-contracts';
-import { ErpInlineState, ErpLoading } from '@/components/erp';
+import { ErpGlassDropdowns, ErpInlineState, ErpLoading } from '@/components/erp';
 import api from '@/lib/api';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { PartnerCaseRuntime } from './PartnerCaseRuntime';
@@ -30,6 +30,6 @@ export function PartnerContractListEntry({ ordinary, legacy = false }: { ordinar
   if (legacy && context?.kind === 'PARTNER') return <ErpLoading />;
   if (error) return <ErpInlineState kind="error" title={error} action={{ label: 'تلاش مجدد', onClick: retry }} />;
   if (!context) return <ErpLoading />;
-  return context.kind === 'PARTNER' ? <PartnerCaseRuntime recoverableDrafts={context.recoverableDrafts ??
-    (context.recoverableDraft ? [context.recoverableDraft] : [])} /> : ordinary;
+  return <ErpGlassDropdowns>{context.kind === 'PARTNER' ? <PartnerCaseRuntime recoverableDrafts={context.recoverableDrafts ??
+    (context.recoverableDraft ? [context.recoverableDraft] : [])} /> : ordinary}</ErpGlassDropdowns>;
 }

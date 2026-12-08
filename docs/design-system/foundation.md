@@ -22,6 +22,8 @@ Feature code chooses meaning rather than color:
 
 Light and dark adapters expose the same color meanings. Structural tokens cascade unchanged because spacing, shape, and timing do not acquire a different meaning when the theme changes.
 
+The workspace landing tokens provide a matte canvas and panel, a refractive primary-action material, and complementary error foreground and surface pairs. Opt in through the shared landing and compact navigation interfaces. Refraction samples the landing header surface and never filters action text or icons.
+
 ## Caller rules
 
 - Import shared interactive modules from `@/components/erp`.

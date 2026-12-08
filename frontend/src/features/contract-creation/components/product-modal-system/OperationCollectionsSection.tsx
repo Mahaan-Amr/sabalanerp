@@ -6,7 +6,7 @@ import { FaLock } from 'react-icons/fa';
 import { evaluateOperationMinimums, operationMinimumKey, operationMinimumMessage, type OperationMinimumQuantity } from '@sabalanerp/contract-product-graph';
 import { OperationMinimumContext } from './OperationMinimumContext';
 import { useProductPricingVisibility } from './productPricingVisibility';
-import { ErpPressable, ErpInput, ErpSelect } from '@/components/erp';
+import { ErpPressable, ErpInput, ErpAdaptiveSelect } from '@/components/erp';
 import {
   calculateProductOperations,
   multiplyContractMonetaryAmounts,
@@ -498,15 +498,16 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
                 {!showPricing && retailRateFor && <RetailOperationPrice rate={retailRateFor('tool', tool)}
                   unit={tool.unit} quantity={calculated?.finalQuantity} />}
                 {input.groups.length > 1 && (
-                  <label className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1">
                     اعمال روی
-                    <ErpSelect
+                    <ErpAdaptiveSelect
+                      label="اعمال ابزار روی گروه"
                       value={tool.operationGroupId}
-                      onChange={event => updateTool(tool.toolSelectionId, current => ({
+                      onValueChange={value => updateTool(tool.toolSelectionId, current => ({
                         ...current,
                         operationGroupId: parseStableIdentity(
                           'operation-group',
-                          event.target.value
+                          value
                         )
                       }))}
                       className="min-h-7 rounded-md border border-[var(--sds-border-default)] bg-transparent px-1 dark:border-[var(--sds-border-default)]"
@@ -517,8 +518,8 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
                           {input.quantity === undefined ? 'm' : ' قطعه'}
                         </option>
                       ))}
-                    </ErpSelect>
-                  </label>
+                    </ErpAdaptiveSelect>
+                  </span>
                 )}
                 <ErpPressable
                   type="button"
@@ -736,17 +737,18 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
                 {!showPricing && retailRateFor && <RetailOperationPrice rate={retailRateFor('finishing', finishing)}
                   unit={finishing.unit} quantity={calculated?.finalQuantity} />}
                 {input.groups.length > 1 && (
-                  <label className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1">
                     اعمال روی
-                    <ErpSelect
+                    <ErpAdaptiveSelect
+                      label="اعمال پرداخت روی گروه"
                       value={finishing.operationGroupId}
-                      onChange={event => updateFinishing(
+                      onValueChange={value => updateFinishing(
                         finishing.finishingSelectionId,
                         current => ({
                           ...current,
                           operationGroupId: parseStableIdentity(
                             'operation-group',
-                            event.target.value
+                            value
                           )
                         })
                       )}
@@ -758,8 +760,8 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
                           {input.quantity === undefined ? 'm' : ' قطعه'}
                         </option>
                       ))}
-                    </ErpSelect>
-                  </label>
+                    </ErpAdaptiveSelect>
+                  </span>
                 )}
                 <ErpPressable
                   type="button"

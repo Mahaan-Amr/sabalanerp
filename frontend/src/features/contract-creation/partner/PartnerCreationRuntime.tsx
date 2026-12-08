@@ -24,7 +24,7 @@ import {
   type PartnerTechnicalCatalogPage, type PartnerTechnicalDraft, type PartnerTechnicalOperation, type PartnerTechnicalProduct, type PartnerTechnicalServiceCatalogItem,
   type CustomerPaymentPlan,
 } from '@sabalanerp/partner-sales-contracts';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField, ErpIconButton, ErpInlineState, ErpInput, ErpLoading, ErpNeumorphicCard, ErpNeumorphicWorkflowLayout, ErpPressable, ErpRialInput, ErpSheet, ErpSummaryGrid } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField, ErpGlassDropdowns, ErpIconButton, ErpInlineState, ErpInput, ErpLoading, ErpNeumorphicCard, ErpNeumorphicWorkflowLayout, ErpPressable, ErpRialInput, ErpSheet, ErpSummaryGrid } from '@/components/erp';
 import api from '@/lib/api';
 import { createPartnerTechnicalHttpPorts } from './partnerTechnicalHttpPorts';
 import { createPartnerInquiryHttpPorts } from '../../partner-sales/inquiries/partnerInquiryHttpPorts';
@@ -247,8 +247,9 @@ export function PartnerCreationRuntime({ ordinary, mode = 'sale' }: { ordinary: 
   const retainPreparedCase = (caseId: string) => {
     preparedRoute.current = partnerCreationRouteIdentity(new URLSearchParams({ caseId }), mode);
   };
-  return <PartnerCreationRuntimeSession key={session.current.key} ordinary={ordinary} mode={mode}
+  const runtime = <PartnerCreationRuntimeSession key={session.current.key} ordinary={ordinary} mode={mode}
     retainPreparedCase={retainPreparedCase} readScope={readScope} />;
+  return mode === 'sale' ? <ErpGlassDropdowns>{runtime}</ErpGlassDropdowns> : runtime;
 }
 
 function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, readScope }: { ordinary: React.ReactNode; mode: 'sale' | 'inquiry';
@@ -1719,7 +1720,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
             <div className="sds-text-muted flex flex-wrap items-center gap-3 text-xs"><span>کل قرارداد: <strong className="sds-text-secondary">{formatDisplayNumber(row.quantity)} {unitLabel}</strong></span>
               <span>ارسال‌شده در تحویل‌های دیگر: <strong className="sds-text-secondary">{maximum === null ? 'نامعتبر' : formatDisplayNumber(remainingPartnerAmount(row.quantity, [maximum]) ?? '0')} {unitLabel}</strong></span>
               <span className="font-medium text-[var(--sds-accent)]">مانده: <strong>{maximum === null ? 'نامعتبر' : formatDisplayNumber(maximum)} {unitLabel}</strong></span>
-              {maximum !== null && Number(current) < Number(maximum) && <ErpPressable type="button" className="font-medium text-[var(--sds-accent)] hover:underline"
+              {maximum !== null && Number(current) < Number(maximum) && <ErpPressable type="button" size="compact" tone="primary" className="font-medium"
                 onClick={() => updateQuantity(maximum)}>پر کردن ({formatDisplayNumber(maximum)})</ErpPressable>}</div>
             {showValidationErrors && unallocated !== '0' && <ErpInlineState kind="stale"
               title="جمع مقدارهای تحویل باید دقیقاً با مقدار قرارداد برابر باشد." />}
@@ -1753,7 +1754,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
             <div className="sds-text-muted flex flex-wrap items-center gap-3 text-xs"><span>کل قرارداد: <strong className="sds-text-secondary">{formatDisplayNumber(row.quantity)} {unitLabel}</strong></span>
               <span>زمان‌بندی‌شده در تحویل‌های دیگر: <strong className="sds-text-secondary">{maximum === null ? 'نامعتبر' : formatDisplayNumber(remainingPartnerAmount(row.quantity, [maximum]) ?? '0')} {unitLabel}</strong></span>
               <span className="font-medium text-[var(--sds-accent)]">مانده: <strong>{maximum === null ? 'نامعتبر' : formatDisplayNumber(maximum)} {unitLabel}</strong></span>
-              {maximum !== null && Number(current) < Number(maximum) && <ErpPressable type="button" className="font-medium text-[var(--sds-accent)] hover:underline"
+              {maximum !== null && Number(current) < Number(maximum) && <ErpPressable type="button" size="compact" tone="primary" className="font-medium"
                 onClick={() => updateQuantity(maximum)}>پر کردن ({formatDisplayNumber(maximum)})</ErpPressable>}</div>
             {showValidationErrors && unallocated !== '0' && <ErpInlineState kind="stale" title="مقدار اجرای خدمت باید دقیقاً با مقدار قرارداد برابر باشد." />}
           </ErpNeumorphicCard>;
@@ -1860,7 +1861,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
   };
   if (!runtime && !draftAccess && shouldOfferPartnerDraftChoice(recoverableDrafts.length, searchParams, freshInquiryRef.current)) {
     const latestDraft = recoverableDrafts[0];
-    return <ErpNeumorphicWorkflowLayout title="ایجاد قرارداد">
+    return <ErpNeumorphicWorkflowLayout title="ایجاد قرارداد" appearance={mode === 'sale' ? 'glass' : undefined}>
       <ContractCreationDraftPrompt
         className="mb-4"
         pending={pending}
@@ -1898,7 +1899,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
   // effects running, but do not expose the default entry step before the saved
   // wizard is ready. Explicit product edits use the entry editor instead.
   if (mode === 'sale' && searchParams.get('caseId') && searchParams.get('configure') !== '1'
-      && (!wizard || !submission)) return <ErpNeumorphicWorkflowLayout title="ایجاد قرارداد همکار">
+      && (!wizard || !submission)) return <ErpNeumorphicWorkflowLayout title="ایجاد قرارداد همکار" appearance="glass">
     {error ? <ErpInlineState kind="error" title={error}
       action={{ label: 'تلاش مجدد', onClick: () => window.location.reload() }} />
       : <div role="status" aria-label="در حال بازیابی قرارداد" aria-busy="true"><ErpLoading /></div>}
@@ -1906,7 +1907,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
   const resumeWriteBlock = inactiveCaseCustomer
     ? 'مشتری این پرونده غیرفعال است. اطلاعات و مرحله قبلی حفظ شده‌اند؛ ثبت و ارسال تا رفع محدودیت مشتری امکان‌پذیر نیست.'
     : unvalidatedProductCheckpoint ? 'تغییرات ذخیره‌شده محصولات هنوز اعتبارسنجی نشده‌اند. نسخه معتبر قبلی نمایش داده می‌شود؛ برای ادامه، تغییرات محصولات را بررسی و ذخیره کنید.' : null;
-  if (wizard && submission) return <PartnerContractWizard draft={{ ...wizard, rows: presentPartnerRetailRows(wizard.rows, resumeTechnicalDraft ?? technicalDraft, technicalProducts) }} onChange={updateWizard} recovery={{ state: 'writable' }} externalError={error} correctionReason={correctionReason} correctionDueAt={correctionDueAt} readCommercialState={readCommercialState}
+  if (wizard && submission) return <PartnerContractWizard appearance={mode === 'sale' ? 'glass' : undefined} draft={{ ...wizard, rows: presentPartnerRetailRows(wizard.rows, resumeTechnicalDraft ?? technicalDraft, technicalProducts) }} onChange={updateWizard} recovery={{ state: 'writable' }} externalError={error} correctionReason={correctionReason} correctionDueAt={correctionDueAt} readCommercialState={readCommercialState}
     mutationBlockReason={resumeWriteBlock}
     submission={submission} now={Date.now()} renderSection={renderSection}
     pricingRefresh={{ error: pricingReadError, lastReadAt: pricingFreshAt, onRefresh: () => pricingRefreshControl.current?.refresh() }}
@@ -2031,6 +2032,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
     void openInitialInquiry();
   };
   return <ContractWizardFrame
+    appearance={mode === 'sale' ? 'glass' : undefined}
     title="ایجاد قرارداد همکار"
     currentStep={saleStepIndex + 1}
     steps={partnerWizardPresentationSteps}

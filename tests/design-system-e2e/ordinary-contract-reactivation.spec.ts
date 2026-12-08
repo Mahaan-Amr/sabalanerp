@@ -98,7 +98,7 @@ test('replacement opens a fresh draft with copied Customer and Items without pri
     return reply(route, []);
   });
   await page.goto(`/dashboard/sales/contracts/create?fresh=1&copyFrom=${id}`);
-  await expect(page.getByText('شماره نهایی هنگام ثبت قرارداد در سرور قطعی می‌شود.', { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('شماره احتمالی قرارداد', { exact: true })).toBeVisible({ timeout: 60_000 });
   const readCopy = () => page.evaluate(() => Object.keys(localStorage)
     .filter(key => key.startsWith('contract-recovery:v2:'))
     .map(key => JSON.parse(localStorage.getItem(key) || '{}').payload?.wizardData)

@@ -1,120 +1,149 @@
 'use client';
+
 import { useEffect, useState } from 'react';
-import {
-  FaBox,
-  FaChartLine,
-  FaFileContract,
-  FaPlus,
-  FaCog,
-  FaUsers,
-  FaClipboardList,
-} from 'react-icons/fa';
-import { ErpNeumorphicActionGrid, ErpWorkspacePage } from '@/components/erp';
 import { ResponderWorkspaceViewV2Schema } from '@sabalanerp/partner-sales-contracts';
-import { createPartnerWorkspaceHttpPort } from '@/features/partner-sales/workspaces/partnerWorkspaceHttpPort';
+import {
+  FaBox, FaChartLine, FaClipboardList, FaCog,
+  FaFileContract, FaInbox, FaPlus, FaUsers,
+} from 'react-icons/fa';
+import {
+  ErpShortcutGroup, ErpWorkspaceLanding, ErpWorkspaceLandingGroups,
+  ErpWorkspaceLandingHeader, type ErpShortcut,
+} from '@/components/erp';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWorkspace, WORKSPACE_PERMISSIONS, WORKSPACES } from '@/contexts/WorkspaceContext';
+import { createPartnerWorkspaceHttpPort } from '@/features/partner-sales/workspaces/partnerWorkspaceHttpPort';
 import { dashboardAPI, salesAPI } from '@/lib/api';
 
-const baseSalesActions: Array<{
-  title: string;
-  href: string;
-  icon: typeof FaFileContract;
-}> = [
-  {
-    title: 'مشاهده قراردادها',
-    href: '/dashboard/sales/contracts',
-    icon: FaFileContract,
-  },
-  {
-    title: 'ایجاد قرارداد جدید',
-    href: '/dashboard/sales/contracts/create',
-    icon: FaPlus,
-  },
-  {
-    title: 'ایجاد مشتری',
-    href: '/dashboard/crm/customers/create',
-    icon: FaUsers,
-  },
-  {
-    title: 'ایجاد محصول',
-    href: '/dashboard/sales/products/create',
-    icon: FaBox,
-  },
-  {
-    title: 'گزارش فروش',
-    href: '/dashboard/sales/reports',
-    icon: FaChartLine,
-  },
-  {
-    title: 'برنامه و بودجه فروشندگان',
-    href: '/dashboard/sales/commitments',
-    icon: FaClipboardList,
-  },
+const contractsHref = '/dashboard/sales/contracts';
+const partnerCasesHref = '/dashboard/sales/partner-cases';
+
+type InquirySummary =
+  | { kind: 'hidden' }
+  | { kind: 'ready'; pending: number }
+  | { kind: 'error' };
+
+type LandingAccess = {
+  userId: string;
+  canManageSettings: boolean;
+  canViewPartnerCases: boolean;
+  inquiry: InquirySummary;
+};
+
+const defaultAccess = {
+  canManageSettings: false,
+  canViewPartnerCases: false,
+  inquiry: { kind: 'hidden' } as const,
+};
+
+const workShortcuts: ErpShortcut[] = [
+  { label: 'ایجاد مشتری', href: '/dashboard/crm/customers/create?workspace=sales', icon: FaUsers },
+  { label: 'ایجاد محصول', href: '/dashboard/sales/products/create', icon: FaBox },
 ];
+
+const reportShortcuts: ErpShortcut[] = [
+  { label: 'گزارش فروش', href: '/dashboard/sales/reports', icon: FaChartLine },
+  { label: 'برنامه و بودجه فروشندگان', href: '/dashboard/sales/commitments', icon: FaClipboardList },
+];
+
+async function loadInquirySummary(): Promise<InquirySummary> {
+  try {
+    const result = await createPartnerWorkspaceHttpPort().query({
+      schemaVersion: 2,
+      purpose: 'RESPONDER_WORKSPACE',
+      summaryOnly: true,
+    });
+    if (!result.ok) return { kind: result.error.status === 403 ? 'hidden' : 'error' };
+    const summary = ResponderWorkspaceViewV2Schema.safeParse(result.value);
+    return summary.success
+      ? { kind: 'ready', pending: summary.data.contractCounts?.pending ?? 0 }
+      : { kind: 'error' };
+  } catch (error) {
+    const status = (error as { response?: { status?: number } } | null)?.response?.status;
+    return { kind: status === 401 || status === 403 ? 'hidden' : 'error' };
+  }
+}
 
 export default function SalesWorkspacePage() {
   const { user } = useAuth();
   const { hasPermission } = useWorkspace();
-  const [canManageSettings, setCanManageSettings] = useState(false);
+  const userId = user?.id;
+  const [access, setAccess] = useState<LandingAccess | null>(null);
+
   useEffect(() => {
+    if (!userId) return;
     let active = true;
-    void salesAPI.getCommercialSettings().then(response => { if (active) setCanManageSettings(response.data.data.canManage === true); }).catch(() => { if (active) setCanManageSettings(false); });
+    const update = (patch: Partial<Omit<LandingAccess, 'userId'>>) => {
+      if (!active) return;
+      setAccess(previous => ({
+        ...defaultAccess,
+        ...(previous?.userId === userId ? previous : {}),
+        ...patch,
+        userId,
+      }));
+    };
+
+    void salesAPI.getCommercialSettings().then(
+      response => update({ canManageSettings: response.data.data.canManage === true }),
+      () => update({ canManageSettings: false }),
+    );
+    void dashboardAPI.getRouteAvailability(partnerCasesHref).then(
+      response => update({ canViewPartnerCases: response.data.data.allowed === true }),
+      () => update({ canViewPartnerCases: false }),
+    );
+    void loadInquirySummary().then(inquiry => update({ inquiry }));
+
     return () => { active = false; };
-  }, [user?.id]);
-  const [canViewPartnerCases, setCanViewPartnerCases] = useState(false);
-  const [pendingPartnerContracts, setPendingPartnerContracts] = useState<number | null>(null);
-  useEffect(() => {
-    let active = true;
-    setPendingPartnerContracts(null);
-    if (user) void createPartnerWorkspaceHttpPort().query({ schemaVersion: 2, purpose: 'RESPONDER_WORKSPACE', summaryOnly: true })
-      .then(result => { if (active && result.ok) setPendingPartnerContracts(ResponderWorkspaceViewV2Schema.parse(result.value).contractCounts?.pending ?? 0); })
-      .catch(() => { if (active) setPendingPartnerContracts(null); });
-    return () => { active = false; };
-  }, [user?.id]);
-  useEffect(() => {
-    let active = true;
-    setCanViewPartnerCases(false);
-    if (user) void dashboardAPI.getRouteAvailability('/dashboard/sales/partner-cases')
-      .then(response => { if (active) setCanViewPartnerCases(response.data.data.allowed === true); })
-      .catch(() => { if (active) setCanViewPartnerCases(false); });
-    return () => { active = false; };
-  }, [user?.id]);
-  const canViewSellerComparisons = user?.role === 'ADMIN' || hasPermission(WORKSPACES.SALES, WORKSPACE_PERMISSIONS.ADMIN);
-  const salesActions = [
-    baseSalesActions[0],
-    ...(pendingPartnerContracts !== null ? [{
-      title: `استعلام های همکار (${pendingPartnerContracts.toLocaleString('fa-IR')})`,
+  }, [userId]);
+
+  const { canManageSettings, canViewPartnerCases, inquiry } =
+    access && access.userId === userId ? access : defaultAccess;
+  const canViewSellerComparisons = user?.role === 'ADMIN' ||
+    hasPermission(WORKSPACES.SALES, WORKSPACE_PERMISSIONS.ADMIN);
+
+  const work: ErpShortcut[] = [
+    ...(inquiry.kind === 'ready' ? [{
+      label: 'استعلام‌های همکار',
       href: '/dashboard/sales/partner-inquiries?view=pending',
-      icon: FaClipboardList,
+      icon: FaInbox,
+      detail: `${inquiry.pending.toLocaleString('fa-IR')} در انتظار`,
     }] : []),
-    ...baseSalesActions.slice(1),
-    ...(canManageSettings ? [{ title: 'تنظیمات فروش', href: '/dashboard/sales/settings', icon: FaCog }] : []),
     ...(canViewPartnerCases ? [{
-      title: 'قراردادها و پرونده‌های فروش',
-      href: '/dashboard/sales/partner-cases',
+      label: 'قراردادها و پرونده‌های فروش',
+      href: partnerCasesHref,
       icon: FaFileContract,
     }] : []),
+    ...workShortcuts,
+  ];
+  const reports: ErpShortcut[] = [
+    ...reportShortcuts,
     ...(canViewSellerComparisons ? [{
-      title: 'ثبت حسابداری فروشندگان',
+      label: 'ثبت حسابداری فروشندگان',
       href: '/dashboard/sales/reports?view=accounting-registered&period=month',
       icon: FaChartLine,
+    }] : []),
+    ...(canManageSettings ? [{
+      label: 'تنظیمات فروش',
+      href: '/dashboard/sales/settings',
+      icon: FaCog,
     }] : []),
   ];
 
   return (
-    <ErpWorkspacePage title="داشبورد فروش" className="sds-sales-dashboard-scope pb-24 lg:pb-2">
-      <ErpNeumorphicActionGrid
-        title="دسترسی سریع"
-        showTitle={false}
-        desktopColumns={5}
-        items={salesActions.map((action) => ({
-          id: action.href,
-          title: action.title,
-          href: action.href,
-          icon: action.icon,
-        }))}
+    <ErpWorkspaceLanding fill>
+      <ErpWorkspaceLandingHeader
+        title="داشبورد فروش"
+        primaryAction={{ label: 'ایجاد قرارداد', href: `${contractsHref}/create`, icon: FaPlus }}
+        secondaryActions={[{ label: 'مشاهده قراردادها', href: contractsHref, icon: FaFileContract }]}
       />
-    </ErpWorkspacePage>
+      <ErpWorkspaceLandingGroups>
+        <ErpShortcutGroup
+          title="کارهای فروش"
+          items={work}
+          error={inquiry.kind === 'error' ? 'دریافت استعلام‌های همکار ممکن نشد' : undefined}
+        />
+        <ErpShortcutGroup title={canManageSettings ? 'گزارش‌ها و تنظیمات' : 'گزارش‌ها'} items={reports} />
+      </ErpWorkspaceLandingGroups>
+    </ErpWorkspaceLanding>
   );
 }

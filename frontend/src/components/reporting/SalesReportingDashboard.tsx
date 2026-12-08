@@ -1,6 +1,6 @@
 'use client';
-import { ErpButton, ErpEmptyState, ErpInlineState, ErpInput, ErpLoading, ErpPagination, ErpPressable, ErpSegmentedControl, ErpSelect, ErpSheet, ErpStatus, ErpTextarea } from '@/components/erp';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ErpAdaptiveSelect, ErpButton, ErpCard, ErpDisclosure, ErpField, ErpGlassDropdowns, ErpPage, ErpSection, type ErpTone, ErpEmptyState, ErpInlineState, ErpInput, ErpLoading, ErpPagination, ErpPressable, ErpSearchableSelect, ErpSegmentedControl, ErpSheet, ErpStatus, ErpTextarea } from '@/components/erp';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import moment from 'moment-jalaali';
@@ -17,7 +17,7 @@ import { useActorScopedHttp } from '@/hooks/useActorScopedHttp';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWorkspace, WORKSPACES } from '@/contexts/WorkspaceContext';
 import { formatMoneyNumber, formatPrice } from '@/lib/numberFormat';
-import { resolveChartLabel, RtlHorizontalBarChart, RtlTrendChart } from './RtlCharts';
+import { resolveChartLabel, RtlHorizontalBarChart, SalesTrendChart } from './RtlCharts';
 import { getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 
 type Mode = 'sales' | 'bi';
@@ -89,6 +89,19 @@ const tabs = [
   ['sellers', 'عملکرد فروشندگان', FaUsers], ['export', 'خروجی گزارش', FaFilePdf]
 ] as const;
 
+type ReportAmountRow = { id: string; name: string; value: number };
+type ReportSellerRow = { id: string; name: string; netRealized: number };
+type ReportStatusRow = {
+  status: string;
+  description: string;
+  commercialFlowVersion?: number;
+  bucket: string;
+  count: number;
+  value: number;
+};
+
+const statusBarTone: Record<string, 'danger' | 'warning' | 'text-muted'> = { lost: 'danger', pipeline: 'warning', unfinished: 'text-muted' };
+
 const money = (value: unknown) => formatPrice(Number(value || 0));
 const rial = (value: unknown) => `${formatMoneyNumber(Number(value || 0))} ریال`;
 const rialNumber = (value: unknown) => formatMoneyNumber(Number(value || 0));
@@ -137,21 +150,29 @@ const downloadBlob = (blob: Blob, filename: string, open = false) => {
 };
 
 function Panel({ title, description, children, action }: { title: string; description?: string; children: React.ReactNode; action?: React.ReactNode }) {
-  return <section className="rounded-xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-4 shadow-sm dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]">
-    <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</h2>{description && <p className="mt-1 text-xs leading-5 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{description}</p>}</div>{action}</div>{children}
-  </section>;
+  return <ErpSection title={title} description={description}>
+    {action && <div className="mb-3 flex justify-end">{action}</div>}
+    {children}
+  </ErpSection>;
 }
 
-function Metric({ label, value, hint, tone = 'teal' }: { label: string; value: React.ReactNode; hint?: string; tone?: string }) {
-  const tones: Record<string, string> = { teal: 'border-t-teal-500', amber: 'border-t-amber-400', red: 'border-t-rose-500', blue: 'border-t-sky-500', purple: 'border-t-violet-500' };
-  return <div className={`rounded-xl border border-t-4 border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-4 shadow-sm dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] ${tones[tone] || tones.teal}`}>
-    <p className="text-xs font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{label}</p><p className="mt-3 text-xl font-black text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{value}</p>{hint && <p className="mt-2 text-xs leading-5 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{hint}</p>}
-  </div>;
+const reportMetricTones: Record<string, ErpTone> = {
+  teal: 'neutral', amber: 'warning', red: 'danger', blue: 'info', purple: 'purple',
+};
+
+function Metric({ label, value, hint, tone = 'teal', compactValue = false }: {
+  label: string; value: React.ReactNode; hint?: string; tone?: string; compactValue?: boolean;
+}) {
+  return <ErpCard tone={reportMetricTones[tone]} className="min-w-0 p-4">
+    <p className="sds-text-secondary text-xs font-semibold">{label}</p>
+    <p className={`sds-text-primary mt-2 break-words font-bold tabular-nums ${compactValue ? 'text-base' : 'text-lg'}`}>{value}</p>
+    {hint && <p className="sds-text-secondary mt-2 text-xs leading-5">{hint}</p>}
+  </ErpCard>;
 }
 
 function Table({ columns, rows, onRow }: { columns: Array<{ key: string; label: string; render?: (row: any) => React.ReactNode }>; rows: any[]; onRow?: (row: any) => void }) {
   return <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-right text-sm"><thead><tr className="border-b border-[var(--sds-border-default)] text-xs text-[var(--sds-text-secondary)] dark:border-[var(--sds-border-strong)] dark:text-[var(--sds-text-muted)]">{columns.map((column) => <th key={column.key} className="px-3 py-3 font-bold">{column.label}</th>)}</tr></thead><tbody>
-    {rows.length ? rows.map((row, index) => <tr key={row.id || index} className="border-b border-[var(--sds-border-default)] dark:border-[var(--sds-border-strong)]">{columns.map((column, columnIndex) => <td key={column.key} className="px-3 py-3 align-top text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{onRow && columnIndex === 0 ? <ErpButton variant="ghost" tone="primary" label={String(row[column.key])} onClick={() => onRow(row)} /> : column.render ? column.render(row) : row[column.key]}</td>)}</tr>) : <tr><td colSpan={columns.length} className="px-4 py-10 text-center text-[var(--sds-text-secondary)]">داده‌ای در این دامنه وجود ندارد؛ مقدار صفر اختراع نشده است.</td></tr>}
+    {rows.length ? rows.map((row, index) => <tr key={row.id || index} className="border-b border-[var(--sds-border-default)] dark:border-[var(--sds-border-strong)]">{columns.map((column, columnIndex) => <td key={column.key} className="px-3 py-3 align-top text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{onRow && columnIndex === 0 ? <ErpButton variant="ghost" tone="primary" label={String(row[column.key])} onClick={() => onRow(row)} /> : column.render ? column.render(row) : row[column.key]}</td>)}</tr>) : <tr><td colSpan={columns.length} className="px-4 py-10 text-center text-[var(--sds-text-secondary)]">داده‌ای برای این فیلترها وجود ندارد.</td></tr>}
   </tbody></table></div>;
 }
 
@@ -399,32 +420,86 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
     { key: 'amount', label: 'مبلغ', render: (row) => money(row.amount) }, { key: 'responsibleSeller', label: 'مسئول فروش' }, { key: 'realizedSeller', label: 'اعتبار فروش قطعی' }
   ]} />;
 
-  return <main dir="rtl" className="sds-workspace min-h-screen text-right">
-    <div className="mx-auto max-w-[1600px] space-y-5">
-      <header className="rounded-xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-5 shadow-sm dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-wider text-[var(--sds-accent)]">{mode === 'bi' ? 'BI' : 'فروش'}</p><h1 className="mt-1 text-2xl font-black text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{mode === 'bi' ? 'هوش تجاری فروش' : 'گزارش جامع فروش'}</h1><p className="mt-2 text-sm text-[var(--sds-text-secondary)]">{report?.scope?.label || 'در حال تعیین دامنه مجاز'} · آخرین به‌روزرسانی: {report?.generatedAtLabel || '—'}</p></div><ErpPressable type="submit" onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-accent)] px-4 py-2 text-sm font-bold text-[var(--sds-text-inverse)] disabled:opacity-50"><FaSync className={loading ? 'animate-spin' : ''} />به‌روزرسانی</ErpPressable></div></header>
+  const salesView = mode === 'sales';
+  const DropdownMaterial = salesView ? ErpGlassDropdowns : Fragment;
+  const reportSections = visibleTabs.map(([value, label, icon]) => ({ value, label, icon }));
+  const startsFromZero = report?.period?.previousLabel
+    && report.cards?.previousNetRealized != null && Number(report.cards.previousNetRealized) === 0;
 
-      <Panel title="فیلتر مشترک گزارش" description="این فیلترها روی همه بخش‌ها، جزئیات و خروجی‌ها اعمال می‌شوند."><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-        <label className="text-xs font-bold text-[var(--sds-text-secondary)]">بازه<ErpSelect value={range} onChange={(event) => changeRange(event.target.value)} className="mt-1 w-full rounded-lg border bg-[var(--sds-surface-raised)] p-2.5 dark:bg-[var(--sds-surface-raised)]">{rangeOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</ErpSelect></label>
-        {range === 'custom' && <><label className="text-xs font-bold text-[var(--sds-text-secondary)]">از<PersianCalendarPicker value={customFrom} onChange={setCustomFrom} /></label><label className="text-xs font-bold text-[var(--sds-text-secondary)]">تا<PersianCalendarPicker value={customTo} onChange={setCustomTo} /></label></>}
-        {permissions?.canCompany && <label className="text-xs font-bold text-[var(--sds-text-secondary)]">دپارتمان<ErpSelect value={departmentId} onChange={(event) => { setDepartmentId(event.target.value); setSellerId(''); }} className="mt-1 w-full rounded-lg border bg-[var(--sds-surface-raised)] p-2.5 dark:bg-[var(--sds-surface-raised)]"><option value="">کل شرکت</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.namePersian || department.name}</option>)}</ErpSelect></label>}
-        {permissions?.canSelectSeller && <label className="text-xs font-bold text-[var(--sds-text-secondary)]">فروشنده<ErpSelect value={sellerId} onChange={(event) => setSellerId(event.target.value)} className="mt-1 w-full rounded-lg border bg-[var(--sds-surface-raised)] p-2.5 dark:bg-[var(--sds-surface-raised)]"><option value="">همه فروشندگان مجاز</option>{sellerOptions.filter((seller: any) => seller.id !== 'legacy-unassigned').map((seller: any) => <option key={seller.id} value={seller.id}>{seller.name}</option>)}</ErpSelect></label>}
-      </div></Panel>
+  return <DropdownMaterial>
+    <ErpPage appearance={salesView ? 'glass' : undefined}
+      title={salesView ? 'گزارش جامع فروش' : 'هوش تجاری فروش'}
+      description={report ? `${report.scope?.label || ''} · آخرین به‌روزرسانی ${report.generatedAtLabel || '—'}` : undefined}
+      actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: load, disabled: loading, variant: 'outline' }]}
+      backHref={salesView ? '/dashboard/sales' : undefined}>
+      <ErpSection>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">
+          <ErpField label="بازه" className="col-span-2 lg:col-span-1">
+            <ErpAdaptiveSelect label="بازه" value={range} onValueChange={changeRange}>
+              {rangeOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </ErpAdaptiveSelect>
+          </ErpField>
+          {range === 'custom' && <>
+            <ErpField label="از"><PersianCalendarPicker value={customFrom} onChange={setCustomFrom} /></ErpField>
+            <ErpField label="تا"><PersianCalendarPicker value={customTo} onChange={setCustomTo} /></ErpField>
+          </>}
+          {permissions?.canCompany && <ErpField label="دپارتمان" className={permissions.canSelectSeller ? 'min-w-0' : 'col-span-2 lg:col-span-1'}>
+            <ErpAdaptiveSelect label="دپارتمان" value={departmentId} onValueChange={value => { setDepartmentId(value); setSellerId(''); }}>
+              <option value="">کل شرکت</option>
+              {departments.map(department => <option key={department.id} value={department.id}>{department.namePersian || department.name}</option>)}
+            </ErpAdaptiveSelect>
+          </ErpField>}
+          {permissions?.canSelectSeller && <ErpField label="فروشنده" className={permissions.canCompany ? 'min-w-0' : 'col-span-2 lg:col-span-1'}>
+            <ErpAdaptiveSelect label="فروشنده" value={sellerId} onValueChange={setSellerId}>
+              <option value="">همه فروشندگان مجاز</option>
+              {sellerOptions.filter(seller => seller.id !== 'legacy-unassigned').map(seller => <option key={seller.id} value={seller.id}>{seller.name}</option>)}
+            </ErpAdaptiveSelect>
+          </ErpField>}
+        </div>
+      </ErpSection>
 
-      <nav className="flex gap-2 overflow-x-auto rounded-xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-2 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]" aria-label="بخش‌های گزارش">{visibleTabs.map(([id, label, Icon]) => <ErpPressable type="button" key={id} onClick={() => changeTab(id)} className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-bold ${activeTab === id ? 'bg-[var(--sds-accent)] text-[var(--sds-text-inverse)]' : 'text-[var(--sds-text-secondary)] hover:bg-[var(--sds-surface-subtle)] dark:text-[var(--sds-text-muted)] dark:hover:bg-[var(--sds-surface-raised)]'}`}><Icon />{label}</ErpPressable>)}</nav>
+      <nav aria-label="بخش‌های گزارش">
+        <ErpField label="بخش گزارش" className="xl:hidden">
+          <ErpAdaptiveSelect label="بخش گزارش" value={activeTab} onValueChange={changeTab}>
+            {reportSections.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </ErpAdaptiveSelect>
+        </ErpField>
+        <div className="hidden xl:block">
+          <ErpSegmentedControl appearance="toolbar" value={activeTab} onChange={changeTab} options={reportSections} />
+        </div>
+      </nav>
 
       {error && <ErpInlineState kind={report ? 'stale' : 'error'} title={report ? `به‌روزرسانی ناموفق بود؛ آخرین نتیجهٔ موفق ${report.generatedAtLabel} حفظ شده است.` : error} action={{ label: 'تلاش دوباره', onClick: load }} />}
-      {loading && !report ? <div className="rounded-xl border bg-[var(--sds-surface-raised)] p-12 text-center text-[var(--sds-text-secondary)]">در حال محاسبه گزارش از منابع معتبر...</div> : report && <>
-        {activeTab === 'overview' && <div className="space-y-5"><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Metric label="فروش قطعی ناخالص" value={money(report.cards.grossRealized)} hint="رویدادهای تحقق‌یافته در بازه" />
+      {loading && !report ? <ErpLoading /> : report && <>
+        {activeTab === 'overview' && <div className="space-y-5">
+          <ErpSection title="خلاصه عملکرد فروش" description={report.period?.label}>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <Metric compactValue label="فروش قطعی خالص" value={money(report.cards.netRealized)} tone="blue" />
+              {report.period?.previousLabel && <Metric compactValue label="فروش قطعی بازهٔ قبل"
+                value={report.cards.previousNetRealized == null ? '—' : money(report.cards.previousNetRealized)}
+                hint={report.period.previousLabel} />}
+              {startsFromZero ? <Metric compactValue label="اختلاف مبلغ با بازهٔ قبل" value={money(report.cards.netRealized)}
+                tone={report.cards.netRealized < 0 ? 'red' : 'teal'} />
+                : report.cards.growthPercent != null && <Metric compactValue label="تغییر نسبت به بازهٔ قبل"
+                  value={`${count(report.cards.growthPercent)}٪`} tone={report.cards.growthPercent < 0 ? 'red' : 'teal'} />}
+            </div>
+          </ErpSection>
+          <Panel title="روند فروش" description="برای دیدن قراردادها، یک بازه از نمودار انتخاب کنید."><SalesTrendChart formatValue={money} data={report.trend} onSelect={(row) => openRows(`جزئیات ${row.label}`, `فیلتر نمودار: ${row.label} در دامنه ${report.scope.label}`, { kind: 'trend', key: row.key }, () => contractsForTrendPoint(report.contracts, row))} /></Panel>
+          <ErpDisclosure title="شاخص‌های تکمیلی فروش" density="compact">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <Metric label="فروش قطعی ناخالص" value={money(report.cards.grossRealized)} hint="رویدادهای تحقق‌یافته در بازه" />
           <Metric label="تعدیلات فروش قطعی" value={money(report.cards.adjustments)} hint="اصلاح یا لغو مؤثر در همین بازه" tone="purple" />
-          <Metric label="فروش قطعی خالص" value={money(report.cards.netRealized)} hint={report.period.previousLabel ? `مقایسه با ${report.period.previousLabel}` : undefined} tone="blue" />
           <Metric label="پایپ‌لاین" value={money(report.cards.pipelineValue)} hint={`${count(report.cards.pipelineCount)} قرارداد باز`} tone="amber" />
           <Metric label="از دست رفته" value={money(report.cards.lostValue)} hint={`${count(report.cards.lostCount)} قرارداد لغو یا منقضی`} tone="red" />
           <Metric label="قرارداد قطعی" value={count(report.cards.realizedCount)} hint="امضا یا چاپ تجاری" />
           <Metric label="مشتری قطعی" value={count(report.cards.customerCount)} hint="مشتریان یکتا در فروش قطعی" tone="blue" />
           <Metric label="نرخ موفقیت قراردادهای تعیین‌تکلیف‌شده" value={report.cards.successRate == null ? 'نامشخص' : `${count(report.cards.successRate)}٪`} hint="پیش‌نویس و پایپ‌لاین باز حذف شده‌اند" tone="amber" />
-        </div><Panel title="روند فروش" description="قدیمی‌ترین تاریخ در سمت راست و جدیدترین تاریخ در سمت چپ قرار دارد. برای مشاهده شواهد روی نمودار کلیک کنید."><RtlTrendChart data={report.trend} onSelect={(row) => openRows(`جزئیات ${row.label}`, `فیلتر نمودار: ${row.label} در دامنه ${report.scope.label}`, { kind: 'trend', key: row.key }, () => contractsForTrendPoint(report.contracts, row))} /></Panel>
-        <Panel title="وضعیت واقعی قراردادها" description="هر وضعیت همراه با معنای عملیاتی خودش نمایش داده می‌شود."><RtlHorizontalBarChart data={report.statusDistribution.map((row: any) => ({ ...row, label: `${resolveChartLabel(row)} · ${count(row.count)}` }))} onSelect={(row) => openRows(resolveChartLabel(row), row.description, { kind: 'status', key: row.status, commercialFlowVersion: row.commercialFlowVersion }, () => report.contracts.filter((contract: any) => contract.status === row.status && (row.commercialFlowVersion === undefined || (contract.commercialFlowVersion ?? 0) === row.commercialFlowVersion)))} /></Panel></div>}
+            </div>
+          </ErpDisclosure>
+          <Panel title="وضعیت واقعی قراردادها" description="هر وضعیت همراه با معنای عملیاتی خودش نمایش داده می‌شود."><RtlHorizontalBarChart label="مبلغ قراردادها بر اساس وضعیت" formatValue={money}
+            getTone={(row) => statusBarTone[row.bucket] ?? 'accent'}
+            data={(report.statusDistribution as ReportStatusRow[]).map((row) => ({ ...row, label: `${resolveChartLabel(row)} · ${count(row.count)}` }))} onSelect={(row) => openRows(resolveChartLabel(row), row.description, { kind: 'status', key: row.status, commercialFlowVersion: row.commercialFlowVersion }, () => report.contracts.filter((contract: any) => contract.status === row.status && (row.commercialFlowVersion === undefined || (contract.commercialFlowVersion ?? 0) === row.commercialFlowVersion)))} /></Panel>
+        </div>}
 
         {activeTab === 'accounting-registered' && report.permissions.canViewSellerComparisons && <div className="space-y-5">
           <Panel title="ثبت حسابداری فروشندگان" description="هر قرارداد فقط یک‌بار و بر اساس آخرین رکورد مالی معتبر در تاریخ تأیید مالی نمایش داده می‌شود.">
@@ -459,19 +534,52 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
           ? <PagedReportRows salesReportsAPI={salesReportsAPI} key={requestKey} filters={filters} selection={allContracts}>{contractTable}</PagedReportRows>
           : contractTable(report.contracts)}</Panel>}
 
-        {activeTab === 'customers' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]"><Panel title="مشتریان بر اساس فروش قطعی"><RtlHorizontalBarChart data={report.customers.slice(0, 15).map((row: any) => ({ ...row, label: row.name }))} onSelect={(row) => openRows(`مشتری: ${row.name}`, `قراردادهای مجاز مرتبط با مشتری ${row.name}`, { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} /></Panel><Panel title="جزئیات مشتریان"><Table rows={report.customers} onRow={(row) => openRows(`مشتری: ${row.name}`, 'جزئیات قراردادهای مجاز این مشتری', { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} columns={[{ key: 'name', label: 'مشتری' }, { key: 'value', label: 'فروش قطعی', render: (row) => money(row.value) }, { key: 'contracts', label: 'قرارداد', render: (row) => count(row.contracts) }]} /></Panel></div>}
+        {activeTab === 'customers' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]"><Panel title="مشتریان بر اساس فروش قطعی">
+          <RtlHorizontalBarChart label="فروش قطعی بر اساس مشتری" formatValue={money}
+            data={(report.customers as ReportAmountRow[]).slice(0, 15).map((row) => ({ ...row, label: row.name }))} onSelect={(row) => openRows(`مشتری: ${row.name}`, `قراردادهای مجاز مرتبط با مشتری ${row.name}`, { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} /></Panel><Panel title="جزئیات مشتریان"><Table rows={report.customers} onRow={(row) => openRows(`مشتری: ${row.name}`, 'جزئیات قراردادهای مجاز این مشتری', { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} columns={[{ key: 'name', label: 'مشتری' }, { key: 'value', label: 'فروش قطعی', render: (row) => money(row.value) }, { key: 'contracts', label: 'قرارداد', render: (row) => count(row.contracts) }]} /></Panel></div>}
 
-        {activeTab === 'products' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]"><Panel title="محصولات و خدمات برتر"><RtlHorizontalBarChart data={report.products.slice(0, 15).map((row: any) => ({ ...row, label: row.name }))} onSelect={(row) => openRows(`محصول: ${row.name}`, 'قراردادهای مجاز دارای این محصول', { kind: 'product', key: row.id }, () => report.contracts.filter((contract: any) => contract.productIds?.includes(row.id)))} /></Panel><Panel title="ترکیب محصول"><Table rows={report.products} onRow={(row) => openRows(`محصول: ${row.name}`, 'قراردادهای مجاز دارای این محصول', { kind: 'product', key: row.id }, () => report.contracts.filter((contract: any) => contract.productIds?.includes(row.id)))} columns={[{ key: 'name', label: 'محصول' }, { key: 'code', label: 'کد' }, { key: 'value', label: 'ارزش', render: (row) => money(row.value) }, { key: 'quantity', label: 'مقدار', render: (row) => count(row.quantity) }, { key: 'contracts', label: 'قرارداد', render: (row) => count(row.contracts) }]} /></Panel></div>}
+        {activeTab === 'products' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]"><Panel title="محصولات و خدمات برتر">
+          <RtlHorizontalBarChart label="ارزش محصولات و خدمات" formatValue={money}
+            data={(report.products as ReportAmountRow[]).slice(0, 15).map((row) => ({ ...row, label: row.name }))} onSelect={(row) => openRows(`محصول: ${row.name}`, 'قراردادهای مجاز دارای این محصول', { kind: 'product', key: row.id }, () => report.contracts.filter((contract: any) => contract.productIds?.includes(row.id)))} /></Panel><Panel title="ترکیب محصول"><Table rows={report.products} onRow={(row) => openRows(`محصول: ${row.name}`, 'قراردادهای مجاز دارای این محصول', { kind: 'product', key: row.id }, () => report.contracts.filter((contract: any) => contract.productIds?.includes(row.id)))} columns={[{ key: 'name', label: 'محصول' }, { key: 'code', label: 'کد' }, { key: 'value', label: 'ارزش', render: (row) => money(row.value) }, { key: 'quantity', label: 'مقدار', render: (row) => count(row.quantity) }, { key: 'contracts', label: 'قرارداد', render: (row) => count(row.contracts) }]} /></Panel></div>}
 
         {activeTab === 'finance' && <div className="space-y-5"><div className="grid gap-3 sm:grid-cols-3"><Metric label="برنامه پرداخت" value={money(report.finance.plannedPaymentAmount)} hint="منبع: فروش؛ به معنی دریافت واقعی نیست" tone="amber" /><Metric label="دریافت واقعی" value={money(report.finance.receivedAmount)} hint="منبع: حسابداری" /><Metric label="مانده دریافتنی" value={money(report.finance.receivableAmount)} hint="منبع: حسابداری" tone="red" /></div><Panel title="کامل‌بودن داده حسابداری" description="داده ناقص به‌عنوان صفر نمایش داده نمی‌شود."><p className="rounded-lg border border-[var(--sds-warning-border)] bg-[var(--sds-warning-surface)] p-4 text-sm text-[var(--sds-warning)]">{count(report.finance.coverage.coveredContracts)} قرارداد از {count(report.finance.coverage.totalContracts)} قرارداد دارای اطلاعات حسابداری هستند.</p></Panel></div>}
 
         {activeTab === 'delivery' && <div className="space-y-5"><div className="grid gap-3 sm:grid-cols-3"><Metric label="تحویل وعده‌داده‌شده" value={count(report.delivery.promisedDeliveries)} hint="منبع: فروش" tone="amber" /><Metric label="بارگیری نهایی" value={count(report.delivery.finalizedLoadings)} hint="منبع: لجستیک" /><Metric label="خروج ثبت‌شده" value={count(report.delivery.exitedLoadings)} hint="منبع: گارد" tone="blue" /></div><Panel title="کامل‌بودن داده تحویل"><p className="rounded-lg border border-[var(--sds-info-border)] bg-[var(--sds-info-surface)] p-4 text-sm text-[var(--sds-info)]">{count(report.delivery.coverage.coveredContracts)} قرارداد از {count(report.delivery.coverage.totalContracts)} قرارداد دارای رکورد بارگیری هستند.</p></Panel></div>}
 
-        {activeTab === 'sellers' && report.permissions.canViewSellerComparisons && <div className="space-y-5">{report.legacyUnassigned.count > 0 && <div className="rounded-xl border border-[var(--sds-warning-border)] bg-[var(--sds-warning-surface)] p-4 text-sm text-[var(--sds-warning)]"><strong>فروش قطعی تخصیص‌نیافته قدیمی:</strong> {count(report.legacyUnassigned.count)} قرارداد به ارزش {money(report.legacyUnassigned.value)}. این مقدار در کل فروش هست اما در رتبه فروشنده وارد نشده است.</div>}<Panel title="مقایسه فروشندگان" description="رتبه‌بندی فقط در دامنه مدیریتی مجاز نمایش داده می‌شود."><RtlHorizontalBarChart data={report.sellers.map((row: any) => ({ ...row, label: row.name, value: row.netRealized }))} onSelect={(row) => openRows(`فروشنده: ${row.name}`, 'قراردادهای مجاز مرتبط با این فروشنده', { kind: 'seller', key: row.id }, () => report.contracts.filter((contract: any) => contract.responsibleSellerId === row.id || contract.realizedSellerId === row.id))} /></Panel><Panel title="شاخص‌های شفاف فروشنده"><Table rows={report.sellers} onRow={(row) => openRows(`فروشنده: ${row.name}`, 'جزئیات عملکرد قابل مشاهده', { kind: 'seller', key: row.id }, () => report.contracts.filter((contract: any) => contract.responsibleSellerId === row.id || contract.realizedSellerId === row.id))} columns={[{ key: 'name', label: 'فروشنده' }, { key: 'createdCount', label: 'قرارداد ایجادشده', render: (row) => count(row.createdCount) }, { key: 'pipelineValue', label: 'پایپ‌لاین', render: (row) => money(row.pipelineValue) }, { key: 'realizedValue', label: 'فروش قطعی', render: (row) => money(row.realizedValue) }, { key: 'adjustments', label: 'تعدیل', render: (row) => money(row.adjustments) }, { key: 'netRealized', label: 'خالص', render: (row) => money(row.netRealized) }, { key: 'lostCount', label: 'از دست رفته', render: (row) => count(row.lostCount) }]} /></Panel></div>}
+        {activeTab === 'sellers' && report.permissions.canViewSellerComparisons && <div className="space-y-5">{report.legacyUnassigned.count > 0 && <div className="rounded-xl border border-[var(--sds-warning-border)] bg-[var(--sds-warning-surface)] p-4 text-sm text-[var(--sds-warning)]"><strong>فروش قطعی تخصیص‌نیافته قدیمی:</strong> {count(report.legacyUnassigned.count)} قرارداد به ارزش {money(report.legacyUnassigned.value)}. این مقدار در کل فروش هست اما در رتبه فروشنده وارد نشده است.</div>}<Panel title="مقایسه فروشندگان" description="رتبه‌بندی فقط در دامنه مدیریتی مجاز نمایش داده می‌شود.">
+          <RtlHorizontalBarChart label="فروش خالص بر اساس فروشنده" formatValue={money}
+            data={(report.sellers as ReportSellerRow[]).map((row) => ({ ...row, label: row.name, value: row.netRealized }))} onSelect={(row) => openRows(`فروشنده: ${row.name}`, 'قراردادهای مجاز مرتبط با این فروشنده', { kind: 'seller', key: row.id }, () => report.contracts.filter((contract: any) => contract.responsibleSellerId === row.id || contract.realizedSellerId === row.id))} /></Panel><Panel title="شاخص‌های شفاف فروشنده"><Table rows={report.sellers} onRow={(row) => openRows(`فروشنده: ${row.name}`, 'جزئیات عملکرد قابل مشاهده', { kind: 'seller', key: row.id }, () => report.contracts.filter((contract: any) => contract.responsibleSellerId === row.id || contract.realizedSellerId === row.id))} columns={[{ key: 'name', label: 'فروشنده' }, { key: 'createdCount', label: 'قرارداد ایجادشده', render: (row) => count(row.createdCount) }, { key: 'pipelineValue', label: 'پایپ‌لاین', render: (row) => money(row.pipelineValue) }, { key: 'realizedValue', label: 'فروش قطعی', render: (row) => money(row.realizedValue) }, { key: 'adjustments', label: 'تعدیل', render: (row) => money(row.adjustments) }, { key: 'netRealized', label: 'خالص', render: (row) => money(row.netRealized) }, { key: 'lostCount', label: 'از دست رفته', render: (row) => count(row.lostCount) }]} /></Panel></div>}
 
-        {activeTab === 'export' && mode === 'sales' && <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]"><Panel title="سازنده خروجی" description="تنها نحوه نمایش را تغییر می‌دهد؛ ارقام و دسترسی‌ها قابل ویرایش نیستند."><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-bold">عنوان<ErpInput value={config.title} onChange={(event) => setConfig({ ...config, title: event.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label><label className="text-sm font-bold">زیرعنوان<ErpInput value={config.subtitle} onChange={(event) => setConfig({ ...config, subtitle: event.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label><label className="text-sm font-bold">جهت<ErpSelect value={config.orientation} onChange={(event) => setConfig({ ...config, orientation: event.target.value as any })} className="mt-1 w-full rounded-lg border p-2.5"><option value="landscape">افقی</option><option value="portrait">عمودی</option></ErpSelect></label><label className="text-sm font-bold">اندازه<ErpSelect value={config.pageSize} onChange={(event) => setConfig({ ...config, pageSize: event.target.value as any })} className="mt-1 w-full rounded-lg border p-2.5"><option>A4</option><option>A3</option></ErpSelect></label><label className="sm:col-span-2 text-sm font-bold">یادداشت اختیاری<ErpTextarea value={config.note} onChange={(event) => setConfig({ ...config, note: event.target.value })} className="mt-1 min-h-24 w-full rounded-lg border p-2.5" /></label></div><div className="mt-5 grid gap-2 sm:grid-cols-2"><label className="flex items-center gap-2 rounded-lg border p-3 text-sm font-bold"><ErpInput type="checkbox" checked={config.includeCharts} onChange={(event) => setConfig({ ...config, includeCharts: event.target.checked })} />نمودارها</label><label className="flex items-center gap-2 rounded-lg border p-3 text-sm font-bold"><ErpInput type="checkbox" checked={config.includeTables} onChange={(event) => setConfig({ ...config, includeTables: event.target.checked })} />جدول‌ها</label></div><h3 className="mt-5 font-bold">ستون‌های جدول قراردادها</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{contractColumnOptions.map(([id, label]) => <label key={id} className="flex items-center gap-2 rounded-lg border p-2 text-sm"><ErpInput type="checkbox" checked={config.contractColumns.includes(id)} onChange={() => setConfig((current) => ({ ...current, contractColumns: current.contractColumns.includes(id) ? current.contractColumns.filter((column) => column !== id) : [...current.contractColumns, id] }))} />{label}</label>)}</div><h3 className="mt-5 font-bold">بخش‌ها و ترتیب</h3><div className="mt-2 space-y-2">{sectionOptions.filter(([id]) => !['sellers', 'accountingRegistered'].includes(id) || report.permissions.canViewSellerComparisons).map(([id, label]) => { const selected = config.sections.includes(id); return <div key={id} className="flex items-center gap-2 rounded-lg border p-2"><ErpInput type="checkbox" checked={selected} onChange={() => setConfig((current) => ({ ...current, sections: selected ? current.sections.filter((section) => section !== id) : [...current.sections, id] }))} /><span className="flex-1 text-sm font-bold">{label}</span>{selected && <><ErpPressable type="submit" onClick={() => moveSection(id, -1)} className="rounded border px-2">↑</ErpPressable><ErpPressable type="submit" onClick={() => moveSection(id, 1)} className="rounded border px-2">↓</ErpPressable></>}</div>; })}</div><div className="mt-5 flex flex-wrap gap-2"><ErpPressable type="submit" disabled={exporting} onClick={() => runExport('pdf')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-danger)] px-4 py-2 font-bold text-[var(--sds-text-inverse)]"><FaFilePdf />PDF</ErpPressable><ErpPressable type="submit" disabled={exporting} onClick={() => runExport('xlsx')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-success)] px-4 py-2 font-bold text-[var(--sds-text-inverse)]"><FaDownload />Excel</ErpPressable><ErpPressable type="submit" disabled={exporting} onClick={() => runExport('print')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-surface-raised)] px-4 py-2 font-bold text-[var(--sds-text-primary)]"><FaPrint />چاپ</ErpPressable></div>{exporting && <ErpInlineState className="mt-3" kind="empty" title="در حال آماده‌سازی خروجی…" />}{exportFeedback && <ErpInlineState className="mt-3" {...exportFeedback} />}</Panel><Panel title="پیش‌تنظیم‌ها" description="هنگام استفاده، دسترسی فعلی دوباره اعمال می‌شود."><ErpSelect onChange={(event) => { const preset = presets.find((row) => row.id === event.target.value); if (preset?.configuration) applyPreset(preset.configuration); }} className="w-full rounded-lg border p-2.5"><option value="">انتخاب پیش‌تنظیم</option>{presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name} · {preset.visibility === 'PERSONAL' ? 'شخصی' : preset.visibility === 'DEPARTMENT' ? 'دپارتمان' : 'شرکت'}</option>)}</ErpSelect><div className="mt-4 space-y-3"><ErpInput value={presetName} onChange={(event) => setPresetName(event.target.value)} placeholder="نام پیش‌تنظیم" className="w-full rounded-lg border p-2.5" /><ErpSelect value={presetVisibility} onChange={(event) => setPresetVisibility(event.target.value)} className="w-full rounded-lg border p-2.5"><option value="PERSONAL">شخصی</option>{report.permissions.canManage && <option value="DEPARTMENT">دپارتمان</option>}{report.permissions.canCompany && <option value="COMPANY">کل شرکت</option>}</ErpSelect><ErpPressable type="submit" onClick={savePreset} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-accent)] px-4 py-2 font-bold text-[var(--sds-text-inverse)]"><FaSave />ذخیره پیش‌تنظیم</ErpPressable>{presetError && <ErpInlineState kind="error" title={presetError} />}</div></Panel></div>}
+        {activeTab === 'export' && mode === 'sales' && <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]"><Panel title="سازنده خروجی" description="تنها نحوه نمایش را تغییر می‌دهد؛ ارقام و دسترسی‌ها قابل ویرایش نیستند."><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-bold">عنوان<ErpInput value={config.title} onChange={(event) => setConfig({ ...config, title: event.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label><label className="text-sm font-bold">زیرعنوان<ErpInput value={config.subtitle} onChange={(event) => setConfig({ ...config, subtitle: event.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label><ErpField label="جهت">
+            <ErpAdaptiveSelect label="جهت" value={config.orientation}
+              onValueChange={(orientation) => setConfig({ ...config, orientation: orientation as ExportConfig['orientation'] })}>
+              <option value="landscape">افقی</option>
+              <option value="portrait">عمودی</option>
+            </ErpAdaptiveSelect>
+          </ErpField>
+          <ErpField label="اندازه">
+            <ErpAdaptiveSelect label="اندازه" value={config.pageSize}
+              onValueChange={(pageSize) => setConfig({ ...config, pageSize: pageSize as ExportConfig['pageSize'] })}>
+              <option value="A4">A4</option>
+              <option value="A3">A3</option>
+            </ErpAdaptiveSelect>
+          </ErpField><label className="sm:col-span-2 text-sm font-bold">یادداشت اختیاری<ErpTextarea value={config.note} onChange={(event) => setConfig({ ...config, note: event.target.value })} className="mt-1 min-h-24 w-full rounded-lg border p-2.5" /></label></div><div className="mt-5 grid gap-2 sm:grid-cols-2"><label className="flex items-center gap-2 rounded-lg border p-3 text-sm font-bold"><ErpInput type="checkbox" checked={config.includeCharts} onChange={(event) => setConfig({ ...config, includeCharts: event.target.checked })} />نمودارها</label><label className="flex items-center gap-2 rounded-lg border p-3 text-sm font-bold"><ErpInput type="checkbox" checked={config.includeTables} onChange={(event) => setConfig({ ...config, includeTables: event.target.checked })} />جدول‌ها</label></div><h3 className="mt-5 font-bold">ستون‌های جدول قراردادها</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{contractColumnOptions.map(([id, label]) => <label key={id} className="flex items-center gap-2 rounded-lg border p-2 text-sm"><ErpInput type="checkbox" checked={config.contractColumns.includes(id)} onChange={() => setConfig((current) => ({ ...current, contractColumns: current.contractColumns.includes(id) ? current.contractColumns.filter((column) => column !== id) : [...current.contractColumns, id] }))} />{label}</label>)}</div><h3 className="mt-5 font-bold">بخش‌ها و ترتیب</h3><div className="mt-2 space-y-2">{sectionOptions.filter(([id]) => !['sellers', 'accountingRegistered'].includes(id) || report.permissions.canViewSellerComparisons).map(([id, label]) => { const selected = config.sections.includes(id); return <div key={id} className="flex items-center gap-2 rounded-lg border p-2"><ErpInput type="checkbox" checked={selected} onChange={() => setConfig((current) => ({ ...current, sections: selected ? current.sections.filter((section) => section !== id) : [...current.sections, id] }))} /><span className="flex-1 text-sm font-bold">{label}</span>{selected && <><ErpPressable type="submit" onClick={() => moveSection(id, -1)} className="rounded border px-2">↑</ErpPressable><ErpPressable type="submit" onClick={() => moveSection(id, 1)} className="rounded border px-2">↓</ErpPressable></>}</div>; })}</div><div className="mt-5 flex flex-wrap gap-2"><ErpPressable type="submit" disabled={exporting} onClick={() => runExport('pdf')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-danger)] px-4 py-2 font-bold text-[var(--sds-text-inverse)]"><FaFilePdf />PDF</ErpPressable><ErpPressable type="submit" disabled={exporting} onClick={() => runExport('xlsx')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-success)] px-4 py-2 font-bold text-[var(--sds-text-inverse)]"><FaDownload />Excel</ErpPressable><ErpPressable type="submit" disabled={exporting} onClick={() => runExport('print')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-surface-raised)] px-4 py-2 font-bold text-[var(--sds-text-primary)]"><FaPrint />چاپ</ErpPressable></div>{exporting && <ErpInlineState className="mt-3" kind="empty" title="در حال آماده‌سازی خروجی…" />}{exportFeedback && <ErpInlineState className="mt-3" {...exportFeedback} />}</Panel><Panel title="پیش‌تنظیم‌ها" description="هنگام استفاده، دسترسی فعلی دوباره اعمال می‌شود."><ErpSearchableSelect aria-label="انتخاب پیش‌تنظیم" onChange={(event) => {
+            const preset = presets.find((row) => row.id === event.target.value);
+            if (preset?.configuration) applyPreset(preset.configuration);
+          }}>
+            <option value="">انتخاب پیش‌تنظیم</option>
+            {presets.map((preset) => <option key={preset.id} value={preset.id}>
+              {preset.name} · {preset.visibility === 'PERSONAL' ? 'شخصی' : preset.visibility === 'DEPARTMENT' ? 'دپارتمان' : 'شرکت'}
+            </option>)}
+          </ErpSearchableSelect>
+          <div className="mt-4 space-y-3">
+            <ErpInput value={presetName} onChange={(event) => setPresetName(event.target.value)} placeholder="نام پیش‌تنظیم" className="mt-1 w-full" />
+            <ErpAdaptiveSelect label="دسترسی پیش‌تنظیم" value={presetVisibility} onValueChange={setPresetVisibility}>
+              <option value="PERSONAL">شخصی</option>
+              {report.permissions.canManage && <option value="DEPARTMENT">دپارتمان</option>}
+              {report.permissions.canCompany && <option value="COMPANY">کل شرکت</option>}
+            </ErpAdaptiveSelect><ErpPressable type="submit" onClick={savePreset} className="inline-flex items-center gap-2 rounded-lg bg-[var(--sds-accent)] px-4 py-2 font-bold text-[var(--sds-text-inverse)]"><FaSave />ذخیره پیش‌تنظیم</ErpPressable>{presetError && <ErpInlineState kind="error" title={presetError} />}</div></Panel></div>}
       </>}
-    </div>
     {activeDrilldown && <ErpSheet open={true} onClose={() => setDrilldown(null)}
       title={activeDrilldown.title} presentation="modal" size="wide">
       {activeDrilldown.description && <p className="mb-3 text-sm text-[var(--sds-text-secondary)]">{activeDrilldown.description}</p>}
@@ -481,5 +589,6 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
             : <ContractDrilldownRows rows={rows} showTrendEvents={activeDrilldown.selection.kind === 'trend'} />}
         </PagedReportRows>}
     </ErpSheet>}
-  </main>;
+    </ErpPage>
+  </DropdownMaterial>;
 }

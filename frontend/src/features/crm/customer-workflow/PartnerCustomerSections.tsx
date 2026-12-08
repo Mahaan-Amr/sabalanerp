@@ -2,8 +2,9 @@
 
 import { CustomerActivityCategoryBadge } from './CustomerActivityCategory';
 import { useState } from 'react';
+import { salesCustomerDirectory, salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
 import { FaBoxOpen, FaEdit, FaEye, FaPlus, FaTrash, FaBan, FaLock } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpCheckbox, ErpEmptyState, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCheckbox, ErpEmptyState, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpAdaptiveSelect, ErpSheet, ErpTextarea } from '@/components/erp';
 import api from '@/lib/api';
 import { normalizeDigits } from '@/lib/numberFormat';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -27,7 +28,7 @@ const initial = (resource: Resource) => resource === 'project_addresses' ? { ...
   ? { firstName: '', lastName: '', position: '', email: '', phone: '', mobile: '', isPrimary: false }
   : { companyName: '', contactName: '', source: '', status: 'New', phone: '', email: '', notes: '', probability: '0', score: '0' };
 
-export function PartnerCustomerSections({ customer, onRefresh }: { customer: PartnerCrmCustomer; onRefresh: () => Promise<void> }) {
+export function PartnerCustomerSections({ customer, onRefresh, fromSales = false }: { customer: PartnerCrmCustomer; onRefresh: () => Promise<void>; fromSales?: boolean }) {
   const [editor, setEditor] = useState<{ resource: Resource; row?: Row; deleting?: boolean } | null>(null);
   const [draft, setDraft] = useState<Record<string, any>>({});
   const [pending, setPending] = useState(false);
@@ -39,6 +40,11 @@ export function PartnerCustomerSections({ customer, onRefresh }: { customer: Par
   const [cardError, setCardError] = useState<string | null>(null);
   const [financeError, setFinanceError] = useState<string | null>(null);
   const base = customer.partnerOwnerView ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers';
+  const salesView = fromSales || customer.partnerOwnerView;
+  const detailHref = (suffix: string) => {
+    const href = `${base}/${customer.id}/${suffix}`;
+    return fromSales && !customer.partnerOwnerView ? salesCustomerHref(href) : href;
+  };
   const toggle = async (kind: 'blacklist' | 'lock') => {
     setCardPending(true); setCardError(null);
     try {
@@ -107,11 +113,17 @@ export function PartnerCustomerSections({ customer, onRefresh }: { customer: Par
         </div>)}
     </div>
   </CustomerWorkflowSection>;
-  return <CustomerWorkflowPage title={`${customer.firstName} ${customer.lastName}`} backHref={base}
+  return <CustomerWorkflowPage title={`${customer.firstName} ${customer.lastName}`}
+    appearance={salesView ? 'glass' : undefined} showGlassBack backHref={fromSales && !customer.partnerOwnerView ? salesCustomerDirectory : base}
+    headerDetails={salesView && <div className="flex flex-wrap items-center gap-2">
+      <CustomerActivityCategoryBadge value={customer.activityCategory} />
+      {customer.isLocked && <ErpBadge tone="warning">قفل‌شده</ErpBadge>}
+      {customer.isBlacklisted && <ErpBadge tone="danger">لیست سیاه</ErpBadge>}
+    </div>}
     actions={[
       ...(customer.crmCapabilities.contracts_view ? [{ label: 'اقلام خریدار', icon: FaBoxOpen,
-        href: `${base}/${customer.id}/buyer-items`, tone: 'primary' as const, variant: 'soft' as const }] : []),
-      ...(customer.canManageCustomerCard ? [{ label: 'ویرایش', icon: FaEdit, href: `${base}/${customer.id}/edit` }] : []),
+        href: detailHref('buyer-items'), tone: 'primary' as const, variant: 'soft' as const }] : []),
+      ...(customer.canManageCustomerCard ? [{ label: 'ویرایش', icon: FaEdit, href: detailHref('edit') }] : []),
     ]}>
     {!customer.partnerOwnerView && <DirectCustomerTransfer customerId={customer.id} onTransferred={() => void onRefresh()} />}
     {(customer.crmCapabilities.customers_blacklist || customer.crmCapabilities.customers_lock) && <CustomerWorkflowSection title="مدیریت مشتری">
@@ -122,9 +134,9 @@ export function PartnerCustomerSections({ customer, onRefresh }: { customer: Par
       </div>
     </CustomerWorkflowSection>}
     <CustomerWorkflowSection title="اطلاعات مشتری">
-      <CustomerActivityCategoryBadge value={customer.activityCategory} />
+      {!salesView && <CustomerActivityCategoryBadge value={customer.activityCategory} />}
       <div className="grid gap-3 sm:grid-cols-2">
-        <ErpFieldView label="نام و نام خانوادگی" value={`${customer.firstName} ${customer.lastName}`} />
+        {!salesView && <ErpFieldView label="نام و نام خانوادگی" value={`${customer.firstName} ${customer.lastName}`} />}
         <ErpFieldView label="نوع مشتری" value={({ Individual: 'حقیقی', Company: 'حقوقی', Government: 'دولتی' } as Record<string, string>)[customer.customerType] || '—'} />
         <ErpFieldView label="نام شرکت" value={customer.companyName || '—'} />
         <ErpFieldView label="وضعیت" value={({ Active: 'فعال', Inactive: 'غیرفعال', Prospect: 'بالقوه', Lead: 'سرنخ' } as Record<string, string>)[customer.status] || '—'} />
@@ -145,7 +157,7 @@ export function PartnerCustomerSections({ customer, onRefresh }: { customer: Par
       {!customer.crmCapabilities.contracts_view ? <ErpInlineState kind="permission" title="مجوز مشاهده قراردادها فعال نیست." /> : !customer.salesContracts.length ? <ErpEmptyState title="هنوز قراردادی ثبت نشده است" />
         : customer.salesContracts.map(row => <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--sds-border-default)] p-4">
           <div><p className="font-bold">قرارداد شماره {row.contractNumber}</p><p>{PersianCalendar.formatForDisplay(row.createdAt)}</p><ErpBadge tone="info">{contractStatuses[row.partnerCommercialStatus] || 'ثبت‌شده'}</ErpBadge></div>
-          <ErpButton label="مشاهده" icon={FaEye} onClick={() => void showContract(row)} />
+          <ErpButton size="compact" label="مشاهده" icon={FaEye} onClick={() => void showContract(row)} />
         </div>)}
     </div></CustomerWorkflowSection>
     <ErpSheet open={Boolean(editor)} onClose={() => setEditor(null)} title={editor ? `${editor.deleting ? 'حذف' : editor.row ? 'ویرایش' : 'افزودن'} ${labels[editor.resource]}` : ''}
@@ -156,7 +168,7 @@ export function PartnerCustomerSections({ customer, onRefresh }: { customer: Par
         : editor?.resource === 'project_addresses' ? <><CustomerProjectFormFields value={draft as typeof emptyCustomerProjectFormValue} onChange={(key, value) => setDraft(current => ({ ...current, [key]: value }))} />{field('postalCode', 'کد پستی', true)}</>
         : editor?.resource === 'contacts' ? <div className="grid gap-4 sm:grid-cols-2">{field('firstName', 'نام', false, true)}{field('lastName', 'نام خانوادگی', false, true)}{field('position', 'سمت')}{field('email', 'ایمیل')}{field('phone', 'تلفن', true)}{field('mobile', 'موبایل', true)}<ErpCheckbox label="مخاطب اصلی" checked={Boolean(draft.isPrimary)} onChange={event => setDraft(value => ({ ...value, isPrimary: event.target.checked }))} /></div>
         : editor?.resource === 'leads' ? <div className="grid gap-4 sm:grid-cols-2">{field('companyName', 'نام شرکت', false, true)}{field('contactName', 'نام مخاطب', false, true)}{field('source', 'منبع', false, true)}
-          <ErpField label="وضعیت"><ErpSelect value={draft.status || 'New'} onChange={event => setDraft(value => ({ ...value, status: event.target.value }))}>{Object.entries(leadStatuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</ErpSelect></ErpField>
+          <ErpField label="وضعیت"><ErpAdaptiveSelect label="وضعیت" value={draft.status || 'New'} onValueChange={status => setDraft(value => ({ ...value, status }))}>{Object.entries(leadStatuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</ErpAdaptiveSelect></ErpField>
           {field('phone', 'تلفن', true)}{field('email', 'ایمیل')}{field('probability', 'احتمال موفقیت (درصد)', true)}{field('score', 'امتیاز', true)}<ErpField label="یادداشت"><ErpTextarea value={draft.notes || ''} onChange={event => setDraft(value => ({ ...value, notes: event.target.value }))} /></ErpField>
         </div> : null}
     </ErpSheet>

@@ -103,8 +103,11 @@ async function main() {
         'reopening the actual loading retains the driver allocation');
       const finalize = () => request(`/loadings/${loadingId}/finalize`, 'POST', { expected,
         reason: 'نهایی‌سازی تحویل پرونده همکار' }, session.token, `${expected.caseId}-finalize-before-approval`);
+      const owner = await prisma.partnerSaleCase.findUniqueOrThrow({ where: { id: expected.caseId } });
+      const invoice = await prisma.accountingFinancialRecord.findFirstOrThrow({ where: { sourceId: owner.internalRecordId } });
       let finalizing: ReturnType<typeof finalize> | undefined;
       try {
+        await prisma.$executeRaw`UPDATE accounting_financial_records SET metadata = metadata - 'partnerApproval' WHERE id = ${invoice.id}`;
         await prisma.$transaction(async tx => {
           await tx.$queryRaw`SELECT id FROM partner_operations_controls WHERE id = 'partner-operations' FOR UPDATE`;
           await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${expected.caseId} FOR UPDATE`;
@@ -128,11 +131,14 @@ async function main() {
           assert.equal(acquired, true,
             'finalization must leave the loading lock available to a concurrent authorized Accounting transaction');
         });
-      } finally { await finalizing; }
+      } finally {
+        await finalizing;
+        await prisma.$executeRaw`UPDATE accounting_financial_records SET metadata = ${JSON.stringify(invoice.metadata)}::jsonb WHERE id = ${invoice.id}`;
+      }
       const blockedFinalization = await finalizing!;
       assert.equal(blockedFinalization.status, 409, JSON.stringify(blockedFinalization.body));
       assert.match(blockedFinalization.body.error, /تأیید مالی/,
-        'physical allocation cannot finalize before the official wholesale approval is published');
+        'physical allocation cannot finalize without a valid wholesale invoice approval');
       if (process.env.PARTNER_LOADING_LOCK_ORDER_ONLY === '1') {
         console.log('Partner loading lock-order probe passed PostgreSQL advisory ordering and the preapproval guard');
         return;

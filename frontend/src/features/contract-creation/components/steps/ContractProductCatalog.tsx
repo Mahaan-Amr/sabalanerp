@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ErpCard, ErpInput, ErpPressable } from '@/components/erp';
+import { ErpCard, ErpInput, ErpPressable, ErpSelectionTrack, ErpSelectionCard } from '@/components/erp';
+import { FaChevronLeft } from 'react-icons/fa';
 import { moveCatalogHighlight, scrollHighlightedCatalogItem } from './catalogProductRanking';
 
 export type ContractCatalogFamily = 'longitudinal' | 'stair' | 'slab' | 'prepared';
@@ -52,7 +53,7 @@ export function ContractProductCatalog({ query, onQueryChange, activeType, onTyp
   };
 
   return <section aria-label="کاتالوگ محصولات"><ErpCard className="p-4">
-    {showTypeFilters&&<div className="flex gap-1 overflow-x-auto pb-3" role="tablist" aria-label="نوع محصول">
+    {showTypeFilters && <div className="mb-3 overflow-x-auto"><ErpSelectionTrack className="flex w-max max-w-none gap-1 p-1" role="tablist" aria-label="نوع محصول">
       <ErpPressable type="button" role="tab" aria-selected={!activeType}
         onClick={() => onTypeChange(null)} tone={!activeType ? 'primary' : 'neutral'}
         variant={!activeType ? 'solid' : 'ghost'} className="min-h-11 px-3 text-xs">همه</ErpPressable>
@@ -62,7 +63,7 @@ export function ContractProductCatalog({ query, onQueryChange, activeType, onTyp
         variant={activeType === type.id ? 'solid' : 'ghost'} className="min-h-11 px-3 text-xs">
         {type.label}
       </ErpPressable>)}
-    </div>}
+    </ErpSelectionTrack></div>}
     <label htmlFor={searchId} className="sds-text-secondary mb-1 block text-xs font-medium">جستجوی محصول</label>
     <ErpInput id={searchId} type="search" value={query} onChange={event => onQueryChange(event.target.value)}
       onKeyDown={event => {
@@ -76,20 +77,20 @@ export function ContractProductCatalog({ query, onQueryChange, activeType, onTyp
       }} className="w-full px-3 py-2 text-sm"
       aria-controls={`${searchId}-results`}
       aria-activedescendant={highlightedIndex === null ? undefined : `${searchId}-result-${highlightedIndex}`} />
-    <div id={`${searchId}-results`} role="listbox" className="sds-divider mt-2 max-h-80 overflow-y-auto border-t">
+    <div id={`${searchId}-results`} role="listbox" aria-label="نتایج جستجوی محصول" className="mt-3 grid max-h-80 gap-2 overflow-y-auto p-0.5">
       {items.length === 0 ? <div className="sds-text-muted py-4 text-sm">محصولی پیدا نشد</div>
         : items.map((item, index) => {
           const highlighted = highlightedIndex === index;
-          return <ErpPressable key={item.id} ref={highlighted ? highlightedRef : null}
+          return <ErpSelectionCard key={item.id} ref={highlighted ? highlightedRef : null} selected={highlighted}
             id={`${searchId}-result-${index}`} type="button" role="option" aria-selected={highlighted}
             onMouseEnter={() => setHighlightedIndex(index)} onClick={() => onSelect(item)}
-            className={`sds-divider grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-2 py-2.5 text-right last:border-b-0 ${highlighted ? 'bg-[var(--sds-accent-soft)]' : ''}`}>
+            className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2.5 text-start">
             <span className="min-w-0"><strong className="sds-text-primary block truncate text-sm">{item.name}</strong>
               <span className={`sds-text-muted mt-0.5 block text-xs ${wrapFacts?'whitespace-normal break-words':'truncate'}`}>{item.facts}</span>
               {item.availability && <span className="sds-text-secondary mt-0.5 block text-xs">{item.availability}</span>}
             </span>
-            <span className="text-xs font-medium text-[var(--sds-accent)]">انتخاب</span>
-          </ErpPressable>;
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--sds-accent)]">انتخاب <FaChevronLeft aria-hidden="true" className="size-3" /></span>
+          </ErpSelectionCard>;
         })}
     </div>
   </ErpCard></section>;

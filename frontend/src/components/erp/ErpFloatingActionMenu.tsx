@@ -4,6 +4,8 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { FaEllipsisV } from 'react-icons/fa';
 import { ErpButton, ErpSheet, useErpPresentationScope, type ErpAction } from './index';
+import { useErpComplementWarnings, useErpGlassDropdowns } from './ErpPresentation';
+import { ErpDropdownOptics } from './ErpDropdownOptics';
 
 /** An anchored overlay that escapes scroll containers; a focused sheet on mobile. */
 export default function ErpFloatingActionMenu({ label, actions }: { label: string; actions: ErpAction[] }) {
@@ -14,6 +16,9 @@ export default function ErpFloatingActionMenu({ label, actions }: { label: strin
   const popup = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   const scope = useErpPresentationScope();
+  const complementWarnings = useErpComplementWarnings();
+  const glass = useErpGlassDropdowns();
+  const useSheet = mobile && !glass;
 
   const close = React.useCallback((restore = true) => {
     setOpen(false);
@@ -29,7 +34,7 @@ export default function ErpFloatingActionMenu({ label, actions }: { label: strin
   }, []);
 
   React.useLayoutEffect(() => {
-    if (!open || mobile) return;
+    if (!open || useSheet) return;
     const place = () => {
       const anchor = trigger.current?.getBoundingClientRect();
       if (!anchor || !popup.current) return;
@@ -41,7 +46,7 @@ export default function ErpFloatingActionMenu({ label, actions }: { label: strin
       const maxHeight = Math.max(44, flip ? above : below);
       const width = Math.min(240, window.innerWidth / zoom - 16);
       setPosition({
-        left: Math.max(8, Math.min(anchor.left / zoom, window.innerWidth / zoom - width - 8)),
+        left: Math.max(8, Math.min(glass ? anchor.right / zoom - width : anchor.left / zoom, window.innerWidth / zoom - width - 8)),
         top: flip ? Math.max(8, anchor.top / zoom - Math.min(height, maxHeight) - 8) : anchor.bottom / zoom + 8,
         maxHeight,
       });
@@ -59,7 +64,7 @@ export default function ErpFloatingActionMenu({ label, actions }: { label: strin
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [open, mobile, close]);
+  }, [open, useSheet, close, glass]);
 
   const content = actions.map(action => (
     <ErpButton {...action} key={action.label} variant="ghost" className="w-full justify-start border-0"
@@ -72,9 +77,11 @@ export default function ErpFloatingActionMenu({ label, actions }: { label: strin
       className="sds-action sds-action-outline relative inline-flex h-11 w-11 shrink-0 items-center justify-center p-0">
       <FaEllipsisV aria-hidden="true" className="absolute left-1/2 top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2" />
     </button>
-    {open && !mobile && createPortal(
+    {open && !useSheet && createPortal(
       <div ref={popup} id={id} role="dialog" aria-label={label} dir="rtl"
-        className={`${scope === 'workspace' ? 'sds-neumorphic-scope ' : ''}fixed z-[90] w-60 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-1.5 shadow-[var(--sds-shadow-raised)]`}
+        data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
+        data-erp-dropdown-material={glass ? 'glass' : undefined}
+        className={`${glass ? 'enhanced-dropdown-portal ' : ''}${scope === 'workspace' ? 'sds-neumorphic-scope ' : ''}fixed z-[90] w-60 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border p-1.5 ${glass ? '' : 'border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-[var(--sds-shadow-raised)]'}`}
         style={position} onKeyDown={event => {
           if (event.key === 'Escape') { event.preventDefault(); close(); }
           if (event.key === 'Tab') close();
@@ -85,8 +92,8 @@ export default function ErpFloatingActionMenu({ label, actions }: { label: strin
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + controls.length) % controls.length;
             controls[next]?.focus();
           }
-        }}>{content}</div>, document.body)}
-    <ErpSheet open={open && mobile} onClose={close} title={label} scope={scope} returnFocusElement={trigger.current}>
+        }}>{glass && <ErpDropdownOptics />}{content}</div>, document.body)}
+    <ErpSheet open={open && useSheet} onClose={close} title={label} scope={scope} returnFocusElement={trigger.current}>
       <div id={id} className="space-y-1">{content}</div>
     </ErpSheet>
   </>;

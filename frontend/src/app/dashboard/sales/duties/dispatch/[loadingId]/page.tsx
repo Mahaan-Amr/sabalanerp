@@ -105,24 +105,23 @@ export default function SellerDispatchTaskPage() {
     });
   };
 
-  return <ErpPage title={task?.context?.title ?? 'رسیدگی به بارگیری'}
-    description={task ? dispatchCaseReference(task.loadingNumber) : undefined}
-    actions={task ? [{ label: 'به‌روزرسانی وضعیت', variant: 'outline', disabled: busy, onClick: () => void run(async () => {}) }] : undefined}
-    backHref="/dashboard/sales/duties" eyebrow="وظایف بین‌واحدی">
-    {loading && <ErpLoading />}
-    {error && <ErpInlineState kind="error" title={error} />}
-    {success && <ErpInlineState kind="success" title={success} />}
-    {!loading && !task && !success && !error && <ErpInlineState kind="empty" title="وظیفهٔ فعال برای این بارگیری در دسترس نیست." />}
-    {task?.context && <ErpSection>
-      <ErpSummaryGrid columns={3} items={[
+  const shipmentContext = task?.context && <ErpSummaryGrid columns={3} items={[
         { label: 'خریدار', value: task.context.customerName || 'ثبت نشده' },
         { label: task.context.projectName ? 'پروژه' : 'پروژه / مقصد تحویل',
           value: task.context.projectName || task.context.projectAddress || 'ثبت نشده',
           hint: task.context.projectName && task.context.projectAddress !== task.context.projectName ? task.context.projectAddress : undefined },
         { label: task.context.contractNumbers.length > 1 ? 'شمارهٔ قراردادها' : 'شمارهٔ قرارداد',
           value: task.context.contractNumbers.map(digitsFa).join('، ') },
-      ]} />
-    </ErpSection>}
+      ]} />;
+
+  return <ErpPage appearance="glass" headerDetails={shipmentContext} title={task?.context?.title ?? 'رسیدگی به بارگیری'}
+    description={task ? dispatchCaseReference(task.loadingNumber) : undefined}
+    actions={task ? [{ label: 'به‌روزرسانی وضعیت', variant: 'outline', disabled: busy, onClick: () => void run(async () => {}) }] : undefined}
+    backHref="/dashboard/sales/duties">
+    {loading && <ErpLoading />}
+    {error && <ErpInlineState kind="error" title={error} />}
+    {success && <ErpInlineState kind="success" title={success} />}
+    {!loading && !task && !success && !error && <ErpInlineState kind="empty" title="وظیفهٔ فعال برای این بارگیری در دسترس نیست." />}
     {invoice && invoiceUrl && (
       <ErpSection title={`فاکتور فروش ${digitsFa(invoice.number)}`}
         description={invoice.buyer ? 'وضعیت تأیید خریدار' : 'لینک تأیید خریدار پس از ثبت خروج آماده می‌شود.'}>

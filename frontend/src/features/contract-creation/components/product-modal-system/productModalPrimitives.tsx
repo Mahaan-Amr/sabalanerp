@@ -3,10 +3,14 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { FaTimes } from 'react-icons/fa';
+import { useErpComplementWarnings, useErpGlassMaterial } from '@/components/erp/ErpPresentation';
 import {
+  ErpIconButton,
   ErpInlineState,
   ErpOverlayPortalProvider,
   ErpPressable,
+  ErpSelectionTrack,
   ErpSkeleton,
   ErpTextarea
 } from '@/components/erp';
@@ -40,6 +44,7 @@ export function CompactSegmentedControl<Value extends string>({
   className?: string;
   compactVisual?: boolean;
 }) {
+  const glassMaterial = useErpGlassMaterial();
   const selectRelative = (direction: 1 | -1) => {
     const enabled = options.filter(option => !option.disabled);
     const currentIndex = enabled.findIndex(option => option.value === value);
@@ -52,14 +57,13 @@ export function CompactSegmentedControl<Value extends string>({
     if (enabled[nextIndex]) onChange(enabled[nextIndex].value);
   };
   return (
-    <div
+    <ErpSelectionTrack
       role="radiogroup"
       aria-label={label}
-      className={cx(
-        'inline-flex min-h-11 rounded-[var(--sds-radius-control)] border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-0.5',
-        className
-      )}
+      compact
+      className={className}
       onKeyDown={event => {
+        if (glassMaterial) return;
         if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
           event.preventDefault();
           selectRelative(1);
@@ -74,10 +78,11 @@ export function CompactSegmentedControl<Value extends string>({
           key={option.value}
           type="button"
           role="radio"
+          aria-label={option.label}
           aria-checked={option.value === value}
           disabled={option.disabled}
-          tone={!compactVisual && option.value === value ? 'primary' : 'neutral'}
-          variant={!compactVisual && option.value === value ? 'solid' : 'ghost'}
+          tone={!glassMaterial && !compactVisual && option.value === value ? 'primary' : 'neutral'}
+          variant={!glassMaterial && !compactVisual && option.value === value ? 'solid' : 'ghost'}
           onClick={() => onChange(option.value)}
           className={cx(
             'rounded-[var(--sds-radius-control)] text-xs font-semibold transition-colors',
@@ -88,7 +93,7 @@ export function CompactSegmentedControl<Value extends string>({
           <span className={cx(
             'inline-flex items-center justify-center',
             compactVisual && 'h-6 rounded-full px-1.5 text-[10px]',
-            compactVisual && (option.value === value
+            compactVisual && !glassMaterial && (option.value === value
               ? 'bg-[var(--sds-accent)] text-[var(--sds-text-inverse)]'
               : 'text-[var(--sds-text-secondary)]')
           )}>
@@ -96,7 +101,7 @@ export function CompactSegmentedControl<Value extends string>({
           </span>
         </ErpPressable>
       ))}
-    </div>
+    </ErpSelectionTrack>
   );
 }
 
@@ -123,6 +128,7 @@ export function CompactUnitSwitch({
         unit: nextUnit,
         value: convertCompactLengthUnit(value, unit, nextUnit)
       })}
+      compactVisual
       className="sds-unit-switch"
     />
   );
@@ -278,6 +284,13 @@ export const focusProductModalError = (
   field.focus({ preventScroll: true });
 };
 
+export function ProductMeasurements({ children }: React.PropsWithChildren) {
+  return <section className="sds-product-measurements" aria-label="ابعاد و تعداد">
+    <h3 className="sds-text-primary mb-2 text-sm font-bold">ابعاد و تعداد</h3>
+    <div className="sds-product-measurement-grid">{children}</div>
+  </section>;
+}
+
 export function CentralProductModalShell({
   open,
   title,
@@ -290,6 +303,8 @@ export function CentralProductModalShell({
   pending,
   onPrimary,
   error,
+  appearance,
+  context,
   closeVariant = 'ghost'
 }: {
   open: boolean;
@@ -303,9 +318,15 @@ export function CentralProductModalShell({
   pending: boolean;
   onPrimary: () => void;
   error?: string;
+  appearance?: 'configuration';
+  context?: React.ReactNode;
   closeVariant?: 'ghost' | 'outline';
 }) {
   const reducedMotion = useReducedMotion();
+  const complementWarnings = useErpComplementWarnings();
+  const glassMaterial = useErpGlassMaterial();
+  const configuration = appearance === 'configuration';
+  const titleId = React.useId();
   const [portalTarget, setPortalTarget] = React.useState<HTMLElement | null>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const onCloseRef = React.useRef(onClose);
@@ -333,7 +354,7 @@ export function CentralProductModalShell({
     };
     const focusTimer = window.setTimeout(focusFirst, reducedMotion ? 0 : 30);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !pendingRef.current) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !pendingRef.current) {
         event.preventDefault();
         view === 'main' ? onCloseRef.current() : onBackRef.current?.();
       } else if (event.key === 'Tab') {
@@ -369,25 +390,33 @@ export function CentralProductModalShell({
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--sds-surface-overlay)] p-3"
+          className={cx('fixed inset-0 z-50 flex items-center justify-center p-3',
+            configuration ? 'sds-focused-dialog-overlay' : 'bg-[var(--sds-surface-overlay)]')}
           initial={reducedMotion ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: reducedMotion ? 0 : 0.18 }}
           role="presentation"
         >
-          <motion.section
+          <section
             ref={dialogRef}
             role="dialog"
             aria-modal="true"
-            aria-labelledby="central-product-modal-title"
-              className="sds-neumorphic-card sds-text-primary flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-[var(--sds-radius-dialog)]"
-            initial={reducedMotion ? false : { opacity: 0, y: 10, scale: 0.99 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.99 }}
-            transition={{ duration: reducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+            aria-labelledby={titleId}
+            data-erp-material={glassMaterial ? 'glass' : undefined}
+            data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
+            className={cx('sds-focused-dialog relative flex w-full flex-col',
+              configuration ? 'max-h-[calc(100dvh-1.5rem)] max-w-3xl' : 'max-h-[92vh] max-w-4xl')}
           >
             <ErpOverlayPortalProvider container={dialogRef}>
+            <motion.div
+              className={cx('sds-neumorphic-card sds-text-primary flex max-h-[inherit] w-full flex-col overflow-hidden rounded-[var(--sds-radius-dialog)]',
+                configuration && 'sds-product-config')}
+              initial={reducedMotion ? false : { opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 6, scale: 0.99 }}
+              transition={{ duration: reducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+            >
             <header className="sticky top-0 z-10 flex min-h-14 items-center justify-between gap-3 border-b border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-4">
               <div className="flex min-w-0 items-center gap-3">
                 {view !== 'main' && onBack && (
@@ -395,11 +424,15 @@ export function CentralProductModalShell({
                     بازگشت
                   </ErpPressable>
                 )}
-                <h2 id="central-product-modal-title" className="truncate text-base font-black">{title}</h2>
+                <div className="min-w-0">
+                  <h2 id={titleId} className="text-base font-bold">{title}</h2>
+                  {context && <p className="sds-record-text-secondary mt-0.5 break-words text-xs">{context}</p>}
+                </div>
               </div>
-              <ErpPressable type="button" onClick={onClose} disabled={pending} aria-label="بستن" variant={closeVariant} className="px-3 text-sm">
-                بستن
-              </ErpPressable>
+              {configuration ? <ErpIconButton label="بستن" icon={FaTimes} onClick={onClose} disabled={pending} /> :
+                <ErpPressable type="button" onClick={onClose} disabled={pending} aria-label="بستن" variant={closeVariant} className="px-3 text-sm">
+                  بستن
+                </ErpPressable>}
             </header>
             <motion.div
               key={view}
@@ -435,8 +468,9 @@ export function CentralProductModalShell({
                 </ErpPressable>
               </div>
             </footer>
+            </motion.div>
             </ErpOverlayPortalProvider>
-          </motion.section>
+          </section>
         </motion.div>
       )}
     </AnimatePresence>,

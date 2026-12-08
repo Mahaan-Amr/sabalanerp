@@ -62,6 +62,19 @@
       "reason": "CRM customer registry, potential-project, follow-up, and contract-handoff workflows passed canonical control, responsive, accessibility, theme, and production-build gates."
     },
     {
+      "pattern": "frontend/src/app/dashboard/sales/page.tsx",
+      "status": "migrated",
+      "acceptanceStatus": "accepted",
+      "reason": "The Sales landing composes the canonical glass action, grouped shortcuts, and compact navigation while preserving existing destinations and access decisions.",
+      "acceptanceEvidence": {
+        "semantic": "test:design-system-foundation checks the action and complementary error color pairs in both themes.",
+        "composition": "design-system:check and test:design-system-adoption",
+        "interactionAccessibility": "tests/design-system-e2e/sales-dashboard-shell.spec.ts checks accessible icon navigation, refraction feedback, destination links, and inquiry success, failure and denial.",
+        "responsiveTheme": "Sales browser acceptance at 390px plus local 320px, laptop and mobile checks in light and dark.",
+        "visual": "Local Chromium review of the landing in both themes and desktop and mobile layouts."
+      }
+    },
+    {
       "pattern": "frontend/src/app/dashboard/sales/**/page.tsx",
       "status": "migrated",
       "acceptanceStatus": "accepted",

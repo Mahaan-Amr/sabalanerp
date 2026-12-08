@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useId } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   FaFileContract,
   FaUsers,
@@ -13,8 +14,7 @@ import {
   FaMoneyCheckAlt,
   FaWarehouse,
   FaShieldAlt,
-  FaChevronLeft,
-  FaChevronRight,
+  FaChevronDown,
   FaPlus,
   FaList,
   FaChartLine,
@@ -52,7 +52,7 @@ import {
   WORKSPACE_PERMISSIONS,
 } from "@/contexts/WorkspaceContext";
 import { browserSessionContinuation, dashboardAPI, securityAPI } from "@/lib/api";
-import { ErpPressable, useErpPresentationScope } from '@/components/erp';
+import { ErpButton, ErpPressable, useErpPresentationScope } from '@/components/erp';
 import { DutyCountBadge } from '@/features/cross-workspace-duties/DutyCountBadge';
 import { useCrossWorkspaceDutyCount } from '@/features/cross-workspace-duties/useCrossWorkspaceDutyCount';
 import { projectHrNavigation } from '@/features/hr/hrAccessNavigation';
@@ -76,8 +76,17 @@ interface WorkspaceNavigationProps {
   currentUser: NavigationUser | null;
   className?: string;
   collapsed?: boolean;
+  onExpandRail?: () => void;
   onNavigate?: (href: string) => void;
+  presentationWorkspace?: WORKSPACES;
+  mobilePrimaryActionTarget?: HTMLElement | null;
 }
+
+const mobilePrimaryActionPaths: Partial<Record<WORKSPACES, string>> = {
+  [WORKSPACES.SALES]: "/dashboard/sales/contracts/create",
+  [WORKSPACES.CRM]: "/dashboard/crm/customers/create",
+  [WORKSPACES.LOGISTICS]: "/dashboard/logistics/loadings/new",
+};
 
 interface NavigationUser {
   id: string;
@@ -89,17 +98,23 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
   currentUser,
   className = "",
   collapsed: collapsedProp,
+  onExpandRail,
   onNavigate,
+  presentationWorkspace,
+  mobilePrimaryActionTarget,
 }) => {
-  const { currentWorkspace, hasPermission, accessibleWorkspaces } =
+  const { currentWorkspace: routeWorkspace, hasPermission, accessibleWorkspaces } =
     useWorkspace();
+  const currentWorkspace = presentationWorkspace ?? routeWorkspace;
   const [expandedItems, setExpandedItems] = useState<string[]>([]);
   const [canOpenSecurityShiftReport, setCanOpenSecurityShiftReport] =
     useState(false);
   const [purchasingSections,setPurchasingSections]=useState<string[]>([]);
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const navigationId = useId();
   // WorkspaceContext resolves after the route render. Check both before treating the sidebar as unscoped.
-  const pathnameWorkspace = workspaceForPathname(pathname);
+  const pathnameWorkspace = presentationWorkspace ?? workspaceForPathname(pathname);
   const needsPartnerRoutes = Boolean(currentUser && (
     (currentWorkspace === WORKSPACES.SALES && pathnameWorkspace === WORKSPACES.SALES) ||
     (!currentWorkspace && !pathnameWorkspace && currentUser.role !== 'ADMIN' && currentUser.role !== 'MANAGER')
@@ -425,14 +440,14 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
               {
                 name: "All Customers",
                 namePersian: "همه مشتریان",
-                href: "/dashboard/crm/customers",
+                href: "/dashboard/crm/customers?workspace=sales",
                 icon: FaList,
                 show: true,
               },
               {
                 name: "Add Customer",
                 namePersian: "افزودن مشتری",
-                href: "/dashboard/crm/customers/create",
+                href: "/dashboard/crm/customers/create?workspace=sales",
                 icon: FaPlus,
                 show: hasPermission(WORKSPACES.SALES, "edit" as any),
               },
@@ -829,27 +844,14 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
     }
   };
 
-  const isActivePath = (href: string) => {
-    const hrefPath = href.split('?')[0];
-    if (hrefPath === "/dashboard") {
-      return pathname === "/dashboard";
-    }
-    const workspaceRoot = currentWorkspace
-      ? WORKSPACE_CONFIG[currentWorkspace].path
-      : null;
-    if (workspaceRoot && hrefPath === workspaceRoot) {
-      return pathname === workspaceRoot;
-    }
-    return pathname.startsWith(hrefPath);
-  };
-
   const renderNavigationItem = (item: NavigationItem, level = 0) => {
     const Icon = item.icon;
-    const isActive = (item.exact ? pathname === item.href : isActivePath(item.href)) || Boolean(item.children?.some(child => child.show && isActivePath(child.href)));
+    const isCurrent = item === currentItem;
+    const isActive = isCurrent || Boolean(currentItem && item.children?.includes(currentItem));
     const hasChildren = item.children && item.children.length > 0;
     const itemKey = item.href;
     const isExpanded = expandedItems.includes(itemKey);
-    const showChildren = hasChildren && isExpanded;
+    const submenuId = `${navigationId}-${encodeURIComponent(itemKey)}`;
     const labelClassName = `min-w-0 flex-1 truncate text-right font-bold ${collapsed ? "lg:sr-only" : ""}`;
 
     if (!item.show) return null;
@@ -864,20 +866,24 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
         }
       >
         <div
-          className={`flex items-center rounded-xl transition-all duration-200 ${collapsed ? "min-h-11 gap-2 px-3 py-2 lg:mx-auto lg:h-12 lg:w-12 lg:min-h-12 lg:justify-center lg:p-0" : "min-h-11 gap-2 px-3 py-2"} ${
+          className={`sds-dashboard-nav-row flex items-center rounded-xl transition-colors duration-200 ${collapsed ? "min-h-11 gap-2 px-3 py-2 lg:mx-auto lg:h-12 lg:w-12 lg:min-h-12 lg:justify-center lg:p-0" : "min-h-11 gap-2 px-3 py-2"} ${
             level > 0 ? "mr-4" : ""
           } ${
             isActive
-              ? "sds-dashboard-nav-active border border-[var(--sds-accent)] bg-[var(--sds-accent-soft)] text-[var(--sds-accent)]"
+              ? "sds-dashboard-nav-active bg-[var(--sds-accent-soft)] text-[var(--sds-accent)]"
               : "text-[var(--sds-text-primary)] hover:bg-[var(--sds-surface-subtle)] dark:text-[var(--sds-text-secondary)] dark:hover:bg-[var(--sds-surface-raised)] dark:hover:text-[var(--sds-text-inverse)]"
           }`}
         >
           {hasChildren ? (
             <ErpPressable
               type="button"
-              aria-expanded={isExpanded}
-              aria-current={isActive ? "page" : undefined}
-              onClick={() => toggleExpanded(itemKey)}
+              aria-expanded={!collapsed && isExpanded}
+              aria-controls={collapsed ? undefined : submenuId}
+              data-current-section={isActive || undefined}
+              onClick={() => {
+                if (collapsed) onExpandRail?.();
+                if (!collapsed || !isExpanded) toggleExpanded(itemKey);
+              }}
               className={`sds-dashboard-nav-control relative flex min-w-0 flex-1 items-center ${collapsed ? "gap-3 lg:h-12 lg:w-12 lg:flex-none lg:justify-center" : "justify-between gap-4"}`}
             >
               <span className="flex min-w-0 items-center gap-3">
@@ -885,12 +891,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
                 <span className={labelClassName}>{item.namePersian}</span>
                 {item.badgeCount !== undefined && <DutyCountBadge count={item.badgeCount} collapsed={collapsed} />}
               </span>
-              {!collapsed &&
-                (isExpanded ? (
-                  <FaChevronLeft className="h-4 w-4 shrink-0" />
-                ) : (
-                  <FaChevronRight className="h-4 w-4 shrink-0" />
-                ))}
+              {!collapsed && <FaChevronDown className="sds-dashboard-chevron h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
             </ErpPressable>
           ) : item.unavailable ? (
             <ErpPressable disabled aria-label={`${item.namePersian}؛ به‌زودی`} variant="ghost" className="sds-dashboard-nav-control flex min-w-0 flex-1 items-center gap-3">
@@ -899,7 +900,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
           ) : (
             <Link
               href={item.href}
-              aria-current={isActive ? "page" : undefined}
+              aria-current={isCurrent ? "page" : undefined}
               title={collapsed ? item.namePersian : undefined}
               onClick={() => onNavigate?.(item.href)}
               className={`sds-dashboard-nav-control relative flex min-w-0 flex-1 items-center gap-3 ${collapsed ? "lg:h-12 lg:w-12 lg:flex-none lg:justify-center" : ""}`}
@@ -911,11 +912,17 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
           )}
         </div>
 
-        {showChildren && !collapsed && (
-          <div className="mt-1 space-y-1">
-            {item.children?.map((child) =>
-              renderNavigationItem(child, level + 1),
-            )}
+        {hasChildren && !collapsed && (
+          <div
+            id={submenuId}
+            className="sds-dashboard-submenu"
+            data-expanded={isExpanded || undefined}
+            aria-hidden={!isExpanded}
+            ref={element => { if (element) element.inert = !isExpanded; }}
+          >
+            <div className="sds-dashboard-submenu-body">
+              {item.children?.map(child => renderNavigationItem(child, level + 1))}
+            </div>
           </div>
         )}
       </div>
@@ -932,6 +939,26 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
     badgeCount: dutyCount,
   });
 
+  const availableLinks = navigationItems
+    .filter(item => item.show && !item.unavailable)
+    .flatMap(item => item.children ?? [item])
+    .filter(item => item.show && !item.unavailable);
+  const currentItem = availableLinks
+    .map(item => {
+      const [path, query] = item.href.split("?");
+      const entries = Array.from(new URLSearchParams(query));
+      const exact = item.exact || path === "/dashboard" || path === (currentWorkspace && WORKSPACE_CONFIG[currentWorkspace].path);
+      const matchesPath = pathname === path || (!exact && pathname.startsWith(path + "/"));
+      return { item, matchesPath, pathLength: path.length, entries };
+    })
+    .filter(({ matchesPath, entries }) => matchesPath && entries.every(([key, value]) => searchParams.getAll(key).includes(value)))
+    .sort((a, b) => b.pathLength - a.pathLength || b.entries.length - a.entries.length)[0]?.item;
+
+  const primaryPath = currentWorkspace && mobilePrimaryActionPaths[currentWorkspace];
+  const primaryAction = mobilePrimaryActionTarget && primaryPath
+    ? availableLinks.find(item => item.href.split("?")[0] === primaryPath)
+    : undefined;
+
   return (
     <div className={`flex min-h-0 flex-col lg:h-full ${className}`}>
       {/* Navigation Items */}
@@ -941,7 +968,16 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
       >
         {navigationItems.map((item) => renderNavigationItem(item))}
       </nav>
-
+      {mobilePrimaryActionTarget && primaryAction && createPortal(
+        <ErpButton
+          label={primaryAction.namePersian}
+          href={primaryAction.href}
+          icon={FaPlus}
+          variant="glass"
+          onClick={() => onNavigate?.(primaryAction.href)}
+        />,
+        mobilePrimaryActionTarget,
+      )}
     </div>
   );
 };

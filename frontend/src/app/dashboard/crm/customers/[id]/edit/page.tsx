@@ -3,6 +3,7 @@ import { ErpCard, ErpCheckbox, ErpField as CustomerWorkflowField, ErpInlineState
 import { useEffect, useMemo, useState } from 'react';
 import { CustomerActivityCategoryEditor, type CustomerActivityCategory } from '@/features/crm/customer-workflow/CustomerActivityCategory';
 import { CustomerRemovalConfirmation } from '@/features/crm/customer-workflow/CustomerRemovalConfirmation';
+import { salesCustomerDirectory, salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
 import { useParams, useRouter, useSearchParams, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -136,6 +137,8 @@ export default function EditCustomerPage() {
   const listPath = ownerPortal ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers';
   const router = useRouter();
   const searchParams = useSearchParams();
+  const salesContext = searchParams.get('workspace') === 'sales';
+  const directoryHref = salesContext ? salesCustomerDirectory : listPath;
   const customerId = params.id as string;
 
   const [currentUser, setCurrentUser] = useState<PermissionUser | null>(null);
@@ -184,8 +187,9 @@ export default function EditCustomerPage() {
     if (returnTo === 'contract' && step) {
       return `/dashboard/sales/contracts/create?returnTo=contract&step=${step}`;
     }
-    return `${listPath}/${customerId}`;
-  }, [customerId, searchParams, listPath]);
+    const path = `${listPath}/${customerId}`;
+    return salesContext ? salesCustomerHref(path) : path;
+  }, [customerId, searchParams, listPath, salesContext]);
 
   useEffect(() => {
     const load = async () => {
@@ -513,15 +517,15 @@ export default function EditCustomerPage() {
 
   if (error && !formData.firstName) {
     return (
-      <CustomerWorkflowPage title="ویرایش مشتری" backHref={listPath}>
-        <ErpInlineState kind="error" title={error} action={{ label: 'بازگشت به لیست', href: listPath }} />
+      <CustomerWorkflowPage title="ویرایش مشتری" backHref={directoryHref} appearance={salesContext || ownerPortal ? 'glass' : undefined} showGlassBack>
+        <ErpInlineState kind="error" title={error} action={{ label: 'بازگشت به لیست', href: directoryHref }} />
       </CustomerWorkflowPage>
     );
   }
 
   if (!(ownerPortal ? Boolean(partnerCard) : permissions.canEditCustomers)) {
     return (
-      <CustomerWorkflowPage title="ویرایش مشتری" backHref={listPath}>
+      <CustomerWorkflowPage title="ویرایش مشتری" backHref={directoryHref} appearance={salesContext || ownerPortal ? 'glass' : undefined} showGlassBack>
         <ErpInlineState kind="permission" title="شما دسترسی لازم برای ویرایش مشتری را ندارید" />
       </CustomerWorkflowPage>
     );
@@ -529,6 +533,8 @@ export default function EditCustomerPage() {
 
   return (
     <CustomerWorkflowPage
+      appearance={salesContext || ownerPortal ? 'glass' : undefined}
+      showGlassBack={!dirty && !saving}
       title="ویرایش مشتری"
       description={`${formData.firstName} ${formData.lastName}`.trim()}
       backHref={returnPath}

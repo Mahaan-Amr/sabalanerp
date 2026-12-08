@@ -8,7 +8,8 @@ test('Sales credit settings read the live authorized local API', async ({ page }
   const result = await (await response).json();
   expect(result.success).toBe(true);
   expect(Array.isArray(result.data)).toBe(true);
-  await expect(page.getByText('اعتبار فروشندگان', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'اعتبار فروشندگان', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'اعتبار فروشندگان', exact: true })).toBeVisible();
   expect(result.data.some((row: any) => !/^\d+$/.test(row.availableRials))).toBe(false);
 });
 for (const width of [1280, 390]) {
@@ -25,6 +26,7 @@ for (const width of [1280, 390]) {
       await reply(route, { ...row, limitRials: '2000000', availableRials: '1700000', balanceRials: '1700000' });
     });
     await page.goto('/dashboard/sales/settings');
+    await page.getByRole('button', { name: 'اعتبار فروشندگان', exact: true }).click();
     await page.getByRole('textbox', { name: 'سقف اعتبار فروشنده آزمون' }).fill('2000000');
     await page.getByRole('button', { name: 'ذخیره اعتبار', exact: true }).click();
     await expect(page.getByRole('button', { name: 'ذخیره شد', exact: true })).toBeVisible();

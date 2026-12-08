@@ -10,6 +10,7 @@ interface Step1ContractDateProps {
   wizardData: ContractWizardData;
   updateWizardData: (updates: Partial<ContractWizardData>) => void;
   errors: Record<string, string>;
+  split?: boolean;
   currentUser?: {
     firstName: string;
     lastName: string;
@@ -20,9 +21,11 @@ export const Step1ContractDate: React.FC<Step1ContractDateProps> = ({
   wizardData,
   updateWizardData,
   errors,
-  currentUser
+  currentUser,
+  split,
 }) => {
   return <ContractDateStepView
+    split={split}
     creatorName={currentUser ? `${currentUser.firstName} ${currentUser.lastName}` : undefined}
     dateControl={
         <PersianCalendarComponent
@@ -34,6 +37,5 @@ export const Step1ContractDate: React.FC<Step1ContractDateProps> = ({
     }
     error={errors.contractDate}
     numberPreview={wizardData.contractNumber}
-    numberNotice="شماره نهایی هنگام ثبت قرارداد در سرور قطعی می‌شود."
   />;
 };

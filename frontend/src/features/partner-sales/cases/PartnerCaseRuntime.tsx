@@ -10,7 +10,7 @@ import PersianCalendarComponent from '@/components/PersianCalendar';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ErpBadge, ErpPagination, ErpButton, ErpCheckbox, ErpEmptyState, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpListPage, ErpLoading, ErpRialInput, ErpSelect, ErpSheet, ErpTextarea, ErpWorkspacePage,
+import { ErpAdaptiveSelect, ErpBadge, ErpPagination, ErpButton, ErpCheckbox, ErpEmptyState, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpListPage, ErpLoading, ErpPage, ErpRialInput, ErpSheet, ErpTextarea,
   type ErpAction, type ErpColumn } from '@/components/erp';
 import { FaEye, FaFileContract, FaPlus, FaSync } from 'react-icons/fa';
 import { PartnerCaseWorkspace } from './PartnerCaseWorkspace';
@@ -199,13 +199,13 @@ export function PartnerCaseRuntime({ recoverableDrafts = [] }: { recoverableDraf
   if (!selectedCaseId) {
     const listing = partnerUnifiedCaseListPage(rows, issues, recoverableDrafts, search, tag, page);
     const columns: ErpColumn<PartnerUnifiedListRow>[] = [
-      { id: 'number', header: 'قرارداد', priority: 'primary', cell: row => <div>
+      { id: 'number', header: 'قرارداد', priority: 'primary', mobilePlacement: 'header', cell: row => <div>
         <strong>{row.number}</strong>
         {row.issue && <p className="sds-text-secondary mt-1 text-xs">نیازمند بررسی</p>}
         {row.draft && <p className="sds-text-secondary mt-1 text-xs">{row.title}</p>}
       </div> },
       { id: 'customer', header: 'نام مشتری', priority: 'secondary', cell: row => row.customerName || '—' },
-      { id: 'status', header: 'وضعیت', priority: 'secondary', cell: row => <ErpBadge tone={row.tone}>
+      { id: 'status', header: 'وضعیت', priority: 'secondary', mobilePlacement: 'header', cell: row => <ErpBadge tone={row.tone}>
         {row.status === 'REVIEW' ? 'نیازمند بررسی' : row.status === 'RECOVERY' ? 'پیش‌نویس ایجاد قرارداد' : partnerCaseListTags[row.status as keyof typeof partnerCaseListTags].label}
       </ErpBadge> },
       { id: 'products', header: 'اقلام', priority: 'meta', cell: row => row.case ? row.case.view.products.length.toLocaleString('fa-IR') : '—' },
@@ -221,16 +221,15 @@ export function PartnerCaseRuntime({ recoverableDrafts = [] }: { recoverableDraf
         ...(row.actions.canContinue && row.commercial?.inquiry !== 'ACCEPTED' && row.editRecovery ? [{ label: 'ادامه تکمیل',
           href: `/dashboard/sales/contracts/create?caseId=${encodeURIComponent(row.view.owner.caseId)}&draftId=${encodeURIComponent(row.editRecovery.recoveryId)}&baseRevision=${row.editRecovery.baseRevision}` }] : [])];
     };
-    return <ErpListPage eyebrow="فروش همکار" title="قراردادهای فروش"
-      description="پرونده را انتخاب کنید تا جزئیات، تحویل، پرداخت و اقدام‌های مجاز آن را ببینید."
-      actions={[{ label: 'ثبت قرارداد', icon: FaPlus, href: '/dashboard/sales/contracts/create' },
-        { label: 'به‌روزرسانی', icon: FaSync, onClick: () => void load(), tone: 'neutral' }]}
+    return <ErpListPage appearance="glass" density="compact" filterLayout="compact" showFilterLabels title="قراردادهای فروش"
+      actions={[{ label: 'ایجاد قرارداد', icon: FaPlus, href: '/dashboard/sales/contracts/create', variant: 'glass' },
+        { label: 'به‌روزرسانی', icon: FaSync, onClick: () => void load(), tone: 'neutral', variant: 'outline' }]}
       filters={[{ id: 'search', label: 'جستجو', type: 'search', value: search,
         onChange: value => { setSearch(value); setPage(1); }, placeholder: 'نام مشتری، شماره قرارداد یا محصول...' },
-        { id: 'tag', label: 'وضعیت پرونده', type: 'select', value: tag,
+        { id: 'tag', label: 'وضعیت پرونده', type: 'select', value: tag, clearable: false,
           options: [{ label: 'همه وضعیت‌ها', value: 'ALL' }, { label: 'نیازمند بررسی', value: 'REVIEW' }, { label: 'پیش‌نویس ایجاد قرارداد', value: 'RECOVERY' }, ...Object.entries(partnerCaseListTags).map(([value, status]) => ({ value, label: status.label }))],
           onChange: value => { setTag(value); setPage(1); } }]}
-      rows={listing.rows} rowKey={row => row.id} columns={columns} rowActions={rowActions}
+      rows={listing.rows} rowKey={row => row.id} columns={columns} rowActions={rowActions} rowActionMode="menu"
       footer={<ErpPagination currentPage={listing.currentPage} totalPages={listing.totalPages}
         totalItems={listing.totalItems} itemsPerPage={listing.pageSize} onPageChange={setPage} itemLabel="پرونده" />}
       emptyState={<ErpEmptyState icon={FaFileContract} title="پرونده‌ای یافت نشد" />}
@@ -239,7 +238,7 @@ export function PartnerCaseRuntime({ recoverableDrafts = [] }: { recoverableDraf
       {automaticRefresh.failed && <ErpInlineState kind="stale" title="دریافت وضعیت تازه انجام نشد."
         action={{ label: 'تلاش دوباره', onClick: automaticRefresh.retry }} />}</ErpListPage>;
   }
-  return <ErpWorkspacePage title="پرونده‌های فروش همکار" context="وضعیت پرونده و وصول مشتری">
+  return <ErpPage appearance="glass" title="پرونده‌های فروش همکار" backHref="/dashboard/sales/contracts">
     {smsSuccess.feedback}
     {loadError && <ErpInlineState kind={loadError.kind} title={loadError.message} action={{ label: 'تلاش دوباره', onClick: () => void load() }} />}
     {automaticRefresh.failed && <ErpInlineState kind="stale" title="دریافت وضعیت تازه انجام نشد."
@@ -336,9 +335,9 @@ export function PartnerCaseRuntime({ recoverableDrafts = [] }: { recoverableDraf
       <ErpInlineState kind="permission" title="این وصول فقط در حساب خصوصی فروش شما ثبت می‌شود و بدهی شما به سبلان را تغییر نمی‌دهد." />
       <div className="grid gap-4 sm:grid-cols-2"><ErpField label="مبلغ وصول" required><ErpRialInput value={collectionAmount} onValueChange={setCollectionAmount} /></ErpField>
         <ErpField label="تاریخ مؤثر" required><PersianCalendarComponent valueFormat="gregorian" value={collectionDate} onChange={setCollectionDate} className="w-full" /></ErpField>
-        <ErpField label="روش دریافت" required><ErpSelect value={collectionMethod} onChange={event => setCollectionMethod(event.target.value as typeof collectionMethod)}>
+        <ErpField label="روش دریافت" required><ErpAdaptiveSelect label="روش دریافت" value={collectionMethod} onValueChange={value => setCollectionMethod(value as typeof collectionMethod)}>
           <option value="BANK_TRANSFER">واریز بانکی</option><option value="CARD">کارت</option><option value="CASH">نقدی</option><option value="CHEQUE">چک</option><option value="OTHER">سایر</option>
-        </ErpSelect></ErpField>
+        </ErpAdaptiveSelect></ErpField>
         <ErpField label="شماره پیگیری (اختیاری)"><ErpInput value={collectionReference} maxLength={200} onChange={event => setCollectionReference(event.target.value)} /></ErpField></div>
       <ErpField label="یادداشت (اختیاری)"><ErpTextarea value={collectionNote} maxLength={1000} onChange={event => setCollectionNote(event.target.value)} /></ErpField>
     </ErpSheet>
@@ -351,5 +350,5 @@ export function PartnerCaseRuntime({ recoverableDrafts = [] }: { recoverableDraf
       <div className="grid gap-4 sm:grid-cols-2"><ErpField label="دلیل برگشت" required><ErpTextarea value={reversalReason} maxLength={4000} onChange={event => setReversalReason(event.target.value)} /></ErpField>
         <ErpField label="تاریخ مؤثر" required><PersianCalendarComponent valueFormat="gregorian" value={collectionDate} onChange={setCollectionDate} className="w-full" /></ErpField></div>
     </ErpSheet>
-  </ErpWorkspacePage>;
+  </ErpPage>;
 }

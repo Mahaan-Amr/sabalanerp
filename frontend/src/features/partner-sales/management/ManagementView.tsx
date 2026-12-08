@@ -49,7 +49,7 @@ export function ManagementView({ view, now, disabled, onChoose }: {
           <ErpBadge tone={item.profile.status === 'ACTIVE' && !accountInactive ? 'success' : 'neutral'}>{status}</ErpBadge>
         </div>
         {item.responder && <ErpFieldView label="پاسخ‌دهنده قیمت" value={item.responder.displayName || 'تعیین نشده'} />}
-        <ErpButton label="مشاهده جزئیات" variant="outline" onClick={() => setSelectedProfile(item.profile.profileId)} />
+        <ErpButton size="compact" label="مشاهده جزئیات" variant="outline" onClick={() => setSelectedProfile(item.profile.profileId)} />
         <ErpSheet title={`جزئیات همکاری — ${item.displayName === 'Deleted User' ? 'حساب حذف‌شده' : item.displayName}`} presentation="modal"
           open={selectedProfile === item.profile.profileId} onClose={() => setSelectedProfile(undefined)} pending={disabled}>
         {accountInactive ? <ErpInlineState kind="stale" title="حساب کاربری فعال نیست؛ این بخش فقط سوابق همکاری را نمایش می‌دهد." /> : <>

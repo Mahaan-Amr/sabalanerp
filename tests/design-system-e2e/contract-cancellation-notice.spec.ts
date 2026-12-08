@@ -37,7 +37,8 @@ for (const width of [1280, 390]) test(`cancellation notice selection, delivery h
   const submit = page.getByRole('button', { name: 'درخواست ارسال', exact: true });
   await expect(submit).toBeDisabled();
   const recipient = page.getByRole('combobox', { name: 'شماره گیرنده' });
-  await recipient.selectOption('09120000003');
+  await recipient.click();
+  await page.getByRole('option', { name: '09120000003', exact: true }).click();
   await page.getByRole('button', { name: 'سابقه ارسال' }).click();
   await expect(page.getByText('09120000001 — ارسال ناموفق', { exact: true })).toBeVisible();
   for (const theme of ['light', 'dark'] as const) {

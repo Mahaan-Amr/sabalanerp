@@ -1,16 +1,14 @@
 'use client';
 import { ContractRenewal } from '@/features/sales/ContractRenewal';
-import { contractLifecycleFilterStatus, contractLifecycleLabel, contractLifecycleFilterOptions, isCurrentContractFlow, type ContractLifecyclePresentation } from '@/features/sales/contractLifecyclePresentation';
-import { ErpInlineState, ErpPressable } from '@/components/erp';
+import { contractLifecycleFilterStatus, contractLifecycleFilterOptions, isCurrentContractFlow, type ContractLifecyclePresentation } from '@/features/sales/contractLifecyclePresentation';
+import { SalesContractNumber, SalesContractStatus } from '@/features/sales/SalesContractIdentity';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   FaCheck,
   FaChevronDown,
-  FaClock,
   FaDownload,
   FaEdit,
-  FaEye,
   FaFileContract,
   FaPlus,
   FaPrint,
@@ -19,19 +17,19 @@ import {
 } from 'react-icons/fa';
 import {
   ErpBadge,
+  ErpButton,
+  ErpInlineState,
   ErpEmptyState,
   ErpListPage,
   type ErpAction,
   type ErpColumn,
-  type ErpMetric,
-  type ErpTone,
 } from '@/components/erp';
 import { salesAPI, dashboardAPI } from '@/lib/api';
 import { decidePartnerCommercial, readPartnerCases } from '@/features/partner-sales/cases/partnerCaseHttpPort';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import PersianCalendar from '@/lib/persian-calendar';
 import { getContractPermissions, User } from '@/lib/permissions';
-import { formatPrice, sumNumericValues } from '@/lib/numberFormat';
+import { formatPrice, normalizeDigits } from '@/lib/numberFormat';
 import { downloadBlobResponse } from '@/lib/downloadFile';
 import { sanitizeUiText, sanitizeUiTextWithCandidates } from '@/lib/textSanitizer';
 import { sourceStatusLabels, StatusBadge } from '@/features/accounting/accountingUi';
@@ -44,6 +42,7 @@ import { PartnerContractListEntry } from '@/features/partner-sales/cases/Partner
 interface Contract extends ContractLifecyclePresentation {
   id: string;
   contractNumber: string;
+  projectAddress?: string | null;
   creatorSequenceNumber?: number | null;
   title: string;
   titlePersian: string;
@@ -93,16 +92,6 @@ interface ContractPagination {
 }
 
 const CONTRACTS_PAGE_SIZE = 10;
-
-const statusTones: Record<string, ErpTone> = {
-  DRAFT: 'neutral',
-  PENDING_APPROVAL: 'warning',
-  APPROVED: 'info',
-  SIGNED: 'success',
-  PRINTED: 'purple',
-  CANCELLED: 'danger',
-  EXPIRED: 'neutral',
-};
 
 const statusOptions = [...contractLifecycleFilterOptions, { label: 'لغو یا منقضی', value: 'CANCELLED,EXPIRED' }];
 
@@ -195,7 +184,7 @@ function OrdinaryContractsPage() {
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
-      setDebouncedSearchTerm(searchTerm.trim());
+      setDebouncedSearchTerm(normalizeDigits(searchTerm.trim()));
     }, 350);
 
     return () => window.clearTimeout(timeoutId);
@@ -280,36 +269,10 @@ function OrdinaryContractsPage() {
   };
 
   const filteredContracts = useMemo(() => {
-    const normalizedSearch = debouncedSearchTerm.toLowerCase();
     const selectedStatuses = parseContractStatusQuery(statusFilter);
-    return contracts.filter((contract) => {
-      const customerName = `${contract.customer.firstName} ${contract.customer.lastName}`.toLowerCase();
-      const companyName = contract.customer.companyName?.toLowerCase() || '';
-      const nationalCode = contract.customer.nationalCode?.toLowerCase() || '';
-      const projectManager = contract.customer.projectManagerName?.toLowerCase() || '';
-      const creatorName = `${contract.createdByUser.firstName || ''} ${contract.createdByUser.lastName || ''}`.trim().toLowerCase();
-      const creatorUsername = contract.createdByUser.username?.toLowerCase() || '';
-      const creatorSequence = contract.creatorSequenceNumber != null ? String(contract.creatorSequenceNumber) : '';
-      const accountingStatus = contract.accounting?.sourceStatus || '';
-
-      const matchesSearch =
-        !normalizedSearch ||
-        contract.titlePersian.toLowerCase().includes(normalizedSearch) ||
-        contract.contractNumber.toLowerCase().includes(normalizedSearch) ||
-        creatorSequence.includes(normalizedSearch) ||
-        customerName.includes(normalizedSearch) ||
-        companyName.includes(normalizedSearch) ||
-        nationalCode.includes(normalizedSearch) ||
-        projectManager.includes(normalizedSearch) ||
-        creatorName.includes(normalizedSearch) ||
-        creatorUsername.includes(normalizedSearch) ||
-        accountingStatus.toLowerCase().includes(normalizedSearch) ||
-        (sourceStatusLabels[accountingStatus] || '').toLowerCase().includes(normalizedSearch);
-
-      const matchesStatus = selectedStatuses.length === 0 || selectedStatuses.includes(contractLifecycleFilterStatus(contract));
-      return matchesSearch && matchesStatus;
-    });
-  }, [contracts, debouncedSearchTerm, statusFilter]);
+    return selectedStatuses.length === 0 ? contracts : contracts.filter((contract) =>
+      selectedStatuses.includes(contractLifecycleFilterStatus(contract)));
+  }, [contracts, statusFilter]);
 
   const changeStatusFilter = (value: string) => {
     setStatusFilter(value);
@@ -334,16 +297,6 @@ function OrdinaryContractsPage() {
     if (loading || loadingMore || !hasMoreContracts) return;
     loadContracts(pagination.page + 1, { append: true });
   };
-
-  const metrics: ErpMetric[] = useMemo(() => {
-    const totalAmount = sumNumericValues(filteredContracts, (contract) => contract.totalAmount);
-    return [
-      { label: 'کل قراردادها', value: pagination.total.toLocaleString('fa-IR'), icon: FaFileContract, tone: 'primary' },
-      { label: 'بارگذاری‌شده', value: filteredContracts.length.toLocaleString('fa-IR'), hint: statusOptions.find(option => option.value === statusFilter)?.label, icon: FaEye, tone: 'info' },
-      { label: 'پیش‌نویس', value: contracts.filter((contract) => contractLifecycleFilterStatus(contract) === 'PENDING_APPROVAL').length.toLocaleString('fa-IR'), icon: FaClock, tone: 'warning' },
-      { label: 'مبلغ نتایج بارگذاری‌شده', value: formatCurrency(totalAmount, 'تومان'), icon: FaFileContract, tone: 'success' },
-    ];
-  }, [contracts, filteredContracts, pagination.total, statusFilter]);
 
   const openPdfUrl = (url: string, tryPrint: boolean) => {
     const win = window.open(url, '_blank', 'noopener,noreferrer');
@@ -466,26 +419,25 @@ function OrdinaryContractsPage() {
       id: 'contract',
       header: 'قرارداد',
       priority: 'primary',
+      mobilePlacement: 'header',
       cell: (contract) => {
         const rowError = latestOperationError((item) => item.contractId === contract.id);
         return (
-          <div className="min-w-0 lg:min-w-48">
-            <div className="min-w-0">
-              <p className="text-base font-semibold text-[var(--sds-text-primary)]">
-                قرارداد <bdi>{sanitizeUiText(contract.contractNumber, '—')}</bdi>
+          <div className="min-w-0 [overflow-wrap:anywhere]">
+            <p className="text-base font-semibold text-[var(--sds-text-primary)]">
+              <SalesContractNumber number={contract.contractNumber} />
+            </p>
+            <p className="mt-1 break-words text-sm font-medium sds-record-text-secondary">
+              {sanitizeUiTextWithCandidates([contract.titlePersian, contract.title], 'قرارداد فروش')}
+            </p>
+            {contract.creatorSequenceNumber != null && (
+              <p className="mt-1 text-sm font-medium sds-record-text-secondary">
+                داخلی من: <bdi>{contract.creatorSequenceNumber}</bdi>
               </p>
-              <p className="mt-1 break-words text-xs text-[var(--sds-text-secondary)]">
-                {sanitizeUiTextWithCandidates([contract.titlePersian, contract.title], 'قرارداد فروش')}
-              </p>
-              {contract.creatorSequenceNumber != null && (
-                <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-                  داخلی من: <bdi>{contract.creatorSequenceNumber}</bdi>
-                </p>
-              )}
-              {rowError && (
-                <ErpInlineState kind={rowError.kind} title={rowError.message} className="mt-2" />
-              )}
-            </div>
+            )}
+            {rowError && (
+              <ErpInlineState kind={rowError.kind} title={rowError.message} className="mt-2" />
+            )}
           </div>
         );
       },
@@ -499,16 +451,25 @@ function OrdinaryContractsPage() {
         <div>
           <p className="font-medium text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{getCustomerName(contract)}</p>
           {sanitizeUiText(contract.customer.companyName, '') && (
-            <p className="mt-1 text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-secondary)]">{sanitizeUiText(contract.customer.companyName, '')}</p>
+            <p className="mt-1 text-sm font-medium sds-record-text-secondary dark:text-[var(--sds-text-secondary)]">{sanitizeUiText(contract.customer.companyName, '')}</p>
           )}
         </div>
       ),
     },
     {
+      id: 'projectAddress',
+      header: 'آدرس پروژه',
+      priority: 'secondary',
+      cell: (contract) => (
+        <span className="block min-w-0 max-w-56 text-sm sds-record-text-secondary [overflow-wrap:anywhere]">
+          {sanitizeUiText(contract.projectAddress, 'ثبت نشده')}
+        </span>
+      ),
+    },
+    {
       id: 'creator',
       header: 'ثبت‌کننده قرارداد',
-      mobileLabel: 'ثبت‌کننده قرارداد',
-      priority: 'secondary',
+      priority: 'hidden-mobile',
       cell: (contract) => (
         <span className="font-medium text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
           {getContractCreatorName(contract)}
@@ -537,7 +498,7 @@ function OrdinaryContractsPage() {
         const parts = formatted.match(/^(.*?) (\d{4}\/\d{2}\/\d{2})$/);
         return (
           <div className="text-xs leading-5">
-            {parts && <p className="text-[var(--sds-text-secondary)]">{parts[1]}</p>}
+            {parts && <p className="sds-record-text-secondary">{parts[1]}</p>}
             <bdi className="whitespace-nowrap tabular-nums">{parts ? parts[2] : formatted}</bdi>
           </div>
         );
@@ -548,19 +509,13 @@ function OrdinaryContractsPage() {
       header: 'وضعیت',
       mobileLabel: 'وضعیت',
       priority: 'meta',
-      cell: (contract) => (
-        <span className="whitespace-nowrap">
-          <ErpBadge tone={statusTones[contract.status] || 'neutral'}>
-            {contractLifecycleLabel(contract)}
-          </ErpBadge>
-        </span>
-      ),
+      mobilePlacement: 'header',
+      cell: (contract) => <SalesContractStatus contract={contract} />,
     },
     {
       id: 'accounting',
       header: 'وضعیت حسابداری',
-      mobileLabel: 'حسابداری',
-      priority: 'meta',
+      priority: 'hidden-mobile',
       cell: (contract) => {
         const accounting = contract.accounting;
         if (!accounting) return <ErpBadge tone="neutral">ثبت نشده</ErpBadge>;
@@ -571,7 +526,7 @@ function OrdinaryContractsPage() {
               label={sourceStatusLabels[accounting.sourceStatus] || operationalStatusLabel(accounting.sourceStatus)}
             />
             {accounting.openCorrections > 0 && (
-              <span className="text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-secondary)]">
+              <span className="text-sm font-medium sds-record-text-secondary dark:text-[var(--sds-text-secondary)]">
                 {accounting.openCorrections > 0 ? `${accounting.openCorrections.toLocaleString('fa-IR')} اصلاحیه` : ''}
               </span>
             )}
@@ -586,7 +541,7 @@ function OrdinaryContractsPage() {
 
   const getRowActions = (contract: Contract): ErpAction[] => {
     const actions: ErpAction[] = [
-      { label: 'مشاهده', href: `/dashboard/sales/contracts/${contract.id}`, tone: 'primary' },
+      { label: 'مشاهده', href: `/dashboard/sales/contracts/${contract.id}`, tone: 'primary', variant: 'ghost' },
     ];
 
     if (contractPermissions.canView) {
@@ -656,18 +611,15 @@ function OrdinaryContractsPage() {
 
   return (
     <>
-    {searchParams.get('created') === '1' && (
-      <ErpInlineState kind="success" title="قرارداد با موفقیت ثبت شد" className="mb-4" />
-    )}
     <ErpListPage
-      eyebrow="فروش"
+      appearance="glass"
+      density="compact"
       title="قراردادهای فروش"
       actions={[
-        { label: 'ثبت قرارداد', href: '/dashboard/sales/contracts/create', icon: FaPlus, tone: 'primary', variant: 'solid' },
-        { label: 'ایجاد قرارداد مشارکتی', href: '/dashboard/sales/contracts/collaboration/create', icon: FaPlus, tone: 'info', variant: 'outline' }
+        { label: 'ایجاد قرارداد', href: '/dashboard/sales/contracts/create', icon: FaPlus, tone: 'primary', variant: 'glass' },
+        { label: 'ایجاد قرارداد مشارکتی', href: '/dashboard/sales/contracts/collaboration/create', tone: 'neutral', variant: 'outline' }
       ]}
-      metrics={metrics}
-      filterLayout="wide-search"
+      filterLayout="compact"
       showFilterLabels
       filters={[
         {
@@ -676,13 +628,14 @@ function OrdinaryContractsPage() {
           type: 'search',
           value: searchTerm,
           onChange: setSearchTerm,
-          placeholder: 'شماره قرارداد، مشتری، ثبت‌کننده، شرکت یا مدیر پروژه',
+          placeholder: 'شماره قرارداد، نام مشتری یا آدرس پروژه',
         },
         {
           id: 'lifecycleView',
           label: 'نمای قراردادها',
           type: 'select',
           value: lifecycleView,
+          clearable: false,
           onChange: changeLifecycleView,
           options: [
             { label: 'فعال', value: 'active' },
@@ -694,6 +647,7 @@ function OrdinaryContractsPage() {
           label: 'وضعیت',
           type: 'select',
           value: statusFilter,
+          clearable: false,
           onChange: changeStatusFilter,
           options: statusOptions,
         },
@@ -708,22 +662,11 @@ function OrdinaryContractsPage() {
         filteredContracts.length > 0 ? (
           <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
             <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-secondary)]">
-              {contracts.length.toLocaleString('fa-IR')} از {pagination.total.toLocaleString('fa-IR')} قرارداد نمایش داده شده است
+              {filteredContracts.length.toLocaleString('fa-IR')} از {pagination.total.toLocaleString('fa-IR')} قرارداد نمایش داده شده است
             </p>
             {hasMoreContracts && (
-              <ErpPressable
-                type="button"
-                onClick={handleLoadMore}
-                disabled={loadingMore}
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-[var(--sds-accent)]/25 bg-[var(--sds-surface-raised)] px-4 py-2 text-sm font-semibold text-[var(--sds-accent)] transition hover:bg-[var(--sds-accent)]/5 disabled:cursor-not-allowed disabled:opacity-60 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-accent)] dark:hover:bg-[var(--sds-accent-surface)]"
-              >
-                {loadingMore ? (
-                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                ) : (
-                  <FaChevronDown className="h-4 w-4" />
-                )}
-                نمایش قراردادهای بیشتر
-              </ErpPressable>
+              <ErpButton label={loadingMore ? 'در حال بارگذاری…' : 'نمایش قراردادهای بیشتر'}
+                onClick={handleLoadMore} disabled={loadingMore} variant="outline" icon={FaChevronDown} />
             )}
           </div>
         ) : null
@@ -732,11 +675,11 @@ function OrdinaryContractsPage() {
         <ErpEmptyState
           icon={FaFileContract}
           title={searchTerm || statusFilter !== 'ALL' ? 'قراردادی با این فیلتر یافت نشد' : 'هنوز قراردادی ثبت نشده است'}
-          description="با ثبت قرارداد جدید، وضعیت تایید، امضا، چاپ و مبلغ آن همین‌جا قابل پیگیری است."
           action={{ label: 'ایجاد قرارداد جدید', href: '/dashboard/sales/contracts/create', icon: FaPlus, tone: 'primary', variant: 'solid' }}
         />
       }
     >
+      {searchParams.get('created') === '1' && <ErpInlineState kind="success" title="قرارداد با موفقیت ثبت شد" />}
       {surfaceError && (
         <ErpInlineState
           kind={surfaceError.source !== 'action' && contracts.length > 0 ? 'stale' : surfaceError.kind}

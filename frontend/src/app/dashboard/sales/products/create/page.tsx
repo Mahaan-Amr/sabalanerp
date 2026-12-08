@@ -1,8 +1,7 @@
 'use client';
 
 import { contractNavigationStorage } from '@/features/contract-creation/utils/contractNavigationStorage';
-import { WizardProgressBar } from '@/features/contract-creation/components/shared/WizardProgressBar';
-import { ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpFieldView, ErpInput, ErpPressable, ErpSelect } from '@/components/erp';
+import { ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpFieldView, ErpGlassWorkflowProgress, ErpInput, ErpPressable, ErpAdaptiveSelect } from '@/components/erp';
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -880,16 +879,16 @@ export default function CreateStoneProductWizard() {
             </ErpCard>
             <div className="grid gap-4 md:grid-cols-2">
               <SalesAuthoringField label="واحد فروش محصول آماده">
-                <ErpSelect value={wizardData.preparedSalesUnit}
-                  onChange={event => updateWizardData('preparedSalesUnit', event.target.value as StoneProductWizardData['preparedSalesUnit'])}>
+                <ErpAdaptiveSelect label="واحد فروش محصول آماده" value={wizardData.preparedSalesUnit}
+                  onValueChange={value => updateWizardData('preparedSalesUnit', value as StoneProductWizardData['preparedSalesUnit'])}>
                   <option value="count">عدد</option><option value="squareMeter">مترمربع</option><option value="ton">تن</option>
-                </ErpSelect>
+                </ErpAdaptiveSelect>
               </SalesAuthoringField>
               <SalesAuthoringField label="واحد فروش محصول حجمی">
-                <ErpSelect value={wizardData.volumetricSalesUnit}
-                  onChange={event => updateWizardData('volumetricSalesUnit', event.target.value as StoneProductWizardData['volumetricSalesUnit'])}>
+                <ErpAdaptiveSelect label="واحد فروش محصول حجمی" value={wizardData.volumetricSalesUnit}
+                  onValueChange={value => updateWizardData('volumetricSalesUnit', value as StoneProductWizardData['volumetricSalesUnit'])}>
                   <option value="count">عدد</option><option value="squareMeter">مترمربع</option><option value="ton">تن</option>
-                </ErpSelect>
+                </ErpAdaptiveSelect>
               </SalesAuthoringField>
             </div>
           </div>
@@ -913,8 +912,8 @@ export default function CreateStoneProductWizard() {
 
   return (
     <SalesAuthoringPage
+      appearance="glass"
       title="ایجاد محصول سنگ"
-      description="مشخصات و ساختار محصول را تکمیل کنید."
       backHref="/dashboard/sales/products"
       actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', onClick: returnToContract }] : []}
       feedback={loadError
@@ -925,30 +924,28 @@ export default function CreateStoneProductWizard() {
           ? { kind: 'stale', title: 'اطلاعات این محصول تا ثبت نهایی ذخیره نمی‌شوند.' }
           : undefined}
     >
-      <WizardProgressBar currentStep={currentStep} steps={WIZARD_STEPS} ariaLabel="مراحل ایجاد محصول" />
-      <SalesAuthoringSection title={WIZARD_STEPS[currentStep - 1].title} description={WIZARD_STEPS[currentStep - 1].description}>
+      <ErpGlassWorkflowProgress currentStep={currentStep} ariaLabel="مراحل ایجاد محصول" disabled={loading}
+        steps={WIZARD_STEPS.map(({ id, title, icon }) => ({ id, label: title, icon, disabled: id > currentStep }))}
+        onStepClick={step => { if (!loading && step < currentStep) setCurrentStep(step); }} />
+      <SalesAuthoringSection title={WIZARD_STEPS[currentStep - 1].title}>
         {renderStepContent()}
+        <WizardNavigation
+          currentStep={currentStep}
+          totalSteps={WIZARD_STEPS.length}
+          onPrevious={goToPreviousStep}
+          onNext={goToNextStep}
+          onSubmit={handleCreateProduct}
+          loading={loading}
+          canGoPrevious={currentStep > 1}
+          inline
+          labels={{
+            previous: 'مرحله قبل',
+            next: 'مرحله بعد',
+            submit: 'ایجاد محصول',
+            submitting: 'در حال ایجاد...'
+          }}
+        />
       </SalesAuthoringSection>
-
-        {/* Navigation */}
-        <div className="mt-8">
-          <WizardNavigation
-            currentStep={currentStep}
-            totalSteps={WIZARD_STEPS.length}
-            onPrevious={goToPreviousStep}
-            onNext={goToNextStep}
-            onSubmit={handleCreateProduct}
-            loading={loading}
-            canGoNext={true}
-            canGoPrevious={currentStep > 1}
-            labels={{
-              previous: 'مرحله قبل',
-              next: 'مرحله بعد',
-              submit: 'ایجاد محصول',
-              submitting: 'در حال ایجاد...'
-            }}
-          />
-        </div>
       {/* Success Modal */}
       <SuccessModal
         isOpen={showSuccessModal}

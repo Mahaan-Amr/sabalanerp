@@ -2,7 +2,7 @@
 // Payment entries management
 
 import React from 'react';
-import { ErpNeumorphicCard, ErpSummaryGrid, ErpSegmentedControl, ErpSelect } from '@/components/erp';
+import { ErpNeumorphicCard, ErpSummaryGrid, ErpSegmentedControl, ErpAdaptiveSelect } from '@/components/erp';
 import { FaCheck } from 'react-icons/fa';
 import { formatPrice, formatDisplayNumber, sumNumericValues, tomanToRial, toFiniteNumber } from '@/lib/numberFormat';
 import type { ContractWizardData, PaymentEntry, PaymentEntryMethod } from '../../types/contract.types';
@@ -155,19 +155,20 @@ export const Step7PaymentMethod: React.FC<Step7PaymentMethodProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium">توضیحات</label>
-                  <ErpSelect
+                  <ErpAdaptiveSelect
+                    label="توضیحات مبلغ اضافه"
                     value={wizardData.payment.extraPaymentReason || ''}
-                    onChange={(event) => updateWizardData({
+                    onValueChange={(value) => updateWizardData({
                       payment: {
                         ...wizardData.payment,
-                        extraPaymentReason: event.target.value === 'PREVIOUS_DEBT' ? 'PREVIOUS_DEBT' : null
+                        extraPaymentReason: value === 'PREVIOUS_DEBT' ? 'PREVIOUS_DEBT' : null
                       }
                     })}
                     className="w-full rounded-md border border-[var(--sds-info-border)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm text-[var(--sds-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--sds-focus-ring)]"
                   >
                     <option value="">انتخاب کنید</option>
                     <option value="PREVIOUS_DEBT">به علت بدهی از قبل</option>
-                  </ErpSelect>
+                  </ErpAdaptiveSelect>
                 </div>
               </div>
             </div>

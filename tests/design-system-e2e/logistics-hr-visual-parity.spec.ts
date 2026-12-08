@@ -27,6 +27,52 @@ const mockAvailability = (page: Page) => page.route('**/api/dashboard/action-ava
   ) },
 }));
 
+test('Partner loading converts خط راس to square meters and restores the calculation', async ({ page }) => {
+  await loginAsAdmin(page);
+  const id = 'partner-area-loading';
+  const productRowId = 'partner-area-row';
+  const turn = { id: 'partner-area-turn', firstName: 'علی', lastName: 'رضایی',
+    canonicalQueueStatus: 'RESERVED_FOR_LOADING' };
+  const loadingUrl = `/dashboard/logistics/loadings/new?draftId=${id}`;
+  const draft = {
+    loadingId: id, loadingNumber: 'L-20261208-0009', contractNumber: '101135', status: 'DRAFT',
+    selectedRowIds: [productRowId], remainingRows: [{ productRowId, quantity: '200' }],
+    areaWidthsMeters: { [productRowId]: '0.15' }, allocations: [] as Array<{
+      queueTurnId: string; reservationActive: boolean;
+      lines: Array<{ productRowId: string; unit: string; quantity: string; areaCalculation: unknown }>;
+    }>,
+    source: { sourceKind: 'PARTNER_CASE', owner: { caseId: 'partner-area-case', revision: 1, integrityHash: 'test' },
+      deliveryId: 'partner-area-delivery', plannedDate: '2026-12-08',
+      recipient: { customerId: 'partner-area-customer', displayName: 'مشتری آزمون', destination: 'پروژه آزمون' },
+      rows: [{ productRowId, description: 'گرانیت طولی', unit: 'squareMeter', plannedQuantity: '200' }] },
+  };
+  await page.route('**/api/logistics/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith(`/loadings/${id}/partner-draft`)) {
+      draft.allocations = route.request().postDataJSON().allocations.map((allocation: typeof draft.allocations[number]) =>
+        ({ ...allocation, reservationActive: true }));
+      return route.fulfill({ json: { success: true, data: { loadingId: id } } });
+    }
+    if (path.endsWith(`/loadings/${id}`)) return route.fulfill({ json: { success: true, data: draft } });
+    if (path.endsWith('/drivers')) return route.fulfill({ json: { success: true, data: [turn] } });
+    if (path.endsWith('/customers')) return route.fulfill({ json: { success: true, data: [] } });
+    return route.continue();
+  });
+  await page.goto(loadingUrl);
+  await page.getByRole('button', { name: 'خط راس', exact: true }).click();
+  await page.getByRole('textbox', { name: 'خط راس (متر)', exact: true }).fill('۲٫۵');
+  await page.getByRole('textbox', { name: 'تعداد', exact: true }).fill('۱۰');
+  await page.getByRole('textbox', { name: 'اضافه (متر)', exact: true }).fill('۱');
+  await page.getByRole('textbox', { name: 'کسر (متر)', exact: true }).fill('۰٫۵');
+  await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
+  await expect(page.getByRole('heading', { name: 'بازبینی و نهایی‌سازی' })).toBeVisible();
+  expect(draft.allocations[0].lines[0]).toMatchObject({ productRowId, unit: 'squareMeter', quantity: '3.825',
+    areaCalculation: { khatRas: '2.5', pieceCount: '10', plus: '1', minus: '0.5' } });
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'خط راس (متر)', exact: true })).toHaveValue('2.5');
+  await expect(page.getByRole('textbox', { name: 'تعداد', exact: true })).toHaveValue('10');
+});
+
 test('Logistics dashboard preserves counts and HR surfaces across themes, mobile, and zoom', async ({ page }, testInfo) => {
   await loginAsAdmin(page);
   await page.route('**/api/logistics/dashboard', route => route.fulfill({ json: {

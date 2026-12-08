@@ -1,4 +1,3 @@
-import { scopeContractNavigationFixture } from './support/contract-navigation-fixture';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { loginAsAdmin, seedContractNavigation, setViewportAndZoom, setTheme, assertNoHorizontalOverflow } from './support/design-system';
@@ -58,17 +57,26 @@ for (const width of [1280, 390]) {
             remainingStones: [], cutDetails: [], appliedSubServices: [] }], serviceRows: [], deliveries: [],
           payment: { payments: [], currency: 'تومان', totalContractAmount: 1000 }, discount: null, signature: null,
         } });
-      await scopeContractNavigationFixture(page);
       await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=7');
       await page.locator('main.sds-workspace').getByRole('button', { name: /^افزودن پرداخت/ }).click();
       const paymentDialog = page.getByRole('dialog', { name: 'افزودن پرداخت', exact: true });
       const method = paymentDialog.getByRole('combobox', { name: 'نوع پرداخت' });
-      await expect(method.locator('option[value="SPECIAL_CUSTOMER_CREDIT"]')).toHaveCount(1);
-      await method.selectOption('SPECIAL_CUSTOMER_CREDIT');
+      await method.click();
+      await page.getByRole('listbox', { name: 'نوع پرداخت' }).getByRole('option', { name: 'اعتباری مشتری خاص', exact: true }).click();
       await expect(paymentDialog.getByText(/اعتبار آزاد مشتری: نامحدود/)).toBeVisible();
       await expect(paymentDialog.getByText('تاریخ وعده پرداخت مشتری', { exact: true })).toBeVisible();
       await assertNoHorizontalOverflow(page);
       await page.screenshot({ path: testInfo.outputPath(`special-credit-payment-${width}.png`), fullPage: true });
+      await paymentDialog.getByRole('button', { name: 'انصراف', exact: true }).click();
+      const stages = page.getByRole('navigation', { name: 'مراحل ایجاد قرارداد' });
+      if (width < 768) {
+        await stages.getByRole('combobox', { name: /انتخاب مرحله/ }).click();
+        await page.getByRole('option', { name: 'برنامه تحویل', exact: true }).click();
+      } else {
+        await stages.getByRole('button', { name: 'برنامه تحویل', exact: true }).click();
+      }
+      await expect(page.getByRole('button', { name: 'افزودن تحویل', exact: true })).toBeVisible();
+      await assertNoHorizontalOverflow(page);
     } finally {
       if (customerId) {
         const preview = await request(`/crm/customers/${customerId}/deletion-preview`);

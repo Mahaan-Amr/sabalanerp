@@ -40,7 +40,10 @@ import { contractConfirmationService } from '../services/contractConfirmationSer
 import { readContractCancellationNotice, retryContractCancellationNotice } from '../services/contractCancellationNotice';
 import { buildAccountingSummaryForContracts } from '../services/accountingService';
 import { getRequestEvidence } from '../utils/requestEvidence';
-import { buildContractSearchConditions, parseContractStatuses } from '../services/contractListQuery';
+import {
+  buildContractSearchConditions, missingContractProjectAddress, parseContractStatuses,
+  readContractProjectAddress, readLegacyContractProjectAddresses,
+} from '../services/contractListQuery';
 import {
   buildSalesContractPdfDownloadName,
   buildSalesContractPdfFingerprint,
@@ -735,13 +738,14 @@ router.get('/contracts', protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKS
       Object.assign(whereClause, salesContractAccessWhere(req.user));
     }
 
+    let legacyProjectAddresses: Map<string, string> | undefined;
     if (search) {
-      whereClause = {
-        AND: [
-          whereClause,
-          { OR: buildContractSearchConditions(search) }
-        ]
-      };
+      const legacyContracts = await prisma.salesContract.findMany({
+        where: { AND: [whereClause, missingContractProjectAddress] },
+        select: { id: true, customerId: true, contractData: true },
+      });
+      legacyProjectAddresses = await readLegacyContractProjectAddresses(prisma, legacyContracts);
+      whereClause = { AND: [whereClause, { OR: buildContractSearchConditions(search, legacyProjectAddresses) }] };
     }
 
     const partnerStates = new Map<string, string>();
@@ -873,8 +877,10 @@ router.get('/contracts', protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKS
     const approvedCorrectionByContractId = new Map(
       approvedCorrectionRequests.filter(request => currentOpportunityIds.has(request.id)).map((request) => [request.contractId, request] as const)
     );
+    const fallbackAddresses = legacyProjectAddresses ?? await readLegacyContractProjectAddresses(prisma, contracts);
     const contractsWithAccountingLock = await Promise.all(contracts.map(async (contract) => ({
       ...contract,
+      projectAddress: readContractProjectAddress(contract.contractData) || fallbackAddresses.get(contract.id) || null,
       partnerCommercialStatus: partnerStates.get(contract.id),
       partnerSalesApproved: partnerSalesApprovals.get(contract.id),
       commercialActions: await projectCommercialActions(contract, req.user),

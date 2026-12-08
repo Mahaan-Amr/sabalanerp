@@ -286,9 +286,9 @@ const ContractRow: React.FC<{
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-3 text-xs font-medium">
-            <ErpPressable type="button" onClick={() => controller.cart.editItem(rowId)} disabled={pending}>ویرایش</ErpPressable>
-            <ErpPressable type="button" onClick={() => controller.cart.duplicateItem(rowId)} disabled={pending}>تکثیر</ErpPressable>
-            <ErpPressable type="button" onClick={() => onDeleteRequest(rowId)} disabled={pending} tone="danger">حذف</ErpPressable>
+            <ErpPressable type="button" size="compact" onClick={() => controller.cart.editItem(rowId)} disabled={pending}>ویرایش</ErpPressable>
+            <ErpPressable type="button" size="compact" onClick={() => controller.cart.duplicateItem(rowId)} disabled={pending}>تکثیر</ErpPressable>
+            <ErpPressable type="button" size="compact" onClick={() => onDeleteRequest(rowId)} disabled={pending} tone="danger">حذف</ErpPressable>
           </div>
         )}
       </div>
@@ -376,7 +376,7 @@ const ServiceRow: React.FC<{
         </div>
       ) : (
         <div className="flex gap-3 text-xs font-medium">
-          <ErpPressable type="button" onClick={() => controller.cart.duplicateServiceRow(row.id)}>تکثیر</ErpPressable>
+          <ErpPressable type="button" size="compact" onClick={() => controller.cart.duplicateServiceRow(row.id)}>تکثیر</ErpPressable>
           <ErpPressable type="button" onClick={onDeleteRequest} tone="danger">حذف</ErpPressable>
         </div>
       )}

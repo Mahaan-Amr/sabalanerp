@@ -3,7 +3,7 @@ import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 
 import { useState } from 'react';
 import type { PartnerTechnicalDraft, PartnerTechnicalFamily, PartnerTechnicalProduct } from '@sabalanerp/partner-sales-contracts';
-import { ErpBadge, ErpButton, ErpCard, ErpCombobox, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpSelect } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCombobox, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpAdaptiveSelect } from '@/components/erp';
 import { addPartnerQuickInquiryProduct, removePartnerTechnicalProduct } from './partnerTechnicalDraftAdapter';
 import { partnerSelectableFamilies } from './partnerPricingUnit';
 
@@ -50,10 +50,10 @@ export function PartnerQuickInquiryEditor({ draft, products, dimensions, onDimen
   return <section className="space-y-4" aria-label="استعلام سریع سنگ">
     <ErpCard className="space-y-4 p-4">
       <div className="grid gap-4 sm:grid-cols-2">
-        <ErpField label="خانواده محصول" required><ErpSelect value={family}
-          onChange={event => { setFamily(event.target.value as PartnerTechnicalFamily); setProductId(''); }}>
+        <ErpField label="خانواده محصول" required><ErpAdaptiveSelect label="خانواده محصول" value={family}
+          onValueChange={value => { setFamily(value as PartnerTechnicalFamily); setProductId(''); }}>
           {partnerSelectableFamilies.map(value => <option key={value} value={value}>{labels[value]}</option>)}
-        </ErpSelect></ErpField>
+        </ErpAdaptiveSelect></ErpField>
         <ErpCombobox label="سنگ" value={selectedId} onChange={setProductId}
           options={available.map(product => ({ value: product.catalogItemId,
             label: `${product.name} · ${product.code}` }))} />

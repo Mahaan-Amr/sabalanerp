@@ -82,6 +82,8 @@ test('the closed notification header refreshes only its badge and loads both lis
   await bell.click();
   const sheet = page.getByRole('dialog', { name: 'اعلان‌ها', exact: true });
   await expect(sheet.getByText('اعلان خصوصی 1', { exact: true })).toBeVisible();
+  await expect(sheet.getByRole('region', { name: 'خوانده‌نشده' }).getByRole('list')).toBeVisible();
+  await expect(sheet.locator('.sds-overlay-list button').first()).not.toHaveCSS('border-radius', '9999px');
   expect(state.previewReads.sort()).toEqual(['READ', 'UNREAD']);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
@@ -204,8 +206,12 @@ for (const operation of ['read-all', 'read-one'] as const) test(`changed account
   await page.getByRole('button', { name: /^اعلان‌ها/ }).click();
   const dialog = page.getByRole('dialog', { name: 'اعلان‌ها', exact: true });
   await expect(dialog.getByText('اعلان خصوصی 1', { exact: true })).toBeVisible();
-  const desktopSheet = await dialog.boundingBox();
-  expect(Math.abs(desktopSheet!.height - page.viewportSize()!.height)).toBeLessThanOrEqual(2);
+  const viewport = page.viewportSize()!;
+  expect((await dialog.boundingBox())!.height).toBeLessThan(viewport.height);
+  await expect.poll(async () => {
+    const box = (await dialog.boundingBox())!;
+    return Math.abs(box.y + box.height / 2 - viewport.height / 2);
+  }).toBeLessThanOrEqual(2);
   const action = operation === 'read-all'
     ? dialog.getByRole('button', { name: 'خواندن همه', exact: true })
     : dialog.getByRole('button').filter({ hasText: 'اعلان خصوصی 1' });

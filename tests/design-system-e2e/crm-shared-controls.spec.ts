@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { assertNoHorizontalOverflow, loginAsAdmin, setTheme, setViewportAndZoom } from './support/design-system';
+import { assertNoHorizontalOverflow, assertNoSeriousAxeViolations, loginAsAdmin, setTheme, setViewportAndZoom } from './support/design-system';
 
 const customer = {
   id: 'crm-controls', firstName: 'مینا', lastName: 'آزمایشی', customerType: 'Individual', status: 'Active',
@@ -143,6 +143,77 @@ test('customer restriction metrics filter all matching results and preserve the 
   await page.getByRole('option', { name: 'همه وضعیت‌های قفل' }).click();
   await expect.poll(() => requests.at(-1)?.searchParams.has('isLocked')).toBe(false);
   await assertNoHorizontalOverflow(page);
+});
+
+test('Sales customer directory prioritizes search and keeps restricted actions in the row menu', async ({ page }, info) => {
+  const requests: URL[] = [];
+  await page.route('**/api/crm/customers?**', route => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    return route.fulfill({ json: { success: true, data: [customer],
+      permissions: { canViewAllCustomers: true, canDeleteCustomers: true },
+      summary: { blacklisted: 3, locked: 2 },
+      pagination: { page: 1, limit: 10, total: 1, pages: 1 },
+    } });
+  });
+  await setViewportAndZoom(page, { width: 1440, height: 900 });
+  await page.goto('/dashboard/sales');
+  const sidebar = page.locator('[data-dashboard-sidebar]');
+  const sidebarToggle = sidebar.getByRole('button', { name: /^(بازکردن منو|جمع‌کردن منو)$/ });
+  await expect(sidebarToggle).toBeVisible();
+  if (await sidebarToggle.getAttribute('aria-label') === 'بازکردن منو') await sidebarToggle.click();
+  await sidebar.getByRole('button', { name: 'مشتریان', exact: true }).click();
+  await sidebar.getByRole('link', { name: 'همه مشتریان', exact: true }).click();
+  await expect(page).toHaveURL(/\/dashboard\/crm\/customers\?workspace=sales$/);
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'فروش', exact: true })).toBeVisible();
+  const directory = page.locator('main.sds-glass-workflow');
+  await expect(directory.getByRole('heading', { name: 'مدیریت مشتریان' })).toBeVisible();
+  const search = directory.getByRole('searchbox', { name: 'جستجو' });
+  await search.fill('مینا');
+  await expect.poll(() => requests.at(-1)?.searchParams.get('search')).toBe('مینا');
+  const more = directory.getByRole('button', { name: /فیلترهای بیشتر/ });
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await directory.getByRole('region', { name: 'شاخص‌های کلیدی' }).getByRole('button', { name: /قفل‌شده/ }).click();
+  await expect.poll(() => requests.at(-1)?.searchParams.get('isLocked')).toBe('true');
+  expect(requests.at(-1)?.searchParams.get('search')).toBe('مینا');
+  await expect(more).toContainText('۱ فعال');
+  await more.click();
+  const lock = directory.getByRole('combobox', { name: 'قفل', exact: true });
+  await lock.click();
+  const listbox = page.getByRole('listbox');
+  await expect(listbox).toHaveAttribute('data-erp-dropdown-material', 'glass');
+  await page.keyboard.press('Escape');
+  await expect(lock).toBeFocused();
+  await directory.getByRole('button', { name: 'پاک کردن فیلترها', exact: true }).click();
+  await expect(search).toHaveValue('');
+  await expect.poll(() => requests.at(-1)?.searchParams.has('isLocked')).toBe(false);
+  await more.click();
+
+  const view = directory.getByRole('link', { name: 'مشاهده مشتری', exact: true });
+  await expect(view).toHaveAttribute('href', '/dashboard/crm/customers/crm-controls?workspace=sales');
+  const actions = directory.getByRole('button', { name: 'سایر عملیات', exact: true });
+  await actions.click();
+  const actionMenu = page.getByRole('dialog', { name: 'سایر عملیات' });
+  await expect(actionMenu).toHaveAttribute('data-erp-dropdown-material', 'glass');
+  await expect(actionMenu.getByRole('button', { name: 'حذف دائمی' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(actions).toBeFocused();
+  for (const [width, theme] of [[1440, 'light'], [390, 'dark']] as const) {
+    await setViewportAndZoom(page, { width, height: 900 });
+    await setTheme(page, theme);
+    await assertNoHorizontalOverflow(page);
+    await assertNoSeriousAxeViolations(page);
+    await page.screenshot({ path: info.outputPath(`sales-customers-${theme}.png`) });
+  }
+  await setViewportAndZoom(page, { width: 780, height: 900 }, 2);
+  await expect(search).toBeVisible();
+  await expect(view).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+  await expect(sidebar.getByRole('link', { name: 'همه مشتریان', exact: true })).toHaveCount(0);
+  await view.evaluate(link => link.scrollIntoView({ block: 'center' }));
+  await view.click();
+  await expect(page.locator('main.sds-glass-workflow').getByRole('heading', { name: 'مینا آزمایشی' })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'فروش', exact: true })).toBeVisible();
 });
 
 test('restriction totals remain accurate with an API version that has no summary', async ({ page }) => {

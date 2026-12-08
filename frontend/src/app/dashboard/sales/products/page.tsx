@@ -8,7 +8,7 @@ import { formatDimensions, formatPrice } from '@/lib/numberFormat';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
 import ProductImportExportModal from '@/components/ProductImportExportModal';
 import SuccessModal from '@/components/SuccessModal';
-import { ErpBadge, ErpButton, ErpCard, ErpSheet, ErpEmptyState, ErpInlineState, ErpListPage, ErpLoading, ErpPagination, ErpToolbar } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpDisclosure, ErpEmptyState, ErpGlassDropdowns, ErpInlineState, ErpListPage, ErpLoading, ErpPagination, ErpSheet, type ErpAction } from '@/components/erp';
 import { getSalesOperationalErrorKind, getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 import { displayStoneReturnQuantity } from '@/features/stone-returns/stoneReturnApi';
 import { createLatestRequestTracker } from '@/features/sales/latestRequestTracker';
@@ -229,18 +229,29 @@ export default function ProductsPage() {
     return <ErpLoading />;
   }
 
+  const importExportActions: ErpAction[] = canImportProducts(currentUser) || canExportProducts(currentUser)
+    ? [{ label: 'وارد/صادر کردن', icon: FaFileExcel, onClick: () => setShowImportExportModal(true) }]
+    : [];
+  const advancedFiltersActive = filterMine !== 'all' || filterFinish !== 'all' || showDeleted;
+
   return (
-    <>
+    <ErpGlassDropdowns>
       <ErpListPage
-        eyebrow="فروش"
+        appearance="glass"
+        density="compact"
+        filterLayout="compact"
+        showFilterLabels
         title="کاتالوگ محصولات"
-        actions={[
-          ...(canImportProducts(currentUser) || canExportProducts(currentUser)
-            ? [{ label: 'وارد/صادر کردن', icon: FaFileExcel, tone: 'neutral' as const, variant: 'outline' as const, onClick: () => setShowImportExportModal(true) }]
-            : []),
-          ...(canCreateProducts(currentUser)
-            ? [{ label: 'ایجاد محصول جدید', href: '/dashboard/sales/products/create', icon: FaPlus, tone: 'primary' as const, variant: 'solid' as const }]
-            : []),
+        actions={canCreateProducts(currentUser)
+          ? [{ label: 'ایجاد محصول جدید', href: '/dashboard/sales/products/create', icon: FaPlus, tone: 'primary', variant: 'glass' }]
+          : []}
+        secondaryActions={importExportActions}
+        filters={[
+          { id: 'search', label: 'جستجو', type: 'search', value: searchTerm, onChange: resetToFirstPage(setSearchTerm), placeholder: 'نام، کد یا توضیحات محصول' },
+          { id: 'type', label: 'نوع سنگ', type: 'select', value: filterType, clearable: false, onChange: resetToFirstPage(setFilterType),
+            options: [{ value: 'all', label: 'همه انواع' }, ...stoneTypes.map(type => ({ value: type, label: type }))] },
+          { id: 'status', label: 'وضعیت', type: 'select', value: filterStatus, clearable: false, onChange: resetToFirstPage(setFilterStatus),
+            options: [{ value: 'all', label: 'همه وضعیت‌ها' }, { value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }] },
         ]}
         rowActionMode="menu"
         rows={products}
@@ -256,7 +267,8 @@ export default function ProductsPage() {
               return (
                 <div className="min-w-0">
                   <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{product.namePersian}</p>
-                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{generateFullProductName(product)}</p>
+                  {generateFullProductName(product) !== product.namePersian &&
+                    <p className="mt-1 line-clamp-2 text-xs leading-5 sds-text-secondary">{generateFullProductName(product)}</p>}
                   {rowError && (
                     <ErpInlineState kind={rowError.kind} title={rowError.message} className="mt-2" />
                   )}
@@ -267,7 +279,7 @@ export default function ProductsPage() {
           { id: 'dimensions', header: 'ابعاد', mobileLabel: 'ابعاد', cell: (product) => formatDimensions(product.widthValue, product.thicknessValue, 'سانتی‌متر') },
           { id: 'mine', header: 'معدن', mobileLabel: 'معدن', cell: (product) => product.mineNamePersian || '-' },
           { id: 'finish', header: 'پرداخت', mobileLabel: 'پرداخت', cell: (product) => product.finishNamePersian || '-' },
-          { id: 'price', header: 'قیمت', mobileLabel: 'قیمت', align: 'end', cell: (product) => formatPrice(product.basePrice) },
+          { id: 'price', header: 'قیمت', mobileLabel: 'قیمت', align: 'end', cell: (product) => formatPrice(product.basePrice, product.currency) },
           {
             id: 'status',
             header: 'وضعیت',
@@ -313,31 +325,17 @@ export default function ProductsPage() {
             action={{ label: 'تلاش دوباره', onClick: fetchProducts, tone: 'primary' }}
           />
         )}
-        <ErpToolbar
-          title="فیلترها"
-          search={{ value: searchTerm, onChange: resetToFirstPage(setSearchTerm), placeholder: 'جستجو در نام، کد یا توضیحات...' }}
-          meta={`نمایش ${products.length.toLocaleString('fa-IR')} مورد در صفحه جاری`}
-          filters={
-            <>
-              <EnhancedDropdown label="نوع سنگ" value={filterType} onChange={resetToFirstPage(setFilterType)} placeholder="همه انواع" options={[{ value: 'all', label: 'همه انواع' }, ...stoneTypes.map((type) => ({ value: type, label: type }))]} searchable />
-              <EnhancedDropdown label="معدن" value={filterMine} onChange={resetToFirstPage(setFilterMine)} placeholder="همه معادن" options={[{ value: 'all', label: 'همه معادن' }, ...mines.map((mine) => ({ value: mine, label: mine }))]} searchable />
-              <EnhancedDropdown label="نوع پرداخت" value={filterFinish} onChange={resetToFirstPage(setFilterFinish)} placeholder="همه انواع" options={[{ value: 'all', label: 'همه انواع' }, ...finishes.map((finish) => ({ value: finish, label: finish }))]} searchable />
-              <EnhancedDropdown label="وضعیت" value={filterStatus} onChange={resetToFirstPage(setFilterStatus)} placeholder="همه وضعیت‌ها" options={[{ value: 'all', label: 'همه وضعیت‌ها' }, { value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }]} />
-            </>
-          }
-          actions={currentUser?.role === 'ADMIN' ? [
-            {
-              label: showDeleted ? 'مخفی کردن حذف‌شده‌ها' : 'نمایش حذف‌شده‌ها',
-              icon: showDeleted ? FaEyeSlash : FaEye,
-              tone: 'neutral',
-              variant: 'outline',
-              onClick: () => {
-                setShowDeleted((value) => !value);
-                setCurrentPage(1);
-              },
-            },
-          ] : []}
-        />
+        <ErpDisclosure density="compact" title={advancedFiltersActive ? 'فیلترهای بیشتر (فعال)' : 'فیلترهای بیشتر'}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <EnhancedDropdown label="معدن" value={filterMine} onChange={resetToFirstPage(setFilterMine)} placeholder="همه معادن"
+              options={[{ value: 'all', label: 'همه معادن' }, ...mines.map(mine => ({ value: mine, label: mine }))]} searchable />
+            <EnhancedDropdown label="نوع پرداخت" value={filterFinish} onChange={resetToFirstPage(setFilterFinish)} placeholder="همه انواع"
+              options={[{ value: 'all', label: 'همه انواع' }, ...finishes.map(finish => ({ value: finish, label: finish }))]} searchable />
+          </div>
+          {currentUser?.role === 'ADMIN' && <ErpButton className="mt-3"
+            label={showDeleted ? 'مخفی کردن حذف‌شده‌ها' : 'نمایش حذف‌شده‌ها'} icon={showDeleted ? FaEyeSlash : FaEye}
+            variant="outline" onClick={() => { setShowDeleted(value => !value); setCurrentPage(1); }} />}
+        </ErpDisclosure>
       </ErpListPage>
 
       {deleteConfirm.show && deleteConfirm.product && (
@@ -374,6 +372,6 @@ export default function ProductsPage() {
         }}
         currentUser={currentUser}
       />
-    </>
+    </ErpGlassDropdowns>
   );
 }

@@ -11,7 +11,7 @@ import {
   ErpInlineState,
   ErpPage,
   ErpSection,
-  ErpSelect,
+  ErpAdaptiveSelect,
   ErpSheet,
   ErpSkeleton,
   ErpSummaryGrid,
@@ -219,12 +219,15 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
     finally { setPendingAction(null); }
   };
 
+  const salesDuty = workspace === 'sales';
+  const appearance = salesDuty ? 'glass' as const : undefined;
+
   if (!state.data && state.loading) {
-    return <ErpPage title="وظیفه بین‌واحدی" backHref={`/dashboard/${workspace}/duties`}><ErpSkeleton lines={6} /></ErpPage>;
+    return <ErpPage appearance={appearance} title="وظیفه بین‌واحدی" backHref={`/dashboard/${workspace}/duties`}><ErpSkeleton lines={6} /></ErpPage>;
   }
   if (!state.data) {
     return (
-      <ErpPage title="وظیفه بین‌واحدی" backHref={`/dashboard/${workspace}/duties`}>
+      <ErpPage appearance={appearance} title="وظیفه بین‌واحدی" backHref={`/dashboard/${workspace}/duties`}>
         <ErpInlineState kind={state.error?.includes('دسترسی') || state.error?.includes('محول') ? 'permission' : 'error'} title={state.error || 'وظیفه در دسترس نیست.'} actions={[
           { label: 'بازگشت به فهرست', href: `/dashboard/${workspace}/duties` },
           { label: 'تلاش دوباره', icon: FaSync, onClick: load },
@@ -240,9 +243,16 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
   const structuredResult = duty.result && typeof duty.result === 'object' && !Array.isArray(duty.result)
     ? duty.result as { actionCode?: string; reason?: string | null }
     : null;
+  const dutyStatus = <ErpSummaryGrid columns={3} items={[
+          { label: 'وضعیت', value: <ErpBadge tone={duty.status === 'OPEN' ? 'info' : 'neutral'}>{duty.status === 'OPEN' ? 'باز' : 'بسته'}</ErpBadge> },
+          { label: 'مهلت', value: duty.dueAtDisplay, tone: duty.overdue ? 'danger' : 'neutral' },
+          { label: 'نسخه', value: destinationDutySourceVersionLabel(duty.sourceVersion) },
+        ]} />;
   return (
     <ErpPage
-      eyebrow="دسترسی محدود به همین وظیفه"
+      appearance={appearance}
+      headerDetails={salesDuty ? dutyStatus : undefined}
+      eyebrow={salesDuty ? undefined : "دسترسی محدود به همین وظیفه"}
       title={duty.fields.title || 'وظیفه بین‌واحدی'}
       description="این صفحه فقط اطلاعات مجاز و لازم برای همین اقدام را نمایش می‌دهد."
       backHref={`/dashboard/${workspace}/duties`}
@@ -250,13 +260,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
     >
       {state.stale && <ErpInlineState kind="stale" title={state.error || 'آخرین نمایش موفق نشان داده می‌شود.'} action={{ label: 'تلاش دوباره', onClick: load }} />}
       {actionError && <ErpInlineState kind="error" title={actionError} />}
-      <ErpSection title="وضعیت وظیفه">
-        <ErpSummaryGrid columns={3} items={[
-          { label: 'وضعیت', value: <ErpBadge tone={duty.status === 'OPEN' ? 'info' : 'neutral'}>{duty.status === 'OPEN' ? 'باز' : 'بسته'}</ErpBadge> },
-          { label: 'مهلت', value: duty.dueAtDisplay, tone: duty.overdue ? 'danger' : 'neutral' },
-          { label: 'نسخه', value: destinationDutySourceVersionLabel(duty.sourceVersion) },
-        ]} />
-      </ErpSection>
+      {!salesDuty && <ErpSection title="وضعیت وظیفه">{dutyStatus}</ErpSection>}
       {duty.status !== 'OPEN' && structuredResult && (
         <ErpSection title="نتیجه ثبت‌شده">
           <ErpSummaryGrid columns={2} items={[
@@ -348,11 +352,11 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
         <ErpSection title="ثبت نتیجه" description="ابتدا تصمیم را انتخاب کنید؛ نتیجه فقط با ارسال صریح ثبت می‌شود.">
           <div className="space-y-3">
             <ErpField label="تصمیم" required>
-              <ErpSelect value={collateralDecisionAction} onChange={(event) => { setCollateralDecisionAction(event.target.value); setReason(''); setReasonError(null); }} disabled={Boolean(pendingAction) || state.loading || state.stale}>
+              <ErpAdaptiveSelect label="تصمیم" value={collateralDecisionAction} onValueChange={(value) => { setCollateralDecisionAction(value); setReason(''); setReasonError(null); }} disabled={Boolean(pendingAction) || state.loading || state.stale}>
                 <option value="">انتخاب کنید</option>
                 {duty.allowedActionCodes.includes('APPROVE') && <option value="APPROVE">تأیید</option>}
                 {duty.allowedActionCodes.includes('RETURN') && <option value="RETURN">بازگرداندن برای اصلاح</option>}
-              </ErpSelect>
+              </ErpAdaptiveSelect>
             </ErpField>
             {collateralDecisionAction === 'RETURN' && (
               <ErpField label="دلیل بازگرداندن برای اصلاح" required error={reasonError}>
@@ -433,15 +437,16 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
                 <label className="sds-text-secondary mb-2 block text-sm font-semibold" htmlFor="duty-reassignment-target">مسئول جدید</label>
-                <ErpSelect
+                <ErpAdaptiveSelect
                   id="duty-reassignment-target"
+                  label="مسئول جدید"
                   value={reassignmentTarget}
-                  onChange={(event) => setReassignmentTarget(event.target.value)}
+                  onValueChange={setReassignmentTarget}
                   disabled={Boolean(pendingAction)}
                 >
                   <option value="">انتخاب کنید</option>
                   {eligibleAssignees.map((user) => <option key={user.id} value={user.id}>{user.displayName} · @{user.username}</option>)}
-                </ErpSelect>
+                </ErpAdaptiveSelect>
               </div>
               <div>
                 <label className="sds-text-secondary mb-2 block text-sm font-semibold" htmlFor="duty-reassignment-reason">دلیل واگذاری</label>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpSection, ErpSelect } from '@/components/erp';
+import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpSection, ErpAdaptiveSelect } from '@/components/erp';
 import api from '@/lib/api';
 import { BulkTargets } from './bulk-targets';
 import { CommitmentEvidence, IndividualTargetEditor } from './commitment-sheets';
@@ -30,9 +30,9 @@ export function ManagerComparison({view}: {view: MonthView}) {
   return <ErpSection title="مقایسه فروشندگان">
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <ErpField label="شاخص مقایسه"><ErpSelect value={metric} onChange={event => {setMetric(event.target.value); setPage(1);}}>
+        <ErpField label="شاخص مقایسه"><ErpAdaptiveSelect label="شاخص مقایسه" value={metric} onValueChange={value => { setMetric(value); setPage(1); }}>
           {view.metrics.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
-        </ErpSelect></ErpField>
+        </ErpAdaptiveSelect></ErpField>
         {!view.locked && <ErpButton label="تعیین گروهی اهداف" variant="solid" onClick={() => setSheet({kind:'bulk'})}/>}
       </div>
       {error ? <ErpInlineState kind="error" title={error} action={{label: 'تلاش دوباره', onClick: refresh}}/> : !data ? <ErpLoading/> :

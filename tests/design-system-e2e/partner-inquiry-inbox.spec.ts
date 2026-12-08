@@ -56,8 +56,49 @@ for (const width of [1280, 390]) test(`Partner inquiry list paginates contracts 
   await expect(links).toHaveCount(20);
   await links.first().click();
   await expect(page).toHaveURL(/partner-inquiries\/case-1$/);
+  const approve = page.getByRole('button', { name: 'ثبت قیمت سبلان', exact: true });
+  const reject = page.getByRole('button', { name: 'رد جهت اصلاح', exact: true });
+  const choices = page.getByRole('group', { name: 'گزینه‌ها', exact: true }).filter({ has: approve });
+  const lens = choices.locator('.sds-glass-choice-lens');
+  for (const option of [approve, reject, approve]) {
+    await option.click();
+    await expect(option).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => {
+      const [lensBox, optionBox] = await Promise.all([lens.boundingBox(), option.boundingBox()]);
+      return lensBox && optionBox ? Math.abs(lensBox.x + lensBox.width / 2 - optionBox.x - optionBox.width / 2) : Infinity;
+    }).toBeLessThan(2);
+  }
+  await expect.poll(() => choices.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   const amount = page.getByRole('textbox', { name: /^قیمت هر/ });
   await amount.fill('1750000');
+  const mandatory = page.getByRole('switch', { name: 'حکمی سبلان' });
+  if (width !== 1280) await mandatory.press('Space');
+  if (width === 1280) {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const thumb = mandatory.locator('[data-switch-thumb]');
+    await mandatory.press('Space');
+    await expect(mandatory).toHaveAttribute('aria-checked', 'true');
+    await expect.poll(() => thumb.evaluate(element => element.getAnimations().some(animation =>
+      (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '1.46 1.07')))).toBe(true);
+    await expect.poll(() => thumb.evaluate(element => element.getAnimations().length)).toBe(0);
+  }
+  const mandatoryBox = (await mandatory.boundingBox())!;
+  const percentageBox = (await page.getByRole('textbox', { name: 'درصد حکمی سبلان' }).boundingBox())!;
+  expect(percentageBox.x + percentageBox.width).toBeLessThan(mandatoryBox.x);
+  expect(Math.abs(mandatoryBox.y + mandatoryBox.height / 2 - percentageBox.y - percentageBox.height / 2)).toBeLessThan(3);
+  if (width !== 1280) await mandatory.press('Space');
+  if (width === 1280) {
+    const thumb = mandatory.locator('[data-switch-thumb]');
+    const box = (await thumb.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 20, box.y + box.height / 2, { steps: 6 });
+    await expect(mandatory).toHaveAttribute('data-dragging', '');
+    await page.mouse.up();
+    await expect(mandatory).toHaveAttribute('aria-checked', 'false');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+  }
+
   await page.getByRole('button', { name: /جزئیات.*ردیف اصلی/ }).click();
   await expect(page.getByText('دلیل رد قیمت توسط همکار: قیمت پیشنهادی بالا است؛ کاهش قیمت', { exact: true })).toBeVisible();
   await expect(page.getByText(/دلیل رد: قیمت اول زیاد بود/)).toBeVisible();
@@ -75,7 +116,7 @@ for (const width of [1280, 390]) test(`Partner inquiry list paginates contracts 
   if (width === 1280) {
     await setViewportAndZoom(page, { width, height: 900 }, 2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await expect(page.getByRole('heading', { name: 'استعلام های همکار', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'شماره قرارداد ۱۰۰۱', exact: true })).toBeVisible();
   }
 });
 

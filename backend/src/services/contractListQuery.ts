@@ -1,4 +1,4 @@
-import { ContractStatus } from '@prisma/client';
+import { ContractStatus, Prisma, type PrismaClient } from '@prisma/client';
 
 const validStatuses = new Set<string>(Object.values(ContractStatus));
 
@@ -9,38 +9,107 @@ export const parseContractStatuses = (value: unknown) => Array.from(new Set(
     .filter((status) => validStatuses.has(status)),
 )) as ContractStatus[];
 
-export const buildContractSearchConditions = (search: string) => {
-  const conditions: any[] = [
-    { contractNumber: { contains: search, mode: 'insensitive' } },
-    { title: { contains: search, mode: 'insensitive' } },
-    { titlePersian: { contains: search, mode: 'insensitive' } },
-    { customer: { firstName: { contains: search, mode: 'insensitive' } } },
-    { customer: { lastName: { contains: search, mode: 'insensitive' } } },
-    { customer: { companyName: { contains: search, mode: 'insensitive' } } },
-    { customer: { nationalCode: { contains: search, mode: 'insensitive' } } },
-    { customer: { projectManagerName: { contains: search, mode: 'insensitive' } } },
-    { createdByUser: { firstName: { contains: search, mode: 'insensitive' } } },
-    { createdByUser: { lastName: { contains: search, mode: 'insensitive' } } },
-    { createdByUser: { username: { contains: search, mode: 'insensitive' } } },
+type ListedContract = { id: string; customerId: string; contractData: Prisma.JsonValue };
+const record = (value: Prisma.JsonValue | undefined) =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+
+export const readContractProjectAddress = (contractData: Prisma.JsonValue) => {
+  const value = record(record(contractData)?.project)?.address;
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+export const missingContractProjectAddress: Prisma.SalesContractWhereInput = {
+  OR: [
+    { contractData: { path: ['project', 'address'], equals: Prisma.AnyNull } },
+    { contractData: { path: ['project', 'address'], equals: '' } },
+  ],
+};
+
+export async function readLegacyContractProjectAddresses(
+  db: Pick<PrismaClient, 'projectAddress'>,
+  contracts: ListedContract[],
+) {
+  const links = contracts.flatMap(({ id, customerId, contractData }) => {
+    const projectId = record(contractData)?.projectId;
+    return !readContractProjectAddress(contractData) && typeof projectId === 'string' && projectId
+      ? [{ id, customerId, projectId }] : [];
+  });
+  const result = new Map<string, string>();
+  if (!links.length) return result;
+  const projects = await db.projectAddress.findMany({
+    where: { id: { in: [...new Set(links.map(link => link.projectId))] } },
+    select: { id: true, customerId: true, address: true },
+  });
+  const byId = new Map(projects.map(project => [project.id, project]));
+  for (const { id, customerId, projectId } of links) {
+    const project = byId.get(projectId);
+    if (project?.customerId === customerId && project.address.trim()) result.set(id, project.address.trim());
+  }
+  return result;
+}
+
+const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
+const contains = (text: string) => ({ contains: escapeLike(text), mode: 'insensitive' as const });
+
+const customerNameWord = (text: string) => [
+  { equals: text, mode: 'insensitive' as const },
+  { startsWith: `${escapeLike(text)} `, mode: 'insensitive' as const },
+  { endsWith: ` ${escapeLike(text)}`, mode: 'insensitive' as const },
+  contains(` ${text} `),
+];
+
+export const buildContractSearchConditions = (
+  search: string,
+  legacyAddresses: ReadonlyMap<string, string> = new Map(),
+): Prisma.SalesContractWhereInput[] => {
+  const addressMatches = (text: string): Prisma.SalesContractWhereInput[] => {
+    const legacyMatches = [...legacyAddresses].filter(([, address]) =>
+      address.toLowerCase().includes(text.toLowerCase())).map(([id]) => id);
+    const conditions: Prisma.SalesContractWhereInput[] = [
+      { contractData: { path: ['project', 'address'], string_contains: escapeLike(text) } },
+    ];
+    if (legacyMatches.length) conditions.push({ AND: [missingContractProjectAddress, { id: { in: legacyMatches } }] });
+    return conditions;
+  };
+  const creatorMatches = (text: string): Prisma.SalesContractWhereInput[] => {
+    const match = contains(text);
+    return [
+      { createdByUser: { firstName: match } },
+      { createdByUser: { lastName: match } },
+      { createdByUser: { username: match } },
+    ];
+  };
+
+  const match = contains(search);
+  const conditions: Prisma.SalesContractWhereInput[] = [
+    { contractNumber: match },
+    { title: match },
+    { titlePersian: match },
+    { customer: { companyName: match } },
+    { customer: { nationalCode: match } },
+    { customer: { projectManagerName: match } },
+    { customer: { firstName: match } },
+    { customer: { lastName: match } },
+    ...creatorMatches(search),
+    ...addressMatches(search),
   ];
-
-  const creatorNameTokens = search.split(/\s+/).filter(Boolean);
-  if (creatorNameTokens.length > 1) {
-    conditions.push({
-      AND: creatorNameTokens.map((token) => ({
+  const tokens = [...new Set(search.split(/[\s\u200c]+/).filter(Boolean))];
+  if (tokens.length > 1) {
+    conditions.push(
+      { AND: tokens.map(token => ({
         OR: [
-          { createdByUser: { firstName: { contains: token, mode: 'insensitive' } } },
-          { createdByUser: { lastName: { contains: token, mode: 'insensitive' } } },
-          { createdByUser: { username: { contains: token, mode: 'insensitive' } } },
+          ...customerNameWord(token).flatMap(name => [{ customer: { firstName: name } }, { customer: { lastName: name } }]),
+          { customer: { companyName: contains(token) } },
+          ...addressMatches(token),
         ],
-      })),
-    });
+      })) },
+      { AND: tokens.map(token => ({ OR: creatorMatches(token) })) },
+    );
   }
 
-  const numericSearch = Number.parseInt(search, 10);
-  if (Number.isFinite(numericSearch)) {
-    conditions.push({ creatorSequenceNumber: numericSearch });
+  const sequence = /^\d+$/.test(search) ? Number(search) : NaN;
+  if (Number.isInteger(sequence) && sequence <= 2_147_483_647) {
+    conditions.push({ creatorSequenceNumber: sequence });
   }
-
   return conditions;
 };

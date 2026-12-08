@@ -378,6 +378,13 @@ test('primary, secondary, accent, and status text meanings retain readable contr
         `${adapterName} --${token} must meet 4.5:1 against the panel`
       );
     }
+    for (const [foreground, surface] of [
+      ['sds-complement-error-ink', 'sds-complement-error-surface'],
+      ['sds-glass-action-ink', 'sds-glass-action-fill'],
+    ]) {
+      assert.ok(values.has(foreground) && values.has(surface), `${adapterName} must define --${foreground} and --${surface}`);
+      assert.ok(contrast(values.get(foreground), values.get(surface)) >= 4.5, `${adapterName} --${foreground} must meet 4.5:1 against --${surface}`);
+    }
   }
 });
 
@@ -467,7 +474,7 @@ test('focused Product Selection workflows use one semantic dialog and control in
     assert.match(source, /<CentralProductModalShell/, `${path} must share the canonical dialog`);
   }
   const shell = focusedProductSources.find(([path]) => path === 'productModalPrimitives.tsx')[1];
-  assert.match(shell, /event\.key === 'Escape' && !pending/);
+  assert.match(shell, /event\.key === 'Escape' && !event\.defaultPrevented && !pending/);
   assert.match(shell, /event\.key === 'Tab'/);
   assert.match(shell, /previouslyFocused\?\.focus\(\)/);
   assert.match(shell, /useReducedMotion\(\)/);
@@ -492,7 +499,8 @@ test('Sales contract visual regressions keep compact alignment, contrast, spacin
   assert.match(sharedSwitch, /border-\[var\(--sds-border-strong\)\][^\n]+bg-\[var\(--sds-surface-subtle\)\]/);
   assert.match(workflow, /top-\[1\.375rem\] z-0/);
   assert.match(workflow, /relative z-20 h-11 w-11/);
-  assert.match(longitudinal, /grid grid-cols-1 items-start gap-3 sm:grid-cols-4/);
+  assert.match(longitudinal, /<ProductMeasurements>/);
+  assert.match(primitives, /className="sds-product-measurement-grid"/);
   assert.match(operations, /kind="finishing"[\s\S]{0,180}focusOnMount/);
   assert.match(operations, /min-h-11 w-full[^\n]+px-3 py-2/);
   assert.match(

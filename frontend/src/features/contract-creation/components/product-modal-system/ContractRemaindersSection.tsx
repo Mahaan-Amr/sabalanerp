@@ -78,7 +78,7 @@ function FlatRemainderRows({
               type="button"
               onClick={() => onUse(stock)}
               aria-pressed={selected}
-              className="min-h-8 px-2 text-xs font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+              size="compact" tone="primary" className="px-2 text-xs font-semibold"
             >
               {selected ? 'انتخاب‌شده' : 'استفاده'}
             </ErpPressable>

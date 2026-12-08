@@ -327,7 +327,8 @@ const idsFor = (prefix: string) => ({ caseId: `${prefix}-case`, partnerId: `${pr
   internalId: `${prefix}-internal`, contractId: `${prefix}-contract`, rowId: `${prefix}-row`, cohortId: `${prefix}-cohort` });
 
 async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting = false, passThrough = false,
-  deliveryPlan?: partnerContracts.FulfillmentView['deliveries'], loss = false, returnProject?: { id: string; productId: string }) {
+  deliveryPlan?: partnerContracts.FulfillmentView['deliveries'], loss = false, returnProject?: { id: string; productId: string },
+  areaWidthMeters?: string) {
   const base = createPartnerFixtures();
   if (loss) {
     base.partner.products[0].retailUnitPrice = '700';
@@ -353,7 +354,7 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
   const deliveries = (deliveryPlan ?? base.customer.deliveries).map(delivery => ({ ...delivery,
     items: delivery.items.map(item => ({ ...item, productRowId: ids.rowId })) }));
   const product = { productRowId: ids.rowId, description: base.partner.products[0].description,
-    quantity: base.partner.products[0].quantity, unit: base.partner.products[0].unit,
+    quantity: base.partner.products[0].quantity, unit: areaWidthMeters ? 'squareMeter' : base.partner.products[0].unit,
     wholesaleUnitPrice: base.partner.products[0].wholesaleUnitPrice,
     retailUnitPrice: base.partner.products[0].retailUnitPrice,
     approvalEvidenceId: base.accounting.products[0].approvalEvidenceId, configurationHash: hash };
@@ -376,7 +377,8 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
     catalogSnapshots: [{ catalogProductId, snapshotVersion: 'catalog-v1', facts: {} }],
     rows: [{ productRowId: ids.rowId, catalogProductId, catalogSnapshotVersion: 'catalog-v1',
       productType: 'longitudinal', contractualTitle: product.description, commercial: { requestedLengthMeters: '1',
-        requestedQuantity: '2', requestedAreaSquareMeters: '1', totalAmountToman: '200',
+        requestedQuantity: '2', requestedAreaSquareMeters: areaWidthMeters ? '2' : '1', totalAmountToman: '200',
+        ...(areaWidthMeters ? { requestedWidthMeters: areaWidthMeters } : {}),
         calculationSnapshot: { quantityMode: 'piece-count' } } }], stairSystems: [], layerConfigurations: [], sourceBatches: [],
     remainingStones: [], allocations: [], operationGroups: [], toolSelections: [], finishingSelections: [] });
   const graphHash = await canonicalHash({ purpose: 'PARTNER_CASE_GRAPH', schemaVersion: 1, graph });
@@ -444,7 +446,7 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
     partnerRevision: 1, partnerIntegrityHash: integrityHash, totalAmount: base.customer.totals.payable, currency: 'IRR', contractData: customer } });
   await tx.partnerProductRow.create({ data: { id: ids.rowId, caseId: ids.caseId } });
   await tx.partnerCaseRowBinding.create({ data: { caseId: ids.caseId, revision: 1, productRowId: ids.rowId,
-    configurationHash: hash, quantity: '2', unit: 'm', precisionPolicyVersion: 'measured-v1' } });
+    configurationHash: hash, quantity: '2', unit: product.unit, precisionPolicyVersion: 'measured-v1' } });
   const inquiryId = `${ids.caseId}-inquiry`, inquiryRowId = `${ids.caseId}-inquiry-row`;
   const assignmentId = `${ids.caseId}-assignment`, approvalId = `${ids.caseId}-approval`;
   await tx.$executeRawUnsafe("SET LOCAL session_replication_role = 'replica'");
@@ -2039,12 +2041,12 @@ test('Partner customer SMS uses the customer recipient, immutable public details
   } finally { await database.$disconnect(); await temporary.cleanup(); }
 });
 
-async function seedCommittedDraftCase(database: PrismaClient, ids: Ids, includeRetailPlan = false) {
+async function seedCommittedDraftCase(database: PrismaClient, ids: Ids, includeRetailPlan = false, areaWidthMeters?: string) {
   return database.$transaction(async tx => {
     const seeded = await seedCase(tx, ids, false, false, [
       { deliveryId: 'first-delivery', date: '2026-09-05', destination: 'محل نخست مشتری', items: [{ productRowId: ids.rowId, quantity: '1.00' }] },
       { deliveryId: 'separate-delivery', date: '2026-09-10', destination: 'محل دوم مشتری', items: [{ productRowId: ids.rowId, quantity: '0.75' }] },
-    ]);
+    ], false, undefined, areaWidthMeters);
     const lifecycle = createPartnerCaseLifecycleService(dependencies(tx, ids));
     await lifecycle.markAwaitingCustomerConfirmation({ expected: seeded, commandId: `${ids.caseId}-send`,
       correlationId: `${ids.caseId}-send`, snapshotId: `${ids.caseId}-snapshot` });
@@ -2206,14 +2208,14 @@ test('existing approved Partner Contract returns to the Logistics picker after t
   } finally { await database.$disconnect(); await temporary.cleanup(); }
 });
 
-test('effective Partner financial approval opens Logistics selection and draft creation', async () => {
+test('effective Partner financial approval allows Logistics finalization without a receivable', async () => {
   const temporary = await createPartnerLifecycleDatabase({ repositoryRoot: path.resolve(process.cwd()), sourceDatabaseUrl: databaseUrl() });
   const database = temporary.client();
   const ids = idsFor(`partner-financial-loading-${temporary.runId}`);
   const accountantId = `${ids.caseId}-accountant`;
   try {
     await database.effectiveAuthorizationState.create({ data: { id: 1, revision: 1 } });
-    await seedCommittedDraftCase(database, ids);
+    await seedCommittedDraftCase(database, ids, false, '0.15');
     const logisticsId = await seedDraftLogisticsActor(database, ids);
     const invoice = await seedDraftInvoice(database, ids, accountantId);
     const directCustomer = await database.crmCustomer.create({ data: { firstName: 'Direct', lastName: 'Logistics' } });
@@ -2266,6 +2268,7 @@ test('Partner independent financial void removes new Logistics selection and pre
   const ids = idsFor(`partner-independent-void-${temporary.runId}`);
   const accountantId = `${ids.caseId}-accountant`;
   try {
+    await database.accountingDispatchContinuity.create({ data: { id: 'company' } });
     await database.effectiveAuthorizationState.create({ data: { id: 1, revision: 1 } });
     const owner = await seedCommittedDraftCase(database, ids);
     const logisticsId = await seedDraftLogisticsActor(database, ids);

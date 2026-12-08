@@ -1,6 +1,6 @@
 "use client";
 import { LoadingDriverPicker, type LoadingDriver } from "@/features/logistics/LoadingDriverPicker";
-import { exceedsPartnerLoadingQuantity, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
+import { exceedsPartnerLoadingQuantity, partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   ErpCheckboxControl,
   ErpField,
@@ -507,6 +507,7 @@ export default function NewLoadingPage() {
               contractNumber: loading.contractNumber, contractedQuantity: row.plannedQuantity,
               remainingQuantity: loading.remainingRows ? available.get(row.productRowId) ?? "0" : row.plannedQuantity,
               unit: row.unit, unitLabel: unitLabels[row.unit] || row.unit, productSnapshot,
+              areaWidthMeters: loading.areaWidthsMeters?.[row.productRowId],
             }] };
           });
           const draftLines = groups.flatMap(group => group.sources
@@ -516,7 +517,9 @@ export default function NewLoadingPage() {
           const restored = Object.fromEntries(activeAllocations.map(allocation => [
             allocation.queueTurnId, Object.fromEntries(allocation.lines.flatMap(line => {
               const key = keyByRow.get(line.productRowId);
-              return key ? [[key, { mode: "direct" as const, quantity: line.quantity }]] : [];
+              return key ? [[key, line.areaCalculation
+                ? { mode: "linear" as const, ...line.areaCalculation }
+                : { mode: "direct" as const, quantity: line.quantity }]] : [];
             })),
           ]));
           const queue = await logisticsAPI.getDrivers({ loadingId: loading.loadingId });
@@ -684,7 +687,7 @@ export default function NewLoadingPage() {
     line: DraftLine,
   ) => {
     const input = lineWithDriverInput(driverIdValue, line);
-    return partnerDraft ? Number(partnerWizardQuantity(input)) : calculateLineQuantity(input);
+    return partnerDraft ? Number(partnerWizardQuantity(input, line.source.areaWidthMeters)) : calculateLineQuantity(input);
   };
 
   const calculateTotalLineQuantity = (line: DraftLine) =>
@@ -790,13 +793,15 @@ export default function NewLoadingPage() {
           queueTurnId,
           lines: lines.flatMap(line => {
             const input = lineWithDriverInput(queueTurnId, line);
-            const quantity = partnerWizardQuantity(input);
+            const width = line.source.areaWidthMeters;
+            const quantity = partnerWizardQuantity(input, width);
             if (quantity === null) throw new Error("مقدار بارگیری را به‌صورت عدد معتبر وارد کنید.");
             const pieceCount = normalizeDigits(input.pieceCount).trim().replace(/^0+|\.0+$/g, "");
             return quantity === "0" ? [] : [{
               sourceKind: "PARTNER_CASE" as const, productRowId: line.source.contractItemId as string,
               quantity, unit: line.source.unit as string,
-              ...(input.mode === "linear" && /^[1-9]\d{0,14}$/.test(pieceCount) ? { pieceCount } : {}),
+              ...(input.mode === "linear" && width ? { areaCalculation: partnerAreaCalculation(input) }
+                : input.mode === "linear" && /^[1-9]\d{0,14}$/.test(pieceCount) ? { pieceCount } : {}),
             }];
           }),
         }));
@@ -922,11 +927,11 @@ export default function NewLoadingPage() {
   };
 
   const exceedsPartnerRemaining = Boolean(partnerDraft && lines.some(line => exceedsPartnerLoadingQuantity(
-    selectedDriverIds.map(id => partnerWizardQuantity(lineWithDriverInput(id, line)) ?? "0"),
+    selectedDriverIds.map(id => partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters) ?? "0"),
     line.source.remainingQuantity,
   )));
   const invalidPartnerQuantities = Boolean(partnerDraft && selectedDriverIds.some(id => lines.some(line =>
-    partnerWizardQuantity(lineWithDriverInput(id, line)) === null)));
+    partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters) === null)));
   const hasValidLineQuantities =
     lines.length > 0 &&
     selectedDriverIds.length > 0 &&
@@ -1406,6 +1411,7 @@ export default function NewLoadingPage() {
 
   const renderDriverLineQuantityInputs = (driver: any, line: DraftLine) => {
     const driverLine = lineWithDriverInput(driver.id, line);
+    const areaWidthMeters = line.source.areaWidthMeters;
     const update = (patch: Partial<DraftLine>) =>
       updateDriverLineInput(driver.id, line.key, patch);
     return (
@@ -1433,7 +1439,7 @@ export default function NewLoadingPage() {
           </ErpBadge>
         </div>
         <LoadingProductDetails snapshot={line.source.productSnapshot} />
-        {isLinearUnit(line.source.unit) && (
+        {(isLinearUnit(line.source.unit) || areaWidthMeters) && (
           <div className="mt-3">
             <ErpSegmentedControl<QuantityMode>
               value={driverLine.mode}
@@ -1448,7 +1454,7 @@ export default function NewLoadingPage() {
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-4">
           {driverLine.mode === "linear" ? (
             <>
-              <ErpField label="خط راس">
+              <ErpField label={areaWidthMeters ? "خط راس (متر)" : "خط راس"}>
                 <ErpInput
                   inputMode="decimal"
                   value={driverLine.khatRas}
@@ -1464,14 +1470,14 @@ export default function NewLoadingPage() {
                   }
                 />
               </ErpField>
-              <ErpField label="اضافه">
+              <ErpField label={areaWidthMeters ? "اضافه (متر)" : "اضافه"}>
                 <ErpInput
                   inputMode="decimal"
                   value={driverLine.plus}
                   onChange={(event) => update({ plus: event.target.value })}
                 />
               </ErpField>
-              <ErpField label="کسر">
+              <ErpField label={areaWidthMeters ? "کسر (متر)" : "کسر"}>
                 <ErpInput
                   inputMode="decimal"
                   value={driverLine.minus}
@@ -1489,6 +1495,9 @@ export default function NewLoadingPage() {
             </ErpField>
           )}
         </div>
+        {areaWidthMeters && driverLine.mode === "linear" && (
+          <p className="mt-2 text-xs sds-text-secondary">عرض قراردادی {numberFa(Number(areaWidthMeters) * 100)} سانتی‌متر</p>
+        )}
       </div>
     );
   };

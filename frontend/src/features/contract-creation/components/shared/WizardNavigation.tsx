@@ -13,6 +13,7 @@ interface WizardNavigationProps {
   canGoPrevious?: boolean;
   showSubmitOnEveryStep?: boolean;
   hidePrimaryIcon?: boolean;
+  inline?: boolean;
   labels?: {
     previous?: string;
     next?: string;
@@ -33,6 +34,7 @@ export const WizardNavigation: React.FC<WizardNavigationProps> = ({
   labels,
   showSubmitOnEveryStep = false,
   hidePrimaryIcon = false,
+  inline = false,
 }) => {
   const first = currentStep === 1;
   const submit = currentStep === totalSteps || showSubmitOnEveryStep;
@@ -58,6 +60,7 @@ export const WizardNavigation: React.FC<WizardNavigationProps> = ({
       primaryDisabled={!canGoNext}
       previousDisabled={first || !canGoPrevious}
       pending={loading}
+      inline={inline}
     />
   );
 };

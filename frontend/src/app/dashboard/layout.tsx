@@ -30,7 +30,7 @@ import {
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { WorkspaceSwitcher } from "@/components/WorkspaceSwitcher";
 import { WorkspaceNavigation } from "@/components/WorkspaceNavigation";
-import { useWorkspace } from "@/contexts/WorkspaceContext";
+import { useWorkspace, WORKSPACES } from "@/contexts/WorkspaceContext";
 import { authAPI, dashboardAPI, systemRecoveryAPI,browserSessionContinuation } from "@/lib/api";
 import {ownedSupportOrigin,supportOriginKey} from '@/features/support/supportOriginOwnership';
 import type {BrowserSessionLease} from '@/lib/browserSessionContinuation';
@@ -38,6 +38,7 @@ import { SecurityNoticeHost } from "@/components/SecurityNoticeHost";
 import {
   ErpButton,
   ErpCheckbox,
+  ErpDropdownOptics,
   ErpEmptyState,
   ErpMobileBottomNavigation,
   ErpPage,
@@ -150,11 +151,18 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const [navigationProfileVerified, setNavigationProfileVerified] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+  const [mobileViewport, setMobileViewport] = useState(false);
+  const [sidebarPrimaryAction, setSidebarPrimaryAction] = useState<HTMLDivElement | null>(null);
+  const sidebarTriggerRef = useRef<HTMLButtonElement>(null);
+  const sidebarCloseRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const dashboardContentRef = useRef<HTMLDivElement>(null);
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [profileDropdownPosition, setProfileDropdownPosition] = useState({
     top: 0,
     left: 0,
   });
+  const profileMenuRef = useRef<HTMLDivElement>(null);
   const profileButtonRef = useRef<HTMLButtonElement | null>(null);
   const topbarRef = useRef<HTMLElement | null>(null);
   const [topbarHeight, setTopbarHeight] = useState(64);
@@ -191,13 +199,18 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const { currentWorkspace, accessibleWorkspaces, loading: workspaceAccessLoading } = useWorkspace();
   const isHrWorkspace = pathname.startsWith("/dashboard/hr");
   const isSalesWorkspace = pathname.startsWith("/dashboard/sales");
-  const isSalesLanding = pathname === "/dashboard/sales";
-  const isSalesCustomerIndex =
-    pathname === "/dashboard/crm/customers" &&
-    searchParams.get("workspace") === "sales";
-  const showsSalesMobileNavigation = isSalesWorkspace || isSalesCustomerIndex;
+  const isSalesCustomerScreen = (pathname === "/dashboard/crm/customers" || pathname.startsWith("/dashboard/crm/customers/"))
+    && searchParams.get("workspace") === "sales";
+  const salesPalette = isSalesWorkspace || isSalesCustomerScreen
+    || (pathname.startsWith('/dashboard/crm/customers/') && searchParams.get('returnTo') === 'contract');
+  const salesCustomerWorkspace = isSalesCustomerScreen
+    ? accessibleWorkspaces.find(workspace => workspace.id === WORKSPACES.SALES)
+    : undefined;
+  const displayedWorkspace = salesCustomerWorkspace ?? accessibleWorkspaces.find(workspace => workspace.id === currentWorkspace);
+  const showsSalesMobileNavigation = isSalesWorkspace || isSalesCustomerScreen;
+  const mobileDrawerOpen = sidebarOpen && mobileViewport;
   const isCrmWorkspace = usesCrmPresentation(pathname, searchParams);
-  const isNeumorphicWorkspace = isHrWorkspace || isSalesLanding || isCrmWorkspace || pathname.startsWith('/dashboard/purchasing');
+  const isNeumorphicWorkspace = isHrWorkspace || isCrmWorkspace || pathname.startsWith('/dashboard/purchasing');
   const hasMobileBottomNavigation = isHrWorkspace || showsSalesMobileNavigation || isCrmWorkspace;
   const isWorkspaceDetail = pathname !== "/dashboard";
   const effectiveHrFeatures = user?.permissions?.features || [];
@@ -212,6 +225,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     routeAllowed: routeAvailability?.allowed ?? null,
   });
   const deniesFeatureRoute = Boolean(!isHrWorkspace && routeAvailability?.allowed === false);
+  const fillsSalesLanding = pathname === "/dashboard/sales" && !deniesWorkspaceRoute && !deniesFeatureRoute;
 
   useEffect(() => {
     setCheckedRoute(null);
@@ -320,7 +334,6 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       label: "مشتریان",
       href: "/dashboard/crm/customers?workspace=sales",
       activePath: "/dashboard/crm/customers",
-      exact: true,
       icon: FaUsers,
     },
     {
@@ -448,12 +461,53 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   }, [sidebarOpen]);
 
   useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const updateViewport = () => {
+      setMobileViewport(query.matches);
+      if (!query.matches) setSidebarOpen(false);
+    };
+    updateViewport();
+    query.addEventListener("change", updateViewport);
+    return () => query.removeEventListener("change", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const content = dashboardContentRef.current;
+    const trigger = sidebarTriggerRef.current;
+    const closeButton = sidebarCloseRef.current;
+    if (content) content.inert = true;
+    closeButton?.focus({ preventScroll: true });
+
+    const handleDrawerKeys = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") setSidebarOpen(false);
+      if (event.key !== "Tab" || !sidebarRef.current) return;
+      const controls = Array.from(sidebarRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled])',
+      )).filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleDrawerKeys);
+    return () => {
+      window.removeEventListener("keydown", handleDrawerKeys);
+      if (content) content.inert = false;
+      trigger?.focus({ preventScroll: true });
+    };
+  }, [mobileDrawerOpen]);
+
+  useEffect(() => {
     if (!profileDropdownOpen || !profileButtonRef.current) return;
 
     const updatePosition = () => {
       const rect = profileButtonRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const menuWidth = 192;
+      const menuWidth = profileMenuRef.current?.getBoundingClientRect().width ?? 0;
       const margin = 12;
 
       setProfileDropdownPosition({
@@ -472,6 +526,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     };
 
     updatePosition();
+    profileMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     document.addEventListener("keydown", closeOnEscape);
@@ -605,53 +660,68 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   }
 
   return (
-    <ErpPresentationProvider scope={isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'workspace' : 'default'}>
+    <ErpPresentationProvider scope={isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'workspace' : 'default'}
+      complementWarnings={salesPalette} glassMaterial={salesPalette} glassDropdowns={salesPalette}>
     <div
       data-erp-presentation={isCrmWorkspace ? 'workspace' : undefined}
+      data-erp-material={salesPalette ? "glass" : undefined}
+      data-erp-warning-palette={salesPalette ? 'complement' : undefined}
       className="dashboard-shell sds-neumorphic-scope min-h-screen overflow-x-hidden bg-[var(--sds-surface-canvas)] text-[var(--sds-text-primary)]"
     >
       <SecurityNoticeHost />
-      {/* Mobile Sidebar Overlay */}
-      {sidebarOpen && (
-        <ErpPressable
-          type="button"
-          aria-label="بستن منوی اصلی"
-          data-dashboard-overlay
-          style={{ top: topbarHeight }}
-          className="fixed inset-x-0 bottom-0 z-40 min-h-0 rounded-none !bg-[var(--sds-surface-overlay)] p-0 hover:!bg-[var(--sds-surface-overlay)] lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
       {/* Sidebar */}
       <div
+        ref={sidebarRef}
+        id="dashboard-sidebar"
         data-dashboard-sidebar
-        style={{ top: topbarHeight + 8 }}
-        className={`sds-dashboard-sidebar fixed bottom-0 right-0 z-50 w-[min(86vw,288px)] transform overflow-y-auto transition-[width,transform] duration-300 ease-in-out lg:overflow-visible ${sidebarOpen ? "translate-x-0" : "translate-x-full"} lg:translate-x-0 ${sidebarCollapsed ? "lg:w-20" : "lg:w-64"}`}
+        data-drawer-open={sidebarOpen || undefined}
+        role={mobileDrawerOpen ? "dialog" : undefined}
+        aria-modal={mobileDrawerOpen || undefined}
+        aria-labelledby={mobileDrawerOpen ? "dashboard-sidebar-title" : undefined}
+        style={{ top: mobileViewport ? 0 : topbarHeight + 8 }}
+        className={`sds-dashboard-sidebar fixed bottom-0 right-0 z-50 overflow-y-auto lg:overflow-visible lg:transition-[width] lg:duration-300 lg:ease-in-out ${sidebarCollapsed ? "lg:w-20" : "lg:w-64"}`}
       >
+        {mobileDrawerOpen && (
+          <ErpPressable
+            type="button"
+            data-dashboard-dismiss-space
+            aria-hidden="true"
+            tabIndex={-1}
+            className="sds-dashboard-dismiss-space absolute inset-0 lg:hidden"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
         <ErpPressable
           type="button"
           aria-label={sidebarCollapsed ? "بازکردن منو" : "جمع‌کردن منو"}
+          aria-expanded={!sidebarCollapsed}
+          aria-controls="dashboard-sidebar-rail"
           title={sidebarCollapsed ? "بازکردن منو" : "جمع‌کردن منو"}
           onClick={() => setSidebarCollapsed((current) => !current)}
           variant="ghost"
-          className="sds-dashboard-sidebar-toggle absolute left-3 top-1/2 z-10 hidden h-12 w-12 -translate-x-full -translate-y-1/2 items-center justify-center rounded-none p-0 text-[var(--sds-text-muted)] hover:text-[var(--sds-text-primary)] lg:inline-flex"
+          className="sds-dashboard-sidebar-toggle absolute top-1/2 z-10 hidden h-16 w-11 -translate-y-1/2 items-center justify-center p-0 lg:inline-flex"
         >
+          <span className="sds-dashboard-sidebar-handle-surface" aria-hidden="true">
+            {!mobileViewport && <ErpDropdownOptics />}
+          </span>
           {sidebarCollapsed ? (
             <FaChevronLeft className="h-4 w-4" aria-hidden="true" />
           ) : (
             <FaChevronRight className="h-4 w-4" aria-hidden="true" />
           )}
         </ErpPressable>
-        <div className="flex min-h-full flex-col lg:h-full">
-          <div className={`sds-dashboard-rail flex min-h-0 flex-1 flex-col lg:mx-3 lg:mb-3 lg:overflow-hidden ${sidebarCollapsed ? "sds-dashboard-rail-collapsed" : ""}`}>
+        <div className="sds-dashboard-sidebar-frame flex min-h-full flex-col lg:h-full">
+          <div id="dashboard-sidebar-rail" className={`sds-dashboard-rail flex min-h-0 flex-1 flex-col lg:mx-3 lg:mb-3 lg:overflow-hidden ${sidebarCollapsed ? "sds-dashboard-rail-collapsed" : ""}`}>
           {/* Mobile drawer header. The company mark lives in the persistent site header. */}
           <div
             data-sidebar-section
             className="sds-dashboard-sidebar-header flex items-center justify-between p-3 lg:hidden"
           >
-            <span className="text-sm font-bold text-[var(--sds-text-primary)]">منو</span>
+            <span id="dashboard-sidebar-title" className="text-sm font-bold text-[var(--sds-text-primary)]">
+              {displayedWorkspace?.namePersian || "داشبورد اصلی"}
+            </span>
             <ErpPressable
+              ref={sidebarCloseRef}
               type="button"
               aria-label="بستن منوی اصلی"
               onClick={() => setSidebarOpen(false)}
@@ -662,7 +732,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           </div>
 
           {/* User Info */}
-          <div data-sidebar-section className={`border-b border-[var(--sds-border-subtle)] p-3 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
+          <div data-sidebar-section className={`sds-dashboard-sidebar-account border-b border-[var(--sds-border-subtle)] p-3 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
               <div className="flex items-center gap-3">
                 <div className="rounded-lg bg-[var(--sds-surface-subtle)] p-2.5 text-[var(--sds-accent)]">
                   <FaUser className="h-5 w-5" />
@@ -673,9 +743,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                   >
                     {user.firstName} {user.lastName}
                   </p>
-                  <p className="truncate text-xs text-[var(--sds-text-muted)] dark:text-[var(--sds-text-muted)]">
-                    {user.department?.namePersian || "بدون دپارتمان"} · @
-                    {user.username}
+                  <p className="sds-text-secondary truncate text-xs">
+                    {user.department?.namePersian || "بدون دپارتمان"} · <bdi dir="ltr">@{user.username}</bdi>
                   </p>
                 </div>
                 {user.role === "ADMIN" && (
@@ -687,37 +756,54 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           </div>
 
           {/* Workspace Switcher */}
-          <div data-sidebar-section className={`border-b border-[var(--sds-border-subtle)] p-3 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
-              <WorkspaceSwitcher variant="dropdown" compact />
+          <div data-sidebar-section className={`hidden border-b border-[var(--sds-border-subtle)] p-3 ${sidebarCollapsed ? "" : "lg:block"}`}>
+              <WorkspaceSwitcher variant="dropdown" compact presentationWorkspace={salesCustomerWorkspace?.id} />
           </div>
 
             {/* Workspace Navigation */}
-            <div data-sidebar-section className="flex-none lg:flex-1 lg:overflow-hidden">
+            <div data-sidebar-section className="sds-dashboard-sidebar-navigation flex-none lg:flex-1 lg:overflow-hidden">
               <WorkspaceNavigation
                 currentUser={navigationProfileVerified ? user : null}
+                presentationWorkspace={salesCustomerWorkspace?.id}
                 collapsed={sidebarCollapsed}
+                onExpandRail={() => setSidebarCollapsed(false)}
                 onNavigate={handleSidebarNavigate}
+                mobilePrimaryActionTarget={mobileDrawerOpen ? sidebarPrimaryAction : null}
               />
             </div>
 
             {/* Sidebar Footer */}
             <div
               data-sidebar-section
+              data-erp-material={mobileViewport ? "glass" : undefined}
               className={`sds-dashboard-sidebar-footer flex items-center gap-3 p-3 ${sidebarCollapsed ? "sds-dashboard-sidebar-footer-collapsed lg:flex-col lg:items-center lg:justify-center lg:gap-2" : ""}`}
             >
+              {mobileViewport && (
+                <>
+                  <div className="sds-dashboard-sidebar-primary" ref={setSidebarPrimaryAction} />
+                  <WorkspaceSwitcher
+                    variant="dropdown"
+                    compact
+                    placement="footer"
+                    presentationWorkspace={salesCustomerWorkspace?.id}
+                    onSelect={handleSidebarNavigate}
+                  />
+                </>
+              )}
               <ThemeToggle />
               <ErpPressable
                 type="button"
                 onClick={handleLogout}
                 tone="danger"
-                className={`sds-dashboard-footer-action flex items-center text-[var(--sds-danger)] transition-all duration-200 hover:bg-[var(--sds-danger-surface)] hover:text-[var(--sds-danger)] dark:text-[var(--sds-danger)] dark:hover:bg-[var(--sds-danger-surface)] dark:hover:text-[var(--sds-danger)] ${
+                title={mobileViewport ? "خروج از حساب" : undefined}
+                className={`sds-dashboard-footer-action sds-dashboard-sidebar-logout flex items-center text-[var(--sds-danger)] transition-all duration-200 hover:bg-[var(--sds-danger-surface)] hover:text-[var(--sds-danger)] dark:text-[var(--sds-danger)] dark:hover:bg-[var(--sds-danger-surface)] dark:hover:text-[var(--sds-danger)] ${
                   sidebarCollapsed
                     ? "h-12 flex-1 gap-3 rounded-lg px-3 py-2 lg:w-12 lg:flex-none lg:justify-center lg:rounded-full lg:px-0 lg:py-0"
                     : "h-12 flex-1 justify-center gap-3 rounded-lg px-3 py-2"
                 }`}
               >
-                <FaSignOutAlt className="h-5 w-5" />
-                <span className={sidebarCollapsed ? "lg:sr-only" : ""}>خروج</span>
+                <FaSignOutAlt className="h-5 w-5" aria-hidden="true" />
+                <span className={sidebarCollapsed || mobileViewport ? "sr-only" : ""}>خروج</span>
               </ErpPressable>
             </div>
           </div>
@@ -726,9 +812,10 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
       {/* Main Content */}
       <div
+        ref={dashboardContentRef}
         data-dashboard-content
         data-erp-presentation={isCrmWorkspace ? 'workspace' : undefined}
-        className={`transition-all duration-300 ${isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'sds-neumorphic-workflow-scope' : ''} ${isWorkspaceDetail ? "dashboard-workspace-detail" : ""}`}
+        className={`transition-all duration-300 ${isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'sds-neumorphic-workflow-scope' : ''} ${isWorkspaceDetail ? "dashboard-workspace-detail" : ""} ${fillsSalesLanding ? "flex min-h-dvh flex-col" : ""}`}
       >
         {/* Top Bar */}
         <header
@@ -739,9 +826,15 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-4">
             <div className="order-1 flex shrink-0 items-center gap-2 sm:order-none sm:gap-4">
               <ErpPressable
+                ref={sidebarTriggerRef}
                 type="button"
                 aria-label="بازکردن منوی اصلی"
-                onClick={() => setSidebarOpen(true)}
+                aria-controls="dashboard-sidebar"
+                aria-expanded={sidebarOpen}
+                onClick={() => {
+                  setProfileDropdownOpen(false);
+                  setSidebarOpen(true);
+                }}
                 className="inline-flex h-12 w-12 min-h-12 min-w-12 items-center justify-center rounded-lg text-[var(--sds-text-muted)] hover:text-[var(--sds-text-primary)] dark:text-[var(--sds-text-muted)] dark:hover:text-[var(--sds-text-inverse)] lg:hidden"
               >
                 <FaBars className="h-6 w-6" />
@@ -759,17 +852,11 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                 <h1
                   className="truncate text-sm font-bold text-[var(--sds-text-primary)] sm:text-xl lg:text-2xl"
                 >
-                  {currentWorkspace
-                    ? accessibleWorkspaces.find(
-                        (w) => w.id === currentWorkspace,
-                      )?.namePersian || "داشبورد اصلی"
-                    : "داشبورد اصلی"}
+                  {displayedWorkspace?.namePersian || "داشبورد اصلی"}
                 </h1>
                 <p className="sds-text-secondary hidden truncate text-sm sm:block">
-                  {currentWorkspace
-                    ? accessibleWorkspaces.find(
-                        (w) => w.id === currentWorkspace,
-                      )?.description || ""
+                  {currentWorkspace || salesCustomerWorkspace
+                    ? displayedWorkspace?.description || ""
                     : "خوش آمدید " + user.firstName + " " + user.lastName}
                 </p>
               </div>
@@ -798,7 +885,9 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         <main
           data-dashboard-main
           className={`${sidebarCollapsed ? "lg:mr-20" : "lg:mr-64"} transition-[margin] duration-300 ${
-            isNeumorphicWorkspace
+            fillsSalesLanding
+              ? "flex min-w-0 flex-1 flex-col"
+              : isNeumorphicWorkspace
               ? "p-4 pb-28 sm:p-6 sm:pb-28 xl:p-8"
               : hasMobileBottomNavigation
                 ? "p-4 pb-28 sm:p-6 sm:pb-28 lg:pb-6"
@@ -824,47 +913,57 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           ) : children}
         </main>
       </div>
-      {isHrWorkspace && visibleHrMobileNavigation.length > 0 && (
+      {!mobileDrawerOpen && isHrWorkspace && visibleHrMobileNavigation.length > 0 && (
         <ErpMobileBottomNavigation
           items={visibleHrMobileNavigation}
           ariaLabel="ناوبری منابع انسانی"
         />
       )}
-      {isCrmWorkspace && !deniesWorkspaceRoute && accessibleWorkspaces.some((workspace) => workspace.id === 'crm') && (
+      {!mobileDrawerOpen && isCrmWorkspace && !deniesWorkspaceRoute && accessibleWorkspaces.some((workspace) => workspace.id === 'crm') && (
         <ErpMobileBottomNavigation items={crmMobileNavigation} ariaLabel="ناوبری مدیریت ارتباط با مشتری" />
       )}
-      {showsSalesMobileNavigation && (
+      {showsSalesMobileNavigation && !mobileDrawerOpen && (
         <ErpMobileBottomNavigation
           items={salesMobileNavigation}
           ariaLabel="ناوبری فروش"
+          variant="compact"
         />
       )}
       {profileDropdownOpen && createPortal(
         <div
+          ref={profileMenuRef}
           role="menu"
           aria-label="حساب کاربری"
-          className="profile-dropdown-container fixed z-[100000] w-48 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-2 shadow-2xl dark:border-[var(--sds-border-subtle)] dark:bg-[var(--sds-surface-subtle)]"
+          data-erp-dropdown-material="glass"
+          className="profile-dropdown-container sds-account-menu sds-neumorphic-scope fixed z-[100000]"
+          onKeyDown={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+            const current = items.indexOf(document.activeElement as HTMLElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+            event.preventDefault();
+            items[next]?.focus();
+          }}
           style={{ top: profileDropdownPosition.top, left: profileDropdownPosition.left }}
         >
-          <div className="py-2">
-            <div className="border-b border-[var(--sds-border-default)] px-3 py-2 text-sm text-[var(--sds-text-secondary)] dark:border-[var(--sds-border-subtle)] dark:text-[var(--sds-text-secondary)]">
-              <p className="font-medium">{user.firstName} {user.lastName}</p>
-              <p className="text-xs text-[var(--sds-text-muted)]">@{user.username}</p>
+          <ErpDropdownOptics />
+          <div>
+            <div className="sds-account-menu-identity">
+              <p className="font-bold">{user.firstName} {user.lastName}</p>
+              <bdi dir="ltr" className="text-xs sds-text-secondary">@{user.username}</bdi>
             </div>
             <Link
               href="/dashboard/personal"
               role="menuitem"
               onClick={() => setProfileDropdownOpen(false)}
-              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-sm text-[var(--sds-text-secondary)] transition-colors hover:bg-[var(--sds-accent-soft)] hover:text-[var(--sds-accent)]"
+              className="sds-account-menu-item"
             >
-              <FaUser className="h-4 w-4" />
+              <FaUser className="h-4 w-4 shrink-0" aria-hidden="true" />
               امور شخصی
             </Link>
-            <div className="my-1 rounded-lg border border-[var(--sds-border-subtle)] p-1" role="group" aria-label="پشتیبانی">
-              <div className="flex min-h-9 items-center gap-2 px-2 text-sm font-bold text-[var(--sds-text-secondary)]">
-                <FaLifeRing className="h-4 w-4" />
-                پشتیبانی
-              </div>
+            <div className="sds-account-menu-group" role="group" aria-label="پشتیبانی">
+              <p className="sds-account-menu-group-label">پشتیبانی</p>
               <ErpPressable
                 type="button"
                 role="menuitem"
@@ -875,18 +974,18 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                   setSelectedSensitiveItemIds([]);
                   continueToSupportTicket();
                 }}
-                className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-sm text-[var(--sds-text-secondary)] transition-colors hover:bg-[var(--sds-accent-soft)] hover:text-[var(--sds-accent)]"
+                className="sds-account-menu-item"
               >
-                <FaLifeRing className="h-4 w-4" />
+                <FaLifeRing className="h-4 w-4 shrink-0" aria-hidden="true" />
                 ثبت درخواست
               </ErpPressable>
               <Link
                 href="/dashboard/support/history"
                 role="menuitem"
                 onClick={() => setProfileDropdownOpen(false)}
-                className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-sm text-[var(--sds-text-secondary)] transition-colors hover:bg-[var(--sds-accent-soft)] hover:text-[var(--sds-accent)]"
+                className="sds-account-menu-item"
               >
-                <FaHistory className="h-4 w-4" />
+                <FaHistory className="h-4 w-4 shrink-0" aria-hidden="true" />
                 درخواست‌های پشتیبانی
               </Link>
             </div>
@@ -895,9 +994,9 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               role="menuitem"
               onClick={handleLogout}
               tone="danger"
-              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-sm text-[var(--sds-text-secondary)] transition-colors hover:bg-[var(--sds-danger-surface)] hover:text-[var(--sds-danger)] dark:text-[var(--sds-text-secondary)] dark:hover:bg-[var(--sds-danger-surface)] dark:hover:text-[var(--sds-danger)]"
+              className="sds-account-menu-item sds-account-menu-exit"
             >
-              <FaSignOutAlt className="h-4 w-4" />
+              <FaSignOutAlt className="h-4 w-4 shrink-0" aria-hidden="true" />
               خروج
             </ErpPressable>
           </div>

@@ -1,11 +1,12 @@
 'use client';
 
 import { contractNavigationStorage } from '@/features/contract-creation/utils/contractNavigationStorage';
-import { ErpBadge, ErpButton, ErpCard, ErpField as CustomerWorkflowField, ErpInput, ErpPressable, ErpSegmentedControl, ErpLoading, ErpInlineState, useErpPresentationScope } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpField as CustomerWorkflowField, ErpInput, ErpPressable, ErpSegmentedControl, ErpLoading, ErpInlineState, ErpSelectionCard, useErpPresentationScope } from '@/components/erp';
 import { CustomerActivityCategoryEditor, type CustomerActivityCategory } from '@/features/crm/customer-workflow/CustomerActivityCategory';
 import { WizardNavigation } from '@/features/contract-creation/components/shared/WizardNavigation';
 import { useState, useEffect, useRef } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { salesCustomerDirectory } from '@/features/sales/salesCustomerNavigation';
 import Link from 'next/link';
 import {
   FaArrowRight,
@@ -17,6 +18,7 @@ import {
   FaMapMarkerAlt,
   FaUser,
   FaBuilding,
+  FaIdCard,
   FaExclamationTriangle,
   FaCheckCircle,
   FaTimes
@@ -132,6 +134,8 @@ interface User extends PermissionUser {}
 
 export default function CreateCustomerPage() {
   const router = useRouter();
+  const salesCustomerFlow = useSearchParams().get('workspace') === 'sales';
+  const customerDirectory = salesCustomerFlow ? salesCustomerDirectory : '/dashboard/crm/customers';
   // Ownership comes from the authenticated server context, never a URL flag
   // or a cached role from before conversion to Partner Seller.
   const [creationMode, setCreationMode] = useState<'ordinary' | 'partner' | 'blocked' | null>(null);
@@ -691,7 +695,7 @@ export default function CreateCustomerPage() {
           router.push(getContractReturnUrl(step));
         } else {
           // Default redirect to customers list
-          router.push('/dashboard/crm/customers');
+          router.push(customerDirectory);
         }
       } else {
         setErrors({ submit: 'خطا در ایجاد مشتری' });
@@ -800,9 +804,28 @@ export default function CreateCustomerPage() {
 
   const renderStepContent = () => {
     const currentStep = steps[step];
+    const typeOptions = [
+      { value: 'Individual', label: 'حقیقی', icon: FaUser },
+      { value: 'Company', label: 'حقوقی', icon: FaBuilding },
+      { value: 'Government', label: 'دولتی', icon: FaBuilding },
+      ...(!partnerContractMode ? [{ value: 'Collaborative', label: 'همکاری', icon: FaUser }] : []),
+    ];
 
     switch (currentStep.key) {
       case 'customerType':
+        if (usesContractDesign) return (
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4" role="group" aria-label="نوع مشتری">
+            {typeOptions.map(({ value, label, icon: Icon }) => (
+              <ErpSelectionCard key={value} selected={formData.customerType === value} aria-pressed={formData.customerType === value}
+                onClick={() => handleInputChange('customerType', value)}
+                className="flex items-center gap-2 p-3 text-start sm:p-4">
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                <span className="text-sm font-semibold">{label}</span>
+                {formData.customerType === value && <FaCheckCircle className="ms-auto size-4 shrink-0 text-[var(--sds-accent)]" aria-hidden="true" />}
+              </ErpSelectionCard>
+            ))}
+          </div>
+        );
         return (
           <div className="space-y-6">
             <div className="text-center">
@@ -813,12 +836,7 @@ export default function CreateCustomerPage() {
             <ErpSegmentedControl
               value={formData.customerType}
               onChange={(value) => handleInputChange('customerType', value)}
-              options={[
-                { value: 'Individual', label: 'حقیقی', icon: FaUser },
-                { value: 'Company', label: 'حقوقی', icon: FaBuilding },
-                { value: 'Government', label: 'دولتی', icon: FaBuilding },
-                ...(!partnerContractMode ? [{ value: 'Collaborative', label: 'همکاری', icon: FaUser }] : []),
-              ]}
+              options={typeOptions}
             />
 
           </div>
@@ -1032,13 +1050,14 @@ export default function CreateCustomerPage() {
 
   if (!crmPermissions.canCreateCustomers && !partnerContractMode) {
     return (
-      <CustomerWorkflowPage title="ایجاد مشتری جدید" backHref="/dashboard/crm/customers" feedback={{ kind: 'permission', title: 'شما دسترسی لازم برای ایجاد مشتری را ندارید.' }} />
+      <CustomerWorkflowPage title="ایجاد مشتری جدید" backHref={customerDirectory} feedback={{ kind: 'permission', title: 'شما دسترسی لازم برای ایجاد مشتری را ندارید.' }} />
     );
   }
 
   const isReturningToContract =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('returnTo') === 'contract';
+  const usesContractDesign = salesCustomerFlow || (isReturningToContract && !partnerContractMode);
 
   const returnToContract = () => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -1059,10 +1078,22 @@ export default function CreateCustomerPage() {
   return (
     <CustomerWorkflowPage
       title="ایجاد مشتری جدید"
-      description="اطلاعات مشتری را مرحله‌به‌مرحله ثبت کنید."
-      backHref={partnerContractMode ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers'}
+      description={usesContractDesign ? undefined : 'اطلاعات مشتری را مرحله‌به‌مرحله ثبت کنید.'}
+      appearance={usesContractDesign ? 'glass' : undefined}
+      showGlassBack={salesCustomerFlow && !isReturningToContract}
+      backHref={partnerContractMode ? '/dashboard/sales/partner-customers' : customerDirectory}
       actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', onClick: returnToContract }] : []}
-      progress={{ current: step + 1, total: steps.length, label: steps[step].label, steps: steps.map((item, index) => ({ id: index + 1, title: item.label, titleEn: item.key, description: '', icon: item.key === 'project' ? FaBuilding : FaUser })) }}
+      progress={{
+        current: step + 1, total: steps.length, label: steps[step].label, pending: loading,
+        steps: steps.map((item, index) => ({
+          id: index + 1, title: item.label, titleEn: item.key, description: '',
+          icon: item.key === 'project' ? FaBuilding : item.key === 'basic' ? FaIdCard : FaUser,
+        })),
+        onStepClick: usesContractDesign ? (id) => {
+          if (id <= step) setStep(id - 1);
+          if (id === step + 2) handleNext();
+        } : undefined,
+      }}
       feedback={errors.submit
         ? { kind: 'error', title: errors.submit }
         : transferNotice
@@ -1159,7 +1190,7 @@ export default function CreateCustomerPage() {
         </CustomerWorkflowSection>
       )}
 
-      {presentationScope === 'workspace' ? <WizardNavigation currentStep={step + 1} totalSteps={steps.length}
+      {usesContractDesign || presentationScope === 'workspace' ? <WizardNavigation currentStep={step + 1} totalSteps={steps.length}
         onPrevious={handlePrevious} onNext={handleNext} onSubmit={handleSubmit} loading={loading}
         labels={{ previous: 'قبلی', next: 'بعدی', submit: 'ثبت مشتری', submitting: 'در حال ثبت...' }} /> : <>
       {/* Navigation */}

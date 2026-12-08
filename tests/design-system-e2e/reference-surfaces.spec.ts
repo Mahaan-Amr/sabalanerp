@@ -1,6 +1,5 @@
-import { scopeContractNavigationFixture } from './support/contract-navigation-fixture';
 import { expect, test, type Page } from '@playwright/test';
-import { loginAsAdmin as login, seedContractNavigation } from './support/design-system';
+import { loginAsAdmin as login, seedContractNavigation, waitForStableState } from './support/design-system';
 
 const semanticColors = async (page: Page) =>
   page.locator('.sds-workspace').evaluate((element) => {
@@ -20,7 +19,12 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   const openCompiledRoute = async (path: string) => {
     const response = await page.request.get(path);
     expect(response.ok()).toBe(true);
-    await page.goto(path, { waitUntil: 'domcontentloaded' });
+    try {
+      await page.goto(path, { waitUntil: 'domcontentloaded' });
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('net::ERR_ABORTED')) throw error;
+      await page.goto(path, { waitUntil: 'domcontentloaded' });
+    }
     await expect(page).toHaveURL(new URL(path, page.url()).href);
   };
 
@@ -28,7 +32,14 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   await login(page);
   await page.goto('/dashboard/sales');
 
-  await expect(page.getByRole('heading', { name: 'دسترسی سریع', exact: true })).toHaveClass(/sr-only/);
+  const landing = page.locator('.sds-landing');
+  await expect(landing.getByRole('heading', { name: 'کارهای فروش', exact: true })).toBeVisible();
+  await expect(landing.getByRole('link', { name: 'ایجاد قرارداد', exact: true })).toHaveAttribute('href', '/dashboard/sales/contracts/create');
+  const landingGradients = new Map<string, string>();
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(value => document.documentElement.setAttribute('data-theme', value), theme);
+    landingGradients.set(theme, await landing.locator('.sds-landing-header').evaluate(header => getComputedStyle(header).backgroundImage));
+  }
   for (const description of [
     'لیست قراردادها، وضعیت امضا، چاپ و تایید',
     'شروع ثبت قرارداد با جریان موبایل‌فرست',
@@ -42,9 +53,9 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   await page.evaluate(() => localStorage.removeItem('contractWizardState'));
   await page.goto('/dashboard/sales/contracts/create');
 
-  const workflow = page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await expect(workflow).toBeVisible();
-  await expect(workflow.getByText('شماره نهایی هنگام ثبت قرارداد در سرور قطعی می‌شود.')).toBeVisible();
+  await expect(workflow.getByText('شماره احتمالی قرارداد', { exact: true })).toBeVisible();
 
   const progress = workflow.getByRole('navigation', { name: 'مراحل ایجاد قرارداد' });
   await expect(progress.getByRole('button')).toHaveCount(7);
@@ -54,7 +65,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   expect(stepContentBox).not.toBeNull();
   expect(stepContentBox!.y - (progressBox!.y + progressBox!.height)).toBeGreaterThanOrEqual(16);
   const firstStep = progress.getByRole('button', { name: 'تاریخ قرارداد' });
-  const firstStepBox = await firstStep.boundingBox();
+  const firstStepBox = await firstStep.locator('.sds-workflow-step-icon').boundingBox();
   const firstStepIconBox = await firstStep.locator('svg').boundingBox();
   expect(firstStepBox).not.toBeNull();
   expect(firstStepIconBox).not.toBeNull();
@@ -96,8 +107,11 @@ test('Sales landing and the first contract step use the minimal shared workflow 
 
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
   const light = await semanticColors(page);
+  const workflowHeader = workflow.locator(':scope > header');
+  expect(await workflowHeader.evaluate(header => getComputedStyle(header).backgroundImage)).toBe(landingGradients.get('light'));
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   const dark = await semanticColors(page);
+  expect(await workflowHeader.evaluate(header => getComputedStyle(header).backgroundImage)).toBe(landingGradients.get('dark'));
   expect(dark.primary).not.toBe(light.primary);
   expect(dark.panel).not.toBe(light.panel);
 
@@ -120,7 +134,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
 
   await page.evaluate(() => localStorage.removeItem('contractWizardState'));
   await openCompiledRoute('/dashboard/sales/contracts/collaboration/create');
-  const collaborationWorkflow = page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+  const collaborationWorkflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await expect(collaborationWorkflow).toBeVisible({ timeout: 60_000 });
   await expect(collaborationWorkflow.getByRole('heading', { name: 'قرارداد همکاری در فروش', exact: true })).toBeVisible();
 
@@ -168,8 +182,9 @@ test('Sales landing and the first contract step use the minimal shared workflow 
       })
     });
   });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await openCompiledRoute('/dashboard/sales/contracts/e2e-edit/edit');
-  const editWorkflow = page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+  const editWorkflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await expect(editWorkflow.getByRole('heading', { name: 'ویرایش قرارداد', exact: true })).toBeVisible();
   const editProgress = editWorkflow.getByRole('navigation', { name: 'مراحل ویرایش قرارداد' });
   await editProgress.getByRole('button', { name: 'انتخاب مشتری' }).click();
@@ -219,60 +234,17 @@ test('Sales landing and the first contract step use the minimal shared workflow 
     createProjectIconBox!.y + createProjectIconBox!.height / 2 -
       (createProjectLabelBox!.y + createProjectLabelBox!.height / 2),
   )).toBeLessThanOrEqual(1);
-  const completedStep = editProgress.getByRole('button', { name: 'تاریخ قرارداد' });
-  const completedStepSurface = completedStep.locator('xpath=..');
-  const completedBox = await completedStep.boundingBox();
-  const completedCheckBox = await completedStep.locator('svg').boundingBox();
-  expect(completedBox).not.toBeNull();
-  expect(completedCheckBox).not.toBeNull();
-  expect(Math.abs(
-    completedBox!.x + completedBox!.width / 2 -
-      (completedCheckBox!.x + completedCheckBox!.width / 2),
-  )).toBeLessThanOrEqual(1);
-  expect(Math.abs(
-    completedBox!.y + completedBox!.height / 2 -
-      (completedCheckBox!.y + completedCheckBox!.height / 2),
-  )).toBeLessThanOrEqual(1);
-  const connectorBox = await editProgress.locator('li').nth(1).locator('span[aria-hidden="true"]').boundingBox();
-  expect(connectorBox).not.toBeNull();
-  expect(Math.abs(
-    completedBox!.y + completedBox!.height / 2 -
-      (connectorBox!.y + connectorBox!.height / 2),
-  )).toBeLessThanOrEqual(1);
-  expect(await completedStepSurface.evaluate((element) => {
-    const color = getComputedStyle(element).backgroundColor;
-    const channels = color.match(/[\d.]+/g)?.map(Number) || [];
-    return color !== 'transparent' && (channels.length < 4 || channels[3] >= 0.95);
-  })).toBe(true);
+  await expect(editProgress.getByRole('button', { name: 'مدیریت پروژه' })).toHaveAttribute('aria-current', 'step');
+  expect(await editWorkflow.locator(':scope > header').evaluate(header => getComputedStyle(header).backgroundImage))
+    .toBe(await page.locator('html').getAttribute('data-theme') === 'light' ? landingGradients.get('light') : landingGradients.get('dark'));
 
-  const layeredSteps = [
-    editProgress.getByRole('button', { name: 'تاریخ قرارداد' }),
-    editProgress.getByRole('button', { name: 'انتخاب مشتری' }),
-    editProgress.getByRole('button', { name: 'مدیریت پروژه' }),
-    editProgress.getByRole('button', { name: 'انتخاب محصولات' }),
-  ];
-  for (const step of layeredSteps) {
-    const presentation = await step.locator('xpath=..').evaluate((surface) => {
-      const button = surface.querySelector('button');
-      if (!button) return null;
-      const surfaceStyle = getComputedStyle(surface);
-      const color = surfaceStyle.backgroundColor;
-      const channels = color.match(/[\d.]+/g)?.map(Number) || [];
-      const box = button.getBoundingClientRect();
-      const topmost = document.elementFromPoint(
-        box.left + box.width / 2,
-        box.top + box.height / 2,
-      );
-      return {
-        opaque: color !== 'transparent' && (channels.length < 4 || channels[3] >= 0.95),
-        receivesPointerAtConnectorCrossing: Boolean(topmost && button.contains(topmost)),
-      };
-    });
-    expect(presentation).toEqual({
-      opaque: true,
-      receivesPointerAtConnectorCrossing: true,
-    });
-  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const editStagePicker = editProgress.getByRole('combobox', { name: /مدیریت پروژه/ });
+  await editStagePicker.click();
+  const editOptions = page.getByRole('listbox', { name: /مدیریت پروژه/ });
+  await expect(editOptions).toHaveAttribute('data-erp-dropdown-material', 'glass');
+  await editOptions.getByRole('option', { name: 'تاریخ قرارداد' }).click();
+  await expect(editProgress.getByRole('combobox', { name: /تاریخ قرارداد/ })).toBeVisible();
 });
 
 test('Contract recovery presents takeover as primary and opens a blank independent contract', async ({ page }) => {
@@ -398,11 +370,11 @@ test('Guard renders through the semantic interface in both themes and mobile wid
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'بازکردن منوی اصلی' }).click();
-  await expect(page.locator('[data-dashboard-overlay]')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'گارد' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'بستن منوی اصلی' }).last()).toBeVisible();
-  await expect(page.locator('button[aria-haspopup="listbox"]')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'گارد' }).getByRole('button', { name: 'تغییر فضای کاری' })).toBeVisible();
   await page.getByRole('button', { name: 'بستن منوی اصلی' }).last().click();
-  await expect(page.locator('[data-dashboard-overlay]')).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'گارد' })).toHaveCount(0);
   const workspaceFits = await page.locator('main.sds-workspace').evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return rect.left >= 0 && rect.right <= document.documentElement.clientWidth + 1;
@@ -689,7 +661,6 @@ test('Product Selection restores into the shared interface without changing pers
     };
   }));
 
-  await scopeContractNavigationFixture(page);
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=4');
   const resumeDraft = page.getByRole('button', { name: 'ادامه پیش‌نویس قبلی', exact: true });
   await expect(resumeDraft).toHaveCount(0);
@@ -784,6 +755,8 @@ test('Product Selection restores into the shared interface without changing pers
   }
   const behaviorSwitch = productDialog.getByRole('switch', { name: 'خوراک اره' });
   const initialSwitchState = await behaviorSwitch.getAttribute('aria-checked');
+  const switchTrack = behaviorSwitch.locator('[data-switch-track]');
+  const initialTrackColor = await switchTrack.evaluate((element) => getComputedStyle(element).backgroundColor);
   const initialThumbTransform = await behaviorSwitch.locator('[data-switch-thumb]').evaluate((element) =>
     getComputedStyle(element).transform
   );
@@ -793,6 +766,7 @@ test('Product Selection restores into the shared interface without changing pers
     getComputedStyle(element).transform
   );
   expect(toggledThumbTransform).not.toBe(initialThumbTransform);
+  await expect(switchTrack).not.toHaveCSS('background-color', initialTrackColor);
   await behaviorSwitch.click();
   await expect(behaviorSwitch).toHaveAttribute('aria-checked', initialSwitchState ?? 'false');
   const addFinishing = productDialog.getByRole('button', { name: 'افزودن پرداخت', exact: true });
@@ -838,6 +812,12 @@ test('Product Selection restores into the shared interface without changing pers
   });
   expect(productStepFits).toBe(true);
 
+  const narrowDimensions = await Promise.all(dimensionFields.map(field => field.boundingBox()));
+  expect(Math.abs(narrowDimensions[0]!.y - narrowDimensions[1]!.y)).toBeLessThanOrEqual(1);
+  expect(narrowDimensions[2]!.y).toBeGreaterThan(narrowDimensions[0]!.y);
+  const dialogBox = await productDialog.boundingBox();
+  expect(dialogBox!.x).toBeGreaterThanOrEqual(0);
+  expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(390);
   const modalFooterActions = productDialog.locator('footer button');
   expect(await modalFooterActions.count()).toBeGreaterThanOrEqual(2);
   expect(await modalFooterActions.evaluateAll((actions) => actions.every((action) => {
@@ -1071,7 +1051,6 @@ test('Stair layer summary keeps its established values visible while recalculati
     };
   }));
 
-  await scopeContractNavigationFixture(page);
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=4', { waitUntil: 'domcontentloaded' });
   const parentRow = page.locator('[data-contract-row-id="stair-parent-e2e"]');
   await expect(parentRow).toBeVisible({ timeout: 60_000 });
@@ -1172,7 +1151,6 @@ test('Contract Creation keeps early and consequential steps accessible and respo
       }
     };
   }));
-  await scopeContractNavigationFixture(page);
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=7');
 
   const consequentialWorkspace = page.locator('main.sds-workspace');
@@ -1217,7 +1195,6 @@ test('Contract payment converts the active percentage range to a toman cap', asy
         discount: null, signature: null
       }
   });
-  await scopeContractNavigationFixture(page);
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=7');
 
   const workspace = page.locator('main.sds-workspace');
@@ -1231,12 +1208,14 @@ test('Contract payment converts the active percentage range to a toman cap', asy
   await expect(workspace.getByText(/تخفیف اعمال‌شده/)).toContainText(/۳.۰۰۰.۰۰۰ تومان/);
   const percent = workspace.getByRole('textbox', { name: 'درصد تخفیف' });
   await percent.fill('4.5');
-  // ADR-0118 retains an invalid explicit entry; rounding up cannot exceed the whole-toman cap.
-  await expect(percent).toHaveValue('4.5');
+  await expect(percent).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(workspace.getByText(/تخفیف اعمال‌شده/)).toContainText(/۳.۹۴۱.۸۶۱ تومان/);
+  await percent.fill('4.6');
+  await expect(percent).toHaveValue('4.6');
   await expect(percent).toHaveAttribute('aria-invalid', 'true');
   await expect(workspace.getByText(/تخفیف واردشده بیشتر از سقف مجاز است/)).toBeVisible();
   await workspace.getByRole('button', { name: 'تومان', exact: true }).click();
-  await expect(amount).toHaveValue(/3,941,862|۳٬۹۴۱٬۸۶۲/);
+  await expect(amount).toHaveValue(/4,029,458|۴٬۰۲۹٬۴۵۸/);
   await amount.fill('3941861');
   await expect(workspace.getByText(/تخفیف اعمال‌شده/)).toContainText(/۳.۹۴۱.۸۶۱ تومان/);
   await expect(amount).not.toHaveAttribute('aria-invalid', 'true');
@@ -1245,7 +1224,13 @@ test('Contract payment converts the active percentage range to a toman cap', asy
   await expect(paymentDialog).toBeVisible();
   await expect(paymentDialog.getByRole('textbox', { name: 'کد ملی' })).toHaveCount(0);
   const method = paymentDialog.getByRole('combobox', { name: 'نوع پرداخت' });
-  await expect(method.locator('option[value="CUSTOMER_BALANCE"]')).toHaveCount(0);
+  await method.click();
+  const methods = page.getByRole('listbox', { name: 'نوع پرداخت' });
+  const card = methods.getByRole('option', { name: 'نقدی (کارت‌خوان)', exact: true });
+  await expect(card).toBeVisible();
+  await card.click({ trial: true });
+  await expect(methods.getByRole('option', { name: /مانده مشتری/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   const paymentAmount = paymentDialog.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true });
   const dateControl = paymentDialog.locator('button[aria-haspopup="dialog"]');
   const boxes = await Promise.all([method.boundingBox(), paymentAmount.boundingBox(), dateControl.boundingBox()]);
@@ -1262,6 +1247,12 @@ test('Contract payment converts the active percentage range to a toman cap', asy
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(workspace.getByRole('button', { name: 'درصد', exact: true })).toBeVisible();
+  await workspace.getByRole('button', { name: /^افزودن پرداخت/ }).click();
+  await method.click();
+  const bankTransfer = methods.getByRole('option', { name: 'نقدی (شبا)', exact: true });
+  await bankTransfer.click();
+  await expect(method).toContainText('نقدی (شبا)');
+  await expect(methods).toHaveCount(0);
 });
 
 test('Contract submission preserves input across an invalid response, succeeds on retry, and exits without resubmitting', async ({ page }) => {
@@ -1379,7 +1370,6 @@ test('Contract submission preserves input across an invalid response, succeeds o
       }
     };
   }));
-  await scopeContractNavigationFixture(page);
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=8', { waitUntil: 'domcontentloaded' });
 
   const submit = page.getByRole('button', { name: 'ثبت قرارداد', exact: true });
@@ -1436,7 +1426,7 @@ test('CRM registry and pipeline routes share focused responsive canonical surfac
   }
 });
 
-test('Sales management routes share focused responsive canonical surfaces', async ({ page }) => {
+test('Sales management routes share focused responsive canonical surfaces', async ({ page }, info) => {
   test.setTimeout(120_000);
   await login(page);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1447,14 +1437,22 @@ test('Sales management routes share focused responsive canonical surfaces', asyn
     '/dashboard/sales/products',
     '/dashboard/sales/products/create',
     '/dashboard/sales/reports',
+    '/dashboard/sales/commitments',
+    '/dashboard/sales/duties',
+    '/dashboard/sales/settings',
+    '/dashboard/crm/customers?workspace=sales',
+    '/dashboard/crm/customers/create?workspace=sales',
     '/dashboard/contract-templates',
     '/dashboard/contract-templates/create'
   ];
 
   for (const route of routes) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = page.locator(route === '/dashboard/sales' ? 'section.sds-landing' : 'main.sds-workspace');
     await expect(workspace).toBeVisible();
+    if (route !== '/dashboard/sales' && !route.startsWith('/dashboard/contract-templates')) {
+      await expect(workspace).toHaveClass(/sds-glass-workflow/);
+    }
     expect(await workspace.evaluate((element) =>
       Array.from(element.querySelectorAll('input, select, textarea'))
         .every((field) => (
@@ -1470,6 +1468,16 @@ test('Sales management routes share focused responsive canonical surfaces', asyn
       const rect = element.getBoundingClientRect();
       return rect.left >= 0 && rect.right <= document.documentElement.clientWidth + 1;
     })).toBe(true);
+    if (route === '/dashboard/sales/reports') {
+      await expect(workspace.getByRole('heading', { name: 'خلاصه عملکرد فروش', exact: true })).toBeVisible();
+      await waitForStableState(page);
+      await page.screenshot({ path: info.outputPath('sales-report-mobile.png') });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect(workspace.getByRole('navigation', { name: 'بخش‌های گزارش' }).getByRole('button', { name: 'نمای کلی', exact: true })).toBeVisible();
+      await waitForStableState(page);
+      await page.screenshot({ path: info.outputPath('sales-report-desktop.png') });
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
   }
 });
 

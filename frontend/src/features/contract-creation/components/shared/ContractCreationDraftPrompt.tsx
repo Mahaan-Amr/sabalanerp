@@ -11,6 +11,7 @@ export function ContractCreationDraftPrompt({
   preservePrevious = false,
   draftLabel,
   className,
+  appearance,
 }: {
   onResume: () => void | Promise<void>;
   onStartNew: () => void | Promise<void>;
@@ -19,6 +20,7 @@ export function ContractCreationDraftPrompt({
   preservePrevious?: boolean;
   draftLabel?: string;
   className?: string;
+  appearance?: 'complement';
 }) {
   const [confirmStartNew, setConfirmStartNew] = useState(false);
   const takeover = mode === 'takeover';
@@ -26,6 +28,7 @@ export function ContractCreationDraftPrompt({
   return <>
     <ErpInlineState
       kind="stale"
+      appearance={takeover ? undefined : appearance}
       className={className}
       title={takeover
         ? 'این پیش‌نویس در محل دیگری در حال ویرایش است'

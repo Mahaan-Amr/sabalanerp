@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ErpCard, ErpDisclosure, ErpInlineState, ErpPage, ErpSection, useErpPresentationScope, type ErpAction } from '@/components/erp';
+import { ErpCard, ErpDisclosure, ErpGlassDropdowns, ErpGlassWorkflowProgress, ErpInlineState, ErpPage, ErpSection, useErpPresentationScope, type ErpAction } from '@/components/erp';
 
 import { WizardProgressBar, type WizardStep } from '@/features/contract-creation/components/shared/WizardProgressBar';
 
@@ -15,6 +15,8 @@ type WorkflowProgress = {
   total: number;
   label: React.ReactNode;
   steps?: WizardStep[];
+  onStepClick?: (step: number) => void;
+  pending?: boolean;
 };
 
 export function hasCustomerDraftChanges<T extends object>(values: T) {
@@ -29,8 +31,15 @@ export function CustomerWorkflowFeedback({ feedback }: { feedback: WorkflowFeedb
   return <ErpInlineState kind={feedback.kind} title={feedback.title} />;
 }
 
-export function CustomerWorkflowProgress({ current, total, label, steps }: WorkflowProgress) {
+export function CustomerWorkflowProgress({ current, total, label, steps, onStepClick, pending }: WorkflowProgress) {
   const scope = useErpPresentationScope();
+  if (steps && onStepClick) return <ErpGlassWorkflowProgress
+    currentStep={current}
+    steps={steps.map(step => ({ id: step.id, icon: step.icon, label: step.title, disabled: step.id > current + 1 }))}
+    ariaLabel="مراحل ثبت مشتری"
+    disabled={pending}
+    onStepClick={onStepClick}
+  />;
   if (scope === 'workspace' && steps) return <WizardProgressBar currentStep={current} steps={steps} ariaLabel="مراحل ثبت مشتری" />;
   const percent = Math.round((current / Math.max(total, 1)) * 100);
   return (
@@ -61,6 +70,9 @@ export function CustomerWorkflowPage({
   actions,
   progress,
   feedback,
+  appearance,
+  headerDetails,
+  showGlassBack = false,
   children,
 }: React.PropsWithChildren<{
   title: React.ReactNode;
@@ -69,16 +81,23 @@ export function CustomerWorkflowPage({
   actions?: ErpAction[];
   progress?: WorkflowProgress;
   feedback?: WorkflowFeedback;
+  appearance?: 'glass';
+  headerDetails?: React.ReactNode;
+  showGlassBack?: boolean;
 }>) {
   const scope = useErpPresentationScope();
+  const Presentation = appearance === 'glass' ? ErpGlassDropdowns : React.Fragment;
   return (
-    <ErpPage title={title} description={description} backHref={backHref} actions={actions}>
+    <Presentation>
+    <ErpPage title={title} description={description} backHref={appearance === 'glass' && !showGlassBack ? undefined : backHref} headerDetails={headerDetails}
+      actions={actions} appearance={appearance}>
       {feedback && <CustomerWorkflowFeedback feedback={feedback} />}
-      <div className={scope === 'workspace' ? "mx-auto w-full max-w-[850px] space-y-5" : "space-y-5"}>
+      <div className={appearance === 'glass' || scope === 'workspace' ? "mx-auto w-full max-w-[850px] space-y-5" : "space-y-5"}>
         {progress && <CustomerWorkflowProgress {...progress} />}
         {children}
       </div>
     </ErpPage>
+    </Presentation>
   );
 }
 

@@ -1428,6 +1428,7 @@ export const logisticsAPI = {
     notes: string;
     allocations: Array<{ queueTurnId: string; lines: Array<{
       sourceKind: "PARTNER_CASE"; productRowId: string; unit: string; quantity: string; pieceCount?: string;
+      areaCalculation?: import("@/features/logistics/partnerLoadingWizard").PartnerAreaCalculation;
     }> }>;
   }) => api.put(`/logistics/loadings/${encodeURIComponent(id)}/partner-draft`, data),
   deleteLoading: (id: string) => api.delete(`/logistics/loadings/${id}`),

@@ -71,7 +71,7 @@ export function PartnerSalesContractWorkspace({ view, canDownload, canPrint, onD
     {error && <ErpInlineState kind={error.kind} title={error.message} action={{ label: 'تلاش دوباره', onClick: () => void load() }} />}
     {automaticRefresh.failed && <ErpInlineState kind="stale" title="دریافت وضعیت تازه انجام نشد."
       action={{ label: 'تلاش دوباره', onClick: automaticRefresh.retry }} />}
-    <PartnerCaseWorkspace view={currentView}
+    <PartnerCaseWorkspace appearance="glass" view={currentView}
       commercial={row?.commercial}
       customerOutput={row?.customerOutput} history={row?.history}
       accountingCorrectionRequests={row?.accountingCorrectionRequests}

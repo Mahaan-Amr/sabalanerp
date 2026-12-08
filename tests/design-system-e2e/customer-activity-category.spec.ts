@@ -65,10 +65,11 @@ test('Partner legacy card requires classification, shows architect in list and d
   try {
     await page.context().addCookies([{ name: 'sabalan_session', value: seeded.token, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax', secure: false }]);
     await page.goto(`/dashboard/sales/partner-customers/${seeded.customerId}/edit`);
-    await expect(category(page)).toHaveValue('');
+    await expect(category(page)).toContainText('انتخاب کنید');
     await page.getByRole('button', { name: 'ذخیره تغییرات', exact: true }).first().click();
     await expect(page.getByText('دسته‌بندی فعالیت مشتری الزامی است', { exact: true })).toBeVisible();
-    await category(page).selectOption('ARCHITECT');
+    await category(page).click();
+    await page.getByRole('option', { name: 'معمار', exact: true }).click();
     const saved = page.waitForResponse(res => res.url().includes('/full-card') && res.request().method() === 'PUT');
     await page.getByRole('button', { name: 'ذخیره تغییرات', exact: true }).first().click();
     expect((await saved).ok()).toBeTruthy();
@@ -82,7 +83,9 @@ test('Partner legacy card requires classification, shows architect in list and d
     }
     await setViewportAndZoom(page, { width: 1280, height: 900 });
     await page.goto(`/dashboard/sales/partner-customers/${seeded.customerId}/edit`);
-    await expect(category(page)).toHaveValue('ARCHITECT'); await category(page).selectOption('NONE');
+    await expect(category(page)).toContainText('معمار');
+    await category(page).click();
+    await page.getByRole('option', { name: 'هیچ کدام', exact: true }).click();
     await page.getByRole('button', { name: 'ذخیره تغییرات', exact: true }).first().click();
     await expect(page).toHaveURL(new RegExp(`/partner-customers/${seeded.customerId}$`));
     await expect(page.getByText('معمار', { exact: true })).toHaveCount(0);

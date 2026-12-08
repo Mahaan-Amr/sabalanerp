@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ErpButton, ErpField, ErpFieldView, ErpInlineState, ErpLoading, ErpSelect, ErpSheet } from '@/components/erp';
+import { ErpButton, ErpField, ErpFieldView, ErpInlineState, ErpLoading, ErpAdaptiveSelect, ErpSheet } from '@/components/erp';
 import { salesAPI } from '@/lib/api';
 import { assertSuccessfulSalesResponse, getSalesOperationalErrorMessage } from './salesOperationalError';
 
@@ -53,9 +53,9 @@ export function ContractConfirmationResend({ contractId, onClose, onSent }: {
   return <ErpSheet open={!!contractId} onClose={onClose} title="ارسال دوباره کد تأیید" presentation="modal" pending={pending}
     footer={<ErpButton label="ارسال کد تأیید" tone="primary" disabled={loading || pending || !phone} onClick={() => void send()} />}>
     {loading ? <ErpLoading /> : phones.length > 1 ?
-      <ErpField label="شماره گیرنده" required><ErpSelect value={phone} disabled={pending} onChange={event => setPhone(event.target.value)}>
+      <ErpField label="شماره گیرنده" required><ErpAdaptiveSelect label="شماره گیرنده" value={phone} disabled={pending} onValueChange={setPhone}>
         {phones.map(number => <option key={number} value={number}>{number}</option>)}
-      </ErpSelect></ErpField> : <ErpFieldView label="شماره گیرنده" value={phone || 'موبایل فعال و معتبر ثبت نشده است'} />}
+      </ErpAdaptiveSelect></ErpField> : <ErpFieldView label="شماره گیرنده" value={phone || 'موبایل فعال و معتبر ثبت نشده است'} />}
     {previousPhone && phone && previousPhone !== phone && <ErpInlineState kind="stale" title="گیرنده تغییر کرده است؛ پس از ارسال موفق، کد و لینک قبلی بی‌اعتبار می‌شوند." />}
     {error && <ErpInlineState kind="error" title={error} />}
     {!loading && <ErpButton label="دریافت دوباره شماره‌ها" variant="ghost" disabled={pending} onClick={() => contractId && void load(contractId)} />}

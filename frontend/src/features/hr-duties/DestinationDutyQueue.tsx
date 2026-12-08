@@ -149,11 +149,16 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
     { id: 'available', label: 'قابل دریافت', value: summary.available.toLocaleString('fa-IR'), icon: FaUserCheck, tone: 'success' },
     ...(summary.canManageTriage ? [{ id: 'triage', label: 'بدون مسئول', value: summary.triage.toLocaleString('fa-IR'), icon: FaUserShield, tone: 'purple' as const }] : []),
   ] : [];
+  const salesQueue = workspace === 'sales';
+  const queueNavigation = <ErpSegmentedControl appearance={salesQueue ? 'toolbar' : undefined} mobileDensity="compact"
+    options={options} value={displayedView} onChange={setView} />;
+
   return (
     <ErpPage
-      eyebrow="وظایف بین‌واحدی"
+      appearance={salesQueue ? 'glass' : undefined}
+      eyebrow={salesQueue ? undefined : 'وظایف بین‌واحدی'}
       title="وظایف بین‌واحدی"
-      description="فقط اطلاعات لازم برای همین وظیفه نمایش داده می‌شود."
+      description={salesQueue ? undefined : 'فقط اطلاعات لازم برای همین وظیفه نمایش داده می‌شود.'}
       backHref={`/dashboard/${workspace}`}
       actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: refresh, disabled: state.loading }]}
     >
@@ -163,17 +168,18 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
         title={summaryState.error}
         action={{ label: 'تلاش دوباره', onClick: () => void loadSummary() }}
       />}
+      {salesQueue && queueNavigation}
       {!summary && summaryState.loading && <ErpSkeleton lines={1} label="در حال بارگذاری شمارش وظایف" />}
       {summary && (metricPresentation === 'neumorphic'
         ? <ErpNeumorphicMetricGrid items={metrics} />
-        : <ErpMetricGrid items={metrics} />)}
-      <ErpSection>
-        <ErpSegmentedControl options={options} value={displayedView} onChange={setView} />
+        : <ErpMetricGrid items={metrics} density={salesQueue ? 'compact' : undefined} />)}
+      {(!salesQueue || view === 'history') && <ErpSection>
+        {!salesQueue && queueNavigation}
         {view === 'history' && <ErpField label="جست‌وجوی سوابق" className="mt-4">
           <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)}
             placeholder="شماره قرارداد، نام مشتری یا عنوان وظیفه" maxLength={200} />
         </ErpField>}
-      </ErpSection>
+      </ErpSection>}
       {state.loading && <ErpSkeleton lines={state.data ? 1 : 5} label="در حال بارگذاری وظایف" />}
       {!state.data && state.error && <ErpInlineState
         kind="error" title={state.error} action={{ label: 'تلاش دوباره', icon: FaSync, onClick: () => void load() }}
@@ -184,9 +190,9 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
           icon={FaInbox}
         />
       ) : (
-        <div className={metricPresentation === "neumorphic" ? "space-y-3" : "grid grid-cols-1 gap-3 lg:grid-cols-2"}>
+        <div className={salesQueue || metricPresentation === "neumorphic" ? "space-y-3" : "grid grid-cols-1 gap-3 lg:grid-cols-2"}>
           {duties.map((duty) => duty.sourceActionCode === 'SELLER_DISPATCH_REVIEW' && duty.detailAvailable ? (
-            <ErpCard key={duty.id} className="flex flex-col justify-between gap-4 p-4">
+            <ErpCard key={duty.id} className={salesQueue ? 'flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center' : 'flex flex-col justify-between gap-4 p-4'}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-2">
                   <h2 className="sds-text-primary break-words text-base font-semibold">{duty.fields.title}</h2>
@@ -194,26 +200,26 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
                 </div>
                 <ErpBadge tone={duty.status === 'OPEN' ? 'info' : 'neutral'}>{statusLabel[duty.status]}</ErpBadge>
               </div>
-              <div className="flex justify-end">
-                <ErpButton label="مشاهده بارگیری" icon={FaTruck} href={destinationDutyHref(workspace, duty)} />
+              <div className="flex shrink-0 justify-end">
+                <ErpButton size="compact" label="مشاهده بارگیری" icon={FaTruck} href={destinationDutyHref(workspace, duty)} />
               </div>
             </ErpCard>
           ) : (
-            <ErpCard key={duty.id} className={metricPresentation === "neumorphic" ? "flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center" : "flex min-h-44 flex-col justify-between gap-4 p-4"}>
+            <ErpCard key={duty.id} className={salesQueue || metricPresentation === "neumorphic" ? "flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center" : "flex min-h-44 flex-col justify-between gap-4 p-4"}>
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="sds-text-primary text-base font-semibold">{duty.fields.title || actionLabel[duty.sourceActionCode] || 'وظیفه سازمانی'}</h2>
                   <ErpBadge tone={duty.overdue ? 'danger' : duty.status === 'OPEN' ? 'info' : 'neutral'}>{(duty.result as { actionCode?: string } | null)?.actionCode === 'EDIT_PERIOD_EXPIRED' ? 'مهلت پایان‌یافته؛ ارجاع به حسابداری' : statusLabel[duty.status] || 'وضعیت نامشخص'}</ErpBadge>
                 </div>
-                <p className="sds-text-muted text-sm">مهلت: {duty.dueAtDisplay}</p>
+                <p className="sds-text-secondary text-sm">مهلت: {duty.dueAtDisplay}</p>
                 {duty.overdue && <p className="text-sm font-semibold text-[var(--sds-danger)]">مهلت انجام گذشته است.</p>}
               </div>
               {duty.access === 'AVAILABLE' ? (
                 <DestinationDutyClaimAction duty={duty} disabled={state.loading} onClaimed={() => setView('assigned')} />
               ) : duty.detailAvailable ? (
-                <ErpButton label="مشاهده وظیفه" href={destinationDutyHref(workspace, duty)} tone="primary" variant="solid" />
+                <ErpButton size="compact" label="مشاهده وظیفه" href={destinationDutyHref(workspace, duty)} tone="primary" variant="solid" />
               ) : (
-                <p className="sds-text-muted text-sm">این سابقه بسته شده و دیگر پیوند عملیاتی ندارد.</p>
+                <p className="sds-text-secondary text-sm">این سابقه بسته شده و دیگر پیوند عملیاتی ندارد.</p>
               )}
             </ErpCard>
           ))}

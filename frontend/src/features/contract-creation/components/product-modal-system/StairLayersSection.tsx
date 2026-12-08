@@ -145,7 +145,7 @@ export function StairLayerDraftRow({
         <ErpPressable
           type="button"
           onClick={onRemove}
-          className="text-xs font-semibold text-[var(--sds-danger)] hover:underline"
+          size="compact" tone="danger" className="text-xs font-semibold"
         >
           حذف
         </ErpPressable>
@@ -298,7 +298,7 @@ export function StairLayersSection({
         <ErpPressable
           type="button"
           onClick={onAdd}
-          className="text-xs font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+          size="compact" tone="primary" className="text-xs font-semibold"
         >
           افزودن لایه
         </ErpPressable>

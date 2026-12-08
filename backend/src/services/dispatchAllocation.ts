@@ -44,7 +44,7 @@ import type { PartnerLoadingSource } from './partnerSales/fulfillment/repository
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
 import { preparePartnerLoadingQueueChange } from './partnerSales/fulfillment/loadingQueue';
 import { PartnerLoadingCommandError } from './partnerSales/fulfillment/loadingAuthority';
-import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
+import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, readPartnerLoadingWidths, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
 import { randomUUID } from 'node:crypto';
 import { PartnerShipmentPricingConflictError, readPartnerApprovedShipmentPricing } from './partnerSales/fulfillment/approvedPricing';
 import { allocatePricedRevision, pricedAllocationIntegrityHash,
@@ -151,6 +151,7 @@ export const isRetryableDispatchTransactionError = (error: unknown) => error ins
 
 type PartnerLoadingRead = { contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
   notes: string | null; selectedRowIds: string[] | null; remainingRows: Array<{ productRowId: string; quantity: string }>;
+  areaWidthsMeters: Record<string, string>;
   detail: Awaited<ReturnType<typeof readPartnerLoadingDetail>> | null;
   allocations: Extract<Awaited<ReturnType<typeof readPartnerAllocationDrafts>>, { ok: true }>['value'] };
 
@@ -322,6 +323,7 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
   return { ok: true, value: { loadingId: loading.id, loadingNumber: loading.loadingNumber, status: loading.status,
     contractNumber: loading.partnerCase?.customerContract?.contractNumber ?? '',
     notes: loading.notes, selectedRowIds, remainingRows: delivery?.remainingRows ?? [],
+    areaWidthsMeters: Object.fromEntries(loading.status === 'DRAFT' ? await readPartnerLoadingWidths(tx, source.value) : []),
     detail: loading.status === 'DRAFT' ? null : await readPartnerLoadingDetail(tx, loading, source.value),
     personalTurnId: loading.guardQueueTurns[0]?.id ?? null, source: source.value, allocations: allocations.value } };
 });
@@ -815,7 +817,7 @@ export const saveCanonicalAllocationDraft = async (prisma: Database, input: {
     const selected = await createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({ database: tx, ...actor }))
       .readLoadingSource(source.value.owner, source.value.deliveryId);
     if (!selected.ok) return { partnerFailure: selected.error };
-    const built = await buildPartnerAllocationDraftRows(selected.value, input.lines);
+    const built = await buildPartnerAllocationDraftRows(tx, selected.value, input.lines);
     if (!built.ok) return { partnerFailure: built.error };
     rows = built.value;
   } else {
@@ -903,7 +905,7 @@ export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLo
   const drafts: Array<{ queueTurnId: string; lines: Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'draftId'>> }> = [];
   for (const allocation of input.allocations) {
     if (!allocation.lines.length) continue;
-    const rows = await buildPartnerAllocationDraftRows(source.value, allocation.lines);
+    const rows = await buildPartnerAllocationDraftRows(tx, source.value, allocation.lines);
     if (!rows.ok) return rows;
     for (const row of rows.value) {
       if (!rowIds.has(row.productRowId)) return partnerFailure('INVALID_PAYLOAD');

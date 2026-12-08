@@ -7,6 +7,7 @@ import { approvedPricingOperationalContractItemId } from './approvedPricing';
 import { ordinaryAllocationLine } from './allocationSource';
 import { PartnerEventSchema } from '@sabalanerp/partner-sales-contracts';
 import { readPartnerOfficialPurchase } from './partnerSales/accounting/officialPurchase';
+import { readEffectivePartnerInvoiceApproval } from './partnerSales/accounting/draftApproval';
 
 type Tx = Prisma.TransactionClient;
 export type AllocationQuantityBasis = { beforeQuantity: string; afterQuantity: string; contractedQuantity: string };
@@ -70,6 +71,20 @@ export const assessBoundAllocationPricingFreshness = async (
       sourceFinancialRecordId: true, financialApprovalEvidenceId: true, preparationEvidenceHash: true } } } });
   if (revision?.sourceKind === 'PARTNER_CASE') {
     if (!revision.partnerPricing) throw new Error('Partner allocation revision has no priced binding.');
+    const binding = revision.partnerPricing;
+    const currentCase = await tx.partnerSaleCase.findUnique({ where: { id: binding.caseId },
+      select: { headRevision: true, integrityHash: true } });
+    if (currentCase) {
+      const sealed = await readEffectivePartnerInvoiceApproval(tx, {
+        internalRecordId: binding.internalRecordId, invoiceRecordId: binding.sourceFinancialRecordId,
+        owner: { caseId: binding.caseId, revision: currentCase.headRevision, integrityHash: currentCase.integrityHash },
+        pendingReceivableOnly: true,
+      });
+      if (sealed?.approval.financialApprovalEvidenceId === binding.financialApprovalEvidenceId &&
+          sealed.preparation.evidenceHash === binding.preparationEvidenceHash) {
+        return { status: 'CURRENT', staleContracts: [] };
+      }
+    }
     const events = await tx.partnerCaseEvent.findMany({ where: { caseId: revision.partnerPricing.caseId },
       orderBy: [{ sequence: 'asc' }, { id: 'asc' }], select: { evidence: true } });
     const approvals = events.flatMap(row => {

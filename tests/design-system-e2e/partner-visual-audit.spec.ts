@@ -200,7 +200,7 @@ for (const width of [1280, 390]) test(`New stone customer price remains empty ${
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
   });
   await page.goto('/dashboard/sales/contracts/create?entry=new-contract');
-  const workflow = page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await workflow.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await workflow.getByRole('button', { name: /مشتری قیمت خالی/ }).click();
   await workflow.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();

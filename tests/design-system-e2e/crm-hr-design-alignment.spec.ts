@@ -211,14 +211,15 @@ test('CRM Sales-style wizard preserves validation, supplementary draft fields an
   }
 });
 
-test('CRM collaborative wizard retains two steps while Sales keeps the original customer flow', async ({ page }) => {
+test('CRM collaborative wizard retains two steps and the Sales handoff uses the contract design', async ({ page }) => {
   await page.goto('/dashboard/crm/customers/create?customerType=Collaborative');
   await expect(page.getByRole('navigation', { name: 'مراحل ثبت مشتری' }).locator('ol li')).toHaveCount(2);
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await expect(page.getByRole('button', { name: 'ثبت مشتری', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'نام پروژه', exact: true })).toHaveCount(0);
   await page.goto('/dashboard/crm/customers/create?returnTo=contract&step=3');
-  await expect(page.getByRole('progressbar', { name: 'نوع مشتری' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'مراحل ثبت مشتری' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'مراحل ثبت مشتری' })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'نوع مشتری', exact: true }).getByRole('button', { name: 'حقیقی' }))
+    .toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'لغو و بازگشت به قرارداد' })).toBeVisible();
 });

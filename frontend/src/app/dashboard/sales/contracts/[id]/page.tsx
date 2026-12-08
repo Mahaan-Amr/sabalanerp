@@ -1,4 +1,5 @@
 "use client";
+import { SalesContractDocumentOutput, SalesContractOverview } from '@/features/sales/SalesContractDetailSummary';
 import SellerDispatchInvoices from '@/features/sales/SellerDispatchInvoices';
 import { ContractPurchaseAction } from '@/features/purchasing/ContractPurchaseAction';
 import { ContractConfirmationResend } from '@/features/sales/ContractConfirmationResend';
@@ -7,14 +8,13 @@ import { ContractCancellationNotice } from '@/features/sales/ContractCancellatio
 import ContractDispatchCreditPanel from '@/features/sales/ContractDispatchCreditPanel';
 import { ContractRenewal } from '@/features/sales/ContractRenewal';
 import { ContractReactivation } from '@/features/sales/ContractReactivation';
-import { contractLifecycleLabel, contractLifecycleFilterOptions, isCurrentContractFlow, type ContractLifecyclePresentation } from '@/features/sales/contractLifecyclePresentation';
-import { ErpButton, ErpField, ErpPressable, ErpSelect, ErpTextarea } from "@/components/erp";
+import { isCurrentContractFlow, type ContractLifecyclePresentation } from '@/features/sales/contractLifecyclePresentation';
+import { ErpAdaptiveSelect, ErpButton, ErpField, ErpPressable, ErpTextarea } from "@/components/erp";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import {
   FaCalendarAlt,
   FaCheck,
-  FaCreditCard,
   FaDownload,
   FaEdit,
   FaFileContract,
@@ -29,13 +29,13 @@ import {
   ErpEmptyState,
   ErpDisclosure,
   ErpFieldView,
+  ErpGlassDropdowns,
   ErpInlineState,
   ErpLoading,
   ErpPage,
   ErpSection,
   ErpTwoColumn,
   type ErpAction,
-  type ErpMetric,
   type ErpTone,
 } from "@/components/erp";
 import {
@@ -102,6 +102,7 @@ import {
   hasAnyPendingOperation,
 } from "@/features/sales/latestRequestTracker";
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
+import { SalesContractNumber, SalesContractStatus } from '@/features/sales/SalesContractIdentity';
 import { ContractDetailNavigation } from "@/features/sales/ContractDetailNavigation";
 
 interface Contract extends ContractLifecyclePresentation {
@@ -216,16 +217,6 @@ const salesContractPrintVariantLabels: Record<
 > = {
   original: "قرارداد با جزئیات کامل",
   summary: "خلاصه قرارداد",
-};
-
-const statusTones: Record<string, ErpTone> = {
-  DRAFT: "neutral",
-  PENDING_APPROVAL: "warning",
-  APPROVED: "info",
-  SIGNED: "success",
-  PRINTED: "purple",
-  CANCELLED: "danger",
-  EXPIRED: "neutral",
 };
 
 const formatCurrency = (
@@ -757,6 +748,7 @@ export default function ContractDetailPage() {
     if (wasJustCreated) {
       return (
         <ErpPage
+          appearance="glass"
           eyebrow="قرارداد فروش"
           title="قرارداد با موفقیت ثبت شد"
           description={
@@ -886,7 +878,7 @@ export default function ContractDetailPage() {
       );
     }
     return (
-      <>
+      <ErpGlassDropdowns>
       {visibleOperationalError && <ErpInlineState kind={visibleOperationalError.kind} title={visibleOperationalError.message} />}
       <PartnerSalesContractWorkspace
         view={projection.data}
@@ -898,7 +890,7 @@ export default function ContractDetailPage() {
       />
       <SellerDispatchInvoices key={contract.id} contractId={contract.id} />
       <ContractCancellationNotice contractId={contract.id} />
-      </>
+      </ErpGlassDropdowns>
     );
   }
 
@@ -941,42 +933,19 @@ export default function ContractDetailPage() {
         ]
       : []),
     ...decisionActions,
-    ...(canPrint
-      ? [
-          {
-            label: "دانلود PDF",
-            onClick: handleDownloadPdf,
-            icon: FaDownload,
-            tone: "success" as ErpTone,
-            disabled: pendingOperations.has("download"),
-          },
-        ]
-      : []),
-    ...(canPrint
-      ? [
-          {
-            label: "پرینت",
-            onClick:
-              printVariant === "summary"
-                ? handlePrintSummaryContract
-                : handlePrintContract,
-            icon: FaPrint,
-            tone: "purple" as ErpTone,
-            disabled:
-              pendingOperations.has("print") ||
-              pendingOperations.has("print-summary"),
-          },
-        ]
-      : []),
   ];
 
-  if (!canPrint && canDownloadPdf) {
-    actions.push({
-      label: "دانلود PDF",
-      onClick: handleDownloadPdf,
-      icon: FaDownload,
-      tone: "success" as ErpTone,
-      disabled: pendingOperations.has("download"),
+  const outputActions: ErpAction[] = [];
+  if (canPrint || canDownloadPdf) {
+    outputActions.push({ label: "دانلود PDF", onClick: handleDownloadPdf, icon: FaDownload,
+      disabled: pendingOperations.has("download") });
+  }
+  if (canPrint) {
+    outputActions.push({
+      label: "پرینت",
+      onClick: printVariant === "summary" ? handlePrintSummaryContract : handlePrintContract,
+      icon: FaPrint,
+      disabled: pendingOperations.has("print") || pendingOperations.has("print-summary"),
     });
   }
 
@@ -990,54 +959,10 @@ export default function ContractDetailPage() {
     });
   }
 
-  const outputActions = actions.filter(action => action.label === "دانلود PDF" || action.label === "پرینت");
-  const headerActions = detailSection === "summary"
-    ? actions.filter(action => !outputActions.includes(action))
-    : actions;
-
-  const metrics: ErpMetric[] = [
-    {
-      label: "مبلغ کل",
-      value: formatCurrency(
-        totalAmount,
-        sanitizeUiText(contract.currency, "تومان"),
-      ),
-      icon: FaCreditCard,
-      tone: "success",
-    },
-
-    {
-      label: "وضعیت",
-      value:
-        contractLifecycleLabel(contract),
-      icon: FaFileContract,
-      tone: statusTones[contract.status] || "neutral",
-    },
-    {
-      label: "وضعیت حسابداری",
-      value: contract.accounting
-        ? sourceStatusLabels[contract.accounting.sourceStatus] ||
-          operationalStatusLabel(contract.accounting.sourceStatus)
-        : "ثبت نشده",
-      icon: FaCreditCard,
-      tone:
-        contract.accounting?.sourceStatus === "NEEDS_CORRECTION"
-          ? "danger"
-          : contract.accounting?.sourceStatus === "HAS_FINANCIAL_RECORDS"
-            ? "info"
-            : "neutral",
-    },
-    {
-      label: "اقلام",
-      value: products.length.toLocaleString("fa-IR"),
-      hint: "محصول ثبت شده",
-      icon: FaFileContract,
-      tone: "info",
-    },
-  ];
+  const primaryAction = actions.find(action => action.tone !== "danger");
 
   return (
-    <>
+    <ErpGlassDropdowns>
       <ContractConfirmationResend contractId={resendOpen ? contract.id : null} onClose={() => setResendOpen(false)}
         onSent={() => { smsSuccess.show(); clearOperationalError("resend-confirmation"); }} />
       <ContractRenewal contractId={renewalOpen ? contract.id : null} onClose={() => setRenewalOpen(false)} onRenewed={loadContract} />
@@ -1046,12 +971,17 @@ export default function ContractDetailPage() {
         onClose={() => setReactivationOpen(false)}
         onReactivated={() => reactivationRouter.push(`/dashboard/sales/contracts/${contract.id}/edit`)} />
       <ErpPage
-      eyebrow="قرارداد فروش"
-      title={<>قرارداد <bdi>{sanitizeUiText(contract.contractNumber, "—")}</bdi></>}
-      description={`${sanitizeUiTextWithCandidates([contract.titlePersian, contract.title], "قرارداد فروش")} · ${getCustomerName(contract)}`}
+      appearance="glass"
+      title={<SalesContractNumber number={contract.contractNumber} />}
+      description={sanitizeUiTextWithCandidates([contract.titlePersian, contract.title], "قرارداد فروش")}
       backHref="/dashboard/sales/contracts"
-      actions={headerActions}
-      metrics={metrics}
+      actions={primaryAction ? [primaryAction.tone === "warning"
+        ? { ...primaryAction, variant: "solid" }
+        : { ...primaryAction, tone: "primary", variant: "glass" }] : []}
+      secondaryActions={actions.filter(action => action !== primaryAction)}
+      headerDetails={<SalesContractOverview customer={getCustomerName(contract)}
+        amount={formatCurrency(totalAmount, sanitizeUiText(contract.currency, "تومان"))}
+        status={<SalesContractStatus contract={contract} />} />}
     >
       {(detailSection !== "summary" || contract.status === "EXPIRED") && isCurrentContractFlow(contract) && !contract.firstFinancialRecordAt && contract.commercialExpiresAt && <ErpInlineState kind={contract.status === "EXPIRED" ? "stale" : "empty"} title={`مهلت ثبت اولین رکورد مالی: ${PersianCalendar.formatForDisplay(contract.commercialExpiresAt)}`} />}
       {contract.reactivationActions?.reason && <ErpInlineState kind="stale" title={contract.reactivationActions.reason} />}
@@ -1094,53 +1024,41 @@ export default function ContractDetailPage() {
         />
       )}
 
-      <ContractDetailNavigation
-        value={detailSection}
-        onChange={setDetailSection}
-      />
+      <ContractDetailNavigation value={detailSection} onChange={setDetailSection} itemCount={products.length} />
 
-      {detailSection === "summary" && outputActions.length > 0 && (
-        <ErpSection>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-              <label htmlFor="contract-print-variant" className="shrink-0 text-sm text-[var(--sds-text-secondary)]">نسخه چاپ</label>
-              <ErpSelect
-                id="contract-print-variant"
-                value={printVariant}
-                onChange={(event) => setPrintVariant(event.target.value as SalesContractPrintVariant)}
-                className="sm:w-80"
-              >
-                <option value="original">{salesContractPrintVariantLabels.original}</option>
-                <option value="summary">{salesContractPrintVariantLabels.summary}</option>
-              </ErpSelect>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {outputActions.map(action => <ErpButton key={action.label} {...action} />)}
-            </div>
-          </div>
-        </ErpSection>
-      )}
+      <SalesContractDocumentOutput actions={outputActions} variantField={
+        <ErpField label="نسخه چاپ" className="min-w-0 sm:w-72">
+          <ErpAdaptiveSelect label="نسخه چاپ" value={printVariant}
+            onValueChange={(value) => setPrintVariant(value as SalesContractPrintVariant)}>
+            <option value="original">{salesContractPrintVariantLabels.original}</option>
+            <option value="summary">{salesContractPrintVariantLabels.summary}</option>
+          </ErpAdaptiveSelect>
+        </ErpField>
+      } />
 
       <ErpTwoColumn
         main={
           <>
+            {detailSection === 'summary' && !contract.partnerKind && !contract.partnerCaseId && <ErpSection title="مجوز ارسال و ضمانت فروشنده">
+              <ContractDispatchCreditPanel contractId={contractId} refreshKey={contract.updatedAt} onChanged={() => void loadContract()} />
+            </ErpSection>}
+
             {detailSection === "summary" && (
               <ErpSection
                 title="مشخصات قرارداد"
               >
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <ErpFieldView
+                <div>
+                  <ErpFieldView appearance="row"
                     label="تاریخ ایجاد"
                     value={PersianCalendar.formatForDisplay(contract.createdAt)}
                   />
-                  <ErpFieldView
+                  <ErpFieldView appearance="row"
                     label="آخرین بروزرسانی"
                     value={PersianCalendar.formatForDisplay(contract.updatedAt)}
                   />
                   {isCurrentContractFlow(contract) && !contract.firstFinancialRecordAt && contract.commercialExpiresAt && (
-                    <ErpFieldView label="مهلت ثبت اولین رکورد مالی"
-                      value={<bdi>{PersianCalendar.formatForDisplay(contract.commercialExpiresAt)}</bdi>}
-                      tone={contract.status === "EXPIRED" ? "warning" : "neutral"} />
+                    <ErpFieldView appearance="row" label="مهلت ثبت اولین رکورد مالی"
+                      value={<bdi>{PersianCalendar.formatForDisplay(contract.commercialExpiresAt)}</bdi>} />
                   )}
                 </div>
                 {contract.notes && (
@@ -1153,9 +1071,13 @@ export default function ContractDetailPage() {
 
             {detailSection === 'summary' && <SellerDispatchInvoices key={contract.id} contractId={contract.id} />}
 
-            {detailSection === 'summary' && !contract.partnerKind && !contract.partnerCaseId && <ErpSection title="مجوز ارسال و ضمانت فروشنده">
-              <ContractDispatchCreditPanel contractId={contractId} refreshKey={contract.updatedAt} onChanged={() => void loadContract()} />
-            </ErpSection>}
+
+
+            {detailSection === "financial" && !contract.accounting && (
+              <ErpSection title="وضعیت حسابداری">
+                <ErpInlineState kind="empty" title="رکورد حسابداری ثبت نشده است" />
+              </ErpSection>
+            )}
 
             {detailSection === "financial" && contract.accounting && (
               <ErpSection
@@ -1619,153 +1541,6 @@ export default function ContractDetailPage() {
                 </div>
               </ErpSection>
             )}
-          </>
-        }
-        aside={
-          <>
-            {detailSection === "summary" && (
-              <ErpSection title="مشتری">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <ErpFieldView
-                    label="نام"
-                    value={getCustomerName(contract)}
-                    tone="primary"
-                  />
-                  {contract.customer.companyName && (
-                    <ErpFieldView
-                      label="شرکت"
-                      value={sanitizeUiText(contract.customer.companyName, "—")}
-                    />
-                  )}
-                  <ErpFieldView
-                    label="نوع مشتری"
-                    value={({ Individual: "حقیقی", Company: "حقوقی", Government: "دولتی" } as Record<string, string>)[contract.customer.customerType || ""] || sanitizeUiText(contract.customer.customerType, "نامشخص")}
-                  />
-                  {contract.customer.primaryContact && (
-                    <ErpFieldView
-                      label="تماس اصلی"
-                      value={
-                        `${contract.customer.primaryContact.firstName || ""} ${contract.customer.primaryContact.lastName || ""}`.trim() ||
-                        "نامشخص"
-                      }
-                      hint={
-                        contract.customer.primaryContact.phone ||
-                        contract.customer.primaryContact.email
-                      }
-                    />
-                  )}
-                </div>
-              </ErpSection>
-            )}
-
-            {detailSection === "summary" && (
-              <ErpSection title="بخش و مسئولان قرارداد">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <ErpFieldView
-                    label="بخش"
-                    value={sanitizeUiText(contract.department.namePersian, "—")}
-                  />
-                  <ErpFieldView
-                    label="ایجاد کننده"
-                    value={`${contract.createdByUser.firstName} ${contract.createdByUser.lastName}`}
-                  />
-                  <ErpFieldView
-                    label="مسئول فروش قرارداد"
-                    value={
-                      `${contract.responsibleSeller.firstName} ${contract.responsibleSeller.lastName}`.trim() ||
-                      contract.responsibleSeller.username
-                    }
-                    hint={
-                      contract.responsibleSellerSource === "MIGRATED_CREATOR"
-                        ? "مقدار اولیه مهاجرتی"
-                        : "مستقل از ایجادکننده قرارداد"
-                    }
-                    tone="primary"
-                  />
-                  <ErpFieldView
-                    label={isCurrentContractFlow(contract) ? "اعتبار فروش ثبت‌شده حسابداری" : "اعتبار فروش قطعی"}
-                    value={
-                      contract.realizedSeller
-                        ? `${contract.realizedSeller.firstName} ${contract.realizedSeller.lastName}`.trim() ||
-                          contract.realizedSeller.username
-                        : contract.realizedAt
-                          ? "فروش قطعی تخصیص‌نیافته قدیمی"
-                          : isCurrentContractFlow(contract) ? "هنوز رکورد مالی ثبت نشده" : "هنوز فروش قطعی نشده"
-                    }
-                    hint={
-                      contract.realizedAt
-                        ? `تاریخ تحقق: ${PersianCalendar.formatForDisplay(contract.realizedAt)}`
-                        : undefined
-                    }
-                  />
-                  {contract.approvedByUser && (
-                    <ErpFieldView
-                      label="تایید کننده"
-                      value={`${contract.approvedByUser.firstName} ${contract.approvedByUser.lastName}`}
-                    />
-                  )}
-                  {contract.signedByUser && (
-                    <ErpFieldView
-                      label={isCurrentContractFlow(contract) ? "ثبت‌کننده قطعیت" : "امضا کننده"}
-                      value={`${contract.signedByUser.firstName} ${contract.signedByUser.lastName}`}
-                    />
-                  )}
-                </div>
-              </ErpSection>
-            )}
-
-            {detailSection === "summary" && canManageSellers && (
-              <ErpDisclosure title="تغییر مسئول فروش قرارداد">
-                <p className="mb-4 text-sm leading-6 text-[var(--sds-text-secondary)]">
-                  مسئول جدید با مجوزهای فروش خودش به این قرارداد دسترسی دارد؛ اعتبار فروش قطعی گذشته تغییر نمی‌کند.
-                </p>
-                <div className="space-y-3">
-                  <ErpSelect
-                    aria-label="مسئول فروش جدید"
-                    value={nextSellerId}
-                    onChange={(event) => setNextSellerId(event.target.value)}
-                    className="w-full rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]"
-                  >
-                    <option value="">انتخاب فروشنده جدید</option>
-                    {sellerOptions.filter((seller) => currentUser?.role === "ADMIN" || seller.departmentId === contract.department.id).map((seller) => (
-                      <option key={seller.id} value={seller.id}>
-                        {`${seller.firstName || ""} ${seller.lastName || ""}`.trim() ||
-                          seller.username}
-                      </option>
-                    ))}
-                  </ErpSelect>
-                  <ErpButton
-                    disabled={sellerMutationPending || !nextSellerId}
-                    onClick={handleSellerChange}
-                    label={pendingOperations.has("seller-change") ? "در حال ثبت..." : "ثبت مسئول فروش"}
-                  />
-                  {contract.realizedAt && !contract.realizedSeller && (
-                    <>
-                      <ErpField label="دلیل انتساب اعتبار فروش قطعی قدیمی" required>
-                        <ErpTextarea
-                          aria-label="دلیل انتساب اعتبار فروش قطعی قدیمی"
-                          value={sellerChangeReason}
-                          onChange={(event) => setSellerChangeReason(event.target.value)}
-                        />
-                      </ErpField>
-                      <ErpPressable
-                        type="submit"
-                        disabled={
-                          sellerMutationPending ||
-                          !nextSellerId ||
-                          !sellerChangeReason.trim()
-                        }
-                        onClick={handleLegacyCreditAssignment}
-                        className="w-full rounded-lg border border-[var(--sds-warning-border)] bg-[var(--sds-warning-surface)] px-3 py-2 text-sm font-bold text-[var(--sds-warning)] disabled:opacity-50"
-                      >
-                        انتساب اعتبار فروش قطعی قدیمی با سابقه حسابرسی
-                      </ErpPressable>
-                    </>
-                  )}
-                </div>
-              </ErpDisclosure>
-            )}
-
             {detailSection === "history" && (
               <ErpSection title="تاریخچه">
                 <div className="space-y-3">
@@ -1800,9 +1575,150 @@ export default function ContractDetailPage() {
             )}
           </>
         }
+        aside={detailSection === "summary" ? (
+          <>
+            {detailSection === "summary" && (
+              <ErpSection title="مشتری">
+                <div>
+                  {contract.customer.companyName && (
+                    <ErpFieldView appearance="row"
+                      label="شرکت"
+                      value={sanitizeUiText(contract.customer.companyName, "—")}
+                    />
+                  )}
+                  <ErpFieldView appearance="row"
+                    label="نوع مشتری"
+                    value={({ Individual: "حقیقی", Company: "حقوقی", Government: "دولتی" } as Record<string, string>)[contract.customer.customerType || ""] || sanitizeUiText(contract.customer.customerType, "نامشخص")}
+                  />
+                  {contract.customer.primaryContact && (
+                    <ErpFieldView appearance="row"
+                      label="تماس اصلی"
+                      value={
+                        `${contract.customer.primaryContact.firstName || ""} ${contract.customer.primaryContact.lastName || ""}`.trim() ||
+                        "نامشخص"
+                      }
+                      hint={
+                        contract.customer.primaryContact.phone ||
+                        contract.customer.primaryContact.email
+                      }
+                    />
+                  )}
+                </div>
+              </ErpSection>
+            )}
+
+            {detailSection === "summary" && (
+              <ErpSection title="بخش و مسئولان قرارداد">
+                <div>
+                  <ErpFieldView appearance="row"
+                    label="بخش"
+                    value={sanitizeUiText(contract.department.namePersian, "—")}
+                  />
+                  <ErpFieldView appearance="row"
+                    label="ایجاد کننده"
+                    value={`${contract.createdByUser.firstName} ${contract.createdByUser.lastName}`}
+                  />
+                  <ErpFieldView appearance="row"
+                    label="مسئول فروش قرارداد"
+                    value={
+                      `${contract.responsibleSeller.firstName} ${contract.responsibleSeller.lastName}`.trim() ||
+                      contract.responsibleSeller.username
+                    }
+                    hint={
+                      contract.responsibleSellerSource === "MIGRATED_CREATOR"
+                        ? "مقدار اولیه مهاجرتی"
+                        : "مستقل از ایجادکننده قرارداد"
+                    }
+                  />
+                  <ErpFieldView appearance="row"
+                    label={isCurrentContractFlow(contract) ? "اعتبار فروش ثبت‌شده حسابداری" : "اعتبار فروش قطعی"}
+                    value={
+                      contract.realizedSeller
+                        ? `${contract.realizedSeller.firstName} ${contract.realizedSeller.lastName}`.trim() ||
+                          contract.realizedSeller.username
+                        : contract.realizedAt
+                          ? "فروش قطعی تخصیص‌نیافته قدیمی"
+                          : isCurrentContractFlow(contract) ? "هنوز رکورد مالی ثبت نشده" : "هنوز فروش قطعی نشده"
+                    }
+                    hint={
+                      contract.realizedAt
+                        ? `تاریخ تحقق: ${PersianCalendar.formatForDisplay(contract.realizedAt)}`
+                        : undefined
+                    }
+                  />
+                  {contract.approvedByUser && (
+                    <ErpFieldView appearance="row"
+                      label="تایید کننده"
+                      value={`${contract.approvedByUser.firstName} ${contract.approvedByUser.lastName}`}
+                    />
+                  )}
+                  {contract.signedByUser && (
+                    <ErpFieldView appearance="row"
+                      label={isCurrentContractFlow(contract) ? "ثبت‌کننده قطعیت" : "امضا کننده"}
+                      value={`${contract.signedByUser.firstName} ${contract.signedByUser.lastName}`}
+                    />
+                  )}
+                </div>
+              </ErpSection>
+            )}
+
+            {detailSection === "summary" && canManageSellers && (
+              <ErpDisclosure title="تغییر مسئول فروش قرارداد">
+                <p className="mb-4 text-sm leading-6 text-[var(--sds-text-secondary)]">
+                  مسئول جدید با مجوزهای فروش خودش به این قرارداد دسترسی دارد؛ اعتبار فروش قطعی گذشته تغییر نمی‌کند.
+                </p>
+                <div className="space-y-3">
+                  <ErpAdaptiveSelect
+                    label="مسئول فروش جدید"
+                    value={nextSellerId}
+                    onValueChange={setNextSellerId}
+                  >
+                    <option value="">انتخاب فروشنده جدید</option>
+                    {sellerOptions.filter((seller) => currentUser?.role === "ADMIN" || seller.departmentId === contract.department.id).map((seller) => (
+                      <option key={seller.id} value={seller.id}>
+                        {`${seller.firstName || ""} ${seller.lastName || ""}`.trim() ||
+                          seller.username}
+                      </option>
+                    ))}
+                  </ErpAdaptiveSelect>
+                  <ErpButton
+                    disabled={sellerMutationPending || !nextSellerId}
+                    onClick={handleSellerChange}
+                    label={pendingOperations.has("seller-change") ? "در حال ثبت..." : "ثبت مسئول فروش"}
+                  />
+                  {contract.realizedAt && !contract.realizedSeller && (
+                    <>
+                      <ErpField label="دلیل انتساب اعتبار فروش قطعی قدیمی" required>
+                        <ErpTextarea
+                          aria-label="دلیل انتساب اعتبار فروش قطعی قدیمی"
+                          value={sellerChangeReason}
+                          onChange={(event) => setSellerChangeReason(event.target.value)}
+                        />
+                      </ErpField>
+                      <ErpPressable
+                        type="submit"
+                        disabled={
+                          sellerMutationPending ||
+                          !nextSellerId ||
+                          !sellerChangeReason.trim()
+                        }
+                        onClick={handleLegacyCreditAssignment}
+                        className="w-full rounded-lg border border-[var(--sds-warning-border)] bg-[var(--sds-warning-surface)] px-3 py-2 text-sm font-bold text-[var(--sds-warning)] disabled:opacity-50"
+                      >
+                        انتساب اعتبار فروش قطعی قدیمی با سابقه حسابرسی
+                      </ErpPressable>
+                    </>
+                  )}
+                </div>
+              </ErpDisclosure>
+            )}
+
+
+          </>
+        ) : null}
       />
     </ErpPage>
-    </>
+    </ErpGlassDropdowns>
   );
 }
 

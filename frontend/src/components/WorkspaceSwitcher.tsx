@@ -6,16 +6,18 @@ import {
   FaShoppingCart,
   FaChartPie,
   FaChevronDown,
-  FaChevronUp,
   FaFileContract,
   FaHome,
   FaShieldAlt,
+  FaThLarge,
   FaTruck,
   FaUserTie,
   FaUsers,
   FaWarehouse,
 } from "react-icons/fa";
-import { ErpBadge, ErpPressable } from '@/components/erp';
+import { ErpBadge, ErpDropdownOptics, ErpInput, ErpPressable } from '@/components/erp';
+import { useErpGlassDropdowns } from '@/components/erp/ErpPresentation';
+import { dropdownSearchThreshold, normalizeDropdownSearch } from '@/components/erp/dropdownSearch';
 import {
   useWorkspace,
   WORKSPACE_CONFIG,
@@ -39,6 +41,9 @@ interface WorkspaceSwitcherProps {
   showLabel?: boolean;
   compact?: boolean;
   variant?: "dropdown" | "grid" | "sidebar";
+  presentationWorkspace?: WORKSPACES;
+  placement?: "default" | "footer";
+  onSelect?: () => void;
 }
 
 const permissionPresentation = {
@@ -52,20 +57,27 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
   showLabel = true,
   compact = false,
   variant = "dropdown",
+  presentationWorkspace,
+  placement = "default",
+  onSelect,
 }) => {
   const {
-    currentWorkspace,
+    currentWorkspace: routeWorkspace,
     accessibleWorkspaces,
     setCurrentWorkspace,
     getWorkspacePermission,
   } = useWorkspace();
+  const currentWorkspace = presentationWorkspace ?? routeWorkspace;
   const [isOpen, setIsOpen] = React.useState(false);
+  const [search, setSearch] = React.useState("");
   const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const inFooter = placement === "footer";
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) { setSearch(""); return; }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
         setIsOpen(false);
         triggerRef.current?.focus();
       }
@@ -85,6 +97,7 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
     setCurrentWorkspace(workspace);
     setIsOpen(false);
     triggerRef.current?.focus();
+    onSelect?.();
   };
 
   const currentInfo = currentWorkspace
@@ -110,6 +123,12 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
       icon: iconMap[workspace.icon as keyof typeof iconMap] || FaFileContract,
     })),
   ];
+  const glass = useErpGlassDropdowns();
+  const searchable = accessibleWorkspaces.length >= dropdownSearchThreshold;
+  const query = normalizeDropdownSearch(search);
+  const visibleChoices = searchable && query
+    ? choices.filter((workspace) => normalizeDropdownSearch(workspace.namePersian).includes(query))
+    : choices;
 
   const choice = (
     workspace: (typeof choices)[number],
@@ -168,15 +187,18 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
   }
 
   return (
-    <div className={`relative ${className}`}>
+    <div className={`${inFooter ? "shrink-0" : "relative"} ${className}`}>
       <ErpPressable
         ref={triggerRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
+        aria-label={inFooter ? "تغییر فضای کاری" : undefined}
+        title={inFooter ? "تغییر فضای کاری" : undefined}
         onClick={() => setIsOpen((open) => !open)}
-        className={`inline-flex w-full flex-nowrap items-center justify-between gap-3 ${compact ? "px-3 py-2 text-sm" : "px-4 py-3"}`}
+        className={inFooter ? "sds-dashboard-footer-action inline-flex h-12 w-12 items-center justify-center p-0" : `inline-flex w-full flex-nowrap items-center justify-between gap-3 ${compact ? "px-3 py-2 text-sm" : "px-4 py-3"}`}
       >
+        {inFooter ? <FaThLarge className="h-5 w-5" aria-hidden="true" /> : <>
         <span className="flex min-w-0 items-center gap-3">
           <span className="sds-tone-primary sds-tone-surface inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--sds-radius-control)]">
             <CurrentIcon className="h-5 w-5" aria-hidden="true" />
@@ -194,11 +216,8 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
             </span>
           )}
         </span>
-        {isOpen ? (
-          <FaChevronUp className="h-4 w-4" aria-hidden="true" />
-        ) : (
-          <FaChevronDown className="h-4 w-4" aria-hidden="true" />
-        )}
+        <FaChevronDown className="sds-dashboard-chevron h-4 w-4" aria-hidden="true" />
+        </>}
       </ErpPressable>
 
       {isOpen && (
@@ -207,15 +226,25 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
             type="button"
             aria-label="بستن فهرست فضاهای کاری"
             data-workspace-switcher-backdrop
+            tabIndex={inFooter ? -1 : undefined}
             onClick={() => setIsOpen(false)}
             className="fixed inset-0 z-10 min-h-0 rounded-none bg-transparent p-0 hover:!bg-transparent"
           />
           <div
-            role="listbox"
-            aria-label="فضای کاری"
-            className="sds-workspace-surface absolute inset-x-0 top-full z-20 mt-2 max-h-96 space-y-1 overflow-y-auto p-2 shadow-[var(--sds-shadow-raised)]"
+            data-erp-dropdown-material={glass ? 'glass' : undefined}
+            className={`${glass ? 'enhanced-dropdown-portal rounded-[var(--sds-radius-card)] border' : 'sds-workspace-surface'} absolute z-20 space-y-1 overflow-y-auto p-2 ${inFooter ? "sds-dashboard-workspace-choices" : "inset-x-0 top-full mt-2 max-h-96"}`}
           >
-            {choices.map((workspace) => choice(workspace, "row"))}
+            {glass && <ErpDropdownOptics />}
+            {searchable && <ErpInput
+              aria-label="جستجوی فضای کاری"
+              placeholder="جستجو..."
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />}
+            <div role="listbox" aria-label="فضای کاری" className="space-y-1">
+              {visibleChoices.map((workspace) => choice(workspace, "row"))}
+              {visibleChoices.length === 0 && <p className="p-2 text-sm sds-text-secondary">فضای کاری پیدا نشد</p>}
+            </div>
           </div>
         </>
       )}

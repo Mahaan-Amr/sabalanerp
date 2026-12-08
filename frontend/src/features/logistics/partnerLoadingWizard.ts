@@ -2,6 +2,7 @@ import { parseCanonicalDecimal } from "@sabalanerp/contract-product-graph";
 
 export type PartnerLoadingRevision = { caseId: string; revision: number; integrityHash: string };
 export type LoadingMeasurementCorrection = { productRowId: string; quantity: string; unit: "meter"; reason: string };
+export type PartnerAreaCalculation = { khatRas: string; pieceCount: string; plus: string; minus: string };
 
 export type PartnerLoadingRead = {
   loadingId: string;
@@ -14,6 +15,7 @@ export type PartnerLoadingRead = {
   notes: string | null;
   selectedRowIds: string[] | null;
   remainingRows: { productRowId: string; quantity: string }[];
+  areaWidthsMeters?: Record<string, string>;
   detail: {
     loadingDate: string;
     finalizedAt: string | null;
@@ -31,7 +33,7 @@ export type PartnerLoadingRead = {
   allocations: {
     queueTurnId: string;
     reservationActive: boolean;
-    lines: { productRowId: string; quantity: string }[];
+    lines: { productRowId: string; quantity: string; areaCalculation?: PartnerAreaCalculation }[];
   }[];
 };
 
@@ -62,20 +64,36 @@ function quantityAtoms(value: string) {
   return BigInt(integer) * scale + BigInt(fraction.padEnd(quantityScale, "0"));
 }
 
-export function partnerWizardQuantity(line: {
+export function partnerAreaCalculation(input: PartnerAreaCalculation): PartnerAreaCalculation {
+  return {
+    khatRas: parseCanonicalDecimal(input.khatRas.trim() || "0"),
+    pieceCount: parseCanonicalDecimal(input.pieceCount.trim() || "0"),
+    plus: parseCanonicalDecimal(input.plus.trim() || "0"),
+    minus: parseCanonicalDecimal(input.minus.trim() || "0"),
+  };
+}
+
+export function partnerWizardQuantity(line: PartnerAreaCalculation & {
   mode: "linear" | "direct";
   quantity: string;
-  khatRas: string;
-  pieceCount: string;
-  plus: string;
-  minus: string;
-}): string | null {
+}, widthMeters?: string): string | null {
   try {
     let atoms: bigint;
     if (line.mode === "linear") {
-      const product = quantityAtoms(line.khatRas) * quantityAtoms(line.pieceCount);
-      if (product % scale !== zero) return null;
-      atoms = product / scale + quantityAtoms(line.plus) - quantityAtoms(line.minus);
+      const length = quantityAtoms(line.khatRas);
+      const count = quantityAtoms(line.pieceCount);
+      const linear = length * count + (quantityAtoms(line.plus) - quantityAtoms(line.minus)) * scale;
+      if (widthMeters) {
+        if (linear === zero && length === zero && count === zero) return "0";
+        const width = quantityAtoms(widthMeters);
+        if (width <= zero || length <= zero || count <= zero || count % scale !== zero) return null;
+        const area = linear * width;
+        if (area % (scale * scale) !== zero) return null;
+        atoms = area / (scale * scale);
+      } else {
+        if (linear % scale !== zero) return null;
+        atoms = linear / scale;
+      }
     } else {
       atoms = quantityAtoms(line.quantity);
     }

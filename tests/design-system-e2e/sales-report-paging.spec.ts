@@ -1,5 +1,5 @@
 import { expect, test, type Route } from '@playwright/test';
-import { loginAsAdmin } from './support/design-system';
+import { assertNoHorizontalOverflow, loginAsAdmin, setTheme, setViewportAndZoom } from './support/design-system';
 
 const reply = (route: Route, data: unknown) => route.fulfill({ json: { success: true, data } });
 const metadata = {
@@ -10,8 +10,8 @@ const metadata = {
 const overview = (label: string) => ({
   ...metadata,
   generatedAtLabel: label,
-  period: { label },
-  cards: { grossRealized: 200, adjustments: -25, netRealized: 175, pipelineValue: 50, pipelineCount: 1 },
+  period: { label, previousLabel: 'بازهٔ قبل آزمون' },
+  cards: { grossRealized: 200, adjustments: -25, netRealized: 175, previousNetRealized: 140, growthPercent: 25, pipelineValue: 50, pipelineCount: 1 },
   trend: [],
   statusDistribution: [],
 });
@@ -30,7 +30,12 @@ test('sales report applies and stores only the newest filters when responses arr
       await new Promise<void>((resolve) => { releaseOlder = resolve; });
       await reply(route, overview('نتیجهٔ قدیمی')).catch(() => undefined);
     } else {
-      await reply(route, overview(period === 'today' ? 'نتیجهٔ امروز' : 'نتیجهٔ فیلتر آخر'));
+      const report = overview(period === 'today' ? 'نتیجهٔ امروز' : 'نتیجهٔ فیلتر آخر');
+      if (period === 'yesterday') {
+        report.cards.previousNetRealized = 0;
+        report.cards.growthPercent = 100;
+      }
+      await reply(route, report);
     }
   });
   const detailReads: string[] = [];
@@ -39,29 +44,46 @@ test('sales report applies and stores only the newest filters when responses arr
     await reply(route, { rows: [], page: 1, pageSize: 25, total: 0, totalPages: 1 });
   });
   await page.goto('/dashboard/sales/reports?period=today');
-  await expect(page.getByText(/نتیجهٔ امروز/)).toBeVisible();
+  const reportHeader = page.locator('main.sds-glass-workflow > header');
+  await expect(reportHeader).toContainText('نتیجهٔ امروز');
+  await expect(page.getByRole('heading', { name: 'خلاصه عملکرد فروش', exact: true })).toBeVisible();
+  await expect(page.getByText('۱۷۵ تومان', { exact: true })).toHaveCSS('font-size', '16px');
+  await expect(page.getByText('فروش قطعی بازهٔ قبل', { exact: true })).toBeVisible();
+  await expect(page.getByText('۲۵٪', { exact: true })).toBeVisible();
   expect(reads).toEqual(['today']);
   expect(detailReads).toEqual([]);
   const filter = page.getByRole('combobox', { name: 'بازه', exact: true });
-  await filter.selectOption('week');
+  await filter.click();
+  await expect(page.getByRole('listbox')).toHaveAttribute('data-erp-dropdown-material', 'glass');
+  await page.getByRole('option', { name: '۷ روز اخیر', exact: true }).click();
   await expect.poll(() => Boolean(releaseOlder)).toBe(true);
-  await filter.selectOption('yesterday');
-  await expect(page.getByText(/نتیجهٔ فیلتر آخر/)).toBeVisible();
+  await filter.click();
+  await page.getByRole('option', { name: 'دیروز', exact: true }).click();
+  await expect(reportHeader).toContainText('نتیجهٔ فیلتر آخر');
+  await expect(page.getByText('اختلاف مبلغ با بازهٔ قبل', { exact: true })).toBeVisible();
+  await expect(page.getByText('۱۰۰٪', { exact: true })).toHaveCount(0);
   releaseOlder!();
   await expect(page.getByText(/نتیجهٔ قدیمی/)).toHaveCount(0);
   await expect.poll(() => page.evaluate((actorId) => JSON.parse(localStorage.getItem(`sabalan-report-filters-sales:${actorId}`) || '{}').range, account.data.id))
     .toBe('yesterday');
   await page.goto('/dashboard/sales/reports');
-  await expect(filter).toHaveValue('yesterday');
+  await expect(filter).toContainText('دیروز');
   expect(detailReads).toEqual([]);
 });
 
 test('customer drilldown opens the authorized result in bounded pages and closes by keyboard', async ({ page }) => {
   await loginAsAdmin(page);
+  await setViewportAndZoom(page, { width: 390, height: 844 });
   const pages: string[] = [];
   await page.route('**/api/sales/reports/summary?*', async (route) => {
-    expect(new URL(route.request().url()).searchParams.get('section')).toBe('customers');
-    await reply(route, { ...metadata, customers: [{ id: 'customer-qa', name: 'مشتری آزمون', value: 250, contracts: 27 }] });
+    const section = new URL(route.request().url()).searchParams.get('section');
+    if (section === 'overview') return reply(route, overview('گزارش آزمون'));
+    expect(section).toBe('customers');
+    await reply(route, {
+      ...metadata,
+      period: { label: 'بازهٔ آزمون', previousLabel: 'بازهٔ قبل آزمون' },
+      customers: [{ id: 'customer-qa', name: 'مشتری آزمون', value: 250, contracts: 27 }],
+    });
   });
   await page.route('**/api/sales/reports/details?*', async (route) => {
     const request = new URL(route.request().url()).searchParams;
@@ -76,8 +98,18 @@ test('customer drilldown opens the authorized result in bounded pages and closes
       page: Number(pageNumber), pageSize: 25, total: 27, totalPages: 2,
     });
   });
-  await page.goto('/dashboard/sales/reports?view=customers&period=today');
-  const customer = page.getByRole('button', { name: 'مشتری آزمون', exact: true });
+  await page.goto('/dashboard/sales/reports?period=today');
+  const sections = page.getByRole('navigation', { name: 'بخش‌های گزارش' });
+  const mobileSectionPicker = sections.getByRole('combobox', { name: 'بخش گزارش' });
+  await expect(mobileSectionPicker).toContainText('نمای کلی');
+  await expect(sections.getByRole('button', { name: 'مشتریان و پروژه‌ها' })).toHaveCount(0);
+  await mobileSectionPicker.click();
+  await expect(page.getByRole('listbox')).toHaveAttribute('data-erp-dropdown-material', 'glass');
+  await page.getByRole('option', { name: 'مشتریان و پروژه‌ها' }).click();
+  await expect(page).toHaveURL(/[?&]view=customers/);
+  await assertNoHorizontalOverflow(page);
+  const customer = page.getByRole('list', { name: 'فروش قطعی بر اساس مشتری' })
+    .getByRole('button', { name: /مشتری آزمون/ });
   await expect(customer).toBeVisible();
   expect(pages).toEqual([]);
   await customer.click();
@@ -90,6 +122,71 @@ test('customer drilldown opens the authorized result in bounded pages and closes
   await page.keyboard.press('Escape');
   await expect(drilldown).toHaveCount(0);
   await expect(customer).toBeFocused();
+});
+
+test('sales charts preserve RTL dates, signed amounts and drilldown selection on desktop and mobile', async ({ page }) => {
+  await loginAsAdmin(page);
+  const newest = { key: '2026-12-08', label: '۱۴۰۵/۰۹/۱۷', net: 158_500_000, pipeline: 19_000_000, adjustments: -1_000_000 };
+  const oldest = { key: '2026-12-07', label: '۱۴۰۵/۰۹/۱۶', net: 24_000_000, pipeline: 35_000_000, adjustments: 0 };
+  await page.route('**/api/sales/reports/summary?*', route => reply(route, {
+    ...overview('آزمون نمودار'),
+    trend: [newest, oldest],
+    statusDistribution: [
+      { status: 'SIGNED', commercialFlowVersion: 1, label: 'امضاشده', count: 8, value: 158_500_000, bucket: 'realized' },
+      { status: 'CANCELLED', commercialFlowVersion: 1, label: 'لغوشده', count: 1, value: 10_000_000, bucket: 'lost' },
+    ],
+  }));
+  const selections: Array<[string | null, string | null, string | null]> = [];
+  await page.route('**/api/sales/reports/details?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    selections.push([query.get('kind'), query.get('key'), query.get('commercialFlowVersion')]);
+    return reply(route, { rows: [], page: 1, pageSize: 25, total: 0, totalPages: 1 });
+  });
+  await setViewportAndZoom(page, { width: 1440, height: 900 });
+  await page.goto('/dashboard/sales/reports?period=week');
+  await setTheme(page, 'dark');
+  const plot = page.locator('.sds-report-chart-plot');
+  await plot.scrollIntoViewIfNeeded();
+  const amountAxis = plot.locator('.recharts-yAxis-tick-labels');
+  await expect(amountAxis.getByText(/[۰-۹]\s*م$/).first()).toBeVisible();
+  await expect(amountAxis.getByText(/میلیون/)).toHaveCount(0);
+  const newerTick = plot.getByText(newest.label, { exact: true });
+  const olderTick = plot.getByText(oldest.label, { exact: true });
+  await expect(newerTick).toBeVisible();
+  await expect(olderTick).toBeVisible();
+  expect((await newerTick.boundingBox())!.x).toBeLessThan((await olderTick.boundingBox())!.x);
+  const newestDot = plot.locator('.recharts-line-dots').first().locator('.recharts-line-dot').first();
+  const dot = (await newestDot.boundingBox())!;
+  const point = { x: dot.x + dot.width / 2, y: dot.y + dot.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  const tooltip = plot.locator('.recharts-tooltip-wrapper [data-erp-dropdown-material="glass"]');
+  await expect(tooltip).toHaveCSS('backdrop-filter', /blur\(/);
+  const tooltipText = tooltip.locator('.recharts-default-tooltip');
+  await expect(tooltipText).toHaveCSS('filter', 'none');
+  await expect(tooltipText).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(tooltipText).toContainText(/[-−]\s*۱[٬,]۰۰۰[٬,]۰۰۰ تومان/);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByRole('dialog', { name: `جزئیات ${newest.label}` })).toBeVisible();
+  await expect.poll(() => selections.at(-1)).toEqual(['trend', newest.key, null]);
+  await page.keyboard.press('Escape');
+
+  await setViewportAndZoom(page, { width: 390, height: 844 });
+  await setTheme(page, 'light');
+  await assertNoHorizontalOverflow(page);
+  await page.getByRole('combobox', { name: 'جزئیات بازهٔ نمودار' }).click();
+  await page.getByRole('option', { name: oldest.label, exact: true }).click();
+  await expect(page.getByRole('dialog', { name: `جزئیات ${oldest.label}` })).toBeVisible();
+  await expect.poll(() => selections.at(-1)).toEqual(['trend', oldest.key, null]);
+  await page.keyboard.press('Escape');
+  const statuses = page.getByRole('list', { name: 'مبلغ قراردادها بر اساس وضعیت' });
+  const cancelled = statuses.getByRole('button', { name: /لغوشده/ });
+  await expect(cancelled).toContainText('تومان');
+  await cancelled.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect.poll(() => selections.at(-1)).toEqual(['status', 'CANCELLED', '1']);
+  expect(selections).toEqual([
+    ['trend', newest.key, null], ['trend', oldest.key, null], ['status', 'CANCELLED', '1'],
+  ]);
 });
 
 test('an older preset save cannot clear input after a newer save completes', async ({ page }) => {
@@ -108,6 +205,12 @@ test('an older preset save cannot clear input after a newer save completes', asy
   await page.goto('/dashboard/sales/reports?view=export&period=today');
   const name = page.getByPlaceholder('نام پیش‌تنظیم');
   const save = page.getByRole('button', { name: 'ذخیره پیش‌تنظیم', exact: true });
+  for (const [label, option] of [['جهت', 'عمودی'], ['اندازه', 'A3']]) {
+    await page.getByRole('combobox', { name: label, exact: true }).click();
+    const options = page.getByRole('listbox', { name: label, exact: true });
+    await expect(options).toHaveCSS('backdrop-filter', /blur\(/);
+    await options.getByRole('option', { name: option, exact: true }).click();
+  }
   await name.fill('تنظیم یک');
   await save.click();
   await expect.poll(() => Boolean(releaseOlder)).toBe(true);
@@ -116,7 +219,10 @@ test('an older preset save cannot clear input after a newer save completes', asy
   await expect(name).toHaveValue('');
   await name.fill('تنظیم یک');
   releaseOlder!();
-  await expect(page.locator('option').filter({ hasText: 'تنظیم یک' })).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'انتخاب پیش‌تنظیم', exact: true }).click();
+  const choices = page.getByRole('listbox', { name: 'انتخاب پیش‌تنظیم', exact: true });
+  await expect(choices).toHaveCSS('backdrop-filter', /blur\(/);
+  await expect(choices.getByRole('option', { name: /تنظیم یک/ })).toHaveCount(1);
   await expect(name).toHaveValue('تنظیم یک');
 });
 

@@ -30,25 +30,29 @@ const backgroundAlpha = async (page: Page, selector: string) =>
     return channels.length === 4 ? channels[3] : 1;
   });
 
-test('HR sidebar and workspace dismiss layers never become opaque on hover', async ({ page }) => {
+test('HR opens the shared fullscreen menu and a transparent workspace dismiss layer', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 900 });
   await login(page);
   await page.goto('/dashboard/hr');
 
   await page.getByRole('button', { name: 'بازکردن منوی اصلی' }).click();
-  const sidebarBackdrop = '[data-dashboard-overlay]';
-  await expect(page.locator(sidebarBackdrop)).toBeVisible();
-  expect(await backgroundAlpha(page, sidebarBackdrop)).toBeLessThanOrEqual(0.5);
-  await page.locator(sidebarBackdrop).hover();
-  expect(await backgroundAlpha(page, sidebarBackdrop)).toBeLessThanOrEqual(0.5);
+  const sidebar = page.getByRole('dialog', { name: 'منابع انسانی' });
+  await expect.poll(() => sidebar.boundingBox()).toEqual({ x: 0, y: 0, width: 900, height: 900 });
+  await expect(page.locator('[data-dashboard-content]')).toHaveCSS('filter', /blur\(/);
 
-  const sidebar = page.locator('[data-dashboard-sidebar]');
-  await sidebar.locator('button[aria-haspopup="listbox"]').click();
+  await sidebar.getByRole('button', { name: 'تغییر فضای کاری' }).click();
   const workspaceBackdrop = 'button[aria-label="بستن فهرست فضاهای کاری"]';
   await expect(page.locator(workspaceBackdrop)).toBeVisible();
   expect(await backgroundAlpha(page, workspaceBackdrop)).toBe(0);
   await page.mouse.move(20, 450);
   expect(await backgroundAlpha(page, workspaceBackdrop)).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(sidebar.getByRole('listbox')).toHaveCount(0);
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByRole('button', { name: 'تغییر فضای کاری' }).click();
+  await sidebar.getByRole('listbox').getByRole('button', { name: /^فروش/ }).click();
+  await expect(page).toHaveURL(/\/dashboard\/sales$/);
+  await expect(page.locator('[data-dashboard-sidebar]')).toBeHidden();
 });
 
 test('HR landing preserves real data and produces the approved responsive theme artifacts', async ({ page }) => {
@@ -111,8 +115,7 @@ test('HR landing preserves real data and produces the approved responsive theme 
   await mobileSidebar.getByRole('button', { name: 'فعال‌کردن حالت تیره' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await mobileSidebar.getByRole('button', { name: 'بستن منوی اصلی' }).click();
-  await expect(mobileSidebar).toHaveClass(/translate-x-full/);
-  await expect(page.locator('[data-dashboard-overlay]')).toHaveCount(0);
+  await expect(mobileSidebar).toBeHidden();
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(screenshotDirectory, 'mobile-dark-390x844.png') });
 
@@ -175,7 +178,7 @@ test('limited HR landing is minimal, neumorphic, and shows only effective featur
   const closeMobileMenu = mobileSidebar.getByRole('button', { name: 'بستن منوی اصلی' });
   if (await closeMobileMenu.isVisible()) {
     await closeMobileMenu.click({ force: true });
-    await expect(mobileSidebar).toHaveClass(/translate-x-full/);
+    await expect(mobileSidebar).toBeHidden();
   }
   await assertNoHorizontalOverflow(page);
   await assertMinimumTargetSize(cards);

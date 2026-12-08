@@ -15,6 +15,94 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Prisma } from '@prisma/client';
 import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
+import { assessBoundAllocationPricingFreshness } from '../allocationPricingReadModel';
+import { normalizeStructuredNumeralsMiddleware } from '../../middleware/normalizeStructuredNumerals';
+
+async function finalizeAreaLoadingInBrowser(input: { base: string; loadingId: string; token: string }) {
+  const { chromium, expect } = await import('@playwright/test');
+  const frontend = 'http://127.0.0.1:3000';
+  const wizard = `/dashboard/logistics/loadings/new?draftId=${encodeURIComponent(input.loadingId)}`;
+  const loadingApi = `/api/logistics/loadings/${input.loadingId}`;
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const statuses = new Map<string, number>();
+  const messages: string[] = [];
+  let page: import('@playwright/test').Page | undefined;
+  const context = await browser.newContext({ locale: 'fa-IR', timezoneId: 'Asia/Tehran' });
+  try {
+    await context.addCookies([{ name: SESSION_COOKIE, value: input.token, url: frontend, httpOnly: true }]);
+    // Keep the installed frontend and pass its API requests to the existing isolated HTTP test.
+    // Responses come from the real routers and isolated database, including authorization.
+    await context.route(`${frontend}/api/**`, async route => {
+      const request = route.request();
+      const { pathname, search } = new URL(request.url());
+      const headers = await request.allHeaders();
+      const forwarded = Object.fromEntries(Object.entries(headers)
+        .filter(([name]) => name.startsWith('x-') || ['accept', 'content-type', 'idempotency-key'].includes(name)));
+      const response = await fetch(`${input.base}${pathname}${search}`, {
+        method: request.method(),
+        body: request.postData() ?? undefined,
+        headers: { ...forwarded, cookie: `${SESSION_COOKIE}=${input.token}` },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
+      });
+      statuses.set(pathname, response.status);
+      try {
+        await route.fulfill({ status: response.status, body: await response.text(),
+          contentType: response.headers.get('content-type') ?? undefined });
+      } catch (error) {
+        // Chrome may cancel an already-forwarded request while reloading or navigating.
+        if (!(error instanceof Error) || !error.message.includes('Route is already handled')) throw error;
+      }
+    });
+    page = await context.newPage();
+    page.on('pageerror', error => messages.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') messages.push(message.text()); });
+    page.setDefaultTimeout(10_000);
+    await page.goto(`${frontend}${wizard}`, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+    await page.getByRole('button', { name: 'خط راس', exact: true }).click();
+    const length = page.getByRole('textbox', { name: 'خط راس (متر)', exact: true });
+    await length.fill('۰٫۹۵');
+    await page.getByRole('textbox', { name: 'تعداد', exact: true }).fill('۲');
+    await page.getByRole('textbox', { name: 'اضافه (متر)', exact: true }).fill('۰٫۲');
+    await page.getByRole('textbox', { name: 'کسر (متر)', exact: true }).fill('۰٫۱');
+    await expect(page.getByText('عرض قراردادی ۱۵ سانتی‌متر', { exact: true })).toBeVisible();
+    const next = page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ });
+    const saved = page.waitForResponse(response => new URL(response.url()).pathname === `${loadingApi}/partner-draft`);
+    await next.click();
+    const savedResponse = await saved;
+    assert.equal(savedResponse.status(), 200);
+    assert.deepEqual(savedResponse.request().postDataJSON().allocations[0].lines[0].areaCalculation,
+      { khatRas: '0.95', pieceCount: '2', plus: '0.2', minus: '0.1' });
+    await expect(page.getByRole('heading', { name: 'بازبینی و نهایی‌سازی' })).toBeVisible();
+    await expect(page.getByRole('table').getByText(/۰[٫،.]۳(?:۰)? متر مربع/)).toBeVisible();
+    const reopened = page.waitForResponse(response => new URL(response.url()).pathname === loadingApi);
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 15_000 });
+    const reopenedData = (await (await reopened).json()).data;
+    assert.equal(reopenedData.allocations[0].reservationActive, true);
+    assert.deepEqual(reopenedData.allocations[0].lines[0].areaCalculation,
+      { khatRas: '0.95', pieceCount: '2', plus: '0.2', minus: '0.1' });
+    await expect(length).toHaveValue('0.95');
+    await expect(page.getByRole('textbox', { name: 'تعداد', exact: true })).toHaveValue('2');
+    await next.click();
+    await expect(page.getByRole('heading', { name: 'بازبینی و نهایی‌سازی' })).toBeVisible();
+    const finalized = page.waitForResponse(response => new URL(response.url()).pathname === `${loadingApi}/finalize`);
+    await page.getByRole('button', { name: 'نهایی‌سازی', exact: true }).click();
+    const response = await finalized;
+    const body = await response.json();
+    assert.equal(response.status(), 200, JSON.stringify(body));
+    await expect(page).toHaveURL(`${frontend}/dashboard/logistics/loadings/${input.loadingId}`);
+    await expect(page.getByText('نهایی‌شده', { exact: true }).first()).toBeVisible();
+    return { status: response.status(), body };
+  } catch (error) {
+    console.error('Browser API statuses:', Object.fromEntries(statuses));
+    console.error('Browser state:', page?.url(), (await page?.locator('body').innerText({ timeout: 1_000 }).catch(() => ''))?.slice(-1500));
+    console.error('Browser errors:', messages.slice(-12));
+    throw error;
+  } finally {
+    await context.unrouteAll({ behavior: 'ignoreErrors' });
+    await browser.close();
+  }
+}
 
 async function main() {
   const url = new URL(process.env.DATABASE_URL || '');
@@ -28,7 +116,22 @@ async function main() {
       createAuthoritativeSession(prisma, actorId, { ipAddress: '127.0.0.1', userAgent: 'isolated-334-finalization' }),
       createAuthoritativeSession(prisma, accountantId, { ipAddress: '127.0.0.1', userAgent: 'isolated-334-documents' }),
     ]);
+    const existingLoadingId = process.env.PARTNER_TEST_EXISTING_LOADING_ID;
+    const useBrowser = Boolean(existingLoadingId && process.env.PARTNER_TEST_AREA_BROWSER === '1');
     const app = express(); app.use(express.json());
+    if (useBrowser) {
+      const [auth, dashboard, permissions, recovery, notifications, duties] = await Promise.all([
+        import('../../routes/auth'), import('../../routes/dashboard'), import('../../routes/workspace-permissions'),
+        import('../../routes/system-recovery'), import('../../routes/notifications'), import('../../routes/hr-duties'),
+      ]);
+      app.use(normalizeStructuredNumeralsMiddleware);
+      app.use('/api/auth', auth.default);
+      app.use('/api/dashboard', dashboard.default);
+      app.use('/api/workspace-permissions', permissions.default);
+      app.use('/api/system-recovery', recovery.default);
+      app.use('/api/notifications', notifications.default);
+      app.use('/api/duties', duties.default);
+    }
     app.use('/api/logistics', logisticsRouter); app.use('/api/security', guardRouter); app.use('/api/accounting', accountingRouter);
     const server = app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server.once('listening', resolve));
@@ -74,16 +177,28 @@ async function main() {
         reason: 'ثبت بارگیری نهایی پرونده همکار با قیمت مصوب' };
       const control = await prisma.partnerOperationsControl.findUniqueOrThrow({ where: { id: 'partner-operations' } });
       if (!control.cohortId) throw new Error('Partner rollout cohort fixture is missing');
-      if (!repairFixture) await prisma.$transaction(async tx => {
+      if (!repairFixture && !existingLoadingId) await prisma.$transaction(async tx => {
         await tx.partnerOperationsControl.update({ where: { id: 'partner-operations' }, data: { operationalPaused: true } });
         await tx.partnerReleaseCohort.update({ where: { id: control.cohortId! }, data: {
           activationEnabled: false, operationalPaused: true,
         } });
       });
-      const created = await request('/loadings', 'POST', payload, logisticsSession.token, `${expected.caseId}-final-loading`);
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      const loadingId = created.body.data.loadingId;
-      const source = (await request(`/loadings/${loadingId}`)).body.data.source;
+      let loadingId = existingLoadingId;
+      if (!loadingId) {
+        const created = await request('/loadings', 'POST', payload, logisticsSession.token, `${expected.caseId}-final-loading`);
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        loadingId = created.body.data.loadingId;
+      }
+      assert.ok(loadingId);
+      const approvalOnlyInvoiceId = existingLoadingId && process.env.PARTNER_TEST_INVOICE_ID;
+      if (existingLoadingId) assert.ok(approvalOnlyInvoiceId, 'approval-only finalization requires the invoice fixture');
+      if (approvalOnlyInvoiceId) {
+        assert.equal(await prisma.accountingReceivable.count({ where: { invoiceRecordId: approvalOnlyInvoiceId } }), 0);
+        assert.equal(await prisma.partnerCaseEvent.count({ where: { caseId: expected.caseId, type: 'SABALAN_FINANCIAL_APPROVED' } }), 0);
+        assert.equal((await prisma.accountingDispatchContinuity.findUniqueOrThrow({ where: { id: 'company' } })).activatedAt, null);
+      }
+      const draft = (await request(`/loadings/${loadingId}`)).body.data;
+      const source = draft.source;
       const { driver, vehicle } = await createReadyPartnerLoadingDriver(prisma, actorId, {
         firstName: 'Final', lastName: 'Dispatch', nationalCode: '3340000001', phone: '09120003341',
         plate: '334-final', normalizedPlate: '334final', vehicleType: 'Final Partner dispatch',
@@ -96,19 +211,39 @@ async function main() {
         logisticsSession.token, `${expected.caseId}-final-available`)).status, 200);
       assert.equal((await request(`/canonical-driver-queue/${turnId}/reserve`, 'POST', { loadingId, expected,
         reason: 'رزرو راننده برای صدور بارنامه مشتری' }, logisticsSession.token, `${expected.caseId}-final-reserve`)).status, 200);
-      const allocated = await request(`/loadings/${loadingId}/canonical-allocations/${turnId}`, 'PUT', { expected,
-        reason: 'ثبت مقدار قطعی بارنامه مشتری', lines: [{ sourceKind: 'PARTNER_CASE',
-          productRowId: source.rows[0].productRowId, quantity: '0.250', unit: source.rows[0].unit }] },
-      logisticsSession.token, `${expected.caseId}-final-allocation`);
-      assert.equal(allocated.status, 200, JSON.stringify(allocated.body));
+      const row = source.rows[0];
+      if (approvalOnlyInvoiceId && !useBrowser) {
+        assert.equal(draft.areaWidthsMeters[row.productRowId], '0.15');
+        const areaCalculation = { khatRas: '0.95', pieceCount: '2', plus: '0.2', minus: '0.1' };
+        const saveArea = (quantity: string) => request(`/loadings/${loadingId}/partner-draft`, 'PUT', {
+          expected, notes: '', rowIds: [row.productRowId], allocations: [{ queueTurnId: turnId,
+            lines: [{ sourceKind: 'PARTNER_CASE', productRowId: row.productRowId, quantity, unit: row.unit, areaCalculation }] }],
+        });
+        const invalidArea = await saveArea('0.31');
+        assert.equal(invalidArea.status, 400, JSON.stringify(invalidArea.body));
+        const allocated = await saveArea('0.3');
+        assert.equal(allocated.status, 200, JSON.stringify(allocated.body));
+        const reopened = await request(`/loadings/${loadingId}`);
+        assert.deepEqual(reopened.body.data.allocations[0].lines[0].areaCalculation, areaCalculation);
+      } else if (!useBrowser) {
+        const allocated = await request(`/loadings/${loadingId}/canonical-allocations/${turnId}`, 'PUT', { expected,
+          reason: 'ثبت مقدار قطعی بارنامه مشتری', lines: [{ sourceKind: 'PARTNER_CASE',
+            productRowId: row.productRowId, quantity: '0.250', unit: row.unit }] },
+        logisticsSession.token, `${expected.caseId}-final-allocation`);
+        assert.equal(allocated.status, 200, JSON.stringify(allocated.body));
+      }
       const finalize = () => request(`/loadings/${loadingId}/finalize`, 'POST', { expected,
         reason: 'نهایی‌سازی بارگیری با شواهد مالی رسمی' }, logisticsSession.token, `${expected.caseId}-finalize`);
-      const finalized = await finalize();
+      const finalized = useBrowser
+        ? await finalizeAreaLoadingInBrowser({ base, loadingId, token: logisticsSession.token })
+        : await finalize();
       assert.equal(finalized.status, 200, JSON.stringify(finalized.body));
-      const finalizedAgain = await finalize();
-      assert.equal(finalizedAgain.status, 200, JSON.stringify(finalizedAgain.body));
-      assert.equal(finalizedAgain.body.data.id, finalized.body.data.id, 'authorized replay returns the same allocation batch');
-      if (!repairFixture) assert.equal((await prisma.partnerOperationsControl.findUniqueOrThrow({ where: { id: 'partner-operations' } })).operationalPaused,
+      if (!useBrowser) {
+        const finalizedAgain = await finalize();
+        assert.equal(finalizedAgain.status, 200, JSON.stringify(finalizedAgain.body));
+        assert.equal(finalizedAgain.body.data.id, finalized.body.data.id, 'authorized replay returns the same allocation batch');
+      }
+      if (!repairFixture && !existingLoadingId) assert.equal((await prisma.partnerOperationsControl.findUniqueOrThrow({ where: { id: 'partner-operations' } })).operationalPaused,
         true, 'committed loading create, reserve, allocate, and finalize must survive the emergency pause');
       const revisionId = finalized.body.data.revisions[0].id;
       const candidateId = finalized.body.data.revisions[0].candidate.id;
@@ -118,6 +253,18 @@ async function main() {
       assert.equal(revision.lines.every(line => line.sourceContractId === null && line.sourceContractItemId === null), true);
       assert.equal(revision.pricingReferences.length, 0, 'Partner pricing must not manufacture ordinary pricing references');
       assert.equal(revision.partnerPricing?.events.length, 1);
+      if (approvalOnlyInvoiceId) {
+        const reloaded = await request(`/loadings/${loadingId}`);
+        assert.equal(reloaded.status, 200, JSON.stringify(reloaded.body));
+        assert.equal(reloaded.body.data.status, 'FINALIZED');
+        assert.equal(revision.lines[0].unit, 'squareMeter');
+        assert.equal(revision.lines[0].quantity.toFixed(), '0.3');
+        assert.equal(revision.partnerPricing?.sourceFinancialRecordId, approvalOnlyInvoiceId);
+        assert.equal(await prisma.accountingReceivable.count({ where: { invoiceRecordId: approvalOnlyInvoiceId } }), 0);
+        assert.equal((await prisma.$transaction(tx => assessBoundAllocationPricingFreshness(tx, revisionId))).status, 'CURRENT');
+        if (useBrowser) console.log('Browser saved and restored area inputs, finalized 0.3 square meters, and created no receivable.');
+        return;
+      }
       if (repairFixture) return;
       const workspacePermissionBeforeRaces = await prisma.workspacePermission.findUnique({ where: { userId_workspace: {
         userId: accountantId, workspace: 'accounting',

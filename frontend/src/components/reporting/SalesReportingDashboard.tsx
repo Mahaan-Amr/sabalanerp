@@ -223,6 +223,9 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
     : ['contracts', 'export'].includes(activeTab) ? 'metadata' : activeTab;
   const requestKey = JSON.stringify([mode, filters, mode === 'sales' ? section : null]);
   const report = received?.key === requestKey ? received.report : null;
+  const displayedFilters = useMemo<ReportFilters>(() => report?.period?.to
+    ? { ...filters, ...(report.period.from && { from: report.period.from }), to: report.period.to }
+    : filters, [filters, report]);
   const permissions = received?.report.permissions;
   const load = useCallback(async () => {
     if (!filtersReady) return;
@@ -312,7 +315,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
     setExporting(true);
     setExportFeedback(null);
     try {
-      const response = kind === 'xlsx' ? await salesReportsAPI.downloadExcel(filters, config) : await salesReportsAPI.downloadPdf(filters, config);
+      const response = kind === 'xlsx' ? await salesReportsAPI.downloadExcel(displayedFilters, config) : await salesReportsAPI.downloadPdf(displayedFilters, config);
       downloadBlob(response.data, kind === 'xlsx' ? 'sales-report.xlsx' : 'sales-report.pdf', kind === 'print');
       if (kind !== 'print') setExportFeedback({ kind: 'success', title: 'دانلود فایل شروع شد.' });
     } catch (error) {
@@ -430,7 +433,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
         </div>}
 
         {activeTab === 'contracts' && <Panel title="قراردادها">{mode === 'sales'
-          ? <PagedReportRows salesReportsAPI={salesReportsAPI} key={requestKey} filters={filters} selection={allContracts}>{contractTable}</PagedReportRows>
+          ? <PagedReportRows salesReportsAPI={salesReportsAPI} key={requestKey} filters={displayedFilters} selection={allContracts}>{contractTable}</PagedReportRows>
           : contractTable(report.contracts)}</Panel>}
 
         {activeTab === 'customers' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]"><Panel title="مشتریان بر اساس فروش قطعی"><RtlHorizontalBarChart data={report.customers.slice(0, 15).map((row: any) => ({ ...row, label: row.name }))} onSelect={(row) => openRows(`مشتری: ${row.name}`, `قراردادهای مجاز مرتبط با مشتری ${row.name}`, { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} /></Panel><Panel title="جزئیات مشتریان"><Table rows={report.customers} onRow={(row) => openRows(`مشتری: ${row.name}`, 'جزئیات قراردادهای مجاز این مشتری', { kind: 'customer', key: row.id }, () => report.contracts.filter((contract: any) => contract.customerId === row.id))} columns={[{ key: 'name', label: 'مشتری' }, { key: 'value', label: 'فروش قطعی', render: (row) => money(row.value) }, { key: 'contracts', label: 'قرارداد', render: (row) => count(row.contracts) }]} /></Panel></div>}
@@ -450,7 +453,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
       title={activeDrilldown.title} presentation="modal" size="wide">
       {activeDrilldown.description && <p className="mb-3 text-sm text-[var(--sds-text-secondary)]">{activeDrilldown.description}</p>}
       {activeDrilldown.rows ? <ContractDrilldownRows rows={activeDrilldown.rows} /> :
-        <PagedReportRows salesReportsAPI={salesReportsAPI} key={JSON.stringify(activeDrilldown.selection)} filters={filters} selection={activeDrilldown.selection}>
+        <PagedReportRows salesReportsAPI={salesReportsAPI} key={JSON.stringify(activeDrilldown.selection)} filters={displayedFilters} selection={activeDrilldown.selection}>
           {(rows) => activeDrilldown.accounting ? <AccountingDrilldownRows rows={rows} />
             : <ContractDrilldownRows rows={rows} showTrendEvents={activeDrilldown.selection.kind === 'trend'} />}
         </PagedReportRows>}

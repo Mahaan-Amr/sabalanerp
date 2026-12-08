@@ -97,6 +97,22 @@ test('sales summary and full-report trend evidence preserve effective-date amoun
   assert.equal(nowruzReport.period.from, '2026-01-31T20:30:00.000Z');
   const fullNowruz = await buildSalesReport(access, nowruzQuery);
   assert.deepEqual(fullNowruz.contracts.find(row => row.id === 'realized')?.trendKeys, ['1405-01']);
+  const metadata = await buildSalesReportSummary(access, { period: 'today' }, 'metadata');
+  assert.deepEqual(metadata.period, { from: '2026-04-11T20:30:00.000Z', to: '2026-04-12T20:29:59.999Z' });
+  const allMetadata = await buildSalesReportSummary(access, { period: 'all' }, 'metadata');
+  assert.deepEqual(allMetadata.period, { to: '2026-04-12T20:29:59.999Z' });
+  const dailyQuery = { from: '2026-03-20', to: '2026-03-21' };
+  const daily = await buildSalesReport(access, dailyQuery);
+  assert.deepEqual(daily.trend.map(row => row.key), ['tehran:2026-03-21', 'tehran:2026-03-20']);
+  assert.deepEqual(daily.contracts.find(row => row.id === 'realized')?.trendKeys, ['tehran:2026-03-21']);
+  const pinned = { period: 'all', from: daily.period.from, to: daily.period.to };
+  const later = await buildSalesReport(access, pinned);
+  assert.equal(later.period.from, daily.period.from);
+  assert.equal(later.period.to, daily.period.to);
+  assert.equal(later.period.previousLabel, undefined);
+  const allThroughDay = await buildSalesReport(access, { period: 'all', to: daily.period.to });
+  assert.equal(allThroughDay.period.to, daily.period.to);
+  assert.ok(allThroughDay.period.from < daily.period.from);
   contracts[0].reportingEvents[0].effectiveAt = effectiveAt;
 
   const personalAccess = { ...access, userId: 'seller', canManage: false, canCompany: false };

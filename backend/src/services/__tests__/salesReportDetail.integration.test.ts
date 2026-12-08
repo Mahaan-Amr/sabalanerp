@@ -52,6 +52,17 @@ test('sales detail counts the authorized population and reads one page at 4,096 
       assert.deepEqual([row.total, row.page, row.rows[0].id], [1, 1, contractId]);
       assert.deepEqual('trendEvents' in row.rows[0] && row.rows[0].trendEvents?.map(e => e.amount), [amount]);
     }
+    for (const [key, amounts] of [
+      ['2026-03-20', [-2, 10]], ['tehran:2026-03-20', [-2]], ['tehran:2026-03-21', [10]],
+    ] as const) {
+      const result = await buildSalesReportPage(access, query, { kind: 'trend', key }, { page: 1, pageSize: 1 }, tx);
+      const row = result.rows[0];
+      assert.deepEqual('trendEvents' in row && row.trendEvents?.map(e => e.amount).sort((a, b) => a - b), amounts);
+    }
+    const firstLocalDay = { from: '2026-03-20', to: '2026-03-20' };
+    const clipped = await buildSalesReportPage(access, firstLocalDay, { kind: 'trend', key: '2026-03-20' },
+      { page: 1, pageSize: 1 }, tx);
+    assert.deepEqual('trendEvents' in clipped.rows[0] && clipped.rows[0].trendEvents?.map(e => e.amount), [-2]);
     const retainedMonth = await buildSalesReportPage(access, trendQuery, { kind: 'trend', key: '2026-03' }, { page: 1, pageSize: 1 }, tx);
     assert.deepEqual([retainedMonth.total, retainedMonth.rows[0]?.id], [1, contractId]);
     const foreign = { ...access, departmentId: id + '-other', userId: id + '-other', canManage: false };

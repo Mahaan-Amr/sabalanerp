@@ -131,7 +131,7 @@ export const resolveSalesReportPeriod = (query: SalesReportQuery, now = new Date
   let to = requestedTo || endDay(now);
   if (!requestedFrom || !requestedTo) {
     switch (String(query.period || 'month')) {
-      case 'all': from = startDay(now); break;
+      case 'all': from = startDay(requestedTo || now); break;
       case 'today': from = startDay(now); break;
       case 'yesterday': from = tehranDayBoundary(new Date(civilDay(now).getTime() - DAY)); to = endDay(from); break;
       case 'week': from = tehranDayBoundary(new Date(civilDay(now).getTime() - 6 * DAY)); break;
@@ -374,7 +374,7 @@ export const buildSalesPipelineHeadline = ({
 };
 
 const bucketKey = (date: Date, monthly: boolean) => {
-  if (!monthly) return tehranCivilDateKey(date);
+  if (!monthly) return `tehran:${tehranCivilDateKey(date)}`;
   const { year, month } = persianParts(date);
   return `${year}-${String(month).padStart(2, '0')}`;
 };
@@ -551,8 +551,8 @@ const readSalesReport = async (access: SalesReportAccess, query: SalesReportQuer
         sellerId: entry.sellerId })) }];
   })];
 
-  if (allTime) {
-    period = resolveAllTimeSalesReportPeriod(contracts);
+  if (allTime && !(parseDate(query.from) && parseDate(query.to))) {
+    period = resolveAllTimeSalesReportPeriod(contracts, period.to);
   }
 
   const metricContracts = scope.sellerId
@@ -943,7 +943,15 @@ export const buildSalesReport = async (access: SalesReportAccess, query: SalesRe
   (await readSalesReport(access, query, 'full')).report!;
 
 export const buildSalesReportSummary = async (access: SalesReportAccess, query: SalesReportQuery, section: SalesReportSection) => {
-  if (section === 'metadata') return buildReportMetadata(await validateSalesReportScope(access, query));
+  if (section === 'metadata') {
+    const metadata = buildReportMetadata(await validateSalesReportScope(access, query));
+    const bounds = resolveSalesReportPeriod(query, new Date(metadata.generatedAt));
+    // All-history metadata can freeze the end without loading the earliest authorized contract.
+    return { ...metadata, period: {
+      ...((query.period !== 'all' || parseDate(query.from)) && { from: bounds.from.toISOString() }),
+      to: bounds.to.toISOString(),
+    } };
+  }
   const report = (await readSalesReport(access, query, section)).report!;
   const { generatedAt, generatedAtLabel, currency, permissions, scope, period } = report;
   const base = { generatedAt, generatedAtLabel, currency, permissions, scope, period };
@@ -998,7 +1006,15 @@ async function legacyDetailFacts(db: Prisma.TransactionClient, where: Prisma.Sal
 
 function trendSelectionRange(period: ReturnType<typeof resolveSalesReportPeriod>, key: string) {
   const monthly = (period.to.getTime() - period.from.getTime()) / DAY > 62;
-  if (!(monthly ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(key)) return null;
+  if (!monthly && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
+    // Older daily chart links use UTC dates.
+    const start = new Date(key + 'T00:00:00Z');
+    if (!Number.isFinite(start.getTime()) || !start.toISOString().startsWith(key)) return null;
+    const from = Math.max(start.getTime(), period.from.getTime());
+    const end = Math.min(start.getTime() + DAY, period.to.getTime() + 1);
+    return from < end ? { from: new Date(from), to: new Date(end - 1) } : null;
+  }
+  if (!(monthly ? /^\d{4}-\d{2}$/ : /^tehran:\d{4}-\d{2}-\d{2}$/).test(key)) return null;
   // Both key formats sort chronologically. Find their clipped UTC interval
   // without scanning days between the beginning of history and this bucket.
   const boundary = (after: boolean) => {
@@ -1042,9 +1058,9 @@ export const buildSalesReportPage = async (access: SalesReportAccess, query: Sal
     const candidateWhere = query.period === 'all' ? authorized : { AND: [authorized, legacyDetailFilter(drilldown)] };
     const facts = await legacyDetailFacts(db, candidateWhere, capturedAt);
     let period = resolveSalesReportPeriod(query, new Date(capturedAt));
-    if (query.period === 'all') {
+    if (query.period === 'all' && !(parseDate(query.from) && parseDate(query.to))) {
       const first = await earliestDetailDate(db, access, scope, facts);
-      period = resolveAllTimeSalesReportPeriod(first ? [{ createdAt: first }] : [], new Date(capturedAt));
+      period = resolveAllTimeSalesReportPeriod(first ? [{ createdAt: first }] : [], period.to);
     }
     const trend = drilldown.kind === 'trend' ? trendSelectionRange(period, drilldown.key) : null;
     const { matches, ...pagination } = await selectSalesDetailPage(db, access, scope, facts, period, trend, drilldown, page.page, page.pageSize);

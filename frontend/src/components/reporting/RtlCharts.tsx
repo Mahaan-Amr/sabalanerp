@@ -1,7 +1,7 @@
 'use client';
 import React from 'react';
 import {
-  Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer,
+  Bar, BarChart, CartesianGrid, Dot, Line, LineChart, ResponsiveContainer,
   Tooltip, XAxis, YAxis
 } from 'recharts';
 
@@ -34,6 +34,10 @@ export function RtlTrendChart({ data, onSelect, valueAxisSide = 'right' }: {
   onSelect?: (row: any) => void;
   valueAxisSide?: 'left' | 'right';
 }) {
+  const trendDot = (radius: number) => function TrendDot({ cx, cy, fill, stroke, strokeWidth, payload }: any) {
+    return <Dot className="recharts-line-dot" cx={cx} cy={cy} r={radius} fill={fill} stroke={stroke} strokeWidth={strokeWidth}
+      data-trend-key={payload.key} />;
+  };
   return (
     <div dir="rtl" className="min-w-0 w-full overflow-hidden" role="img" aria-label="روند زمانی؛ قدیمی‌ترین بازه در سمت راست و جدیدترین بازه در سمت چپ است">
       <SeriesLegend items={[
@@ -43,7 +47,13 @@ export function RtlTrendChart({ data, onSelect, valueAxisSide = 'right' }: {
       ]} />
       <div className="h-[300px] min-w-0 w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 8, right: 12, left: 16, bottom: 28 }} onClick={({ activeTooltipIndex }) => {
+          <LineChart data={data} margin={{ top: 8, right: 12, left: 16, bottom: 28 }} onClick={({ activeTooltipIndex }, event) => {
+            const key = event.target instanceof Element ? event.target.getAttribute('data-trend-key') : null;
+            if (key != null) {
+              const selected = data.find(row => row.key === key);
+              if (selected) onSelect?.(selected);
+              return;
+            }
             if (activeTooltipIndex == null) return;
             const row = data[Number(activeTooltipIndex)];
             if (row) onSelect?.(row);
@@ -52,9 +62,9 @@ export function RtlTrendChart({ data, onSelect, valueAxisSide = 'right' }: {
           <XAxis dataKey="label" tick={{ fontSize: 10, fill: 'var(--sds-text-secondary)' }} interval={chartTickInterval(data.length, 3)} minTickGap={36} tickMargin={10} height={50} />
           <YAxis orientation={valueAxisSide} tickFormatter={faNumber} tick={{ fontSize: 10, fill: 'var(--sds-text-secondary)', textAnchor: valueAxisSide === 'left' ? 'start' : undefined }} tickMargin={8} width={92} />
           <Tooltip contentStyle={tooltipStyle} labelStyle={{ textAlign: 'right', fontWeight: 800 }} formatter={(value: any, name: any) => [faNumber(value), name]} />
-          <Line type="monotone" dataKey="net" name="فروش قطعی خالص" stroke="var(--sds-accent)" strokeWidth={3} dot={{ r: 3 }} activeDot={{ r: 6, cursor: 'pointer' }} />
-          <Line type="monotone" dataKey="pipeline" name="پایپ‌لاین" stroke="var(--sds-warning)" strokeWidth={2} strokeDasharray="7 5" dot={{ r: 2 }} />
-          <Line type="monotone" dataKey="adjustments" name="تعدیلات" stroke="var(--sds-purple)" strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="net" name="فروش قطعی خالص" stroke="var(--sds-accent)" strokeWidth={3} dot={trendDot(3)} activeDot={trendDot(6)} />
+          <Line type="monotone" dataKey="pipeline" name="پایپ‌لاین" stroke="var(--sds-warning)" strokeWidth={2} strokeDasharray="7 5" dot={trendDot(2)} activeDot={trendDot(4)} />
+          <Line type="monotone" dataKey="adjustments" name="تعدیلات" stroke="var(--sds-purple)" strokeWidth={2} dot={false} activeDot={trendDot(4)} />
           </LineChart>
         </ResponsiveContainer>
       </div>

@@ -1399,6 +1399,11 @@ export const createSalesReportsAPI = (api: RequestClient) => ({
   getOverview: (params?: any) => api.get('/sales/reports/overview', { params }),
   getSummary: (params: Record<string, string>, signal?: AbortSignal) => api.get('/sales/reports/summary', { params, signal }),
   getDetails: (params: Record<string, string | number>, signal?: AbortSignal) => api.get('/sales/reports/details', { params, signal }),
+  getProductPriceOptions: (params: Record<string, string>, signal?: AbortSignal) =>
+    api.get('/sales/reports/product-price-history/products', { params, signal }),
+  getProductPriceHistory: (params: Record<string, string | number>, signal?: AbortSignal) =>
+    api.get('/sales/reports/product-price-history', { params, signal }),
+
   getSellers: (params?: any, signal?: AbortSignal) => api.get('/sales/reports/sellers', { params, signal }),
   getPresets: (signal?: AbortSignal) => api.get('/sales/reports/presets', { signal }),
   createPreset: (data: any) => api.post('/sales/reports/presets', data),

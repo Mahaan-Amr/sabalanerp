@@ -10,7 +10,7 @@ export const LEGACY_DETAIL_BATCH_SIZE = 16;
 // This predicate mirrors buildSalesReportContractWhere, including the personal
 // cross-department assignment exception for ordinary contracts.
 const owner = (id: string) => Prisma.sql`(c."responsibleSellerId" = ${id} OR c."realizedSellerId" = ${id} OR c."createdBy" = ${id})`;
-const scopedContracts = (access: SalesReportAccess, scope: Scope, includeHistorical = false) => {
+export const salesReportContractPopulation = (access: SalesReportAccess, scope: Scope, includeHistorical = false) => {
   const dept = scope.departmentId ? Prisma.sql`c."departmentId" = ${scope.departmentId}` : Prisma.sql`TRUE`;
   const department = access.canManage ? dept : Prisma.sql`(${dept} AND ${owner(access.userId)})`;
   const personal = !access.canCompany && scope.departmentId && (!access.canManage || scope.sellerId === access.userId);
@@ -21,12 +21,15 @@ const scopedContracts = (access: SalesReportAccess, scope: Scope, includeHistori
       (c."partnerKind" IS DISTINCT FROM 'PARTNER_CUSTOMER'
        OR (c."commercialFlowVersion" = 2 AND c."realizedAt" IS NOT NULL)
        ${includeHistorical ? Prisma.sql`OR ${historical}` : Prisma.empty})
-  ), events AS NOT MATERIALIZED (
+  )`;
+};
+
+const scopedContracts = (access: SalesReportAccess, scope: Scope, includeHistorical = false) => Prisma.sql`
+  ${salesReportContractPopulation(access, scope, includeHistorical)}, events AS NOT MATERIALIZED (
     SELECT e."contractId", e."effectiveAt", e."sellerId" FROM sales_reporting_events e
     JOIN population p ON p.id = e."contractId"
     WHERE p."partnerKind" IS DISTINCT FROM 'PARTNER_CUSTOMER' OR p."commercialFlowVersion" = 2
   )`;
-};
 
 export async function earliestDetailDate(db: Prisma.TransactionClient, access: SalesReportAccess, scope: Scope) {
   const [row] = await db.$queryRaw<{ first: Date | null }[]>`WITH ${scopedContracts(access, scope)}

@@ -83,6 +83,8 @@ test('price history keeps actual saved line rates across the whole authorized re
     await seed('non-area', '800', { type: 'prepared' });
     await seed('wrong-product', '800', { catalogProductId: sellerId });
     const first = await readSalesProductPriceHistory(access, { ...filter, sellerId }, { page: 1, pageSize: 1 }, tx);
+    assert.doesNotThrow(() => JSON.stringify(first));
+    assert.equal(first.page, 1);
     assert.deepEqual(first.distribution, [
       { minRate: '0', maxRate: '0', count: 1 }, { minRate: '800', maxRate: '800', count: 3 },
     ]);

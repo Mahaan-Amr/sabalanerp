@@ -142,7 +142,7 @@ test('a Sales manager assigns the customer cash collection template to a custom 
       await goal.getByRole('button', {name: 'ثبت هدف‌ها'}).click();
       await expect(goal).toHaveCount(0);
       const saved = managerPage.getByRole('group', {name: indicatorLabel + ' · ' + sellerName, exact: true});
-      await expect(saved.getByText('۵,۰۰۰ تومان', {exact: true}).first()).toBeVisible();
+      await expect(saved.getByText('۵٬۰۰۰ تومان', {exact: true}).first()).toBeVisible();
       await expect(saved.getByText('۰ تومان', {exact: true})).toBeVisible();
     });
   } finally { await context.close(); }

@@ -190,7 +190,7 @@ export async function readSalesProductPriceHistory(access: SalesReportAccess, qu
       SELECT * FROM matches ORDER BY sold_at DESC, contract_id, id
       OFFSET (SELECT (current_page::bigint - 1) * ${pageSize} FROM pagination) LIMIT ${pageSize}
     )
-    SELECT total, grouped, current_page AS page, last_page AS "totalPages",
+    SELECT total, grouped, current_page::int AS page, last_page AS "totalPages",
       coalesce((SELECT jsonb_agg(jsonb_build_object('minRate', trim_scale(lo)::text,
         'maxRate', trim_scale(hi)::text, 'count', line_count) ORDER BY lo) FROM bands), '[]'::jsonb) AS distribution,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', d.id, 'contractId', d.contract_id,

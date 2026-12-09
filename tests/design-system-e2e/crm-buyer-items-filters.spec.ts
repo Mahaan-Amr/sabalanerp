@@ -3,6 +3,43 @@ import { assertNoHorizontalOverflow, loginAsAdmin } from './support/design-syste
 
 test.use({ hasTouch: true });
 
+test('buyer item cards and desktop rows show each contract project, requested width and Sales link', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginAsAdmin(page);
+  const rows = [
+    { contractId: 'ordinary-contract', number: '101', projectName: 'پروژه اول', requestedWidthMeters: '0.07' },
+    { contractId: 'partner-customer-contract', number: '102', projectName: 'پروژه دوم', requestedWidthMeters: '0.25' },
+  ].map(({ contractId, number, projectName, requestedWidthMeters }) => ({
+    id: contractId, name: 'سنگ یکسان', productKey: 'same-stone',
+    contract: { id: contractId, number, projectName, date: '2026-11-01', status: 'SIGNED', isInactive: false },
+    requestedWidthMeters, squareMeters: '1', linearMeters: null, pieceCount: null, mandatory: false,
+    baseRatePerSquareMeterToman: null, totalToman: null, beforeToman: null, afterToman: null, mandatoryPercentage: null,
+  }));
+  await page.route('**/api/crm/customers/buyer-items-test/buyer-items', route =>
+    route.fulfill({ json: { success: true, data: { customerName: 'مشتری آزمایشی', rows } } }));
+  await page.goto('/dashboard/crm/customers/buyer-items-test/buyer-items');
+
+  const links = page.getByRole('link', { name: 'مشاهده قرارداد', exact: true });
+  await expect(links).toHaveCount(2);
+  await expect(page.getByText('عرض درخواستی (سانتی‌متر)', { exact: true }).filter({ visible: true })).toHaveCount(2);
+  await expect(page.getByText('پروژه اول', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText('۷', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(links.nth(1)).toHaveAttribute('href', '/dashboard/sales/contracts/partner-customer-contract');
+  await assertNoHorizontalOverflow(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const ordinary = page.getByRole('row').filter({ hasText: 'پروژه اول' });
+  const partner = page.getByRole('row').filter({ hasText: 'پروژه دوم' });
+  await expect(ordinary.getByText('۷', { exact: true })).toBeVisible();
+  await expect(ordinary.getByRole('link', { name: 'مشاهده قرارداد' })).toHaveAttribute('href', '/dashboard/sales/contracts/ordinary-contract');
+  await expect(partner.getByText('۲۵', { exact: true })).toBeVisible();
+  await expect(partner.getByRole('link', { name: 'مشاهده قرارداد' })).toHaveAttribute('href', '/dashboard/sales/contracts/partner-customer-contract');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await links.nth(1).click();
+  await expect(page).toHaveURL(/\/dashboard\/sales\/contracts\/partner-customer-contract$/);
+});
+
 test('buyer-items counts stay in one row and the advanced price thumbs can be dragged on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await loginAsAdmin(page);

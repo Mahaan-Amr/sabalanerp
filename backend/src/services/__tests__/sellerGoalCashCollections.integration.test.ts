@@ -6,6 +6,7 @@ import { evidenceRange } from '../sellerGoals/inputs';
 import type { AccountingPaymentStatus, Prisma } from '@prisma/client';
 import { allocateCustomerReceiptPrisma, confirmBankMatchPrisma, importBankStatementLinePrisma,
   proposeBankMatchesPrisma, recordCustomerReceiptPrisma, reverseCustomerAllocationPrisma } from '../accountingCustomerTreasuryPrisma';
+import { hashAccountingEvidence } from '../accountingLedgerFoundation';
 import { recordCustomerAccountOperation } from '../accountingCustomerWorkspace';
 import { inFixture, mixedReceipt, partnerReceiptFixture, url } from './sellerCommitmentReceiptFixture';
 
@@ -35,10 +36,11 @@ test('cash collection ranges select receipt and split bank clearance dates indep
       [3, secondClearance, '30000000000', '20000000000'],
     ] as const) {
       const evidence = {kind: 'CHECK_SETTLE', receiptId: cheque.id, amountRials, unpaidRials, reference: 'BANK-' + sequence};
-      const voucher = await post('CHECK_INSTRUMENT', check.id, BigInt(amountRials), evidence, occurredAt, sequence);
+      const postedEvidence = {...evidence, assetLedgerId: f.checks.id};
+      const voucher = await post('CHECK_INSTRUMENT', check.id, BigInt(amountRials), postedEvidence, occurredAt, sequence);
       await tx.accountingCheckInstrumentEvent.create({data: {checkInstrumentId: check.id, sequence,
         eventType: sequence === 2 ? 'PARTIAL_BANK_OUTCOME' : 'PARTIAL_SETTLED', occurredAt, actorId: f.actor.id,
-        ledgerVoucherId: voucher.id, evidence, evidenceHash: voucher.source.hash}});
+        ledgerVoucherId: voucher.id, evidence: postedEvidence, evidenceHash: hashAccountingEvidence(evidence)}});
     }
     await tx.accountingCheckInstrument.update({where: {id: check.id}, data: {
       status: 'PARTIAL_SETTLED', clearedRials: '50000000000', unpaidRials: '20000000000',
@@ -224,10 +226,11 @@ test('share ownership must be provable on each partial clearance and payout date
     await allocate(cheque.id, 35000000000n, 35000000000n);
     for (const [sequence, occurredAt, amountRials] of [[2, firstClearance, '20000000000'], [3, secondClearance, '50000000000']] as const) {
       const evidence = {kind: 'CHECK_SETTLE', receiptId: cheque.id, amountRials, unpaidRials: '0'};
-      const voucher = await post('CHECK_INSTRUMENT', check.id, BigInt(amountRials), evidence, occurredAt, sequence);
+      const postedEvidence = {...evidence, assetLedgerId: f.checks.id};
+      const voucher = await post('CHECK_INSTRUMENT', check.id, BigInt(amountRials), postedEvidence, occurredAt, sequence);
       await tx.accountingCheckInstrumentEvent.create({data: {checkInstrumentId: check.id, sequence,
         eventType: sequence === 2 ? 'PARTIAL_BANK_OUTCOME' : 'CLEARED', occurredAt, actorId: f.actor.id,
-        ledgerVoucherId: voucher.id, evidence, evidenceHash: voucher.source.hash}});
+        ledgerVoucherId: voucher.id, evidence: postedEvidence, evidenceHash: hashAccountingEvidence(evidence)}});
     }
     const payoutDate = new Date('2026-10-21T10:00:00Z');
     const bank = await tx.accountingTreasuryTransaction.findFirstOrThrow({where: {profileId: profile.id, componentKind: 'BANK'}});

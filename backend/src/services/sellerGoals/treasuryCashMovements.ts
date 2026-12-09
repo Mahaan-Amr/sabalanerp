@@ -97,7 +97,7 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
       JOIN accounting_ledger_vouchers outcome ON outcome.id = event."ledgerVoucherId" AND outcome.status = 'POSTED'
         AND outcome."sourceType" = 'CHECK_INSTRUMENT' AND outcome."sourceId" = receipt."instrumentId"
         AND outcome."sourceVersion" = event.sequence AND outcome."sourcePayload" = event.evidence
-        AND outcome."sourceHash" = event."evidenceHash" AND outcome."documentDate" = event."occurredAt"
+        AND outcome."documentDate" = event."occurredAt"
       WHERE event."occurredAt" >= receipt."occurredAt" AND event."occurredAt" < ${month.end}
     ), cash_receipts AS (
       SELECT receipt.id, receipt.id AS evidence_id, receipt."occurredAt" AS at, receipt."amountRials" + correction.delta AS amount,

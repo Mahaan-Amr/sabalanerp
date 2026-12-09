@@ -252,7 +252,7 @@ export default function CustomersPage() {
       label: 'جستجو',
       type: 'search',
       value: filters.search,
-      placeholder: 'جستجو بر اساس نام، شماره تماس یا شرکت...',
+      placeholder: 'نام مشتری، شماره تماس، شرکت، نام یا نشانی پروژه',
       onChange: handleSearch,
     },
     {

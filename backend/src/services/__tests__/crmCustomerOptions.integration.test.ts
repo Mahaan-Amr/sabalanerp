@@ -11,7 +11,7 @@ if (database.hostname !== '127.0.0.1' || database.port !== '55432' || database.p
   throw new Error('Existing sabalanerp-local database required');
 }
 
-test('customer options search the full authorized population and return a bounded projection', async (context) => {
+test('CRM directory and customer options search the full authorized population', async (context) => {
   const marker = randomUUID();
   const userIds: string[] = [];
   const app = express();
@@ -44,11 +44,16 @@ test('customer options search the full authorized population and return a bounde
     const old = await prisma.crmCustomer.create({ data: {
       firstName: 'كيان', lastName: 'نيكي', companyName: marker, ownerUserId: seller.userId,
       createdAt: new Date(0), nationalCode: '1112223334',
-      projectAddresses: { create: { address: 'نشانی کامل پروژه' } },
+      projectAddresses: { create: [
+        { address: 'نشانی کامل پروژه' },
+        { projectName: 'مجتمع سپيدار', address: 'بلوار كانون' },
+        { projectName: 'پروژه بایگانی', address: 'کوچه قدیمی', isActive: false },
+      ] },
       phoneNumbers: { create: { number: '09123456987', type: 'mobile', isPrimary: true } },
     } });
     const hidden = await prisma.crmCustomer.create({ data: {
       firstName: old.firstName, lastName: old.lastName, companyName: marker, ownerUserId: outsider.userId,
+      projectAddresses: { create: { projectName: 'مجتمع سپيدار', address: 'بلوار كانون' } },
       phoneNumbers: { create: { number: '09123456987', type: 'mobile', isPrimary: true } },
     } });
     await prisma.crmCustomer.createMany({ data: Array.from({ length: 105 }, (_, index) => ({
@@ -99,9 +104,36 @@ test('customer options search the full authorized population and return a bounde
     };
     assert.equal(directoryBody.pagination.total, 1);
     assert.deepEqual(directoryBody.data.map(row => row.id), [old.id]);
-    assert.equal(directoryBody.data[0].projectCount, 1);
+    assert.equal(directoryBody.data[0].projectCount, 2);
     assert.equal(directoryBody.data[0].phoneNumbers[0].number, '09123456987');
     assert.equal('projectAddresses' in directoryBody.data[0], false);
+
+    for (const search of ['مجتمع سپیدار', 'بلوار کانون', 'نیکی سپیدار کانون']) {
+      const params = new URLSearchParams({ view: 'directory', search, limit: '1' });
+      const response = await request('customers?' + params, seller.cookie);
+      assert.equal(response.status, 200);
+      const body = await response.json() as typeof directoryBody;
+      assert.deepEqual(body.data.map(row => row.id), [old.id]);
+      assert.equal(body.pagination.total, 1);
+    }
+
+    const filtered = await request('customers?' + new URLSearchParams({
+      view: 'directory', search: 'مجتمع سپیدار', isLocked: 'true',
+    }), seller.cookie);
+    assert.equal(filtered.status, 200);
+    assert.equal((await filtered.json() as typeof directoryBody).pagination.total, 0);
+
+    const deletedProject = await request('customers?' + new URLSearchParams({
+      view: 'directory', search: 'پروژه بایگانی',
+    }), seller.cookie);
+    assert.equal(deletedProject.status, 200);
+    assert.equal((await deletedProject.json() as typeof directoryBody).pagination.total, 0);
+
+    const byProjectOption = await request('customer-options?' + new URLSearchParams({
+      search: 'مجتمع سپیدار',
+    }), seller.cookie);
+    assert.equal(byProjectOption.status, 200);
+    assert.deepEqual((await byProjectOption.json() as typeof bounded).data, []);
 
     const restored = await request('customer-options?' + new URLSearchParams({ id: old.id }), seller.cookie);
     assert.equal(restored.status, 200);

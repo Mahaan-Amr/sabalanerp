@@ -69,7 +69,15 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
           'openItemId', line."openItemId", 'amountRials', line."amountRials"::text))
       JOIN accounting_customer_open_items item ON item.id = line."openItemId" AND item."profileId" = receipt."profileId"
       LEFT JOIN accounting_settlement_allocations undo ON undo.id = allocation."reversedById" AND undo."reversesId" = allocation.id
+        AND undo."treasuryTransactionId" = receipt.id AND undo."creditItemId" IS NULL
       LEFT JOIN accounting_ledger_vouchers undo_voucher ON undo_voucher.id = undo."ledgerVoucherId" AND undo_voucher.status = 'POSTED'
+        AND undo_voucher."sourceType" = 'SETTLEMENT_ALLOCATION_REVERSAL' AND undo_voucher."sourceId" = allocation.id
+        AND undo_voucher."sourceVersion" = 1 AND undo_voucher."bookId" = link."bookId" AND undo_voucher."documentDate" >= link."documentDate"
+        AND undo_voucher."sourcePayload"->>'reversesAllocationId' = allocation.id
+        AND undo_voucher."sourcePayload"->'originalLines' @> jsonb_build_array(jsonb_build_object(
+          'openItemId', line."openItemId", 'amountRials', line."amountRials"::text))
+        AND EXISTS (SELECT 1 FROM accounting_settlement_allocation_lines undone
+          WHERE undone."allocationId" = undo.id AND undone."openItemId" = line."openItemId" AND undone."amountRials" = line."amountRials")
       ${openingAttribution}
       WHERE allocation."reversedById" IS NULL OR undo_voucher.id IS NOT NULL
     ), share_changes AS (
@@ -110,6 +118,14 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
           AND correction."sourceType" = 'CUSTOMER_RECEIPT_CORRECTION' AND correction."sourceId" = adjustment."idempotencyKey"
           AND correction."sourcePayload"->>'receiptId' = receipt.id AND correction."sourcePayload"->>'kind' = adjustment.kind
           AND correction."documentDate" = adjustment."occurredAt"
+          AND adjustment."deltaRials" = CASE
+            WHEN correction."sourcePayload"->>'expectedAmountRials' ~ '^[0-9]+$' THEN
+              CASE
+                WHEN adjustment.kind = 'CANCEL_RECEIPT' THEN -(correction."sourcePayload"->>'expectedAmountRials')::numeric
+                WHEN correction."sourcePayload"->>'amountRials' ~ '^[0-9]+$' THEN
+                  (correction."sourcePayload"->>'amountRials')::numeric - (correction."sourcePayload"->>'expectedAmountRials')::numeric
+              END
+          END
         WHERE adjustment."receiptId" = receipt.id AND adjustment.kind IN ('CORRECT_RECEIPT', 'CANCEL_RECEIPT')
       ) correction
       WHERE receipt."instrumentId" IS NULL

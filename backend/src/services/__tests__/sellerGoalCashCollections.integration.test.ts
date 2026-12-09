@@ -186,6 +186,13 @@ test('a refund reduces previously attributed cash on the payout date and a recor
       occurredAt: secondClearance, ledgerVoucherId: correction.id, idempotencyKey: correctionId, commandHash: correction.source.hash,
       reason: 'اصلاح مبلغ ثبت‌شده', reference: 'CORRECTION-33', createdBy: f.actor.id}});
     await allocate(card.id, 100n, secondClearance);
+    // A row whose amount contradicts its posted correction cannot change historical credit.
+    const mismatchedId = randomUUID();
+    const mismatched = await post('CUSTOMER_RECEIPT_CORRECTION', mismatchedId, 20n,
+      {receiptId: card.id, kind: 'CORRECT_RECEIPT', amountRials: '80', expectedAmountRials: '100'}, secondClearance);
+    await tx.accountingCustomerReceiptAdjustment.create({data: {receiptId: card.id, kind: 'CORRECT_RECEIPT', deltaRials: '-100',
+      occurredAt: secondClearance, ledgerVoucherId: mismatched.id, idempotencyKey: mismatchedId, commandHash: mismatched.source.hash,
+      reason: 'شاهد متناقض', reference: 'MISMATCH-1', createdBy: f.actor.id}});
 
     const measure = (from: string, to: string) =>
       evaluateGoalMetric(key, {}, {db: tx, sellerId: seller.userId, access: seller, ...range(from, to)});

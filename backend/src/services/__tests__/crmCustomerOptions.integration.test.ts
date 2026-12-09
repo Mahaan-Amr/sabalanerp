@@ -45,8 +45,8 @@ test('CRM directory and customer options search the full authorized population',
       firstName: 'كيان', lastName: 'نيكي', companyName: marker, ownerUserId: seller.userId,
       createdAt: new Date(0), nationalCode: '1112223334',
       projectAddresses: { create: [
-        { address: 'نشانی کامل پروژه' },
-        { projectName: 'مجتمع سپيدار', address: 'بلوار كانون' },
+        { address: 'کدپستی۱2٣' },
+        { projectName: 'مجتمع سپيدار۴۱۲', address: 'بلوار كانون٥١٣' },
         { projectName: 'پروژه بایگانی', address: 'کوچه قدیمی', isActive: false },
       ] },
       phoneNumbers: { create: { number: '09123456987', type: 'mobile', isPrimary: true } },
@@ -108,7 +108,11 @@ test('CRM directory and customer options search the full authorized population',
     assert.equal(directoryBody.data[0].phoneNumbers[0].number, '09123456987');
     assert.equal('projectAddresses' in directoryBody.data[0], false);
 
-    for (const search of ['مجتمع سپیدار', 'بلوار کانون', 'نیکی سپیدار کانون']) {
+    for (const search of [
+      'مجتمع سپیدار', 'بلوار کانون', 'نیکی سپیدار کانون',
+      'سپیدار412', 'سپیدار۴۱۲', 'سپيدار٤١٢',
+      'کانون513', 'کانون۵۱۳', 'كانون٥١٣', 'کدپستی۱2٣',
+    ]) {
       const params = new URLSearchParams({ view: 'directory', search, limit: '1' });
       const response = await request('customers?' + params, seller.cookie);
       assert.equal(response.status, 200);

@@ -98,7 +98,7 @@ function ordinaryItems(contract: Contract, projectName: string | null) {
   const snapshots = new Map(products.map(row => [str(row.rowId, row.productRowId, row.id), row]));
   const graph = new Map(records(object(contract.productGraphState?.graph).rows)
     .map(row => [str(row.productRowId), row]));
-  // Legacy products without row IDs may be mapped by product only when both sides are unique.
+  // Legacy snapshots can be matched by catalog product only when both sides are unique.
   const uniqueSnapshot = (productId: string) => {
     const matches = products.filter(row => row.productId === productId || row.id === productId);
     return matches.length === 1 && contract.items.filter(item => item.productId === productId).length === 1 ? matches[0] : undefined;
@@ -119,11 +119,12 @@ function ordinaryItems(contract: Contract, projectName: string | null) {
     const after = base && markup ? base.plus(markup) : null;
     const type = str(graphRow.productType, row.productType, item.productType);
     const unit = row.unit;
-    const legacyRowId = str(row.rowId, row.productRowId, row.id);
-    const widthRow = matchedRow || !legacyRowId || legacyRowId === item.productId ? row : {};
+    const snapshotRowId = str(row.rowId, row.productRowId, row.id === item.productId ? undefined : row.id);
+    const widthRow = matchedRow || !item.productRowId || !snapshotRowId ? row : {};
     const cutPlan = object(widthRow.smartCutPlan);
-    // Older optimized rows can store production geometry in width. Their plan
-    // keeps the original customer dimension separately.
+    // The Sales editor interprets a unitless saved stone width in centimeters.
+    const fallbackWidthUnit = type === 'longitudinal' || type === 'stair' || type === 'slab' ? 'cm' : undefined;
+    // Sales restores older optimizer requests from the plan when it has a width.
     const usesRequestedCut = type === 'longitudinal' && widthRow.smartCutDerivedQuantity === true
       && cutPlan.derivedQuantity === true && amount(cutPlan.totalRequestedLengthM)?.gt(0);
     const baseRate = materialPricedByArea(type, calculation.unit ?? row.preparedUnit ?? unit)
@@ -135,8 +136,8 @@ function ordinaryItems(contract: Contract, projectName: string | null) {
       name: str(graphRow.contractualTitle, row.name, row.stoneName, item.product.namePersian) ?? 'محصول بدون نام',
       contract: contractInfo(contract, projectName),
       requestedWidthMeters: positiveMeasure(commercial.requestedWidthMeters,
-        usesRequestedCut ? inMeters(cutPlan.requestedWidthCm, 'cm') : widthRow.widthMeters,
-        usesRequestedCut ? null : inMeters(widthRow.width, widthRow.widthUnit)),
+        usesRequestedCut ? inMeters(cutPlan.requestedWidthCm, 'cm') : null, widthRow.widthMeters,
+        inMeters(widthRow.width, str(widthRow.widthUnit) ?? fallbackWidthUnit)),
       ...measurements({ type, unit, quantity: item.quantity,
         count: firstAmount(commercial.requestedQuantity, row.pieceCount, row.unit == null ? row.quantity : null),
         area: firstAmount(commercial.requestedAreaSquareMeters, row.squareMeters, row.areaSquareMeters),

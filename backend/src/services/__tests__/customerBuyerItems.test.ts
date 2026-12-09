@@ -90,3 +90,36 @@ test('buyer items identify the contract project and preserve each saved requeste
     ['other-customer-link', null, null],
   ]);
 });
+
+test('buyer items restore saved legacy widths when the catalog match identifies the correct row', async () => {
+  const contracts = [
+    { id: 'legacy-null', productRowId: null, productType: 'longitudinal', snapshot: { rowId: 'snapshot-row', width: '21.5' } },
+    { id: 'conflicting-row', productRowId: 'retained-row', productType: 'longitudinal', snapshot: { rowId: 'other-row', width: 35 } },
+    { id: 'catalog-id-only', productRowId: 'relational-row', productType: 'longitudinal', snapshot: { id: 'stone', width: 28 } },
+    { id: 'slab', productRowId: 'saved-row', productType: 'slab', snapshot: { rowId: 'saved-row', width: '175' } },
+    { id: 'stair', productRowId: 'saved-row', productType: 'stair', snapshot: { rowId: 'saved-row', width: 30 } },
+    { id: 'cut-without-width', productRowId: 'saved-row', productType: 'longitudinal', snapshot: {
+      rowId: 'saved-row', width: '19.5', smartCutDerivedQuantity: true,
+      smartCutPlan: { derivedQuantity: true, totalRequestedLengthM: '3' },
+    } },
+  ].map(({ id, productRowId, productType, snapshot }) => ({
+    id, contractNumber: '100', status: 'DRAFT', createdAt: new Date('2026-11-25T08:00:00Z'),
+    currency: 'تومان', commercialFlowVersion: 0, isInactive: false, productGraphState: null,
+    contractData: { products: [{ productId: 'stone', ...snapshot }] },
+    items: [{ id, productRowId, productId: 'stone', productType, product: { namePersian: 'سنگ' },
+      quantity: 1, unitPrice: 1, totalPrice: 1, isMandatory: false }],
+  }));
+  const tx = { salesContract: { findMany: async () => contracts } } as unknown as Prisma.TransactionClient;
+  const rows = await readCustomerBuyerItems(tx, {
+    customerId: 'customer', actor: { id: 'viewer', role: 'ADMIN' }, includeOrdinary: true, correlationId: 'test',
+  });
+
+  assert.deepEqual(rows.map(row => [row.id, row.requestedWidthMeters]), [
+    ['legacy-null', '0.215'],
+    ['conflicting-row', null],
+    ['catalog-id-only', '0.28'],
+    ['slab', '1.75'],
+    ['stair', '0.3'],
+    ['cut-without-width', '0.195'],
+  ]);
+});

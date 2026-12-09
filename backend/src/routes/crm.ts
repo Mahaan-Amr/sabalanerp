@@ -899,14 +899,17 @@ const customerPageSize = (value: unknown, fallback: number, maximum: number) =>
   Math.max(1, Math.min(maximum, Number.parseInt(String(value), 10) || fallback));
 
 const customerSearchFilter = (search: unknown, includeProjects = false): Prisma.CrmCustomerWhereInput => ({
-  AND: normalizePersianSearchTokens(typeof search === 'string' ? search.slice(0, 150) : '')
+  AND: normalizePersianSearchTokens(typeof search === 'string' ? search.slice(0, 150) : '', {
+    preserveDigits: includeProjects,
+  })
     .slice(0, 8)
     .map(token => {
       // Prisma uses LIKE patterns for contains. Match typed percent and underscore literally.
-      const variants = expandPersianSearchTokenVariants(token).map(variant => ({
+      const literalContains = (variant: string) => ({
         contains: variant.replace(/[\%_]/g, '\\$&'),
         mode: 'insensitive' as const,
-      }));
+      });
+      const variants = expandPersianSearchTokenVariants(token).map(literalContains);
       const OR: Prisma.CrmCustomerWhereInput[] = variants.flatMap(contains => [
         { firstName: contains }, { lastName: contains }, { companyName: contains },
         { nationalCode: contains }, { projectManagerName: contains }, { homeNumber: contains },
@@ -915,9 +918,10 @@ const customerSearchFilter = (search: unknown, includeProjects = false): Prisma.
         { phoneNumbers: { some: { number: contains } } },
       ]);
       if (includeProjects) {
+        const projectVariants = expandPersianSearchTokenVariants(token, { includeDigitVariants: true }).map(literalContains);
         OR.push({ projectAddresses: { some: {
           isActive: true,
-          OR: variants.flatMap(contains => [{ projectName: contains }, { address: contains }]),
+          OR: projectVariants.flatMap(contains => [{ projectName: contains }, { address: contains }]),
         } } });
       }
       return { OR };

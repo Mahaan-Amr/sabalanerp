@@ -40,3 +40,19 @@ export const resolvedComponent = Prisma.sql`(receipt."sourceType" = 'CUSTOMER_RE
               'key', substr(receipt."sourceId", length(r."idempotencyKey") + 2), 'kind', receipt."componentKind",
               'amountRials', receipt."amountRials"::text, 'financialAccountId', receipt."financialAccountId"))
         ))`;
+
+export const receiptVoucherIdentity = Prisma.sql`voucher."sourceType" = receipt."sourceType"
+  AND voucher."sourceId" = receipt."sourceId" AND voucher."sourceHash" = receipt."sourceHash"`;
+
+export const compoundReceiptComponent = Prisma.sql`(receipt."sourceType" = 'CUSTOMER_ACCOUNT_RECEIPT' AND receipt."receiptGroupId" IS NOT NULL
+  AND starts_with(receipt."sourceId", receipt."receiptGroupId" || ':') AND voucher."sourcePayload"->>'profileId' = receipt."profileId"
+  AND voucher."sourcePayload"->'parts' @> jsonb_build_array(jsonb_build_object(
+    'key', substr(receipt."sourceId", length(receipt."receiptGroupId") + 2), 'kind', receipt."componentKind",
+    'amountRials', receipt."amountRials"::text, 'financialAccountId', receipt."financialAccountId")))`;
+
+export const confirmedBankReceipt = Prisma.sql`EXISTS (
+  SELECT 1 FROM accounting_bank_reconciliation_matches m
+  JOIN accounting_bank_statement_lines bank ON bank.id = m."bankStatementLineId"
+  WHERE m."treasuryTransactionId" = receipt.id AND m.status = 'CONFIRMED' AND bank.direction = 'INBOUND'
+    AND bank."financialAccountId" = receipt."financialAccountId" AND bank."amountRials" = receipt."amountRials"
+)`;

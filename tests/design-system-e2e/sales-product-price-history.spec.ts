@@ -10,7 +10,7 @@ test('Sales price history filters the chart and matching contracts on mobile and
   }));
   await page.route(/\/api\/sales\/reports\/product-price-history\?/, route => {
     const query = new URL(route.request().url()).searchParams;
-    const filtered = query.has('minRate');
+    const filtered = Boolean(query.get('minRate'));
     const distribution = [{minRate: '8000000', maxRate: '8000000', count: 29}];
     if (!filtered) distribution.unshift({minRate: '7500000', maxRate: '7500000', count: 5});
     return route.fulfill({json: {success: true, data: {
@@ -26,7 +26,8 @@ test('Sales price history filters the chart and matching contracts on mobile and
   await expect(product).toBeVisible();
   await product.click();
   await page.getByRole('option', {name: /سنگ آزمایشی/}).click();
-  await expect(page.getByText('۷٬۵۰۰٬۰۰۰', {exact: false}).first()).toBeVisible();
+  const chart = page.getByRole('list', {name: 'توزیع قیمت پایه فروش‌ها به تومان بر متر مربع'});
+  await expect(chart.getByText('۷٬۵۰۰٬۰۰۰', {exact: true})).toBeVisible();
   await expect(page.getByText('خریدار آزمایشی', {exact: true}).filter({visible: true})).toBeVisible();
   await assertNoHorizontalOverflow(page);
 
@@ -34,14 +35,15 @@ test('Sales price history filters the chart and matching contracts on mobile and
   await page.getByLabel('بیشترین قیمت', {exact: true}).fill('۹۰۰۰۰۰۰');
   const updated = page.waitForRequest(request => {
     const url = new URL(request.url());
-    return url.pathname === '/api/sales/reports/product-price-history' && url.searchParams.has('minRate');
+    return url.pathname === '/api/sales/reports/product-price-history' && url.searchParams.get('minRate') === '8000000';
   });
   await page.getByRole('button', {name: 'اعمال بازه قیمت', exact: true}).click();
   const filters = new URL((await updated).url()).searchParams;
   expect(Object.fromEntries(filters)).toMatchObject({
     productId: 'stone-a', minRate: '8000000', maxRate: '9000000', period: 'week', page: '1',
   });
-  await expect(page.getByText('۷٬۵۰۰٬۰۰۰', {exact: false})).toHaveCount(0);
+  await expect(chart.getByText('۷٬۵۰۰٬۰۰۰', {exact: true})).toHaveCount(0);
+  await expect(chart.getByText('۸٬۰۰۰٬۰۰۰', {exact: true})).toBeVisible();
 
   await page.setViewportSize({width: 1440, height: 900});
   await expect(page.getByText('فروشنده آزمایشی', {exact: true}).filter({visible: true})).toBeVisible();

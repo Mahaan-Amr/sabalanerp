@@ -18,6 +18,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useWorkspace, WORKSPACES } from '@/contexts/WorkspaceContext';
 import { formatMoneyNumber, formatPrice } from '@/lib/numberFormat';
 import { resolveChartLabel, RtlHorizontalBarChart, SalesTrendChart } from './RtlCharts';
+import SalesProductPriceHistory from './SalesProductPriceHistory';
 import { contractsForTrendPoint } from './salesTrendSelection';
 import { getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 
@@ -86,7 +87,7 @@ const contractColumnOptions = [
 
 const tabs = [
   ['overview', 'نمای کلی', FaChartLine], ['accounting-registered', 'ثبت حسابداری فروشندگان', FaFileInvoiceDollar], ['contracts', 'قراردادها', FaFileContract], ['customers', 'مشتریان و پروژه‌ها', FaUsers],
-  ['products', 'محصولات و خدمات', FaBoxes], ['finance', 'پرداخت و وصول', FaMoneyBillWave], ['delivery', 'تحویل و بارگیری', FaTruck],
+  ['products', 'محصولات و خدمات', FaBoxes], ['product-price-history', 'سابقه قیمت پایه', FaChartLine], ['finance', 'پرداخت و وصول', FaMoneyBillWave], ['delivery', 'تحویل و بارگیری', FaTruck],
   ['sellers', 'عملکرد فروشندگان', FaUsers], ['export', 'خروجی گزارش', FaFilePdf]
 ] as const;
 
@@ -204,7 +205,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
   const [customTo, setCustomTo] = useState(PersianCalendar.now('jYYYY/jMM/jDD'));
   const [departmentId, setDepartmentId] = useState('');
   const [sellerId, setSellerId] = useState('');
-  const [activeTab, setActiveTab] = useState(tabs.some(([id]) => id === requestedView) ? requestedView! : 'overview');
+  const [activeTab, setActiveTab] = useState(tabs.some(([id]) => id === requestedView && (id !== 'product-price-history' || mode === 'sales')) ? requestedView! : 'overview');
   const [departments, setDepartments] = useState<any[]>([]);
   const [reportSellers, setReportSellers] = useState<any[]>([]);
   const [drilldown, setDrilldown] = useState<(DrilldownRequest & { requestKey: string; rows?: any[] }) | null>(null);
@@ -241,7 +242,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
     ...(sellerId ? { sellerId } : {}),
   } as ReportFilters), [range, customFrom, customTo, departmentId, sellerId]);
   const section = activeTab === 'accounting-registered' ? 'accountingRegistered'
-    : ['contracts', 'export'].includes(activeTab) ? 'metadata' : activeTab;
+    : ['contracts', 'export', 'product-price-history'].includes(activeTab) ? 'metadata' : activeTab;
   const requestKey = JSON.stringify([mode, filters, mode === 'sales' ? section : null]);
   const report = received?.key === requestKey ? received.report : null;
   const displayedFilters = useMemo<ReportFilters>(() => report?.period?.to
@@ -324,7 +325,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
 
   const visibleTabs = tabs
     .filter(([id]) => !['sellers', 'accounting-registered'].includes(id) || permissions?.canViewSellerComparisons)
-    .filter(([id]) => mode === 'sales' || !['export', 'accounting-registered'].includes(id));
+    .filter(([id]) => mode === 'sales' || !['export', 'accounting-registered', 'product-price-history'].includes(id));
   const sellerOptions = reportSellers.map((seller) => ({
     ...seller,
     name: `${seller.firstName || ''} ${seller.lastName || ''}`.trim() || seller.username,
@@ -447,6 +448,8 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
       </nav>
 
       {error && <ErpInlineState kind={report ? 'stale' : 'error'} title={report ? `به‌روزرسانی ناموفق بود؛ آخرین نتیجهٔ موفق ${report.generatedAtLabel} حفظ شده است.` : error} action={{ label: 'تلاش دوباره', onClick: load }} />}
+      {salesView && activeTab === 'product-price-history' && <SalesProductPriceHistory api={salesReportsAPI}
+        filters={report ? displayedFilters : undefined} />}
       {loading && !report ? <ErpLoading /> : report && <>
         {activeTab === 'overview' && <div className="space-y-5">
           <ErpSection title="خلاصه عملکرد فروش" description={report.period?.label}>

@@ -45,3 +45,48 @@ test('buyer items retain repeat purchases in different contract states and compa
   assert.deepEqual([result[1].squareMeters, result[1].linearMeters, result[1].pieceCount, result[1].beforeToman],
     ['7.5', null, null, null]);
 });
+
+test('buyer items identify the contract project and preserve each saved requested width', async () => {
+  const product = { namePersian: 'سنگ عرض ۴۰' };
+  const items = ['graph', 'legacy', 'cut', 'stock-only'].map(id => ({
+    id, productRowId: id, productId: 'stone', product, productType: 'longitudinal',
+    quantity: 1, unitPrice: 1, totalPrice: 1, isMandatory: false,
+  }));
+  const base = {
+    createdAt: new Date('2026-11-25T08:00:00Z'), currency: 'تومان', commercialFlowVersion: 0,
+    isInactive: false, status: 'DRAFT', partnerKind: null, productGraphState: null,
+  };
+  const contracts = [
+    { ...base, id: 'contract-with-snapshot', contractNumber: '100', contractData: {
+      projectId: 'renamed-project', project: { projectName: 'پروژه زمان قرارداد' }, products: [
+        { rowId: 'graph', width: 40, widthUnit: 'cm' },
+        { rowId: 'legacy', width: '21.5', widthUnit: 'cm' },
+        { rowId: 'cut', productType: 'longitudinal', width: 40, widthUnit: 'cm', smartCutDerivedQuantity: true,
+          smartCutPlan: { derivedQuantity: true, totalRequestedLengthM: '3', requestedWidthCm: '12' } },
+        { rowId: 'stock-only', originalWidth: 40 },
+      ],
+    }, productGraphState: { graph: { rows: [{ productRowId: 'graph', commercial: { requestedWidthMeters: '0.16' } }] } }, items },
+    { ...base, id: 'linked-contract', contractNumber: '101', contractData: { projectId: 'legacy-project' }, items: [items[3]] },
+    { ...base, id: 'other-customer-link', contractNumber: '102', contractData: { projectId: 'unrelated-project' }, items: [items[3]] },
+  ];
+  const tx = {
+    salesContract: { findMany: async () => contracts },
+    projectAddress: { findMany: async ({ where }: Prisma.ProjectAddressFindManyArgs) => {
+      assert.equal(where?.customerId, 'customer');
+      assert.deepEqual(where?.id, { in: ['legacy-project', 'unrelated-project'] });
+      return [{ id: 'legacy-project', projectName: 'پروژه قدیمی' }];
+    } },
+  } as unknown as Prisma.TransactionClient;
+  const rows = await readCustomerBuyerItems(tx, {
+    customerId: 'customer', actor: { id: 'viewer', role: 'ADMIN' }, includeOrdinary: true, correlationId: 'test',
+  });
+
+  assert.deepEqual(rows.map(row => [row.contract.id, row.contract.projectName, row.requestedWidthMeters]), [
+    ['contract-with-snapshot', 'پروژه زمان قرارداد', '0.16'],
+    ['contract-with-snapshot', 'پروژه زمان قرارداد', '0.215'],
+    ['contract-with-snapshot', 'پروژه زمان قرارداد', '0.12'],
+    ['contract-with-snapshot', 'پروژه زمان قرارداد', null],
+    ['linked-contract', 'پروژه قدیمی', null],
+    ['other-customer-link', null, null],
+  ]);
+});

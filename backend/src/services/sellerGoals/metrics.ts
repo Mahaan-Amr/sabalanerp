@@ -9,6 +9,10 @@ import { commercialFinalityFacts } from '../sellerCommitments/finalizedContracts
 import { CommitmentError, type CommitmentEvidenceContext } from '../sellerCommitments/types';
 import { commercialProductValues } from './commercialProducts';
 import { collectionRate } from './collectionRate';
+import { treasuryCashMovements } from './treasuryCashMovements';
+import { recordedCashMovements } from './recordedCashMovements';
+import { ordinaryReceiptContracts } from '../sellerCommitments/ordinaryReceiptContracts';
+import { visibleEvidence } from '../sellerCommitments/detailAccess';
 import { accountingRegistrations, createdOrdinaryContracts } from './contractIndicators';
 import { realizationCountGrowth } from './realizationGrowth';
 
@@ -45,6 +49,7 @@ export const goalTemplates: GoalTemplate[] = [
   template('FINALIZED_PRODUCT_QUANTITY_M2', products, 'مقدار محصول در قراردادهای قطعی (متر مربع)', 'M2', ['saleKind', 'productId']),
   template('FINALIZED_PRODUCT_QUANTITY_M', products, 'مقدار محصول در قراردادهای قطعی (متر طول)', 'M', ['saleKind', 'productId']),
   template('FINALIZED_PRODUCT_QUANTITY_PIECE', products, 'تعداد قطعه محصول در قراردادهای قطعی', 'PIECE', ['saleKind', 'productId']),
+  template('CUSTOMER_CASH_COLLECTIONS', accounting, 'دریافت نقدی از مشتریان', 'TOMAN'),
   template('CASH_RECEIPTS', accounting, commitmentProviders.CASH_RECEIPTS.label, 'TOMAN'),
   template('CHEQUES_RECEIVED', accounting, commitmentProviders.CHEQUES_RECEIVED.label, 'TOMAN'),
   template('COLLECTION_RATE', accounting, 'نرخ وصول مطالبات سررسیدشده', 'PERCENT', ['saleKind']),
@@ -128,6 +133,18 @@ export async function evaluateGoalMetric(templateKey: string, input: Record<stri
     throw new CommitmentError(403, 'به هدف‌های این فروشنده دسترسی ندارید.');
   }
   const range: CommitmentEvidenceContext = {...context, month: {key: '', start: context.start, end: context.end}};
+  if (templateKey === 'CUSTOMER_CASH_COLLECTIONS') {
+    const partner = await range.db.partnerProfile.findUnique({where: {userId: range.access.userId}, select: {id: true}});
+    const ordinary = partner ? new Map<string, string>() : await ordinaryReceiptContracts(range);
+    const [standalone, treasury] = await Promise.all([recordedCashMovements(range, ordinary), treasuryCashMovements(range, ordinary)]);
+    if (!treasury) return unavailable;
+    const rows = treasury.concat(standalone);
+    if (!rows.length) return sumEvidence([]);
+    const evidence = await visibleEvidence(range, rows.map(({value, ...row}, index) => ({
+      ...row, amountToman: value, id: 'receipt-' + (index + 1),
+    })), definition.label);
+    return sumEvidence(evidence.map(({occurredAt, reference, note, amountToman}) => ({occurredAt, reference, note, value: amountToman})));
+  }
   if (templateKey === 'COLLECTION_RATE') return collectionRate(range, filters.saleKind);
   if (templateKey === 'ORDINARY_CONTRACT_CREATED_COUNT') {
     const rows = await createdOrdinaryContracts(range);

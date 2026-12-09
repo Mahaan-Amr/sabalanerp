@@ -13,7 +13,7 @@ const amountLimit = (balance: Prisma.Decimal, share: Prisma.Decimal) => Commitme
 const paymentInstruments: Record<string, string> = {CASH: 'دریافت وجه نقد', BANK: 'دریافت بانکی', CARD: 'دریافت کارت‌خوان', CHECK: 'وصول چک'};
 
 type Share = {contractId: string | null; active: string; peak: string};
-export type CashMovement = {occurredAt: string; amount: string; reference?: string; kind: 'receipt' | 'clearance' | 'refund'};
+export type CashMovement = {occurredAt: string; amount: string; reference?: string; kind: 'receipt' | 'clearance' | 'refund' | 'unknown-clearance'};
 type CashReceipt = {reversedLegacyPaymentId: string | null; component: string; face: Prisma.Decimal; shares: Share[]; peak: Prisma.Decimal; movements: CashMovement[]};
 
 /** Use posted receipt shares and cash events. Allocation dates establish ownership only. */
@@ -28,7 +28,12 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
       WHERE ${attributedContract} = ANY(${[...contracts.keys()]}::text[]) AND allocation."treasuryTransactionId" IS NOT NULL
     ), sources AS (
       SELECT receipt.id, receipt."profileId", receipt."componentKind", receipt."occurredAt", receipt."sourceParentId",
-        instrument.id AS "instrumentId", receipt."amountRials",
+        instrument.id AS "instrumentId", receipt."amountRials", voucher.id AS "originalVoucherId", voucher."bookId",
+        CASE WHEN instrument.id IS NOT NULL AND receipt."sourceType" = 'CUSTOMER_RECEIPT_RESOLUTION'
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(review.evidence->'parts') part
+            WHERE receipt."sourceId" = review."idempotencyKey" || ':' || (part->>'key')
+              AND part->>'existingCheckId' = instrument.id)
+          THEN review."occurredAt" END AS "existingCheckReviewedAt",
         CASE WHEN receipt."sourceType" = 'CUSTOMER_PAYMENT_STATUS' AND legacy.status = 'REVERSED'
           THEN receipt."sourceId" END AS "reversedLegacyPaymentId"
       FROM candidates
@@ -37,6 +42,7 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
       LEFT JOIN accounting_check_instruments instrument ON instrument.id = receipt."checkInstrumentId"
         AND instrument.direction = 'RECEIVABLE' AND instrument."amountRials" = receipt."amountRials"
         AND instrument."profileId" = receipt."profileId"
+      LEFT JOIN accounting_customer_receipt_resolutions review ON review."receiptId" = receipt."sourceParentId"
       LEFT JOIN accounting_payment_statuses legacy ON legacy.id = receipt."sourceId" AND receipt."sourceType" = 'CUSTOMER_PAYMENT_STATUS'
       WHERE receipt.kind = 'CUSTOMER_RECEIPT' AND receipt.direction = 'INBOUND' AND receipt."occurredAt" < ${month.end}
         AND NOT EXISTS (SELECT 1 FROM accounting_customer_receipt_resolutions review WHERE review."receiptId" = receipt.id)
@@ -107,6 +113,40 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
         AND outcome."sourceVersion" = event.sequence AND outcome."sourcePayload" = event.evidence
         AND outcome."documentDate" = event."occurredAt"
       WHERE event."occurredAt" >= receipt."occurredAt" AND event."occurredAt" < ${month.end}
+    ), historical_clearances AS (
+      -- A resolution can attach an existing cheque without rewriting its prior
+      -- events. Require a dated bank-asset posting from that instrument's history.
+      SELECT receipt.id, event.id AS evidence_id, event."occurredAt" AS at,
+        COALESCE(proved.amount, 0) AS amount, event.evidence->>'reference' AS reference,
+        CASE WHEN proved.amount IS NULL THEN 'unknown-clearance' ELSE 'clearance' END AS kind
+      FROM sources receipt
+      JOIN accounting_check_instrument_events event ON event."checkInstrumentId" = receipt."instrumentId"
+        AND event.sequence > 1 AND event."occurredAt" <= receipt."existingCheckReviewedAt"
+        AND event."occurredAt" >= receipt."occurredAt" AND event."occurredAt" < ${month.end}
+        AND event.evidence->>'receiptId' IS DISTINCT FROM receipt.id
+        AND (
+          (event.evidence->>'kind' = 'CHECK_SETTLE' AND event.evidence->>'amountRials' ~ '^[1-9][0-9]*$')
+          OR event."eventType" IN ('CLEARED', 'PARTIAL_SETTLED', 'PARTIAL_BANK_OUTCOME')
+        )
+        AND COALESCE(event.evidence->>'amountRials', '') <> '0'
+      LEFT JOIN LATERAL (
+        SELECT SUM(line."debitRials" - line."creditRials") AS amount
+        FROM accounting_ledger_vouchers outcome
+        JOIN accounting_ledger_lines line ON line."voucherId" = outcome.id
+        JOIN accounting_ledger_accounts asset ON asset.id = line."accountId" AND asset."statementRole" = 'ASSET'
+        JOIN accounting_financial_accounts bank ON bank.id = line."financialAccountId" AND bank.kind = 'BANK'
+        WHERE outcome.id = event."ledgerVoucherId" AND outcome.status = 'POSTED'
+          AND outcome."bookId" = receipt."bookId" AND outcome."documentDate" = event."occurredAt"
+          AND (outcome.id = receipt."originalVoucherId" OR (outcome."sourceType" = 'CHECK_INSTRUMENT'
+            AND outcome."sourceId" = receipt."instrumentId" AND outcome."sourceVersion" = event.sequence))
+        HAVING SUM(line."debitRials" - line."creditRials") > 0
+          AND SUM(line."debitRials" - line."creditRials") <= receipt."amountRials"
+          AND CASE
+            WHEN event.evidence->>'amountRials' ~ '^[1-9][0-9]*$' THEN
+              SUM(line."debitRials" - line."creditRials") = (event.evidence->>'amountRials')::numeric
+            ELSE event."eventType" = 'CLEARED' AND NOT (event.evidence ? 'amountRials')
+          END
+      ) proved ON true
     ), cash_receipts AS (
       SELECT receipt.id, receipt.id AS evidence_id, receipt."occurredAt" AS at, receipt."amountRials" + correction.delta AS amount,
         NULL AS reference, 'receipt' AS kind
@@ -158,6 +198,8 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
       SELECT * FROM cash_receipts WHERE amount > 0
       UNION ALL
       SELECT * FROM clearances WHERE amount > 0
+      UNION ALL
+      SELECT * FROM historical_clearances
       UNION ALL
       SELECT * FROM refunds
     )
@@ -216,9 +258,12 @@ export async function treasuryCashMovements(context: CommitmentEvidenceContext, 
     const reference = selected.length === 1 ? contracts.get(selected[0].contractId!)! : 'دریافت منتسب به چند قرارداد';
     let balance = zero();
     let gross = zero();
+    let missingClearance = false;
     for (const movement of moves) {
       const occurredAt = dateOf(movement);
       if (occurredAt >= month.end) break;
+      if (movement.kind === 'unknown-clearance') missingClearance = true;
+      if (occurredAt >= month.start && missingClearance) return null;
       const amount = new CommitmentDecimal(movement.amount);
       const after = balance.plus(amount);
       if (amount.gt(0)) gross = gross.plus(amount);

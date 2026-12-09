@@ -66,13 +66,13 @@ export async function mixedReceipt(db: PrismaClient, tx: Prisma.TransactionClien
   const parts = [{key: 'deposit', kind: 'BANK', amountRials: '30000000000'}, {key: 'cheque', kind: 'CHECK', amountRials: '70000000000'}]
     .map(part => ({...part, financialAccountId: f.financial.id, ledgerAccountId: part.kind === 'BANK' ? f.bank.id : f.checks.id}));
   const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx, true), {now: () => new Date(), nextReference: randomUUID});
-  const post = async (type: string, id: string, amountRials: bigint, payload: Prisma.InputJsonObject, occurredAt = received, version = 1) => {
+  const post = async (type: string, id: string, amountRials: bigint, payload: Prisma.InputJsonObject, occurredAt = received, version = 1, bankAsset = type !== 'CHECK_INSTRUMENT') => {
     const source = {type, id, version, payload, hash: hashAccountingEvidence(payload)};
     const draft = await app.createManualDraft({bookId: f.book.id, fiscalYearId: f.year.id, periodId: f.common.periodId,
       occurredAt, documentDate: occurredAt, source, actor: f.actor, idempotencyKey: randomUUID(), correlationId: randomUUID(),
-      description: f.common.reason, lines: [true,false].map(debit => ({accountId: debit ? (type === 'CHECK_INSTRUMENT' ? f.checks.id : f.bank.id) : f.advance.id,
-        financialAccountId: debit && type !== 'CHECK_INSTRUMENT' ? f.financial.id : undefined,
-        partyId: !debit || type === 'CHECK_INSTRUMENT' ? profile.accountingPartyId : undefined,
+      description: f.common.reason, lines: [true,false].map(debit => ({accountId: debit ? (bankAsset ? f.bank.id : f.checks.id) : f.advance.id,
+        financialAccountId: debit && bankAsset ? f.financial.id : undefined,
+        partyId: !debit || !bankAsset ? profile.accountingPartyId : undefined,
         debitRials: debit ? amountRials : 0n, creditRials: debit ? 0n : amountRials, dimensions: [], description: f.common.reason,
         originalAmount: String(amountRials), originalCurrency: 'IRR', rawAmountBeforeRounding: String(amountRials),
         roundingRuleVersion: IRR_ROUNDING_RULE_V1, evidence: source}))});

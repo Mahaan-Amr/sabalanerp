@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { evaluateGoalMetric, goalTemplates } from '../sellerGoals/metrics';
 import { evidenceRange } from '../sellerGoals/inputs';
 import type { AccountingPaymentStatus, Prisma } from '@prisma/client';
-import { allocateCustomerReceiptPrisma, confirmBankMatchPrisma, importBankStatementLinePrisma,
+import { allocateCustomerReceiptPrisma, confirmBankMatchPrisma, createReceivableCheckPrisma, importBankStatementLinePrisma,
   proposeBankMatchesPrisma, recordCustomerReceiptPrisma, reverseCustomerAllocationPrisma } from '../accountingCustomerTreasuryPrisma';
 import { hashAccountingEvidence } from '../accountingLedgerFoundation';
 import { recordCustomerAccountOperation } from '../accountingCustomerWorkspace';
@@ -259,5 +259,52 @@ test('share ownership must be provable on each partial clearance and payout date
     assert.equal((await measure('2026-10-14', '2026-10-15')).actual, '2000000000');
     assert.equal((await measure('2026-10-16', '2026-10-18')).actual, '5000000000');
     assert.equal((await measure('2026-10-21', '2026-10-22')).actual, '-500000000');
+  });
+});
+
+test('a resolved historical cheque uses its dated settlement and requires cash proof for a later clearance claim', {skip: !url}, async () => {
+  await inFixture(async (db, tx) => {
+    const {seller, f, profile, post, allocate, common} = await mixedReceipt(db, tx,
+      {month: '1405-07', metric: 'CASH_RECEIPTS'}, handover);
+    const check = await createReceivableCheckPrisma(tx, {legalEntityId: f.book.legalEntityId, profileId: profile.id,
+      serialNumber: randomUUID(), bankName: 'بانک', amountRials: 200n, dueAt: new Date('2026-11-18'),
+      occurredAt: handover, evidence: {reference: 'رسید تاریخی'}, actor: f.actor});
+    // The historical instrument was imported separately before receipt linkage.
+    const original = await post('CHECK_INSTRUMENT', check.id, 200n, {reference: 'صندوق'});
+    const parent = await tx.accountingTreasuryTransaction.create({data: {...common, amountRials: 200, componentKind: 'BANK',
+      idempotencyKey: randomUUID(), sourceType: 'CHECK_INSTRUMENT', sourceId: check.id,
+      sourceHash: original.source.hash, postedVoucherId: original.id}});
+    const historicalPosting = await post('CHECK_INSTRUMENT', check.id, 60n, {reference: 'مدرک بانکی', checkId: check.id},
+      firstClearance, 2, true);
+    await tx.accountingCheckInstrumentEvent.create({data: {checkInstrumentId: check.id, sequence: 2,
+      eventType: 'DEPOSITED', occurredAt: firstClearance, actorId: f.actor.id, ledgerVoucherId: historicalPosting.id,
+      evidence: {kind: 'CHECK_SETTLE', amountRials: '60', reference: 'ARCHIVE-60'}, evidenceHash: 'archived' }});
+    await tx.accountingCheckInstrumentEvent.create({data: {checkInstrumentId: check.id, sequence: 3,
+      eventType: 'CLEARED', occurredAt: secondClearance, actorId: f.actor.id, ledgerVoucherId: original.id,
+      evidence: {reference: 'تاریخ ادعا بدون سند بانکی هم‌تاریخ'}, evidenceHash: 'unproven-archive' }});
+
+    const reviewKey = randomUUID();
+    const reviewedAt = new Date('2026-10-19T10:00:00Z');
+    const parts = [{key: 'archived-cheque', kind: 'CHECK', existingCheckId: check.id, amountRials: '200',
+      financialAccountId: f.financial.id, ledgerAccountId: f.checks.id, collectedLedgerAccountId: f.bank.id}];
+    const review = {receiptId: parent.id, profileId: profile.id, parts};
+    const resolution = await post('CUSTOMER_RECEIPT_RESOLUTION', reviewKey, 200n, review, reviewedAt);
+    const sourceId = reviewKey + ':archived-cheque';
+    const child = await tx.accountingTreasuryTransaction.create({data: {...common, amountRials: 200, componentKind: 'CHECK',
+      checkInstrumentId: check.id, sourceParentId: parent.id, sourceAssetLedgerId: f.checks.id, receiptGroupId: reviewKey,
+      idempotencyKey: sourceId, sourceType: 'CUSTOMER_RECEIPT_RESOLUTION', sourceId,
+      sourceHash: resolution.source.hash, postedVoucherId: original.id}});
+    await tx.accountingCustomerReceiptResolution.create({data: {receiptId: parent.id, occurredAt: reviewedAt,
+      idempotencyKey: reviewKey, commandHash: resolution.source.hash, createdBy: f.actor.id,
+      evidence: {...review, children: [{id: child.id, key: 'archived-cheque'}], ledgerVoucherId: resolution.id}}});
+    await allocate(child.id, 200n, reviewedAt);
+    const measure = (from: string, to: string) =>
+      evaluateGoalMetric(key, {}, {db: tx, sellerId: seller.userId, access: seller, ...range(from, to)});
+    const proved = await measure('2026-10-14', '2026-10-15');
+    assert.equal(proved.actual, '6');
+    assert.equal(proved.evidence[0]?.occurredAt.toISOString(), firstClearance.toISOString());
+    assert.match(proved.evidence[0]?.note ?? '', /ARCHIVE-60/);
+    assert.deepEqual(await measure('2026-10-16', '2026-10-18'), {actual: null, evidence: []});
+    assert.equal((await measure('2026-10-19', '2026-10-19')).actual, '0');
   });
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { readSalesProductPriceHistory, searchSalesProductPriceHistoryProducts } from '../salesProductPriceHistory';
 
@@ -19,6 +20,7 @@ test('price history keeps actual saved line rates across the whole authorized re
     for (const userId of [id, sellerId]) {
       await tx.user.create({ data: { id: userId, username: userId, email: userId + '@example.invalid', firstName: 'Sales',
         lastName: userId === sellerId ? 'Credited' : 'Manager', password: 'no-login', role: 'MANAGER', departmentId: id } });
+      await tx.workspacePermission.create({ data: { userId, workspace: 'sales', permissionLevel: 'admin' } });
     }
     await tx.crmCustomer.create({ data: { id, firstName: 'Test', lastName: 'Buyer', ownerUserId: id } });
     await tx.product.create({ data: {
@@ -31,6 +33,7 @@ test('price history keeps actual saved line rates across the whole authorized re
     async function seed(suffix: string, rate: string | null, settings: {
       stamp?: Date | null; status?: 'SIGNED' | 'CANCELLED'; partnerKind?: string; type?: string;
       catalogProductId?: string; currency?: string; legacyRate?: string; paidRemainder?: boolean;
+      savedProducts?: Prisma.InputJsonArray; withoutGraph?: boolean; itemRowId?: null; duplicateItem?: boolean;
     } = {}) {
       const key = id + '-' + suffix;
       const stamp = settings.stamp === undefined ? new Date('2026-03-20T20:30:00Z') : settings.stamp;
@@ -57,10 +60,15 @@ test('price history keeps actual saved line rates across the whole authorized re
         ...(settings.partnerKind && { partnerCaseId: key, partnerRevision: 1, partnerIntegrityHash: integrityHash }),
         customerId: id, departmentId: id, createdBy: id, responsibleSellerId: id, realizedSellerId: sellerId,
         realizedAt: stamp, currency: settings.currency ?? 'تومان',
-        ...(!settings.partnerKind && { productGraphState: { create: { schemaVersion: 1, revision: 1, graph: { rows: [row] }, policySnapshot: {},
-          inputHash: 'test', resultHash: 'test', totalAmountToman: 42100 } },
-        items: { create: { id: key, productId: id, productRowId: key, productType: type,
-          quantity: 3, unitPrice: 44444, totalPrice: 99999 } } }),
+        ...(settings.savedProducts && { contractData: { products: settings.savedProducts } }),
+        ...(!settings.partnerKind && !settings.withoutGraph && { productGraphState: { create: { schemaVersion: 1, revision: 1,
+          graph: { rows: [row] }, policySnapshot: {}, inputHash: 'test', resultHash: 'test', totalAmountToman: 42100 } } }),
+        ...(!settings.partnerKind && { items: { create: [
+          { id: key, productId: id, productRowId: settings.itemRowId === null ? null : key, productType: type,
+            quantity: 3, unitPrice: 44444, totalPrice: 99999 },
+          ...(settings.duplicateItem ? [{ id: key + '-duplicate', productId: id, productRowId: null, productType: type,
+            quantity: 1, unitPrice: 55555, totalPrice: 55555 }] : []),
+        ] } }),
       } });
     }
     await seed('a', '800');
@@ -82,6 +90,12 @@ test('price history keeps actual saved line rates across the whole authorized re
     assert.deepEqual([first.rows[0].baseRateToman, first.rows[0].customer, first.rows[0].sellerName, first.rows[0].canOpenSource],
       ['800', 'Test Buyer', 'Sales Credited', true]);
     assert.equal(new Date(first.rows[0].soldAt).toISOString(), '2026-03-20T20:30:00.000Z');
+    await tx.featurePermission.create({ data: { userId: id, workspace: 'sales', feature: 'sales_contracts_view', permissionLevel: 'none' } });
+    const disabled = await readSalesProductPriceHistory(access, filter, { page: 1, pageSize: 1 }, tx);
+    assert.deepEqual([disabled.total, disabled.rows[0].canOpenSource], [4, false]);
+    await tx.featurePermission.deleteMany({ where: { userId: id } });
+    const partner = await readSalesProductPriceHistory({ ...access, userId: sellerId }, filter, { page: 1, pageSize: 1 }, tx);
+    assert.deepEqual([partner.total, partner.rows[0].canOpenSource], [4, false]);
     const exact = await readSalesProductPriceHistory(access, { ...filter, minRate: '800', maxRate: '800' }, { page: 3, pageSize: 1 }, tx);
     assert.deepEqual([exact.total, exact.rows[0].baseRateToman], [3, '800']);
     const wrongSeller = await readSalesProductPriceHistory(access, { ...filter, sellerId: id }, { page: 1, pageSize: 1 }, tx);
@@ -97,6 +111,25 @@ test('price history keeps actual saved line rates across the whole authorized re
     assert.ok(grouped.distribution.length <= 12);
     assert.equal(grouped.distribution.reduce((sum, band) => sum + band.count, 0), 29);
     assert.deepEqual(grouped.distribution.at(-1), { minRate: '800', maxRate: '800', count: 3 });
+    const saved = { productId: id, pricePerSquareMeter: '12345.6', currency: 'ریال' };
+    await seed('legacy-row', null, { withoutGraph: true, savedProducts: [{ ...saved, rowId: id + '-legacy-row' }] });
+    await seed('legacy-product', null, { withoutGraph: true, itemRowId: null, type: 'prepared',
+      savedProducts: [{ id, preparedUnit: 'متر مربع', currency: 'تومان', pricePerSquareMeter: '1234.560' }] });
+    await seed('legacy-ambiguous', null, { withoutGraph: true, savedProducts: [saved, saved] });
+    await seed('legacy-duplicate-items', null, { withoutGraph: true, duplicateItem: true, savedProducts: [saved] });
+    await seed('legacy-conflicting', null, { withoutGraph: true,
+      savedProducts: [{ ...saved, rowId: id + '-legacy-conflicting', productRowId: 'other' }] });
+    await seed('legacy-unmatched', null, { withoutGraph: true, savedProducts: [{ ...saved, rowId: 'other' }] });
+    await seed('graph-legacy-item', '1234.56', { itemRowId: null, savedProducts: [{ ...saved, pricePerSquareMeter: '32000' }] });
+    await seed('graph-ambiguous-legacy-item', '1234.56', { itemRowId: null, duplicateItem: true, savedProducts: [saved] });
+    await seed('canonical-with-legacy', '700', { savedProducts: [{ ...saved, rowId: id + '-canonical-with-legacy' }] });
+    await seed('paid-remainder-with-legacy', null, { paidRemainder: true,
+      savedProducts: [{ ...saved, rowId: id + '-paid-remainder-with-legacy' }] });
+    const legacy = await readSalesProductPriceHistory(access, { ...filter, minRate: '1234.56' }, { page: 1, pageSize: 10 }, tx);
+    assert.deepEqual(legacy.rows.map(row => [row.id, row.baseRateToman]), [
+      [id + '-graph-legacy-item', '1234.56'], [id + '-legacy-product', '1234.56'], [id + '-legacy-row', '1234.56'],
+    ]);
+    assert.deepEqual(legacy.distribution, [{ minRate: '1234.56', maxRate: '1234.56', count: 3 }]);
     throw rollback;
   }, { timeout: 20_000 }), error => error === rollback);
 });

@@ -213,7 +213,9 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const isSalesWorkspace = pathname.startsWith("/dashboard/sales");
   const isSalesCustomerScreen = (pathname === "/dashboard/crm/customers" || pathname.startsWith("/dashboard/crm/customers/"))
     && searchParams.get("workspace") === "sales";
-  const salesPalette = isSalesWorkspace || isSalesCustomerScreen
+  const isPurchasingWorkspace = pathname.startsWith('/dashboard/purchasing');
+  const isAccountingWorkspace = pathname === '/dashboard/accounting' || pathname.startsWith('/dashboard/accounting/');
+  const glassWorkspace = isAccountingWorkspace || isPurchasingWorkspace || isSalesWorkspace || isSalesCustomerScreen
     || (pathname.startsWith('/dashboard/crm/customers/') && searchParams.get('returnTo') === 'contract');
   const salesCustomerWorkspace = isSalesCustomerScreen
     ? accessibleWorkspaces.find(workspace => workspace.id === WORKSPACES.SALES)
@@ -222,8 +224,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const showsSalesMobileNavigation = isSalesWorkspace || isSalesCustomerScreen;
   const mobileDrawerOpen = sidebarOpen && mobileViewport;
   const isCrmWorkspace = usesCrmPresentation(pathname, searchParams);
-  const isNeumorphicWorkspace = isHrWorkspace || isCrmWorkspace || pathname.startsWith('/dashboard/purchasing');
-  const hasMobileBottomNavigation = isHrWorkspace || showsSalesMobileNavigation || isCrmWorkspace;
+  const isNeumorphicWorkspace = isHrWorkspace || isCrmWorkspace;
+  const hasMobileBottomNavigation = isAccountingWorkspace || isHrWorkspace || isPurchasingWorkspace || showsSalesMobileNavigation || isCrmWorkspace;
   const isWorkspaceDetail = pathname !== "/dashboard";
   const effectiveHrFeatures = user?.permissions?.features || [];
   const routeAvailability = checkedRoute?.pathname === pathname ? checkedRoute : null;
@@ -237,7 +239,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     routeAllowed: routeAvailability?.allowed ?? null,
   });
   const deniesFeatureRoute = Boolean(!isHrWorkspace && routeAvailability?.allowed === false);
-  const fillsSalesLanding = pathname === "/dashboard/sales" && !deniesWorkspaceRoute && !deniesFeatureRoute;
+  const fillsWorkspaceLanding = (pathname === "/dashboard/sales" || pathname === "/dashboard/purchasing" || pathname === "/dashboard/accounting") && !deniesWorkspaceRoute && !deniesFeatureRoute;
   const showsSalesProgress = !deniesWorkspaceRoute && !deniesFeatureRoute &&
     accessibleWorkspaces.some(workspace => workspace.id === 'sales') &&
     workspaceRoot(`${pathname}?${searchParams}`) === '/dashboard/sales';
@@ -697,12 +699,12 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   );
 
   return (
-    <ErpPresentationProvider scope={isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'workspace' : 'default'}
-      complementWarnings={salesPalette} glassMaterial={salesPalette} glassDropdowns={salesPalette}>
+    <ErpPresentationProvider scope={isCrmWorkspace ? 'workspace' : 'default'}
+      complementWarnings={glassWorkspace} glassMaterial={glassWorkspace} glassDropdowns={glassWorkspace}>
     <div
       data-erp-presentation={isCrmWorkspace ? 'workspace' : undefined}
-      data-erp-material={salesPalette ? "glass" : undefined}
-      data-erp-warning-palette={salesPalette ? 'complement' : undefined}
+      data-erp-material={glassWorkspace ? "glass" : undefined}
+      data-erp-warning-palette={glassWorkspace ? 'complement' : undefined}
       className="dashboard-shell sds-neumorphic-scope min-h-screen overflow-x-hidden bg-[var(--sds-surface-canvas)] text-[var(--sds-text-primary)]"
     >
       <SecurityNoticeHost />
@@ -869,7 +871,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         ref={dashboardContentRef}
         data-dashboard-content
         data-erp-presentation={isCrmWorkspace ? 'workspace' : undefined}
-        className={`transition-all duration-300 ${isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'sds-neumorphic-workflow-scope' : ''} ${isWorkspaceDetail ? "dashboard-workspace-detail" : ""} ${fillsSalesLanding ? "flex min-h-dvh flex-col" : ""}`}
+        className={`transition-all duration-300 ${isCrmWorkspace ? 'sds-neumorphic-workflow-scope' : ''} ${isWorkspaceDetail ? "dashboard-workspace-detail" : ""} ${fillsWorkspaceLanding ? "flex min-h-dvh flex-col" : ""}`}
       >
         {/* Top Bar */}
         <header
@@ -878,7 +880,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           className="sds-dashboard-topbar sds-dashboard-topbar-page flex min-h-16 items-center px-3 py-2 sm:px-4"
         >
           <div className="sds-dashboard-topbar-page-grid">
-            <div className="sds-dashboard-topbar-brand-slot flex shrink-0 items-center">
+            <div className="flex shrink-0 items-center">
               <ErpPressable
                 ref={sidebarTriggerRef}
                 type="button"
@@ -895,16 +897,15 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               </ErpPressable>
               <div className="hidden lg:block">{brandMark}</div>
             </div>
-            <p className="sds-dashboard-topbar-workspace">{displayedWorkspace?.namePersian || "سبلان"}</p>
+            <div className="min-w-0">
+              <div ref={setPageHeadingTarget} data-dashboard-page-heading />
+              <h1 className="sds-dashboard-topbar-page-title sds-dashboard-topbar-fallback">
+                {fillsWorkspaceLanding ? (isAccountingWorkspace ? "داشبورد حسابداری" : isPurchasingWorkspace ? "داشبورد خرید" : "داشبورد فروش") : displayedWorkspace ? `فضای کاری ${displayedWorkspace.namePersian}` : "داشبورد اصلی"}
+              </h1>
+            </div>
             <div className="sds-dashboard-topbar-tools" data-sales-progress={showsSalesProgress || undefined}>
               {showsSalesProgress && <SalesCommitmentProgress key={user.id} />}
               <NotificationCenter />
-            </div>
-            <div className="sds-dashboard-topbar-title-row">
-              <div ref={setPageHeadingTarget} data-dashboard-page-heading />
-              <h1 className="sds-dashboard-topbar-page-title sds-dashboard-topbar-fallback">
-                {fillsSalesLanding ? "داشبورد فروش" : displayedWorkspace ? `فضای کاری ${displayedWorkspace.namePersian}` : "داشبورد اصلی"}
-              </h1>
             </div>
           </div>
         </header>
@@ -913,7 +914,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         <main
           data-dashboard-main
           className={`${sidebarCollapsed ? "lg:mr-20" : "lg:mr-64"} transition-[margin] duration-300 motion-reduce:transition-none ${
-            fillsSalesLanding
+            fillsWorkspaceLanding
               ? "flex min-w-0 flex-1 flex-col"
               : isNeumorphicWorkspace
               ? "p-4 pb-28 sm:p-6 sm:pb-28 xl:p-8"
@@ -950,6 +951,24 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         )}
         {isCrmWorkspace && !deniesWorkspaceRoute && accessibleWorkspaces.some((workspace) => workspace.id === 'crm') && (
           <ErpMobileBottomNavigation items={crmMobileNavigation} ariaLabel="ناوبری مدیریت ارتباط با مشتری" />
+        )}
+        {isAccountingWorkspace && !deniesWorkspaceRoute && !deniesFeatureRoute &&
+          accessibleWorkspaces.some(workspace => workspace.id === WORKSPACES.ACCOUNTING) && (
+          <ErpMobileBottomNavigation variant="compact" ariaLabel="ناوبری حسابداری" items={[
+            { id: 'dashboard', label: 'کارهای امروز', href: '/dashboard/accounting', icon: FaHome, exact: true },
+            { id: 'review', label: 'بررسی و پیگیری', href: '/dashboard/accounting/workflows/review', icon: FaClipboardList },
+            { id: 'money', label: 'دریافت و پرداخت', href: '/dashboard/accounting/workflows/money', icon: FaFileAlt },
+            { id: 'records', label: 'ثبت و دارایی', href: '/dashboard/accounting/workflows/records', icon: FaBox },
+            { id: 'reports', label: 'گزارش و تنظیمات', href: '/dashboard/accounting/workflows/reports', icon: FaChartLine },
+          ]} />
+        )}
+        {isPurchasingWorkspace && !deniesWorkspaceRoute && !deniesFeatureRoute &&
+          accessibleWorkspaces.some(workspace => workspace.id === 'purchasing') && (
+          <ErpMobileBottomNavigation variant="compact" ariaLabel="ناوبری خرید" items={[
+            { id: 'dashboard', label: 'داشبورد', href: '/dashboard/purchasing', icon: FaHome, exact: true },
+            { id: 'inquiries', label: 'استعلام‌ها', href: '/dashboard/purchasing/inquiries', icon: FaClipboardList },
+            { id: 'requests', label: 'درخواست‌ها', href: '/dashboard/purchasing/requests', icon: FaFileContract },
+          ]} />
         )}
         {showsSalesMobileNavigation && (
           <ErpMobileBottomNavigation

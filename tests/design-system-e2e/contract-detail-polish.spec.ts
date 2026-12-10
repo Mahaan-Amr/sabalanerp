@@ -10,7 +10,7 @@ test('local contract detail preserves output choices, mounted seller selection a
   await expect(page.getByRole('heading', { name: 'مشخصات قرارداد', exact: true })).toBeVisible();
   await setViewportAndZoom(page, { width: 1600, height: 1200 });
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
-  await expect(page.locator('[data-dashboard-topbar] h1')).toContainText('قرارداد');
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { level: 1 })).toContainText('قرارداد');
   const header = page.locator('main.sds-workspace > header');
   await expect(header.getByLabel('خلاصه قرارداد', { exact: true })).toContainText('مبلغ کل');
   await expect(header.locator('.sds-record-overview-icon')).toHaveCount(3);
@@ -95,6 +95,40 @@ test('local contract detail preserves output choices, mounted seller selection a
   }
   await setViewportAndZoom(page, { width: 1280, height: 1000 }, 2);
   await assertNoHorizontalOverflow(page);
+});
+
+test('ordinary Sales item cards use the shared glass surface and show one total on mobile', async ({ page }, info) => {
+  await loginAsAdmin(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route(`**/api/sales/contracts/${contractId}`, async route => {
+    const response = await route.fetch();
+    const { data: contract, ...payload } = await response.json();
+    await route.fulfill({ response, json: { ...payload, data: {
+      ...contract,
+      status: 'SIGNED',
+      isInactive: false,
+      currency: 'ریال',
+      contractData: { ...contract.contractData, products: [
+        { namePersian: 'سنگ آزمایشی', quantity: 8, squareMeters: 4, unitPrice: 2400000, totalPrice: 19200000 },
+      ] },
+    } } });
+  });
+  await page.goto(`/dashboard/sales/contracts/${contractId}`);
+  await page.getByRole('button', { name: /^اقلام و تحویل/ }).click();
+  const itemName = page.getByRole('heading', { name: 'سنگ آزمایشی', exact: true, level: 3 });
+  await expect(itemName).toBeVisible();
+  const item = itemName.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " sds-card ")][1]');
+  for (const field of ['تعداد', 'متراژ درخواستی', 'قیمت واحد', 'جمع']) {
+    await expect(item.getByText(field, { exact: true })).toHaveCount(1);
+  }
+  await expect(item.getByRole('button', { name: 'درخواست خرید' })).toBeVisible();
+  await expect(item.getByText(/^۱۹[٬,]۲۰۰[٬,]۰۰۰ ریال$/)).toHaveCount(1);
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(page, theme);
+    await expect(item).toHaveCSS('background-image', /gradient/);
+    await assertNoHorizontalOverflow(page);
+    await item.screenshot({ path: info.outputPath(`item-card-${theme}.png`) });
+  }
 });
 
 test('shipment quantities keep the same record values in the desktop table and mobile cards', async ({ page }) => {

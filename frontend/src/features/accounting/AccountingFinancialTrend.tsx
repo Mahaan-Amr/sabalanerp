@@ -69,7 +69,7 @@ export function AccountingFinancialTrend({
           </span>
         </div>
         <div role="group" aria-label="بازه زمانی نمودار روند مالی">
-          <ErpSegmentedControl options={ranges} value={range} onChange={onRangeChange} />
+          <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" options={ranges} value={range} onChange={onRangeChange} />
         </div>
       </div>
 
@@ -93,7 +93,7 @@ export function AccountingFinancialTrend({
 
       {source && !empty && (
         <div className="px-2 pb-4 sm:px-4" aria-busy={state.status === 'loading'}>
-          <FinancialTrendChart points={chartData} compact={compact} daily={source.range === '1m'}
+          <FinancialTrendChart glassTooltip points={chartData} compact={compact} daily={source.range === '1m'}
             formatValue={value => formatToman(value)} series={[
               { key: 'invoiced', label: seriesLabels.invoiced, color: 'var(--sds-accent)' },
               { key: 'received', label: seriesLabels.received, color: 'var(--sds-success)' },

@@ -81,7 +81,7 @@ export default function AccountingDeadlinesPanel({
       description="دریافتنی‌های باز و چک‌های تسویه‌نشده بر پایه روز تقویم تهران"
     >
       <div className="space-y-4" aria-live="polite">
-        <ErpSegmentedControl
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
           value={selectedType}
           onChange={onTypeChange}
           options={(['all', 'receivable', 'check'] as const).map((value) => ({

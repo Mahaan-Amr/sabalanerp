@@ -82,7 +82,7 @@ export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn
     return null;
   };
   return [
-    { id: "loading", header: "بارگیری", priority: "primary",
+    { id: "loading", header: "بارگیری", priority: "primary", mobilePlacement: "header",
       sortValue: row => row.owner.summary?.loadingNumber,
       cell: row => loadingReference(row) },
     { id: "sepidar", header: sepidarInvoiceLabel,
@@ -103,7 +103,7 @@ export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn
         {unique(row.members.flatMap(candidate => candidate.summary?.personalPickup?.partners.map(partner => partner.name) ?? [])).map(name =>
           <div key={name} className="text-xs sds-text-secondary">{name}</div>)}
       </> },
-    { id: "status", header: "وضعیت", sortValue: row => row.statuses.map(candidateStatusLabel).join("، "),
+    { id: "status", header: "وضعیت", mobilePlacement: "header", sortValue: row => row.statuses.map(candidateStatusLabel).join("، "),
       cell: row => <div className="flex flex-wrap gap-1">{row.statuses.map(status =>
         <ErpBadge key={status} tone={statusTone(status)}><span className="whitespace-nowrap">{candidateStatusLabel(status)}</span></ErpBadge>)}</div> },
     showHistoricalWaybills ? { id: "waybill", header: "بارنامه", sortValue: row => shownWaybills(row).map(waybill => waybill.number).join("، "),

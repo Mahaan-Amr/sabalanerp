@@ -123,10 +123,10 @@ export default function AccountingPeriodEndPage() {
   };
 
   if (loading) return <ErpLoading />;
-  if (!book) return <ErpPage eyebrow="حسابداری" title="پایان دوره و گزارش‌های قانونی" backHref="/dashboard/accounting"><ErpEmptyState title="دفتر اصلی هنوز راه‌اندازی نشده است." description="ابتدا دفترکل، سال مالی و حساب‌ها را تعریف کنید." action={{ label: 'رفتن به دفترکل', href: '/dashboard/accounting/ledger' }} /></ErpPage>;
+  if (!book) return <ErpPage appearance="glass" eyebrow="حسابداری" title="پایان دوره و گزارش‌های قانونی" backHref="/dashboard/accounting"><ErpEmptyState title="دفتر اصلی هنوز راه‌اندازی نشده است." description="ابتدا دفترکل، سال مالی و حساب‌ها را تعریف کنید." action={{ label: 'رفتن به دفترکل', href: '/dashboard/accounting/ledger' }} /></ErpPage>;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="حسابداری"
       title="پایان دوره و گزارش‌های قانونی"
       description="دارایی ثابت، حقوق، برنامه‌های شناسایی، مالیات، گزارش رسمی و بستن دوره از یک زنجیره قابل‌ردیابی"
@@ -141,7 +141,7 @@ export default function AccountingPeriodEndPage() {
         { label: 'تکالیف مالیاتی عقب‌افتاده', value: digits(overdueTaxes.length), tone: overdueTaxes.length ? 'danger' : 'success' },
       ]} />
       <ErpSection>
-        <ErpSegmentedControl
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
           value={tab}
           onChange={(value) => setTab(value as Tab)}
           options={[
@@ -191,7 +191,7 @@ export default function AccountingPeriodEndPage() {
       </ErpSection>}
 
       {tab === 'archive' && <ErpSection title="بایگانی قانونی و نگهداری" description="مدرک منجمد، اثر انگشت، سیاست نگهداری و توقف قانونی حذف بدون حذف خودکار حفظ می‌شود.">{!overview?.archiveEvidence?.length ? <ErpEmptyState title="مدرک بایگانی‌شده‌ای وجود ندارد." /> : <div className="grid gap-3 md:grid-cols-2">{overview.archiveEvidence.map((item: any) => <ErpCard key={item.id} className="p-4"><div className="flex flex-wrap items-center justify-between gap-3 [&>*]:min-w-0 [&>*]:max-w-full [&>*]:break-words"><strong>{item.evidenceIdentity}</strong><ErpBadge tone={item.legalHold ? 'danger' : 'info'}>{item.legalHold ? 'توقف قانونی حذف' : 'تحت سیاست نگهداری'}</ErpBadge></div><div className="mt-3 grid gap-1 text-sm"><span>نوع: {evidenceTypeFa[item.evidenceType] || 'مدرک قانونی'}</span><span>نگهداری تا: {dateFa(item.retainUntil)}</span><span className="break-all">اثر انگشت: {item.contentHash}</span></div></ErpCard>)}</div>}</ErpSection>}
-      <ErpSheet open={Boolean(pendingClose)} onClose={() => setPendingClose(undefined)} presentation="modal" pending={saving} title={pendingClose?.kind === 'REOPEN' ? 'تأیید بازگشایی کنترل‌شده' : 'تأیید بستن قطعی'} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="outline" disabled={saving} onClick={() => setPendingClose(undefined)} /><ErpButton label={pendingClose?.kind === 'REOPEN' ? 'تأیید و بازگشایی' : 'تأیید و بستن قطعی'} tone="danger" disabled={saving} onClick={() => { if (!pendingClose) return; const command = pendingClose; setPendingClose(undefined); void act(() => command.kind === 'REOPEN' ? accountingAPI.reopenCloseRun(command.id, { confirmed: true, reason: closeReason.trim() }) : accountingAPI.finalizeCloseRun(command.id, { confirmed: true, reason: closeReason.trim() }), command.kind === 'REOPEN' ? 'دوره با حفظ کامل شواهد بستن قبلی بازگشایی شد.' : 'دوره با شواهد کامل به‌صورت قطعی بسته شد.', "period-end-2"); }} /></div>}>
+      <ErpSheet appearance="form" open={Boolean(pendingClose)} onClose={() => setPendingClose(undefined)} presentation="modal" pending={saving} title={pendingClose?.kind === 'REOPEN' ? 'تأیید بازگشایی کنترل‌شده' : 'تأیید بستن قطعی'} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="outline" disabled={saving} onClick={() => setPendingClose(undefined)} /><ErpButton label={pendingClose?.kind === 'REOPEN' ? 'تأیید و بازگشایی' : 'تأیید و بستن قطعی'} tone="danger" disabled={saving} onClick={() => { if (!pendingClose) return; const command = pendingClose; setPendingClose(undefined); void act(() => command.kind === 'REOPEN' ? accountingAPI.reopenCloseRun(command.id, { confirmed: true, reason: closeReason.trim() }) : accountingAPI.finalizeCloseRun(command.id, { confirmed: true, reason: closeReason.trim() }), command.kind === 'REOPEN' ? 'دوره با حفظ کامل شواهد بستن قبلی بازگشایی شد.' : 'دوره با شواهد کامل به‌صورت قطعی بسته شد.', "period-end-2"); }} /></div>}>
         <p className="text-sm text-[var(--sds-text-secondary)]">این اقدام وضعیت دوره را تغییر می‌دهد، در سابقه حسابرسی ثبت می‌شود و فقط با اجرای جانشین قابل بازگشت است. دلیل ثبت‌شده: {closeReason}</p>
       {commandFeedback?.scope === "period-end-2" && <ErpInlineState kind={commandFeedback.kind} title={commandFeedback.title} />}
 </ErpSheet>

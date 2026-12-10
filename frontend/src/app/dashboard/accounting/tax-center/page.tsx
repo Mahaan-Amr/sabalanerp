@@ -124,7 +124,7 @@ export default function TaxOperationsPage() {
     return () => overviewRequest.current?.abort();
   }, [load]);
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="مالیات"
       title="عملیات مالیاتی قطعی"
       description="صورتحساب مالیاتی، صف ارسال، تلاش‌ها، کانال مؤثر و تطبیق ارزش افزوده مستقل از سند اقتصادی پیگیری می‌شوند."
@@ -635,7 +635,7 @@ export default function TaxOperationsPage() {
 </ErpSection>
         </>
       )}
-      <ErpSheet
+      <ErpSheet appearance="form"
         open={Boolean(historyInvoice)}
         onClose={() => setHistoryInvoice(undefined)}
         title={<>تاریخچه ارسال <bdi>{historyInvoice?.internalSerial}</bdi></>}

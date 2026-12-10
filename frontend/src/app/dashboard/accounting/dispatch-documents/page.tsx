@@ -25,7 +25,7 @@ export default function AccountingDispatchDocumentsPage() {
     }
   }, []);
 
-  return <ErpPage
+  return <ErpPage appearance="glass"
     eyebrow="حسابداری"
     title="اسناد ارسال مشتری"
     description="صف مشترک بررسی، صدور و سابقه بارنامه و صورت‌حساب محموله"

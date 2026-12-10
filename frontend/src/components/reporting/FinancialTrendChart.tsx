@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { renderGlassChartTooltip } from './GlassChartTooltip';
 import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
 export type FinancialTrendSeries = { key: string; label: string; color: string };
@@ -8,7 +9,7 @@ const compactAmount = new Intl.NumberFormat('fa-IR', { notation: 'compact', maxi
 
 /** Shared financial trend presentation; callers retain currency and source precision. */
 type TrendProps<T extends { label: string; marker?: boolean }> = {
-  points: T[]; series: FinancialTrendSeries[]; compact?: boolean; daily?: boolean;
+  glassTooltip?: boolean; points: T[]; series: FinancialTrendSeries[]; compact?: boolean; daily?: boolean;
   formatValue: (value: number, key: string, point: T) => string; onSelect?: (point: T) => void;
 };
 export function FinancialTrendChart<T extends { label: string; marker?: boolean }>(props: TrendProps<T>) {
@@ -17,7 +18,7 @@ export function FinancialTrendChart<T extends { label: string; marker?: boolean 
 }
 
 export function FinancialTrendPlot<T extends { label: string; marker?: boolean }>({
-  points, series, compact = false, daily = false, formatValue, onSelect, gradientId,
+  points, series, glassTooltip, compact = false, daily = false, formatValue, onSelect, gradientId,
 }: TrendProps<T> & { gradientId: string }) {
   return <div className={compact ? 'h-52' : 'h-72'} dir="ltr">
     <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: compact ? 208 : 288 }}>
@@ -36,7 +37,7 @@ export function FinancialTrendPlot<T extends { label: string; marker?: boolean }
           minTickGap={12} tick={{ fill: 'var(--sds-text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
         <YAxis tickFormatter={value => compactAmount.format(value)} tick={{ fill: 'var(--sds-text-muted)', fontSize: 11 }}
           tickMargin={8} axisLine={false} tickLine={false} width="auto" />
-        <Tooltip formatter={(value, _name, item) => formatValue(Number(value), String(item.dataKey), item.payload as T)}
+        <Tooltip content={glassTooltip ? renderGlassChartTooltip : undefined} isAnimationActive={glassTooltip ? false : undefined} formatter={(value, _name, item) => formatValue(Number(value), String(item.dataKey), item.payload as T)}
           contentStyle={{ background: 'var(--sds-surface-overlay)', border: '1px solid var(--sds-border-default)',
             borderRadius: 'var(--sds-radius-card)', color: 'var(--sds-text-primary)' }} />
         <Legend wrapperStyle={{ color: 'var(--sds-text-secondary)', fontSize: 11 }} />

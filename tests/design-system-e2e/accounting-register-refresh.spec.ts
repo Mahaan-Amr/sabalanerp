@@ -93,7 +93,10 @@ for (const register of registers) {
     });
     await page.goto(`/dashboard/accounting/${register.page}${register.focus ? `?recordId=${recordId}` : ''}`);
     const row = page.getByRole('row').filter({ hasText: register.text });
-    const action = row.getByRole('button', { name: register.action, exact: true });
+    const secondary = ['invoice-candidates', 'tax'].includes(register.page);
+    if (secondary) await row.getByRole('button', { name: 'سایر عملیات' }).click();
+    const menu = page.getByRole('dialog', { name: 'سایر عملیات' });
+    const action = (secondary ? menu : row).getByRole('button', { name: register.action, exact: true });
     await expect(action).toBeEnabled();
     if (register.focus) await expect(row).toHaveAttribute('data-erp-focused-row', 'true');
     await action.focus();
@@ -107,7 +110,7 @@ for (const register of registers) {
       await expect(action).toBeDisabled();
       await page.keyboard.press('Enter');
       expect(writes).toEqual([]);
-      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(page.getByRole('dialog')).toHaveCount(secondary ? 1 : 0);
     } finally {
       controller.resolve();
     }
@@ -116,7 +119,9 @@ for (const register of registers) {
     await expect(action).toBeDisabled();
 
     status = 200;
+    if (secondary) await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'تلاش دوباره', exact: true }).click();
+    if (secondary) await row.getByRole('button', { name: 'سایر عملیات' }).click();
     await expect(action).toBeEnabled();
     if (register.focus) await expect(row).toHaveAttribute('data-erp-focused-row', 'true');
 

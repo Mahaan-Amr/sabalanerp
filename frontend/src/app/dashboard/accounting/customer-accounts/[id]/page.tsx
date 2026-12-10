@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPresentationProvider, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpWorkspacePage, type ErpAction } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
@@ -97,8 +97,8 @@ export default function CustomerAccountDetailPage() {
   }, new Map<string, bigint>())).map(([currency, value]) => accountMoney(`${value / BigInt(100)}.${(value % BigInt(100)).toString().padStart(2, '0')}`, currency)).join(' + ') : '';
   const chequeReceipts = data ? allocatableChequeReceipts(data) : [];
   const insight = data ? customerAccountInsights(data) : undefined;
-  return <ErpPresentationProvider scope="workspace"><ErpWorkspacePage title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
-    context={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
+  return <ErpPage appearance="glass" title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
+    headerDetails={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
       {data.customer?.cardDeletedAt && <ErpBadge tone="neutral">پرونده تاریخی</ErpBadge>}<span>{data.customer?.workNumber || data.customer?.homeNumber}</span></div>}
     >
     {loading && <ErpInlineState kind="empty" title="در حال بارگیری پرونده مالی…" />}
@@ -116,7 +116,7 @@ export default function CustomerAccountDetailPage() {
         <div><span className="text-sm sds-text-secondary">بدهی باز قطعی</span><strong>{accountMoney(data.debitOpenRials ?? data.receivableRials)}</strong>{insight && BigInt(insight.overdueRials) > BigInt(0) && <ErpBadge tone="danger">{accountMoney(insight.overdueRials)} معوق</ErpBadge>}</div>
         <div><span className="text-sm sds-text-secondary">دریافت آماده تخصیص</span><strong className={workspaceStyles.success}>{accountMoney(data.unallocatedCreditRials)}</strong></div>
       </ErpCard>}
-      <ErpSegmentedControl value={tab} onChange={setTab} options={[
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={setTab} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
         {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'},
@@ -129,7 +129,7 @@ export default function CustomerAccountDetailPage() {
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>
-        <ErpSegmentedControl value={itemFilter} onChange={setItemFilter} options={[{value:'open',label:'باز'},{value:'all',label:'همه'},{value:'overdue',label:'معوق'},{value:'credit',label:'بستانکاری'}]} />
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={itemFilter} onChange={setItemFilter} options={[{value:'open',label:'باز'},{value:'all',label:'همه'},{value:'overdue',label:'معوق'},{value:'credit',label:'بستانکاری'}]} />
         <AccountCards key={itemFilter + itemSearch} items={data.activityItems.filter(item => {
           const record = recordForPostedItem(data,item);
           return (itemFilter === 'all' || itemFilter === 'overdue' && item.kind === 'RECEIVABLE' && item.agingDays > 0 && BigInt(item.remainingRials) > BigInt(0) || itemFilter === 'credit' && item.kind === 'CREDIT' || itemFilter === 'open' && BigInt(item.remainingRials) > BigInt(0))
@@ -193,16 +193,16 @@ export default function CustomerAccountDetailPage() {
       </>}
       {tab === 'statement' && <ErpSection title="ریزگردش قطعی" description="تخصیص وجه خالص مانده را تغییر نمی‌دهد."><AccountCards items={movements} empty="گردش مالی قطعی وجود ندارد" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{row.label}</strong><span className="text-sm sds-text-secondary">{dateFa(row.at)}</span></div><div className="mt-3"><ErpSummaryGrid columns={3} items={[{ label: 'بدهکار', value: accountMoney(row.debit) }, { label: 'بستانکار', value: accountMoney(row.credit) }, { label: `مانده · ${accountBalanceLabel(row.balance)}`, value: accountMoney(row.balance) }]} /></div><div className="mt-3 flex flex-wrap gap-2">{row.voucherId && <ErpButton label="مشاهده سند و مستندات" onClick={() => void openEvidence(row.voucherId!)} disabled={evidenceLoading} tone="neutral" />}{contractLink(row.contractId).map(action => <ErpButton key={action.label} {...action} tone="neutral" />)}</div></ErpCard>} /></ErpSection>}
     </>}
-    <ErpSheet open={operationsOpen} onClose={() => setOperationsOpen(false)} title="عملیات حساب" presentation="modal" size="wide">
+    <ErpSheet appearance="form" open={operationsOpen} onClose={() => setOperationsOpen(false)} title="عملیات حساب" presentation="modal" size="wide">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{operations.map(action => <ErpButton key={action.label} {...action} tone="neutral" />)}
         {data?.capabilities.canExport && <><ErpButton label="خروجی PDF" icon={FaFilePdf} onClick={() => void download('pdf')} disabled={exporting || !data.profile} /><ErpButton label="خروجی Excel" icon={FaFileExcel} onClick={() => void download('xlsx')} disabled={exporting || !data.profile} /></>}
       </div>
     </ErpSheet>
-    <ErpSheet open={Boolean(itemId && data)} onClose={() => setItemId(undefined)} title="جزئیات بدهی / اعتبار" presentation="modal" size="wide">
+    <ErpSheet appearance="form" open={Boolean(itemId && data)} onClose={() => setItemId(undefined)} title="جزئیات بدهی / اعتبار" presentation="modal" size="wide">
       {data && itemId && <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.id === itemId)} title="قلم قطعی" onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />}
     </ErpSheet>
     {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId}
       onClose={() => setOperation(undefined)} onSaved={async () => { setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`); await load(true); }} />}
-    <ErpSheet open={Boolean(evidence)} onClose={() => setEvidence(undefined)} title="سند و مستندات" presentation="modal" size="wide">{Boolean(evidence) && <AccountingLedgerEvidence evidence={evidence} />}</ErpSheet>
-  </ErpWorkspacePage></ErpPresentationProvider>;
+    <ErpSheet appearance="form" open={Boolean(evidence)} onClose={() => setEvidence(undefined)} title="سند و مستندات" presentation="modal" size="wide">{Boolean(evidence) && <AccountingLedgerEvidence evidence={evidence} />}</ErpSheet>
+  </ErpPage>;
 }

@@ -75,7 +75,7 @@ export function ProjectReturnReviewList() {
     return () => { current = false; };
   }, [after, retry]);
 
-  return <ErpListPage
+  return <ErpListPage appearance="glass" density="compact" filterLayout="compact"
     title="مرجوعی‌ها"
     eyebrow="بررسی و پیگیری"
     backHref="/dashboard/accounting/workflows/review"
@@ -84,7 +84,6 @@ export function ProjectReturnReviewList() {
         onClick: () => { setAfter(undefined); setRetry(value => value + 1); } },
       { label: 'سوابق مرجوعی سنگ', href: projectReturnHistoryHref, variant: 'soft' },
     ]}
-    mobileLayout="table"
     rows={page?.items ?? []}
     rowKey={row => row.id}
     rowActionMode="menu"

@@ -37,7 +37,7 @@ export default function CustomerAccountsPage() {
     { id: 'credit', header: 'وجه تخصیص‌نیافته', priority: 'meta', align: 'end', cell: row => accountMoney(row.unallocatedCreditRials) },
     { id: 'open', header: 'اقلام باز', priority: 'meta', cell: row => row.openItemCount.toLocaleString('fa-IR') },
   ];
-  return <ErpListPage eyebrow="حسابداری" title="حساب‌های مالی مشتریان"
+  return <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu" eyebrow="حسابداری" title="حساب‌های مالی مشتریان"
     actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: () => setRefresh(value => value + 1) }]}
     filters={[{ id: 'search', label: 'جستجوی مشتری', type: 'search', value: search, onChange: value => { setSearch(value); setPage(1); }, placeholder: 'نام، شرکت یا کد ملی...' }]}
     rows={rows} rowKey={row => row.id} columns={columns} isLoading={loading}

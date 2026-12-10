@@ -1,3 +1,4 @@
+import { installAccountingSessionFixture } from '../accounting-ledger-e2e/support/accountingSessionFixture';
 import { expect, test, type Page, type Route } from "@playwright/test";
 import {
   loginAsAdmin,
@@ -98,7 +99,8 @@ test("Accounting voids a sales invoice after departure with the customer invoice
   });
   await page.goto("/dashboard/accounting/dispatch");
   const row = page.getByRole("row", { name: /راننده اصلاح فاکتور/ });
-  await row.getByRole("button", { name: "ابطال فاکتور فروش", exact: true }).click();
+  await row.getByRole("button", { name: "سایر عملیات" }).click();
+  await page.getByRole("dialog", { name: "سایر عملیات" }).getByRole("button", { name: "ابطال فاکتور فروش", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "ابطال فاکتور فروش" });
   await expect(dialog.getByText(/فاکتور مشتری شمارهٔ 2/)).toBeVisible();
   const confirm = dialog.getByRole("button", { name: "تأیید ابطال مدیریتی پس از خروج" });
@@ -111,7 +113,7 @@ test("Accounting voids a sales invoice after departure with the customer invoice
 
 for (const denial of ["command", "refresh"] as const) {
   test(`dispatch closes private void information when access is denied during the ${denial}`, async ({ page }) => {
-    await loginAsAdmin(page);
+    await installAccountingSessionFixture(page, 'USER');
     let groupReads = 0;
     await page.route(candidateList, route => {
       if (new URL(route.request().url()).searchParams.has("loadingId")) {
@@ -131,7 +133,8 @@ for (const denial of ["command", "refresh"] as const) {
       route.fulfill({ status: denial === "command" ? 403 : 409, json: { success: false, error: "محتوای خصوصی ۹۱۷۲۱۳" } }));
     await page.goto("/dashboard/accounting/dispatch");
     const row = page.getByRole("row").filter({ hasText: "راننده خصوصی آزمون" });
-    await row.getByRole("button", { name: "ابطال بارنامه و فاکتور فروش", exact: true }).click();
+    await row.getByRole("button", { name: "سایر عملیات" }).click();
+    await page.getByRole("dialog", { name: "سایر عملیات" }).getByRole("button", { name: "ابطال بارنامه و فاکتور فروش", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "ابطال بارنامه و فاکتور فروش", exact: true });
     await expect(dialog).toContainText("917213");
     await dialog.getByRole("textbox", { name: "دلیل تصمیم" }).fill("دلیل خصوصی آزمون");
@@ -164,7 +167,8 @@ test("dispatch preserves the permitted confirmation when the candidate group is 
   }));
   await page.goto("/dashboard/accounting/dispatch");
   await page.getByRole("row").filter({ hasText: "راننده مجاز آزمون" })
-    .getByRole("button", { name: "صدور مجوز خروج", exact: true }).click();
+    .getByRole("button", { name: "سایر عملیات" }).click();
+  await page.getByRole("dialog", { name: "سایر عملیات" }).getByRole("button", { name: "صدور مجوز خروج", exact: true }).click();
   await expect(page.getByText("مجوز خروج صادر شد.", { exact: true })).toBeVisible();
   await expect(page.getByText("مجوز خروج برای گارد صادر شده است.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "لغو مجوز خروج", exact: true })).toBeEnabled();
@@ -210,11 +214,10 @@ test("Accounting reissues a paired cancellation on the same loading", async ({ p
     await replyWithIssueReceipt(route, { id: "invoice-13", number: "13" });
   });
   await page.goto("/dashboard/accounting/dispatch");
-  const table = page.getByRole("table");
-  const row = table.getByRole("row", { name: /راننده آزمون/ });
-  await expect(table.getByRole("columnheader", { name: /شماره فاکتور فروش/ })).toBeVisible();
-  await expect(table.getByRole("columnheader", { name: /مرتب‌سازی بارنامه/ })).toHaveCount(0);
-  await expect(row.getByRole("cell").nth(-2)).toHaveText("—");
+  const row = page.getByRole("list", { name: "نتایج" }).getByRole("listitem").filter({ hasText: "راننده آزمون" }).first();
+  await expect(row.getByText("شماره فاکتور فروش", { exact: true })).toBeVisible();
+  await expect(row.getByText("بارنامه", { exact: true })).toHaveCount(0);
+  await expect(row.getByText("شماره فاکتور فروش", { exact: true }).locator("..")).toContainText("—");
   await row.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
   const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
   const recover = details.getByRole("button", { name: "صدور مجدد بارنامه و فاکتور", exact: true });
@@ -233,7 +236,7 @@ test("Accounting reissues a paired cancellation on the same loading", async ({ p
   expect(requests).toBe(1);
   await page.keyboard.press("Escape");
   await expect(details).toBeHidden();
-  await expect(row.getByRole("cell", { name: "۱۳", exact: true })).toBeVisible();
+  await expect(row.getByText("۱۳", { exact: true })).toBeVisible();
   await page.getByRole("searchbox").fill("۱۳");
   await expect(row).toBeVisible();
 });
@@ -281,6 +284,8 @@ test("Accounting repairs an invalid invoice while its replacement waybill remain
   await expect(details.getByText("فاکتور ۱۰ · باطل‌شده", { exact: true })).toBeVisible();
   await details.getByRole("button", { name: "صدور فاکتور جایگزین" }).click();
   await expect(details.getByText("فاکتور ۲۲ · صادرشده", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "پرونده‌های ارسال", exact: true }).click();
   await expect(row.getByText("۲۱", { exact: true })).toBeVisible();
 });
 
@@ -303,7 +308,7 @@ for (const width of [1280, 390]) {
   test(`sales dispatch invoice Accounting issuance and void history at ${width}px`, async ({
     page,
   }, info) => {
-    await loginAsAdmin(page);
+    await installAccountingSessionFixture(page, 'USER');
     await setViewportAndZoom(page, { width, height: 900 });
     const loadingId = "qa-sales-invoice-loading";
     const blockedReason = "تأیید همه راننده‌ها هنوز کامل نشده است.";
@@ -399,24 +404,25 @@ for (const width of [1280, 390]) {
       },
     );
     await page.goto("/dashboard/accounting/dispatch");
-    const table = page.getByRole("table");
-    await expect(table.getByRole("row")).toHaveCount(3);
-    const status = table.getByText("پذیرفته‌شده", { exact: true }).first();
+    const register = width === 390 ? page.getByRole("list", { name: "نتایج" }) : page.getByRole("table");
+    const detailActions = register.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" });
+    await expect(detailActions).toHaveCount(2);
+    const status = register.getByText("پذیرفته‌شده", { exact: true }).first();
     await expect(status).toBeVisible();
     expect(await status.evaluate(element => {
       const range = document.createRange();
       range.selectNodeContents(element);
       return range.getClientRects().length;
     })).toBe(1);
-    await expect(table.getByRole("button", { name: /ابطال.*فاکتور فروش/ })).toHaveCount(0);
+    await expect(register.getByRole("button", { name: /ابطال.*فاکتور فروش/ })).toHaveCount(0);
     const search = page.getByRole("searchbox", { name: "جست‌وجو در ردیف‌ها", exact: true });
     await search.fill("راننده نوید");
-    await expect(table.getByRole("row")).toHaveCount(2);
-    await expect(table.getByText("راننده نوید", { exact: true })).toBeVisible();
+    await expect(detailActions).toHaveCount(1);
+    await expect(register.getByText("راننده نوید", { exact: true })).toBeVisible();
     await search.fill("۲۷");
-    await expect(table.getByRole("row")).toHaveCount(3);
+    await expect(detailActions).toHaveCount(2);
     await assertNoHorizontalOverflow(page);
-    await table.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).first().click();
+    await register.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).first().click();
     const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
     await expect(details).toBeVisible();
     await expect(async () => {
@@ -454,7 +460,8 @@ for (const width of [1280, 390]) {
     await expect(details.getByRole("button", { name: "ابطال فاکتور فروش", exact: true })).toHaveCount(0);
     await details.getByRole("button", { name: "بستن", exact: true }).click();
     await expect(details).toBeHidden();
-    const voidDocuments = table.getByRole("button", { name: "ابطال بارنامه و فاکتور فروش", exact: true });
+    await register.getByRole("button", { name: "سایر عملیات" }).first().click();
+    const voidDocuments = page.getByRole("dialog", { name: "سایر عملیات" }).getByRole("button", { name: "ابطال بارنامه و فاکتور فروش", exact: true });
     await expect(voidDocuments).toHaveCount(1);
     await voidDocuments.click();
     const dialog = page.getByRole("dialog", { name: "ابطال بارنامه و فاکتور فروش" });
@@ -478,8 +485,8 @@ for (const width of [1280, 390]) {
     await expect(page.getByText(replacementInvoice
       ? "بارنامه و فاکتور فروش با حفظ سابقه باطل شدند."
       : "بارنامه با حفظ سابقه باطل شد.")).toBeVisible();
-    await expect(table.getByRole("button", { name: /ابطال.*فاکتور فروش/ })).toHaveCount(0);
-    await table.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).first().click();
+    await expect(register.getByRole("button", { name: /ابطال.*فاکتور فروش/ })).toHaveCount(0);
+    await register.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).first().click();
     await expect(
       page.getByText("فاکتور ۱ · باطل‌شده", { exact: true }),
     ).toBeVisible();
@@ -587,7 +594,7 @@ test("Accounting verifies a customer pickup before issuing its waybill and sales
     return replyWithIssueReceipt(route, { id: "pickup-invoice", number: "22" });
   });
   await page.goto("/dashboard/accounting/dispatch");
-  await page.getByRole("table").getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
+  await page.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
   const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
   const issue = details.getByRole("button", { name: "صدور بارنامه‌ها و فاکتور فروش" });
   await expect(issue).toBeDisabled();
@@ -625,7 +632,8 @@ test("Accounting shows confirmation and exit permit issuance after verifying the
     return reply(route, { verifiedAt: new Date().toISOString(), authorization: { id: "qa-fallback-permit" } });
   });
   await page.goto("/dashboard/accounting/dispatch");
-  await page.getByRole("table").getByRole("button", { name: "تأیید هویت راننده" }).click();
+  await page.getByRole("button", { name: "سایر عملیات", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "سایر عملیات" }).getByRole("button", { name: "تأیید هویت راننده" }).click();
   const fallback = page.getByRole("button", { name: "استفاده از روش جایگزین" });
   const code = page.getByRole("textbox", { name: "رمز یک‌بارمصرف راننده" });
   await expect(code).toHaveCount(0);
@@ -682,7 +690,8 @@ test("Accounting shows how to recover from an unregistered biometric workstation
     return route.abort();
   });
   await page.goto("/dashboard/accounting/dispatch");
-  await page.getByRole("table").getByRole("button", { name: "تأیید هویت راننده" }).click();
+  await page.getByRole("button", { name: "سایر عملیات", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "سایر عملیات" }).getByRole("button", { name: "تأیید هویت راننده" }).click();
 
   const scan = page.getByRole("button", { name: "بررسی انگشت اشاره راست" });
   await scan.click();

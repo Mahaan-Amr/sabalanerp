@@ -167,7 +167,7 @@ export function StoneReturnReviewPage({ receiptId }: { receiptId: string }) {
     }
   }
 
-  return <ErpPage eyebrow="حسابداری · مرجوعی‌ها" title={receipt ? `مرجوعی ${receipt.productName}` : 'پرونده مرجوعی'} backHref={projectReturnHistoryHref}>
+  return <ErpPage appearance="glass" eyebrow="حسابداری · مرجوعی‌ها" title={receipt ? `مرجوعی ${receipt.productName}` : 'پرونده مرجوعی'} backHref={projectReturnHistoryHref}>
     {loading ? <ErpSkeleton /> : <>
       {error && <ErpInlineState kind="error" title={error} action={stale || !review ? {
         label: stale ? 'بارگذاری دوباره پرونده' : 'تلاش دوباره', onClick: () => setReload(value => value + 1),

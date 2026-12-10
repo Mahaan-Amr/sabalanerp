@@ -22,7 +22,7 @@ test('dashboard loading view preserves both panels and all ten metric-card posit
   assert.match(html, /grid grid-cols-1 items-stretch gap-5/);
   assert.match(html, /grid grid-cols-2 gap-3 xl:grid-cols-4/);
   assert.equal((html.match(/sds-skeleton block rounded-xl h-48/g) || []).length, 4);
-  assert.equal((html.match(/sds-neumorphic-card/g) || []).length, 10);
+  assert.equal((html.match(/sds-skeleton block rounded-xl h-8 w-12/g) || []).length, 10);
 });
 
 test('loaded operational metrics keep canonical drilldowns and hide unavailable HR counts', () => {

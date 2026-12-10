@@ -17,7 +17,7 @@ export default function CustomerChequeReceiptFields({ draft, onChange, candidate
   const selected = candidates.find(row => row.id === draft.checkId);
 
   return <div className="space-y-4">
-    <ErpSegmentedControl value={draft.mode} options={[{ value: 'NEW', label: 'چک جدید' }, { value: 'EXISTING', label: 'چک موجود خزانه' }]}
+    <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={draft.mode} options={[{ value: 'NEW', label: 'چک جدید' }, { value: 'EXISTING', label: 'چک موجود خزانه' }]}
       onChange={mode => onChange({ ...emptyChequeReceipt, mode, assetLedgerId: draft.assetLedgerId })} />
     {draft.mode === 'EXISTING' && <>
       <ErpField label="چک دریافت‌شده در خزانه" required>

@@ -5469,6 +5469,18 @@ _Avoid_: authorizing a future departure, fabricating driver confirmation, overwr
 The optional buyer receipt-confirmation SMS selected by the Manager or Admin when registering a past exit, sent at most once for the same departure.
 _Avoid_: sending automatically without the operator's choice or repeating a notification that was already sent
 
+**رسید تحویل محموله**:
+شاهد تحویل محمولهٔ یک خروج واقعی به خریدار. برای رانندهٔ داخلی و بیرونی، راننده با کدی که هنگام تحویل از خریدار می‌گیرد رسید را ثبت می‌کند یا همان کد را به گارد می‌دهد تا گارد رسید را ثبت کند.
+_Avoid_: مجوز خروج، ثبت خروج، تأیید فاکتور فروش
+
+**برگشت کامل محموله**:
+نتیجهٔ بازگشت همهٔ کالای یک خروج تعیین‌تکلیف‌نشده، با ثبت گارد در سوابق همان خروج و پیش از پذیرش راننده برای مرجوعی. در برگشت جزئی، بخش پذیرفته‌شده با رسید تحویل محموله و بخش برگشتی با سابقهٔ مرجوعی مستند می‌شود.
+_Avoid_: ثبت برگشت کامل برای مرجوعی جزئی یا تغییر نتیجهٔ تحویل تأییدشده به‌دلیل مرجوعی بعدی
+
+**رفع قفل پذیرش راننده**:
+مجوز مدیر یا ادمین برای برداشتن دائمی مانع پذیرش ناشی از یک خروج تعیین‌تکلیف‌نشده، بدون الزام به ارائهٔ دلیل. وضعیت محموله همچنان تابع شواهد تحویل یا برگشت آن است.
+_Avoid_: ثبت تأیید خریدار یا برگشت کامل به‌عنوان نتیجهٔ رفع قفل
+
 **Dispatch Correction**:
 An append-only Accounting delta record linked to an exited Accounting Dispatch Waybill that adjusts downstream quantity or accounting projections without changing the original allocation, waybill, confirmation, authorization, or Guard exit. Its lifecycle is `DRAFT` to immutable `POSTED`: drafts affect no projection, while posting atomically makes the delta effective. Each correction states the change from the previously effective quantity; projections equal the original exited quantity plus every posted correction delta in recorded order. A mistaken posted correction is countered by a new opposite posted delta rather than edited, voided, or silently replaced. A physical return is a separate linked Guard inbound movement rather than a reversal of exit, and a return-related negative correction must reference verified Guard inbound evidence. Who may post and whether maker-checker approval is required are separate authorization decisions that do not change projection semantics.
 _Avoid_: applying a draft correction, editing or voiding posted evidence, deleting an exit, representing a return as a negative exit, accepting a return correction without inbound evidence, silently replacing an earlier correction, or calculating corrected projections from only the latest row

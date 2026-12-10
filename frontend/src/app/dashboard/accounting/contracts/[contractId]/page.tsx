@@ -801,7 +801,7 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
   if (detail.status !== "ready") {
     const failure = contractFailureMessages[detail.status];
     return (
-      <ErpPage
+      <ErpPage appearance="glass"
         eyebrow="حسابداری"
         title={failure.title}
         backHref={backHref}
@@ -843,7 +843,7 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
     );
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="حسابداری"
       title={`پرونده حسابداری قرارداد ${contract.contractNumber}`}
       description={<span className="flex flex-wrap items-center gap-2">
@@ -889,7 +889,7 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
         },
       ]}
     >
-      <ErpSheet open={Boolean(pendingDraftAction) && draftDirty} onClose={() => setPendingDraftAction(null)} title="تغییرات ذخیره‌نشده" presentation="modal">
+      <ErpSheet appearance="form" open={Boolean(pendingDraftAction) && draftDirty} onClose={() => setPendingDraftAction(null)} title="تغییرات ذخیره‌نشده" presentation="modal">
         <div data-draft-exit-dialog className="space-y-4">
           <p>تغییرات این پیش‌نویس ذخیره نشده است. می‌خواهید بدون ذخیره خارج شوید؟</p>
           <div className="flex flex-wrap gap-2">
@@ -924,7 +924,7 @@ function AccountingContractDossier({ params }: { params: { contractId: string } 
           </div>
         )}
       {contract.customerId && !contract.partnerContext && <ContractCustomerPostedAccount customerId={contract.customerId} contractId={contract.contractId} contractNumber={contract.contractNumber} refreshToken={data} />}
-      <ErpSegmentedControl
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
         value={detailSection}
         onChange={setDetailSection}
         options={[...accountingContractTabs]}

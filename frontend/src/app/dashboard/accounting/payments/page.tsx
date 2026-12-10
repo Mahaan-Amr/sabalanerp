@@ -134,12 +134,12 @@ export default function AccountingPaymentsPage() {
   };
 
   const columns: ErpColumn<any>[] = [
-    { id: 'payment', header: 'دریافت / چک', priority: 'primary', cell: (row) => <div><p className="font-semibold">{row.method === 'CHECK' ? `چک ${row.checkNumber || ''}` : 'دریافت'}</p>
+    { id: 'payment', header: 'دریافت / چک', priority: 'primary', mobilePlacement: 'header', cell: (row) => <div><p className="font-semibold">{row.method === 'CHECK' ? `چک ${row.checkNumber || ''}` : 'دریافت'}</p>
       {row.sourceKind === 'PARTNER_INTERNAL_RECORD' ? <PartnerAccountingIdentity context={row.partnerContext} />
         : <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{row.contract?.contractNumber || row.contractId || '—'} · {row.contract?.customer?.displayName || 'مشتری ثبت نشده'}</p>}</div> },
     { id: 'amount', header: 'مبلغ', mobileLabel: 'مبلغ', priority: 'secondary', align: 'end', cell: (row) => money(row.collectionEffectAmount ?? row.amount, row.currency) },
     { id: 'due', header: query.view === 'received' ? 'تاریخ اثر' : 'سررسید چک', mobileLabel: query.view === 'received' ? 'تاریخ اثر' : 'سررسید چک', priority: 'meta', cell: (row) => dateFa(row.collectionEffectiveAt || row.checkDueDate) },
-    { id: 'status', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'secondary', cell: (row) => <StatusBadge status={row.checkStatus || row.status} /> },
+    { id: 'status', mobilePlacement: 'header', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'secondary', cell: (row) => <StatusBadge status={row.checkStatus || row.status} /> },
   ];
 
   const rowActions = (row: any): ErpAction[] => row.method === 'CHECK' && ['BOUNCED', 'RETURNED', 'REPLACED'].includes(row.checkStatus)
@@ -169,7 +169,7 @@ export default function AccountingPaymentsPage() {
       }] : [];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title="دریافت‌ها و چک‌ها"
       description="پیگیری وضعیت دریافت نقدی، کارت، حواله و چک بدون تغییر دادن برنامه پرداخت ثبت شده در فروش."

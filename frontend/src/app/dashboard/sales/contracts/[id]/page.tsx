@@ -26,6 +26,7 @@ import {
 } from "react-icons/fa";
 import {
   ErpBadge,
+  ErpCard,
   ErpEmptyState,
   ErpDisclosure,
   ErpFieldView,
@@ -1185,35 +1186,24 @@ export default function ContractDetailPage() {
                         : quantity;
 
                       return (
-                        <div
+                        <ErpCard
                           key={`${productName}-${index}`}
-                          className="rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-3 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]"
+                          className="min-w-0 p-4"
                         >
-                          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                            <div>
-                              <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
+                          <div className="flex flex-col items-start gap-3 sm:flex-row sm:justify-between">
+                            <div className="min-w-0">
+                              <h3 className="sds-text-primary text-base font-bold [overflow-wrap:anywhere]">
                                 {productName}
-                              </p>
-                              <p className="mt-1 text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
+                              </h3>
+                              <p className="sds-text-secondary mt-1 text-xs">
                                 {product.widthValue && product.thicknessValue
                                   ? `${product.widthValue} × ${product.thicknessValue} cm`
                                   : "ابعاد نامشخص"}
                               </p>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2">
                             <ContractPurchaseAction contractId={contract.id}
                               rowId={item.rowId || item.productRowId || item.id}
                               enabled={!contract.isInactive && !['CANCELLED', 'EXPIRED'].includes(contract.status) && Boolean(currentUser && (['ADMIN', 'MANAGER'].includes(currentUser.role) || contract.responsibleSeller?.id === currentUser.id || currentUser.permissions?.workspaces.some(p => ['purchasing', 'inventory'].includes(p.workspace) && ['edit', 'admin'].includes(p.permissionLevel))))} />
-                            <ErpBadge tone="primary">
-                              {formatCurrency(
-                                itemTotal,
-                                sanitizeUiText(
-                                  item.currency || contract.currency,
-                                  "تومان",
-                                ),
-                              )}
-                            </ErpBadge>
-                            </div>
                           </div>
                           {rowImages.length > 0 && (
                             <div className="mt-3 flex flex-wrap gap-2">
@@ -1234,12 +1224,14 @@ export default function ContractDetailPage() {
                               )}
                             </div>
                           )}
-                          <div className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                          <div className="mt-3 border-t border-[var(--sds-border-subtle)]">
                             <ErpFieldView
+                              appearance="row"
                               label="تعداد"
                               value={formatDisplayNumber(preparedQuantity)}
                             />
                             <ErpFieldView
+                              appearance="row"
                               label={isPreparedRow ? "واحد" : "متراژ درخواستی"}
                               value={
                                 isPreparedRow
@@ -1252,14 +1244,15 @@ export default function ContractDetailPage() {
                               toFiniteNumber(consumedSquareMeters) !==
                                 toFiniteNumber(squareMeters) && (
                                 <ErpFieldView
+                                  appearance="row"
                                   label="مصرف سنگ / مبنای قیمت"
-                                  value={formatSquareMeters(
-                                    consumedSquareMeters,
-                                  )}
-                                  tone="warning"
+                                  value={<span className="sds-tone-warning text-[var(--sds-tone-fg)]">
+                                    {formatSquareMeters(consumedSquareMeters)}
+                                  </span>}
                                 />
                               )}
                             <ErpFieldView
+                              appearance="row"
                               label="قیمت واحد"
                               value={
                                 toFiniteNumber(unitPrice) > 0
@@ -1272,21 +1265,6 @@ export default function ContractDetailPage() {
                                     )
                                   : "نامشخص"
                               }
-                            />
-                            <ErpFieldView
-                              label="جمع"
-                              value={
-                                toFiniteNumber(itemTotal) > 0
-                                  ? formatPrice(
-                                      itemTotal,
-                                      sanitizeUiText(
-                                        item.currency || contract.currency,
-                                        "تومان",
-                                      ),
-                                    )
-                                  : "نامشخص"
-                              }
-                              tone="primary"
                             />
                           </div>
                           {finishing && finishing.cost > 0 && (
@@ -1318,7 +1296,17 @@ export default function ContractDetailPage() {
                               </span>
                             </div>
                           )}
-                        </div>
+                          <div className="mt-3 border-t border-[var(--sds-border-subtle)]">
+                            <ErpFieldView appearance="row" label="جمع" value={
+                              toFiniteNumber(itemTotal) > 0
+                                ? <ErpBadge tone="primary">{formatPrice(
+                                  itemTotal,
+                                  sanitizeUiText(item.currency || contract.currency, "تومان"),
+                                )}</ErpBadge>
+                                : "نامشخص"
+                            } />
+                          </div>
+                        </ErpCard>
                       );
                     })}
                   </div>

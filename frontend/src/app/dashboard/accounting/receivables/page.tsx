@@ -111,14 +111,14 @@ export default function AccountingReceivablesPage() {
   const actionsBlocked = state.status !== 'ready';
 
   const columns: ErpColumn<any>[] = [
-    { id: 'receivable', header: 'دریافتنی', priority: 'primary', cell: (row) => row.sourceKind === 'PARTNER_INTERNAL_RECORD'
+    { id: 'receivable', header: 'دریافتنی', priority: 'primary', mobilePlacement: 'header', cell: (row) => row.sourceKind === 'PARTNER_INTERNAL_RECORD'
       ? <PartnerAccountingIdentity context={row.partnerContext} />
       : <div><p className="font-semibold">{row.contract?.contractNumber || 'دریافتنی قرارداد'}</p><p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{row.contract?.customer?.displayName || row.contractId || '—'}</p></div> },
     { id: 'original', header: 'اصل مبلغ', mobileLabel: 'اصل مبلغ', priority: 'secondary', align: 'end', cell: (row) => money(row.originalAmount, row.currency) },
     { id: 'paid', header: 'پرداخت شده', mobileLabel: 'پرداخت شده', priority: 'secondary', align: 'end', cell: (row) => money(row.paidAmount, row.currency) },
     { id: 'remaining', header: 'مانده', mobileLabel: 'مانده', priority: 'secondary', align: 'end', cell: (row) => <span className="font-semibold text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">{money(row.remainingAmount, row.currency)}</span> },
     { id: 'due', header: 'سررسید', mobileLabel: 'سررسید', priority: 'meta', cell: (row) => dateFa(row.dueDate) },
-    { id: 'status', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'meta', cell: (row) => <StatusBadge status={row.status} label={receivableStatusLabels[row.status] || row.status} /> },
+    { id: 'status', mobilePlacement: 'header', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'meta', cell: (row) => <StatusBadge status={row.status} label={receivableStatusLabels[row.status] || row.status} /> },
   ];
 
   const registerReceipt = async (values: Record<string, string | number>) => {
@@ -194,7 +194,7 @@ export default function AccountingReceivablesPage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title="دریافتنی‌ها"
       description="مانده، سررسید، وصول بخشی و تسویه دریافتنی‌های ایجاد شده از قراردادها."

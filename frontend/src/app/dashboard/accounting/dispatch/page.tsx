@@ -787,7 +787,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   const visibleCandidates = candidatePage ? filteredCandidateRows
     : filteredCandidateRows.slice((currentPage - 1) * dispatchPageSize, currentPage * dispatchPageSize);
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="حسابداری"
       title="فرمان‌های ارسال"
       backHref="/dashboard/accounting"
@@ -797,7 +797,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         setCaseRefresh(current => current + 1);
       }, tone: "neutral" }]}
     >
-        <ErpSegmentedControl
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
           value={section}
           onChange={value => { setStatusFilter(""); setPage(1); setSection(value); }}
           options={[
@@ -810,9 +810,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       {dispatchNotice && <ErpInlineState kind={dispatchNotice.kind} title={dispatchNotice.text} />}
       {section === "financial" && <DispatchFinancialFollowups refreshKey={caseRefresh} />}
       {section === "candidates" && <>
-        <ErpFilters layout="wide-search" showLabels filters={visibleFilters(candidateRows)} />
-        <ErpListContent rows={visibleCandidates} rowKey={row => row.id} mobileLayout="table"
-          columns={dispatchTableColumns(false)} isLoading={loading && !candidateRows.length}
+        <ErpFilters layout="compact" showLabels filters={visibleFilters(candidateRows)} />
+        <ErpListContent rows={visibleCandidates} rowKey={row => row.id} density="compact"
+          rowActionMode="menu" columns={dispatchTableColumns(false)} isLoading={loading && !candidateRows.length}
           emptyState={noRows("پرونده‌ای برای صدور بارنامه وجود ندارد")}
           rowActions={row => rowActions(row.owner)}
           footer={totalPages > 1 && <ErpPagination currentPage={currentPage} totalPages={totalPages}
@@ -987,8 +987,8 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
                 : Array.from(new Set(members.map(member => activeWaybillFor(member)?.status === "EXIT_RECORDED" ? "EXIT_RECORDED" : member.status))) };
             });
             return <>
-              <ErpFilters layout="wide-search" showLabels filters={visibleFilters(rows)} />
-              <ErpListContent rows={rows.filter(candidateMatches)} rowKey={row => row.id} mobileLayout="table"
+              <ErpFilters layout="compact" showLabels filters={visibleFilters(rows)} />
+              <ErpListContent rows={rows.filter(candidateMatches)} rowKey={row => row.id} density="compact"
                 columns={dispatchTableColumns(true)} rowActionMode="menu" isLoading={loading && !rows.length}
                 emptyState={noRows("پرونده ارسالی در این دامنه وجود ندارد")}
                 rowActions={row => [
@@ -1012,7 +1012,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
             </>;
           }}
         />}
-      <ErpSheet open={Boolean(selectedCandidate)} onClose={() => setDetailCandidateId(null)}
+      <ErpSheet appearance="form" open={Boolean(selectedCandidate)} onClose={() => setDetailCandidateId(null)}
         title="جزئیات اقلام و اسناد بارگیری" presentation="modal" size="wide" pending={dispatchPending}>
         {selectedCandidate && <div className="space-y-4">
           <div className="space-y-1">
@@ -1151,7 +1151,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           await loadDispatch();
           setDispatchNotice({ kind: "success", text: "فاکتور فروش با حفظ سابقه باطل شد." });
         }} />}
-      <ErpSheet
+      <ErpSheet appearance="form"
         open={Boolean(reasonAction)}
         onClose={() => {
           if (!dispatchPending) {

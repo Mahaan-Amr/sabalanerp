@@ -219,8 +219,8 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
     finally { setPendingAction(null); }
   };
 
-  const salesDuty = workspace === 'sales';
-  const appearance = salesDuty ? 'glass' as const : undefined;
+  const glassPresentation = workspace === 'sales' || workspace === 'purchasing' || workspace === 'accounting';
+  const appearance = glassPresentation ? 'glass' as const : undefined;
 
   if (!state.data && state.loading) {
     return <ErpPage appearance={appearance} title="وظیفه بین‌واحدی" backHref={`/dashboard/${workspace}/duties`}><ErpSkeleton lines={6} /></ErpPage>;
@@ -251,8 +251,8 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
   return (
     <ErpPage
       appearance={appearance}
-      headerDetails={salesDuty ? dutyStatus : undefined}
-      eyebrow={salesDuty ? undefined : "دسترسی محدود به همین وظیفه"}
+      headerDetails={glassPresentation ? dutyStatus : undefined}
+      eyebrow={glassPresentation ? undefined : "دسترسی محدود به همین وظیفه"}
       title={duty.fields.title || 'وظیفه بین‌واحدی'}
       description="این صفحه فقط اطلاعات مجاز و لازم برای همین اقدام را نمایش می‌دهد."
       backHref={`/dashboard/${workspace}/duties`}
@@ -260,7 +260,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
     >
       {state.stale && <ErpInlineState kind="stale" title={state.error || 'آخرین نمایش موفق نشان داده می‌شود.'} action={{ label: 'تلاش دوباره', onClick: load }} />}
       {actionError && <ErpInlineState kind="error" title={actionError} />}
-      {!salesDuty && <ErpSection title="وضعیت وظیفه">{dutyStatus}</ErpSection>}
+      {!glassPresentation && <ErpSection title="وضعیت وظیفه">{dutyStatus}</ErpSection>}
       {duty.status !== 'OPEN' && structuredResult && (
         <ErpSection title="نتیجه ثبت‌شده">
           <ErpSummaryGrid columns={2} items={[

@@ -151,7 +151,7 @@ export default function SalesDispatchInvoices({
     const target = targetId ? eligible.find(invoice => invoice.id === targetId) : eligible.length === 1 ? eligible[0] : undefined;
     const afterExit = canManage && data?.canVoidAfterExit === true;
     return (
-      <ErpSheet open onClose={onCloseVoid} title="ابطال فاکتور فروش" presentation="modal" pending={pending}>
+      <ErpSheet appearance="form" open onClose={onCloseVoid} title="ابطال فاکتور فروش" presentation="modal" pending={pending}>
         <div className="space-y-3">
           {error && <ErpInlineState kind="error" title={error} />}
           {!data && !error && <ErpLoading />}

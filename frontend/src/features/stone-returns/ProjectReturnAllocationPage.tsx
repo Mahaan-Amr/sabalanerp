@@ -364,7 +364,7 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
     }
   }
 
-  return <ErpPage title="رسیدگی مرجوعی پروژه" eyebrow="حسابداری · مرجوعی‌ها" backHref={projectReturnAccountingHref}>
+  return <ErpPage appearance="glass" title="رسیدگی مرجوعی پروژه" eyebrow="حسابداری · مرجوعی‌ها" backHref={projectReturnAccountingHref}>
     {loading ? <ErpSkeleton label="دریافت پرونده مرجوعی پروژه" /> : review ? <form className="space-y-3" noValidate onSubmit={save}>
       {review.prior && <ProjectReturnPriorPosting prior={review.prior} />}
       <ErpSection title={review.prior ? 'نسخهٔ پیشنهادی' : undefined}>

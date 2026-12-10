@@ -134,34 +134,32 @@ export default function EnhancedDropdown({
       setIsOpen(false);
       return;
     }
-    const viewport = searchable ? window.visualViewport : undefined;
-    const viewportTop = viewport?.offsetTop ?? 0;
-    const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
-    const viewportWidth = window.innerWidth;
-    const dropdownWidth = rect.width;
+    // Bounding rectangles use viewport pixels while the fixed portal inherits CSS zoom.
+    const zoom = [document.documentElement, document.body].reduce((scale, element) => {
+      const value = Number.parseFloat(getComputedStyle(element).zoom);
+      return scale * (Number.isFinite(value) && value > 0 ? value : 1);
+    }, 1);
+    const viewport = window.visualViewport;
+    const viewportTop = (viewport?.offsetTop ?? 0) / zoom;
+    const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight) / zoom;
+    const viewportLeft = (viewport?.offsetLeft ?? 0) / zoom;
+    const viewportWidth = (viewport?.width ?? window.innerWidth) / zoom;
+    const dropdownWidth = Math.min(rect.width / zoom, Math.max(0, viewportWidth - 16));
     const searchHeight = searchable ? 68 : 0;
     const minOptionsHeight = 120;
     const requiredHeight = Math.min(maxHeight, searchHeight + minOptionsHeight);
 
-    const spaceBelow = viewportBottom - rect.bottom - 16;
-    const spaceAbove = rect.top - viewportTop - 16;
+    const spaceBelow = viewportBottom - rect.bottom / zoom - 16;
+    const spaceAbove = rect.top / zoom - viewportTop - 16;
     const openAbove = spaceBelow < requiredHeight && spaceAbove > spaceBelow;
 
-    let top = openAbove ? rect.top - Math.min(maxHeight, spaceAbove) - 8 : rect.bottom + 8;
-    let left = rect.left;
+    let top = openAbove ? rect.top / zoom - Math.min(maxHeight, spaceAbove) - 8 : rect.bottom / zoom + 8;
+    const left = Math.max(viewportLeft + 8, Math.min(rect.left / zoom, viewportLeft + viewportWidth - dropdownWidth - 8));
 
     const availableHeight = Math.max(0, Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow));
     const optionsMaxHeight = Math.max(0, availableHeight - searchHeight);
 
     top = Math.max(top, viewportTop + 8);
-
-    if (left + dropdownWidth > viewportWidth) {
-      left = viewportWidth - dropdownWidth - 16;
-    }
-
-    if (left < 16) {
-      left = 16;
-    }
 
     setPortalPosition({
       top,
@@ -177,6 +175,9 @@ export default function EnhancedDropdown({
       return;
     }
 
+    // A glass dialog establishes a containing block for fixed descendants.
+    // Keep the listbox inside the dialog for focus while positioning it in the top layer.
+    if (portalRef.current?.popover === 'manual') portalRef.current.showPopover();
     updatePortalPosition();
 
     const handleClickOutside = (event: MouseEvent) => {
@@ -383,7 +384,9 @@ export default function EnhancedDropdown({
           } ${error ? 'border-[var(--sds-danger)]' : ''} ${
             isOpen ? 'border-[var(--sds-accent)] ring-2 ring-[var(--sds-focus-ring)]' : ''
           } ${triggerClassName}`}
-          onClick={() => {
+          onClick={event => {
+            // WebKit can leave focus outside a button activated by touch.
+            if (glass && !isOpen) event.currentTarget.focus({ preventScroll: true });
             if (isOpen) { setSearchTerm(''); setHighlightedIndex(-1); }
             setIsOpen(!isOpen);
           }}
@@ -420,6 +423,7 @@ export default function EnhancedDropdown({
         createPortal(
           <div
             ref={portalRef}
+            popover={overlayPortalContainer ? 'manual' : undefined}
             data-erp-overlay-root
             data-erp-presentation={presentationScope}
             data-erp-dropdown-material={glass ? 'glass' : undefined}
@@ -431,6 +435,9 @@ export default function EnhancedDropdown({
             aria-label={ariaLabel || label || placeholder}
             className={`enhanced-dropdown-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border p-1 ${glass ? '' : 'border-[var(--sds-border-default)] bg-[var(--sds-dropdown-surface)] shadow-[var(--sds-shadow-raised)]'} ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
             style={{
+              margin: 0,
+              right: 'auto',
+              bottom: 'auto',
               top: `${portalPosition.top}px`,
               left: `${portalPosition.left}px`,
               width: `${portalPosition.width}px`,

@@ -387,7 +387,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     {plan.error && <ErpInlineState kind="error" title={plan.error} action={unusableSelectedSource ? { label: 'حذف منابع بدون مانده', disabled: locked || !canAllocate,
       onClick: () => changeDraft({ ...draft, enabled: draft.enabled.filter(key => data.sources.some(row => row.key === key && !row.unavailable)) }) } : undefined} />}
     {!review && error && <ErpInlineState kind="error" title={error} />}
-    <ErpSheet open={reconciliationOpen && Boolean(reconciliationId)} onClose={() => setReconciliationOpen(false)}
+    <ErpSheet appearance="form" open={reconciliationOpen && Boolean(reconciliationId)} onClose={() => setReconciliationOpen(false)}
       title="تعیین تکلیف درخواست معلق" presentation="modal" pending={pending}
       footer={<ErpButton label="لغو درخواست معلق" variant="solid" disabled={pending || reconciliationReason.trim().length < 8}
         onClick={() => void reconcilePendingIntent()} />}>
@@ -397,7 +397,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
           onChange={event => setReconciliationReason(event.target.value)} />
       </ErpField>
     </ErpSheet>
-    <ErpSheet open={review} onClose={() => setReview(false)} title="بررسی و تأیید تخصیص" presentation="modal" size="wide" pending={pending}
+    <ErpSheet appearance="form" open={review} onClose={() => setReview(false)} title="بررسی و تأیید تخصیص" presentation="modal" size="wide" pending={pending}
       footer={<div className="flex flex-wrap gap-2"><ErpButton label="بازگشت و ویرایش" tone="neutral" disabled={pending} onClick={() => setReview(false)} />
         {posted ? <ErpButton label="به‌روزرسانی مانده‌ها" variant="solid" disabled={pending} onClick={() => void refreshPosted()} />
           : recovered ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus()} />

@@ -1,11 +1,10 @@
 'use client';
-import { ErpField, ErpInlineState, ErpInput, ErpSheet, ErpTextarea } from '@/components/erp';
+import { ErpField, ErpSearchableSelect, ErpInlineState, ErpInput, ErpSheet, ErpTextarea } from '@/components/erp';
 import { useEffect, useMemo, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 import FormattedNumberInput from '@/components/FormattedNumberInput';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import PersianTimePicker from '@/components/PersianTimePicker';
-import EnhancedDropdown from '@/components/EnhancedDropdown';
 import PersianCalendar from '@/lib/persian-calendar';
 import { ErpButton } from '@/components/erp';
 import { toFiniteNumber } from '@/lib/numberFormat';
@@ -119,7 +118,7 @@ export default function AccountingActionModal({
     }`;
 
   return (
-    <ErpSheet
+    <ErpSheet appearance="form"
       open={open}
       onClose={onClose}
       title={title}
@@ -182,14 +181,15 @@ export default function AccountingActionModal({
                     className={fieldClass(invalid)}
                   />
                 ) : field.type === 'select' ? (
-                  <EnhancedDropdown
+                  <ErpSearchableSelect
                     value={String(value)}
-                    onChange={(next) => setValue(field.id, next)}
-                    options={field.options}
+                    onChange={event => setValue(field.id, event.target.value)}
+                    aria-label={field.label}
                     placeholder={field.placeholder || field.label}
-                    searchable
                     required={required}
-                  />
+                  >
+                    {field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </ErpSearchableSelect>
                 ) : (
                   <ErpInput
                     value={String(value)}

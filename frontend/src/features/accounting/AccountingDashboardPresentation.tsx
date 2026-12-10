@@ -11,7 +11,7 @@ import {
   FaUserPlus,
 } from 'react-icons/fa';
 import {
-  ErpNeumorphicMetricGrid,
+  ErpMetricGrid,
   ErpSkeleton,
   ErpSkeletonBlock,
   type ErpTone,
@@ -68,7 +68,7 @@ const accountingMetricDefinitions: AccountingMetricDefinition[] = [
 export function AccountingDashboardSkeleton() {
   return (
     <div className="space-y-5" aria-label="در حال بارگذاری داشبورد حسابداری">
-      <ErpNeumorphicMetricGrid
+      <ErpMetricGrid
         label="در حال بارگذاری شاخص‌های عملیاتی"
         items={accountingMetricDefinitions.map((item) => ({
           ...item,
@@ -107,7 +107,7 @@ export function AccountingDashboardSkeleton() {
 export function AccountingOperationalMetricGrid({ commandCenter, hrMetrics }: MetricContext) {
   const context = { commandCenter, hrMetrics };
   return (
-    <ErpNeumorphicMetricGrid
+    <ErpMetricGrid
       label="شاخص‌های عملیاتی حسابداری"
       items={accountingMetricDefinitions.map((item) => {
         const value = item.value(context);

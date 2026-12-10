@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpField, ErpInlineState,
-  ErpInput, ErpRialInput, ErpSection, ErpSelect, ErpSheet } from '@/components/erp';
+  ErpInput, ErpRialInput, ErpSection, ErpSearchableSelect, ErpSheet } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, money } from './accountingUi';
 import { hashAccountingPeriodEvidence } from './accountingPeriodEvidence';
@@ -100,10 +100,10 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
       .finally(() => setProofsLoading(false));
   };
   const accountSelect = (key: keyof PolicyForm, label: string) => <ErpField key={key} label={label} required>
-    <ErpSelect value={policy[key]} onChange={event => setPolicy(current => ({ ...current, [key]: event.target.value }))}>
+    <ErpSearchableSelect value={policy[key]} onChange={event => setPolicy(current => ({ ...current, [key]: event.target.value }))}>
       <option value="">انتخاب حساب معین</option>
       {accounts.map((row: any) => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}
-    </ErpSelect>
+    </ErpSearchableSelect>
   </ErpField>;
   const selectedPeriod = periods.find((row: any) => row.id === periodId);
   const needsUnits = targetPolicy && (targetPolicy.bookMethod === 'UNITS_OF_PRODUCTION' || targetPolicy.taxMethod === 'UNITS_OF_PRODUCTION');
@@ -171,7 +171,7 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
         </div>}
       </ErpCard>)}</div>}
 
-    <ErpSheet open={sheet === 'policy'} onClose={() => !saving && setSheet(null)} title="سیاست طبقه دارایی" presentation="modal" pending={saving}
+    <ErpSheet appearance="form" open={sheet === 'policy'} onClose={() => !saving && setSheet(null)} title="سیاست طبقه دارایی" presentation="modal" pending={saving}
       footer={<ErpButton label="ثبت سیاست" disabled={saving || !policy.classCode || !policy.titlePersian || !policy.effectiveFrom
         || !policy.capitalizationThresholdRials || !policy.usefulLifeMonths || !policy.changeReason.trim()
         || !['assetAccountId', 'cipAccountId', 'depreciationExpenseAccountId', 'accumulatedDepreciationAccountId',
@@ -191,8 +191,8 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
         <ErpField label="حد سرمایه‌ای به ریال" required><ErpRialInput value={policy.capitalizationThresholdRials} onValueChange={value => setPolicy({ ...policy, capitalizationThresholdRials: value })} /></ErpField>
         <ErpField label="عمر مفید به ماه" required><ErpInput inputMode="numeric" value={policy.usefulLifeMonths} onChange={event => setPolicy({ ...policy, usefulLifeMonths: event.target.value })} /></ErpField>
         <ErpField label="ارزش اسقاط به صدم درصد"><ErpInput inputMode="numeric" value={policy.residualValueBasisPoints} onChange={event => setPolicy({ ...policy, residualValueBasisPoints: event.target.value })} /></ErpField>
-        <ErpField label="روش استهلاک دفتری"><ErpSelect value={policy.bookMethod} onChange={event => setPolicy({ ...policy, bookMethod: event.target.value })}>{Object.entries(methodFa).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSelect></ErpField>
-        <ErpField label="روش استهلاک مالیاتی"><ErpSelect value={policy.taxMethod} onChange={event => setPolicy({ ...policy, taxMethod: event.target.value })}>{Object.entries(methodFa).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSelect></ErpField>
+        <ErpField label="روش استهلاک دفتری"><ErpSearchableSelect value={policy.bookMethod} onChange={event => setPolicy({ ...policy, bookMethod: event.target.value })}>{Object.entries(methodFa).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSearchableSelect></ErpField>
+        <ErpField label="روش استهلاک مالیاتی"><ErpSearchableSelect value={policy.taxMethod} onChange={event => setPolicy({ ...policy, taxMethod: event.target.value })}>{Object.entries(methodFa).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSearchableSelect></ErpField>
         {(policy.bookMethod === 'DECLINING_BALANCE' || policy.taxMethod === 'DECLINING_BALANCE') && <ErpField label="نرخ نزولی به صدم درصد"><ErpInput inputMode="numeric" value={policy.decliningRateBasisPoints} onChange={event => setPolicy({ ...policy, decliningRateBasisPoints: event.target.value })} /></ErpField>}
       </div>
       <ErpSection title="نگاشت حساب‌ها"><div className="grid gap-3 md:grid-cols-2">
@@ -204,7 +204,7 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
       <ErpField label="دلیل تعریف یا تغییر سیاست" required><ErpInput value={policy.changeReason} onChange={event => setPolicy({ ...policy, changeReason: event.target.value })} /></ErpField>
     </ErpSheet>
 
-    <ErpSheet open={sheet === 'asset'} onClose={() => !saving && setSheet(null)} title="ثبت دارایی ثابت" presentation="modal" pending={saving}
+    <ErpSheet appearance="form" open={sheet === 'asset'} onClose={() => !saving && setSheet(null)} title="ثبت دارایی ثابت" presentation="modal" pending={saving}
       footer={<ErpButton label="ثبت دارایی" disabled={saving || !asset.registerNumber || !asset.titlePersian || !asset.classPolicyId || !asset.acquisitionAt || !componentTotalValid}
         onClick={() => void run(() => accountingAPI.createFixedAsset({ ...asset, bookId: book.id,
           acquisitionAt: isoDate(asset.acquisitionAt), components: components.map(row => ({ ...row,
@@ -213,7 +213,7 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
       <div className="grid gap-3 md:grid-cols-2">
         <ErpField label="شماره ثبت دارایی" required><ErpInput value={asset.registerNumber} onChange={event => setAsset({ ...asset, registerNumber: event.target.value })} /></ErpField>
         <ErpField label="عنوان دارایی" required><ErpInput value={asset.titlePersian} onChange={event => setAsset({ ...asset, titlePersian: event.target.value })} /></ErpField>
-        <ErpField label="سیاست طبقه" required><ErpSelect value={asset.classPolicyId} onChange={event => setAsset({ ...asset, classPolicyId: event.target.value })}><option value="">انتخاب طبقه</option>{policies.map((row: any) => <option key={row.id} value={row.id}>{row.titlePersian} · نسخه {Number(row.version).toLocaleString('fa-IR')}</option>)}</ErpSelect></ErpField>
+        <ErpField label="سیاست طبقه" required><ErpSearchableSelect value={asset.classPolicyId} onChange={event => setAsset({ ...asset, classPolicyId: event.target.value })}><option value="">انتخاب طبقه</option>{policies.map((row: any) => <option key={row.id} value={row.id}>{row.titlePersian} · نسخه {Number(row.version).toLocaleString('fa-IR')}</option>)}</ErpSearchableSelect></ErpField>
         <ErpField label="تاریخ تحصیل" required><ErpInput type="date" value={asset.acquisitionAt} onChange={event => setAsset({ ...asset, acquisitionAt: event.target.value })} /></ErpField>
         <ErpField label="بهای دفتری به ریال" required><ErpRialInput value={asset.bookCostRials} onValueChange={value => setAsset({ ...asset, bookCostRials: value })} /></ErpField>
         <ErpField label="مبنای مالیاتی به ریال" required><ErpRialInput value={asset.taxCostRials} onValueChange={value => setAsset({ ...asset, taxCostRials: value })} /></ErpField>
@@ -232,7 +232,7 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
       </ErpSection>
     </ErpSheet>
 
-    <ErpSheet open={sheet === 'cost'} onClose={() => !saving && setSheet(null)} title="ثبت بهای دارایی در جریان تکمیل" presentation="modal" pending={saving}
+    <ErpSheet appearance="form" open={sheet === 'cost'} onClose={() => !saving && setSheet(null)} title="ثبت بهای دارایی در جریان تکمیل" presentation="modal" pending={saving}
       footer={<ErpButton label="ثبت بهای مستند" disabled={saving || !target || !targetPolicy || !selectedPeriod || !targetArchive || !costAmount || !costCreditAccountId || !costDate}
         onClick={() => { if (!target || !targetPolicy || !selectedPeriod || !targetArchive) return;
           void run(async () => {
@@ -250,16 +250,16 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
       {!proofsLoading && !validProofs.length && <ErpInlineState kind="stale" title="مدرک بهای همین دارایی را بارگذاری کنید." />}
       {proofUpload}
       <div className="grid gap-3 md:grid-cols-2">
-        <ErpField label="مدرک بهای دارایی" required><ErpSelect value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">انتخاب مدرک</option>{validProofs.map((row: any) => <option key={row.id} value={row.id}>{row.evidenceIdentity}</option>)}</ErpSelect></ErpField>
-        <ErpField label="دوره مالی باز" required><ErpSelect value={periodId} onChange={event => setPeriodId(event.target.value)}><option value="">انتخاب دوره</option>{periods.map((row: any) => <option key={row.id} value={row.id}>{row.yearTitle} · {row.titlePersian}</option>)}</ErpSelect></ErpField>
+        <ErpField label="مدرک بهای دارایی" required><ErpSearchableSelect value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">انتخاب مدرک</option>{validProofs.map((row: any) => <option key={row.id} value={row.id}>{row.evidenceIdentity}</option>)}</ErpSearchableSelect></ErpField>
+        <ErpField label="دوره مالی باز" required><ErpSearchableSelect value={periodId} onChange={event => setPeriodId(event.target.value)}><option value="">انتخاب دوره</option>{periods.map((row: any) => <option key={row.id} value={row.id}>{row.yearTitle} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>
         <ErpField label="تاریخ بهای مستند" required><ErpInput type="date" value={costDate} onChange={event => setCostDate(event.target.value)} /></ErpField>
         <ErpField label="مبلغ به ریال" required><ErpRialInput value={costAmount} onValueChange={setCostAmount} /></ErpField>
-        <ErpField label="حساب بستانکار" required><ErpSelect value={costCreditAccountId} onChange={event => setCostCreditAccountId(event.target.value)}><option value="">انتخاب حساب معین</option>{accounts.filter((row: any) => row.id !== targetPolicy?.cipAccountId).map((row: any) => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSelect></ErpField>
+        <ErpField label="حساب بستانکار" required><ErpSearchableSelect value={costCreditAccountId} onChange={event => setCostCreditAccountId(event.target.value)}><option value="">انتخاب حساب معین</option>{accounts.filter((row: any) => row.id !== targetPolicy?.cipAccountId).map((row: any) => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>
       </div>
       {selectedProof}
     </ErpSheet>
 
-    <ErpSheet open={sheet === 'ready'} onClose={() => !saving && setSheet(null)} title="آماده‌به‌کار شدن دارایی" presentation="modal" pending={saving}
+    <ErpSheet appearance="form" open={sheet === 'ready'} onClose={() => !saving && setSheet(null)} title="آماده‌به‌کار شدن دارایی" presentation="modal" pending={saving}
       footer={<ErpButton label="ثبت آماده‌به‌کار" disabled={saving || !target || !targetPolicy || !selectedPeriod || !readyAt || !targetArchive}
         onClick={() => { if (!target || !targetPolicy || !selectedPeriod || !targetArchive) return;
           void run(async () => {
@@ -286,21 +286,21 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
       {!proofsLoading && !validProofs.length && <ErpInlineState kind="stale" title="مدرک مستقل آماده‌به‌کار همین دارایی را بارگذاری کنید." />}
       {proofUpload}
       <div className="grid gap-3 md:grid-cols-2">
-        <ErpField label="مدرک آماده‌به‌کار" required><ErpSelect value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">انتخاب مدرک</option>{validProofs.map((row: any) => <option key={row.id} value={row.id}>{row.evidenceIdentity}</option>)}</ErpSelect></ErpField>
-        <ErpField label="دوره مالی باز" required><ErpSelect value={periodId} onChange={event => setPeriodId(event.target.value)}><option value="">انتخاب دوره</option>{periods.map((row: any) => <option key={row.id} value={row.id}>{row.yearTitle} · {row.titlePersian}</option>)}</ErpSelect></ErpField>
+        <ErpField label="مدرک آماده‌به‌کار" required><ErpSearchableSelect value={archiveId} onChange={event => setArchiveId(event.target.value)}><option value="">انتخاب مدرک</option>{validProofs.map((row: any) => <option key={row.id} value={row.id}>{row.evidenceIdentity}</option>)}</ErpSearchableSelect></ErpField>
+        <ErpField label="دوره مالی باز" required><ErpSearchableSelect value={periodId} onChange={event => setPeriodId(event.target.value)}><option value="">انتخاب دوره</option>{periods.map((row: any) => <option key={row.id} value={row.id}>{row.yearTitle} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>
         <ErpField label="تاریخ آماده‌به‌کار" required><ErpInput type="date" value={readyAt} onChange={event => setReadyAt(event.target.value)} /></ErpField>
       </div>
       {selectedProof}
     </ErpSheet>
 
-    <ErpSheet open={sheet === 'depreciation'} onClose={() => !saving && setSheet(null)} title="استهلاک دوره‌ای" presentation="modal" pending={saving}
+    <ErpSheet appearance="form" open={sheet === 'depreciation'} onClose={() => !saving && setSheet(null)} title="استهلاک دوره‌ای" presentation="modal" pending={saving}
       footer={<ErpButton label="ثبت استهلاک" disabled={saving || !target || !periodId || (needsUnits && (!periodUnits || !totalExpectedUnits))}
         onClick={() => { if (!target) return; void run(() => accountingAPI.postAssetDepreciation(target.id, {
           periodId, ...(needsUnits ? { periodUnits, totalExpectedUnits } : {}),
         }), 'استهلاک دوره‌ای با سند قطعی ثبت شد.'); }} />}>
       {error && <ErpInlineState kind="error" title={error} />}
       <p className="sds-text-secondary mb-3 text-sm">{target?.registerNumber} · {target?.titlePersian}</p>
-      <ErpField label="دوره مالی باز" required><ErpSelect value={periodId} onChange={event => setPeriodId(event.target.value)}><option value="">انتخاب دوره</option>{periods.map((row: any) => <option key={row.id} value={row.id}>{row.yearTitle} · {row.titlePersian}</option>)}</ErpSelect></ErpField>
+      <ErpField label="دوره مالی باز" required><ErpSearchableSelect value={periodId} onChange={event => setPeriodId(event.target.value)}><option value="">انتخاب دوره</option>{periods.map((row: any) => <option key={row.id} value={row.id}>{row.yearTitle} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>
       {needsUnits && <div className="mt-3 grid gap-3 md:grid-cols-2">
         <ErpField label="تولید دوره" required><ErpInput inputMode="numeric" value={periodUnits} onChange={event => setPeriodUnits(event.target.value)} /></ErpField>
         <ErpField label="کل تولید برآوردی" required><ErpInput inputMode="numeric" value={totalExpectedUnits} onChange={event => setTotalExpectedUnits(event.target.value)} /></ErpField>

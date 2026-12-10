@@ -37,6 +37,7 @@ export function StoneReturnList({ workspace }: { workspace: 'logistics' | 'accou
 
   const logistics = workspace === 'logistics';
   return <ErpListPage
+    appearance={logistics ? undefined : "glass"} density={logistics ? undefined : "compact"}
     title={logistics ? "مرجوعی‌ها" : "سوابق مرجوعی سنگ"}
     eyebrow={logistics ? 'لجستیک' : 'بررسی و پیگیری'}
     backHref={logistics ? '/dashboard/logistics' : projectReturnAccountingHref}

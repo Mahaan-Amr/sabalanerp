@@ -40,6 +40,9 @@ const fixture = {
 async function installFixture(page: Page, overrides: Record<string, unknown> = {}) {
   const commands: Record<string, unknown>[] = [];
   await page.route('**/api/accounting/ledger/customer-accounts/**', route => {
+    if (new URL(route.request().url()).pathname.endsWith('/allocation-intent') && route.request().method() === 'POST') {
+      return route.fulfill({ json: { success: true, data: { status: 'PENDING', idempotencyKey: route.request().postDataJSON().idempotencyKey } } });
+    }
     if (route.request().method() === 'POST') { commands.push(route.request().postDataJSON()); return route.fulfill({ json: { success: true, data: { id: 'saved' } } }); }
     const pathname = new URL(route.request().url()).pathname;
     const data = pathname.endsWith('/context') ? context

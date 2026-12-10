@@ -81,7 +81,8 @@ test('registers several Sepidar invoices for the whole loading and finds all dri
   await page.goto('/dashboard/accounting/dispatch');
   const search = page.getByRole('searchbox', { name: 'جست‌وجو در ردیف‌ها' });
   const issuingRow = page.getByRole('row').filter({ hasText: 'راننده الف' });
-  await issuingRow.getByRole('button', { name: 'ثبت فاکتور سپیدار' }).click();
+  await issuingRow.getByRole('button', { name: 'سایر عملیات' }).click();
+  await page.getByRole('dialog', { name: 'سایر عملیات' }).getByRole('button', { name: 'ثبت فاکتور سپیدار' }).click();
 
   const dialog = page.getByRole('dialog');
   const balance = dialog.getByRole('status');
@@ -162,7 +163,10 @@ test('registers several Sepidar invoices for the whole loading and finds all dri
   state.canManage = false;
   await page.getByRole('button', { name: 'صدور بارنامه', exact: true }).click();
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
+  const more = issuingRow.getByRole('button', { name: 'سایر عملیات' });
+  if (await more.isVisible()) await more.click();
   await expect(page.getByRole('button', { name: /(?:ثبت فاکتور|اصلاح فاکتورهای) سپیدار/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(issuingRow).toContainText('00567');
   state.canView = false;
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
@@ -177,7 +181,8 @@ test('edits a migrated number, protects stale edits, and retains the audit trail
   await mockAccounting(page, state);
   await page.goto('/dashboard/accounting/dispatch');
   const row = page.getByRole('row').filter({ hasText: 'راننده الف' });
-  await row.getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' }).click();
+  await row.getByRole('button', { name: 'سایر عملیات' }).click();
+  await page.getByRole('dialog', { name: 'سایر عملیات' }).getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' }).click();
   const dialog = page.getByRole('dialog');
   const number = dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' });
   const amount = dialog.getByRole('textbox', { name: 'مبلغ فاکتور (ریال)' });
@@ -206,5 +211,8 @@ test('edits a migrated number, protects stale edits, and retains the audit trail
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
   await expect(row).toContainText('بارگیری لغوشده');
   await expect(row).toContainText('00043');
-  await expect(row.getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' })).toHaveCount(0);
+  const more = row.getByRole('button', { name: 'سایر عملیات' });
+  if (await more.isVisible()) await more.click();
+  await expect(page.getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 });

@@ -150,7 +150,9 @@ test('named saved inquiries expose separate view and fresh inquiry actions witho
  await expect(row.getByRole('button',{name:'ادامه استعلام',exact:true})).toHaveCount(0);
  await expect(row).toContainText('پیشنهادها ثبت شده');
  await page.screenshot({path:info.outputPath('named-inquiry-actions.png'),fullPage:true});
- await row.getByRole('button',{name:'استعلام جدید برای این اقلام',exact:true}).click();
+ await row.getByRole('button',{name:'سایر عملیات'}).click();
+ await page.getByText('استعلام جدید برای این اقلام',{exact:true}).filter({visible:true}).click(); // portal menu
+
  await expect(page.getByRole('heading',{name:'استعلام جدید',exact:true})).toBeVisible();
  await expect(page.getByRole('combobox',{name:'نوع کار',exact:true})).toContainText('استعلام مستقل قیمت');
  await expect(page.getByRole('textbox',{name:'سنگ و مشخصات اولیه',exact:true})).toHaveValue(stone);
@@ -160,4 +162,48 @@ test('named saved inquiries expose separate view and fresh inquiry actions witho
  expect((await db.purchasingDocument.findUniqueOrThrow({where:{id:lineId}})).data).toEqual(before.data);
  expect(await db.purchasingDocument.count({where:{creatorId:actorId}})).toBe(count);
  await page.screenshot({path:info.outputPath('fresh-inquiry-from-same-stone.png'),fullPage:true});
+});
+
+test('purchasing inquiry centers its primary action and exposes the backdrop of both floating menus', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 483, height: 854 });
+  for (const theme of ['light', 'dark'] as const) {
+    await page.goto('/dashboard/purchasing');
+    await setTheme(page, theme);
+    await page.getByRole('button', { name: 'استعلام جدید', exact: true }).click();
+    await expect(page.getByText('ابتدا قرارداد را انتخاب کنید', { exact: true })).toBeVisible();
+    const action = page.getByRole('button', { name: 'ادامه به قیمت‌ها', exact: true });
+    const centerOffset = await action.evaluate(button => {
+      const form = button.closest('main')!.getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      return Math.abs(bounds.left + bounds.right - form.left - form.right) / 2;
+    });
+    expect(centerOffset).toBeLessThan(1);
+    await action.scrollIntoViewIfNeeded();
+    await page.screenshot({path: testInfo.outputPath('action-' + theme + '.png')});
+    for (const kind of ['dropdown', 'menu'] as const) {
+      if (kind === 'dropdown') {
+        await page.getByRole('combobox', { name: 'نوع کار', exact: true }).click();
+      } else {
+        await page.goto('/dashboard/purchasing/inquiries');
+        const search = page.waitForResponse(response => response.url().includes('/purchasing/workspace') && new URL(response.url()).searchParams.get('q') === inquiryTitle);
+        await page.getByRole('searchbox', { name: 'جست‌وجو', exact: true }).fill(inquiryTitle);
+        expect((await search).ok()).toBe(true);
+        await expect(page.getByText(inquiryTitle, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+        await page.getByRole('button', { name: 'سایر عملیات', exact: true }).filter({ visible: true }).first().click();
+      }
+      const panel = page.getByRole(kind === 'dropdown' ? 'listbox' : 'dialog', { name: kind === 'dropdown' ? 'نوع کار' : 'سایر عملیات', exact: true });
+      await expect(panel).toBeVisible();
+      const opacity = await panel.evaluate(element => {
+        const ctx = document.createElement('canvas').getContext('2d')!;
+        ctx.fillStyle = getComputedStyle(element).backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1).data[3] / 255;
+      });
+      expect(opacity).toBeLessThan(0.65);
+      await expect(panel).not.toHaveCSS('backdrop-filter', 'none');
+      await page.screenshot({path: testInfo.outputPath(kind + '-' + theme + '.png')});
+      await page.keyboard.press('Escape');
+      await expect(panel).toBeHidden();
+    }
+  }
 });

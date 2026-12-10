@@ -600,15 +600,15 @@ export function ErpSection({ title, description, actions, children, className }:
   );
 }
 
-export function ErpMetricGrid({ items, density = 'default' }: { items: ErpMetric[]; density?: 'default' | 'compact' }) {
+export function ErpMetricGrid({ items, density = 'default', label = 'شاخص‌های کلیدی' }: { items: ErpMetric[]; density?: 'default' | 'compact'; label?: string }) {
   const presentationScope = useErpPresentationScope();
   if (!items.length) return null;
   if (presentationScope === 'workspace') {
-    return <ErpNeumorphicMetricGrid mobileColumns={1} items={items.map((item) => ({ ...item, id: item.label, icon: item.icon || FaInfoCircle }))} />;
+    return <ErpNeumorphicMetricGrid label={label} mobileColumns={1} items={items.map((item) => ({ ...item, id: item.label, icon: item.icon || FaInfoCircle }))} />;
   }
   const compact = density === 'compact';
   return (
-    <div role="region" aria-label="شاخص‌های کلیدی" className={cx('grid',
+    <div role="region" aria-label={label} className={cx('grid',
       compact ? 'grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-2 sm:gap-3' : 'grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4')}>
       {items.map((item) => {
         const tone = item.tone || 'neutral';
@@ -1276,9 +1276,9 @@ export function ErpListContent<T>({
         emptyState
       ) : (
         <>
-          {mobileLayout === "cards" && <div className="space-y-3 lg:hidden">
+          {mobileLayout === "cards" && <div role="list" aria-label="نتایج" className="space-y-3 lg:hidden">
             {orderedRows.map((row) => (
-              <div key={rowKey(row)} data-erp-focused-row={focusedRowKey === rowKey(row) ? 'true' : undefined}>
+              <div role="listitem" key={rowKey(row)} data-erp-focused-row={focusedRowKey === rowKey(row) ? 'true' : undefined}>
               <ErpCard
                 interactive
                 className={cx('scroll-mt-24', compact ? 'p-3' : 'p-4', rowClassName?.(row), focusedRowKey === rowKey(row) && 'ring-2 ring-[var(--sds-focus-ring)]')}

@@ -32,6 +32,6 @@ export default function ContractCustomerPostedAccount({ customerId, contractId, 
     {error && <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />}
     {account ? <CustomerPostedItems account={account} items={account.activityItems.filter(item => item.contractId === contractId)} title={`اقلام قطعی دفتر مالی قرارداد ${contractNumber}`} onEvidence={id => void openEvidence(id)} evidenceLoading={pending} /> : !error && <ErpInlineState kind="empty" title="در حال بارگیری اقلام قطعی قرارداد…" />}
     <ErpButton label="پرونده کامل مالی مشتری" href={`/dashboard/accounting/customer-accounts/${encodeURIComponent(`customer:${customerId}`)}`} tone="neutral" />
-    <ErpSheet open={Boolean(evidence)} onClose={() => setEvidence(undefined)} title="سند مرتبط قرارداد" presentation="modal" size="wide">{Boolean(evidence) && <AccountingLedgerEvidence evidence={evidence} />}</ErpSheet>
+    <ErpSheet appearance="form" open={Boolean(evidence)} onClose={() => setEvidence(undefined)} title="سند مرتبط قرارداد" presentation="modal" size="wide">{Boolean(evidence) && <AccountingLedgerEvidence evidence={evidence} />}</ErpSheet>
   </div>;
 }

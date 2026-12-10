@@ -1,6 +1,6 @@
 'use client';
 import React from 'react';
-import { ErpInput, ErpSelect } from '@/components/erp';
+import { ErpCheckbox, ErpField, ErpSearchableSelect } from '@/components/erp';
 export type SalesPdfVariant = 'original' | 'accounting' | 'production' | 'workshop' | 'custom';
 export type CustomPrintPreset = 'accounting' | 'workshop' | 'detailed' | 'summarized';
 export type CustomProductRowsMode = 'detailed' | 'summarized';
@@ -69,14 +69,12 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
 }) { return (
             <div className="mt-4 space-y-4 rounded-xl border border-dashed border-[var(--sds-border-strong)] bg-[var(--sds-accent-surface)] p-4 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-accent-surface)]">
               <div className="grid gap-3 md:grid-cols-2">
-                <label className="flex flex-col gap-1 text-sm font-medium text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
-                  الگوی چاپ
-                  <ErpSelect
+                <ErpField label="الگوی چاپ">
+                  <ErpSearchableSelect
                     value={customPrintSettings.preset}
                     onChange={(event) =>
                       applyCustomPreset(event.target.value as CustomPrintPreset)
                     }
-                    className="rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm text-[var(--sds-text-primary)] shadow-sm outline-none transition focus:border-[var(--sds-border-strong)] focus:ring-2 focus:ring-[var(--sds-focus-ring)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
                   >
                     <option value="accounting">حسابداری</option>
                     <option value="workshop">کارگاه بدون قیمت</option>
@@ -84,11 +82,10 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
                     <option value="summarized">
                       خلاصه گروه‌بندی‌شده افزونه‌ها
                     </option>
-                  </ErpSelect>
-                </label>
-                <label className="flex flex-col gap-1 text-sm font-medium text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
-                  نمایش محصولات
-                  <ErpSelect
+                  </ErpSearchableSelect>
+                </ErpField>
+                <ErpField label="نمایش محصولات">
+                  <ErpSearchableSelect
                     value={customPrintSettings.productRowsMode}
                     onChange={(event) =>
                       setCustomPrintSettings((current) => ({
@@ -97,12 +94,11 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
                           .value as CustomProductRowsMode,
                       }))
                     }
-                    className="rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm text-[var(--sds-text-primary)] shadow-sm outline-none transition focus:border-[var(--sds-border-strong)] focus:ring-2 focus:ring-[var(--sds-focus-ring)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
                   >
                     <option value="detailed">جزئیات کامل</option>
                     <option value="summarized">ردیف‌های خلاصه افزونه‌ها</option>
-                  </ErpSelect>
-                </label>
+                  </ErpSearchableSelect>
+                </ErpField>
               </div>
 
               <div>
@@ -120,12 +116,9 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
                     ["showTotals", "جمع‌ها و تخفیف"],
                     ["showNotes", "توضیحات"],
                   ].map(([key, label]) => (
-                    <label
-                      key={key}
-                      className="flex items-center gap-2 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm text-[var(--sds-text-primary)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
-                    >
-                      <ErpInput
-                        type="checkbox"
+                    <ErpCheckbox
+                        key={key}
+                        label={label}
                         checked={Boolean(
                           customPrintSettings[key as keyof CustomPrintSettings],
                         )}
@@ -136,8 +129,6 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
                           }))
                         }
                       />
-                      {label}
-                    </label>
                   ))}
                 </div>
               </div>
@@ -159,12 +150,9 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
                     ["rate", "نرخ"],
                     ["total", "مبلغ کل"],
                   ].map(([key, label]) => (
-                    <label
-                      key={key}
-                      className="flex items-center gap-2 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm text-[var(--sds-text-primary)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
-                    >
-                      <ErpInput
-                        type="checkbox"
+                    <ErpCheckbox
+                        key={key}
+                        label={label}
                         checked={
                           customPrintSettings.columns[
                             key as keyof CustomPrintSettings["columns"]
@@ -184,8 +172,6 @@ export default function AccountingCustomPrintSettings({customPrintSettings,setCu
                           (key === "rate" || key === "total")
                         }
                       />
-                      {label}
-                    </label>
                   ))}
                 </div>
               </div>

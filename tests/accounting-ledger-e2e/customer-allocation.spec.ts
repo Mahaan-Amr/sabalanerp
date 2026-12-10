@@ -256,7 +256,7 @@ test('one rial precision, pending protection and an unknown result retry keep ex
   await expect(review.getByRole('button', { name: 'در حال ثبت…', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(review).toBeVisible();
-  expect(commands).toHaveLength(1);
+  await expect.poll(() => commands.length).toBe(1);
   release();
   await expect(review.getByRole('button', { name: 'تلاش دوباره همان درخواست', exact: true })).toBeEnabled();
   await expect(review.getByRole('textbox', { name: 'مرجع مستندات', exact: true })).toHaveCount(0);

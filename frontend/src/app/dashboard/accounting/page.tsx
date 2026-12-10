@@ -1,11 +1,13 @@
 'use client';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FaBalanceScale, FaClipboardCheck, FaFileInvoice, FaMoneyCheckAlt, FaSync } from 'react-icons/fa';
+import { FaBalanceScale, FaClipboardCheck, FaChartLine, FaMoneyCheckAlt, FaSync } from 'react-icons/fa';
 import {
-  ErpActionGrid,
+  ErpShortcutGroup,
+  ErpWorkspaceLanding,
+  ErpWorkspaceLandingGroups,
+  ErpWorkspaceLandingHeader,
   ErpInlineState,
-  ErpNeumorphicActionGrid,
   ErpPage,
 } from '@/components/erp';
 import { accountingAPI, hrHiringMetricsAPI } from '@/lib/api';
@@ -296,19 +298,19 @@ export default function AccountingDashboardPage() {
   const hrMetricsPending = Boolean(currentUserId &&
     (hrMetricsOwnerId !== currentUserId || hrMetrics.status === 'pending'));
   if (!authLoading && !currentUserId) {
-    return <ErpPage eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
+    return <ErpPage appearance="glass" eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
       <ErpInlineState kind="permission" title="برای مشاهده حسابداری وارد حساب خود شوید." />
     </ErpPage>;
   }
   if (accessDenied) {
-    return <ErpPage eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
+    return <ErpPage appearance="glass" eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
       <ErpInlineState kind="permission" title="دسترسی شما به داشبورد حسابداری پایان یافته است." />
     </ErpPage>;
   }
   if (authLoading || dashboardOwnerRef.current !== currentUserId || (!workspace && loading) ||
       (!workspace && hrMetricsPending)) {
     return (
-      <ErpPage eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
+      <ErpPage appearance="glass" eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
         <AccountingDashboardSkeleton />
       </ErpPage>
     );
@@ -316,7 +318,7 @@ export default function AccountingDashboardPage() {
 
   if (!workspace) {
     return (
-      <ErpPage eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
+      <ErpPage appearance="glass" eyebrow="حسابداری" title="داشبورد حسابداری" backHref="/dashboard">
         {financialTrendPanel}
         <ErpInlineState
           kind="error"
@@ -341,82 +343,57 @@ export default function AccountingDashboardPage() {
   };
 
   return (
-    <ErpPage
-      eyebrow="حسابداری"
-      title="داشبورد حسابداری"
-      backHref="/dashboard"
-      actions={[
-        { label: 'به‌روزرسانی', icon: FaSync, onClick: refreshDashboard, tone: 'neutral' },
-      ]}
-    >
-      <ErpInlineState kind="permission"
-        title="رکوردهای مالی قدیمی، مانده رسمی دفترکل جدید نمی‌سازند. مرجعیت نهایی پس از تطبیق و انتقال کنترل‌شده تعیین می‌شود."
-        action={{ label: 'دفترکل و کدینگ', onClick: () => router.push('/dashboard/accounting/ledger'), tone: 'primary' }} />
-      {workspaceState.stale && (
-        <ErpInlineState
-          kind="stale"
-          title="آخرین نمایش موفق حفظ شده است؛ به‌روزرسانی انجام نشد."
-          action={{ label: 'تلاش دوباره', icon: FaSync, onClick: loadDashboard, tone: 'warning' }}
-        />
-      )}
-      {loading && workspace && (
-        <p role="status" className="sds-text-muted text-sm">در حال به‌روزرسانی داده‌های حسابداری…</p>
-      )}
-
-      <AccountingWorkInbox contracts={workspace.queues?.contracts || []} />
-      <AccountingOperationalMetricGrid commandCenter={commandCenter} hrMetrics={dashboardHrMetrics} />
-
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(20rem,.9fr)]">
-        <div className="min-w-0">{financialTrendPanel}</div>
-        <div className="min-w-0">
-          <AccountingDeadlinesPanel
-            deadlines={workspace.deadlines}
-            dashboardHref={dashboardHref}
-            onTypeChange={(deadlineType) => router.replace(dashboardHref({ deadlineType }), { scroll: false })}
-          />
-        </div>
-      </div>
-
-      <ErpActionGrid columns={4} compact items={accountingNavigationGroups.map((group) => ({
-        title: group.label, description: group.description, href: accountingGroupHref(group.id),
-        icon: ({ review: FaClipboardCheck, money: FaMoneyCheckAlt, records: FaBalanceScale, reports: FaBalanceScale })[group.id],
-        tone: 'primary' as const,
-      }))} />
-
-      <ErpNeumorphicActionGrid
-        title="دسترسی‌های مالی"
-        desktopColumns={2}
-        items={[
-          {
-            id: 'review',
-            title: 'بررسی و پیگیری',
-            description: 'قراردادها، صورتحساب‌ها و اصلاحات',
-            href: '/dashboard/accounting/workflows/review',
-            icon: FaClipboardCheck,
-          },
-          {
-            id: 'ledger',
-            title: 'دفترکل و کدینگ',
-            description: 'اسناد قطعی، دفتر روزنامه و تراز آزمایشی رسمی',
-            href: '/dashboard/accounting/ledger',
-            icon: FaBalanceScale,
-          },
-          {
-            id: 'dispatch-documents',
-            title: 'اسناد ارسال مشتری',
-            description: 'بررسی و صدور بارنامه و صورت‌حساب محموله',
-            href: '/dashboard/accounting/dispatch-documents',
-            icon: FaFileInvoice,
-          },
-        ]}
+    <ErpWorkspaceLanding fill>
+      <ErpWorkspaceLandingHeader
+        title="داشبورد حسابداری"
+        primaryAction={{ label: 'بررسی قراردادها', href: '/dashboard/accounting/contracts?view=reviewable', icon: FaClipboardCheck }}
+        secondaryActions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: refreshDashboard }]}
       />
+      <ErpWorkspaceLandingGroups>
+        <div className="min-w-0 space-y-5 sm:col-span-2">
+          {workspaceState.stale && (
+            <ErpInlineState
+              kind="stale"
+              title="آخرین نمایش موفق حفظ شده است؛ به‌روزرسانی انجام نشد."
+              action={{ label: 'تلاش دوباره', icon: FaSync, onClick: loadDashboard, tone: 'warning' }}
+            />
+          )}
+          {loading && workspace && (
+            <p role="status" className="sds-text-muted text-sm">در حال به‌روزرسانی داده‌های حسابداری…</p>
+          )}
 
-      {hrMetrics.status === 'failed' && (
-        <ErpInlineState
-          kind="error"
-          title="شاخص‌های استخدام در دسترس نیستند. برای تلاش دوباره از به‌روزرسانی استفاده کنید."
-        />
-      )}
-    </ErpPage>
+          <AccountingWorkInbox contracts={workspace.queues?.contracts || []} />
+          <ErpInlineState kind="permission"
+            title="رکوردهای مالی قدیمی، مانده رسمی دفترکل جدید نمی‌سازند. مرجعیت نهایی پس از تطبیق و انتقال کنترل‌شده تعیین می‌شود."
+            action={{ label: 'دفترکل و کدینگ', onClick: () => router.push('/dashboard/accounting/ledger'), tone: 'primary' }} />
+          <AccountingOperationalMetricGrid commandCenter={commandCenter} hrMetrics={dashboardHrMetrics} />
+
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(20rem,.9fr)]">
+            <div className="min-w-0">{financialTrendPanel}</div>
+            <div className="min-w-0">
+              <AccountingDeadlinesPanel
+                deadlines={workspace.deadlines}
+                dashboardHref={dashboardHref}
+                onTypeChange={(deadlineType) => router.replace(dashboardHref({ deadlineType }), { scroll: false })}
+              />
+            </div>
+          </div>
+
+          {hrMetrics.status === 'failed' && (
+            <ErpInlineState
+              kind="error"
+              title="شاخص‌های استخدام در دسترس نیستند. برای تلاش دوباره از به‌روزرسانی استفاده کنید."
+            />
+          )}
+        </div>
+        {accountingNavigationGroups.map(group => (
+          <ErpShortcutGroup key={group.id} title={group.label} items={[
+            { label: group.description, href: accountingGroupHref(group.id),
+              icon: ({ review: FaClipboardCheck, money: FaMoneyCheckAlt, records: FaBalanceScale, reports: FaChartLine })[group.id] },
+            ...group.links,
+          ]} />
+        ))}
+      </ErpWorkspaceLandingGroups>
+    </ErpWorkspaceLanding>
   );
 }

@@ -386,14 +386,13 @@ test('Sales landing groups its destinations and adapts the glass action and comp
   const landing = main.locator('.sds-landing');
   const topbar = page.locator('[data-dashboard-topbar]');
   const title = topbar.getByRole('heading', { name: 'داشبورد فروش', exact: true, level: 1 });
-  const workspaceTitle = topbar.getByText('فروش', { exact: true });
   const bell = topbar.getByRole('button', { name: /^اعلان‌ها/ });
   await expect(title).toBeVisible();
   await expect(page.getByRole('heading', { name: 'داشبورد فروش', exact: true })).toHaveCount(1);
   await expect(landing.getByRole('heading', { level: 1 })).toHaveCount(0);
   await expect(topbar.getByRole('img', { name: 'Sabalan ERP' })).toBeVisible();
   await expect(bell).toBeVisible();
-  expect(await verticalCenter(workspaceTitle)).toBeLessThan(await verticalCenter(title));
+  expect(Math.abs(await verticalCenter(title) - await verticalCenter(bell))).toBeLessThan(2);
   await expect(landing.getByText('سبلان', { exact: true })).toHaveCount(0);
   const landingBox = await landing.boundingBox();
   const mainBox = await main.boundingBox();
@@ -408,13 +407,11 @@ test('Sales landing groups its destinations and adapts the glass action and comp
   const titleCenter = await verticalCenter(title);
   expect(titleCenter).toBeLessThan(await verticalCenter(landing.getByRole('link', { name: 'ایجاد قرارداد', exact: true })));
   expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
-  expect(await contrastAgainst(workspaceTitle, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
   await page.screenshot({ path: testInfo.outputPath('sales-header-laptop-dark.png') });
 
   await page.getByRole('button', { name: 'فعال‌کردن حالت روشن' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
-  expect(await contrastAgainst(workspaceTitle, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
   await page.screenshot({ path: testInfo.outputPath('sales-header-laptop-light.png') });
 
   const destinations = [
@@ -462,10 +459,10 @@ test('Sales landing groups its destinations and adapts the glass action and comp
   const progress = topbar.getByRole('button', { name: /^پیشرفت اهداف فروش/ });
   await progress.click();
   await expect(progress).toHaveAttribute('aria-expanded', 'true');
-  await expect(workspaceTitle).toBeVisible();
+  await expect(title).toBeVisible();
   const progressPanel = topbar.getByRole('region', { name: /^اهداف فروش/ });
-  const [workspaceBox, progressBox] = await Promise.all([workspaceTitle.boundingBox(), progressPanel.boundingBox()]);
-  expect(workspaceBox!.x).toBeGreaterThanOrEqual(progressBox!.x + progressBox!.width - 1);
+  const [titleBox, progressBox] = await Promise.all([title.boundingBox(), progressPanel.boundingBox()]);
+  expect(titleBox!.x).toBeGreaterThanOrEqual(progressBox!.x + progressBox!.width - 1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await progress.press('Escape');
   await expect(progress).toHaveAttribute('aria-expanded', 'false');
@@ -474,7 +471,7 @@ test('Sales landing groups its destinations and adapts the glass action and comp
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await expect(topbar.getByRole('img', { name: 'Sabalan ERP' })).toHaveCount(0);
   await expect(topbar.getByRole('button', { name: 'بازکردن منوی اصلی' })).toBeVisible();
-  expect(await verticalCenter(workspaceTitle)).toBeLessThan(await verticalCenter(title));
+  expect(Math.abs(await verticalCenter(title) - await verticalCenter(bell))).toBeLessThan(2);
   expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
   await page.screenshot({ path: testInfo.outputPath('sales-header-phone-light.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -570,6 +567,7 @@ test('shared header shows the page title once across workspace dashboards', asyn
   await login(page);
   const topbar = page.locator('[data-dashboard-topbar]');
   const routes = [
+    { path: '/dashboard/sales/contracts', workspace: 'فروش', title: 'قراردادهای فروش' },
     { path: '/dashboard/hr', workspace: 'منابع انسانی', title: /^(داشبورد|فضای کاری) منابع انسانی$/ },
     { path: '/dashboard/security', workspace: 'گارد', title: 'داشبورد گارد' },
     { path: '/dashboard/logistics', workspace: 'لجستیک', title: 'داشبورد لجستیک' },
@@ -580,13 +578,15 @@ test('shared header shows the page title once across workspace dashboards', asyn
     await page.goto(path);
     const workspaceLabel = topbar.getByText(workspace, { exact: true });
     const heading = topbar.getByRole('heading', { name: title, exact: true, level: 1 });
-    await expect(heading).toBeVisible();
+    await expect(heading).toBeVisible({ timeout: 45_000 });
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
-    await expect(workspaceLabel).toBeVisible();
-    for (const width of [1440, 390]) {
+    await expect(workspaceLabel).toHaveCount(0);
+    for (const width of path === '/dashboard/sales/contracts' ? [1440, 508, 390] : [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      expect(await verticalCenter(workspaceLabel)).toBeLessThan(await verticalCenter(heading));
-      await expect(topbar.getByRole('button', { name: /^اعلان‌ها/ })).toBeVisible();
+      await expect(heading).toHaveCSS('font-size', width === 1440 ? '24px' : '18px');
+      const bell = topbar.getByRole('button', { name: /^اعلان‌ها/ });
+      await expect(bell).toBeVisible();
+      expect(Math.abs(await verticalCenter(heading) - await verticalCenter(bell))).toBeLessThan(2);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     }
     if (path === '/dashboard/hr') await topbar.screenshot({ path: testInfo.outputPath('shared-header-hr-phone.png') });

@@ -61,10 +61,13 @@ test('Accounting prices healthy allocated linear stone by square meter at 390px'
   await rate.fill('۲۴۰۰۰۰۰۰');
   await expect(page.getByText('۱۲۹٬۶۰۰٬۰۰۰ ریال', { exact: true })).toBeVisible();
   const secondQuantity = page.getByRole('textbox', { name: /مقدار تخصیص.*SALE-2/ });
+  // ADR-0147 limits allocation by healthy intake across eligible sources.
+  await secondQuantity.fill('۱۰٫۵');
+  await expect(page.getByText('۱۴۸٬۸۰۰٬۰۰۰ ریال', { exact: true })).toHaveCount(0);
   await secondQuantity.fill('۹٫۵');
-  await expect(page.getByText('۱۳۹٬۲۰۰٬۰۰۰ ریال', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('۱۳۹٬۲۰۰٬۰۰۰ ریال', { exact: true })).toBeVisible();
   await secondQuantity.fill('۹');
-  await expect(page.getByText('۱۳۴٬۴۰۰٬۰۰۰ ریال', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('۱۳۴٬۴۰۰٬۰۰۰ ریال', { exact: true })).toBeVisible();
   await secondQuantity.fill('۷٫۵');
   await expect(page.getByText('۱۲۰٬۰۰۰٬۰۰۰ ریال', { exact: true })).toBeVisible();
   await secondQuantity.fill('۸٫۵');

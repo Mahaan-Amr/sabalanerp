@@ -124,7 +124,7 @@ export default function FinancialEvidenceReviewPage(
   const accountingHref = `/dashboard/accounting/contracts/${encodeURIComponent(params.contractId)}`;
   if (!reviewCase) {
     return (
-      <ErpPage eyebrow="حسابداری" title="پرونده بررسی یافت نشد" backHref={accountingHref}>
+      <ErpPage appearance="glass" eyebrow="حسابداری" title="پرونده بررسی یافت نشد" backHref={accountingHref}>
         <ErpInlineState kind="error" title={error || 'پرونده بررسی در دسترس نیست.'} />
       </ErpPage>
     );
@@ -148,7 +148,7 @@ export default function FinancialEvidenceReviewPage(
       } : null;
   const actions = primaryAction ? [primaryAction] : [];
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="حسابداری"
       title={reviewCase.titleFa}
       description={`قرارداد ${contractNumber || params.contractId} — بدون تغییر دستی کمیت؛ فقط اصلاح مبدأ یا بازیابی شواهد و سپس بازآزمایی قطعی.`}

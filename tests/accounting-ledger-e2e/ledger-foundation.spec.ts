@@ -129,7 +129,7 @@ test('مدیر حسابداری ارز حساب معین را هنگام ایج�
   await page.getByRole('option', { name: '101 · وجوه نقد' }).click();
   await page.getByLabel('کد حساب', { exact: true }).fill('101099');
   await page.getByLabel('عنوان فارسی', { exact: true }).fill('حساب ارزی آزمایشی');
-  await page.getByRole('button', { name: 'تاریخ اثر', exact: true }).click();
+  await page.locator('.sds-card').filter({ has: page.getByRole('heading', { name: 'افزودن حساب', exact: true }) }).getByRole('button', { name: 'تاریخ اثر', exact: true }).click();
   await page.getByRole('dialog', { name: 'انتخاب تاریخ شمسی' }).getByRole('button', { name: 'امروز' }).click();
   const submit = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/accounts'));
   await page.getByRole('button', { name: 'افزودن حساب', exact: true }).click();

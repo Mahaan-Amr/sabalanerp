@@ -71,6 +71,10 @@ test('Accounting assigns a finalized correction and Logistics revises the same c
   });
   await page.route(/\/api\/logistics\/project-returns(?:[/?]|$)/, route => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/products')) {
+      expect(url.searchParams.get('customerId')).toBe(customerId);
+      return route.fulfill({ json: { success: true, data: [{ ...product, configurationKey: 'configuration-511' }] } });
+    }
     if (url.pathname.endsWith('/projects')) {
       expect(url.pathname).toContain(customerId);
       return route.fulfill({ json: { success: true, data: [{ id: project.projectId, label: project.projectName }] } });
@@ -79,7 +83,7 @@ test('Accounting assigns a finalized correction and Logistics revises the same c
       const quantity = number === 1 ? '36' : '34';
       expect(route.request().postDataJSON()).toEqual({
         expectedVersionId: versionId(), projectIds: [project.projectId],
-        items: [{ productId: product.productId, unit: product.unit, healthyQuantity: quantity, damagedQuantity: '5' }],
+        items: [{ productId: product.productId, configurationKey: 'configuration-511', unit: product.unit, healthyQuantity: quantity, damagedQuantity: '5' }],
       });
       assigned = false;
       healthyQuantity = quantity;

@@ -93,7 +93,7 @@ export default function AccountingAuditPage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title="سوابق عملیات"
       description="ردیابی اقدام‌های حسابداری برای حسابرسی داخلی و حفظ شفافیت."

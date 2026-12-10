@@ -62,7 +62,7 @@ export default function CustomerPostingRulesPage() {
     } catch (reason) { setError(accountingFailureMessage(reason, 'قاعده ثبت نشد؛ حساب‌ها و نسخه قاعده را بررسی کنید.')); }
     finally { inFlight.current = false; setPending(false); }
   }
-  return <ErpPage eyebrow="حسابداری" title="قواعد ثبت حسابداری مشتری" backHref="/dashboard/accounting/ledger" actions={[{ label: 'حساب‌های مالی مشتریان', href: '/dashboard/accounting/customer-accounts' }]}>
+  return <ErpPage appearance="glass" eyebrow="حسابداری" title="قواعد ثبت حسابداری مشتری" backHref="/dashboard/accounting/ledger" actions={[{ label: 'حساب‌های مالی مشتریان', href: '/dashboard/accounting/customer-accounts' }]}>
     {error && <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />}
     {success && <ErpInlineState kind="success" title={success} />}
     {loading ? <ErpInlineState kind="empty" title="در حال بارگیری قواعد…" /> : !context?.configured ? <ErpInlineState kind="permission" title="ابتدا دفترکل را راه‌اندازی کنید." action={{ label: 'راه‌اندازی دفترکل', href: '/dashboard/accounting/ledger' }} /> : <>

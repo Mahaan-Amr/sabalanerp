@@ -1,7 +1,8 @@
 'use client';
 import React from 'react';
-import { Area, CartesianGrid, ComposedChart, DefaultTooltipContent, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { ErpAdaptiveSelect, ErpDropdownOptics, ErpInlineState, ErpPressable } from '@/components/erp';
+import { renderGlassChartTooltip } from './GlassChartTooltip';
+import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ErpAdaptiveSelect, ErpInlineState, ErpPressable } from '@/components/erp';
 
 const faNumber = (value: unknown) => Number(value || 0).toLocaleString('fa-IR');
 const compactNumber = new Intl.NumberFormat('fa-IR', { notation: 'compact', maximumFractionDigits: 1 });
@@ -22,14 +23,6 @@ const tooltipStyle = {
   borderRadius: 'var(--sds-radius-control)',
   color: 'var(--sds-text-primary)',
   boxShadow: 'var(--sds-shadow-raised)',
-};
-
-const glassTooltipContentStyle = {
-  direction: 'rtl' as const,
-  textAlign: 'right' as const,
-  background: 'transparent',
-  border: 0,
-  color: 'var(--sds-text-primary)',
 };
 
 export const chartTickInterval = (length: number, maximumVisibleTicks = 8) =>
@@ -121,12 +114,7 @@ export function RtlTrendChart<T extends TrendPoint>({ data, onSelect, valueAxisS
               width={valueAxisWidth} tickCount={5} tickLine={!report} axisLine={!report} />
             {report && hasNegativeValues && <ReferenceLine y={0} stroke="var(--sds-border-strong)" />}
             <Tooltip contentStyle={tooltipStyle} labelStyle={{ textAlign: 'right', fontWeight: 800 }}
-              content={report ? props => props.active && props.payload.length > 0 && (
-                <div data-erp-dropdown-material="glass" className="relative rounded-[var(--sds-radius-control)] border">
-                  <ErpDropdownOptics />
-                  <DefaultTooltipContent {...props} contentStyle={glassTooltipContentStyle} />
-                </div>
-              ) : undefined}
+              content={report ? renderGlassChartTooltip : undefined}
               cursor={{ stroke: 'var(--sds-border-strong)', strokeDasharray: '4 4' }}
               isAnimationActive={false}
               formatter={(value, name) => [report ? report.formatValue(Number(value)) : faNumber(value), name]}

@@ -19,7 +19,7 @@ export function PurchaseStart({access, initialContract=null, initialSeed=null, o
   const selected=contracts.find(c=>c.id===contractId);
   const setLine=(key:string,patch:Partial<Line>)=>setLines(current=>current.map(line=>line.key===key?{...line,...patch}:line));
   const chooseContract=(id:string)=>{chosenContract.current=contracts.find(c=>c.id===id)||null;setContractId(id);setLines([]);};
-  return <ErpPage title="استعلام جدید" description="اقلام را انتخاب کنید و قیمت تأمین‌کنندگان را کنار هم ببینید." onBack={onBack} backDisabled={locked}>
+  return <ErpPage appearance="glass" title="استعلام جدید" description="اقلام را انتخاب کنید و قیمت تأمین‌کنندگان را کنار هم ببینید." onBack={onBack} backDisabled={locked}>
     {initialSeed&&<ErpInlineState kind="permission" title={`استعلام جدید از اقلام «${purchaseText(initialSeed.sourceTitle)}»؛ قیمت‌ها و پیشنهادهای قبلی منتقل نمی‌شوند.${initialSeed.items.length?'':' کالا را از کاتالوگ انتخاب کنید.'}`}/>}
     {(error||command.error)&&<ErpInlineState kind="error" title={error||command.error}/>}
     {command.uncertain&&<ErpInlineState kind="stale" title="نتیجه ثبت هنوز مشخص نیست؛ فقط همین ثبت را پیگیری کنید." action={{label:'بررسی نتیجه',onClick:command.recover}}/>}
@@ -64,6 +64,8 @@ export function PurchaseStart({access, initialContract=null, initialSeed=null, o
         {reason!=='market'&&<ErpButton label="افزودن قلم" variant="outline" disabled={locked} onClick={()=>setLines(v=>[...v,{key:crypto.randomUUID(),stone:'',unit:'مترمربع',quantity:''}])}/>}
       </div>}
     </ErpSection>
-    <ErpButton label={`${reason==='market'?'ثبت استعلام مستقل':'ادامه به قیمت‌ها'}${lines.length?` · ${fa(lines.length)} قلم`:''}`} disabled={locked||!ownerId||!lines.length||reason==='contract'&&!selected} onClick={()=>command.run('INQUIRY_START',{reason,contractId:reason==='contract'?contractId:null,ownerId,title,lines})}/>
+    <div className="flex justify-center">
+      <ErpButton label={`${reason==='market'?'ثبت استعلام مستقل':'ادامه به قیمت‌ها'}${lines.length?` · ${fa(lines.length)} قلم`:''}`} disabled={locked||!ownerId||!lines.length||reason==='contract'&&!selected} onClick={()=>command.run('INQUIRY_START',{reason,contractId:reason==='contract'?contractId:null,ownerId,title,lines})}/>
+    </div>
   </ErpPage>;
 }

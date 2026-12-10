@@ -15,7 +15,7 @@ const groupIcons = {
 export default function AccountingWorkflowGroup({ groupId }: { groupId: AccountingNavigationGroup['id'] | string }) {
   const group = accountingNavigationGroups.find(item => item.id === groupId)!;
   const Icon = groupIcons[group.id];
-  return <ErpPage eyebrow="حسابداری" title={group.label} description={group.description} backHref="/dashboard/accounting">
+  return <ErpPage appearance="glass" eyebrow="حسابداری" title={group.label} description={group.description} backHref="/dashboard/accounting">
     {group.id === 'review' && <AccountingDispatchContinuityPanel />}
     <ErpActionGrid columns={3} items={group.links.map(link => ({
       title: link.label, description: link.description, href: link.href, icon: Icon, tone: 'primary' as const,

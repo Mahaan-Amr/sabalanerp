@@ -155,7 +155,7 @@ export default function SepidarDispatchInvoices({ loadingId, contracts, api, blo
     }
   };
 
-  return <ErpSheet open onClose={onClose} pending={pending} presentation="modal"
+  return <ErpSheet appearance="form" open onClose={onClose} pending={pending} presentation="modal"
     title={correction ? "اصلاح فاکتورهای سپیدار" : "ثبت فاکتورهای سپیدار"}
     footer={<div className="flex flex-wrap justify-end gap-2">
       <ErpButton label="انصراف" variant="ghost" disabled={pending} onClick={onClose} />

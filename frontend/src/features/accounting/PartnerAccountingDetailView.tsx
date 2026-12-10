@@ -72,7 +72,7 @@ export function PartnerAccountingDetailView({ signaturePanel, lifecyclePanel, fi
     { label: 'پروژه', value: doc.project?.title || 'ثبت نشده' },
     { label: 'نشانی پروژه', value: doc.project?.address || 'ثبت نشده' },
   ]} /></ErpSection>;
-  return <ErpPage eyebrow="حسابداری" title={`پرونده حسابداری قرارداد ${context.customerContractNumber}`}
+  return <ErpPage appearance="glass" eyebrow="حسابداری" title={`پرونده حسابداری قرارداد ${context.customerContractNumber}`}
     description={`کد پیگیری ${partnerTrackingCode(context.caseNumber, context.trackingNumber)} · سند داخلی فروش سبلان به همکار`}
     backHref="/dashboard/accounting/contracts" actions={[{ label: 'به‌روزرسانی', icon: FaSync, variant: 'outline', disabled: pending, onClick: onRefresh }]}
     metrics={[
@@ -82,7 +82,7 @@ export function PartnerAccountingDetailView({ signaturePanel, lifecyclePanel, fi
       { label: 'مانده', value: doc.amountKnown === false ? 'پس از پذیرش قیمت‌ها' : money(doc.remainingAmount || doc.amount, doc.currency), icon: FaMoneyCheckAlt, tone: 'warning' },
     ]}>
     {error && <ErpInlineState kind="error" title={error} />}
-    <ErpSegmentedControl value={section} onChange={onSection} options={[...accountingContractTabs]} />
+    <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={section} onChange={onSection} options={[...accountingContractTabs]} />
     {section === 'summary' && <>
       {signaturePanel}
       {lifecyclePanel}

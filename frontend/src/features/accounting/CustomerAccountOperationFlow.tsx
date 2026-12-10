@@ -177,7 +177,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     } catch (reason) { setError(accountingFailureMessage(reason, 'عملیات ثبت نشد؛ اطلاعات را بررسی کنید و دوباره تلاش کنید.')); }
     finally { inFlight.current = false; setPending(false); }
   }
-  return <ErpSheet open onClose={onClose} title={accountOperationLabels[kind]} presentation="modal" size="wide" pending={pending}>
+  return <ErpSheet appearance="form" open onClose={onClose} title={accountOperationLabels[kind]} presentation="modal" size="wide" pending={pending}>
     <div className="mb-5"><strong>{account.displayName}</strong><span className="mt-1 block text-sm sds-text-secondary">مانده فعلی: {accountMoney(account.netBalanceRials)}</span></div>
     {contextError ? <ErpInlineState kind="error" title={contextError} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} /> : !context ? <ErpInlineState kind="empty" title="در حال آماده‌سازی فرم…" /> : sourceSharesUnavailable ?
       <ErpInlineState kind="stale" title={context.sourceShareWrites?.status === 'CLOSED' ? context.sourceShareWrites.message : 'این عملیات مالی در حال حاضر در دسترس نیست.'} /> : (!context.periods.length || !context.rules.length) && kind !== 'ATTRIBUTION' ?
@@ -186,7 +186,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         {!context.rules.length && <ErpInlineState kind="permission" title="قاعده ثبت حسابداری مشتری تعریف نشده است." action={{ label: 'تعریف قاعده مشتری', href: '/dashboard/accounting/ledger/customer-rules' }} />}
       </div> :
       <form onSubmit={save} className="space-y-5"><fieldset disabled={pending} className="space-y-5">
-        {kind === 'RECEIPT' && <ErpSegmentedControl value={receiptMethod}
+        {kind === 'RECEIPT' && <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={receiptMethod}
           options={[{ value: 'BANK', label: 'واریز بانکی' }, { value: 'CHEQUE', label: 'چک' }]}
           onChange={method => { setReceiptMethod(method); setFinancialId(''); setError(undefined); }} />}
         {chequeUnavailable && <ErpInlineState kind="stale" title="ثبت قطعی چک در حال حاضر در دسترس نیست." />}

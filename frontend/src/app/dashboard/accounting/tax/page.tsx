@@ -116,7 +116,7 @@ export default function AccountingTaxPage() {
   };
 
   const columns: ErpColumn<any>[] = [
-    { id: 'tax', header: 'پرونده مالیاتی', priority: 'primary', cell: (row) => row.sourceKind === 'PARTNER_INTERNAL_RECORD'
+    { id: 'tax', header: 'پرونده مالیاتی', priority: 'primary', mobilePlacement: 'header', cell: (row) => row.sourceKind === 'PARTNER_INTERNAL_RECORD'
       ? <PartnerAccountingIdentity context={row.partnerContext} />
       : <div><p className="font-semibold">{taxStatusLabels[row.submissionStatus] || row.submissionStatus}</p><p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{row.contract?.contractNumber || row.contractId || '—'} · {row.contract?.customer?.displayName || 'مشتری ثبت نشده'}</p></div> },
     { id: 'taxable', header: 'مشمول مالیات', mobileLabel: 'مشمول مالیات', priority: 'secondary', align: 'end', cell: (row) => row.sourceKind === 'PARTNER_INTERNAL_RECORD' ? 'تفکیک مالیاتی ثبت نشده' : money(row.taxableAmount) },
@@ -126,7 +126,7 @@ export default function AccountingTaxPage() {
       mobileLabel: 'مالیات منبع همکار', priority: 'secondary' as const, align: 'end' as const,
       cell: (row: any) => row.sourceKind === 'PARTNER_INTERNAL_RECORD' ? money(row.partnerFinancialSource?.tax, row.partnerFinancialSource?.currency) : '—' }] : []),
     { id: 'missing', header: 'کسری اطلاعات', mobileLabel: 'کسری اطلاعات', priority: 'meta', cell: (row) => row.missingFields?.length ? row.missingFields.join('، ') : '—' },
-    { id: 'status', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'secondary', cell: (row) => <StatusBadge status={row.submissionStatus} /> },
+    { id: 'status', mobilePlacement: 'header', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'secondary', cell: (row) => <StatusBadge status={row.submissionStatus} /> },
     { id: 'date', header: 'آخرین تغییر', mobileLabel: 'آخرین تغییر', priority: 'meta', cell: (row) => dateFa(row.updatedAt) },
   ];
 
@@ -140,7 +140,7 @@ export default function AccountingTaxPage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title="مالیات و سامانه مودیان"
       description="آمادگی اطلاعات مالیاتی و پیگیری دستی وضعیت ارسال، پذیرش یا رد صورتحساب در سامانه مودیان."

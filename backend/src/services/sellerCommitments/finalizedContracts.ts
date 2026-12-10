@@ -1,9 +1,7 @@
 import { amountInToman } from './money';
 import { Prisma } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
-import { buildSalesReportContractWhere } from '../salesReportingService';
 import { readPersistedPartnerEvents } from '../partnerSales/events/persisted';
-import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
+import { commitmentActorIsPartner, commitmentContractWhere, commitmentPartnerCaseVisible, requireEvidenceSeller } from './contractScope';
 import type { BatchEvidenceContext, CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 const finality = Prisma.sql`"entityType" = 'SalesContract'
@@ -48,7 +46,7 @@ async function ordinaryFinality({db, month, sellerIds, access}: BatchEvidenceCon
       AND first."afterState"->>'responsibleSellerId' IN (${Prisma.join(sellerIds)})`;
   if (!facts.length) return [];
   const visible = await db.salesContract.findMany({
-    where: {AND: [buildSalesReportContractWhere(access, {sellerId: sellerIds[0]}), {
+    where: {AND: [commitmentContractWhere(access, sellerIds[0]), {
       id: {in: facts.map(row => row.contractId)}, partnerKind: null, partnerCaseId: null,
     }]}, select: {id: true},
   });
@@ -60,7 +58,7 @@ async function ordinaryFinality({db, month, sellerIds, access}: BatchEvidenceCon
 
 async function partnerFinality({db, month, sellerIds, access}: BatchEvidenceContext): Promise<CommercialFinalityFact[]> {
   const rows = await db.partnerSaleCase.findMany({
-    where: {committedAt: {gte: month.start, lt: month.end}, customerContract: {is: buildSalesReportContractWhere(access, {sellerId: sellerIds[0]})},
+    where: {committedAt: {gte: month.start, lt: month.end}, customerContract: {is: commitmentContractWhere(access, sellerIds[0])},
       commitmentEvent: {is: {type: 'CASE_COMMITTED', OR: sellerIds.map(sellerId => ({evidence: {path: ['publicEvent','salesCreditOwnerId'], equals: sellerId}}))}}},
     select: {id: true, caseNumber: true, customerId: true, internalRecordId: true, committedAt: true, customerContractId: true,
       internalRecord: {select: {recordNumber: true}},
@@ -69,8 +67,7 @@ async function partnerFinality({db, month, sellerIds, access}: BatchEvidenceCont
   const evidence: CommercialFinalityFact[] = [];
   for (const row of rows) {
     if (!row.internalRecordId || !row.internalRecord || !row.commitmentEvent || !row.committedAt || !row.customerContractId) continue;
-    const permission = await authorizePartnerSalesCaseRead(db, {actorId: access.userId, caseId: row.id, correlationId: randomUUID()});
-    if (!permission.ok) continue;
+    if (!await commitmentPartnerCaseVisible(db, access, sellerIds[0], row.id)) continue;
     const [fact] = readPersistedPartnerEvents({id: row.id, internalRecordId: row.internalRecordId}, [row.commitmentEvent]);
     if (fact?.type !== 'CASE_COMMITTED' || !sellerIds.includes(fact.salesCreditOwnerId)) continue;
     evidence.push({sellerId: fact.salesCreditOwnerId, id: fact.eventId, occurredAt: row.committedAt,
@@ -84,7 +81,7 @@ async function partnerFinality({db, month, sellerIds, access}: BatchEvidenceCont
 export async function commercialFinalityFacts(context: CommitmentEvidenceContext,
   options: {saleKind?: string; includeSnapshot?: boolean} = {}) {
   const scoped = {...context, sellerIds: [context.sellerId]};
-  const profile = await context.db.partnerProfile.findUnique({where: {userId: context.access.userId}, select: {id: true}});
+  const profile = await commitmentActorIsPartner(context.db, context.access);
   const ordinary = !profile && options.saleKind !== 'PARTNER' ? await ordinaryFinality(scoped, options.includeSnapshot ?? false) : [];
   const partner = options.saleKind !== 'ORDINARY' ? await partnerFinality(scoped) : [];
   return ordinary.concat(partner);
@@ -94,10 +91,11 @@ export async function finalizedContractsBySeller(context: BatchEvidenceContext) 
   const {sellerIds, access} = context;
   const grouped = new Map<string, CommitmentEvidence[]>(sellerIds.map(id => [id, []]));
   if (!sellerIds.length) return grouped;
-  const profile = await context.db.partnerProfile.findUnique({where: {userId: access.userId}, select: {id: true}});
+  for (const sellerId of sellerIds) requireEvidenceSeller(access, sellerId);
+  const profile = await commitmentActorIsPartner(context.db, access);
   // Department managers may also read ordinary contracts personally assigned to them outside their
   // department. Their own evidence has a different contract predicate from every other comparison row.
-  const groups = !access.canCompany && access.canManage && sellerIds.includes(access.userId)
+  const groups = !('teamSellerIds' in access) && !access.canCompany && access.canManage && sellerIds.includes(access.userId)
     ? [[access.userId], sellerIds.filter(id => id !== access.userId)] : [sellerIds];
   for (const ids of groups.filter(group => group.length)) {
     const sharedScope = {...context, sellerIds: ids};

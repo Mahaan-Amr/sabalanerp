@@ -7,6 +7,7 @@ import { compareCommitments, readAssignmentTargets, saveBulkTargets } from '../s
 import { CommitmentError } from '../services/sellerCommitments/types';
 import { changeGoalIndicator, createGoalIndicator, readGoalCatalog } from '../services/sellerGoals/indicators';
 import { assignSellerGoals, changeSellerGoal, listSellerGoals, previewSellerGoal, readSellerGoal } from '../services/sellerGoals/goals';
+import { changeTeamGoal, createTeamGoal, listTeamGoals, readTeamGoalHistory } from '../services/sellerGoals/teamGoals';
 import { salesReportAccessFor } from './salesReportAccess';
 
 const router = Router();
@@ -31,6 +32,12 @@ router.get('/comparison', respond(req => compareCommitments(prisma, salesReportA
 router.get('/targets', respond(req => readAssignmentTargets(prisma, salesReportAccessFor(req), req.query)));
 router.put('/targets', respond(req => saveBulkTargets(prisma, salesReportAccessFor(req), req.body)));
 router.put('/target', respond(req => saveTarget(prisma, salesReportAccessFor(req), req.body || {})));
+
+router.get('/team-goals', respond(req => listTeamGoals(prisma, salesReportAccessFor(req), req.query)));
+router.post('/team-goals', respond(req => createTeamGoal(prisma, salesReportAccessFor(req), req.body)));
+router.get('/team-goals/:id/history', respond(req => readTeamGoalHistory(prisma, salesReportAccessFor(req), req.params.id)));
+router.put('/team-goals/:id', respond(req => changeTeamGoal(prisma, salesReportAccessFor(req), req.params.id, req.body, false)));
+router.delete('/team-goals/:id', respond(req => changeTeamGoal(prisma, salesReportAccessFor(req), req.params.id, req.body, true)));
 
 router.get('/configurable/catalog', respond(req => readGoalCatalog(prisma, salesReportAccessFor(req))));
 router.post('/configurable/indicators', respond(req => createGoalIndicator(prisma, salesReportAccessFor(req), req.body)));

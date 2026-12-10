@@ -1,20 +1,16 @@
-import type { Prisma } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
 import { PARTNER_INTERNAL_ACCOUNTING_SOURCE } from '../partnerSales/accounting/source';
-import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
+import type { Prisma } from '@prisma/client';
 import { selectAccountingRegisteredRecord } from '../salesReportingService';
-import { commitmentContractScope } from '../sellerCommitments/contractScope';
+import { commitmentActorIsPartner, commitmentContractScope, commitmentPartnerCaseVisible } from '../sellerCommitments/contractScope';
 import { amountInToman } from '../sellerCommitments/money';
 import type { CommitmentEvidenceContext } from '../sellerCommitments/types';
 
 const ordinary = {partnerKind: null, partnerCaseId: null};
 const partner = {partnerKind: 'PARTNER_CUSTOMER', partnerCaseId: {not: null}} as const;
-const unavailableForOrdinary = (db: Prisma.TransactionClient, userId: string) =>
-  db.partnerProfile.findUnique({where: {userId}, select: {id: true}});
 
 export async function createdOrdinaryContracts(context: CommitmentEvidenceContext) {
   const {db, access, sellerId, month} = context;
-  if (await unavailableForOrdinary(db, access.userId)) return null;
+  if (await commitmentActorIsPartner(db, access)) return null;
   const contracts = await db.salesContract.findMany({
     where: {AND: [await commitmentContractScope(context), ordinary, {
       createdBy: sellerId, createdAt: {gte: month.start, lt: month.end},
@@ -26,7 +22,7 @@ export async function createdOrdinaryContracts(context: CommitmentEvidenceContex
 
 export async function accountingRegistrations(context: CommitmentEvidenceContext, saleKind: string | undefined, countOnly: boolean) {
   const {db, access, sellerId, month} = context;
-  const isPartner = Boolean(await unavailableForOrdinary(db, access.userId));
+  const isPartner = await commitmentActorIsPartner(db, access);
   const partitions: Prisma.SalesContractWhereInput[] = [];
   if (!isPartner && saleKind !== 'PARTNER') partitions.push(ordinary);
   if (saleKind !== 'ORDINARY') partitions.push(partner);
@@ -44,10 +40,9 @@ export async function accountingRegistrations(context: CommitmentEvidenceContext
       continue;
     }
     if (contract.partnerCase?.customerContractId !== contract.id || !contract.partnerCase.internalRecordId) continue;
-    const read = await authorizePartnerSalesCaseRead(db, {
-      actorId: access.userId, caseId: contract.partnerCaseId, correlationId: randomUUID(),
-    });
-    if (read.ok) authorizedInternalRecords.push(contract.partnerCase.internalRecordId);
+    if (await commitmentPartnerCaseVisible(db, access, sellerId, contract.partnerCaseId)) {
+      authorizedInternalRecords.push(contract.partnerCase.internalRecordId);
+    }
   }
   if (!ordinaryIds.length && !authorizedInternalRecords.length) return [];
   const records = await db.accountingFinancialRecord.findMany({

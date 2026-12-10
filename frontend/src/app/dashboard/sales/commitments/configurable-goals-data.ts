@@ -53,13 +53,17 @@ export const validGoalTarget = (value: string, unit: GoalUnit, direction: GoalDi
 export const saleKinds = { ORDINARY: 'عادی', PARTNER: 'همکار' };
 
 export function useGoalResource<T>(suffix: string, query: Record<string, unknown> = {}) {
+  return useSalesGoalResource<T>(configurableGoalsPath + suffix, query);
+}
+
+export function useSalesGoalResource<T>(path: string, query: Record<string, unknown> = {}) {
   const [attempt, setAttempt] = useState(0);
-  const key = JSON.stringify([suffix, query, attempt]);
+  const key = JSON.stringify([path, query, attempt]);
   const [result, setResult] = useState<{ key: string; data?: T; error?: string }>();
   useEffect(() => {
     const [path, params]: [string, Record<string, unknown>] = JSON.parse(key);
     const controller = new AbortController();
-    void api.get<{ data: T }>(configurableGoalsPath + path, { params, signal: controller.signal })
+    void api.get<{ data: T }>(path, { params, signal: controller.signal })
       .then(reply => { if (!controller.signal.aborted) setResult({ key, data: reply.data.data }); })
       .catch(cause => { if (!controller.signal.aborted) setResult({ key, error: errorText(cause) }); });
     return () => controller.abort();

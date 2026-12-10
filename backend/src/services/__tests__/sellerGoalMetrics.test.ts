@@ -14,7 +14,7 @@ test('range goals reuse the five monthly templates and accept only catalog-owned
 });
 
 import { Prisma } from '@prisma/client';
-import { evaluateGoalMetric, type GoalMetricContext } from '../sellerGoals/metrics';
+import { evaluateGoalMetric, evaluateTeamGoalMetric, type GoalMetricContext } from '../sellerGoals/metrics';
 
 const start = new Date('2026-03-20T20:30:00Z');
 const end = new Date('2026-03-22T20:30:00Z');
@@ -112,4 +112,46 @@ test('collection rate uses due obligations and signed clearance movements throug
   const empty = await evaluateGoalMetric('COLLECTION_RATE', filters, context({...db,
     accountingReceivable: {findMany: async () => []}}));
   assert.deepEqual(empty, {actual: null, evidence: []});
+});
+
+test('team collection combines due and collected amounts rather than averaging rates', async () => {
+  const obligation = (sellerId: string, due: number, collected?: number) => ({
+    id: 'due-' + sellerId, contractId: sellerId, dueDate: start, originalAmount: new Prisma.Decimal(due), currency: 'IRR',
+    paymentStatuses: collected ? [{
+      id: 'payment-' + sellerId, contractId: sellerId, receivableId: 'due-' + sellerId, method: 'CASH',
+      amount: new Prisma.Decimal(collected), currency: 'IRR', status: 'RECEIVED', metadata: {collectionMovements: [
+        {kind: 'RECEIVED', amount: String(collected), effectiveAt: start.toISOString()},
+      ]},
+    }] : [],
+  });
+  const result = await evaluateTeamGoalMetric('COLLECTION_RATE', {saleKind: 'ORDINARY'}, {
+    ...context({partnerProfile: {findUnique: async () => null}, $queryRaw: async () => [],
+      salesContract: {findMany: async ({where}: {where: {AND: [unknown, {OR: [{realizedSellerId: string}]}]}}) => {
+        const sellerId = where.AND[1].OR[0].realizedSellerId;
+        return [{id: sellerId, realizedSellerId: sellerId, reportingEvents: []}];
+      }},
+      accountingReceivable: {findMany: async () => [obligation('seller', 100, 100), obligation('second', 300)]},
+    }),
+    access: {...access, canManage: true},
+  }, ['seller', 'second']);
+  assert.equal(result.actual, '25');
+  assert.deepEqual([...result.actuals], [['seller', '100'], ['second', '0']]);
+  assert.equal(result.additive, false);
+});
+
+test('team realization growth compares pooled periods even when a member has no baseline', async () => {
+  const result = await evaluateTeamGoalMetric('SALES_REALIZATION_COUNT_GROWTH', {saleKind: 'ORDINARY'}, {
+    ...context({
+      partnerProfile: {findUnique: async () => null},
+      salesReportingEvent: {findMany: async ({where}: {where: {sellerId: string; effectiveAt: {gte: Date}}}) => {
+        const current = where.effectiveAt.gte >= start;
+        const contracts = where.sellerId === 'seller' ? (current ? ['shared', 'second'] : ['earlier']) : (current ? ['shared'] : []);
+        return contracts.map(contractId => ({contractId, effectiveAt: start, contract: {partnerCaseId: null}}));
+      }},
+    }),
+    access: {...access, canManage: true},
+  }, ['seller', 'other']);
+  assert.equal(result.actual, '100');
+  assert.deepEqual([...result.actuals], [['seller', '100'], ['other', null]]);
+  assert.equal(result.additive, false);
 });

@@ -15,10 +15,10 @@ export function GoalRangeFields({ value, onChange, disabled, clearable, earliest
   </div>;
 }
 
-export function GoalTargetEntry({ label, unit, value, invalid, disabled, onChange }: {
-  label: string; unit: GoalUnit; value: string; invalid: boolean; disabled?: boolean; onChange: (value: string) => void;
+export function GoalTargetEntry({ label, unit, value, invalid, disabled, required = true, onChange }: {
+  label: string; unit: GoalUnit; value: string; invalid: boolean; disabled?: boolean; required?: boolean; onChange: (value: string) => void;
 }) {
-  return <ErpField label={label} required hint={goalUnits[unit]} error={invalid ? 'مقدار هدف را متناسب با واحد شاخص وارد کنید.' : undefined}>
+  return <ErpField label={label} required={required} hint={goalUnits[unit]} error={invalid ? 'مقدار هدف را متناسب با واحد شاخص وارد کنید.' : undefined}>
     <ErpInput inputMode={unit === 'COUNT' || unit === 'PIECE' ? 'numeric' : 'decimal'} numberFormat={unit === 'TOMAN' ? 'money' : undefined}
       value={value} onChange={event => onChange(event.target.value)} disabled={disabled}/>
   </ErpField>;

@@ -1,11 +1,9 @@
 import { Prisma } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
 import { readDispatchCommercialPricing } from '../dispatchCommercialPricing';
-import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
 import { readPersistedPartnerEvents } from '../partnerSales/events/persisted';
 import type { IssuedInvoiceSnapshot } from '../salesDispatchInvoice/render';
 import { invoiceSourceHash, type InvoiceLine, type InvoiceSource } from '../salesDispatchInvoice/source';
-import { commitmentContractScope } from './contractScope';
+import { commitmentActorIsPartner, commitmentContractScope, commitmentPartnerCaseVisible } from './contractScope';
 import { amountInToman } from './money';
 import type { CommitmentEvidenceContext } from './types';
 
@@ -36,7 +34,7 @@ export async function readSellerDispatchLines(context: CommitmentEvidenceContext
       candidate: {select: {waybills: {select: {id: true, integrityHash: true}}}}},
   });
   const contractIds = revisions.flatMap(revision => revision.lines.flatMap(line => line.sourceContractId ?? []));
-  const actorPartner = await db.partnerProfile.findUnique({where: {userId: access.userId}, select: {id: true}});
+  const actorPartner = await commitmentActorIsPartner(db, access);
   const reportScope = await commitmentContractScope(context);
   const contracts = actorPartner || !contractIds.length ? [] : await db.salesContract.findMany({
     where: {AND: [reportScope, {id: {in: contractIds}, partnerKind: null, partnerCaseId: null}]},
@@ -57,8 +55,9 @@ export async function readSellerDispatchLines(context: CommitmentEvidenceContext
       {id: root.id, internalRecordId: root.internalRecordId}, [root.commitmentEvent]) : [];
     const owner = root.customerContract.realizedSellerId ?? (event?.type === 'CASE_COMMITTED' ? event.salesCreditOwnerId : null);
     if (owner !== sellerId && !revisions.some(row => row.partnerCaseId === root.id && row.commercialPricing?.sellerId === sellerId)) continue;
-    const permission = await authorizePartnerSalesCaseRead(db, {actorId: access.userId, caseId: root.id, correlationId: randomUUID()});
-    if (permission.ok) partnerContracts.set(root.id, {id: root.customerContract.id, contractNumber: root.customerContract.contractNumber, sellerId: owner, partnerCaseNumber: root.caseNumber});
+    if (await commitmentPartnerCaseVisible(db, access, sellerId, root.id)) {
+      partnerContracts.set(root.id, {id: root.customerContract.id, contractNumber: root.customerContract.contractNumber, sellerId: owner, partnerCaseNumber: root.caseNumber});
+    }
   }
 
   const lines = new Map(source.lines.map(line => [line.key, line]));

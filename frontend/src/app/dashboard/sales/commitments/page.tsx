@@ -10,6 +10,7 @@ import { CommitmentEvidence } from './commitment-sheets';
 import { ManagerComparison } from './manager-comparison';
 
 import { ConfigurableGoals } from './configurable-goals';
+import { TeamGoals } from './team-goals';
 
 export default function SellerCommitmentsPage() {
   const {user} = useAuth();
@@ -55,9 +56,10 @@ function MonthlyCommitments() {
             {Array.from({length: 11}, (_,i) => Number(year) + i - 5).map(value => <option key={value} value={value}>{value.toLocaleString('fa-IR',{useGrouping:false})}</option>)}
           </ErpAdaptiveSelect></ErpField>
         </ErpCard>
+        <TeamGoals key={view.month} view={view}/>
         {view.canManage ? <ManagerComparison key={view.month} view={view}/> : <>
         <p className="sds-text-secondary">آخرین به‌روزرسانی · {refreshTime.format(new Date(view.refreshedAt))}</p>
-        {!view.commitments.length && <ErpInlineState kind="empty" title="برای این ماه هدفی تعیین نشده است."/>}
+        {!view.commitments.length && <ErpInlineState kind="empty" title="برای این ماه هدف فردی تعیین نشده است."/>}
         <div className="grid gap-4 xl:grid-cols-2">{view.metrics.map(metric => {
           const row = view.commitments.find(item => item.metric === metric.key);
           if (!row) return null;

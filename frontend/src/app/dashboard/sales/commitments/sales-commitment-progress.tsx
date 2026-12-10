@@ -5,6 +5,7 @@ import api from '@/lib/api';
 import { configurableGoalsChanged, configurableGoalsPath, formatGoalValue, goalUnits, rangeLabel, unavailable,
   type Goal, type GoalList, type GoalUnit } from './configurable-goals-data';
 import { moneyValue, months } from './presentation';
+import { teamGoalsPath, type TeamGoal, type TeamGoalList } from './team-goals-data';
 import styles from './sales-commitment-progress.module.css';
 
 type MonthlyProgress = {
@@ -55,6 +56,22 @@ function activeGoalRow(goal: Goal): Progress {
     percentage: goal.percentage, unit: goal.unit, period: rangeLabel(goal), ranged: true};
 }
 
+function activeTeamGoalRow(goal: TeamGoal): Progress {
+  const label = `هدف تیمی · ${goal.name}`;
+  return {id: goal.id, label, shortLabel: goal.name, actual: goal.actual, remaining: goal.remaining,
+    percentage: goal.percentage, unit: goal.unit, period: rangeLabel(goal), ranged: true};
+}
+
+async function getActiveTeamGoals(signal: AbortSignal): Promise<TeamGoal[]> {
+  const readPage = async (page: number) => {
+    const reply = await api.get<{data: TeamGoalList}>(teamGoalsPath, {params: {personal: true, active: true, page}, signal});
+    return reply.data.data;
+  };
+  const first = await readPage(1);
+  const pages = await Promise.all(Array.from({length: first.pages - 1}, (_, index) => readPage(index + 2)));
+  return [...first.goals, ...pages.flatMap(page => page.goals)];
+}
+
 async function getActiveGoals(signal: AbortSignal): Promise<Goal[]> {
   const readPage = async (page: number) => {
     const reply = await api.get<{ data: GoalList }>(`${configurableGoalsPath}/goals`, {
@@ -84,11 +101,13 @@ function ProgressAmount({value, unit}: {value: string | null; unit: GoalUnit}) {
 export default function SalesCommitmentProgress() {
   const [view, setView] = useState<ProgressView>();
   const [goals, setGoals] = useState<Goal[]>([]);
+  const [teamGoals, setTeamGoals] = useState<TeamGoal[]>([]);
   const [disclosure, setDisclosure] = useState<Disclosure>('closed');
   const [selectedMetric, setSelectedMetric] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
-  const rows = [...monthlyRows(view), ...goals.map(activeGoalRow)];
+  const rows = [...monthlyRows(view), ...teamGoals.filter(goal => goal.month).map(activeTeamGoalRow),
+    ...goals.map(activeGoalRow), ...teamGoals.filter(goal => !goal.month).map(activeTeamGoalRow)];
   const primary = rows[0];
   const open = disclosure !== 'closed' && Boolean(primary);
 
@@ -105,7 +124,10 @@ export default function SalesCommitmentProgress() {
       const ranged = getActiveGoals(current.signal)
         .then(data => { if (!current.signal.aborted) setGoals(data); })
         .catch(error => { if (!current.signal.aborted && permissionDenied(error)) setGoals([]); });
-      await Promise.all([monthly, ranged]);
+      const team = getActiveTeamGoals(current.signal)
+        .then(data => { if (!current.signal.aborted) setTeamGoals(data); })
+        .catch(error => { if (!current.signal.aborted && permissionDenied(error)) setTeamGoals([]); });
+      await Promise.all([monthly, ranged, team]);
       if (request === current) request = undefined;
     };
     const clearRequest = () => { request?.abort(); request = undefined; };

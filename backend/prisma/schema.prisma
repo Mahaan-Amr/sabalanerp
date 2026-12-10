@@ -78,6 +78,9 @@ model User {
   sellerCommitmentTargets SellerCommitmentRevision[] @relation("CommitmentSeller")
   sellerCommitmentChanges SellerCommitmentRevision[] @relation("CommitmentManager")
   sellerGoals SellerGoal[]
+  salesTeamGoalsCreated SalesTeamGoal[]
+  salesTeamGoalMemberships SalesTeamGoalMember[]
+  salesTeamGoalChanges SalesTeamGoalRevision[]
   sellerGoalChanges SellerGoalRevision[]
   sellerGoalIndicatorChanges SellerGoalIndicatorVersion[]
   archivedSellerGoalIndicators SellerGoalIndicator[]
@@ -1471,6 +1474,7 @@ model Department {
   users          User[]
   personnel      Personnel[]
   sellerGoalIndicators SellerGoalIndicator[]
+  salesTeamGoals SalesTeamGoal[]
 
   @@map("departments")
 }
@@ -2268,6 +2272,7 @@ model SellerGoalIndicatorVersion {
   indicator   SellerGoalIndicator @relation(fields: [indicatorId], references: [id], onDelete: Restrict)
   actor       User @relation(fields: [actorId], references: [id], onDelete: Restrict)
   goals       SellerGoal[]
+  teamGoals   SalesTeamGoal[]
 
   @@id([indicatorId, version])
   @@index([actorId])
@@ -2305,6 +2310,59 @@ model SellerGoalRevision {
   @@id([goalId, version])
   @@index([actorId])
   @@map("seller_goal_revisions")
+}
+
+model SalesTeamGoal {
+  id               String    @id
+  createdById      String
+  requestHash      String
+  departmentId     String?
+  name             String
+  month            String?
+  monthlyMetric    String?
+  indicatorId      String?
+  indicatorVersion Int?
+  startsOn         DateTime  @db.Date
+  endsOn           DateTime  @db.Date
+  version          Int       @default(1)
+  archivedAt       DateTime? @db.Timestamptz(3)
+  createdBy        User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  department       Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  definition       SellerGoalIndicatorVersion? @relation(fields: [indicatorId, indicatorVersion], references: [indicatorId, version], onDelete: Restrict)
+  members          SalesTeamGoalMember[]
+  revisions        SalesTeamGoalRevision[]
+
+  @@index([month, departmentId, archivedAt])
+  @@index([departmentId, startsOn, endsOn])
+  @@index([indicatorId, indicatorVersion])
+  @@map("sales_team_goals")
+}
+
+model SalesTeamGoalMember {
+  goalId   String
+  sellerId String
+  goal     SalesTeamGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  seller   User @relation(fields: [sellerId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, sellerId])
+  @@index([sellerId])
+  @@map("sales_team_goal_members")
+}
+
+model SalesTeamGoalRevision {
+  goalId    String
+  version   Int
+  target    Decimal  @db.Decimal(28, 12)
+  portions  Json
+  actorId   String
+  archived  Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  goal      SalesTeamGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  actor     User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, version])
+  @@index([actorId])
+  @@map("sales_team_goal_revisions")
 }
 
 model SalesReportPreset {

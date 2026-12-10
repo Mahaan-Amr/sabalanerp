@@ -4,6 +4,7 @@ import { treasuryCheques } from './treasuryCheques';
 import { treasuryCollections, treasuryPaymentIds } from './treasuryCollections';
 import { Prisma, type AccountingPaymentStatus } from '@prisma/client';
 import { ordinaryReceiptContracts } from './ordinaryReceiptContracts';
+import { commitmentActorIsPartner } from './contractScope';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 function object(value: Prisma.JsonValue | undefined) {
@@ -59,7 +60,7 @@ async function registeredReceipts(context: CommitmentEvidenceContext, payments: 
 
 async function customerReceipts(context: CommitmentEvidenceContext, instrument: 'BANK' | 'CHECK') {
   const {db, access, sellerId, month} = context;
-  const partnerActor = await db.partnerProfile.findUnique({where: {userId: access.userId}, select: {id: true}});
+  const partnerActor = await commitmentActorIsPartner(db, access);
   // Cheque lifecycle changes overwrite occurredAt. Admission by month uses the immutable registration below.
   const where: Prisma.AccountingPaymentStatusWhereInput = instrument === 'CHECK'
     ? {method: 'CHECK'}

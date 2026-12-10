@@ -30,7 +30,7 @@ async function withGoalsApi(run: (fixture: {
   app.use('/api/sales/commitments', router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/sales/commitments/configurable`;
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/sales/commitments`;
   try {
     await prisma.department.createMany({ data: [departmentId, outsideDepartmentId]
       .map(id => ({ id, name: id, namePersian: id })) });
@@ -47,7 +47,7 @@ async function withGoalsApi(run: (fixture: {
     const tokens = new Map<string, string>();
     for (const id of ids) tokens.set(id, (await createAuthoritativeSession(prisma, id, {})).token);
     async function api<T>(actor: Actor, path: string, expectedStatus: number, method = 'GET', body?: unknown) {
-      const response = await fetch(base + path, {
+      const response = await fetch(base + (path.startsWith('/team-goals') ? '' : '/configurable') + path, {
         method,
         headers: { cookie: `${SESSION_COOKIE}=${tokens.get(actors[actor])}`, 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -67,6 +67,10 @@ async function withGoalsApi(run: (fixture: {
       });
       const indicatorIds = { in: versions.map(row => row.indicatorId) };
       const matchingGoals = { OR: [{ sellerId: { in: ids } }, { indicatorId: indicatorIds }] };
+      const matchingTeamGoals = {createdById: {in: ids}};
+      await prisma.salesTeamGoalRevision.deleteMany({where: {goal: matchingTeamGoals}});
+      await prisma.salesTeamGoalMember.deleteMany({where: {goal: matchingTeamGoals}});
+      await prisma.salesTeamGoal.deleteMany({where: matchingTeamGoals});
       await prisma.sellerGoalRevision.deleteMany({ where: { goal: matchingGoals } });
       await prisma.sellerGoal.deleteMany({ where: matchingGoals });
       await prisma.sellerGoalIndicatorVersion.deleteMany({ where: { indicatorId: indicatorIds } });
@@ -96,6 +100,105 @@ const oneDayFrom = (day: string) => new Date(new Date(day).valueOf() + 86_400_00
 const todayInTehran = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran',
   year: 'numeric', month: '2-digit', day: '2-digit',
 }).format();
+
+test('team goals retain live seller attribution and private history after a revision author loses access', () =>
+  withGoalsApi(async ({api, prisma, managerId, sellerId, outsideId, departmentId}) => {
+    const {persianMonthKey} = await import('../../services/sellerCommitments/month');
+    const today = todayInTehran();
+    const month = persianMonthKey(new Date());
+    const customer = await prisma.crmCustomer.create({data: {firstName: 'مشتری', lastName: departmentId}});
+    const newCustomer = await prisma.crmCustomer.create({data: {firstName: 'مشتری دوم', lastName: departmentId}});
+    const outsideCustomer = await prisma.crmCustomer.create({data: {firstName: 'مشتری بیرون', lastName: departmentId}});
+    const customerIds = [customer.id, newCustomer.id, outsideCustomer.id];
+    async function recordSale(owner: string, amount: string, party: string, saleDepartmentId: string) {
+      const contract = await prisma.salesContract.create({data: {
+        contractNumber: randomUUID(), customerId: party, createdBy: owner, title: saleDepartmentId,
+        titlePersian: saleDepartmentId, content: '', departmentId: saleDepartmentId, responsibleSellerId: owner,
+        currency: 'IRR', totalAmount: amount, commercialFlowVersion: 1, commercialRevision: 1,
+        salesApprovalRevision: 1, customerAcceptanceRevision: 1, status: 'SIGNED',
+      }});
+      await prisma.accountingAuditLog.create({data: {
+        action: 'COMMERCIAL_CUSTOMER_PAPER_ACCEPTED', actorId: owner, entityType: 'SalesContract', contractId: contract.id,
+        entityId: contract.id, afterState: JSON.parse(JSON.stringify(contract)),
+      }});
+    }
+    try {
+      await recordSale(sellerId, '70000000000', customer.id, departmentId);
+      await recordSale(managerId, '30000000000', customer.id, departmentId);
+      const members = [{sellerId, target: '6000000000'}, {sellerId: managerId, target: null}];
+      const command = {requestId: randomUUID(), name: departmentId, month, metric: 'FINALIZED_CONTRACT', target: '10000000000', members};
+      const team = '/team-goals';
+      await api('seller', team, 403, 'POST', command);
+      await api('manager', team, 400, 'POST', {...command, target: '1'});
+      await api('manager', team, 403, 'POST', {...command, members: [members[0], {sellerId: outsideId}]});
+      const {id} = await api<{id: string}>('manager', team, 200, 'POST', command);
+      assert.deepEqual(await api('manager', team, 200, 'POST', command), {id});
+      await api('manager', team, 409, 'POST', {...command, target: '12000000000'});
+      const listing = (actor: Actor, query: string) => api<{goals: (Goal & {
+        members: Array<{sellerId: string; actual: string; target: string | null; share: number | null}>;
+      })[]}>(actor, team + query, 200);
+      const manager = (await listing('manager', '?month=' + month)).goals.find(goal => goal.id === id)!;
+      assert.equal(manager.actual, '10000000000');
+      assert.equal(manager.percentage, 100);
+      assert.equal(manager.members.length, 2);
+      assert.equal(manager.members.find(member => member.sellerId === managerId)?.target, null);
+      const personal = (await listing('seller', '?active=true&personal=true')).goals[0];
+      assert.equal(personal.actual, manager.actual);
+      assert.deepEqual(personal.members.map(row => [row.sellerId, row.actual, row.target, row.share]),
+        [[sellerId, '7000000000', '6000000000', 70]]);
+      assert.deepEqual((await listing('outside', '?month=' + month)).goals, []);
+      await api('outside', `${team}/${id}/history`, 404);
+      await api('manager', `${team}/${id}`, 400, 'PUT', {
+        expectedVersion: 1, target: '11000000000', members: [members[0], {sellerId: outsideId}],
+      });
+      await api('manager', `${team}/${id}`, 200, 'PUT', {expectedVersion: 1, target: '11000000000', members});
+      await api('manager', `${team}/${id}`, 409, 'DELETE', {expectedVersion: 1});
+      await api('manager', `${team}/${id}`, 200, 'DELETE', {expectedVersion: 2});
+      const history = await api<Array<{target: string; members: typeof members}>>('seller', `${team}/${id}/history`, 200);
+      assert.deepEqual(history.map(row => [row.target, row.members.map(member => member.sellerId)]),
+        [['11000000000', [sellerId]], ['11000000000', [sellerId]], ['10000000000', [sellerId]]]);
+      assert.deepEqual((await listing('seller', '?active=true')).goals, []);
+
+      const indicator = await api<Indicator>('manager', '/indicators', 200, 'POST', {
+        ...finalizedCount, templateKey: 'FINALIZED_CUSTOMER_COUNT',
+      });
+      const ranged = await api<{id: string}>('manager', team, 200, 'POST', {
+        name: departmentId, requestId: randomUUID(), indicatorId: indicator.id, expectedIndicatorVersion: indicator.version,
+        startsOn: today, endsOn: oneDayFrom(today), target: '2', members: [{sellerId, target: '1'}, {sellerId: managerId}],
+      });
+      const goal = (await listing('manager', '?kind=ranged')).goals.find(row => row.id === ranged.id)!;
+      assert.equal(goal.actual, '1');
+      assert.equal(goal.percentage, 50);
+      assert.deepEqual(goal.members.map(row => [row.actual, row.share]), [['1', null], ['1', null]]);
+      await api('manager', '/indicators/' + indicator.id, 200, 'PUT', {...finalizedCount, expectedVersion: indicator.version});
+      assert.equal((await listing('manager', '?kind=ranged')).goals.find(row => row.id === ranged.id)?.actual, '1');
+
+      const currentMonth = await api<{id: string}>('manager', team, 200, 'POST', {...command, requestId: randomUUID()});
+      await api('manager', `${team}/${currentMonth.id}`, 200, 'PUT', {expectedVersion: 1, target: '10000000000', members});
+      await prisma.workspacePermission.update({where: {userId_workspace: {userId: managerId, workspace: 'sales'}},
+        data: {permissionLevel: 'none'}});
+      await api('manager', team + '?month=' + month, 403);
+      await recordSale(sellerId, '40000000000', newCustomer.id, departmentId);
+      const outsider = await prisma.user.findUniqueOrThrow({where: {id: outsideId}, select: {departmentId: true}});
+      await recordSale(sellerId, '90000000000', outsideCustomer.id, outsider.departmentId!);
+
+      const liveMonth = (await listing('seller', '?month=' + month)).goals.find(row => row.id === currentMonth.id)!;
+      assert.equal(liveMonth.actual, '14000000000');
+      assert.equal(liveMonth.percentage, 140);
+      assert.deepEqual(liveMonth.members.map(row => [row.sellerId, row.actual]), [[sellerId, '11000000000']]);
+      const liveRange = (await listing('seller', '?kind=ranged')).goals.find(row => row.id === ranged.id)!;
+      assert.equal(liveRange.actual, '2');
+      assert.equal(liveRange.percentage, 100);
+      assert.deepEqual(liveRange.members.map(row => [row.sellerId, row.actual]), [[sellerId, '2']]);
+      const archivedMonth = (await listing('seller', '?month=' + month + '&includeArchived=true')).goals.find(row => row.id === id);
+      assert.equal(archivedMonth?.actual, '14000000000');
+      assert.deepEqual((await listing('outside', '?month=' + month)).goals, []);
+    } finally {
+      await prisma.accountingAuditLog.deleteMany({where: {actorId: {in: [sellerId, managerId]}}});
+      await prisma.salesContract.deleteMany({where: {customerId: {in: customerIds}}});
+      await prisma.crmCustomer.deleteMany({where: {id: {in: customerIds}}});
+    }
+  }));
 
 test('a Sales manager can open the configurable catalog and see eligible sellers in their own department', () =>
   withGoalsApi(async ({ api, managerId, sellerId, outsideId, departmentId }) => {

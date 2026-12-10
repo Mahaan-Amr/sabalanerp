@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { ErpPressable } from "./index";
 import { usePathname } from "next/navigation";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import React, {
   forwardRef,
   useEffect,
@@ -539,7 +540,7 @@ export function ErpMobileBottomNavigation({
 }) {
   const pathname = usePathname();
   const indicatorId = useId();
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const compact = variant === "compact";
   return (
     <nav

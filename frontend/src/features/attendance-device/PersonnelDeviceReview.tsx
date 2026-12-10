@@ -57,7 +57,6 @@ export function AttendancePendingList({ state, error, onReview }: {
   if (!people.length) return <ErpEmptyState title="موردی برای رسیدگی باقی نمانده است" />;
 
   return <div className="grid gap-3">
-    <p className="text-sm sds-text-secondary">این فهرست همهٔ موارد باز را مستقل از فیلترهای حضور و غیاب روزانه نشان می‌دهد.</p>
     {people.map(person => {
       const name = person.name || 'نام پرسنل ثبت نشده است';
       return <ErpCard key={person.personnelId} className="space-y-3 p-3">
@@ -140,12 +139,10 @@ export function PersonnelReviewDialogs({ state, person, initial, onClose, onSave
         {!details && <ErpSkeleton lines={3} />}
         {details && !details.intervals.length && !details.punches.length && <ErpEmptyState title={view === 'pending' ? 'موردی برای رسیدگی باقی نمانده است' : 'سابقه‌ای در این بخش نیست'} />}
         {details?.intervals.map(i => {
-          const deferred = i.handoverRequired === false || (i.exitUnknown && i.exitSource === 'DAY_ROLLOVER');
           const issue = i.unknownExitConfirmed ? 'خروج تأیید شده، ساعت نامعلوم' : intervalIssue(i);
           return <ErpCard key={i.id} className="space-y-3 p-3">
             <ErpStatus label={issue} tone={i.hasConflict || i.exitUnknown || !i.enteredAt || !i.exitedAt ? 'warning' : 'neutral'} />
             <div className="grid gap-1 text-sm sds-text-secondary"><p>ورود: <bdi>{i.enteredAt ? stamp(i.enteredAt) : 'ساعت نامعلوم'}</bdi></p><p>خروج: <bdi>{i.exitUnknown ? 'ساعت نامعلوم' : i.exitedAt ? stamp(i.exitedAt) : 'ثبت نشده'}</bdi></p></div>
-            {deferred && !i.unknownExitConfirmed && <p className="text-xs sds-text-secondary">خروج روز قبل برای اصلاح باقی مانده؛ مانع ورود روز جدید یا تحویل شیفت نیست.</p>}
             {state?.capabilities.review && (
               i.exitUnknown && !i.unknownExitConfirmed && exitConfirmation?.id === i.id ? (
                 <div className="flex flex-wrap gap-2">
@@ -183,11 +180,9 @@ export function PersonnelReviewDialogs({ state, person, initial, onClose, onSave
 
 export function AttendanceReviewToolbar({ state, onSaved }: { state: State | null; onSaved: () => Promise<void> }) {
   if (!state) return null;
-  const pending = state.personPending.reduce((n, p) => n + p.count, 0);
   return <div className="space-y-3" id="device-attendance">
     {state.capabilities.review && <AttendanceAbsenceCases assignees={state.assignees} onChange={onSaved} />}
     {state.reviewCount > 0 && <ErpStatus tone="warning" label={`${state.reviewCount.toLocaleString('fa-IR')} شاهد دستگاه نیازمند رسیدگی`} />}
-    {pending > 0 && <ErpInlineState kind="stale" title={`${pending.toLocaleString('fa-IR')} مورد نیازمند رسیدگی؛ خروج نامعلومِ منتقل‌شده از روز قبل مانع تحویل شیفت نیست.`} />}
     <div className="flex flex-wrap gap-2">{state.capabilities.manage && <ErpButton label="مدیریت دستگاه‌ها" href="/dashboard/hr/attendance-devices" variant="ghost" />}{state.capabilities.report && <ErpButton label="گزارش کارکرد پرسنل" href="/dashboard/security/reports/personnel-attendance" variant="ghost" />}</div>
     {state.handovers[0] && <p className="text-xs sds-text-secondary">آخرین تحویل به {state.assignees.find(a => a.userId === state.handovers[0].assigneeId)?.user.firstName || 'مسئول پیگیری'}: {state.handovers[0].reason}</p>}
   </div>;

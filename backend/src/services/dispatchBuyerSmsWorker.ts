@@ -4,6 +4,7 @@ import smsService from './smsService';
 import { PhysicalGateExitService } from './physicalGateExit';
 import { getRecoveryRuntimeState } from './recoveryRuntime';
 import { sendBuyerInvoiceConfirmation } from './salesDispatchInvoice/buyerConfirmation';
+import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 
 const POLL_INTERVAL_MS = 15_000;
 const STALE_SENDING_MS = 5 * 60_000;
@@ -33,9 +34,14 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
     const confirmation = await prisma.salesInvoiceBuyerConfirmation.findUnique({
       where: { initialSmsIntentId: message.intentId },
       include: { invoice: { select: { number: true, voidedAt: true,
-        partnerCustomerInvoice: { select: { number: true } } } } },
+        partnerCustomerInvoice: { select: { number: true } } } },
+        initialSmsIntent: { select: { physicalExit: { select: { method: true } } } } },
     });
-    const result = confirmation && !confirmation.invoice.voidedAt && !confirmation.decidedAt && confirmation.codeExpiresAt > now
+    const historical = confirmation?.initialSmsIntent.physicalExit?.method === MANAGER_RECORDED_PAST_EXIT_SOURCE;
+    if (historical && (confirmation.decidedAt || confirmation.codeExpiresAt <= now)) {
+      return { outcome: 'FAILED', retryable: false, detail: 'The buyer confirmation is no longer active.' };
+    }
+    const result = confirmation && (!confirmation.invoice.voidedAt || historical) && !confirmation.decidedAt && confirmation.codeExpiresAt > now
       ? await sendBuyerInvoiceConfirmation(confirmation,
         (confirmation.invoice.partnerCustomerInvoice?.number ?? confirmation.invoice.number).toString())
       : await smsService.sendDispatchExitNotice(message);

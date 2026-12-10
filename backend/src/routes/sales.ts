@@ -42,7 +42,7 @@ import { buildAccountingSummaryForContracts } from '../services/accountingServic
 import { getRequestEvidence } from '../utils/requestEvidence';
 import {
   buildContractSearchConditions, missingContractProjectAddress, parseContractStatuses,
-  readContractProjectAddress, readLegacyContractProjectAddresses,
+  readContractProjectText, readLegacyContractProjectText,
 } from '../services/contractListQuery';
 import {
   buildSalesContractPdfDownloadName,
@@ -744,7 +744,7 @@ router.get('/contracts', protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKS
         where: { AND: [whereClause, missingContractProjectAddress] },
         select: { id: true, customerId: true, contractData: true },
       });
-      legacyProjectAddresses = await readLegacyContractProjectAddresses(prisma, legacyContracts);
+      legacyProjectAddresses = await readLegacyContractProjectText(prisma, legacyContracts, 'address');
       whereClause = { AND: [whereClause, { OR: buildContractSearchConditions(search, legacyProjectAddresses) }] };
     }
 
@@ -877,10 +877,14 @@ router.get('/contracts', protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKS
     const approvedCorrectionByContractId = new Map(
       approvedCorrectionRequests.filter(request => currentOpportunityIds.has(request.id)).map((request) => [request.contractId, request] as const)
     );
-    const fallbackAddresses = legacyProjectAddresses ?? await readLegacyContractProjectAddresses(prisma, contracts);
+    const [fallbackAddresses, fallbackNames] = await Promise.all([
+      legacyProjectAddresses ?? readLegacyContractProjectText(prisma, contracts, 'address'),
+      readLegacyContractProjectText(prisma, contracts, 'projectName'),
+    ]);
     const contractsWithAccountingLock = await Promise.all(contracts.map(async (contract) => ({
       ...contract,
-      projectAddress: readContractProjectAddress(contract.contractData) || fallbackAddresses.get(contract.id) || null,
+      projectAddress: readContractProjectText(contract.contractData, 'address') || fallbackAddresses.get(contract.id) || null,
+      projectName: readContractProjectText(contract.contractData, 'projectName') || fallbackNames.get(contract.id) || null,
       partnerCommercialStatus: partnerStates.get(contract.id),
       partnerSalesApproved: partnerSalesApprovals.get(contract.id),
       commercialActions: await projectCommercialActions(contract, req.user),

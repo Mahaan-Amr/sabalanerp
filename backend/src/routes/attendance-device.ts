@@ -1,5 +1,5 @@
 import { actionableAttendanceIntervals, overlappingAttendanceIds } from '../services/attendanceReviewScope';
-import { isUnknownExitConfirmed, onlyDeferredUnknownTimes } from '../services/attendanceDayBoundary';
+import { DAY_ROLLOVER_SOURCE, isUnknownExitConfirmed, onlyDeferredUnknownTimes } from '../services/attendanceDayBoundary';
 import { confirmFactualAbsence, unresolvedAbsenceDays } from '../services/attendanceAbsenceDecision';
 import express, { Response } from 'express';
 import { Prisma } from '@prisma/client';
@@ -11,6 +11,7 @@ import { databaseWriteFailure, measureWriteLock, observeInteractiveWrite, report
 import { attendanceCapabilities, attendanceDeviceManage, attendanceDeviceReview, attendanceDeviceView } from '../middleware/attendanceDeviceAccess';
 import { AttendanceDeviceError, confirmIntervals, deviceAudit, ingestPunches, lockAttendance, newTerminalToken, requireReason, resolvePunch, tokenHash, validatePunch, reviewFingerprint, isReviewHandoverRequired, todayMappingScans, setMappingInitialState, recordDeviceClockSample } from '../services/attendanceDevice';
 
+import { tehranDayBoundary } from '../services/tehranBusinessCalendar';
 import { previewAttendanceCorrection, applyAttendanceCorrection, confirmUnknownExit } from '../services/attendanceCorrection';
 
 const router = express.Router();
@@ -152,9 +153,10 @@ router.get('/state', protect, attendanceDeviceView, async (req: AuthRequest, res
           NULLIF(concat_ws(' ', r."personnelFirstName", r."personnelLastName"), '')
         FROM attendance_intervals i JOIN attendance_records r ON r.id = i."attendanceRecordId"
         WHERE r."personnelId" IS NOT NULL AND i.status = 'ACTIVE'
-          AND ((i."exitUnknown" AND (i."confirmedAt" IS NULL OR i."confirmedRevision" <> i.revision))
+          AND ((i."exitUnknown" AND i."exitSource" IS DISTINCT FROM ${DAY_ROLLOVER_SOURCE}
+                AND (i."confirmedAt" IS NULL OR i."confirmedRevision" <> i.revision))
             OR i."enteredAt" IS NULL
-            OR (NOT i."exitUnknown" AND i."exitedAt" IS NULL AND r.date < ${today})
+            OR (NOT i."exitUnknown" AND i."exitedAt" IS NULL AND r.date < ${today} AND i."enteredAt" >= ${tehranDayBoundary(today)})
             OR ${overlaps.length ? Prisma.sql`i.id IN (${Prisma.join(overlaps)})` : Prisma.sql`FALSE`})
       )
       SELECT pending."personnelId", count(*)::int AS count

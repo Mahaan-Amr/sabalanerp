@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { prisma } from '../lib/prisma';
 import express from 'express';
 import { HrVehicleError } from '../services/hrVehicleOperations';
@@ -18,6 +19,15 @@ const router = express.Router();
 const physicalExitService = new PhysicalGateExitService(prisma);
 const guardView = requireWorkspaceAccess(WORKSPACES.SECURITY, WORKSPACE_PERMISSIONS.VIEW);
 const guardEdit = requireWorkspaceAccess(WORKSPACES.SECURITY, WORKSPACE_PERMISSIONS.EDIT);
+const exitDeskAccess = (fallback: express.RequestHandler): express.RequestHandler => (request, res, next) => {
+  const req = request as WorkspaceRequest;
+  if (hasManagerialLoadingAuthority(req.user?.role)) {
+    req.workspace = WORKSPACES.SECURITY;
+    req.workspacePermission = WORKSPACE_PERMISSIONS.ADMIN;
+    return next();
+  }
+  return fallback(req, res, next);
+};
 const responseTurn = (turn: any, redacted = false) => {
   if (!redacted) return { ...turn, driverId: queueTurnDriverIdentity(turn), vehicleId: turn.driverSource === 'CUSTOMER_PICKUP' ? turn.id : turn.companyVehicleId || turn.externalVehicleId };
   const snapshot = turn.admissionSnapshot || {};
@@ -50,12 +60,12 @@ const fail = (res: any, error: unknown, context: string) => {
 const guardAuthority = (req: WorkspaceRequest) => ({ actorRole: req.user!.role, workspace: req.workspace || WORKSPACES.SECURITY,
   workspacePermission: req.workspacePermission || WORKSPACE_PERMISSIONS.EDIT });
 
-router.get('/exit-desk/authorizations', protect, guardView, async (_req: WorkspaceRequest, res) => {
+router.get('/exit-desk/authorizations', protect, exitDeskAccess(guardView), async (_req: WorkspaceRequest, res) => {
   try { return res.json({ success: true, data: await physicalExitService.listCurrentlyAuthorized() }); }
   catch (error) { return fail(res, error, 'List Guard exit authorizations'); }
 });
 
-router.post('/exit-desk/authorizations/:authorizationId/exit', protect, guardEdit, async (req: WorkspaceRequest, res) => {
+router.post('/exit-desk/authorizations/:authorizationId/exit', protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
   try { return res.status(201).json({ success: true, data: await physicalExitService.recordExit({ authorizationId: req.params.authorizationId,
     actorId: req.user!.id, effectiveAuthority: { actorRole: req.user!.role, workspace: req.workspace,
       workspacePermission: req.workspacePermission }, idempotencyKey: String(req.get('Idempotency-Key') || req.body.idempotencyKey || ''),
@@ -70,13 +80,13 @@ router.post('/dispatch-returns/:movementId/verify', protect, guardEdit, async (r
   catch (error) { return fail(res, error, 'Verify Guard physical return'); }
 });
 
-router.post('/manual-outage-exits/:id/guard-approval', protect, guardEdit, async (req: WorkspaceRequest, res) => {
+router.post('/manual-outage-exits/:id/guard-approval', protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
   try { return res.json({ success: true, data: await approveManualOutageExit(prisma, { id: req.params.id, role: 'GUARD',
     actorId: req.user!.id, authority: guardAuthority(req) }) }); }
   catch (error) { return fail(res, error, 'Approve manual outage exit'); }
 });
 
-router.post('/manual-outage-exits/:id/register', protect, guardEdit, async (req: WorkspaceRequest, res) => {
+router.post('/manual-outage-exits/:id/register', protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
   try { return res.json({ success: true, data: await registerManualOutageExit(prisma, { id: req.params.id,
     actorId: req.user!.id, authority: guardAuthority(req) }) }); }
   catch (error) { return fail(res, error, 'Register manual outage exit'); }

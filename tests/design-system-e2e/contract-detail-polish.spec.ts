@@ -10,7 +10,7 @@ test('local contract detail preserves output choices, mounted seller selection a
   await expect(page.getByRole('heading', { name: 'مشخصات قرارداد', exact: true })).toBeVisible();
   await setViewportAndZoom(page, { width: 1600, height: 1200 });
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
-  await expect(page.locator('main.sds-workspace h1')).toContainText('قرارداد');
+  await expect(page.locator('[data-dashboard-topbar] h1')).toContainText('قرارداد');
   const header = page.locator('main.sds-workspace > header');
   await expect(header.getByLabel('خلاصه قرارداد', { exact: true })).toContainText('مبلغ کل');
   await expect(header.locator('.sds-record-overview-icon')).toHaveCount(3);

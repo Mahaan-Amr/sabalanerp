@@ -264,9 +264,10 @@ export default function BiWorkspace({ view = 'overview' }: { view?: BiView }) {
     ] : []),
   ];
   if (!state.data && state.refreshing) return <main className="sds-workspace mx-auto w-full max-w-7xl space-y-4"><ErpSkeleton lines={4} /><ErpSkeleton lines={6} /></main>;
-  if (!state.data) return <ErpPage title={viewNames[view]} actions={actions}><ErpInlineState kind="error" title={state.error || 'داده‌های هوش تجاری در دسترس نیست'} action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} /></ErpPage>;
+  const pageTitle = view === 'overview' ? 'داشبورد هوش تجاری' : viewNames[view];
+  if (!state.data) return <ErpPage title={pageTitle} actions={actions}><ErpInlineState kind="error" title={state.error || 'داده‌های هوش تجاری در دسترس نیست'} action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} /></ErpPage>;
   return <>
-    <ErpPage eyebrow="هوش تجاری" title={viewNames[view]} description={`${state.data.scope.label} · ${state.data.period.label} · به‌روزرسانی ${state.data.generatedAtLabel}`} actions={actions} backHref={view === 'overview' ? undefined : `/dashboard/bi?${queryFor(committed)}`}>
+    <ErpPage title={pageTitle} description={`${state.data.scope.label} · ${state.data.period.label} · به‌روزرسانی ${state.data.generatedAtLabel}`} actions={actions} backHref={view === 'overview' ? undefined : `/dashboard/bi?${queryFor(committed)}`}>
       {state.error && <ErpInlineState kind="stale" title="به‌روزرسانی ناموفق بود؛ آخرین اطلاعات موفق نمایش داده می‌شود." action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} />}
       <SourceHealthStrip sources={state.data.sourceHealth} />
       <FilterBar draft={draft} onDraft={setDraft} onApply={apply} applying={state.refreshing} report={state.data} departments={departments} />

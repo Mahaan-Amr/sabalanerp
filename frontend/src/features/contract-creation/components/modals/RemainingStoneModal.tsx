@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { ErpPressable, ErpInput } from '@/components/erp';
-import { useReducedMotion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import {
   parseCanonicalDecimal,
   parseStableIdentity,
@@ -118,7 +118,7 @@ export const RemainingStoneModal: React.FC<RemainingStoneModalProps> = ({
   remainingStoneSawKerfEnabled,
   setRemainingStoneSawKerfEnabled
 }) => {
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const [showValidation, setShowValidation] = React.useState(false);
   React.useEffect(() => {
     if (isOpen) setShowValidation(false);

@@ -28,7 +28,7 @@ test.beforeEach(async ({ page }) => { await loginAsAdmin(page); await fixtures(p
 test('inventory entry points and catalog lists adapt to compact phones and both themes', async ({ page }, testInfo) => {
   for (const route of ['/dashboard/inventory', '/dashboard/inventory/master-data?section=thicknesses', '/dashboard/inventory/services', '/dashboard/sales/products', '/dashboard/inventory/duties']) {
     await page.goto(route);
-    await expect(page.locator('main h1').first()).toBeVisible();
+    await expect(page.locator('[data-dashboard-page-heading] h1')).toBeVisible();
     if (route === '/dashboard/inventory') {
       await expect(page.getByRole('heading', { name: 'وظایف بین‌واحدی' })).toHaveCount(0);
       await expect(page.getByRole('heading', { name: 'بخش‌های داده‌های پایه' })).toBeVisible();

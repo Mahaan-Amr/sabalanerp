@@ -353,7 +353,7 @@ The quantity of an active, immutable finalized Logistics Allocation Revision tha
 _Avoid_: releasing a reservation because a document changed, counting the same allocation as both reserved and dispatched, retaining a disposed allocation in available-load calculations, or deriving this bucket from scheduled Delivery records
 
 **Physically Dispatched Quantity**:
-The quantity proven to have crossed the gate by a Guard Physical Exit Record or honestly registered Manual Outage Exit, adjusted only by posted append-only Dispatch Corrections. A verified return changes this quantity only after Accounting posts its linked negative correction.
+The quantity recorded as having crossed the gate by a Guard Physical Exit Record, a registered Manual Outage Exit, or a Manager-Recorded Past Exit, adjusted only by posted append-only Dispatch Corrections. A verified return changes this quantity only after Accounting posts its linked negative correction.
 _Avoid_: calling Logistics finalization dispatch, treating a waybill or driver confirmation as physical exit, applying draft corrections, or deleting prior exit evidence
 
 **Available-to-Load Quantity**:
@@ -5434,6 +5434,10 @@ _Avoid_: equating access with self-approval, bypassing actor separation for priv
 The three-level authority model in which workspace `view` exposes ordinary redacted dispatch status, `edit` permits routine commands owned by that workspace, and `admin` additionally permits its supervisory, exception, reversal, and protected-evidence review commands. Narrow feature grants may authorize individual commands but cannot override Dispatch Dual Control or expose biometric templates, OTP secrets, or cryptographic keys.
 _Avoid_: treating workspace access as unrestricted evidence access, requiring workspace administration for every routine command, or using a feature grant to bypass transaction invariants
 
+**Managerial Loading Authority**:
+The authority of a global Manager or Admin to carry out Logistics, Guard, and dispatch Accounting actions for the same loading across workspace boundaries. Managerial actions record the actor, time, and change automatically, with an optional explanation.
+_Avoid_: granting authority over unrelated accounting work, claiming another user's confirmation, or treating workspace ownership as a transaction requirement
+
 **External Driver Waybill Confirmation**:
 The confirmation of one exact Accounting Dispatch Waybill by an External Driver Identity through the same live biometric workflow as an internal driver, using an independent non-personnel biometric enrollment. A qualifying biometric failure permits the same controlled OTP and separate Guard approval fallback, with its mandatory exception reason; admission-time evidence alone grants no confirmation authority.
 _Avoid_: reusing Guard admission as confirmation, accepting OTP without qualifying biometric failure and separate Guard approval, creating Personnel for biometric enrollment, or combining evidence from different sessions
@@ -5442,6 +5446,10 @@ _Avoid_: reusing Guard admission as confirmation, accepting OTP without qualifyi
 The single-use authority created by a successful driver confirmation for one Accounting Dispatch Waybill, valid for 12 hours by default, with lifecycle `ACTIVE` to terminal `CONSUMED`, `EXPIRED`, or `REVOKED`; every reconfirmation creates a new authorization. Accounting or Guard may revoke it for a recorded operational or identity concern without changing a correct waybill, while incorrect waybill facts require voiding and replacement.
 _Avoid_: treating confirmation as permanent exit permission, extending an authorization in place, allowing exit after expiry or revocation, voiding a correct waybill for a temporary concern, or reissuing solely because authorization expired
 
+**Reconfirmation for a Vehicle Still on Site**:
+The new driver confirmation that a Manager or Admin may start against the same valid waybill when the previous exit authorization has expired and the vehicle is still on site. Successful confirmation issues a fresh authorization for ordinary physical exit.
+_Avoid_: claiming the vehicle has already departed, reviving the expired authorization, or replacing a correct waybill solely because authorization expired
+
 **Guard Physical Exit Record**:
 The immutable fact created when Guard atomically verifies and consumes an active Dispatch Exit Authorization and closes the corresponding queue turn as `EXIT_RECORDED`; retries of the same exit command are idempotent. Exit requires no checkout or long-lived user lock but competes transactionally with authorization revocation and waybill voiding: the first valid command committed wins, and an already-recorded exit permits only a separate audited correction.
 _Avoid_: recording exit from a stale pre-check, consuming one authorization twice, blocking routine work with an editing lock, duplicating exit on retry, voiding an exited waybill, or rewriting the physical-exit fact
@@ -5449,6 +5457,14 @@ _Avoid_: recording exit from a stale pre-check, consuming one authorization twic
 **Manual Outage Exit**:
 The explicit two-person exception that permits physical exit during a verified ERP-wide outage using a pre-numbered emergency record containing the waybill, driver, vehicle, load, outage window, reason, driver acknowledgment, and distinct Accounting and Guard-supervisor approvals. Registration creates parallel permission-scoped duties whose order does not matter, but one User—including a global administrator or User with both grants—may complete only one side; Guard registers the actual exit and evidence after recovery only after both approvals, without fabricating normal fingerprint, OTP, or digital-authorization success.
 _Avoid_: using the manual path for an ordinary device failure, allowing one-person approval, serializing independent approvals unnecessarily, inventing a normal confirmation retrospectively, losing the actual exit time, or leaving the exception unregistered after recovery
+
+**Manager-Recorded Past Exit**:
+The retrospective record of a physical departure that already happened, entered directly by a global Manager or Admin when the shipment quantities do not conflict with another loading, against the waybill valid at the actual departure time and identifying the driver, vehicle, and goods, even if no exit authorization was issued. It records the actual departure time separately from the registration time and records the registering user, with an optional explanation and no second approval.
+_Avoid_: authorizing a future departure, fabricating driver confirmation, overwriting an existing exit, erasing a cancellation, or ignoring a conflicting allocation
+
+**Past Exit Buyer Notification**:
+The optional buyer receipt-confirmation SMS selected by the Manager or Admin when registering a past exit, sent at most once for the same departure.
+_Avoid_: sending automatically without the operator's choice or repeating a notification that was already sent
 
 **Dispatch Correction**:
 An append-only Accounting delta record linked to an exited Accounting Dispatch Waybill that adjusts downstream quantity or accounting projections without changing the original allocation, waybill, confirmation, authorization, or Guard exit. Its lifecycle is `DRAFT` to immutable `POSTED`: drafts affect no projection, while posting atomically makes the delta effective. Each correction states the change from the previously effective quantity; projections equal the original exited quantity plus every posted correction delta in recorded order. A mistaken posted correction is countered by a new opposite posted delta rather than edited, voided, or silently replaced. A physical return is a separate linked Guard inbound movement rather than a reversal of exit, and a return-related negative correction must reference verified Guard inbound evidence. Who may post and whether maker-checker approval is required are separate authorization decisions that do not change projection semantics.

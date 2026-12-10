@@ -46,6 +46,7 @@ import { preparePartnerLoadingQueueChange } from './partnerSales/fulfillment/loa
 import { PartnerLoadingCommandError } from './partnerSales/fulfillment/loadingAuthority';
 import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, readPartnerLoadingWidths, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
 import { randomUUID } from 'node:crypto';
+import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { PartnerShipmentPricingConflictError, readPartnerApprovedShipmentPricing } from './partnerSales/fulfillment/approvedPricing';
 import { allocatePricedRevision, pricedAllocationIntegrityHash,
   type LockedPartnerApprovedPricingVersion, type PartnerPricedRevisionLine } from './pricedAllocationLedger';
@@ -1445,6 +1446,9 @@ export async function loadingCancellationAccountingAuthority(db: Tx, actorId: st
   if (!actor?.isActive || actor.partnerProfile) return null;
   const workspace = 'accounting';
   const feature = 'accounting_dispatch_candidates_manage';
+  if (hasManagerialLoadingAuthority(actor.role)) {
+    return { actorRole: actor.role, workspace, workspacePermission: 'admin' as const, feature, featurePermission: 'admin' as const };
+  }
   const [access, grant] = await Promise.all([
     getEffectiveUserAccess(db, { userId: actorId, userRole: actor.role }),
     resolveNarrowFeatureAccess(db, { userId: actorId, role: actor.role, workspace, feature, requiredPermission: 'edit' }),

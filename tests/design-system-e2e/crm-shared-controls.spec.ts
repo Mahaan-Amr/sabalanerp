@@ -165,9 +165,9 @@ test('Sales customer directory prioritizes search and keeps restricted actions i
   await sidebar.getByRole('button', { name: 'مشتریان', exact: true }).click();
   await sidebar.getByRole('link', { name: 'همه مشتریان', exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/crm\/customers\?workspace=sales$/);
-  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'فروش', exact: true })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByText('فروش', { exact: true })).toBeVisible();
   const directory = page.locator('main.sds-glass-workflow');
-  await expect(directory.getByRole('heading', { name: 'مدیریت مشتریان' })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'مدیریت مشتریان' })).toBeVisible();
   const search = directory.getByRole('searchbox', { name: 'جستجو' });
   await search.fill('مینا');
   await expect.poll(() => requests.at(-1)?.searchParams.get('search')).toBe('مینا');
@@ -212,8 +212,8 @@ test('Sales customer directory prioritizes search and keeps restricted actions i
   await expect(sidebar.getByRole('link', { name: 'همه مشتریان', exact: true })).toHaveCount(0);
   await view.evaluate(link => link.scrollIntoView({ block: 'center' }));
   await view.click();
-  await expect(page.locator('main.sds-glass-workflow').getByRole('heading', { name: 'مینا آزمایشی' })).toBeVisible();
-  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'فروش', exact: true })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'مینا آزمایشی' })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByText('فروش', { exact: true })).toBeVisible();
 });
 
 test('restriction totals remain accurate with an API version that has no summary', async ({ page }) => {

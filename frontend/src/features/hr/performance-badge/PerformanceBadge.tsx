@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { FaInfoCircle } from 'react-icons/fa';
 import { ErpBadge, ErpButton, ErpCard, ErpField, ErpInlineState, ErpPressable, ErpSheet, ErpTextarea } from '@/components/erp';
 import { personnelPerformanceAPI } from '@/lib/api';
@@ -10,25 +11,35 @@ import { FloatingPerformanceStone, performanceStoneIndex } from './FloatingPerfo
 import styles from './FloatingPerformanceStone.module.css';
 import { PerformanceBadgeRoadmap } from './PerformanceBadgeRoadmap';
 
-export function PerformanceBadge({ badge, onAppeal, compact = true }: { badge: PerformanceBadgeSummary; compact?: boolean; onAppeal?: (text: string) => Promise<void> }) {
+interface BadgeTriggerPlacement {
+  menuTarget?: HTMLDivElement | null;
+  onOpen?: () => void;
+  returnFocusElement?: HTMLElement | null;
+}
+
+export function PerformanceBadge({ badge, onAppeal, compact = true, menuTarget, onOpen, returnFocusElement }: BadgeTriggerPlacement & { badge: PerformanceBadgeSummary; compact?: boolean; onAppeal?: (text: string) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [appealText, setAppealText] = useState('');
   const [appealPending, setAppealPending] = useState(false);
   const [appealError, setAppealError] = useState('');
   const presentation = performanceBadgePresentation(badge);
-  return <>
+  const trigger = (
     <ErpPressable
       type="button"
-      onClick={(event) => { event.stopPropagation(); setOpen(true); }}
+      onClick={(event) => { event.stopPropagation(); onOpen?.(); setOpen(true); }}
+      role={menuTarget ? 'menuitem' : undefined}
       aria-label={`نشان رشد: ${presentation.labelFa}${badge.officialResult === false ? '، بدون نتیجه رسمی' : ''}`}
-      title={presentation.labelFa}
-      className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 px-2 py-1 text-right"
+      title={menuTarget ? undefined : presentation.labelFa}
+      className={menuTarget ? 'sds-account-menu-badge' : 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 px-2 py-1 text-right'}
     >
       <FloatingPerformanceStone index={performanceStoneIndex(badge)} current size={compact ? 'header' : 'list'} />
-      {!compact && <span className="text-sm font-bold">{presentation.labelFa} <bdi dir="ltr" className={`${styles.roman} font-serif text-xs`}>{performanceStoneIndex(badge) >= 0 ? PERFORMANCE_BADGE_ROADMAP[performanceStoneIndex(badge)].romanNumeral : undefined}</bdi></span>}
+      {!menuTarget && !compact && <span className="text-sm font-bold">{presentation.labelFa} <bdi dir="ltr" className={`${styles.roman} font-serif text-xs`}>{performanceStoneIndex(badge) >= 0 ? PERFORMANCE_BADGE_ROADMAP[performanceStoneIndex(badge)].romanNumeral : undefined}</bdi></span>}
       <span className="sr-only">{presentation.meaningFa}</span>
     </ErpPressable>
-    <ErpSheet open={open} onClose={() => !appealPending && setOpen(false)} title="خلاصه نشان رشد" presentation="modal" size="wide" scope="workspace" appearance="preview" pending={appealPending}>
+  );
+  return <>
+    {menuTarget === undefined ? trigger : menuTarget && createPortal(trigger, menuTarget)}
+    <ErpSheet open={open} onClose={() => !appealPending && setOpen(false)} title="خلاصه نشان رشد" presentation="modal" size="wide" scope="workspace" appearance="preview" pending={appealPending} returnFocusElement={returnFocusElement}>
       <div className="space-y-4" dir="rtl">
         <PerformanceBadgeRoadmap badge={badge} />
         {badge.details && <>
@@ -69,7 +80,7 @@ export function PerformanceBadge({ badge, onAppeal, compact = true }: { badge: P
   </>;
 }
 
-export function PersonalPerformanceBadge() {
+export function PersonalPerformanceBadge(placement: BadgeTriggerPlacement) {
   const [badge, setBadge] = useState<PerformanceBadgeSummary | null>(null);
   const load = () => {
     let active = true;
@@ -81,7 +92,7 @@ export function PersonalPerformanceBadge() {
   useEffect(() => {
     return load();
   }, []);
-  return badge ? <PerformanceBadge badge={badge} onAppeal={async (text) => {
+  return badge ? <PerformanceBadge {...placement} badge={badge} onAppeal={async (text) => {
     const evaluationId = badge.details?.evaluationId;
     if (!evaluationId) return;
     await personnelPerformanceAPI.appealSimpleEvaluation(evaluationId, text);

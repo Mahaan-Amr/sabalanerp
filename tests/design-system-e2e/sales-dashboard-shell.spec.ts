@@ -81,10 +81,22 @@ const contrastAgainst = async (locator: Locator, backgroundSelector: string) =>
 test('dashboard navigation stays contained and aligned across desktop and mobile', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page);
+  const profileResponse = await page.request.get('/api/dashboard/profile');
+  await expect(profileResponse).toBeOK();
+  const profile = await profileResponse.json();
+  profile.data.personnelId ??= 'sales-shell-badge-fixture';
+  await page.route('**/api/dashboard/profile', route => route.fulfill({ json: profile }));
+  await page.route('**/api/hr/personnel-performance/badge/me', route => route.fulfill({
+    json: { badge: { state: 'UNEVALUATED', levelCode: 'COMPANION', labelFa: 'همراه', meaningFa: 'با ماست', officialResult: false, version: 1 } },
+  }));
   await page.goto('/dashboard/sales');
 
   const sidebar = page.locator('[data-dashboard-sidebar]');
   const topbar = page.locator('[data-dashboard-topbar]');
+  const footer = sidebar.locator('.sds-dashboard-sidebar-footer');
+  const accountTrigger = footer.getByRole('button', { name: 'حساب کاربری' });
+  const accountMenu = page.getByRole('menu', { name: 'حساب کاربری' });
+  await expect(topbar.getByRole('button', { name: 'حساب کاربری' })).toHaveCount(0);
   await expect(sidebar).toBeVisible();
   const topbarBox = await topbar.boundingBox();
   const desktopSidebarBox = await sidebar.boundingBox();
@@ -96,6 +108,11 @@ test('dashboard navigation stays contained and aligned across desktop and mobile
   expect(await backgroundAlpha(sidebar)).toBeLessThanOrEqual(0.05);
   const desktopRail = sidebar.locator('.sds-dashboard-rail');
   expect(await backgroundAlpha(desktopRail)).toBeLessThanOrEqual(0.05);
+  await accountTrigger.click();
+  await expect(accountMenu.getByRole('menuitem', { name: /نشان رشد: همراه/ })).toBeVisible();
+  expect((await accountMenu.boundingBox())!.y).toBeLessThan((await accountTrigger.boundingBox())!.y);
+  await page.keyboard.press('Escape');
+  await expect(accountTrigger).toBeFocused();
   const railSections = sidebar.locator('.sds-dashboard-rail > [data-sidebar-section]');
   expect(await railSections.count()).toBeGreaterThanOrEqual(3);
   expect(await railSections.evaluateAll((sections) => {
@@ -246,29 +263,27 @@ test('dashboard navigation stays contained and aligned across desktop and mobile
   await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(256);
   await expect(allContracts).toBeVisible();
 
+  const topbarBrand = topbar.getByRole('img', { name: 'Sabalan ERP' });
+  await expect(topbarBrand).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const hamburger = topbar.locator('button[aria-label="بازکردن منوی اصلی"]');
-  const brand = topbar.getByRole('img', { name: 'Sabalan ERP' });
-  await expect.poll(async () => {
-    const hamburgerBox = await hamburger.boundingBox();
-    const brandBox = await brand.boundingBox();
-    expect(hamburgerBox).not.toBeNull();
-    expect(brandBox).not.toBeNull();
-    return hamburgerBox!.x - brandBox!.x;
-  }).toBeGreaterThan(0);
+  await expect(topbarBrand).toBeHidden();
 
   await hamburger.click();
   await expect(sidebar).toBeVisible();
+  await expect(sidebar.getByRole('img', { name: 'Sabalan ERP' })).toBeVisible();
   await expect(sidebar).toHaveAccessibleName('فروش');
   await expect(sidebar).toHaveAttribute('aria-modal', 'true');
   const closeDrawer = sidebar.getByRole('button', { name: 'بستن منوی اصلی' });
   await expect(closeDrawer).toBeFocused();
   await expect.poll(() => sidebar.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
-  await expect(page.locator('[data-dashboard-content]')).toHaveCSS('filter', /blur\(/);
+  const backdrop = sidebar.locator('[data-dashboard-drawer-backdrop]');
+  await expect(backdrop).toHaveCSS('backdrop-filter', /blur\(/);
+  await expect(page.locator('[data-dashboard-content]')).toHaveCSS('filter', 'none');
   await expect(sidebar).toHaveCSS('filter', 'none');
   await expect(sidebar).toHaveCSS('border-radius', '0px');
   await expect(sidebar).toHaveCSS('border-left-width', '0px');
-  expect(await backgroundAlpha(sidebar)).toBeLessThan(0.95);
+  expect(await backgroundAlpha(backdrop)).toBeLessThan(0.95);
   const primaryAction = sidebar.locator('.sds-dashboard-sidebar-footer').getByRole('link', { name: 'ایجاد قرارداد' });
   await expect(primaryAction).toHaveAttribute('href', '/dashboard/sales/contracts/create');
   await expect(sidebar.getByRole('button', { name: /فعال‌کردن حالت/ })).toBeVisible();
@@ -276,17 +291,21 @@ test('dashboard navigation stays contained and aligned across desktop and mobile
   await expect(mobileLogout).toBeInViewport();
 
   await page.setViewportSize({ width: 390, height: 540 });
-  const footerBeforeScroll = await mobileLogout.boundingBox();
+  const footerPosition = () => footer.evaluate(element => ({
+    top: element.getBoundingClientRect().top,
+    height: element.getBoundingClientRect().height,
+  }));
+  const footerBeforeScroll = await footerPosition();
   const scrollRegion = sidebar.locator('.sds-dashboard-sidebar-navigation');
   await expect.poll(() => scrollRegion.evaluate(element => {
     element.scrollTop = element.scrollHeight;
     return element.scrollTop;
   })).toBeGreaterThan(0);
-  expect(await mobileLogout.boundingBox()).toEqual(footerBeforeScroll);
+  expect(await footerPosition()).toEqual(footerBeforeScroll);
 
   await sidebar.getByRole('button', { name: 'فعال‌کردن حالت تیره' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  expect(await backgroundAlpha(sidebar)).toBeLessThan(0.95);
+  expect(await backgroundAlpha(backdrop)).toBeLessThan(0.95);
   await expect(mobileLogout).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(sidebar).toBeHidden();
@@ -298,17 +317,35 @@ test('dashboard navigation stays contained and aligned across desktop and mobile
   await expect(sidebar).toBeHidden();
   await expect(page.locator('[data-dashboard-content]')).toHaveCSS('filter', 'none');
 
-  const accountTrigger = topbar.getByRole('button', { name: 'حساب کاربری' });
+  await hamburger.click();
   await accountTrigger.click();
-  const accountMenu = page.getByRole('menu', { name: 'حساب کاربری' });
-  await expect(accountMenu.getByRole('menuitem')).toHaveCount(4);
-  await expect(accountMenu.getByRole('menuitem', { name: 'امور شخصی' })).toBeFocused();
+  await expect(accountMenu.getByRole('menuitem')).toHaveCount(5);
   await page.keyboard.press('End');
   await expect(accountMenu.getByRole('menuitem', { name: 'خروج' })).toBeFocused();
+  await page.keyboard.press('Home');
+  const badgeTrigger = accountMenu.getByRole('menuitem', { name: /نشان رشد: همراه/ });
+  await expect(badgeTrigger).toBeFocused();
+  await expect(badgeTrigger.getByText('همراه', { exact: true })).toHaveCount(0);
+  const badgeBox = (await badgeTrigger.boundingBox())!;
+  const identityBox = (await accountMenu.locator('.sds-account-menu-identity').boundingBox())!;
+  expect(badgeBox.x + badgeBox.width / 2).toBeLessThan(identityBox.x + identityBox.width / 2);
+  expect(badgeBox.y).toBeLessThan(identityBox.y + identityBox.height / 2);
+  await page.keyboard.press('ArrowDown');
+  await expect(accountMenu.getByRole('menuitem', { name: 'امور شخصی' })).toBeFocused();
+  await badgeTrigger.click();
+  const badgeDialog = page.getByRole('dialog', { name: 'خلاصه نشان رشد' });
+  await expect(badgeDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(badgeDialog).toBeHidden();
+  await expect(sidebar).toBeVisible();
+  await expect(accountTrigger).toBeFocused();
+  await accountTrigger.click();
   await page.keyboard.press('Escape');
   await expect(accountMenu).toBeHidden();
   await expect(accountTrigger).toBeFocused();
+  await expect(sidebar).toBeVisible();
 
+  await page.unrouteAll({ behavior: 'wait' });
   await page.goto('/dashboard/sales/contracts?status=DRAFT');
   await hamburger.click();
   const contractsToggle = workspaceNavigation.getByRole('button', { name: 'قراردادها', exact: true });
@@ -323,11 +360,16 @@ test('dashboard navigation stays contained and aligned across desktop and mobile
   await expect(workspaceNavigation.getByRole('link', { name: 'پیش‌نویس‌ها' })).toHaveCount(0);
 });
 
-test('Sales landing groups its destinations and adapts the glass action and compact navigation', async ({ page }) => {
+test('Sales landing groups its destinations and adapts the glass action and compact navigation', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page);
   await page.route('**/api/dashboard/route-availability?*', route => route.fulfill({ json: { success: true, data: { allowed: true } } }));
   await page.route('**/api/sales/commercial-settings', route => route.fulfill({ json: { success: true, data: { canManage: true } } }));
+  await page.route('**/api/sales/commitments/personal', route => route.fulfill({
+    json: { success: true, data: { month: '1405-09', commitments: [
+      { metric: 'FINALIZED_CONTRACT', label: 'قرارداد قطعی', percentage: 35, actualToman: '3500000', remainingToman: '6500000' },
+    ] } },
+  }));
   let inquiryStatus = 200;
   await page.route('**/api/partner/workspaces/query-v2', route => {
     if (route.request().postDataJSON().summaryOnly !== true) return route.continue();
@@ -342,7 +384,16 @@ test('Sales landing groups its destinations and adapts the glass action and comp
 
   const main = page.locator('[data-dashboard-main]');
   const landing = main.locator('.sds-landing');
-  await expect(landing.getByRole('heading', { name: 'داشبورد فروش', exact: true })).toBeVisible();
+  const topbar = page.locator('[data-dashboard-topbar]');
+  const title = topbar.getByRole('heading', { name: 'داشبورد فروش', exact: true, level: 1 });
+  const workspaceTitle = topbar.getByText('فروش', { exact: true });
+  const bell = topbar.getByRole('button', { name: /^اعلان‌ها/ });
+  await expect(title).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'داشبورد فروش', exact: true })).toHaveCount(1);
+  await expect(landing.getByRole('heading', { level: 1 })).toHaveCount(0);
+  await expect(topbar.getByRole('img', { name: 'Sabalan ERP' })).toBeVisible();
+  await expect(bell).toBeVisible();
+  expect(await verticalCenter(workspaceTitle)).toBeLessThan(await verticalCenter(title));
   await expect(landing.getByText('سبلان', { exact: true })).toHaveCount(0);
   const landingBox = await landing.boundingBox();
   const mainBox = await main.boundingBox();
@@ -353,16 +404,18 @@ test('Sales landing groups its destinations and adapts the glass action and comp
   expect(header).toMatchObject({ x: landingBox!.x, width: landingBox!.width });
   expect(groups!.width).toBe(1152);
   expect(Math.abs(groups!.x + groups!.width / 2 - (landingBox!.x + landingBox!.width / 2))).toBeLessThan(1);
-  const title = landing.getByRole('heading', { name: 'داشبورد فروش', exact: true });
   await expect(landing.getByRole('link', { name: 'داشبورد اصلی' })).toHaveCount(0);
   const titleCenter = await verticalCenter(title);
   expect(titleCenter).toBeLessThan(await verticalCenter(landing.getByRole('link', { name: 'ایجاد قرارداد', exact: true })));
-  const workspaceTitle = page.locator('[data-dashboard-topbar] h1');
+  expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
   expect(await contrastAgainst(workspaceTitle, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: testInfo.outputPath('sales-header-laptop-dark.png') });
 
   await page.getByRole('button', { name: 'فعال‌کردن حالت روشن' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
   expect(await contrastAgainst(workspaceTitle, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: testInfo.outputPath('sales-header-laptop-light.png') });
 
   const destinations = [
     ['مشاهده قراردادها', '/dashboard/sales/contracts'],
@@ -405,7 +458,25 @@ test('Sales landing groups its destinations and adapts the glass action and comp
     await expect(main.getByText(badge, { exact: true })).toHaveCount(0);
   }
 
+  await page.setViewportSize({ width: 320, height: 844 });
+  const progress = topbar.getByRole('button', { name: /^پیشرفت اهداف فروش/ });
+  await progress.click();
+  await expect(progress).toHaveAttribute('aria-expanded', 'true');
+  await expect(workspaceTitle).toBeVisible();
+  const progressPanel = topbar.getByRole('region', { name: /^اهداف فروش/ });
+  const [workspaceBox, progressBox] = await Promise.all([workspaceTitle.boundingBox(), progressPanel.boundingBox()]);
+  expect(workspaceBox!.x).toBeGreaterThanOrEqual(progressBox!.x + progressBox!.width - 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await progress.press('Escape');
+  await expect(progress).toHaveAttribute('aria-expanded', 'false');
+
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await expect(topbar.getByRole('img', { name: 'Sabalan ERP' })).toHaveCount(0);
+  await expect(topbar.getByRole('button', { name: 'بازکردن منوی اصلی' })).toBeVisible();
+  expect(await verticalCenter(workspaceTitle)).toBeLessThan(await verticalCenter(title));
+  expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: testInfo.outputPath('sales-header-phone-light.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   const mobileNavigation = page.getByRole('navigation', { name: 'ناوبری فروش' });
   await expect(mobileNavigation).toBeVisible();
@@ -425,6 +496,17 @@ test('Sales landing groups its destinations and adapts the glass action and comp
     return box.width >= 44 && box.height >= 44;
   }))).toBe(true);
 
+  await page.locator('[data-dashboard-topbar]').getByRole('button', { name: 'بازکردن منوی اصلی' }).click();
+  const mobileSidebar = page.locator('[data-dashboard-sidebar]');
+  await mobileSidebar.getByRole('button', { name: 'فعال‌کردن حالت تیره' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await mobileSidebar.getByRole('button', { name: 'بستن منوی اصلی' }).first().click();
+  await expect(mobileSidebar).toBeHidden();
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await expect.poll(async () => (await topbar.boundingBox())?.y).toBe(0);
+  expect(await contrastAgainst(title, '[data-dashboard-topbar]')).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: testInfo.outputPath('sales-header-phone-dark.png') });
+
   const finalCard = cards.last();
   await finalCard.scrollIntoViewIfNeeded();
   // A nearest scroll may leave a card behind the fixed mobile bar; verify it is reachable at page end.
@@ -435,17 +517,6 @@ test('Sales landing groups its destinations and adapts the glass action and comp
     const navigation = await mobileNavigation.boundingBox();
     return card && navigation ? card.y + card.height - navigation.y : Infinity;
   }).toBeLessThanOrEqual(0);
-  const finalCardBox = await finalCard.boundingBox();
-  const bottomNavigationBox = await mobileNavigation.boundingBox();
-  expect(finalCardBox).not.toBeNull();
-  expect(bottomNavigationBox).not.toBeNull();
-  expect(finalCardBox!.y + finalCardBox!.height).toBeLessThanOrEqual(bottomNavigationBox!.y);
-
-  await page.locator('[data-dashboard-topbar]').getByRole('button', { name: 'بازکردن منوی اصلی' }).click();
-  const mobileSidebar = page.locator('[data-dashboard-sidebar]');
-  await mobileSidebar.getByRole('button', { name: 'فعال‌کردن حالت تیره' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await mobileSidebar.getByRole('button', { name: 'بستن منوی اصلی' }).first().click();
   await expect(finalCard).toBeVisible();
   await expect(mobileNavigation).toBeVisible();
   expect(
@@ -492,6 +563,34 @@ test('Sales landing groups its destinations and adapts the glass action and comp
   ]);
   await expect(page.getByRole('navigation', { name: 'ناوبری فروش' }).getByRole('link', { name: 'محصولات' })).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('.dashboard-shell')).toHaveClass(/sds-neumorphic-scope/);
+});
+
+test('shared header shows the page title once across workspace dashboards', async ({ page }, testInfo) => {
+  test.setTimeout(180_000);
+  await login(page);
+  const topbar = page.locator('[data-dashboard-topbar]');
+  const routes = [
+    { path: '/dashboard/hr', workspace: 'منابع انسانی', title: /^(داشبورد|فضای کاری) منابع انسانی$/ },
+    { path: '/dashboard/security', workspace: 'گارد', title: 'داشبورد گارد' },
+    { path: '/dashboard/logistics', workspace: 'لجستیک', title: 'داشبورد لجستیک' },
+    { path: '/dashboard/bi', workspace: 'هوش تجاری', title: 'داشبورد هوش تجاری' },
+  ];
+
+  for (const { path, workspace, title } of routes) {
+    await page.goto(path);
+    const workspaceLabel = topbar.getByText(workspace, { exact: true });
+    const heading = topbar.getByRole('heading', { name: title, exact: true, level: 1 });
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+    await expect(workspaceLabel).toBeVisible();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await verticalCenter(workspaceLabel)).toBeLessThan(await verticalCenter(heading));
+      await expect(topbar.getByRole('button', { name: /^اعلان‌ها/ })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    }
+    if (path === '/dashboard/hr') await topbar.screenshot({ path: testInfo.outputPath('shared-header-hr-phone.png') });
+  }
 });
 
 test('Sales settings use glass fields, actions and a draggable capsule in both themes', async ({ page }) => {

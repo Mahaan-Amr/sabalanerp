@@ -809,18 +809,15 @@ export default function ContractDetailPage() {
     !contract.isInactive &&
     contract.status === "APPROVED" &&
     contractPermissions.canSign;
+  const approvalAction: ErpAction | undefined = canApprove ? {
+    label: "تایید",
+    onClick: () => handleAction("approve"),
+    icon: FaCheck,
+    tone: "success",
+    disabled: pendingOperations.has("action:approve"),
+  } : undefined;
   const decisionActions: ErpAction[] = [
-    ...(canApprove
-      ? [
-          {
-            label: "تایید",
-            onClick: () => handleAction("approve"),
-            icon: FaCheck,
-            tone: "success" as ErpTone,
-            disabled: pendingOperations.has("action:approve"),
-          },
-        ]
-      : []),
+    ...(approvalAction ? [approvalAction] : []),
     ...(canReject
       ? [
           {
@@ -959,7 +956,7 @@ export default function ContractDetailPage() {
     });
   }
 
-  const primaryAction = actions.find(action => action.tone !== "danger");
+  const primaryAction = approvalAction ?? actions.find(action => action.tone !== "danger");
 
   return (
     <ErpGlassDropdowns>
@@ -977,7 +974,7 @@ export default function ContractDetailPage() {
       backHref="/dashboard/sales/contracts"
       actions={primaryAction ? [primaryAction.tone === "warning"
         ? { ...primaryAction, variant: "solid" }
-        : { ...primaryAction, tone: "primary", variant: "glass" }] : []}
+        : { ...primaryAction, label: primaryAction === approvalAction ? "تأیید قرارداد" : primaryAction.label, tone: "primary", variant: "glass" }] : []}
       secondaryActions={actions.filter(action => action !== primaryAction)}
       headerDetails={<SalesContractOverview customer={getCustomerName(contract)}
         amount={formatCurrency(totalAmount, sanitizeUiText(contract.currency, "تومان"))}

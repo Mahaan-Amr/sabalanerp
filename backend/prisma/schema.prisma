@@ -4147,7 +4147,8 @@ model DispatchExitAuthorization {
 
 model GuardPhysicalExit {
   id                   String                      @id @default(cuid())
-  authorizationId      String                      @unique
+  authorizationId      String?                     @unique
+  method               String                      @default("AUTHORIZED_GUARD")
   waybillId            String                      @unique
   queueTurnId          String                      @unique
   allocationRevisionId String                      @unique
@@ -4156,7 +4157,7 @@ model GuardPhysicalExit {
   recordedBy           String
   snapshot             Json
   integrityHash        String                      @unique
-  authorization        DispatchExitAuthorization   @relation(fields: [authorizationId], references: [id], onDelete: Restrict)
+  authorization        DispatchExitAuthorization?  @relation(fields: [authorizationId], references: [id], onDelete: Restrict)
   waybill              AccountingDispatchWaybill   @relation(fields: [waybillId], references: [id], onDelete: Restrict)
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)

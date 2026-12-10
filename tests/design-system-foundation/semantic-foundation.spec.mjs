@@ -458,7 +458,7 @@ test('focused Product Selection workflows use one semantic dialog and control in
   assert.match(shell, /event\.key === 'Escape' && !event\.defaultPrevented && !pending/);
   assert.match(shell, /event\.key === 'Tab'/);
   assert.match(shell, /previouslyFocused\?\.focus\(\)/);
-  assert.match(shell, /useReducedMotion\(\)/);
+  assert.match(shell, /usePrefersReducedMotion\(\)/);
 });
 
 test('Sales contract visual regressions keep compact alignment, contrast, spacing, and finishing focus', () => {

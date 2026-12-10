@@ -355,7 +355,7 @@ test('Guard renders through the semantic interface in both themes and mobile wid
 
   const workspace = page.locator('main.sds-workspace');
   await expect(workspace).toHaveCount(1);
-  await expect(workspace.getByRole('heading', { name: 'گارد', exact: true })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'داشبورد گارد', exact: true })).toBeVisible();
 
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
   const light = await semanticColors(page);

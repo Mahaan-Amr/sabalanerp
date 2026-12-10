@@ -13,6 +13,7 @@ import {
 } from "react-icons/fa";
 import {
   ErpButton,
+  ErpPageHeading,
   ErpEmptyState,
   ErpInlineState,
   ErpLoading,
@@ -183,9 +184,9 @@ export default function HrDashboardPage() {
       className="sds-workspace sds-neumorphic-scope mx-auto w-full max-w-7xl space-y-6 pb-24 lg:pb-2"
     >
       <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <h1 className="text-2xl font-black tracking-tight text-[var(--sds-text-primary)] sm:text-3xl">
+        <ErpPageHeading className="text-2xl font-black tracking-tight text-[var(--sds-text-primary)] sm:text-3xl">
           داشبورد منابع انسانی
-        </h1>
+        </ErpPageHeading>
         <ErpButton
           label="به‌روزرسانی"
           icon={FaSync}

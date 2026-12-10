@@ -44,7 +44,7 @@ export default function LogisticsDashboardPage() {
   ];
   const recent = data?.recent || [];
   const pendingDuties = duties.filter(duty => duty.status === 'OPEN').slice(0, 4);
-  return <LogisticsPage title="لجستیک" actions={[
+  return <LogisticsPage title="داشبورد لجستیک" actions={[
     { label: 'بارگیری جدید', icon: FaPlus, href: '/dashboard/logistics/loadings/new', tone: 'primary', variant: 'solid' },
     { label: 'بارگیری‌ها', icon: FaClipboardList, href: '/dashboard/logistics/loadings' },
     { label: 'مرجوعی‌ها', icon: FaUndoAlt, href: '/dashboard/logistics/returns' },

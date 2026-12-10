@@ -132,7 +132,7 @@ function BuyerInvoiceConfirmation({ token }: { token: string }) {
             </div>
           ))}
         </ErpCard>
-        {invoice && confirmation && <BuyerInvoiceDetails invoice={invoice} status={confirmation.status} download={ticket ? {
+        {invoice && confirmation && <BuyerInvoiceDetails invoice={invoice} status={confirmation.status} download={ticket && !invoice.historicalNotice ? {
           label: 'دانلود PDF فاکتور', variant: 'outline', disabled: working, icon: FaDownload,
           onClick: () => void perform(async () => {
             const response = await publicSalesInvoicesAPI.getPdf(token, ticket);

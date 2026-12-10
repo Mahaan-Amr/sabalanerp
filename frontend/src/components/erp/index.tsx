@@ -18,7 +18,8 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { workspaceBackDestination, WORKSPACE_HISTORY_KEY } from '@/lib/workspaceBackNavigation';
 import { useRouter } from 'next/navigation';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaArrowRight, FaChevronDown, FaCheck, FaEllipsisV, FaExclamationTriangle, FaInfoCircle, FaRedo, FaSearch, FaSort, FaSortDown, FaSortUp, FaTimes } from 'react-icons/fa';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
 import { formatNumericInputText, normalizeDigits } from '@/lib/numberFormat';
@@ -797,6 +798,7 @@ export function CompactSwitch({
   disabled?: boolean;
 }) {
   const glass = useErpGlassMaterial();
+  const reduceMotion = usePrefersReducedMotion();
   const drag = React.useRef<{ pointerId: number; x: number; start: number; active: boolean } | null>(null);
   const skipClick = React.useRef(false);
   const thumb = React.useRef<HTMLSpanElement>(null);
@@ -805,7 +807,7 @@ export function CompactSwitch({
   React.useEffect(() => {
     const changed = previous.current !== checked;
     previous.current = checked;
-    if (!changed || !glass || !thumb.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!changed || !glass || !thumb.current || reduceMotion) return;
     const animation = thumb.current.animate([
       { scale: '1' },
       { scale: '1.46 1.07', backgroundColor: 'var(--sds-glass-switch-travel)', offset: 0.32 },
@@ -813,7 +815,7 @@ export function CompactSwitch({
       { scale: '1' },
     ], { duration: 370, easing: 'cubic-bezier(.19,.75,.22,1)' });
     return () => animation.cancel();
-  }, [checked, glass]);
+  }, [checked, glass, reduceMotion]);
 
   const finish = (event: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
     const start = drag.current;
@@ -1029,7 +1031,34 @@ export function ErpSummaryGrid({ items, columns = 2 }: {
   );
 }
 
-export function ErpPage({ eyebrow, title, description, actions = [], secondaryActions = [], headerDetails, metrics = [], children, backHref, onBack, appearance }: WithChildren & {
+// Nested pages use local section headings instead of claiming the shell title.
+export const ErpPageHeadingContext = React.createContext<{
+  target: HTMLElement;
+  detailBackHref?: string;
+} | null | false>(null);
+
+export function ErpPageHeading({ children, className, backHref, onBack, backLabel, backDisabled }: {
+  children: React.ReactNode;
+  className?: string;
+  backHref?: string;
+  onBack?: () => void;
+  backLabel?: string;
+  backDisabled?: boolean;
+}) {
+  const header = React.useContext(ErpPageHeadingContext);
+  if (header === false) return <h2 className={className}>{children}</h2>;
+  if (!header) return <h1 className={className}>{children}</h1>;
+  const destination = backHref ?? header.detailBackHref;
+  return createPortal(
+    <div className="sds-dashboard-topbar-heading">
+      {(onBack || destination) && <ErpWorkspaceBackButton backHref={destination} onBack={onBack} label={backLabel} disabled={backDisabled} />}
+      <h1 className="sds-dashboard-topbar-page-title">{children}</h1>
+    </div>,
+    header.target,
+  );
+}
+
+export function ErpPage({ eyebrow, title, description, actions = [], secondaryActions = [], headerDetails, metrics = [], children, backHref, onBack, backLabel, backDisabled, appearance }: WithChildren & {
   eyebrow?: React.ReactNode;
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -1039,34 +1068,41 @@ export function ErpPage({ eyebrow, title, description, actions = [], secondaryAc
   metrics?: ErpMetric[];
   backHref?: string;
   onBack?: () => void;
+  backLabel?: string;
+  backDisabled?: boolean;
   appearance?: 'glass';
 }) {
-  const handleBack = useWorkspaceBack(backHref);
+  const globalHeading = React.useContext(ErpPageHeadingContext);
+  const hasActions = actions.length > 0 || secondaryActions.length > 0;
+  const hasLocalContext = !globalHeading || Boolean(eyebrow || description);
+  const heading = <ErpPageHeading backHref={backHref} onBack={onBack} backLabel={backLabel} backDisabled={backDisabled}
+    className="mt-1 text-2xl font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)] sm:text-3xl [overflow-wrap:anywhere]">{title}</ErpPageHeading>;
 
   return (
     <main className={cx('sds-workspace mx-auto w-full max-w-7xl space-y-5', appearance === 'glass' && 'sds-glass-workflow pb-5')}>
-      <header data-erp-glass-field={appearance === 'glass' ? true : undefined} className={cx('flex flex-col gap-4 sm:items-start sm:justify-between',
+      {globalHeading && heading}
+      {(hasLocalContext || hasActions || headerDetails) && <header data-erp-glass-field={appearance === 'glass' ? true : undefined} className={cx('flex flex-col gap-4 sm:items-start sm:justify-between',
         headerDetails ? 'sm:grid sm:grid-cols-[minmax(0,1fr)_auto]' : 'sm:flex-row')}>
-        <div className="flex min-w-0 items-start gap-3">
-          {(onBack || backHref) && (
-            <ErpIconButton label="بازگشت" onClick={onBack ?? handleBack} icon={FaArrowRight} tone="neutral" />
+        {hasLocalContext && <div className="flex min-w-0 items-start gap-3">
+          {!globalHeading && (onBack || backHref) && (
+            <ErpWorkspaceBackButton backHref={backHref} onBack={onBack} label={backLabel} disabled={backDisabled} />
           )}
           <div className="min-w-0">
             {eyebrow && <p className="text-xs font-semibold uppercase tracking-wide text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">{eyebrow}</p>}
-            <h1 className="mt-1 text-2xl font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)] sm:text-3xl [overflow-wrap:anywhere]">{title}</h1>
+            {!globalHeading && heading}
             {description && <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{description}</p>}
           </div>
-        </div>
-        {(actions.length > 0 || secondaryActions.length > 0) && (
-          <div className="flex flex-wrap gap-2 sm:justify-end">
+        </div>}
+        {hasActions && (
+          <div className={cx('flex flex-wrap gap-2 sm:justify-end', !hasLocalContext && (headerDetails ? 'sm:col-start-2' : 'sm:ms-auto'))}>
             {actions.map((action) => <ErpButton key={action.label} {...action} />)}
             {secondaryActions.length > 0 && <ErpActionMenu label="اقدامات بیشتر" actions={secondaryActions} portal />}
           </div>
         )}
         {headerDetails && <div className="min-w-0 sm:col-span-2">{headerDetails}</div>}
-      </header>
+      </header>}
       <ErpMetricGrid items={metrics} />
-      {children}
+      <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
     </main>
   );
 }
@@ -1387,7 +1423,11 @@ export function ErpWorkspacePage({
   secondaryActions?: ErpAction[];
   backHref?: string;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
+  const globalHeading = React.useContext(ErpPageHeadingContext);
+  const hasActions = Boolean(primaryAction || secondaryActions.length > 0);
+  const hasLocalContext = !globalHeading || Boolean(context);
+  const heading = <ErpPageHeading backHref={backHref} className="sds-text-primary truncate text-2xl font-black tracking-tight">{title}</ErpPageHeading>;
 
   return (
     <motion.main
@@ -1396,22 +1436,23 @@ export function ErpWorkspacePage({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
     >
-      <header className="flex min-h-14 items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          {backHref && <ErpWorkspaceBackButton backHref={backHref} />}
+      {globalHeading && heading}
+      {(hasLocalContext || hasActions) && <header className="flex min-h-14 flex-wrap items-start justify-between gap-3">
+        {hasLocalContext && <div className="flex min-w-0 items-start gap-2.5">
+          {!globalHeading && backHref && <ErpWorkspaceBackButton backHref={backHref} />}
           <div className="min-w-0 py-0.5">
-            <h1 className="sds-text-primary truncate text-2xl font-black tracking-tight">{title}</h1>
+            {!globalHeading && heading}
             {context && <div className="sds-text-secondary mt-1 text-xs font-medium">{context}</div>}
           </div>
-        </div>
-        {(primaryAction || secondaryActions.length > 0) && (
-          <div className="flex flex-shrink-0 items-center gap-2">
+        </div>}
+        {hasActions && (
+          <div className={cx('flex min-w-0 flex-wrap items-center gap-2', !hasLocalContext && 'sm:ms-auto')}>
             {primaryAction && <ErpButton {...primaryAction} className={cx('min-h-11', primaryAction.className)} />}
             {secondaryActions.length > 0 && <ErpActionMenu label="اقدامات بیشتر" actions={secondaryActions} />}
           </div>
         )}
-      </header>
-      {children}
+      </header>}
+      <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
     </motion.main>
   );
 }
@@ -1428,9 +1469,14 @@ function useWorkspaceBack(backHref?: string) {
   }, [backHref, router]);
 }
 
-function ErpWorkspaceBackButton({ backHref }: { backHref: string }) {
+function ErpWorkspaceBackButton({ backHref, onBack, label = 'بازگشت', disabled }: {
+  backHref?: string;
+  onBack?: () => void;
+  label?: string;
+  disabled?: boolean;
+}) {
   const handleBack = useWorkspaceBack(backHref);
-  return <ErpIconButton label="بازگشت" onClick={handleBack} icon={FaArrowRight} tone="neutral" />;
+  return <ErpIconButton label={label} onClick={onBack ?? handleBack} icon={FaArrowRight} tone="neutral" disabled={disabled} />;
 }
 
 export type ErpNeumorphicWorkflowStep = {
@@ -1771,7 +1817,7 @@ export function ErpNeumorphicWorkflowNavigation({
 }
 
 export function ErpMotionSection({ children, className, delay = 0 }: WithChildren & { delay?: number }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   return (
     <motion.section
       className={className}
@@ -1860,6 +1906,7 @@ export function ErpActionMenu({ label, actions, portal = false }: { label: strin
 function ErpInlineActionMenu({ label, actions }: { label: string; actions: ErpAction[] }) {
   const [open, setOpen] = React.useState(false);
   const glass = useErpGlassDropdowns();
+  const reduceMotion = usePrefersReducedMotion();
   const rootRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
     if (!open) return;
@@ -1876,7 +1923,9 @@ function ErpInlineActionMenu({ label, actions }: { label: string; actions: ErpAc
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div initial={{ opacity: 0, scale: 0.97, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: -4 }} transition={{ duration: 0.16 }}
+          <motion.div initial={reduceMotion ? false : { opacity: 0, scale: 0.97, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: -4 }}
+            transition={{ duration: reduceMotion ? 0 : 0.16 }}
             data-erp-dropdown-material={glass ? 'glass' : undefined}
             className={cx('absolute left-0 z-40 mt-2 min-w-48 overflow-hidden rounded-xl border p-1.5',
               !glass && 'border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]')}>
@@ -1954,7 +2003,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
   const dismissibleRef = React.useRef(dismissible && !pending);
   const returnFocusElementRef = React.useRef(returnFocusElement);
   const titleId = React.useId();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const isModal = presentation === 'modal';
   const effectiveDismissible = dismissible && !pending;
   React.useEffect(() => setMounted(true), []);
@@ -2004,7 +2053,10 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
           data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
           style={{ ...viewport, right: 'auto', bottom: 'auto', '--erp-overlay-viewport-height': viewport.height } as React.CSSProperties}
           className={`${presentationScope === 'workspace' ? 'sds-neumorphic-scope ' : ''}${presentationScope === 'workspace' && inheritedScope === 'workspace' ? 'sds-neumorphic-workflow-scope ' : ''}${isModal ? "fixed inset-0 z-[80] !m-0 flex items-center justify-center p-3 sm:p-4" : "fixed inset-0 z-[80] !m-0 flex items-end justify-center sm:items-stretch sm:justify-start"}`} role="presentation">
-          <motion.button type="button" aria-label="بستن" disabled={!effectiveDismissible} onClick={onClose} className="absolute inset-0 bg-[var(--sds-surface-overlay)] backdrop-blur-sm disabled:cursor-wait" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
+          <motion.button type="button" aria-label="بستن" disabled={!effectiveDismissible} onClick={onClose}
+            className="absolute inset-0 bg-[var(--sds-surface-overlay)] backdrop-blur-sm disabled:cursor-wait"
+            initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            transition={reduceMotion ? { duration: 0 } : undefined} />
           <motion.div
             ref={dialogRef}
             role="dialog"
@@ -2026,7 +2078,9 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
               <h2 id={titleId} className="text-base font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</h2>
               <button ref={closeButtonRef} type="button" disabled={!effectiveDismissible} onClick={onClose} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--sds-text-secondary)] outline-none transition hover:bg-[var(--sds-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--sds-accent)] disabled:cursor-wait disabled:opacity-50 dark:hover:bg-[var(--sds-surface-raised)]" aria-label="بستن"><FaTimes /></button>
             </header>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <ErpPageHeadingContext.Provider value={false}>{children}</ErpPageHeadingContext.Provider>
+            </div>
             {footer && <footer className="shrink-0 border-t border-[var(--sds-border-default)] p-4 dark:border-[var(--sds-border-strong)]">{footer}</footer>}
             </ErpOverlayPortalContext.Provider>
           </motion.div>

@@ -399,10 +399,8 @@ export default function EnhancedDropdown({
           aria-required={required || undefined}
           aria-label={ariaLabel || label || placeholder}
         >
-          <div className={triggerContext
-            ? 'grid min-w-0 flex-1 gap-0.5 py-1 text-start'
-            : 'flex min-w-0 flex-1 items-center'}>
-            {triggerContext && <span className="sds-text-secondary text-xs">{triggerContext}</span>}
+          <div className={`flex min-w-0 flex-1 items-center ${triggerContext ? 'gap-2 text-start' : ''}`}>
+            {triggerContext && <span className="sds-text-secondary shrink-0 whitespace-nowrap text-xs">{triggerContext}</span>}
             <span className={`truncate ${displayValue ? 'sds-text-primary ' : 'sds-text-muted '}`}>
               {displayValue || placeholder}
             </span>

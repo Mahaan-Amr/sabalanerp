@@ -81,7 +81,7 @@ export function InquiryComparison({id,access,onBack,onChanged,onOrderRequest}:{i
   return <div className="space-y-5">
     {!offerOpen&&!confirmationTarget&&feedback}{success&&<ErpInlineState kind="success" title={success}/>}
 
-    <ErpListPage title={purchaseText(doc.data.stone)} eyebrow={`شماره پیگیری: ${doc.number}`} description={market?'استعلام مستقل قیمت؛ بدون نیاز یا تعهد خرید':`مقدار نیاز: ${fa(doc.data.quantity)} ${doc.data.unit}`} actions={[{label:'بازگشت',variant:'outline',disabled:locked,onClick:onBack}]} rows={offers} rowKey={keyFor} columns={columns} rowActions={access.buyer&&doc.status==='OPEN'&&offers.some(o=>!valid(o))?actionsFor:undefined} rowActionMode="menu" emptyState={<NoSupplierOffers access={canOffer}/> }>
+    <ErpListPage title={purchaseText(doc.data.stone)} eyebrow={`شماره پیگیری: ${doc.number}`} description={market?'استعلام مستقل قیمت؛ بدون نیاز یا تعهد خرید':`مقدار نیاز: ${fa(doc.data.quantity)} ${doc.data.unit}`} onBack={onBack} backDisabled={locked} rows={offers} rowKey={keyFor} columns={columns} rowActions={access.buyer&&doc.status==='OPEN'&&offers.some(o=>!valid(o))?actionsFor:undefined} rowActionMode="menu" emptyState={<NoSupplierOffers access={canOffer}/> }>
       <ErpCard className="space-y-4 p-4"><h2 className="font-semibold">مشخصات سنگ</h2><ErpSummaryGrid columns={3} items={[
         ...(doc.data.productCode?[{label:'کد کالا',value:purchaseDigits(doc.data.productCode)}]:[]),
         {label:'مقدار استعلام',value:doc.data.quantity?`${fa(doc.data.quantity)} ${doc.data.unit}`:'تعیین نشده'},

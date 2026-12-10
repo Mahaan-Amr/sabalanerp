@@ -135,10 +135,19 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
       prisma.attendanceRecord.create({ data: { personnelId: id, date: new Date(`${previousDate}T00:00:00Z`), status: 'PRESENT' } })
     ));
     const entry = new Date(`${previousDate}T08:00:00+03:30`);
-    await prisma.attendanceInterval.create({ data: { attendanceRecordId: priorRecords[0].id, enteredAt: entry } });
+    const priorOpen = await prisma.attendanceInterval.create({ data: { attendanceRecordId: priorRecords[0].id, enteredAt: entry } });
     const rolledOver = await prisma.attendanceInterval.create({ data: { attendanceRecordId: priorRecords[1].id, enteredAt: entry, exitUnknown: true, exitSource: 'DAY_ROLLOVER' } });
     const priorState = (await (await call('/state?includePendingCases=true', undefined, undefined, viewerCookie)).json() as { data: any }).data;
-    assert.equal(priorState.personPending.filter((item: any) => [person.id, secondPerson.id].includes(item.personnelId)).reduce((count: number, item: any) => count + item.count, 0), 2);
+    assert.ok(!priorState.personPending.some((item: any) => [person.id, secondPerson.id].includes(item.personnelId)), 'Non-blocking missed exits never enter the pending list');
+    for (const [personId, intervalId] of [[person.id, priorOpen.id], [secondPerson.id, rolledOver.id]]) {
+      const stateForPerson = async (status: string) => {
+        const response = await call(`/state?personnelId=${personId}&status=${status}`, undefined, undefined, viewerCookie);
+        assert.equal(response.status, 200);
+        return (await response.json() as { data: { intervals: { id: string }[] } }).data;
+      };
+      assert.ok(!(await stateForPerson('pending')).intervals.some(item => item.id === intervalId));
+      assert.ok((await stateForPerson('all')).intervals.some(item => item.id === intervalId));
+    }
     assert.deepEqual(await reviewFingerprint(prisma), beforeMissedExits, 'missed exits do not change the blocking snapshot');
     assert.equal(await handoverStatus(), false);
     await prisma.workspacePermission.update({ where: { id: guardAccess.id }, data: { permissionLevel: 'edit' } });

@@ -57,7 +57,7 @@ export default function PersonalHubPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="text-xl font-black sds-text-primary">{profile.firstName} {profile.lastName}</h1>
+                    <h2 className="text-xl font-black sds-text-primary">{profile.firstName} {profile.lastName}</h2>
                     <ErpBadge tone={profile.isActive ? 'success' : 'danger'}>{profile.isActive ? 'فعال' : 'غیرفعال'}</ErpBadge>
                   </div>
                   <p className="mt-1 text-sm sds-text-muted">@{profile.username}</p>

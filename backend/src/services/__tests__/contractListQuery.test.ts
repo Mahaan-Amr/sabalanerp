@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildContractSearchConditions, parseContractStatuses, readContractProjectAddress } from '../contractListQuery';
+import { buildContractSearchConditions, parseContractStatuses, readContractProjectText } from '../contractListQuery';
 
 assert.deepEqual(parseContractStatuses('SIGNED'), ['SIGNED']);
 assert.deepEqual(parseContractStatuses('CANCELLED,EXPIRED'), ['CANCELLED', 'EXPIRED']);
@@ -27,7 +27,10 @@ assert.ok(mixedSearch.AND[0].OR?.some(part => JSON.stringify(part.customer ?? nu
 assert.ok(mixedSearch.AND[3].OR?.some(part => JSON.stringify(part.contractData ?? null).includes('"string_contains":"آباد"')));
 assert.ok(mixedSearch.AND[3].OR?.some(part => JSON.stringify(part.AND ?? null).includes('"same-project"')));
 assert.ok(!JSON.stringify(mixedSearch.AND[3]).includes('"other-project"'));
-assert.equal(readContractProjectAddress({ project: { address: '  شیراز، معالی آباد  ' } }), 'شیراز، معالی آباد');
-assert.equal(readContractProjectAddress({ projectId: 'legacy' }), '');
+const projectSnapshot = { project: { address: '  شیراز، معالی آباد  ', projectName: '  مجتمع آفتاب  ' } };
+assert.equal(readContractProjectText(projectSnapshot, 'address'), 'شیراز، معالی آباد');
+assert.equal(readContractProjectText(projectSnapshot, 'projectName'), 'مجتمع آفتاب');
+assert.equal(readContractProjectText({ projectId: 'legacy' }, 'address'), '');
+assert.equal(readContractProjectText({ project: { address: 'شیراز' } }, 'projectName'), '');
 
 console.log('backend contract list query tests passed');

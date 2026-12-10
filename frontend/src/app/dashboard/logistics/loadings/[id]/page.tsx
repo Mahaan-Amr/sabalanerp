@@ -1,5 +1,7 @@
 "use client";
 import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
+import ManagerPastExit from "@/features/logistics/ManagerPastExit";
+import { useAuth } from "@/contexts/AuthContext";
 import { loadingAllocationRequiredMessage, loadingFinalizationPrerequisite } from "@/features/logistics/loadingFinalization";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -53,6 +55,9 @@ type CancellationPreview = {
 };
 
 export default function LoadingDetailPage() {
+  const { user } = useAuth();
+  const canManageAcrossWorkspaces = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const [pastExitRecorded, setPastExitRecorded] = useState(false);
   const mutationLock = useRef(false);
   const requestedActionHandled = useRef(false);
   const params = useParams<{ id: string }>();
@@ -220,6 +225,9 @@ export default function LoadingDetailPage() {
   const driver = loading.driverSnapshot || {};
   const assignedDrivers = loadingDriverSnapshots(loading).map(driverSnapshot => ({ driverSnapshot }));
   const driverSummary = loadingDriversName(loading);
+  const managerialDepartures: { id: string; occurredAt: string }[] = (loading.canonicalAllocationRevisions || [])
+    .flatMap((revision: { physicalExit?: { id: string; method: string; occurredAt: string } }) =>
+      revision.physicalExit?.method === "MANAGER_RECORDED_PAST_EXIT" ? [revision.physicalExit] : []);
   const plateSummary = assignedDrivers.length
     ? assignedDrivers
         .map(
@@ -369,11 +377,18 @@ export default function LoadingDetailPage() {
 
       {section === "summary" && (
         <ErpSection title="وضعیت بارگیری">
-          {actionMenu.length > 0 && (
-            <div className="mb-4 flex justify-end">
-              <ErpActionMenu portal label="عملیات بارگیری" actions={actionMenu} />
-            </div>
-          )}
+          <div className="mb-4 flex flex-wrap justify-end gap-2">
+            {user && canManageAcrossWorkspaces && ["FINALIZED", "CANCELLED"].includes(loading.status) && (
+              <ManagerPastExit key={`${user.id}:${loading.id}`} actorId={user.id} loadingId={loading.id} finalized={loading.status === "FINALIZED"}
+                onRecorded={() => { setPastExitRecorded(true); void load(); }} />
+            )}
+            {canManageAcrossWorkspaces && loading.status === "FINALIZED" && <ErpButton label="تأیید راننده و مجوز خروج"
+              variant="ghost" href={`/dashboard/accounting/dispatch?loading=${encodeURIComponent(loading.loadingNumber)}`} />}
+            {actionMenu.length > 0 && <ErpActionMenu portal label="عملیات بارگیری" actions={actionMenu} />}
+          </div>
+          {pastExitRecorded && <ErpInlineState kind="success" title="خروج ثبت شد." />}
+          {managerialDepartures.map(exit => <ErpInlineState key={exit.id} kind="success"
+            title={`خروج انجام‌شده در ${dateFa(exit.occurredAt)} ثبت شده است.`} />)}
           <ErpSummaryGrid
             columns={3}
             items={[
@@ -669,8 +684,10 @@ export default function LoadingDetailPage() {
               label={needsAccountingReview ? "ارسال درخواست به حسابداری" : cancellationPreview?.documents.length ? "ابطال اسناد و تأیید لغو" : "تأیید لغو"}
               icon={FaBan}
               tone="danger"
-              disabled={dispatchTimelineStale || saving || !cancelReason.trim() ||
-                (usesUnifiedCancellation && (!cancellationPreview || (cancellationPreview.documents.length > 0 && cancelReason.trim().length < 3)))}
+              disabled={dispatchTimelineStale || saving ||
+                ((!canManageAcrossWorkspaces || needsAccountingReview) && !cancelReason.trim()) ||
+                (usesUnifiedCancellation && (!cancellationPreview ||
+                  (cancellationPreview.documents.length > 0 && (!canManageAcrossWorkspaces || needsAccountingReview) && cancelReason.trim().length < 3)))}
               onClick={async () => {
                 if (
                   await runAction(() => needsAccountingReview
@@ -706,7 +723,8 @@ export default function LoadingDetailPage() {
                     </div>}
               </>
           )}
-          <ErpField label="دلیل لغو" required>
+          <ErpField label={canManageAcrossWorkspaces && !needsAccountingReview ? "توضیح لغو (اختیاری)" : "دلیل لغو"}
+            required={!canManageAcrossWorkspaces || needsAccountingReview}>
             <ErpTextarea
               value={cancelReason}
               onChange={(event) => setCancelReason(event.target.value)}

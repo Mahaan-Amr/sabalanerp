@@ -10,11 +10,12 @@ export const parseContractStatuses = (value: unknown) => Array.from(new Set(
 )) as ContractStatus[];
 
 type ListedContract = { id: string; customerId: string; contractData: Prisma.JsonValue };
+type ProjectTextField = 'address' | 'projectName';
 const record = (value: Prisma.JsonValue | undefined) =>
   value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 
-export const readContractProjectAddress = (contractData: Prisma.JsonValue) => {
-  const value = record(record(contractData)?.project)?.address;
+export const readContractProjectText = (contractData: Prisma.JsonValue, field: ProjectTextField) => {
+  const value = record(record(contractData)?.project)?.[field];
   return typeof value === 'string' ? value.trim() : '';
 };
 
@@ -25,25 +26,28 @@ export const missingContractProjectAddress: Prisma.SalesContractWhereInput = {
   ],
 };
 
-export async function readLegacyContractProjectAddresses(
+export async function readLegacyContractProjectText(
   db: Pick<PrismaClient, 'projectAddress'>,
   contracts: ListedContract[],
+  field: ProjectTextField,
 ) {
   const links = contracts.flatMap(({ id, customerId, contractData }) => {
     const projectId = record(contractData)?.projectId;
-    return !readContractProjectAddress(contractData) && typeof projectId === 'string' && projectId
+    return !readContractProjectText(contractData, field) && typeof projectId === 'string' && projectId
       ? [{ id, customerId, projectId }] : [];
   });
   const result = new Map<string, string>();
   if (!links.length) return result;
   const projects = await db.projectAddress.findMany({
     where: { id: { in: [...new Set(links.map(link => link.projectId))] } },
-    select: { id: true, customerId: true, address: true },
+    select: { id: true, customerId: true, address: true, projectName: true },
   });
   const byId = new Map(projects.map(project => [project.id, project]));
   for (const { id, customerId, projectId } of links) {
     const project = byId.get(projectId);
-    if (project?.customerId === customerId && project.address.trim()) result.set(id, project.address.trim());
+    if (project?.customerId !== customerId) continue;
+    const value = project[field]?.trim();
+    if (value) result.set(id, value);
   }
   return result;
 }

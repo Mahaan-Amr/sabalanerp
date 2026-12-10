@@ -72,6 +72,7 @@ const eventLabels: Record<string, string> = {
   INTERNAL_BIOMETRIC_FALLBACK: "تأیید راننده داخلی با روش جایگزین ثبت شد",
   EXTERNAL_BIOMETRIC_FALLBACK: "تأیید راننده بیرونی با روش جایگزین ثبت شد",
   PHYSICAL_EXIT_RECORDED: "خروج فیزیکی از مجموعه ثبت شد",
+  MANAGER_RECORDED_PAST_EXIT: "خروج انجام‌شده توسط مدیر ثبت شد",
   MANUAL_OUTAGE_EXIT_REGISTERED: "خروج زمان قطعی سامانه ثبت شد",
   ALLOCATION_FINALIZED: "تخصیص بار نهایی شد",
   CANDIDATE_CREATED: "پرونده اسناد خروج ایجاد شد",

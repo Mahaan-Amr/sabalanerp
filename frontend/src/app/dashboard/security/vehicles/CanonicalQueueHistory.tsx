@@ -36,6 +36,7 @@ const eventLabel: Record<string, string> = {
   LOADING_FINALIZED: "نهایی‌سازی بارگیری",
   PHYSICAL_EXIT_RECORDED: "ثبت خروج فیزیکی",
   MANUAL_OUTAGE_EXIT_REGISTERED: "ثبت خروج دستی هنگام قطعی",
+  MANAGER_RECORDED_PAST_EXIT: "ثبت خروج انجام‌شده توسط مدیر",
   RETURNED_TO_GATE_WAITING: "بازگشت به انتظار",
   RESERVATION_RELEASED_FOR_DEPARTURE: "آزادسازی رزرو هنگام خروج",
   CLOSED_WITHOUT_LOADING: "خروج بدون بارگیری",

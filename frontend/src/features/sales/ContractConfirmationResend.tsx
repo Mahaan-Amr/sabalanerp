@@ -50,14 +50,34 @@ export function ContractConfirmationResend({ contractId, onClose, onSent }: {
       }));
     } finally { setPending(false); }
   };
-  return <ErpSheet open={!!contractId} onClose={onClose} title="ارسال دوباره کد تأیید" presentation="modal" pending={pending}
-    footer={<ErpButton label="ارسال کد تأیید" tone="primary" disabled={loading || pending || !phone} onClick={() => void send()} />}>
-    {loading ? <ErpLoading /> : phones.length > 1 ?
-      <ErpField label="شماره گیرنده" required><ErpAdaptiveSelect label="شماره گیرنده" value={phone} disabled={pending} onValueChange={setPhone}>
-        {phones.map(number => <option key={number} value={number}>{number}</option>)}
-      </ErpAdaptiveSelect></ErpField> : <ErpFieldView label="شماره گیرنده" value={phone || 'موبایل فعال و معتبر ثبت نشده است'} />}
-    {previousPhone && phone && previousPhone !== phone && <ErpInlineState kind="stale" title="گیرنده تغییر کرده است؛ پس از ارسال موفق، کد و لینک قبلی بی‌اعتبار می‌شوند." />}
-    {error && <ErpInlineState kind="error" title={error} />}
-    {!loading && <ErpButton label="دریافت دوباره شماره‌ها" variant="ghost" disabled={pending} onClick={() => contractId && void load(contractId)} />}
+  return <ErpSheet
+    open={!!contractId}
+    onClose={onClose}
+    title="ارسال دوباره کد تأیید"
+    presentation="modal"
+    appearance="form"
+    pending={pending}
+    footer={
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ErpButton label="ارسال کد تأیید" tone="primary" variant="solid" disabled={loading || pending || !phone} onClick={() => void send()} />
+        <ErpButton label="دریافت دوباره شماره‌ها" tone="neutral" variant="outline" disabled={loading || pending} onClick={() => contractId && void load(contractId)} />
+      </div>
+    }
+  >
+    <div className="space-y-3">
+      {loading ? <ErpLoading /> : phones.length > 1 ? (
+        <ErpField label="شماره گیرنده" required>
+          <ErpAdaptiveSelect label="شماره گیرنده" value={phone} disabled={pending} onValueChange={setPhone}>
+            {phones.map(number => <option key={number} value={number}>{number}</option>)}
+          </ErpAdaptiveSelect>
+        </ErpField>
+      ) : phone ? (
+        <ErpFieldView appearance="row" label="شماره گیرنده" value={<bdi dir="ltr">{phone}</bdi>} />
+      ) : !error && (
+        <ErpInlineState kind="empty" title="موبایل فعال و معتبر ثبت نشده است" />
+      )}
+      {previousPhone && phone && previousPhone !== phone && <ErpInlineState kind="stale" title="پس از ارسال موفق به شمارهٔ جدید، کد و لینک قبلی بی‌اعتبار می‌شوند." />}
+      {error && <ErpInlineState kind="error" title={error} />}
+    </div>
   </ErpSheet>;
 }

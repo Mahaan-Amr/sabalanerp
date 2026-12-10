@@ -17,7 +17,7 @@ test('contracts list keeps search, action menus and Persian RTL usable across th
   const searchBox = await search.boundingBox();
   const status = page.getByRole('combobox', { name: 'وضعیت', exact: true });
   await expect(status).toHaveCSS('font-size', '13px');
-  await expect(page.getByRole('columnheader', { name: 'آدرس پروژه', exact: true })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'نام پروژه', exact: true })).toBeVisible();
   const statusBox = await status.boundingBox();
   await expect(page.getByRole('link', { name: 'ایجاد قرارداد', exact: true })).toHaveClass(/sds-glass-action/);
   const primarySurface = page.getByRole('link', { name: 'ایجاد قرارداد', exact: true }).locator('.sds-glass-action-surface');
@@ -64,7 +64,7 @@ test('contracts list keeps search, action menus and Persian RTL usable across th
   await setViewportAndZoom(page, { width: 390, height: 1000 });
   await assertNoHorizontalOverflow(page);
   await expect(search).toBeVisible();
-  await expect(page.getByText('آدرس پروژه', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('نام پروژه', { exact: true }).filter({ visible: true }).first()).toBeVisible();
   const mobileMore = page.getByRole('button', { name: 'سایر عملیات', exact: true }).filter({ visible: true }).first();
   await mobileMore.scrollIntoViewIfNeeded();
   await mobileMore.click();

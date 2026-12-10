@@ -228,6 +228,10 @@
   gap: var(--sds-space-2);
 }
 
+.sds-landing-header[data-actions-only] {
+  padding-block-end: var(--sds-space-4);
+}
+
 .sds-landing-toolbar .sds-action {
   border-color: var(--sds-landing-border);
   background: var(--sds-glass-control);
@@ -319,6 +323,11 @@
 
 .sds-glass-workflow .sds-neumorphic-interactive:focus-visible {
   box-shadow: var(--sds-shadow-focus);
+}
+
+.sds-workflow-stage-picker [role="combobox"] {
+  padding-block: var(--sds-space-3);
+  padding-inline: var(--sds-space-4) calc(var(--sds-space-8) + var(--sds-space-2));
 }
 
 .sds-workflow-step-rail {
@@ -483,7 +492,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sds-space-2);
-  transition: transform 320ms linear(0, .35 14%, .88 39%, 1.032 63%, 1);
+  transition: transform 320ms var(--sds-ease-standard);
+  transition-timing-function: linear(0, .35 14%, .88 39%, 1.032 63%, 1);
 }
 .sds-glass-action:active .sds-glass-action-content { transform: scale(.96); }
 
@@ -893,6 +903,91 @@
   box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
 }
 
+.sds-dashboard-topbar.sds-dashboard-topbar-page {
+  background: linear-gradient(110deg, transparent 42%, var(--sds-accent-soft)), var(--sds-surface-raised);
+}
+
+.sds-dashboard-topbar-page-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--sds-space-1) var(--sds-space-2);
+  align-items: center;
+  inline-size: 100%;
+}
+
+.sds-dashboard-topbar-brand-slot {
+  grid-area: 1 / 1;
+}
+
+.sds-dashboard-topbar-workspace {
+  grid-area: 1 / 2;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sds-accent);
+  font-size: .875rem;
+  font-weight: 700;
+}
+
+.sds-dashboard-topbar-title-row {
+  grid-area: 2 / 1 / 3 / -1;
+  min-inline-size: 0;
+}
+
+.sds-dashboard-topbar-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--sds-space-2);
+}
+
+.sds-dashboard-topbar-heading > button {
+  flex-shrink: 0;
+}
+
+.sds-dashboard-topbar-page-title {
+  min-inline-size: 0;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+[data-dashboard-page-heading]:not(:empty) + .sds-dashboard-topbar-fallback {
+  display: none;
+}
+
+.sds-dashboard-topbar-tools {
+  grid-area: 1 / 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sds-space-1);
+  max-inline-size: min(65vi, calc(100vi - 8rem));
+}
+
+.sds-dashboard-topbar-tools[data-sales-progress] {
+  min-block-size: 3.5rem;
+}
+
+@media (min-width: 480px) {
+  .sds-dashboard-topbar-tools[data-sales-progress] {
+    min-block-size: 4.875rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .sds-dashboard-topbar-page-grid {
+    grid-template-rows: auto auto;
+    column-gap: var(--sds-space-4);
+    row-gap: 0;
+  }
+
+  .sds-dashboard-topbar-title-row {
+    grid-area: 2 / 2 / 3 / -1;
+  }
+}
+
 .dashboard-workspace-detail:where(:not([data-erp-material="glass"] *)) .sds-workspace > .sds-card,
 .dashboard-workspace-detail:where(:not([data-erp-material="glass"] *)) .sds-workspace .sds-card {
   border-color: var(--sds-border-subtle);
@@ -943,28 +1038,63 @@
     overflow: hidden;
     border: 0;
     border-radius: 0;
-    background: var(--sds-surface-canvas);
+    background: transparent;
     box-shadow: none;
-    transition: opacity var(--sds-motion-standard) var(--sds-ease-standard);
   }
 
-  @media (prefers-reduced-transparency: no-preference) {
-    .sds-dashboard-sidebar {
-      background: color-mix(in srgb, var(--sds-surface-canvas) 72%, transparent);
-    }
+  .sds-dashboard-drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--sds-surface-canvas);
+    pointer-events: none;
+  }
 
-    .dashboard-shell:has([data-dashboard-sidebar][data-drawer-open]) > [data-dashboard-content] {
-      filter: blur(20px) saturate(.85);
-      transition-duration: var(--sds-motion-standard);
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .sds-dashboard-drawer-backdrop {
+      background: color-mix(in srgb, var(--sds-surface-canvas) 80%, transparent);
+      -webkit-backdrop-filter: blur(12px) saturate(.85);
+      backdrop-filter: blur(12px) saturate(.85);
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .sds-dashboard-drawer-backdrop {
+      background: var(--sds-surface-canvas);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
   }
 
   .sds-dashboard-sidebar:not([data-drawer-open]) {
     visibility: hidden;
-    opacity: 0;
     pointer-events: none;
-    transition: opacity var(--sds-motion-standard) var(--sds-ease-standard),
-      visibility 0s var(--sds-motion-standard);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sds-dashboard-sidebar:not([data-drawer-open]) {
+      transition: visibility 0s var(--sds-motion-standard);
+    }
+
+    .sds-dashboard-drawer-backdrop {
+      transition: opacity var(--sds-motion-standard) var(--sds-ease-standard);
+    }
+
+    .sds-dashboard-sidebar-frame {
+      transition: transform var(--sds-motion-standard) var(--sds-ease-standard),
+        opacity var(--sds-motion-standard) var(--sds-ease-standard);
+    }
+
+    .sds-dashboard-sidebar:not([data-drawer-open]) :is(.sds-dashboard-sidebar-frame, .sds-dashboard-drawer-backdrop) {
+      opacity: 0;
+    }
+
+    .sds-dashboard-sidebar:not([data-drawer-open]) .sds-dashboard-sidebar-frame {
+      transform: translate3d(var(--sds-space-4), 0, 0);
+    }
+
+    .sds-dashboard-sidebar[data-drawer-open] .sds-dashboard-sidebar-frame {
+      transform: translate3d(0, 0, 0);
+    }
   }
 
   .sds-dashboard-sidebar :is(.sds-dashboard-sidebar-frame, .sds-dashboard-rail) {
@@ -997,10 +1127,6 @@
   .sds-dashboard-sidebar .sds-dashboard-rail > [data-sidebar-section] {
     padding-inline: var(--sds-space-4);
     border-block-width: 0;
-  }
-
-  .sds-dashboard-sidebar-header > span {
-    font-size: 1.125rem;
   }
 
   .sds-dashboard-sidebar-account {
@@ -1057,6 +1183,16 @@
     margin-inline-end: auto;
   }
 
+  .sds-dashboard-sidebar-primary:empty {
+    display: none;
+  }
+
+  @media (max-width: 360px) {
+    .sds-dashboard-sidebar-primary {
+      flex-basis: 100%;
+    }
+  }
+
   .sds-dashboard-sidebar-footer .sds-dashboard-footer-action {
     flex: 0 0 2.75rem;
     width: 2.75rem;
@@ -1086,6 +1222,15 @@
     border-radius: 0;
     background: transparent;
     box-shadow: none;
+  }
+
+  .sds-dashboard-rail:not(.sds-dashboard-rail-collapsed) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--sds-surface-panel) 65%, var(--sds-surface-canvas));
+  }
+
+  .sds-dashboard-sidebar .sds-dashboard-rail > [data-sidebar-section] {
+    border-block-width: 0;
   }
 
   .sds-dashboard-sidebar .sds-dashboard-nav-row {
@@ -1169,7 +1314,6 @@
 
   .sds-dashboard-sidebar .sds-dashboard-submenu-body {
     margin-inline-start: var(--sds-space-2);
-    border-inline-start: 1px solid var(--sds-border-subtle);
   }
 
   .dashboard-shell .sds-dashboard-sidebar .sds-action.sds-dashboard-sidebar-toggle {
@@ -1894,9 +2038,10 @@
 }
 
 .sds-account-menu {
+  position: fixed;
   width: min(15rem, calc(100vw - 1.5rem));
-  max-height: calc(100dvh - 5rem);
   overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--sds-border-default);
   border-radius: var(--sds-radius-card);
   padding: var(--sds-space-1);
@@ -1905,16 +2050,29 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .sds-account-menu {
-    transform-origin: left top;
+    transform-origin: left bottom;
     animation: sds-dropdown-enter var(--sds-motion-standard) var(--sds-ease-standard);
   }
 }
 
 .sds-account-menu-identity {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sds-space-2);
   padding: var(--sds-space-2) var(--sds-space-3);
   overflow-wrap: anywhere;
   color: var(--sds-text-primary);
   font-size: .875rem;
+}
+
+.sds-account-menu .sds-account-menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--sds-control-height);
+  min-block-size: var(--sds-control-height);
+  padding: 0;
 }
 
 .sds-account-menu-group {
@@ -1946,7 +2104,14 @@
   font-size: .875rem;
 }
 
-.sds-account-menu .sds-account-menu-item:is(:hover, :focus-visible) {
+.sds-account-menu :is(.sds-account-menu-item, .sds-account-menu-badge).sds-action {
+  border-color: transparent;
+  border-radius: var(--sds-radius-control);
+  background: transparent;
+  box-shadow: none;
+}
+
+.sds-account-menu :is(.sds-account-menu-item, .sds-account-menu-badge):is(:hover, :focus-visible) {
   background: var(--sds-accent-soft);
 }
 

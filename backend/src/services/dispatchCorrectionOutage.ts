@@ -1,3 +1,4 @@
+import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
 import { exactQuantityText } from './exactQuantity';
 import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
@@ -165,7 +166,9 @@ export const createDispatchCorrection = (prisma: PrismaClient, input: { waybillI
   const ordinaryRevisionLines = waybill.candidate.allocationRevision.lines.map(ordinaryAllocationLine);
   validDate(input.effectiveAt, 'effectiveAt');
   if (input.effectiveAt > new Date()) throw new DispatchRecoveryValidationError('Correction effectiveAt cannot be in the future.');
-  if (waybill.status !== AccountingDispatchWaybillStatus.EXIT_RECORDED || (!waybill.physicalExit && !waybill.manualOutageExit)) {
+  const hasRecordedDeparture = waybill.physicalExit?.method === MANAGER_RECORDED_PAST_EXIT_SOURCE ||
+    (waybill.status === AccountingDispatchWaybillStatus.EXIT_RECORDED && (waybill.physicalExit || waybill.manualOutageExit));
+  if (!hasRecordedDeparture) {
     throw new DispatchRecoveryConflictError('Only a physically exited or registered outage waybill can be corrected.');
   }
   const dispatchOccurredAt = waybill.physicalExit?.occurredAt || waybill.manualOutageExit?.actualOccurredAt;

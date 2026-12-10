@@ -28,6 +28,7 @@ import {
 import {
   ErpBadge,
   ErpButton,
+  ErpPageHeading,
   ErpEmptyState,
   ErpInlineState,
   ErpLoading,
@@ -199,7 +200,7 @@ export default function DashboardPage() {
   return (
     <main dir="rtl" lang="fa" className="sds-workspace sds-neumorphic-scope mx-auto w-full max-w-7xl space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-black tracking-tight text-[var(--sds-text-primary)] sm:text-3xl">داشبورد اصلی</h1>
+        <ErpPageHeading className="text-2xl font-black tracking-tight text-[var(--sds-text-primary)] sm:text-3xl">داشبورد اصلی</ErpPageHeading>
         <ErpButton
           label={loading ? 'در حال به‌روزرسانی' : 'به‌روزرسانی'}
           icon={FaSync}

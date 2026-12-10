@@ -1,3 +1,4 @@
+import { managerialLoadingReason } from '../services/managerialLoadingAuthority';
 import { reportAccountingRequestFailure } from '../middleware/accountingRequestObserver';
 import { prisma } from '../lib/prisma';
 import { runtimeHttpRequests } from '../services/httpRequestLifecycle';
@@ -257,11 +258,13 @@ router.post('/sessions/:sessionId/otp/verify', accountingManage, async (req: Aut
   catch (error) { return handle(res, error); }
 });
 router.post('/authorizations/:authorizationId/revoke', accountingManage, async (req: AuthRequest, res) => {
-  try { return res.json({ success: true, data: await service().revokeAuthorization({ authorizationId: req.params.authorizationId, actorId: req.user!.id, reason: req.body.reason }) }); }
+  try { return res.json({ success: true, data: await service().revokeAuthorization({ authorizationId: req.params.authorizationId, actorId: req.user!.id,
+    reason: managerialLoadingReason(req.user!.role, req.body.reason, 'لغو مجوز خروج') || '' }) }); }
   catch (error) { return handle(res, error); }
 });
 router.post('/guard/authorizations/:authorizationId/revoke', guardApprove, async (req: AuthRequest, res) => {
-  try { return res.json({ success: true, data: await service().revokeAuthorization({ authorizationId: req.params.authorizationId, actorId: req.user!.id, reason: req.body.reason }) }); }
+  try { return res.json({ success: true, data: await service().revokeAuthorization({ authorizationId: req.params.authorizationId, actorId: req.user!.id,
+    reason: managerialLoadingReason(req.user!.role, req.body.reason, 'لغو مجوز خروج') || '' }) }); }
   catch (error) { return handle(res, error); }
 });
 router.get('/sessions/:sessionId/evidence', (req: AuthRequest, res, next) => {

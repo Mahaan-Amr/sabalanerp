@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import api from '@/lib/api';
 import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
-type Case = { personnelId: string; name: string; date: string; evidenceHash: string; issueLabels: string[]; requiredMinutes: number | null; canConfirm: boolean };
+type Case = { personnelId: string; name: string; date: string; evidenceHash: string; issueLabels: string[]; requiredMinutes: number | null; canConfirm: boolean; handoverRequired?: boolean };
 type Assignee = { userId: string; user: { firstName: string; lastName: string } };
 export default function AttendanceAbsenceCases({ assignees, onChange }: { assignees: Assignee[]; onChange?: () => void | Promise<void> }) {
   const [rows, setRows] = useState<Case[]>([]), [selected, setSelected] = useState<Case | null>(null), [reason, setReason] = useState(''), [absent, setAbsent] = useState(false), [noAuthorization, setNoAuthorization] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -15,7 +15,7 @@ export default function AttendanceAbsenceCases({ assignees, onChange }: { assign
   const load = useCallback(async () => {
     try {
       const { data } = await api.get('/attendance-device/absence-cases');
-      setRows(data.data);
+      setRows((data.data as Case[]).filter(row => row.handoverRequired !== false));
       setHandoverRequired(data.handoverRequired === true);
     } catch (error) {
       setHandoverRequired(false);

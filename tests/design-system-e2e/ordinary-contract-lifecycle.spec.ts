@@ -70,7 +70,7 @@ for (const width of [1280, 390]) {
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'تمدید مهلت', exact: true })).toHaveCount(0);
     await expect(page.getByText('یادداشت', { exact: true }).first()).toBeVisible();
-    await page.getByRole('button', { name: 'تایید', exact: true }).click();
+    await page.locator('main.sds-workspace > header').getByRole('button', { name: 'تأیید قرارداد', exact: true }).click();
     await expect(page.getByText('پیش‌نویس', { exact: true }).first()).toBeVisible();
     expect(attempts).toBe(2);
   });

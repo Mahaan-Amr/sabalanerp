@@ -19,7 +19,7 @@ export function PurchaseStart({access, initialContract=null, initialSeed=null, o
   const selected=contracts.find(c=>c.id===contractId);
   const setLine=(key:string,patch:Partial<Line>)=>setLines(current=>current.map(line=>line.key===key?{...line,...patch}:line));
   const chooseContract=(id:string)=>{chosenContract.current=contracts.find(c=>c.id===id)||null;setContractId(id);setLines([]);};
-  return <ErpPage title="استعلام جدید" description="اقلام را انتخاب کنید و قیمت تأمین‌کنندگان را کنار هم ببینید." actions={[{label:'بازگشت',variant:'outline',disabled:locked,onClick:onBack}]}>
+  return <ErpPage title="استعلام جدید" description="اقلام را انتخاب کنید و قیمت تأمین‌کنندگان را کنار هم ببینید." onBack={onBack} backDisabled={locked}>
     {initialSeed&&<ErpInlineState kind="permission" title={`استعلام جدید از اقلام «${purchaseText(initialSeed.sourceTitle)}»؛ قیمت‌ها و پیشنهادهای قبلی منتقل نمی‌شوند.${initialSeed.items.length?'':' کالا را از کاتالوگ انتخاب کنید.'}`}/>}
     {(error||command.error)&&<ErpInlineState kind="error" title={error||command.error}/>}
     {command.uncertain&&<ErpInlineState kind="stale" title="نتیجه ثبت هنوز مشخص نیست؛ فقط همین ثبت را پیگیری کنید." action={{label:'بررسی نتیجه',onClick:command.recover}}/>}

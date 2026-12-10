@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
 import { selectLoadingTransport, retirePersonalLoadingDraft } from '../services/personalLoadingPickup';
 import { latestLoadingCancellationRequest, readLoadingCancellationDocuments, requestLoadingCancellation } from '../services/crossWorkspaceDutyAdapters/loadingCancellationDutyAdapter';
@@ -26,6 +27,7 @@ import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '
 import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from '../services/logisticsContractRow';
 import { readShipmentQuantityProjection } from '../services/shipmentQuantityProjectionStore';
+import { PhysicalGateExitConflictError, PhysicalGateExitService, PhysicalGateExitValidationError } from '../services/physicalGateExit';
 
 import { logisticsStoneReturnsRouter } from './stoneReturns';
 import projectReturnVisitsRouter from './projectReturnVisits';
@@ -46,6 +48,11 @@ const EDITABLE_STATUS = 'DRAFT';
 const FINALIZED_STATUS = 'FINALIZED';
 const CANCELLED_STATUS = 'CANCELLED';
 
+function loadingListDriver(turn: { admissionSnapshot: Prisma.JsonValue }) {
+  const { driver } = (turn.admissionSnapshot ?? {}) as { driver?: { firstName?: string; lastName?: string } };
+  return { admissionSnapshot: { driver: { firstName: driver?.firstName, lastName: driver?.lastName } } };
+}
+
 function finalizationPrerequisite(
   loading: Pick<Prisma.LogisticsLoadingGetPayload<object>, 'sourceKind' | 'status'>,
   canonicalDraftCount: number,
@@ -56,18 +63,76 @@ function finalizationPrerequisite(
 
 router.use(protect);
 
-const canEdit = requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.EDIT);
-const canView = requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.VIEW);
+const withinManagerialLoading = (permission: express.RequestHandler): express.RequestHandler => (req: any, res, next) => {
+  if (/^\/loadings(?:\/|$)/.test(req.path) && hasManagerialLoadingAuthority(req.user?.role)) {
+    req.workspace = WORKSPACES.LOGISTICS;
+    req.workspacePermission = WORKSPACE_PERMISSIONS.ADMIN;
+    req.featurePermission = FEATURE_PERMISSIONS.ADMIN;
+    return next();
+  }
+  return permission(req, res, next);
+};
+const canEdit = withinManagerialLoading(requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.EDIT));
+const canView = withinManagerialLoading(requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.VIEW));
 const canViewDashboard = requireFeatureAccess(FEATURES.LOGISTICS_DASHBOARD_VIEW, FEATURE_PERMISSIONS.VIEW);
-const canViewLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_VIEW, FEATURE_PERMISSIONS.VIEW);
+const canViewLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_VIEW, FEATURE_PERMISSIONS.VIEW));
 router.use(createSalesInvoiceRouter({ db: prisma, workspace: 'logistics', view: [canView, canViewLoadings] }));
-const canCreateLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CREATE, FEATURE_PERMISSIONS.EDIT);
-const canEditLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_EDIT, FEATURE_PERMISSIONS.EDIT);
-const canFinalizeLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_FINALIZE, FEATURE_PERMISSIONS.EDIT);
-const canCancelLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CANCEL, FEATURE_PERMISSIONS.EDIT);
-const canCreateCorrections = requireFeatureAccess(FEATURES.LOGISTICS_CORRECTIONS_CREATE, FEATURE_PERMISSIONS.EDIT);
+const canCreateLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CREATE, FEATURE_PERMISSIONS.EDIT));
+const canEditLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_EDIT, FEATURE_PERMISSIONS.EDIT));
+const canFinalizeLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_FINALIZE, FEATURE_PERMISSIONS.EDIT));
+const canCancelLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CANCEL, FEATURE_PERMISSIONS.EDIT));
+const canCreateCorrections = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_CORRECTIONS_CREATE, FEATURE_PERMISSIONS.EDIT));
 const canViewDrivers = requireFeatureAccess(FEATURES.LOGISTICS_DRIVERS_VIEW, FEATURE_PERMISSIONS.VIEW);
-const canManageDrivers = requireNarrowFeatureAccess(FEATURES.LOGISTICS_DRIVERS_MANAGE, FEATURE_PERMISSIONS.EDIT);
+const canManageDrivers = withinManagerialLoading(requireNarrowFeatureAccess(FEATURES.LOGISTICS_DRIVERS_MANAGE, FEATURE_PERMISSIONS.EDIT));
+const physicalExit = new PhysicalGateExitService(prisma);
+
+const managerPastExitError = (res: Response, error: unknown) => {
+  if (error instanceof PhysicalGateExitValidationError) return res.status(400).json({ success: false, error: error.message });
+  if (error instanceof PilotSafetyPauseError) return res.status(409).json({ success: false, error: 'ثبت خروج در توقف عملیاتی ارسال در دسترس نیست.' });
+  if (error instanceof PhysicalGateExitConflictError || (error instanceof Prisma.PrismaClientKnownRequestError &&
+    ['P2034', 'P2002'].includes(error.code))) {
+    return res.status(409).json({ success: false, error: error instanceof PhysicalGateExitConflictError
+      ? error.message : 'وضعیت بارگیری تغییر کرده است. اطلاعات را به‌روز کنید.' });
+  }
+  console.error('Manager past exit error:', error);
+  return res.status(500).json({ success: false, error: 'ثبت یا بررسی خروج انجام‌شده ممکن نشد.' });
+};
+
+router.get('/loadings/:id/past-exit', async (req: any, res: Response) => {
+  if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
+  try {
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: await physicalExit.listPastExitWaybills(req.params.id) });
+  } catch (error) { return managerPastExitError(res, error); }
+});
+
+router.get('/loadings/:id/current-exit-authorizations', async (req: any, res: Response) => {
+  if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
+  try {
+    const records = await physicalExit.listCurrentlyAuthorized(req.params.id);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: records.map(item => ({ id: item.id, dispatchNumber: item.dispatchNumber })) });
+  } catch (error) { return managerPastExitError(res, error); }
+});
+
+router.post('/loadings/:id/past-exit', async (req: any, res: Response) => {
+  if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
+  const { waybillId, occurredAt, explanation, notifyBuyer } = req.body ?? {};
+  if (typeof waybillId !== 'string' || !waybillId.trim() || typeof occurredAt !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(occurredAt) ||
+      typeof notifyBuyer !== 'boolean' || (explanation !== undefined && (typeof explanation !== 'string' || explanation.length > 2000))) {
+    return res.status(400).json({ success: false, error: 'بارنامه، زمان خروج یا تنظیم پیامک نامعتبر است.' });
+  }
+  const departure = new Date(occurredAt);
+  if (!Number.isFinite(departure.getTime()) || departure.toISOString() !== occurredAt.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z')) {
+    return res.status(400).json({ success: false, error: 'زمان واقعی خروج نامعتبر است.' });
+  }
+  try {
+    const data = await physicalExit.recordPastExit({ loadingId: req.params.id, waybillId, occurredAt: departure,
+      explanation, notifyBuyer, actorId: req.user.id, actorRole: req.user.role });
+    return res.status(201).json({ success: true, data: { id: data.id, occurredAt: data.occurredAt, recordedAt: data.recordedAt } });
+  } catch (error) { return managerPastExitError(res, error); }
+});
 
 router.put('/loadings/:id/transport', canEdit, canEditLoadings, canManageDrivers, async (req: any, res: Response) => {
   try {
@@ -749,7 +814,8 @@ const loadLoading = async (id: string) => {
       },
       canonicalAllocationDrafts: { include: { queueTurn: true, lines: true }, orderBy: { createdAt: 'asc' } },
       canonicalAllocationRevisions: {
-        include: { queueTurn: true, lines: true, candidate: { include: { workItem: true, waybills: true } } },
+        include: { queueTurn: true, lines: true, physicalExit: { select: { id: true, method: true, occurredAt: true } },
+          candidate: { include: { workItem: true, waybills: true } } },
         orderBy: { finalizedAt: 'asc' }
       },
       driverRequests: {
@@ -1119,6 +1185,11 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         lines: true,
         corrections: true,
         driverAssignments: { include: { vehiclePair: true, queueTurn: true } },
+        guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
+        canonicalAllocationRevisions: {
+          select: { queueTurnId: true, revisionNumber: true, queueTurn: { select: { admissionSnapshot: true } } },
+          orderBy: { finalizedAt: 'asc' },
+        },
         _count: { select: { canonicalAllocationDrafts: true } }
       },
       orderBy: { updatedAt: 'desc' },
@@ -1142,6 +1213,10 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         lineCount: loading.lines.length,
         correctionCount: loading.corrections.length,
         driverSnapshot: loading.driverSnapshot,
+        guardQueueTurns: loading.guardQueueTurns.map(loadingListDriver),
+        canonicalAllocationRevisions: loading.canonicalAllocationRevisions.map(revision => ({
+          queueTurnId: revision.queueTurnId, revisionNumber: revision.revisionNumber, queueTurn: loadingListDriver(revision.queueTurn),
+        })),
         drivers: loading.driverAssignments.map((assignment) => ({
           id: assignment.id,
           queueTurnId: assignment.queueTurnId,
@@ -1389,7 +1464,8 @@ router.post('/loadings/:id/cancellation-request', canEdit, canCancelLoadings, [
 });
 
 router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
-  body('reason').isString().trim().isLength({ min: 1, max: 2000 }).withMessage('دلیل لغو باید بین ۱ تا ۲۰۰۰ نویسه باشد.'),
+  body('reason').if((value, { req }) => !hasManagerialLoadingAuthority(req.user?.role) || value !== undefined)
+    .isString().trim().isLength({ max: 2000 }).withMessage('توضیح لغو باید حداکثر ۲۰۰۰ نویسه باشد.'),
   body('expectedDocumentIds').optional().isArray(),
   body('expectedDocumentIds.*').isString().notEmpty()
 ], async (req: any, res: Response) => {
@@ -1401,7 +1477,8 @@ router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
       include: { _count: { select: { canonicalAllocationRevisions: true } } },
     });
     if (!loading) return res.status(404).json({ success: false, error: 'Loading not found' });
-    const reason = String(req.body.reason || '').trim();
+    const reason = String(req.body.reason || '').trim() ||
+      (hasManagerialLoadingAuthority(req.user.role) ? 'لغو بارگیری با اختیار مدیریتی' : '');
     if (!reason) return res.status(400).json({ success: false, error: 'دلیل لغو لازم است.' });
     if (loading.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
       loadingId: loading.id, actorId: req.user.id, action: 'CANCEL_DRAFT', reason, correlationId: req.get('X-Correlation-Id') || randomUUID(),

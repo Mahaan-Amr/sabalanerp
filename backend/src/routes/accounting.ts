@@ -24,6 +24,7 @@ import { lockPartnerOperationsControl } from '../services/partnerSales/authoriza
 import { markCustomerAcceptance, isOrdinaryCommercialFlow, commercialDeadlinePassed, lockOrdinaryContract } from '../services/ordinaryContractLifecycle';
 import { ordinaryFinancialActionsAllowed, OrdinaryAccountingCommercialError } from '../services/ordinaryAccountingCommercialGate';
 import express, { Request, Response } from 'express';
+import { hasManagerialLoadingAuthority, managerialLoadingReason } from '../services/managerialLoadingAuthority';
 import path from 'path';
 import { body, validationResult } from 'express-validator';
 import { protect, AuthRequest } from '../middleware/auth';
@@ -297,9 +298,21 @@ const accountingCorrectionsView = [
 ];
 const accountingAuditView = accountingFeatureView(FEATURES.ACCOUNTING_AUDIT_VIEW);
 
+const dispatchWorkspace = (permission: 'view' | 'edit'): express.RequestHandler => {
+  const normal = requireWorkspaceAccess(WORKSPACES.ACCOUNTING, permission);
+  return (request, res, next) => {
+    const req = request as WorkspaceRequest;
+    if (hasManagerialLoadingAuthority(req.user?.role)) {
+      req.workspace = WORKSPACES.ACCOUNTING;
+      req.workspacePermission = WORKSPACE_PERMISSIONS.ADMIN;
+      return next();
+    }
+    return normal(req, res, next);
+  };
+};
 const accountingDispatchView = [
   protect,
-  requireWorkspaceAccess(WORKSPACES.ACCOUNTING, WORKSPACE_PERMISSIONS.VIEW),
+  dispatchWorkspace('view'),
   requireNarrowFeatureAccess(FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_VIEW, FEATURE_PERMISSIONS.VIEW),
 ];
 
@@ -312,7 +325,7 @@ const accountingRecoveryEvidenceView = [
 
 const accountingDispatchEdit = [
   protect,
-  requireWorkspaceAccess(WORKSPACES.ACCOUNTING, WORKSPACE_PERMISSIONS.EDIT),
+  dispatchWorkspace('edit'),
   requireNarrowFeatureAccess(FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE, FEATURE_PERMISSIONS.EDIT),
 ];
 
@@ -333,6 +346,12 @@ const accountingCorrectionsEdit = [
   protect,
   requireWorkspaceAccess(WORKSPACES.ACCOUNTING, WORKSPACE_PERMISSIONS.EDIT),
   requireFeatureAccess(FEATURES.ACCOUNTING_CORRECTIONS_MANAGE, FEATURE_PERMISSIONS.EDIT),
+];
+const shippingCorrectionsEdit = [
+  protect,
+  dispatchWorkspace('edit'),
+  ((req: WorkspaceRequest, res, next) => hasManagerialLoadingAuthority(req.user?.role)
+    ? next() : requireFeatureAccess(FEATURES.ACCOUNTING_CORRECTIONS_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next)) as express.RequestHandler,
 ];
 
 const dispatchAuthority = (req: WorkspaceRequest & FeatureRequest) => ({ actorRole: req.user!.role,
@@ -370,7 +389,8 @@ router.post('/dispatch-waybills/:waybillId/reconstruct-legacy', accountingDispat
       select: { candidate: { select: { allocationRevision: { select: { loadingId: true } } } } } });
     if (!waybill) throw new LegacyWaybillReconstructionError('بارنامه پیدا نشد.');
     await createSalesInvoiceService(prisma).list({ actorId: req.user!.id, workspace: 'accounting' }, waybill.candidate.allocationRevision.loadingId);
-    const result = await reconstructLegacyWaybill(prisma, { waybillId: req.params.waybillId, actorId: req.user!.id, reason: req.body.reason });
+    const result = await reconstructLegacyWaybill(prisma, { waybillId: req.params.waybillId, actorId: req.user!.id,
+      reason: managerialLoadingReason(req.user!.role, req.body.reason, 'بازسازی بارنامه') || '' });
     return res.json({ success: true, data: result });
   } catch (error) {
     if (error instanceof LegacyWaybillReconstructionError) return res.status(409).json({ success: false, error: error.message });
@@ -662,15 +682,16 @@ router.get('/dispatch-corrections', accountingDispatchView, async (_req: AuthReq
   catch (error) { return dispatchError(res, error); }
 });
 
-router.post('/dispatch-corrections', accountingCorrectionsEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
+router.post('/dispatch-corrections', shippingCorrectionsEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try { return res.status(201).json({ success: true, data: await createDispatchCorrection(prisma, { waybillId: req.body.waybillId,
-    reason: req.body.reason, effectiveAt: new Date(req.body.effectiveAt), lines: req.body.lines, reversalOfId: req.body.reversalOfId,
+    reason: managerialLoadingReason(req.user!.role, req.body.reason, 'اصلاح سند ارسال') || '',
+    effectiveAt: new Date(req.body.effectiveAt), lines: req.body.lines, reversalOfId: req.body.reversalOfId,
     reattributions: req.body.reattributions,
     actorId: req.user!.id, authority: dispatchAuthority(req) }) }); }
   catch (error) { return dispatchError(res, error); }
 });
 
-router.post('/dispatch-corrections/:id/post', accountingCorrectionsEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
+router.post('/dispatch-corrections/:id/post', shippingCorrectionsEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try { return res.json({ success: true, data: await postDispatchCorrection(prisma, { correctionId: req.params.id,
     actorId: req.user!.id, authority: dispatchAuthority(req),
     idempotencyKey: String(req.get('Idempotency-Key') || req.body.idempotencyKey || ''),
@@ -700,7 +721,7 @@ router.post('/manual-outage-exits', accountingCorrectionsEdit, async (req: Works
   catch (error) { return dispatchError(res, error); }
 });
 
-router.post('/manual-outage-exits/:id/accounting-approval', accountingCorrectionsEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
+router.post('/manual-outage-exits/:id/accounting-approval', shippingCorrectionsEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try { return res.json({ success: true, data: await approveManualOutageExit(prisma, { id: req.params.id, role: 'ACCOUNTING',
     actorId: req.user!.id, authority: dispatchAuthority(req) }) }); }
   catch (error) { return dispatchError(res, error); }
@@ -1155,7 +1176,8 @@ router.post('/dispatch-candidates/:id/decision', accountingDispatchEdit, async (
     if (candidate && await hasOpenSellerDispatchDuty(prisma, candidate.allocationRevision.loadingId))
       return res.status(409).json({ success: false, error: 'ابتدا بارگیری را از صف فروشنده به حسابداری برگردانید.' });
     const data = await decideAccountingDispatchCandidate(prisma, {
-      candidateId: req.params.id, action: req.body.action, reason: req.body.reason,
+      candidateId: req.params.id, action: req.body.action,
+      reason: managerialLoadingReason(req.user!.role, req.body.reason, 'تصمیم درباره درخواست صدور اسناد بارگیری'),
       idempotencyKey: String(req.get('Idempotency-Key') || req.body.idempotencyKey || ''), actorId: req.user!.id,
       effectiveAuthority: { actorRole: req.user!.role, workspace: req.workspace, workspacePermission: req.workspacePermission,
         feature: FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE, featurePermission: req.featurePermission },
@@ -1169,7 +1191,8 @@ router.post('/dispatch-waybills/:id/void', accountingDispatchEdit, async (req: W
     const { expectedInvoiceId } = req.body;
     if (expectedInvoiceId != null && (typeof expectedInvoiceId !== 'string' || !expectedInvoiceId.trim()))
       return res.status(400).json({ success: false, error: 'شناسه فاکتور معتبر نیست.' });
-    const data = await voidAccountingDispatchWaybill(prisma, { waybillId: req.params.id, reason: req.body.reason, expectedInvoiceId,
+    const data = await voidAccountingDispatchWaybill(prisma, { waybillId: req.params.id,
+      reason: managerialLoadingReason(req.user!.role, req.body.reason, 'ابطال سند بارگیری') || '', expectedInvoiceId,
       idempotencyKey: String(req.get('Idempotency-Key') || req.body.idempotencyKey || ''), actorId: req.user!.id,
       effectiveAuthority: { actorRole: req.user!.role, workspace: req.workspace, workspacePermission: req.workspacePermission,
         feature: FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE, featurePermission: req.featurePermission } });
@@ -1182,7 +1205,8 @@ router.post('/dispatch-waybills/:id/void', accountingDispatchEdit, async (req: W
 
 router.post('/dispatch-waybills/:id/replace', accountingDispatchEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try {
-    const data = await replaceAccountingDispatchWaybill(prisma, { waybillId: req.params.id, reason: req.body.reason,
+    const data = await replaceAccountingDispatchWaybill(prisma, { waybillId: req.params.id,
+      reason: managerialLoadingReason(req.user!.role, req.body.reason, 'جایگزینی بارنامه') || '',
       idempotencyKey: String(req.get('Idempotency-Key') || req.body.idempotencyKey || ''), actorId: req.user!.id,
       effectiveAuthority: { actorRole: req.user!.role, workspace: req.workspace, workspacePermission: req.workspacePermission,
         feature: FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE, featurePermission: req.featurePermission } });

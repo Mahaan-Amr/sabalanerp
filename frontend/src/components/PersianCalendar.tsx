@@ -4,7 +4,8 @@ import { ErpAdaptiveSelect, ErpButton, ErpPressable, useErpOverlayPortalContaine
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaCalendarAlt, FaCheck, FaChevronLeft, FaChevronRight, FaTimes } from 'react-icons/fa';
 import moment from 'moment-jalaali';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -87,7 +88,7 @@ export default function PersianCalendarComponent({
   const [position, setPosition] = useState({ top: 0, left: 0, width: 344, maxHeight: 520 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
 
   const monthNames = PersianCalendar.getMonthNames();
   const dayNames = PersianCalendar.getDayNames();
@@ -354,7 +355,7 @@ export default function PersianCalendarComponent({
     <div className={`relative ${className}`}>
       <ErpPressable id={id} ref={triggerRef} type="button" disabled={disabled} onClick={openCalendar} aria-haspopup="dialog" aria-expanded={open} aria-describedby={ariaDescribedBy} aria-invalid={ariaInvalid} className="sds-field flex min-h-12 w-full items-center justify-between gap-3 px-3 text-right">
         <span className="flex min-w-0 items-center gap-2"><FaCalendarAlt className="h-4 w-4 flex-shrink-0 text-[var(--sds-accent)] " /><span className={`truncate ${draftDate ? 'font-semibold sds-text-primary ' : 'sds-text-muted'}`}>{draftDate ? displayValue : placeholder}</span></span>
-        <FaChevronLeft className={`h-3.5 w-3.5 flex-shrink-0 sds-text-muted transition-transform ${open ? '-rotate-90' : ''}`} />
+        <FaChevronLeft className={`h-3.5 w-3.5 flex-shrink-0 sds-text-muted motion-safe:transition-transform ${open ? '-rotate-90' : ''}`} />
       </ErpPressable>
       {typeof document !== 'undefined' && createPortal(<AnimatePresence>{open && panel}</AnimatePresence>, overlayPortalContainer?.current || document.body)}
     </div>

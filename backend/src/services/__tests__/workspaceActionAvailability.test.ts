@@ -26,6 +26,10 @@ const run = async () => {
     const availability = await resolveWorkspaceActionAvailability(emptyClient as never, {
       userId: `${role.toLowerCase()}-without-grants`, role, workspace,
     });
+    if (role === 'MANAGER' && workspace === 'logistics') {
+      assert.ok(Object.values(availability).every(({ visible, enabled, reason }) => visible && enabled && reason === null));
+      continue;
+    }
     assert.ok(Object.values(availability).every(({ visible, enabled, reason }) => (
       !visible && !enabled && typeof reason === 'string' && /مدیر همان فضای کاری/.test(reason)
     )), `${role} must not receive a global bypass in ${workspace}`);

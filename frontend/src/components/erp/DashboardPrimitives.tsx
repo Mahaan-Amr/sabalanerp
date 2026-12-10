@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaArrowLeft, FaBan, FaCheck, FaClock, FaExclamationTriangle, FaPaperclip, FaShieldAlt, FaSyncAlt } from 'react-icons/fa';
 import { useId, type ComponentType } from 'react';
 import type { ErpTone } from './index';
@@ -30,7 +31,7 @@ export interface ErpStatusSummaryItem {
 }
 
 export function ErpStatusSummary({ title, dateLabel, items }: { title: string; dateLabel?: string; items: ErpStatusSummaryItem[] }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const titleId = useId();
   return (
     <motion.section
@@ -168,7 +169,7 @@ export function ErpCurrentShiftPanel({
   refreshFailed,
   onRefresh,
 }: ErpCurrentShiftPanelProps) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const titleId = useId();
   const badge = state === 'ACTIVE' ? 'فعال' : state === 'SCHEDULED_NOT_STARTED' ? 'شروع نشده' : 'بدون شیفت';
   const badgeClass = state === 'ACTIVE'
@@ -265,7 +266,7 @@ export function ErpShiftTimeline({
   onAttachmentOpen?: (entry: ErpShiftTimelineEntry, attachmentIndex: number) => void;
   onVoid?: (entry: ErpShiftTimelineEntry) => void;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="space-y-4">
@@ -350,7 +351,7 @@ export interface ErpQuickAccessItem {
 }
 
 export function ErpQuickAccessGrid({ title, items }: { title: string; items: ErpQuickAccessItem[] }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="space-y-4">

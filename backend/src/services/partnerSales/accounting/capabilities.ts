@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority } from '../../managerialLoadingAuthority';
 import type { Prisma } from '@prisma/client';
 import { getEffectiveUserAccess } from '../../effectiveAccessService';
 import { resolveNarrowFeatureAccess } from '../../narrowFeatureAccess';
@@ -52,6 +53,7 @@ export async function readPartnerPaymentsCapability(tx: PartnerPermissionReadCli
 export async function readPartnerDispatchAccountingCapability(tx: Prisma.TransactionClient, actorId: string) {
   const actor = await tx.user.findUnique({ where: { id: actorId }, select: { role: true, isActive: true } });
   if (!actor?.isActive) return false;
+  if (hasManagerialLoadingAuthority(actor.role)) return true;
   const effective = await getEffectiveUserAccess(tx, { userId: actorId, userRole: actor.role });
   const workspace = effective.workspaces.find(row => row.workspace === 'accounting')?.permission;
   if (!['edit', 'admin'].includes(workspace || '')) return false;
@@ -64,6 +66,7 @@ export async function readPartnerDispatchAccountingCapability(tx: Prisma.Transac
 export async function readPartnerDispatchAccountingViewCapability(tx: Prisma.TransactionClient, actorId: string) {
   const actor = await tx.user.findUnique({ where: { id: actorId }, select: { role: true, isActive: true } });
   if (!actor?.isActive) return false;
+  if (hasManagerialLoadingAuthority(actor.role)) return true;
   const effective = await getEffectiveUserAccess(tx, { userId: actorId, userRole: actor.role });
   const workspace = effective.workspaces.find(row => row.workspace === 'accounting')?.permission;
   if (!['view', 'edit', 'admin'].includes(workspace || '')) return false;

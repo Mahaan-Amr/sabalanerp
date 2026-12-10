@@ -1,9 +1,9 @@
 'use client';
 
-import { useId, type ReactNode } from 'react';
+import { useContext, useId, type ReactNode } from 'react';
 import Link from 'next/link';
 import { FaChevronLeft } from 'react-icons/fa';
-import { ErpButton, ErpInlineState, type ErpAction } from './index';
+import { ErpButton, ErpInlineState, ErpPageHeading, ErpPageHeadingContext, type ErpAction } from './index';
 
 export function ErpWorkspaceLanding({ children, fill = false }: { children: ReactNode; fill?: boolean }) {
   return (
@@ -19,19 +19,20 @@ export function ErpWorkspaceLandingHeader({
   primaryAction,
   secondaryActions = [],
 }: {
-  title: string;
+  title?: string;
   backAction?: ErpAction;
   primaryAction: ErpAction;
   secondaryActions?: ErpAction[];
 }) {
+  const globalHeading = useContext(ErpPageHeadingContext);
   return (
-    <header className="sds-landing-header" data-erp-glass-field>
+    <header className="sds-landing-header" data-actions-only={(!title || !!globalHeading) && !backAction || undefined} data-erp-glass-field>
       {backAction && (
         <div className="sds-landing-toolbar">
           <ErpButton variant="outline" tone="neutral" {...backAction} />
         </div>
       )}
-      <h1 className="sds-landing-title">{title}</h1>
+      {title && <ErpPageHeading className="sds-landing-title">{title}</ErpPageHeading>}
       <div className="sds-landing-actions">
         <ErpButton variant="glass" {...primaryAction} />
         {secondaryActions.map(action => <ErpButton key={action.href ?? action.label} variant="ghost" tone="neutral" {...action} />)}

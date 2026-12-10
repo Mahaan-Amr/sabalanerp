@@ -189,7 +189,7 @@ export default function SecurityDashboardPage() {
   return (
     <ErpWorkspacePage
       className="guard-workspace"
-      title="گارد"
+      title="داشبورد گارد"
       context={PersianCalendar.formatForDisplay(today)}
       primaryAction={{ label: 'به‌روزرسانی', icon: FaRedo, onClick: () => loadDashboard({ refresh: true }), disabled: refreshing, variant: 'soft', tone: 'neutral' }}
     >

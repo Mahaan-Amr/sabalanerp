@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority } from '../managerialLoadingAuthority';
 import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
@@ -153,6 +154,7 @@ async function authorize(
     await tx.$queryRaw`SELECT id FROM users WHERE id=${ctx.actorId} FOR UPDATE`;
     await tx.$queryRaw`SELECT revision FROM effective_authorization_state WHERE id=1 FOR UPDATE`;
   }
+  if (hasManagerialLoadingAuthority(actor.role)) return actor.role;
   const access = await getEffectiveUserAccess(tx, {
     userId: actor.id,
     userRole: actor.role,

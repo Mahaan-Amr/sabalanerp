@@ -24,7 +24,7 @@ import {
   type PartnerTechnicalCatalogPage, type PartnerTechnicalDraft, type PartnerTechnicalOperation, type PartnerTechnicalProduct, type PartnerTechnicalServiceCatalogItem,
   type CustomerPaymentPlan,
 } from '@sabalanerp/partner-sales-contracts';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField, ErpGlassDropdowns, ErpIconButton, ErpInlineState, ErpInput, ErpLoading, ErpNeumorphicCard, ErpNeumorphicWorkflowLayout, ErpPressable, ErpRialInput, ErpSheet, ErpSummaryGrid } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField, ErpGlassDropdowns, ErpIconButton, ErpInlineState, ErpInput, ErpLoading, ErpNeumorphicCard, ErpNeumorphicWorkflowLayout, ErpPageHeading, ErpPressable, ErpRialInput, ErpSheet, ErpSummaryGrid } from '@/components/erp';
 import api from '@/lib/api';
 import { createPartnerTechnicalHttpPorts } from './partnerTechnicalHttpPorts';
 import { createPartnerInquiryHttpPorts } from '../../partner-sales/inquiries/partnerInquiryHttpPorts';
@@ -2005,7 +2005,7 @@ function PartnerCreationRuntimeSession({ ordinary, mode, retainPreparedCase, rea
   if (runtime && mode === 'inquiry') return <div className="min-w-0 space-y-4">{inquiryWorkspace}
     {error && <ErpInlineState kind="error" title={error} />}</div>;
   if (mode === 'inquiry') return <section dir="rtl" className="mx-auto min-w-0 max-w-4xl space-y-5">
-    <h1 className="text-2xl font-bold">استعلام‌های قیمت</h1>
+    <ErpPageHeading className="text-2xl font-bold">استعلام‌های قیمت</ErpPageHeading>
     <ErpInlineState kind="empty" title="استعلام جدید فقط از داخل پرونده شماره‌دار فروش همکار ایجاد می‌شود. برای حفظ مشتری، پروژه، نسخه محصول و تاریخچه قیمت‌گذاری، ابتدا ایجاد قرارداد را شروع کنید."
       action={{ label: 'ایجاد قرارداد فروش همکار', onClick: () => router.push('/dashboard/sales/contracts/create') }} />
     {error && <ErpInlineState kind="error" title={error} />}

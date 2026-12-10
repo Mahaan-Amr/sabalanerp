@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaTimes } from 'react-icons/fa';
 import { useErpComplementWarnings, useErpGlassMaterial } from '@/components/erp/ErpPresentation';
 import {
@@ -322,7 +323,7 @@ export function CentralProductModalShell({
   context?: React.ReactNode;
   closeVariant?: 'ghost' | 'outline';
 }) {
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const complementWarnings = useErpComplementWarnings();
   const glassMaterial = useErpGlassMaterial();
   const configuration = appearance === 'configuration';
@@ -332,9 +333,11 @@ export function CentralProductModalShell({
   const onCloseRef = React.useRef(onClose);
   const onBackRef = React.useRef(onBack);
   const pendingRef = React.useRef(pending);
+  const reducedMotionRef = React.useRef(reducedMotion);
   onCloseRef.current = onClose;
   onBackRef.current = onBack;
   pendingRef.current = pending;
+  reducedMotionRef.current = reducedMotion;
   React.useEffect(() => {
     setPortalTarget(document.body);
   }, []);
@@ -352,7 +355,7 @@ export function CentralProductModalShell({
       const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(focusableSelector);
       focusable?.[0]?.focus();
     };
-    const focusTimer = window.setTimeout(focusFirst, reducedMotion ? 0 : 30);
+    const focusTimer = window.setTimeout(focusFirst, reducedMotionRef.current ? 0 : 30);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !pendingRef.current) {
         event.preventDefault();
@@ -382,7 +385,7 @@ export function CentralProductModalShell({
       document.removeEventListener('keydown', onKeyDown);
       previouslyFocused?.focus();
     };
-  }, [open, reducedMotion, view]);
+  }, [open, view]);
 
   if (!portalTarget) return null;
 

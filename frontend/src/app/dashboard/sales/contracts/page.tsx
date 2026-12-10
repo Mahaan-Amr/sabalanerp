@@ -42,7 +42,8 @@ import { PartnerContractListEntry } from '@/features/partner-sales/cases/Partner
 interface Contract extends ContractLifecyclePresentation {
   id: string;
   contractNumber: string;
-  projectAddress?: string | null;
+  projectName?: string | null;
+  contractData?: { project?: { projectName?: string | null } | null } | null;
   creatorSequenceNumber?: number | null;
   title: string;
   titlePersian: string;
@@ -457,12 +458,12 @@ function OrdinaryContractsPage() {
       ),
     },
     {
-      id: 'projectAddress',
-      header: 'آدرس پروژه',
+      id: 'projectName',
+      header: 'نام پروژه',
       priority: 'secondary',
       cell: (contract) => (
         <span className="block min-w-0 max-w-56 text-sm sds-record-text-secondary [overflow-wrap:anywhere]">
-          {sanitizeUiText(contract.projectAddress, 'ثبت نشده')}
+          {sanitizeUiTextWithCandidates([contract.projectName, contract.contractData?.project?.projectName], 'ثبت نشده')}
         </span>
       ),
     },

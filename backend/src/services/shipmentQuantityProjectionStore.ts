@@ -10,6 +10,7 @@ import {
   projectShipmentQuantities,
   excessShipmentReturnEvidenceFailure,
   isPhysicalDispatchEvidence,
+  MANAGER_RECORDED_PAST_EXIT_SOURCE,
   parseShipmentQuantityToScaledInteger,
   formatShipmentQuantity,
   type ShipmentQuantities,
@@ -136,7 +137,7 @@ const persistedEvidencePayload = (item: ShipmentQuantityEvidence | PartnerPersis
   unit: item.unit, kind: item.kind, quantity: item.quantity, effectiveAt: item.effectiveAt,
   recordedAt: item.recordedAt, sourceType: item.sourceType, sourceId: item.sourceId,
   sourceVersion: item.sourceVersion,
-  metadata: item.kind === 'EXCESS_RETURN_FINALIZED'
+  metadata: item.kind === 'EXCESS_RETURN_FINALIZED' || item.sourceType === MANAGER_RECORDED_PAST_EXIT_SOURCE
     ? Object.fromEntries(Object.entries(item.metadata || {}).sort(([left], [right]) => left.localeCompare(right)))
     : item.metadata || {},
   guardReturnMovementId: item.guardReturnMovementId || null, returnEvidenceId: item.returnEvidenceId || null,
@@ -277,7 +278,9 @@ export const readPhysicalDispatchReturnHolding = async (tx: Prisma.TransactionCl
     || !row.productRowId.trim() || row.productRowId.startsWith('missing:') || !row.unit.trim()
     || row.contractItem?.contractId !== row.contractId || row.contractItem.productRowId !== row.productRowId
     || !isPhysicalDispatchEvidence(row)
-    || row.sourceType !== (row.kind === 'PHYSICAL_EXIT' ? 'GUARD_PHYSICAL_EXIT' : 'MANUAL_OUTAGE_EXIT')
+    || !(row.kind === 'PHYSICAL_EXIT'
+      ? ['GUARD_PHYSICAL_EXIT', MANAGER_RECORDED_PAST_EXIT_SOURCE].includes(row.sourceType)
+      : row.sourceType === 'MANUAL_OUTAGE_EXIT')
     || row.sourceVersion !== 1) {
     throw new ShipmentReturnConflictError('سند ارسال فیزیکی معتبر برای ردیف مرجوعی یافت نشد.');
   }

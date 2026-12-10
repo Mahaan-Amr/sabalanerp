@@ -33,7 +33,7 @@ test('Partner contract header exposes Sales toolbar actions with the preserved S
   }));
   await page.goto('/dashboard/sales/contracts/partner-toolbar-e2e');
   const header = page.locator('main.sds-glass-workflow > header');
-  await expect(header.getByRole('heading', { name: /شماره قرارداد/ })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: /شماره قرارداد/ })).toBeVisible();
   for (const name of ['درخواست اصلاح', 'دانلود PDF', 'پرینت', 'ارسال پیامک تأیید']) {
     await expect(header.getByRole('button', { name, exact: true })).toBeVisible();
   }

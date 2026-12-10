@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 import { createPortal } from "react-dom";
-import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { useRouter, usePathname, useSearchParams, useParams } from "next/navigation";
 import Link from "next/link";
 import {
   FaHome,
@@ -42,6 +42,7 @@ import {
   ErpEmptyState,
   ErpMobileBottomNavigation,
   ErpPage,
+  ErpPageHeadingContext,
   ErpPressable,
   ErpPresentationProvider,
   ErpSheet,
@@ -160,12 +161,14 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const dashboardContentRef = useRef<HTMLDivElement>(null);
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [profileDropdownPosition, setProfileDropdownPosition] = useState({
-    top: 0,
+    bottom: 0,
     left: 0,
   });
+  const [profileBadgeTarget, setProfileBadgeTarget] = useState<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const profileButtonRef = useRef<HTMLButtonElement | null>(null);
   const topbarRef = useRef<HTMLElement | null>(null);
+  const [pageHeadingTarget, setPageHeadingTarget] = useState<HTMLDivElement | null>(null);
   const [topbarHeight, setTopbarHeight] = useState(64);
   const [loading, setLoading] = useState(true);
   const [sanitizedEnvironment, setSanitizedEnvironment] = useState(false);
@@ -189,13 +192,21 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   useEffect(() => {
     const topbar = topbarRef.current;
     if (!topbar) return;
-    const updateHeight = () => setTopbarHeight(topbar.offsetHeight);
+    const updateHeight = () => setTopbarHeight(topbar.getBoundingClientRect().height);
     updateHeight();
     const observer = new ResizeObserver(updateHeight);
     observer.observe(topbar);
     return () => observer.disconnect();
   }, [loading, user]);
   const searchParams = useSearchParams();
+  const routeParams = useParams();
+  const lastSegment = pathname.split('/').at(-1);
+  const detailBackHref = Object.entries(routeParams ?? {}).some(([param, value]) =>
+    (param === 'id' || param.endsWith('Id')) && typeof value === 'string' &&
+    (value === lastSegment || encodeURIComponent(value) === lastSegment))
+    ? workspaceRoot(`${pathname}?${searchParams}`) : undefined;
+  const pageHeadingContext = useMemo(() => pageHeadingTarget ? { target: pageHeadingTarget, detailBackHref } : null,
+    [pageHeadingTarget, detailBackHref]);
   useEffect(() => installWorkspaceHistoryTracking(window), []);
   const { currentWorkspace, accessibleWorkspaces, loading: workspaceAccessLoading } = useWorkspace();
   const isHrWorkspace = pathname.startsWith("/dashboard/hr");
@@ -459,16 +470,11 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   }, [router]);
 
   useEffect(() => {
-    if (sidebarOpen) {
-      setSidebarCollapsed(false);
-    }
-  }, [sidebarOpen]);
-
-  useEffect(() => {
     const query = window.matchMedia("(max-width: 1023px)");
     const updateViewport = () => {
       setMobileViewport(query.matches);
-      if (!query.matches) setSidebarOpen(false);
+      setSidebarOpen(false);
+      setProfileDropdownOpen(false);
     };
     updateViewport();
     query.addEventListener("change", updateViewport);
@@ -484,15 +490,21 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     closeButton?.focus({ preventScroll: true });
 
     const handleDrawerKeys = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === "Escape") setSidebarOpen(false);
-      if (event.key !== "Tab" || !sidebarRef.current) return;
-      const controls = Array.from(sidebarRef.current.querySelectorAll<HTMLElement>(
+      const drawer = sidebarRef.current;
+      if (event.defaultPrevented || !drawer || document.querySelector('[data-erp-overlay-root]')) return;
+      if (event.key === "Escape") {
+        setProfileDropdownOpen(false);
+        setSidebarOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = Array.from(drawer.querySelectorAll<HTMLElement>(
         'a[href], button:not([disabled])',
       )).filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0);
       const first = controls[0];
       const last = controls.at(-1);
-      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      const active = document.activeElement;
+      if (!drawer.contains(active) || active === (event.shiftKey ? first : last)) {
         event.preventDefault();
         (event.shiftKey ? last : first)?.focus();
       }
@@ -505,32 +517,44 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     };
   }, [mobileDrawerOpen]);
 
-  useEffect(() => {
-    if (!profileDropdownOpen || !profileButtonRef.current) return;
+  useLayoutEffect(() => {
+    const menu = profileMenuRef.current;
+    if (!profileDropdownOpen || !menu || !profileButtonRef.current) return;
 
     const updatePosition = () => {
       const rect = profileButtonRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const menuWidth = profileMenuRef.current?.getBoundingClientRect().width ?? 0;
+      const menuWidth = menu.offsetWidth;
       const margin = 12;
 
       setProfileDropdownPosition({
-        top: rect.bottom + 8,
+        bottom: window.innerHeight - rect.top + 8,
         left: Math.max(
           margin,
-          Math.min(rect.left, window.innerWidth - menuWidth - margin),
+          Math.min(rect.left + (rect.width - menuWidth) / 2, window.innerWidth - menuWidth - margin),
         ),
       });
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
         setProfileDropdownOpen(false);
-        profileButtonRef.current?.focus();
+        profileButtonRef.current?.focus({ preventScroll: true });
       }
+    };
+    const moveMenuFocus = (event: KeyboardEvent) => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+      const current = items.indexOf(document.activeElement as HTMLElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      event.preventDefault();
+      items[next]?.focus();
     };
 
     updatePosition();
-    profileMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    menu.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    menu.addEventListener("keydown", moveMenuFocus);
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     document.addEventListener("keydown", closeOnEscape);
@@ -539,6 +563,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
       document.removeEventListener("keydown", closeOnEscape);
+      menu.removeEventListener("keydown", moveMenuFocus);
     };
   }, [profileDropdownOpen]);
 
@@ -566,6 +591,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   };
 
   const handleSidebarNavigate = () => {
+    setProfileDropdownOpen(false);
     setSidebarOpen(false);
   };
 
@@ -663,6 +689,13 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     return null;
   }
 
+  const brandMark = (
+    <div className="sds-dashboard-brand flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl lg:h-12 lg:w-12">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/brand/logo-project.png" alt="Sabalan ERP" className="h-full w-full object-cover" />
+    </div>
+  );
+
   return (
     <ErpPresentationProvider scope={isCrmWorkspace || pathname.startsWith('/dashboard/purchasing') ? 'workspace' : 'default'}
       complementWarnings={salesPalette} glassMaterial={salesPalette} glassDropdowns={salesPalette}>
@@ -678,13 +711,14 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         ref={sidebarRef}
         id="dashboard-sidebar"
         data-dashboard-sidebar
-        data-drawer-open={sidebarOpen || undefined}
+        data-drawer-open={mobileDrawerOpen || undefined}
         role={mobileDrawerOpen ? "dialog" : undefined}
         aria-modal={mobileDrawerOpen || undefined}
         aria-labelledby={mobileDrawerOpen ? "dashboard-sidebar-title" : undefined}
         style={{ top: mobileViewport ? 0 : topbarHeight + 8 }}
-        className={`sds-dashboard-sidebar fixed bottom-0 right-0 z-50 overflow-y-auto lg:overflow-visible lg:transition-[width] lg:duration-300 lg:ease-in-out ${sidebarCollapsed ? "lg:w-20" : "lg:w-64"}`}
+        className={`sds-dashboard-sidebar fixed bottom-0 right-0 z-50 lg:transition-[width] lg:duration-300 lg:ease-in-out motion-reduce:transition-none ${sidebarCollapsed ? "lg:w-20" : "lg:w-64"}`}
       >
+        <div data-dashboard-drawer-backdrop className="sds-dashboard-drawer-backdrop lg:hidden" aria-hidden="true" />
         {mobileDrawerOpen && (
           <ErpPressable
             type="button"
@@ -692,7 +726,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             aria-hidden="true"
             tabIndex={-1}
             className="sds-dashboard-dismiss-space absolute inset-0 lg:hidden"
-            onClick={() => setSidebarOpen(false)}
+            onClick={handleSidebarNavigate}
           />
         )}
         <ErpPressable
@@ -716,20 +750,23 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         </ErpPressable>
         <div className="sds-dashboard-sidebar-frame flex min-h-full flex-col lg:h-full">
           <div id="dashboard-sidebar-rail" className={`sds-dashboard-rail flex min-h-0 flex-1 flex-col lg:mx-3 lg:mb-3 lg:overflow-hidden ${sidebarCollapsed ? "sds-dashboard-rail-collapsed" : ""}`}>
-          {/* Mobile drawer header. The company mark lives in the persistent site header. */}
+          {/* Mobile drawer header */}
           <div
             data-sidebar-section
             className="sds-dashboard-sidebar-header flex items-center justify-between p-3 lg:hidden"
           >
-            <span id="dashboard-sidebar-title" className="text-sm font-bold text-[var(--sds-text-primary)]">
-              {displayedWorkspace?.namePersian || "داشبورد اصلی"}
-            </span>
+            <div className="flex min-w-0 items-center gap-3">
+              {brandMark}
+              <span id="dashboard-sidebar-title" className="min-w-0 truncate text-lg font-bold text-[var(--sds-text-primary)]">
+                {displayedWorkspace?.namePersian || "داشبورد اصلی"}
+              </span>
+            </div>
             <ErpPressable
               ref={sidebarCloseRef}
               type="button"
               aria-label="بستن منوی اصلی"
-              onClick={() => setSidebarOpen(false)}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-[var(--sds-text-muted)] hover:text-[var(--sds-text-primary)] dark:text-[var(--sds-text-muted)] dark:hover:text-[var(--sds-text-inverse)] lg:hidden"
+              onClick={handleSidebarNavigate}
+              className="inline-flex h-11 w-11 items-center justify-center p-0 lg:hidden"
             >
               <FaTimes />
             </ErpPressable>
@@ -769,10 +806,10 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               <WorkspaceNavigation
                 currentUser={navigationProfileVerified ? user : null}
                 presentationWorkspace={salesCustomerWorkspace?.id}
-                collapsed={sidebarCollapsed}
+                collapsed={sidebarCollapsed && !mobileViewport}
                 onExpandRail={() => setSidebarCollapsed(false)}
                 onNavigate={handleSidebarNavigate}
-                mobilePrimaryActionTarget={mobileDrawerOpen ? sidebarPrimaryAction : null}
+                mobilePrimaryActionTarget={mobileViewport ? sidebarPrimaryAction : null}
               />
             </div>
 
@@ -794,6 +831,19 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                   />
                 </>
               )}
+              <ErpPressable
+                type="button"
+                ref={profileButtonRef}
+                aria-label="حساب کاربری"
+                title="حساب کاربری"
+                aria-haspopup="menu"
+                aria-expanded={profileDropdownOpen}
+                aria-controls={profileDropdownOpen ? "dashboard-account-menu" : undefined}
+                onClick={() => setProfileDropdownOpen(open => !open)}
+                className="profile-dropdown-container sds-dashboard-footer-action inline-flex h-11 w-11 shrink-0 items-center justify-center p-0"
+              >
+                <FaUser className="h-5 w-5" aria-hidden="true" />
+              </ErpPressable>
               <ThemeToggle />
               <ErpPressable
                 type="button"
@@ -825,10 +875,10 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         <header
           ref={topbarRef}
           data-dashboard-topbar
-          className={`sds-dashboard-topbar flex min-h-16 items-center px-3 py-2 sm:px-4 ${showsSalesProgress ? 'sm:py-1' : 'sm:h-16 sm:py-0'}`}
+          className="sds-dashboard-topbar sds-dashboard-topbar-page flex min-h-16 items-center px-3 py-2 sm:px-4"
         >
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:grid sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-4">
-            <div className="order-1 flex shrink-0 items-center gap-2 sm:order-none sm:gap-4">
+          <div className="sds-dashboard-topbar-page-grid">
+            <div className="sds-dashboard-topbar-brand-slot flex shrink-0 items-center">
               <ErpPressable
                 ref={sidebarTriggerRef}
                 type="button"
@@ -843,45 +893,18 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               >
                 <FaBars className="h-6 w-6" />
               </ErpPressable>
-              <div className="sds-dashboard-brand flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl sm:h-12 sm:w-12">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src="/brand/logo-project.png"
-                  alt="Sabalan ERP"
-                  className="h-full w-full object-cover"
-                />
-              </div>
+              <div className="hidden lg:block">{brandMark}</div>
             </div>
-              <div className="order-3 w-full min-w-0 sm:order-none sm:col-start-2 sm:row-start-1 sm:w-auto">
-                <h1
-                  className="truncate text-sm font-bold text-[var(--sds-text-primary)] sm:text-xl lg:text-2xl"
-                >
-                  {displayedWorkspace?.namePersian || "داشبورد اصلی"}
-                </h1>
-                <p className="sds-text-secondary hidden truncate text-sm sm:block">
-                  {currentWorkspace || salesCustomerWorkspace
-                    ? displayedWorkspace?.description || ""
-                    : "خوش آمدید " + user.firstName + " " + user.lastName}
-                </p>
-              </div>
-
-            <div className={`order-2 ms-auto flex items-center justify-end gap-1 sm:order-none sm:col-start-3 sm:row-start-1 sm:ms-0 sm:flex-nowrap sm:gap-2 ${showsSalesProgress ? 'min-h-14 min-w-0 flex-1 max-[350px]:basis-full min-[480px]:min-h-[4.875rem] sm:max-w-[65vw]' : 'max-w-full flex-wrap'}`}>
+            <p className="sds-dashboard-topbar-workspace">{displayedWorkspace?.namePersian || "سبلان"}</p>
+            <div className="sds-dashboard-topbar-tools" data-sales-progress={showsSalesProgress || undefined}>
               {showsSalesProgress && <SalesCommitmentProgress key={user.id} />}
-              {user.personnelId && <PersonalPerformanceBadge />}
               <NotificationCenter />
-              <div className="relative profile-dropdown-container">
-                <ErpPressable
-                  type="button"
-                  ref={profileButtonRef}
-                  aria-label="حساب کاربری"
-                  aria-haspopup="menu"
-                  aria-expanded={profileDropdownOpen}
-                  onClick={() => setProfileDropdownOpen(!profileDropdownOpen)}
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] text-[var(--sds-accent)] transition hover:bg-[var(--sds-accent-soft)]"
-                >
-                  <FaUser className="h-5 w-5" />
-                </ErpPressable>
-              </div>
+            </div>
+            <div className="sds-dashboard-topbar-title-row">
+              <div ref={setPageHeadingTarget} data-dashboard-page-heading />
+              <h1 className="sds-dashboard-topbar-page-title sds-dashboard-topbar-fallback">
+                {fillsSalesLanding ? "داشبورد فروش" : displayedWorkspace ? `فضای کاری ${displayedWorkspace.namePersian}` : "داشبورد اصلی"}
+              </h1>
             </div>
           </div>
         </header>
@@ -889,7 +912,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         {/* Page Content */}
         <main
           data-dashboard-main
-          className={`${sidebarCollapsed ? "lg:mr-20" : "lg:mr-64"} transition-[margin] duration-300 ${
+          className={`${sidebarCollapsed ? "lg:mr-20" : "lg:mr-64"} transition-[margin] duration-300 motion-reduce:transition-none ${
             fillsSalesLanding
               ? "flex min-w-0 flex-1 flex-col"
               : isNeumorphicWorkspace
@@ -907,61 +930,59 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               محیط آزمایشی با داده‌های پاک‌سازی‌شده — استفاده عملیاتی ممنوع
             </div>
           )}
-          {deniesWorkspaceRoute || deniesFeatureRoute || deniesHrRoute ? (
-            <ErpPage eyebrow={deniesHrRoute ? 'منابع انسانی' : 'دسترسی'} title="دسترسی به این بخش مجاز نیست">
-              <ErpEmptyState
-                icon={FaShieldAlt}
-                title="مجوز لازم برای این بخش به حساب شما داده نشده است"
-                description={routeAvailability?.reason || "آدرس صفحه حفظ شده است. برای دسترسی، مجوز مرتبط باید توسط مدیر همان فضای کاری ثبت شود."}
-              />
-            </ErpPage>
-          ) : children}
+          <ErpPageHeadingContext.Provider value={pageHeadingContext}>
+            {deniesWorkspaceRoute || deniesFeatureRoute || deniesHrRoute ? (
+              <ErpPage eyebrow={deniesHrRoute ? 'منابع انسانی' : 'دسترسی'} title="دسترسی به این بخش مجاز نیست">
+                <ErpEmptyState
+                  icon={FaShieldAlt}
+                  title="مجوز لازم برای این بخش به حساب شما داده نشده است"
+                  description={routeAvailability?.reason || "آدرس صفحه حفظ شده است. برای دسترسی، مجوز مرتبط باید توسط مدیر همان فضای کاری ثبت شود."}
+                />
+              </ErpPage>
+            ) : children}
+          </ErpPageHeadingContext.Provider>
         </main>
+        {isHrWorkspace && visibleHrMobileNavigation.length > 0 && (
+          <ErpMobileBottomNavigation
+            items={visibleHrMobileNavigation}
+            ariaLabel="ناوبری منابع انسانی"
+          />
+        )}
+        {isCrmWorkspace && !deniesWorkspaceRoute && accessibleWorkspaces.some((workspace) => workspace.id === 'crm') && (
+          <ErpMobileBottomNavigation items={crmMobileNavigation} ariaLabel="ناوبری مدیریت ارتباط با مشتری" />
+        )}
+        {showsSalesMobileNavigation && (
+          <ErpMobileBottomNavigation
+            items={salesMobileNavigation}
+            ariaLabel="ناوبری فروش"
+            variant="compact"
+          />
+        )}
       </div>
-      {!mobileDrawerOpen && isHrWorkspace && visibleHrMobileNavigation.length > 0 && (
-        <ErpMobileBottomNavigation
-          items={visibleHrMobileNavigation}
-          ariaLabel="ناوبری منابع انسانی"
-        />
-      )}
-      {!mobileDrawerOpen && isCrmWorkspace && !deniesWorkspaceRoute && accessibleWorkspaces.some((workspace) => workspace.id === 'crm') && (
-        <ErpMobileBottomNavigation items={crmMobileNavigation} ariaLabel="ناوبری مدیریت ارتباط با مشتری" />
-      )}
-      {showsSalesMobileNavigation && !mobileDrawerOpen && (
-        <ErpMobileBottomNavigation
-          items={salesMobileNavigation}
-          ariaLabel="ناوبری فروش"
-          variant="compact"
-        />
-      )}
       {profileDropdownOpen && createPortal(
         <div
           ref={profileMenuRef}
+          id="dashboard-account-menu"
+          dir="rtl"
           role="menu"
           aria-label="حساب کاربری"
           data-erp-dropdown-material="glass"
-          className="profile-dropdown-container sds-account-menu sds-neumorphic-scope fixed z-[100000]"
-          onKeyDown={event => {
-            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-            const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-            const current = items.indexOf(document.activeElement as HTMLElement);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-              : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-            event.preventDefault();
-            items[next]?.focus();
-          }}
-          style={{ top: profileDropdownPosition.top, left: profileDropdownPosition.left }}
+          className="profile-dropdown-container sds-account-menu sds-neumorphic-scope z-[100000]"
+          style={{ ...profileDropdownPosition, maxHeight: `calc(100dvh - ${profileDropdownPosition.bottom}px - 0.75rem)` }}
         >
           <ErpDropdownOptics />
           <div>
             <div className="sds-account-menu-identity">
-              <p className="font-bold">{user.firstName} {user.lastName}</p>
-              <bdi dir="ltr" className="text-xs sds-text-secondary">@{user.username}</bdi>
+              <div className="min-w-0">
+                <p className="font-bold">{user.firstName} {user.lastName}</p>
+                <bdi dir="ltr" className="text-xs sds-text-secondary">@{user.username}</bdi>
+              </div>
+              {user.personnelId && <div ref={setProfileBadgeTarget} />}
             </div>
             <Link
               href="/dashboard/personal"
               role="menuitem"
-              onClick={() => setProfileDropdownOpen(false)}
+              onClick={handleSidebarNavigate}
               className="sds-account-menu-item"
             >
               <FaUser className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -973,7 +994,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  setProfileDropdownOpen(false);
+                  handleSidebarNavigate();
                   setSensitiveCaptureConsent(false);
                   setSensitiveCandidateItems([]);
                   setSelectedSensitiveItemIds([]);
@@ -987,7 +1008,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               <Link
                 href="/dashboard/support/history"
                 role="menuitem"
-                onClick={() => setProfileDropdownOpen(false)}
+                onClick={handleSidebarNavigate}
                 className="sds-account-menu-item"
               >
                 <FaHistory className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1006,7 +1027,15 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             </ErpPressable>
           </div>
         </div>,
-        document.body
+        (mobileViewport ? sidebarRef.current : null) ?? document.body
+      )}
+      {user.personnelId && (
+        <PersonalPerformanceBadge
+          key={user.personnelId}
+          menuTarget={profileDropdownOpen ? profileBadgeTarget : null}
+          onOpen={() => setProfileDropdownOpen(false)}
+          returnFocusElement={profileButtonRef.current}
+        />
       )}
       <ErpSheet
         open={supportCaptureOpen}

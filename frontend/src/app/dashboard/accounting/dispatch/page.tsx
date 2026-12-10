@@ -2,6 +2,7 @@
 
 import DispatchFinancialFollowups from '@/features/accounting/DispatchFinancialFollowups';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { FaBan, FaEye, FaFileAlt, FaFileInvoiceDollar, FaFingerprint, FaListAlt, FaTruck, FaRedo, FaReply, FaSync, FaWrench } from "react-icons/fa";
 import {
   type ErpAction,
@@ -83,10 +84,12 @@ export default function AccountingDispatchPage() {
   if (authLoading || !user) return null;
   if (!permissionsReady) return <ErpLoading />;
   const permission = getWorkspacePermission(WORKSPACES.ACCOUNTING);
-  return <AccountingDispatchWorkspace key={JSON.stringify([user.id, user.role, permission])} actorId={user.id} />;
+  return <AccountingDispatchWorkspace key={JSON.stringify([user.id, user.role, permission])} actorId={user.id}
+    managerial={user.role === "ADMIN" || user.role === "MANAGER"} />;
 }
 
-function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
+function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string; managerial: boolean }) {
+  const searchParams = useSearchParams();
   const api = useActorScopedHttp(actorId);
   const accountingAPI = useMemo(() => createAccountingAPI(api), [api]);
   const dispatchConfirmationAPI = useMemo(() => createDispatchConfirmationAPI(api), [api]);
@@ -98,7 +101,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
   const [loadingIssues, setLoadingIssues] = useState<Record<string, LoadingIssueState>>({});
   const groupReads = useRef(new Set<string>());
   const [section, setSection] = useState<DispatchSection>("candidates");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("loading") ?? "");
   const [statusFilter, setStatusFilter] = useState("");
   const [invoiceFilter, setInvoiceFilter] = useState("");
   const [caseRefresh, setCaseRefresh] = useState(0);
@@ -368,7 +371,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
   };
 
   const runReasonAction = async () => {
-    if (!reasonAction || !dispatchReason.trim() || reasonAction.voidBlocked) return;
+    if (!reasonAction || (!managerial && !dispatchReason.trim()) || reasonAction.voidBlocked) return;
     const reason = dispatchReason.trim();
     let succeeded = false;
     if (reasonAction.type === "reject")
@@ -1187,7 +1190,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
                 dispatchTimelineStale ||
                 dispatchPending ||
                 reasonAction?.voidBlocked ||
-                (reasonAction?.type === "void" ? dispatchReason.trim().length < 3 : !dispatchReason.trim())
+                (!managerial && (reasonAction?.type === "void" ? dispatchReason.trim().length < 3 : !dispatchReason.trim()))
               }
               onClick={() => void runReasonAction()}
             />
@@ -1234,8 +1237,8 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
             </div>
           )}
           <ErpInput
-            aria-label="دلیل تصمیم"
-            placeholder={reasonAction?.type === "void" ? "دلیل ابطال (حداقل ۳ حرف)" : undefined}
+            aria-label={managerial ? "توضیح تصمیم (اختیاری)" : "دلیل تصمیم"}
+            placeholder={managerial ? "توضیح اختیاری" : reasonAction?.type === "void" ? "دلیل ابطال (حداقل ۳ حرف)" : undefined}
             value={dispatchReason}
             onChange={(event) => setDispatchReason(event.target.value)}
           />

@@ -118,6 +118,36 @@ test('a Sales manager assigns overlapping goals by version and a seller sees onl
   } finally { await context.close(); }
 });
 
+test('a Sales manager assigns the customer cash collection template to a custom period', async ({page, browser, baseURL}) => {
+  const context = await browser.newContext({baseURL, locale: 'fa-IR', timezoneId: 'Asia/Tehran'});
+  try {
+    await runCommitmentsJourney(page, await context.newPage(), async ({managerPage, sellerName, indicatorLabel}) => {
+      await managerPage.getByRole('button', {name: 'اهداف بازه‌ای'}).click();
+      await managerPage.getByRole('button', {name: 'شاخص جدید'}).click();
+      const indicator = managerPage.getByRole('dialog', {name: 'شاخص جدید'});
+      await indicator.getByLabel('نام شاخص').fill(indicatorLabel);
+      await select(managerPage, 'الگوی شاخص', 'دریافت نقدی از مشتریان');
+      await expect(indicator.getByText(/حداقل.*تومان/)).toBeVisible();
+      await indicator.getByRole('button', {name: 'ثبت شاخص'}).click();
+      await expect(indicator).toHaveCount(0);
+
+      await managerPage.getByRole('button', {name: 'هدف جدید'}).click();
+      const goal = managerPage.getByRole('dialog', {name: 'هدف جدید'});
+      await select(managerPage, 'شاخص هدف', indicatorLabel);
+      await chooseGoalDate(managerPage, 'شروع بازه');
+      await chooseGoalDate(managerPage, 'پایان بازه', true);
+      await goal.getByRole('checkbox', {name: sellerName}).check();
+      await goal.getByRole('textbox', {name: 'هدف · ' + sellerName, exact: true}).fill('۵۰۰۰');
+      await goal.getByRole('button', {name: 'بررسی هدف‌ها'}).click();
+      await goal.getByRole('button', {name: 'ثبت هدف‌ها'}).click();
+      await expect(goal).toHaveCount(0);
+      const saved = managerPage.getByRole('group', {name: indicatorLabel + ' · ' + sellerName, exact: true});
+      await expect(saved.getByText('۵٬۰۰۰ تومان', {exact: true}).first()).toBeVisible();
+      await expect(saved.getByText('۰ تومان', {exact: true})).toBeVisible();
+    });
+  } finally { await context.close(); }
+});
+
 test('target editing respects percentage caps, growth and decimal precision', async ({page}) => {
   const cases = [
     {templateKey: 'COLLECTION_RATE', unit: 'PERCENT', valid: ['100.000', '0.0100'], invalid: ['100.01', '99.001', '0.000']},

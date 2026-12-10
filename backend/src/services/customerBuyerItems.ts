@@ -37,6 +37,8 @@ const amount = (value: unknown) => {
 };
 const firstAmount = (...values: unknown[]) => values.map(amount).find(value => value !== null) ?? null;
 const asString = (value: ReturnType<typeof amount>) => value?.toFixed() ?? null;
+const positiveMeasure = (...values: unknown[]) =>
+  asString(values.map(amount).find(value => value?.gt(0)) ?? null);
 const toToman = (value: unknown, currency: string) => {
   const decimal = amount(value);
   switch (currency.trim().toLowerCase()) {
@@ -69,10 +71,21 @@ function measurements(input: { type?: string; unit?: unknown; quantity?: unknown
   return { squareMeters: asString(area), linearMeters: asString(linearMeters), pieceCount: asString(count?.gt(0) ? count : null) };
 }
 
-function contractInfo(contract: Contract, date?: string, partnerCommercialStatus?: string) {
+const snapshotProjectName = (data: RecordValue) => {
+  const project = object(data.project);
+  return str(project.projectName, project.title, project.name)?.trim();
+};
+
+const snapshotProjectId = (data: RecordValue) => {
+  const topLevelId = str(data.projectId);
+  const nestedId = str(object(data.project).id);
+  return topLevelId && nestedId && topLevelId !== nestedId ? undefined : topLevelId ?? nestedId;
+};
+
+function contractInfo(contract: Contract, projectName: string | null, date?: string, partnerCommercialStatus?: string) {
   const data = object(contract.contractData);
   return {
-    id: contract.id, number: contract.contractNumber,
+    id: contract.id, number: contract.contractNumber, projectName,
     date: date ?? str(data.contractDate, data.date, object(data.contract).date) ?? contract.createdAt.toISOString(),
     status: contract.status !== 'CANCELLED' && commercialDeadlinePassed(contract) ? 'EXPIRED' : contract.status,
     commercialFlowVersion: contract.commercialFlowVersion, isInactive: contract.isInactive,
@@ -80,18 +93,19 @@ function contractInfo(contract: Contract, date?: string, partnerCommercialStatus
   };
 }
 
-function ordinaryItems(contract: Contract) {
+function ordinaryItems(contract: Contract, projectName: string | null) {
   const products = records(object(contract.contractData).products);
   const snapshots = new Map(products.map(row => [str(row.rowId, row.productRowId, row.id), row]));
   const graph = new Map(records(object(contract.productGraphState?.graph).rows)
     .map(row => [str(row.productRowId), row]));
-  // Legacy products without row IDs may be mapped by product only when both sides are unique.
+  // Legacy snapshots can be matched by catalog product only when both sides are unique.
   const uniqueSnapshot = (productId: string) => {
     const matches = products.filter(row => row.productId === productId || row.id === productId);
     return matches.length === 1 && contract.items.filter(item => item.productId === productId).length === 1 ? matches[0] : undefined;
   };
   return contract.items.map(item => {
-    const row = (item.productRowId && snapshots.get(item.productRowId)) || uniqueSnapshot(item.productId) || {};
+    const matchedRow = item.productRowId ? snapshots.get(item.productRowId) : undefined;
+    const row = matchedRow ?? uniqueSnapshot(item.productId) ?? {};
     const graphRow = graph.get(item.productRowId ?? '') ?? {};
     const commercial = object(graphRow.commercial);
     const calculation = object(commercial.calculationSnapshot);
@@ -105,6 +119,14 @@ function ordinaryItems(contract: Contract) {
     const after = base && markup ? base.plus(markup) : null;
     const type = str(graphRow.productType, row.productType, item.productType);
     const unit = row.unit;
+    const snapshotRowId = str(row.rowId, row.productRowId, row.id === item.productId ? undefined : row.id);
+    const widthRow = matchedRow || !item.productRowId || !snapshotRowId ? row : {};
+    const cutPlan = object(widthRow.smartCutPlan);
+    // The Sales editor interprets a unitless saved stone width in centimeters.
+    const fallbackWidthUnit = type === 'longitudinal' || type === 'stair' || type === 'slab' ? 'cm' : undefined;
+    // Sales restores older optimizer requests from the plan when it has a width.
+    const usesRequestedCut = type === 'longitudinal' && widthRow.smartCutDerivedQuantity === true
+      && cutPlan.derivedQuantity === true && amount(cutPlan.totalRequestedLengthM)?.gt(0);
     const baseRate = materialPricedByArea(type, calculation.unit ?? row.preparedUnit ?? unit)
       ? amount(commercial.baseRateToman) ?? toToman(firstAmount(row.pricePerSquareMeter, row.unitPrice), legacyCurrency)
         ?? toToman(item.unitPrice, contract.currency)
@@ -112,7 +134,10 @@ function ordinaryItems(contract: Contract) {
     return {
       id: item.id, productKey: item.productId,
       name: str(graphRow.contractualTitle, row.name, row.stoneName, item.product.namePersian) ?? 'محصول بدون نام',
-      contract: contractInfo(contract),
+      contract: contractInfo(contract, projectName),
+      requestedWidthMeters: positiveMeasure(commercial.requestedWidthMeters,
+        usesRequestedCut ? inMeters(cutPlan.requestedWidthCm, 'cm') : null, widthRow.widthMeters,
+        inMeters(widthRow.width, str(widthRow.widthUnit) ?? fallbackWidthUnit)),
       ...measurements({ type, unit, quantity: item.quantity,
         count: firstAmount(commercial.requestedQuantity, row.pieceCount, row.unit == null ? row.quantity : null),
         area: firstAmount(commercial.requestedAreaSquareMeters, row.squareMeters, row.areaSquareMeters),
@@ -127,9 +152,11 @@ function ordinaryItems(contract: Contract) {
   });
 }
 
-async function partnerItems(tx: Db, contract: Contract, actorId: string, correlationId: string) {
+async function partnerItems(tx: Db, contract: Contract, input: { customerId: string; actor: Actor; correlationId: string }) {
   if (!contract.partnerCaseId) return [];
-  const access = await authorizePartnerSalesCaseRead(tx, { actorId, caseId: contract.partnerCaseId, correlationId });
+  const access = await authorizePartnerSalesCaseRead(tx, {
+    actorId: input.actor.id, caseId: contract.partnerCaseId, correlationId: input.correlationId,
+  });
   if (!access.ok) return [];
   const current = await readCurrentPartnerCaseViews(tx, contract.partnerCaseId);
   if (!current || current.row.customerContractId !== contract.id || current.row.headRevision !== contract.partnerRevision
@@ -137,6 +164,13 @@ async function partnerItems(tx: Db, contract: Contract, actorId: string, correla
   const parsed = CustomerContractOutputSchema.safeParse(current.row.head.customerProjection);
   if (!parsed.success) return [];
   const output = parsed.data;
+  const content = object(current.row.head.customerContent);
+  const savedProjectName = str(output.project?.title)?.trim() ?? snapshotProjectName(content);
+  const projectId = snapshotProjectId(content);
+  const legacyProject = !savedProjectName && projectId ? await tx.projectAddress.findFirst({
+    where: { id: projectId, customerId: input.customerId }, select: { projectName: true },
+  }) : null;
+  const projectName = savedProjectName ?? str(legacyProject?.projectName)?.trim() ?? null;
   const graph = current.row.head.graph;
   const print = new Map(partnerCustomerPrintDetails(output, graph).map(row => [row.productRowId, row]));
   const graphRows = new Map(records(object(graph).rows).map(row => [str(row.productRowId), row]));
@@ -154,7 +188,8 @@ async function partnerItems(tx: Db, contract: Contract, actorId: string, correla
     return {
       id: `${contract.id}:${row.productRowId}`,
       productKey: str(graphRow?.catalogProductId, row.productCode) ?? row.description,
-      name: row.description, contract: contractInfo(contract, output.contractDate, current.row.state),
+      name: row.description, contract: contractInfo(contract, projectName, output.contractDate, current.row.state),
+      requestedWidthMeters: positiveMeasure(row.widthMeters, details?.width),
       ...measurements({ type: row.productType, unit: row.unit, quantity: row.quantity, count: row.count,
         area: row.areaSquareMeters, length: row.lengthMeters, lengthUnit: 'm' }),
       baseRatePerSquareMeterToman: materialPricedByArea(row.productType, row.unit)
@@ -178,10 +213,27 @@ export async function readCustomerBuyerItems(tx: Db, input: {
       ] }] },
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], select,
   });
+  const legacyProjectIds = new Set(contracts.flatMap(contract => {
+    if (contract.partnerKind === 'PARTNER_CUSTOMER') return [];
+    const data = object(contract.contractData);
+    const projectId = snapshotProjectId(data);
+    return projectId && !snapshotProjectName(data) ? [projectId] : [];
+  }));
+  const legacyProjects = legacyProjectIds.size ? await tx.projectAddress.findMany({
+    where: { customerId: input.customerId, id: { in: [...legacyProjectIds] } },
+    select: { id: true, projectName: true },
+  }) : [];
+  const projectNames = new Map(legacyProjects.map(project => [project.id, str(project.projectName)?.trim()]));
   const rows: (ReturnType<typeof ordinaryItems>[number] | Awaited<ReturnType<typeof partnerItems>>[number])[] = [];
   for (const contract of contracts) {
-    rows.push(...(contract.partnerKind === 'PARTNER_CUSTOMER'
-      ? await partnerItems(tx, contract, input.actor.id, input.correlationId) : ordinaryItems(contract)));
+    if (contract.partnerKind === 'PARTNER_CUSTOMER') {
+      rows.push(...await partnerItems(tx, contract, input));
+    } else {
+      const data = object(contract.contractData);
+      const projectId = snapshotProjectId(data);
+      const projectName = snapshotProjectName(data) ?? (projectId ? projectNames.get(projectId) : undefined) ?? null;
+      rows.push(...ordinaryItems(contract, projectName));
+    }
   }
   return rows;
 }

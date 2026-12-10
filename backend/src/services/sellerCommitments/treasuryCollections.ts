@@ -2,16 +2,16 @@ import { CommitmentDecimal, rialUnits, tomanUnits } from './money';
 import { Prisma } from '@prisma/client';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
-import { openingAttribution, attributedContract, resolvedComponent } from './receiptAttribution';
+import { openingAttribution, attributedContract, resolvedComponent, receiptVoucherIdentity, compoundReceiptComponent, confirmedBankReceipt } from './receiptAttribution';
 
 // A treasury source can explicitly represent a previously registered direct payment. Prove the
 // economic identity with Accounting's posted source and its immutable registration snapshot.
-const registeredPayment = (admitResolvedCheques: boolean) => Prisma.sql`receipt."sourceType" = 'CUSTOMER_PAYMENT_STATUS' AND EXISTS (
+export const registeredPayment = (admitResolvedCheques: boolean, admitCash = false) => Prisma.sql`receipt."sourceType" = 'CUSTOMER_PAYMENT_STATUS' AND EXISTS (
   SELECT 1 FROM accounting_audit_logs log JOIN accounting_payment_statuses payment ON payment.id = log."entityId"
   WHERE log.action = 'REGISTER_RECEIPT' AND log."entityType" = 'AccountingPaymentStatus' AND payment.id = receipt."sourceId"
     AND log."afterState" = voucher."sourcePayload" AND log."afterState"->>'id' = payment.id
     AND log."afterState"->>'status' = 'RECEIVED' AND log."afterState"->>'method' = payment.method::text
-    AND (payment.method IN ('CARD', 'BANK_TRANSFER') OR (${admitResolvedCheques} AND payment.method = 'CHECK'
+    AND (payment.method IN ('CARD', 'BANK_TRANSFER') OR (${admitCash} AND payment.method = 'CASH') OR (${admitResolvedCheques} AND payment.method = 'CHECK'
       AND EXISTS (
         SELECT 1 FROM accounting_customer_receipt_resolutions r
         JOIN accounting_ledger_vouchers resolved ON resolved.id = r.evidence->>'ledgerVoucherId' AND resolved.status = 'POSTED'
@@ -22,14 +22,14 @@ const registeredPayment = (admitResolvedCheques: boolean) => Prisma.sql`receipt.
       WHEN upper(trim(payment.currency)) IN (${Prisma.join(tomanUnits)}) THEN payment.amount * 10 END
 )`;
 
-export async function treasuryPaymentIds(db: Prisma.TransactionClient, paymentIds: string[]) {
+export async function treasuryPaymentIds(db: Prisma.TransactionClient, paymentIds: string[], admitCash = false) {
   if (!paymentIds.length) return new Set<string>();
   const linked = await db.$queryRaw<{id: string}[]>`
     SELECT receipt."sourceId" AS id FROM accounting_treasury_transactions receipt
     JOIN accounting_ledger_vouchers voucher ON voucher.id = receipt."postedVoucherId" AND voucher.status = 'POSTED'
       AND voucher."sourceHash" = receipt."sourceHash" AND voucher."sourceType" = receipt."sourceType" AND voucher."sourceId" = receipt."sourceId"
     WHERE receipt.kind = 'CUSTOMER_RECEIPT' AND receipt.direction = 'INBOUND' AND receipt."sourceId" = ANY(${paymentIds}::text[])
-      AND ${registeredPayment(true)}`;
+      AND ${registeredPayment(true, admitCash)}`;
   return new Set(linked.map(row => row.id));
 }
 
@@ -56,22 +56,8 @@ export async function treasuryCollections({db, month}: CommitmentEvidenceContext
       AND ${attributedContract} = ANY(${[...numbers.keys()]}::text[])
       AND NOT EXISTS (SELECT 1 FROM accounting_customer_receipt_resolutions r WHERE r."receiptId" = receipt.id)
       AND (
-        (receipt."sourceParentId" IS NULL AND voucher."sourceType" = receipt."sourceType" AND voucher."sourceId" = receipt."sourceId"
-          AND voucher."sourceHash" = receipt."sourceHash" AND (
-            (receipt."sourceType" = 'CUSTOMER_ACCOUNT_RECEIPT' AND receipt."receiptGroupId" IS NOT NULL
-              AND starts_with(receipt."sourceId", receipt."receiptGroupId" || ':')
-              AND voucher."sourcePayload"->>'profileId' = receipt."profileId"
-              AND voucher."sourcePayload"->'parts' @> jsonb_build_array(jsonb_build_object(
-                'key', substr(receipt."sourceId", length(receipt."receiptGroupId") + 2), 'kind', receipt."componentKind",
-                'amountRials', receipt."amountRials"::text, 'financialAccountId', receipt."financialAccountId")))
-            OR (${registeredPayment(false)})
-            OR EXISTS (
-              SELECT 1 FROM accounting_bank_reconciliation_matches m
-              JOIN accounting_bank_statement_lines bank ON bank.id = m."bankStatementLineId"
-              WHERE m."treasuryTransactionId" = receipt.id AND m.status = 'CONFIRMED' AND bank.direction = 'INBOUND'
-                AND bank."financialAccountId" = receipt."financialAccountId" AND bank."amountRials" = receipt."amountRials"
-            )
-          ))
+        (receipt."sourceParentId" IS NULL AND ${receiptVoucherIdentity}
+          AND (${compoundReceiptComponent} OR ${registeredPayment(false)} OR ${confirmedBankReceipt}))
         OR ${resolvedComponent}
       )
     GROUP BY receipt.id, ${attributedContract}`;

@@ -7,7 +7,7 @@ import { sumPartnerCollections } from '../partnerSales/accounting/collections';
 import { buildSalesReportContractWhere } from '../salesReportingService';
 import type { CommitmentEvidenceContext } from './types';
 
-export async function partnerReceipts({db, sellerId, access}: CommitmentEvidenceContext, where: Prisma.AccountingPaymentStatusWhereInput) {
+export async function partnerReceipts({db, sellerId, access}: CommitmentEvidenceContext, where: Prisma.AccountingPaymentStatusWhereInput, includeDatedChanges = false) {
   const cases = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},
     customerContract: {is: {AND: [buildSalesReportContractWhere(access, {sellerId}), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
     select: {id: true, caseNumber: true, internalRecordId: true, internalRecord: {select: {recordNumber: true}}}});
@@ -35,7 +35,7 @@ export async function partnerReceipts({db, sellerId, access}: CommitmentEvidence
         assertPartnerAccountingWitnesses(payment.metadata, preparation);
       } else {
         const confirmed = sumPartnerCollections([payment], {currency: invoice.currency, asOf: now, cutoff: now, preparation});
-        if (confirmed === null || !payment.amount.eq(confirmed)) continue;
+        if (confirmed === null || (!includeDatedChanges && !payment.amount.eq(confirmed))) continue;
       }
       caseIds.set(payment.id, {caseId: owner.id, caseNumber: owner.caseNumber});
       references.set(payment.id, owner.internalRecord.recordNumber);

@@ -127,7 +127,8 @@ test('customer restriction metrics filter all matching results and preserve the 
   await expect(metrics.getByRole('button', { name: /بلک‌لیست/ })).toContainText('۲۳');
   await expect(metrics.getByRole('button', { name: /قفل‌شده/ })).toContainText('۱۲');
   await expect(metrics.getByRole('button', { name: /کل نتایج|نمایش فعلی/ })).toHaveCount(0);
-  const search = page.getByPlaceholder('جستجو بر اساس نام، شماره تماس یا شرکت...');
+  const search = page.getByRole('searchbox', { name: 'جستجو' });
+  await expect(search).toHaveAttribute('placeholder', 'نام مشتری، شماره تماس، شرکت، نام یا نشانی پروژه');
   await search.fill('مینا');
   await expect.poll(() => requests.at(-1)?.searchParams.get('search')).toBe('مینا');
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();

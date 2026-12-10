@@ -12,10 +12,12 @@ import api from '@/lib/api';
 import { formatNumber, normalizeDigits } from '@/lib/numberFormat';
 import styles from './CustomerBuyerItemsPage.module.css';
 
-type Contract = ContractLifecyclePresentation & { id: string; number: string; date: string; isInactive: boolean };
+type Contract = ContractLifecyclePresentation & {
+  id: string; number: string; date: string; isInactive: boolean; projectName: string | null;
+};
 type BuyerItem = {
   id: string; name: string; productKey: string; contract: Contract;
-  squareMeters: string | null; linearMeters: string | null; pieceCount: string | null;
+  squareMeters: string | null; linearMeters: string | null; pieceCount: string | null; requestedWidthMeters: string | null;
   baseRatePerSquareMeterToman: string | null;
   totalToman: string | null; beforeToman: string | null; afterToman: string | null;
   mandatory: boolean | null; mandatoryPercentage: string | null;
@@ -28,7 +30,7 @@ const collator = new Intl.Collator('fa-IR', { numeric: true });
 const persianDate = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { dateStyle: 'medium', timeZone: 'Asia/Tehran' });
 const normalizeSearch = (value: string) => normalizeDigits(value).normalize('NFKC')
   .replace(/ي|ى/g, 'ی').replace(/ك/g, 'ک').replace(/[\s‌]+/g, ' ').trim().toLowerCase();
-const measure = (value: string | null) => value === null ? '—' : formatNumber(value, { maximumFractionDigits: 6 });
+const measure = (value: string | number | null) => value === null ? '—' : formatNumber(value, { maximumFractionDigits: 6 });
 const money = (value: string | null) => value === null ? '—' : formatNumber(value, { maximumFractionDigits: 2 });
 const status = (contract: Contract) => contract.isInactive ? 'غیرفعال' : contractLifecycleLabel(contract);
 const displayDate = (value: string) => {
@@ -78,10 +80,17 @@ const columns: ErpColumn<BuyerItem>[] = [
       <p className="sds-text-muted text-xs">{displayDate(row.contract.date)}</p>
       <ErpBadge tone={row.contract.isInactive ? 'neutral' : 'info'}>{status(row.contract)}</ErpBadge>
     </div> },
+  { id: 'project', header: 'نام پروژه', sortValue: row => row.contract.projectName,
+    cell: row => <span className="break-words">{row.contract.projectName ?? '—'}</span> },
   { id: 'area', header: 'مترمربع', align: 'end', sortValue: row => row.squareMeters === null ? null : Number(row.squareMeters),
     cell: row => <bdi className="tabular-nums">{measure(row.squareMeters)}</bdi> },
   { id: 'length', header: 'مترطول', align: 'end', sortValue: row => row.linearMeters === null ? null : Number(row.linearMeters),
     cell: row => <bdi className="tabular-nums">{measure(row.linearMeters)}</bdi> },
+  { id: 'width', header: 'عرض درخواستی (سانتی‌متر)', align: 'end',
+    sortValue: row => row.requestedWidthMeters == null ? null : Number(row.requestedWidthMeters),
+    cell: row => <bdi className="tabular-nums">
+      {measure(row.requestedWidthMeters == null ? null : Number(row.requestedWidthMeters) * 100)}
+    </bdi> },
   { id: 'count', header: 'تعداد', align: 'end', sortValue: row => row.pieceCount === null ? null : Number(row.pieceCount),
     cell: row => <bdi className="tabular-nums">{measure(row.pieceCount)}</bdi> },
   { id: 'baseRate', header: 'قیمت پایه هر مترمربع (تومان)', align: 'end',
@@ -184,6 +193,11 @@ export default function CustomerBuyerItemsPage({ partner = false }: { partner?: 
   return <Material><ErpListPage appearance={partner || salesContext ? 'glass' : undefined}
     density={partner || salesContext ? 'compact' : undefined} title="اقلام خریدار" description={data?.customerName} onBack={() => router.push(customerHref)}
     rows={filtered} rowKey={row => row.id} columns={columns}
+    rowActionMode="menu"
+    rowActions={row => [{
+      label: 'مشاهده قرارداد', icon: FaFileContract,
+      href: `/dashboard/sales/contracts/${encodeURIComponent(row.contract.id)}`,
+    }]}
     isLoading={!data && !error}
     emptyState={error
       ? <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: () => setAttempt(value => value + 1) }} />

@@ -4,11 +4,12 @@ import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDet
 import { readPartnerInvoiceSource } from '../partnerSales/accounting/invoiceSource';
 import { assertPartnerAccountingWitnesses, readPartnerReceivableEvidence } from '../partnerSales/accounting/receivableEvidence';
 import { buildSalesReportContractWhere } from '../salesReportingService';
-import { commitmentContractScope } from '../sellerCommitments/contractScope';
+import { ordinaryReceiptContracts } from '../sellerCommitments/ordinaryReceiptContracts';
 import { amountInToman, CommitmentDecimal } from '../sellerCommitments/money';
 import { treasuryPaymentIds } from '../sellerCommitments/treasuryCollections';
 import type { CommitmentEvidenceContext } from '../sellerCommitments/types';
 import type { GoalMetricResult } from './metrics';
+import { verifiedCollectionMovements } from './collectionMovements';
 import { currentTreasuryShares, postedCommercialObligations } from './treasuryObligations';
 
 type Obligation = {contractId: string; dueAt: Date; due: Prisma.Decimal; collected: Prisma.Decimal};
@@ -16,39 +17,16 @@ const zero = () => new CommitmentDecimal(0);
 const unavailable: GoalMetricResult = {actual: null, evidence: []};
 
 function datedCollection(payment: AccountingPaymentStatus, end: Date) {
+  const movements = verifiedCollectionMovements(payment);
+  if (!movements) return null;
   const metadata = payment.metadata as {collectionMovements?: unknown} | null;
-  const cheque = payment.method === 'CHECK';
-  if (!cheque && !['CASH', 'BANK_TRANSFER', 'CARD'].includes(payment.method)) {
-    return payment.status === 'EXPECTED' ? zero() : null;
-  }
-  if (payment.status === 'DISPUTED') return null;
-  const movements = metadata?.collectionMovements;
-  if (!Array.isArray(movements)) {
-    const pending = payment.status === 'EXPECTED' || (cheque && ['PENDING_HANDOVER', 'RECEIVED', 'DEPOSITED'].includes(payment.checkStatus ?? ''));
-    return pending ? zero() : null;
-  }
-  let all = zero();
-  let collected = zero();
-  let previousInstant = -Infinity;
-  for (const movement of movements) {
-    const occurred = typeof movement?.effectiveAt === 'string' ? Date.parse(movement.effectiveAt) : NaN;
-    const positive = movement?.kind === (cheque ? 'CHECK_CLEARED' : 'RECEIVED');
-    const negative = movement?.kind === 'REVERSED' || (cheque && ['CHECK_BOUNCED','CHECK_RETURNED'].includes(movement?.kind));
-    if (!Number.isFinite(occurred) || occurred < previousInstant || (!positive && !negative) ||
-      (movement.confidence !== undefined && movement.confidence !== 'authoritative') ||
-      typeof movement.amount !== 'string' || !/^-?\d+(?:\.\d{1,2})?$/.test(movement.amount)) return null;
-    const amount = new CommitmentDecimal(movement.amount);
-    if (positive ? !amount.gt(0) : !amount.lt(0)) return null;
-    all = all.plus(amount);
-    if (all.isNegative() || all.gt(payment.amount)) return null;
-    if (occurred < end.getTime()) collected = collected.plus(amount);
-    previousInstant = occurred;
-  }
-  const currentlyCollected = cheque ? payment.checkStatus === 'CLEARED' : ['RECEIVED','RECONCILED'].includes(payment.status);
-  if (currentlyCollected ? !all.eq(payment.amount) : !all.isZero()) return null;
-  const inToman = amountInToman(collected, payment.currency);
-  return inToman?.times(10) ?? null;
+  if (!movements.length && (!Array.isArray(metadata?.collectionMovements) ||
+    !['CHECK', 'CASH', 'BANK_TRANSFER', 'CARD'].includes(payment.method))) return zero();
+  const collected = movements.filter(movement => movement.occurredAt < end)
+    .reduce((sum, movement) => sum.plus(movement.amount), zero());
+  return amountInToman(collected, payment.currency)?.times(10) ?? null;
 }
+
 
 async function realizedContracts(context: CommitmentEvidenceContext, saleKind?: string) {
   const {db, access, sellerId} = context;
@@ -56,12 +34,7 @@ async function realizedContracts(context: CommitmentEvidenceContext, saleKind?: 
   const ordinaryIds: string[] = [];
   const cases = new Map<string, {caseId: string; contractId: string}>();
   if (!profile && saleKind !== 'PARTNER') {
-    const ordinary = await db.salesContract.findMany({where: {AND: [await commitmentContractScope(context), {
-      partnerKind: null, partnerCaseId: null, OR: [{realizedSellerId: sellerId}, {realizedSellerId: null,
-        reportingEvents: {some: {eventType: 'REALIZED', sellerId}}}],
-    }]}, select: {id: true, realizedSellerId: true, reportingEvents: {where: {eventType: 'REALIZED', sellerId}, select: {sourceKey: true}}}});
-    ordinaryIds.push(...ordinary.filter(row => row.realizedSellerId === sellerId ||
-      row.reportingEvents.some(event => event.sourceKey === 'realized:' + row.id)).map(row => row.id));
+    ordinaryIds.push(...(await ordinaryReceiptContracts(context)).keys());
   }
   if (saleKind !== 'ORDINARY') {
     const partner = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},

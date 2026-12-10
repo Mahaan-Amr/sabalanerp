@@ -3,7 +3,7 @@ import { partnerReceipts } from './partnerReceipts';
 import { treasuryCheques } from './treasuryCheques';
 import { treasuryCollections, treasuryPaymentIds } from './treasuryCollections';
 import { Prisma, type AccountingPaymentStatus } from '@prisma/client';
-import { commitmentContractScope } from './contractScope';
+import { ordinaryReceiptContracts } from './ordinaryReceiptContracts';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 function object(value: Prisma.JsonValue | undefined) {
@@ -67,12 +67,7 @@ async function customerReceipts(context: CommitmentEvidenceContext, instrument: 
   const partner = await partnerReceipts(context, {...where, contractId: null});
   const wholesale = await registeredReceipts(context, partner.payments, partner.references, partner.caseIds);
   if (partnerActor) return wholesale;
-  const contracts = await db.salesContract.findMany({where: {AND: [await commitmentContractScope(context),
-    {partnerKind: null, partnerCaseId: null, OR: [{realizedSellerId: sellerId}, {realizedSellerId: null,
-      reportingEvents: {some: {eventType: 'REALIZED', sellerId}}}]}]}, select: {id: true, contractNumber: true, realizedSellerId: true,
-      reportingEvents: {where: {eventType: 'REALIZED', sellerId}, select: {sourceKey: true}}}});
-  const numbers = new Map(contracts.filter(contract => contract.realizedSellerId === sellerId ||
-    contract.reportingEvents.some(event => event.sourceKey === 'realized:' + contract.id)).map(contract => [contract.id, contract.contractNumber]));
+  const numbers = await ordinaryReceiptContracts(context);
   const payments = await db.accountingPaymentStatus.findMany({where: {...where, contractId: {in: [...numbers.keys()]}}});
   const direct = await registeredReceipts(context, payments, new Map(payments.map(payment => [payment.id, numbers.get(payment.contractId!)!])));
   const treasury = instrument === 'CHECK' ? await treasuryCheques(context, numbers) : await treasuryCollections(context, numbers);

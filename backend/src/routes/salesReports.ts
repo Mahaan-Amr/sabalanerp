@@ -9,6 +9,7 @@ import {
   buildSalesReport, buildSalesReportPage, buildSalesReportSummary, getSalesReportSellers,
   SALES_REPORT_SECTIONS, SalesReportAccess, SalesReportDrilldown, SalesReportQuery, validateSalesReportScope,
 } from '../services/salesReportingService';
+import { readSalesProductPriceHistory, searchSalesProductPriceHistoryProducts } from '../services/salesProductPriceHistory';
 import { generatePdfFromHtml } from '../utils/pdf';
 import { downloadAndRemoveDocumentPdf } from '../services/documentPdfDownload';
 import { renderReportPdfHeaderTemplate, renderYekanFontFaces } from '../utils/printTemplate';
@@ -158,21 +159,53 @@ const parseDrilldown = ({ kind = 'contracts', key, commercialFlowVersion }: Work
   return null;
 };
 
+const reportPage = (query: WorkspaceRequest['query']) => {
+  const page = query.page ?? '1';
+  const pageSize = query.pageSize ?? '25';
+  if (typeof page !== 'string' || typeof pageSize !== 'string'
+    || !/^\d{1,9}$/.test(page) || !/^\d{1,3}$/.test(pageSize)
+    || Number(page) < 1 || Number(pageSize) < 1 || Number(pageSize) > 100) return null;
+  return { page: Number(page), pageSize: Number(pageSize) };
+};
+
+const priceHistoryRequestError = (res: Response, error: unknown) => {
+  if (error instanceof Error && error.message.endsWith('is not permitted')) {
+    return res.status(403).json({ success: false, error: error.message });
+  }
+  if (error instanceof Error && ['Invalid product', 'Invalid price bound', 'Invalid price range', 'Invalid report period'].includes(error.message)) {
+    return res.status(400).json({ success: false, error: error.message });
+  }
+  return res.status(500).json({ success: false, error: 'Price history unavailable' });
+};
+
+router.get('/product-price-history/products', ...reportAccess, async (req: WorkspaceRequest, res: Response) => {
+  try {
+    return res.json({ success: true, data: await searchSalesProductPriceHistoryProducts(accessFor(req), req.query) });
+  } catch (error) {
+    return priceHistoryRequestError(res, error);
+  }
+});
+
+router.get('/product-price-history', ...reportAccess, async (req: WorkspaceRequest, res: Response) => {
+  const page = reportPage(req.query);
+  if (!page) return res.status(400).json({ success: false, error: 'Invalid sales report page' });
+  try {
+    return res.json({ success: true, data: await readSalesProductPriceHistory(accessFor(req), req.query, page) });
+  } catch (error) {
+    return priceHistoryRequestError(res, error);
+  }
+});
+
 router.get('/details', ...reportAccess, async (req: WorkspaceRequest, res: Response) => {
   const selection = parseDrilldown(req.query);
-  const requestedPage = req.query.page ?? '1';
-  const requestedSize = req.query.pageSize ?? '25';
-  if (!selection || typeof requestedPage !== 'string' || typeof requestedSize !== 'string'
-    || !/^\d{1,9}$/.test(requestedPage) || !/^\d{1,3}$/.test(requestedSize)
-    || Number(requestedPage) < 1 || Number(requestedSize) < 1 || Number(requestedSize) > 100) {
+  const page = reportPage(req.query);
+  if (!selection || !page) {
     return res.status(400).json({ success: false, error: 'Invalid sales report drilldown or page' });
   }
   try {
     return res.json({
       success: true,
-      data: await buildSalesReportPage(accessFor(req), req.query, selection, {
-        page: Number(requestedPage), pageSize: Number(requestedSize),
-      }),
+      data: await buildSalesReportPage(accessFor(req), req.query, selection, page),
     });
   } catch (error: any) {
     return res.status(error.message.includes('permitted') ? 403 : 400).json({ success: false, error: error.message });

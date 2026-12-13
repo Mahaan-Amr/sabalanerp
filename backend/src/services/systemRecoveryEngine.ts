@@ -496,6 +496,19 @@ async function readProtectedRoleSnapshot(payloadRoot: string, manifest: Recovery
   return snapshot;
 }
 
+async function readCrmFollowUpEvidence(database: PrismaClient, allowPendingMigration: boolean) {
+  if (allowPendingMigration) {
+    const [state] = await database.$queryRaw<Array<{ pending: boolean }>>`
+      SELECT to_regclass('public.crm_follow_up_attachments') IS NULL AND NOT EXISTS (
+        SELECT FROM public._prisma_migrations
+        WHERE migration_name = '20261213106000_crm_follow_up_media' AND rolled_back_at IS NULL
+      ) AS pending
+    `;
+    if (state?.pending) return [];
+  }
+  return database.crmFollowUpAttachment.findMany({ select: { storageName: true } });
+}
+
 export const createRecoveryPackage = async (input: {
   operationId: string;
   packageType: RecoveryPackageType;
@@ -503,6 +516,7 @@ export const createRecoveryPackage = async (input: {
   recipients?: Array<{ keyId: string; passphrase: string } | { keyId: string; publicKeyPem: string }>;
   prisma: PrismaClient;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery;
+  allowPendingCrmFollowUpMedia?: boolean;
   onProgress: (progress: number) => Promise<void>;
 }) => {
   await ensureDirectories();
@@ -533,7 +547,7 @@ export const createRecoveryPackage = async (input: {
         where: { storageName: { not: null } },
         select: { storageName: true },
       }),
-      input.prisma.crmFollowUpAttachment.findMany({ select: { storageName: true } }),
+      readCrmFollowUpEvidence(input.prisma, !sanitized && input.allowPendingCrmFollowUpMedia === true),
     ]);
     const referencedSupportTicketStorageNames = new Set(
       storedEvidence.flat()

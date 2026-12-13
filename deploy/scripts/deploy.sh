@@ -2604,6 +2604,13 @@ run_backend node dist/scripts/deployment-notify.js retry-blocker || retry_code=$
 retry_code="${retry_code:-0}"
 [ "${retry_code}" -eq 0 ] || [ "${retry_code}" -eq 4 ] || exit "${retry_code}"
 
+if [ -n "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256:-}" ]; then
+  [ "${DEPLOYMENT_MODE}" = release ] && [ "${DRAINED_EARLY}" -eq 0 ] || exit 1
+  verify_public_maintenance || exit 1
+  node "${OPERATIONS_ROOT}/deploy/scripts/premutation-maintenance-handoff.mjs" \
+    "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256}" --reconcile-before-lease || exit 1
+fi
+
 set +e
 control acquire
 acquire_code=$?

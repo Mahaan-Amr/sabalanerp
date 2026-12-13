@@ -126,7 +126,7 @@ function reconcilePreviousOperation(session, previousOperation, postgres, pin) {
           jsonb_build_object('premutationReconciliation', jsonb_build_object('planSha256', '${pin}',
             'operation', '${session.deploymentId}', 'maintenanceRetained', true))
       FROM old WHERE d.id = old.id AND old.phase = 'RECOVERY_REQUIRED' RETURNING d.id
-    ) SELECT EXISTS (SELECT 1 FROM closed UNION ALL SELECT id FROM old WHERE phase = 'ABORTED');`;
+    ) SELECT EXISTS (SELECT 1 FROM closed UNION ALL SELECT 1 FROM old WHERE phase = 'ABORTED');`;
   const result = execFileSync('docker', [
     'exec', '-i', postgres, 'sh', '-c', 'exec psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
   ], { input: query, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 15_000 }).trim();

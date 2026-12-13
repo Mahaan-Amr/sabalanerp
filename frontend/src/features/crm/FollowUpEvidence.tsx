@@ -18,15 +18,18 @@ const mediaLabel = { IMAGE: 'عکس', AUDIO: 'خلاصه صوتی', VIDEO: 'وی
 
 export function FollowUpMediaPlayer({ kind, name, src }: Pick<FollowUpAttachment, 'kind' | 'name'> & { src: string }) {
   const [unavailable, setUnavailable] = useState(false);
+  const credentials = src.startsWith('blob:') ? undefined : 'use-credentials';
   if (unavailable) return <ErpInlineState kind="error" title="نمایش این پیوست ممکن نیست." />;
   if (kind === 'AUDIO') {
-    return <audio aria-label={name} className="w-full" src={src} controls preload="metadata" onError={() => setUnavailable(true)} />;
+    return <audio aria-label={name} className="w-full" src={src} crossOrigin={credentials}
+      controls preload="metadata" onError={() => setUnavailable(true)} />;
   }
   if (kind === 'VIDEO') {
-    return <video aria-label={name} className="max-h-80 w-full" src={src} controls playsInline preload="metadata" onError={() => setUnavailable(true)} />;
+    return <video aria-label={name} className="max-h-80 w-full" src={src} crossOrigin={credentials}
+      controls playsInline preload="metadata" onError={() => setUnavailable(true)} />;
   }
   return <Image alt={name} className="h-auto max-h-80 w-full rounded-lg object-contain" src={src}
-    width={800} height={600} unoptimized onError={() => setUnavailable(true)} />;
+    crossOrigin={credentials} width={800} height={600} unoptimized onError={() => setUnavailable(true)} />;
 }
 
 export function ReviewFollowUpEvidence({ reportId, attachments, canWithdraw, onWithdrawn }: {

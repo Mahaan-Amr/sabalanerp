@@ -478,13 +478,15 @@ export const createRecoveryPackage = async (input: {
       await dumpDatabase(process.env.DATABASE_URL || '', databaseDump);
     }
     await input.onProgress(35);
+    const storedEvidence = await Promise.all([
+      input.prisma.supportTicketAttachment.findMany({
+        where: { storageName: { not: null } },
+        select: { storageName: true },
+      }),
+      input.prisma.crmFollowUpAttachment.findMany({ select: { storageName: true } }),
+    ]);
     const referencedSupportTicketStorageNames = new Set(
-      (
-        await input.prisma.supportTicketAttachment.findMany({
-          where: { storageName: { not: null } },
-          select: { storageName: true },
-        })
-      )
+      storedEvidence.flat()
         .map((attachment) => path.basename(String(attachment.storageName || '')))
         .filter(Boolean),
     );
@@ -783,7 +785,7 @@ const liveStoredFileReferenceCandidates = (
     ];
   }
   if (tableName.startsWith('hr_')) return [path.join(applicationRoot, 'storage', 'hr-hiring', storageName)];
-  if (tableName === 'support_ticket_attachments') {
+  if (tableName === 'support_ticket_attachments' || tableName === 'crm_follow_up_attachments') {
     return [path.join(applicationRoot, 'storage', 'support-tickets', storageName)];
   }
   return [
@@ -812,9 +814,10 @@ const validateStoredFileReferences = async (client: PrismaClient, payloadRoot: s
     for (const row of values) {
       const storageName = path.basename(String(row.value || ''));
       if (!storageName) continue;
+      const inPrivateEvidenceDirectory = ['support_ticket_attachments', 'crm_follow_up_attachments'].includes(column.tableName);
       const candidates = column.tableName.startsWith('hr_')
         ? [path.join(payloadRoot, 'files', 'hr-hiring', storageName)]
-        : column.tableName === 'support_ticket_attachments'
+        : inPrivateEvidenceDirectory
           ? [path.join(payloadRoot, 'files', 'support-tickets', storageName)]
         : [
             path.join(payloadRoot, 'files', 'uploads', 'security-vehicle-pairs', storageName),

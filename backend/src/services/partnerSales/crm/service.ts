@@ -92,10 +92,10 @@ function validProjectLifecycle(command: { status: string; lostReason?: string; d
   return !command.lostReason && !command.dormantReason && !command.revisitDate;
 }
 
-function followUpView(row: { id: string; potentialProjectId: string | null; communicationType: string; workType: string;
+function followUpView(row: { id: string; potentialProjectId: string | null; communicationType: string; workType: string | null;
   happenedAt: Date; summary: string; outcome: string; hasNextAction: boolean; noNextActionReason: string | null }): PartnerFollowUpView {
   return { followUpId: row.id, ...(row.potentialProjectId ? { projectId: row.potentialProjectId } : {}),
-    communicationType: row.communicationType, workType: row.workType, happenedAt: row.happenedAt.toISOString(),
+    communicationType: row.communicationType, workType: row.workType ?? '', happenedAt: row.happenedAt.toISOString(),
     summary: row.summary, outcome: row.outcome, hasNextAction: row.hasNextAction,
     ...(row.noNextActionReason ? { noNextActionReason: row.noNextActionReason } : {}) };
 }

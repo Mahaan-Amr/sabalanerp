@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 const messages = new Map<string, {
   id: string;
-  kind: 'DRIVER' | 'BUYER';
+  kind: 'DRIVER' | 'BUYER' | 'DELIVERY_RECEIPT';
   reference: string;
   recipient: string;
   code: string;
@@ -23,7 +23,7 @@ function prune(now: number) {
 }
 
 export function captureLocalDispatchSms(input: {
-  kind: 'DRIVER' | 'BUYER';
+  kind: 'DRIVER' | 'BUYER' | 'DELIVERY_RECEIPT';
   reference: string;
   phoneNumber: string;
   code: string;

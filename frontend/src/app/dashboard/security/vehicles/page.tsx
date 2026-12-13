@@ -483,12 +483,18 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
     try {
       const response =
         await securityAPI.recordAuthorizedPhysicalExit(authorizationId);
-      const smsStatus = response.data?.data?.smsIntent?.status;
-      setMessage(
-        smsStatus === "NEEDS_ATTENTION"
-          ? "خروج فیزیکی ثبت شد؛ ارسال پیامک خریدار نیاز به پیگیری دارد."
-          : "خروج فیزیکی با مجوز معتبر ثبت شد و پیامک خریدار در صف ارسال قرار گرفت.",
-      );
+      const exit = response.data?.data;
+      const smsStatus = exit?.deliveryReceipt?.codeDeliveries[0]?.status ?? exit?.smsIntent?.status;
+      const exitMessage = "خروج فیزیکی با مجوز معتبر ثبت شد.";
+      if (smsStatus === "NEEDS_ATTENTION" || smsStatus === "UNKNOWN") {
+        setMessage("خروج فیزیکی ثبت شد؛ ارسال پیامک خریدار نیاز به پیگیری دارد.");
+      } else if (smsStatus === "SENT") {
+        setMessage("خروج فیزیکی ثبت شد و پیامک خریدار ارسال شد.");
+      } else if (smsStatus) {
+        setMessage("خروج فیزیکی ثبت شد و پیامک خریدار در صف ارسال قرار گرفت.");
+      } else {
+        setMessage(exitMessage);
+      }
       setExitTarget(null);
       await loadData(true);
     } catch (err: any) {

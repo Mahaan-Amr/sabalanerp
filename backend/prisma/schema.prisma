@@ -4238,6 +4238,10 @@ model DispatchDeliveryReceipt {
   manualOutageExitId    String?                       @unique
   status                DispatchDeliveryReceiptStatus @default(PENDING)
   outcomeVersion        Int                           @default(0)
+  confirmationPhone     String?
+  deliveryGeneration    Int                           @default(0)
+  confirmedAt           DateTime?
+  confirmedBy           String?
   admissionOverrideAt   DateTime?
   admissionOverrideBy   String?
   createdAt             DateTime                      @default(now())
@@ -4245,7 +4249,41 @@ model DispatchDeliveryReceipt {
   physicalExit          GuardPhysicalExit?            @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
   manualOutageExit      ManualOutageExit?              @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
 
+  codeDeliveries        DispatchDeliveryCodeDelivery[]
+
   @@map("dispatch_delivery_receipts")
+}
+
+model DispatchDeliveryCodeDelivery {
+  receiptId           String
+  generation          Int
+  outcomeVersion      Int
+  phoneNumber         String?
+  codeSeed            String?
+  codeDigest          String?                    @unique
+  expiresAt           DateTime
+  status              DispatchBuyerSmsStatus
+  attemptCount        Int                        @default(0)
+  availableAt         DateTime
+  lastAttemptAt       DateTime?
+  sentAt              DateTime?
+  providerMessageId   String?
+  lastError           String?
+  createdAt           DateTime
+  receipt             DispatchDeliveryReceipt    @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  @@id([receiptId, generation])
+  @@index([status, availableAt])
+  @@map("dispatch_delivery_code_deliveries")
+}
+
+model DispatchDeliveryCodeAttemptLimit {
+  key          String   @id
+  bucketStart  DateTime
+  attempts     Int
+
+  @@index([bucketStart])
+  @@map("dispatch_delivery_code_attempt_limits")
 }
 
 model DispatchBuyerSmsIntent {

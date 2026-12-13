@@ -24,6 +24,8 @@ const isPublicBrowserPath = (pathname: string) => (
   || pathname.startsWith('/apply/')
   || pathname === '/contracts/confirm'
   || pathname.startsWith('/contracts/confirm/')
+  || pathname === '/delivery-receipt'
+  || pathname === '/delivery-receipt/'
   || pathname.startsWith('/f/')
 );
 
@@ -1519,6 +1521,10 @@ const publicApi = axios.create({
   }
 });
 publicApi.interceptors.request.use(config => {bindBrowserBuildRequestIdentity(config.headers); return config;});
+
+export const publicDeliveryReceiptsAPI = {
+  verifyCode: (code: string) => publicApi.post<{ confirmed: boolean }>('/delivery-receipts/verify', { code }),
+};
 
 export interface BuyerInvoiceConfirmationView {
   invoiceNumber: string;

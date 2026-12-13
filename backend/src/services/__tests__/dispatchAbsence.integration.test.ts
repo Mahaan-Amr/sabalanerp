@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
 import { randomInt, randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -15,10 +17,14 @@ import { readSellerDispatchInvoicePdf, sellerDispatchInvoiceScope } from '../sal
 import { decideBuyerInvoice, getBuyerInvoiceConfirmation, readBuyerInvoicePdf, readBuyerInvoicePresentation, resendBuyerInvoiceCodeByInvoice,
   sendBuyerInvoiceConfirmation, verifyBuyerInvoiceCode } from '../salesDispatchInvoice/buyerConfirmation';
 import smsService from '../smsService';
+import { createDispatchDeliveryReceiptRouter } from '../../routes/public-delivery-receipts';
+import { deliverPendingDispatchDeliverySms } from '../dispatchDeliverySmsWorker';
+import { readDriverDistribution } from '../driverDistribution';
+import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
 import { listLocalDispatchSms, localDispatchSmsInboxEnabled } from '../localDispatchSmsInbox';
 import { configureDispatchDocumentsRuntime } from '../dispatchDocuments/runtime';
 import { admitGuardDriverQueueTurn, makeGuardQueueTurnAvailable, reserveGuardQueueTurn } from '../guardDriverQueue';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type DispatchExitAuthorization } from '@prisma/client';
 import { readAccountingDispatchContinuity, setAccountingDispatchContinuity } from '../accountingDispatchContinuity';
 import { decideAccountingDispatchCandidate, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../dispatchAllocation';
 import { DispatchConfirmationService } from '../dispatchConfirmation';
@@ -34,7 +40,7 @@ const target = new URL(process.env.DATABASE_URL ?? '');
 assert.equal(target.hostname, '127.0.0.1');
 assert.equal(target.port, '55432');
 assert.equal(target.pathname, '/sabalanerp');
-const database = new PrismaClient();
+const testDeliveryReceipts = process.env.TEST_DISPATCH_DELIVERY_RECEIPTS === '1';
 const rollback = Symbol('rollback local dispatch fixture');
 const storageRoot = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'sabalan-dispatch-absence-'));
 
@@ -185,22 +191,34 @@ async function checkPartner(client: PrismaClient) {
     idempotencyKey: randomUUID() });
   assert.ok(created.ok, JSON.stringify(created));
   const { loadingId } = created.value;
-  const { driver, vehicle } = await createReadyPartnerLoadingDriver(client, accountantId, {
-    firstName: 'آزمون', lastName: 'راننده', nationalCode: String(randomInt(1000000000, 9000000000)), phone: '09120003340',
-    plate: 'آزمون-' + randomUUID(), normalizedPlate: randomUUID(), vehicleType: 'آزمون محلی',
-  });
-  const turn = await admitGuardDriverQueueTurn(client, { source: 'EXTERNAL', driverId: driver.id, vehicleId: vehicle.id, actorId: accountantId });
-  await makeGuardQueueTurnAvailable(client, turn.id, accountantId);
-  await reserveGuardQueueTurn(client, { ...actor, turnId: turn.id, loadingId, expected: owner });
   const row = view.deliveries.find(item => item.deliveryId === delivery.deliveryId)!.items[0];
   const unit = view.products.find(item => item.productRowId === row.productRowId)!.unit;
-  await saveCanonicalAllocationDraft(client, { ...actor, loadingId, queueTurnId: turn.id, expected: owner,
-    lines: [{ sourceKind: 'PARTNER_CASE', productRowId: row.productRowId, unit, quantity: row.quantity }] });
+  const quantities = testDeliveryReceipts
+    ? ['1', String(Number(row.quantity) - 1)]
+    : [row.quantity];
+  for (const quantity of quantities) {
+    const { driver, vehicle } = await createReadyPartnerLoadingDriver(client, accountantId, {
+      firstName: 'آزمون', lastName: 'راننده', nationalCode: String(randomInt(1000000000, 9000000000)), phone: '09120003340',
+      plate: 'آزمون-' + randomUUID(), normalizedPlate: randomUUID(), vehicleType: 'آزمون محلی',
+    });
+    const turn = await admitGuardDriverQueueTurn(client, {
+      source: 'EXTERNAL', driverId: driver.id, vehicleId: vehicle.id, actorId: accountantId,
+    });
+    await makeGuardQueueTurnAvailable(client, turn.id, accountantId);
+    await reserveGuardQueueTurn(client, { ...actor, turnId: turn.id, loadingId, expected: owner });
+    await saveCanonicalAllocationDraft(client, { ...actor, loadingId, queueTurnId: turn.id, expected: owner,
+      lines: [{ sourceKind: 'PARTNER_CASE', productRowId: row.productRowId, unit, quantity }] });
+  }
   const batch = await finalizeCanonicalLoadingAllocations(client, { ...actor, loadingId, expected: owner,
     idempotencyKey: randomUUID(), effectiveAuthority: { actorRole: 'ADMIN', workspace: 'logistics', workspacePermission: 'edit' } });
-  const candidate = batch.revisions[0].candidate;
-  assert.ok(candidate);
-  assert.ok(await client.dispatchCommercialPricing.findUnique({ where: { revisionId: candidate.allocationRevisionId } }));
+  const candidates = batch.revisions.map(revision => {
+    assert.ok(revision.candidate);
+    return revision.candidate;
+  });
+  assert.equal(candidates.length, quantities.length);
+  for (const candidate of candidates) {
+    assert.ok(await client.dispatchCommercialPricing.findUnique({ where: { revisionId: candidate.allocationRevisionId } }));
+  }
   assert.ok(await authorizeSellerDispatch(client, sellerId, loadingId));
   assert.ok(await authorizeSellerDispatch(client, accountantId, loadingId));
   const manager = await client.user.create({ data: { email: `${randomUUID()}@example.invalid`, username: randomUUID(),
@@ -216,16 +234,17 @@ async function checkPartner(client: PrismaClient) {
   await checkDuty(client, sellerId, loadingId);
   const documents = configureDispatchDocumentsRuntime({ prisma: client, templateVersion: 'local-e2e', generatorVersion: 'local-e2e',
     storageRoot, publisher: { publish: async input => ({ ...await renderDispatchDocumentPdf(input), mediaType: 'application/pdf' }) } });
-  await decideAccountingDispatchCandidate(client, { candidateId: candidate.id, action: 'ACCEPT', idempotencyKey: randomUUID(),
-    actorId: accountantId, effectiveAuthority: { actorRole: 'ADMIN', workspace: 'accounting', sellerDelegation: true } });
+  for (const candidate of candidates) {
+    await decideAccountingDispatchCandidate(client, { candidateId: candidate.id, action: 'ACCEPT', idempotencyKey: randomUUID(),
+      actorId: accountantId, effectiveAuthority: { actorRole: 'ADMIN', workspace: 'accounting', sellerDelegation: true } });
+  }
   const invoices = createSalesInvoiceService(client, undefined, documents.documentStorage);
   const receipt = await invoices.issue({ actorId: accountantId, workspace: 'accounting', sellerDelegation: true,
-    requireDispatchDocumentGate: true, expectedRevisionIds: [candidate.allocationRevisionId] }, loadingId, 'partner-absence-invoice');
+    requireDispatchDocumentGate: true, expectedRevisionIds: candidates.map(candidate => candidate.allocationRevisionId) }, loadingId, 'partner-absence-invoice');
   const retail = await client.partnerCustomerDispatchInvoice.findUnique({ where: { invoiceId: receipt.id } });
   assert.ok(retail);
   const document = await checkSellerInvoice(client, sellerId, accountantId, contractId, receipt.id);
   assert.equal(document.number, retail.number.toString());
-  const waybill = await client.accountingDispatchWaybill.findFirstOrThrow({ where: { candidateId: candidate.id } });
   let code: string | undefined;
   const confirmation = new DispatchConfirmationService(client, { connector: new Proxy({} as never, {
     get: () => assert.fail('Absence must use SMS instead of biometrics') }), vault: {} as never,
@@ -235,18 +254,33 @@ async function checkPartner(client: PrismaClient) {
         code = listLocalDispatchSms().find(entry => entry.kind === 'DRIVER' && entry.reference === message.dispatchNumber)?.code;
       } else code = message.code;
     } });
-  const session = await confirmation.startSession({ waybillId: waybill.id, actorId: manager.id, workstationId: 'SELLER-WEB', sellerDelegation: true });
-  assert.equal(session.method, 'EXTERNAL_FALLBACK');
-  assert.ok(code);
-  await confirmation.verifyOtp({ sessionId: session.id, code, actorId: manager.id, sellerDelegation: true });
-  const authorization = await client.dispatchExitAuthorization.findUniqueOrThrow({ where: { sessionId: session.id } });
+  const authorizations: DispatchExitAuthorization[] = [];
+  for (const candidate of candidates) {
+    const waybill = await client.accountingDispatchWaybill.findFirstOrThrow({ where: { candidateId: candidate.id } });
+    const session = await confirmation.startSession({
+      waybillId: waybill.id, actorId: manager.id, workstationId: 'SELLER-WEB', sellerDelegation: true,
+    });
+    assert.equal(session.method, 'EXTERNAL_FALLBACK');
+    assert.ok(code);
+    await confirmation.verifyOtp({ sessionId: session.id, code, actorId: manager.id, sellerDelegation: true });
+    authorizations.push(await client.dispatchExitAuthorization.findUniqueOrThrow({ where: { sessionId: session.id } }));
+  }
   assert.equal(await client.crossWorkspaceDuty.count({ where: { sourceId: loadingId, status: 'COMPLETED' } }), 1);
   await setMode(false);
+  if (testDeliveryReceipts) process.env.DISPATCH_DELIVERY_RECEIPTS_EFFECTIVE_AT = at.toISOString();
   const gate = new PhysicalGateExitService(client);
-  const exit = await gate.recordExit({ authorizationId: authorization.id, actorId: accountantId, idempotencyKey: randomUUID(),
-    correlationId: randomUUID(), effectiveAuthority: { workspace: 'security' } });
-  assert.ok(exit.smsIntent);
-  await checkBuyer(client, receipt.id, document.number, document.pdf, true);
+  const exits: Awaited<ReturnType<PhysicalGateExitService['recordExit']>>[] = [];
+  for (const authorization of authorizations) {
+    exits.push(await gate.recordExit({ authorizationId: authorization.id, actorId: accountantId, idempotencyKey: randomUUID(),
+      correlationId: randomUUID(), effectiveAuthority: { workspace: 'security' } }));
+  }
+  if (testDeliveryReceipts) {
+    assert.ok(exits.every(exit => !exit.smsIntent));
+    await checkDeliveryReceipts(client, accountantId, exits);
+  } else {
+    assert.ok(exits[0].smsIntent);
+    await checkBuyer(client, receipt.id, document.number, document.pdf, true);
+  }
   assert.equal(await client.accountingFinancialRecord.count({ where: { sourceId: fixture.row.internalRecordId } }), 0);
   const followup = () => listDispatchFinancialFollowups(client, accountantId).then(rows => rows.find(row => row.contractId === contractId));
   assert.equal((await followup())?.loadings[0].id, loadingId);
@@ -258,7 +292,68 @@ async function checkPartner(client: PrismaClient) {
   console.log('Partner seller: discoverable delivery, no approved finance, owner duty, retail invoice, driver SMS permit, exit and financial follow-up.');
 }
 
+async function checkDeliveryReceipts(client: PrismaClient, accountantId: string, exits: { id: string; occurredAt: Date }[]) {
+  assert.ok(localDispatchSmsInboxEnabled(), 'This test requires the sandbox dispatch SMS inbox.');
+  const findMessages = () => exits.map(exit => listLocalDispatchSms().find(message =>
+    message.kind === 'DELIVERY_RECEIPT' && message.reference === exit.id));
+  assert.deepEqual(findMessages(), [undefined, undefined]);
+  await deliverPendingDispatchDeliverySms(client, new Date(), async () => ({ success: false, failureKind: 'HTTP', httpStatus: 503 }));
+  assert.deepEqual(findMessages(), [undefined, undefined]);
+  const distribution = async () => (await readDriverDistribution(client, {
+    actorId: accountantId, correlationId: randomUUID(),
+  })).rows.filter(row => exits.some(exit => exit.id === row.exitId));
+  const pending = await distribution();
+  assert.equal(pending.length, 2);
+  assert.ok(pending[0].salesInvoiceNumber);
+  assert.equal(pending[0].salesInvoiceNumber, pending[1].salesInvoiceNumber);
+  assert.ok(pending.every(row => !row.buyerConfirmed && !row.returned));
+
+  // The actual sandbox delivery for the two exits must use the sealed end-customer number.
+  await deliverPendingDispatchDeliverySms(client, new Date(Date.now() + 120_000));
+  const [first, second] = findMessages();
+  assert.ok(first && second);
+  assert.notEqual(first.code, second.code);
+  for (const message of [first, second]) {
+    assert.equal(message.buyerPath, undefined);
+    assert.equal(message.recipient, '0912••••01');
+  }
+
+  let now = new Date();
+  const app = express();
+  app.use(express.json(), createDispatchDeliveryReceiptRouter(client, () => now));
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const origin = `http://127.0.0.1:${address.port}`;
+    async function verify(code: string) {
+      const response = await fetch(`${origin}/delivery-receipts/verify`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+      });
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return { status: response.status, body: await response.json() };
+    }
+    const invalid = await verify('invalid');
+    assert.deepEqual(invalid, { status: 400, body: { confirmed: false } });
+    const confirmed = await verify(first.code.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]));
+    assert.deepEqual(confirmed, { status: 200, body: { confirmed: true } });
+    assert.deepEqual(await verify(first.code), invalid);
+    assert.equal((await distribution()).find(row => row.exitId === exits[0].id)?.buyerConfirmed, true);
+    assert.equal((await distribution()).find(row => row.exitId === exits[1].id)?.buyerConfirmed, false);
+    now = new Date(exits[1].occurredAt.getTime() + 24 * 60 * 60_000);
+    assert.deepEqual(await verify(second.code), invalid);
+    assert.equal((await distribution()).find(row => row.exitId === exits[1].id)?.buyerConfirmed, false);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
 async function main() {
+  const isolated = testDeliveryReceipts ? await createTemporaryConcurrencyDatabase({
+    sourceDatabaseUrl: target.toString(), repositoryRoot: path.resolve(process.cwd(), '..'), migrateEmptySchema: true,
+  }) : undefined;
+  const database = isolated?.client() ?? new PrismaClient();
   try {
     await database.$transaction(async tx => {
       const client = new Proxy(tx, { get(target, key, receiver) {
@@ -273,6 +368,10 @@ async function main() {
             : tx.$queryRaw(query, ...values);
         return Reflect.get(target, key, receiver);
       } }) as PrismaClient;
+      if (testDeliveryReceipts) {
+        await checkPartner(client);
+        throw rollback;
+      }
       const makeActor = () => tx.user.create({ data: {
         email: `${randomUUID()}@example.invalid`, username: randomUUID(), password: 'test-only',
         firstName: 'آزمون', lastName: 'ارسال', role: 'ADMIN',
@@ -413,6 +512,7 @@ async function main() {
     if (error !== rollback) throw error;
   } finally {
     await database.$disconnect();
+    await isolated?.cleanup();
     rmSync(storageRoot, { recursive: true, force: true });
   }
 }

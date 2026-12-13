@@ -118,6 +118,7 @@ import { projectAccountingDispatchCandidateSummary, projectAccountingDispatchLin
 import { parseSepidarInvoices, presentSepidarInvoices, readSepidarLoadingTotal,
   sepidarInvoiceFields, sepidarInvoiceTotalsMatch } from '../services/sepidarDispatchInvoices';
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from '../services/partnerSales/accounting/capabilities';
+import { parseDriverDistributionCursor, readDriverDistribution } from '../services/driverDistribution';
 import accountingLedgerRouter from './accountingLedger';
 import accountingPeriodEndRouter from './accountingPeriodEnd';
 import accountingSupplyChainRouter from './accountingSupplyChain';
@@ -757,6 +758,17 @@ router.get('/dispatch-financial-followups', accountingDispatchView, async (req: 
   res.setHeader('Cache-Control', 'private, no-store');
   try {
     const data = await readPartnerSnapshot(prisma, tx => listDispatchFinancialFollowups(tx, req.user!.id));
+    return res.json({ data });
+  } catch (error) { return dispatchError(res, error); }
+});
+
+router.get('/driver-distribution', accountingDispatchView, async (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const before = parseDriverDistributionCursor(req.query.before);
+  if (req.query.before !== undefined && !before) return res.sendStatus(400);
+  try {
+    const data = await readDriverDistribution(prisma, { actorId: req.user!.id, before: before ?? undefined,
+      correlationId: randomUUID() });
     return res.json({ data });
   } catch (error) { return dispatchError(res, error); }
 });

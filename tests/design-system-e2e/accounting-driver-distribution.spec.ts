@@ -1,0 +1,38 @@
+import { expect, test } from '@playwright/test';
+import { loginAsAdmin } from './support/design-system';
+
+test('Accounting shows the outcome of each driver departure for a shared invoice', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.route('**/api/accounting/driver-distribution', route => route.fulfill({ json: { data: {
+    nextCursor: null,
+    rows: [
+      { id: 'exit:1', driverName: 'راننده اول', customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
+        occurredAt: '2026-12-10T09:00:00.000Z', salesInvoiceNumber: '10152', buyerConfirmed: false, returned: false },
+      { id: 'exit:2', driverName: 'راننده دوم', customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
+        occurredAt: '2026-12-10T09:30:00.000Z', salesInvoiceNumber: '10152', buyerConfirmed: true, returned: false },
+      { id: 'exit:3', driverName: 'راننده سوم', customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
+        occurredAt: '2026-12-10T10:00:00.000Z', salesInvoiceNumber: '10152', buyerConfirmed: false, returned: true },
+    ],
+  } } }));
+  await page.goto('/dashboard/accounting/dispatch');
+  await page.getByRole('button', { name: 'توزیع رانندگان', exact: true }).click({ timeout: 10_000 });
+
+  const row = (name: string) => page.getByRole('row', { name: new RegExp(name) });
+  await expect(page.getByRole('columnheader', { name: 'تأیید خریدار' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'برگشت خورده' })).toBeVisible();
+  await expect(row('راننده اول').getByText('مشتری آزمون')).toBeVisible();
+  await expect(row('راننده دوم').getByText('پروژه آزمون')).toBeVisible();
+  for (const name of ['راننده اول', 'راننده دوم', 'راننده سوم']) {
+    await expect(row(name).getByText('10152', { exact: true })).toBeVisible();
+  }
+  await expect(row('راننده اول').locator('time')).toHaveAttribute('datetime', '2026-12-10T09:00:00.000Z');
+  await expect(row('راننده دوم').locator('time')).toHaveAttribute('datetime', '2026-12-10T09:30:00.000Z');
+  await expect(row('راننده اول').getByRole('img')).toHaveCount(0);
+  await expect(row('راننده دوم').getByRole('img', { name: 'تأیید خریدار' })).toBeVisible();
+  await expect(row('راننده سوم').getByRole('img', { name: 'برگشت خورده' })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = page.getByRole('listitem').filter({ hasText: 'راننده دوم' });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole('img', { name: 'تأیید خریدار' })).toBeVisible();
+});

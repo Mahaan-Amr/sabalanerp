@@ -4220,9 +4220,32 @@ model GuardPhysicalExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([occurredAt])
   @@map("guard_physical_exits")
+}
+
+enum DispatchDeliveryReceiptStatus {
+  PENDING
+  CONFIRMED
+  RETURNED
+}
+
+model DispatchDeliveryReceipt {
+  id                    String                        @id @default(cuid())
+  physicalExitId        String?                       @unique
+  manualOutageExitId    String?                       @unique
+  status                DispatchDeliveryReceiptStatus @default(PENDING)
+  outcomeVersion        Int                           @default(0)
+  admissionOverrideAt   DateTime?
+  admissionOverrideBy   String?
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+  physicalExit          GuardPhysicalExit?            @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
+  manualOutageExit      ManualOutageExit?              @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
+
+  @@map("dispatch_delivery_receipts")
 }
 
 model DispatchBuyerSmsIntent {
@@ -4371,8 +4394,10 @@ model ManualOutageExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([outageId, status])
+  @@index([status, actualOccurredAt])
   @@map("manual_outage_exits")
 }
 

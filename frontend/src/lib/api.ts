@@ -1025,8 +1025,14 @@ export const createCrmAPI = (api: RequestClient) => ({
     api.put(`/crm/potential-projects/${id}/reassign`, data),
 
   // Follow-up reports and next actions
-  getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string }, signal?: AbortSignal) =>
+  getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string; review?: 'pending' }, signal?: AbortSignal) =>
     api.get('/crm/follow-ups', { params, signal }),
+  getFollowUp: (id: string, signal?: AbortSignal) => api.get(`/crm/follow-ups/${encodeURIComponent(id)}`, { signal }),
+  reviewFollowUp: (id: string, input: { revision: number; assessedStage?: import('@/lib/crmPipeline').CrmPreSaleRelationshipStage;
+    applyToRelationship?: boolean; relationshipStageVersion?: number }) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(id)}/reviews`, input),
+  correctFollowUp: (id: string, input: { revision: number; text: string }) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(id)}/corrections`, input),
   createFollowUp: (data: any) => api.post('/crm/follow-ups', data),
   getNextActions: (params?: any) => api.get('/crm/next-actions', { params }),
   completeNextAction: (id: string) => api.put(`/crm/next-actions/${id}/complete`),

@@ -22,6 +22,9 @@ import { transferDecisionRecipients, canReadTransferNotice } from '../services/p
 import { createPartnerCrmService } from '../services/partnerSales/crm/service';
 import { createAuditedPartnerAuthorization } from '../services/partnerSales/authorization/audited';
 import { publishNotificationEvent } from '../services/notificationService';
+import { canApplyFollowUpAssessment, followUpCorrectionInput, followUpReviewHistory, followUpReviewInput,
+  followUpReviewStateSelect, lockFollowUpReviewContext, ordinaryFollowUpScope,
+  visibleFollowUpReviewState } from '../services/crm/followUpReviews';
 import type { Result } from '@sabalanerp/partner-sales-contracts';
 
 const router = express.Router();
@@ -322,9 +325,7 @@ type OrdinaryProjectReassignmentResult =
 
 type LockedCrmActor = { id: string; role: string; isActive: boolean };
 
-const lockCurrentCrmAuthority = async (tx: Prisma.TransactionClient, actor: LockedCrmActor,
-  requestedFeatures: Feature[]) => {
-  if (!actor.isActive) return false;
+const lockCrmPermissionRows = async (tx: Prisma.TransactionClient, actor: LockedCrmActor, requestedFeatures: Feature[]) => {
   const features = [...new Set(requestedFeatures)].sort();
   await tx.$queryRaw`SELECT id FROM workspace_permissions
     WHERE "userId" = ${actor.id} AND workspace = ${WORKSPACES.CRM} FOR UPDATE`;
@@ -336,6 +337,12 @@ const lockCurrentCrmAuthority = async (tx: Prisma.TransactionClient, actor: Lock
   await tx.$queryRaw(Prisma.sql`SELECT id FROM role_feature_permissions
     WHERE role = ${actor.role} AND workspace = ${WORKSPACES.CRM}
       AND feature IN (${Prisma.join(features)}) ORDER BY feature FOR UPDATE`);
+};
+
+const lockCurrentCrmAuthority = async (tx: Prisma.TransactionClient, actor: LockedCrmActor,
+  features: Feature[]) => {
+  if (!actor.isActive) return false;
+  await lockCrmPermissionRows(tx, actor, features);
   try {
     for (const feature of features) await resolveEffectiveNarrowAuthority(tx as unknown as PrismaClient, {
       userId: actor.id, workspace: WORKSPACES.CRM, feature, requiredPermission: 'edit' });
@@ -2950,38 +2957,195 @@ router.put('/potential-projects/:id/reassign', protect, requireWorkspaceAccess(W
 
 // ==================== CRM FOLLOW-UPS AND NEXT ACTIONS ====================
 
-router.get('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.VIEW), requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_VIEW, FEATURE_PERMISSIONS.VIEW), async (req: any, res: Response): Promise<void> => {
+const followUpReadAccess = [protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.VIEW),
+  requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_VIEW, FEATURE_PERMISSIONS.VIEW)];
+const followUpEditAccess = [requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.EDIT),
+  requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURE_PERMISSIONS.EDIT)];
+const hasPartnerProfile = (database: Prisma.TransactionClient, id: string) =>
+  database.partnerProfile.findUnique({ where: { userId: id }, select: { id: true } });
+
+type FollowUpActor = LockedCrmActor & { firstName: string; lastName: string; username: string };
+
+export async function lockFollowUpReviewActor(tx: Prisma.TransactionClient, actorId: string, action: 'review' | 'correct') {
+  const [actor] = await tx.$queryRaw<FollowUpActor[]>`
+    SELECT id, role::text AS role, "isActive", "firstName", "lastName", username FROM users WHERE id = ${actorId} FOR UPDATE`;
+  if (!actor?.isActive || await hasPartnerProfile(tx, actor.id)) return null;
+  const managedFeature = FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN;
+  const viewFeature = FEATURES.CRM_FOLLOW_UPS_VIEW;
+  const createFeature = FEATURES.CRM_FOLLOW_UPS_CREATE;
+  await lockCrmPermissionRows(tx, actor, [managedFeature, viewFeature, ...(action === 'correct' ? [createFeature] : [])]);
+  const currentAccess = await getEffectiveUserAccess(tx, { userId: actor.id, userRole: actor.role });
+  const workspace = currentAccess.workspaces.find(item => item.workspace === WORKSPACES.CRM)?.permission;
+  const canEdit = workspace === 'edit' || workspace === 'admin';
+  const canView = (canEdit || workspace === 'view') && currentAccess.features.some(item => item.feature === viewFeature);
+  if (!canView || (action === 'correct' && (!canEdit ||
+    !currentAccess.features.some(item => item.feature === createFeature && item.permission !== 'view')))) return null;
+  const canManage = await hasFeaturePermission(actor, [managedFeature], 'edit', tx);
+  return action === 'review' && !canManage ? null : { actor, canManage };
+}
+
+const followUpHistoryResponse = <T extends { reviewState: { revision: number; pendingAt: Date | null } | null }>(
+  { reviewState, ...report }: T,
+) => ({ ...ordinaryCrmResponse(report), ...visibleFollowUpReviewState(reviewState) });
+
+router.get('/follow-ups', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
   try {
+    if (await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, error: 'گزارش پیگیری در بخش فروش همکاری در دسترس است.' });
+      return;
+    }
     const page = Math.max(parseInt(req.query.page as string) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 20, 1), 100);
     const skip = (page - 1) * limit;
     const canManage = await canManageCrmPipeline(req);
-    const where: Prisma.CrmFollowUpReportWhereInput = { ...ordinaryCrmRelatedVisibility };
+    const pending = req.query.review === 'pending';
+    if (pending && !canManage) {
+      res.status(403).json({ success: false, error: 'دسترسی به صف بررسی پیگیری‌ها وجود ندارد.' });
+      return;
+    }
+    const where = ordinaryFollowUpScope(req.user.id, canManage);
     if (req.query.customerId) where.customerId = String(req.query.customerId);
     if (req.query.potentialProjectId) where.potentialProjectId = String(req.query.potentialProjectId);
-    if (!canManage && req.user.role !== 'ADMIN') {
-      where.AND = [{ OR: [
-        { potentialProjectId: null, sellerId: req.user.id },
-        { potentialProject: { responsibleSellerId: req.user.id, partnerRevision: null } },
-      ] }];
-    }
+    if (pending) where.reviewState = { is: { pendingAt: { not: null } } };
 
     const [followUps, total] = await Promise.all([
       prisma.crmFollowUpReport.findMany({
         where,
-        include: followUpInclude,
+        include: { ...followUpInclude, reviewState: followUpReviewStateSelect },
         skip,
         take: limit,
-        orderBy: { happenedAt: 'desc' }
+        orderBy: pending ? [{ reviewState: { pendingAt: 'asc' } }, { id: 'asc' }] : [{ happenedAt: 'desc' }, { id: 'asc' }]
       }),
       prisma.crmFollowUpReport.count({ where })
     ]);
 
-    res.json({ success: true, data: followUps.map(ordinaryCrmResponse),
+    res.json({ success: true, data: followUps.map(followUpHistoryResponse), permissions: { canReview: canManage },
       pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
   } catch (error) {
     console.error('Get CRM follow-ups error:', error);
     res.status(500).json({ success: false, error: 'خطا در دریافت گزارش‌های پیگیری' });
+  }
+});
+
+router.get('/follow-ups/:id', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    if (await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, error: 'گزارش پیگیری در بخش فروش همکاری در دسترس است.' });
+      return;
+    }
+    const canManage = await canManageCrmPipeline(req);
+    const record = await prisma.crmFollowUpReport.findFirst({
+      where: { id: req.params.id, ...ordinaryFollowUpScope(req.user.id, canManage) },
+      include: { ...followUpInclude, reviewState: followUpReviewStateSelect, ...followUpReviewHistory,
+        customer: { select: { ...followUpInclude.customer.select, relationshipStage: true, relationshipStageVersion: true } } },
+    });
+    if (!record) {
+      res.status(404).json({ success: false, error: 'گزارش پیگیری پیدا نشد.' });
+      return;
+    }
+    const report = followUpHistoryResponse(record);
+    res.json({ success: true, data: { ...report, canReview: canManage && report.reviewStatus !== 'REVIEWED',
+      canCorrect: record.sellerId === req.user.id, canWithdraw: req.user.role === 'ADMIN',
+      canApplyAssessment: canApplyFollowUpAssessment(record.customer) } });
+  } catch (error) {
+    console.error('Get CRM follow-up error:', error);
+    res.status(500).json({ success: false, error: 'خطا در دریافت گزارش پیگیری' });
+  }
+});
+
+type FollowUpWriteResult =
+  | { status: 201; data: unknown }
+  | { status: 403 | 404 | 409; code: string; error: string };
+
+const followUpRevisionConflict = { status: 409, code: 'FOLLOW_UP_REVIEW_STALE',
+  error: 'نسخه یا وضعیت بررسی گزارش تغییر کرده است. گزارش را دوباره باز کنید.' } as const;
+const followUpStageConflict = { status: 409, code: 'FOLLOW_UP_RELATIONSHIP_STALE',
+  error: 'سطح فعلی مخاطب تغییر کرده است. گزارش را دوباره باز کنید.' } as const;
+const followUpWriteForbidden = { status: 403, code: 'FOLLOW_UP_REVIEW_FORBIDDEN',
+  error: 'مجوز انجام این عملیات برای این گزارش وجود ندارد.' } as const;
+const followUpNotFound = { status: 404, code: 'FOLLOW_UP_NOT_FOUND', error: 'گزارش پیگیری پیدا نشد.' } as const;
+
+const mutateFollowUpHistory = (actorId: string, reportId: string, input:
+  | { action: 'review'; data: ReturnType<typeof followUpReviewInput.parse> }
+  | { action: 'correct'; data: ReturnType<typeof followUpCorrectionInput.parse> },
+): Promise<FollowUpWriteResult> => prisma.$transaction(async tx => {
+  if (!await lockFollowUpReviewContext(tx, reportId)) return followUpNotFound;
+  const access = await lockFollowUpReviewActor(tx, actorId, input.action);
+  if (!access) return followUpWriteForbidden;
+  const record = await tx.crmFollowUpReport.findFirst({
+    where: { id: reportId, ...ordinaryFollowUpScope(actorId, access.canManage) },
+    select: { sellerId: true, reviewState: followUpReviewStateSelect,
+      customer: { select: { id: true, partnerOwnerProfileId: true, relationshipStage: true, relationshipStageVersion: true } } },
+  });
+  if (!record) return followUpNotFound;
+  const { actor } = access;
+  const witness = { id: actor.id, firstName: actor.firstName, lastName: actor.lastName, username: actor.username };
+  const { revision, reviewStatus } = visibleFollowUpReviewState(record.reviewState);
+  if (input.action === 'correct' && record.sellerId !== actorId) return followUpWriteForbidden;
+  if (revision !== input.data.revision || (input.action === 'review' && reviewStatus === 'REVIEWED')) return followUpRevisionConflict;
+
+  if (input.action === 'correct') {
+    const correction = await tx.crmFollowUpCorrection.create({
+      data: { reportId, revision: revision + 1, author: witness, text: input.data.text },
+    });
+    const pendingAt = correction.createdAt;
+    await tx.crmFollowUpReviewState.upsert({
+      where: { reportId },
+      create: { reportId, revision: correction.revision, pendingAt },
+      update: { revision: correction.revision, pendingAt },
+    });
+    return { status: 201, data: correction };
+  }
+
+  const { assessedStage, applyToRelationship, relationshipStageVersion } = input.data;
+  if (applyToRelationship) {
+    if (record.customer.relationshipStageVersion !== relationshipStageVersion ||
+      !canApplyFollowUpAssessment(record.customer)) return followUpStageConflict;
+    await tx.crmCustomer.update({
+      where: { id: record.customer.id },
+      data: { relationshipStage: assessedStage, relationshipStageVersion: { increment: 1 } },
+    });
+  }
+  const review = await tx.crmFollowUpReview.create({
+    data: { reportId, revision, reviewer: witness, assessedStage, appliedToRelationship: applyToRelationship },
+  });
+  await tx.crmFollowUpReviewState.upsert({
+    where: { reportId }, create: { reportId, revision }, update: { pendingAt: null },
+  });
+  return { status: 201, data: review };
+});
+
+router.post('/follow-ups/:id/reviews', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    if (!await canManageCrmPipeline(req) || await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, ...followUpWriteForbidden });
+      return;
+    }
+    const input = followUpReviewInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ success: false, error: 'اطلاعات ارزیابی گزارش معتبر نیست.' });
+      return;
+    }
+    const result = await mutateFollowUpHistory(req.user.id, req.params.id, { action: 'review', data: input.data });
+    res.status(result.status).json({ success: result.status === 201, ...result });
+  } catch (error) {
+    console.error('Review CRM follow-up error:', error);
+    res.status(500).json({ success: false, error: 'خطا در ثبت بررسی گزارش پیگیری' });
+  }
+});
+
+router.post('/follow-ups/:id/corrections', ...followUpReadAccess, ...followUpEditAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    const input = followUpCorrectionInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ success: false, error: 'متن اصلاحیه گزارش معتبر نیست.' });
+      return;
+    }
+    const result = await mutateFollowUpHistory(req.user.id, req.params.id, { action: 'correct', data: input.data });
+    res.status(result.status).json({ success: result.status === 201, ...result });
+  } catch (error) {
+    console.error('Correct CRM follow-up error:', error);
+    res.status(500).json({ success: false, error: 'خطا در ثبت اصلاحیه گزارش پیگیری' });
   }
 });
 
@@ -3032,6 +3196,7 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
           customerId: customer.id,
           potentialProjectId: project?.id || null,
           sellerId: req.user.id,
+          reviewState: { create: { revision: 1, pendingAt: new Date() } },
           communicationType: String(req.body.communicationType),
           workType: String(req.body.workType),
           happenedAt: parseOptionalDate(req.body.happenedAt) || new Date(),

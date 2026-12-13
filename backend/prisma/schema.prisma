@@ -4232,6 +4232,13 @@ enum DispatchDeliveryReceiptStatus {
   RETURNED
 }
 
+model DispatchDeliveryAdmissionFence {
+  driverKey String @id
+  revision  BigInt @default(0)
+
+  @@map("dispatch_delivery_admission_fences")
+}
+
 model DispatchDeliveryReceipt {
   id                    String                        @id @default(cuid())
   physicalExitId        String?                       @unique

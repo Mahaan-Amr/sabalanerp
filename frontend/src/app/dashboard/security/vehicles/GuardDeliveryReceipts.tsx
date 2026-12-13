@@ -15,6 +15,8 @@ export type GuardDeliveryReceipt = {
   canReturn: boolean;
   canRecover: boolean;
   canReopen: boolean;
+  canOverrideAdmission: boolean;
+  admissionOverridden: boolean;
 };
 
 const outcomes = {
@@ -39,6 +41,11 @@ const actions = {
     label: "برگشت بار",
     description: "فقط اگر همهٔ بار این خروج برگشته است تأیید کنید. برای پذیرش راننده یا رسیدگی به برگشت جزئی از گردش مرجوعی پروژه استفاده کنید.",
   },
+  "override-admission": {
+    title: "رفع قفل پذیرش",
+    label: "رفع قفل پذیرش",
+    description: "مانع پذیرش از همین خروج به‌طور دائمی برداشته می‌شود. نتیجهٔ تحویل همچنان در انتظار تعیین تکلیف می‌ماند.",
+  },
   reopen: {
     title: "اصلاح برگشت بار",
     label: "بازگشایی خروج",
@@ -50,7 +57,7 @@ const formatTime = (value: string) => new Date(value).toLocaleString("fa-IR");
 
 export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged }: {
   receipts: GuardDeliveryReceipt[];
-  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "changeDeliveryReceiptReturn" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
+  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "changeDeliveryReceipt" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
   onChanged: () => void;
 }) {
   const [selected, setSelected] = useState<{ receipt: GuardDeliveryReceipt; action: keyof typeof actions } | null>(null);
@@ -82,7 +89,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
         return;
       }
       if (action === "verify") await securityAPI.verifyDeliveryReceipt(receipt.receiptId, code.trim());
-      else await securityAPI.changeDeliveryReceiptReturn(receipt.receiptId, action, receipt.outcomeVersion);
+      else await securityAPI.changeDeliveryReceipt(receipt.receiptId, action, receipt.outcomeVersion);
       setSelected(null);
       onChanged();
     } catch (failure) {
@@ -109,6 +116,11 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
             <ErpButton label={actions.return.label} variant="outline" tone="warning"
               onClick={() => start(receipt, "return")} />
           )}
+          {receipt.admissionOverridden && <ErpBadge tone="info">قفل پذیرش رفع شده</ErpBadge>}
+          {receipt.canOverrideAdmission && (
+            <ErpButton label={actions["override-admission"].label} variant="outline" tone="warning"
+              onClick={() => start(receipt, "override-admission")} />
+          )}
           {receipt.canReopen && (
             <ErpButton label={actions.reopen.title} variant="outline" tone="warning"
               onClick={() => start(receipt, "reopen")} />
@@ -122,7 +134,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
         }}
         footer={details && !sent && (
           <ErpButton label={details.label} disabled={pending || stale || (selected?.action === "verify" && !/^[0-9۰-۹٠-٩]{8}$/.test(code.trim()))}
-            tone={selected?.action === "return" || selected?.action === "reopen" ? "warning" : "primary"} onClick={submit} />
+            tone={selected?.action === "verify" || selected?.action === "resend" ? "primary" : "warning"} onClick={submit} />
         )}>
         {selected && details && (
           <div className="space-y-3">

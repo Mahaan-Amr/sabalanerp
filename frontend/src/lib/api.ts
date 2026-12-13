@@ -1660,6 +1660,24 @@ export const contractsAPI = {
   delete: (id: string) => api.delete(`/contracts/${id}`),
 };
 
+export type GuardAdmissionBlockingExit = {
+  exitId: string;
+  source: 'PHYSICAL' | 'MANUAL_OUTAGE';
+  occurredAt: string;
+};
+
+export type GuardAdmissionOptions = {
+  internalAssignments: {
+    assignmentId: string; driverId: string; driverName: string; fleetCode: string; plate: string;
+    blockingExits: GuardAdmissionBlockingExit[];
+  }[];
+  externalDrivers: {
+    id: string; firstName: string; lastName: string; vehicleId: string;
+    blockingExits: GuardAdmissionBlockingExit[];
+  }[];
+  externalVehicles: { id: string; vehicleType: string; plate: string }[];
+};
+
 export const createSecurityAPI = (api: RequestClient) => ({
   // Shift management
   getShifts: () => api.get('/security/shifts'),
@@ -1745,9 +1763,10 @@ export const createSecurityAPI = (api: RequestClient) => ({
   resendDeliveryReceiptCode: (receiptId: string) =>
     api.post<{ data: { status: "PENDING" | "NEEDS_ATTENTION" } }>(
       `/security/delivery-receipts/${encodeURIComponent(receiptId)}/resend`, {}),
-  changeDeliveryReceiptReturn: (receiptId: string, action: 'return' | 'reopen', outcomeVersion: number) =>
+  changeDeliveryReceipt: (receiptId: string, action: 'return' | 'reopen' | 'override-admission', outcomeVersion: number) =>
     api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion }),
-  getCanonicalQueueAdmissionOptions: () => api.get('/security/canonical-driver-queue/admission-options'),
+  getCanonicalQueueAdmissionOptions: () =>
+    api.get<{ success: boolean; data: GuardAdmissionOptions }>('/security/canonical-driver-queue/admission-options'),
   admitCanonicalQueueTurn: (data: { purpose?: 'PROJECT_RETURN' } & (
     { source: 'INTERNAL' | 'EXTERNAL'; driverId: string; vehicleId?: string } |
     { source: 'CUSTOMER_PICKUP'; vehicleType: string; plate: string; phone: string } |

@@ -1,3 +1,4 @@
+import { DriverDeliveryAdmissionError } from '../services/dispatchDeliveryAdmission';
 import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { prisma } from '../lib/prisma';
 import express from 'express';
@@ -13,7 +14,7 @@ import { approveManualOutageExit, DispatchRecoveryConflictError, DispatchRecover
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { readGuardQueueTurnEvidence, readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import { randomUUID } from 'node:crypto';
-import { changeDeliveryReceiptReturn, DeliveryReceiptOutcomeError } from '../services/dispatchDeliveryReceiptOutcome';
+import { changeGuardDeliveryReceipt, DeliveryReceiptOutcomeError } from '../services/dispatchDeliveryReceiptOutcome';
 import { assertDeliveryRecoveryReceipt, DispatchDeliveryRecoveryError, isDispatchDeliveryRecoveryAvailable, resendGuardDeliveryCode } from '../services/dispatchDeliveryRecovery';
 import { verifyDispatchDeliveryCode } from '../services/dispatchDeliveryReceipts';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
@@ -50,6 +51,9 @@ const responseTurn = (turn: any, redacted = false) => {
   };
 };
 const fail = (res: any, error: unknown, context: string) => {
+  if (error instanceof DriverDeliveryAdmissionError) return res.status(409).json({
+    success: false, code: 'DRIVER_DELIVERY_PENDING', error: error.message, blockingExits: error.blockingExits,
+  });
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034')
     return res.status(409).json({ success: false, error: 'وضعیت صف تغییر کرده است. دوباره تلاش کنید.' });
   if (error instanceof HrVehicleError) return res.status(error.statusCode).json({ success: false, error: error.message });
@@ -124,7 +128,7 @@ const queueTurnSummary = {
   availableAt: true, reservedAt: true, finalizedAt: true, exitedAt: true, closedAt: true, voidedAt: true,
 } satisfies Prisma.GuardDriverQueueTurnSelect;
 
-const receiptSummary = { select: { id: true, status: true, outcomeVersion: true } } as const;
+const receiptSummary = { select: { id: true, status: true, outcomeVersion: true, admissionOverrideAt: true } } as const;
 const exitAllocation = { select: { loadingId: true } } as const;
 const historicalQueueTurn = {
   ...queueTurnSummary,
@@ -206,6 +210,8 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
           outcomeVersion: deliveryReceipt.outcomeVersion, canReturn: deliveryReceipt.status === 'PENDING',
           canRecover: deliveryReceipt.status === 'PENDING' && isDispatchDeliveryRecoveryAvailable(turn.driverSource, occurredAt),
           canReopen: canManage && deliveryReceipt.status === 'RETURNED',
+          admissionOverridden: deliveryReceipt.admissionOverrideAt !== null,
+          canOverrideAdmission: canManage && deliveryReceipt.status === 'PENDING' && deliveryReceipt.admissionOverrideAt === null,
         }] : [])
         : [];
       return {
@@ -271,20 +277,20 @@ for (const action of ['verify', 'resend'] as const) {
   });
 }
 
-for (const action of ['return', 'reopen'] as const) {
+for (const action of ['return', 'reopen', 'override-admission'] as const) {
   router.post(`/delivery-receipts/:receiptId/${action}`, protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
     try {
       const outcomeVersion: unknown = req.body?.outcomeVersion;
       if (typeof outcomeVersion !== 'number' || !Number.isInteger(outcomeVersion) || outcomeVersion < 0 || outcomeVersion >= 2_147_483_647) {
         throw new GuardQueueValidationError('نسخهٔ نتیجهٔ خروج معتبر نیست.');
       }
-      const data = await changeDeliveryReceiptReturn(prisma, {
+      const data = await changeGuardDeliveryReceipt(prisma, {
         receiptId: req.params.receiptId, outcomeVersion, actorId: req.user!.id, action,
       });
       return res.json({ success: true, data });
     } catch (error) {
       if (error instanceof DeliveryReceiptOutcomeError) return res.status(error.status).json({ success: false, error: error.message });
-      return fail(res, error, 'Change delivery receipt return outcome');
+      return fail(res, error, 'Change Guard delivery receipt');
     }
   });
 }

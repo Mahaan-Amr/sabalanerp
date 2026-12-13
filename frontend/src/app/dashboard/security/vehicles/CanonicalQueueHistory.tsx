@@ -37,6 +37,7 @@ const eventLabel: Record<string, string> = {
   LOADING_FINALIZED: "نهایی‌سازی بارگیری",
   PHYSICAL_EXIT_RECORDED: "ثبت خروج فیزیکی",
   DELIVERY_RECEIPT_RETURNED: "ثبت برگشت کامل بار",
+  DELIVERY_RECEIPT_ADMISSION_OVERRIDDEN: "رفع قفل پذیرش",
   DELIVERY_RECEIPT_REOPENED: "اصلاح ثبت برگشت بار",
   MANUAL_OUTAGE_EXIT_REGISTERED: "ثبت خروج دستی هنگام قطعی",
   MANAGER_RECORDED_PAST_EXIT: "ثبت خروج انجام‌شده توسط مدیر",
@@ -96,7 +97,7 @@ const turnLabel = (turn: HistoryTurn) => {
 export default function CanonicalQueueHistory({ refresh, securityAPI }: {
   refresh: number;
   securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents" |
-    "changeDeliveryReceiptReturn" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
+    "changeDeliveryReceipt" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
 }) {
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);

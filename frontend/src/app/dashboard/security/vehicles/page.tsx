@@ -31,7 +31,7 @@ import {
   ErpWorkspacePage,
   erpFieldLabelClassName,
 } from "@/components/erp";
-import { createCrmAPI, createDispatchConfirmationAPI, createSecurityAPI, type CrmCustomerOption } from "@/lib/api";
+import { createCrmAPI, createDispatchConfirmationAPI, createSecurityAPI, type CrmCustomerOption, type GuardAdmissionBlockingExit, type GuardAdmissionOptions } from "@/lib/api";
 import { useActorScopedHttp } from "@/hooks/useActorScopedHttp";
 import RoleAwareDispatchCases from "@/features/dispatch-case/RoleAwareDispatchCases";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
@@ -55,7 +55,13 @@ import {
 } from "@/features/dispatch-master-data/companyVehicleEntry";
 
 const labelClass = erpFieldLabelClassName;
-const emptyAdmissionOptions = { internalAssignments: [], externalDrivers: [], externalVehicles: [] };
+const emptyAdmissionOptions: GuardAdmissionOptions = { internalAssignments: [], externalDrivers: [], externalVehicles: [] };
+
+const formatBlockingExits = (exits: GuardAdmissionBlockingExit[] = []) => exits.length
+  ? `خروج تعیین‌تکلیف‌نشده · ${exits.map(exit => new Date(exit.occurredAt).toLocaleString("fa-IR", {
+    dateStyle: "short", timeStyle: "short",
+  })).join("، ")}`
+  : "";
 
 type AuthorizedExit = {
   id: string;
@@ -190,7 +196,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [canonicalQueue, setCanonicalQueue] = useState<any[]>([]);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [authorizedExits, setAuthorizedExits] = useState<AuthorizedExit[]>([]);
-  const [admissionOptions, setAdmissionOptions] = useState<any>(emptyAdmissionOptions);
+  const [admissionOptions, setAdmissionOptions] = useState(emptyAdmissionOptions);
   const [admissionSource, setAdmissionSource] = useState<AdmissionSource>("INTERNAL");
   const [admissionPurpose, setAdmissionPurpose] = useState<"LOADING" | "PROJECT_RETURN">("LOADING");
   const [internalDriverId, setInternalDriverId] = useState("");
@@ -199,8 +205,10 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [pickupVehicleType, setPickupVehicleType] = useState("");
   const [pickupPlate, setPickupPlate] = useState(emptyCompanyPlate);
   const [pickupPhone, setPickupPhone] = useState("");
-  const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalDriverId)
-    : admissionSource === "EXTERNAL" ? Boolean(externalDriverId && externalVehicleId)
+  const internalChoice = admissionOptions.internalAssignments.find(driver => driver.driverId === internalDriverId);
+  const externalChoice = admissionOptions.externalDrivers.find(driver => driver.id === externalDriverId);
+  const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalChoice && !internalChoice.blockingExits?.length)
+    : admissionSource === "EXTERNAL" ? Boolean(externalChoice && !externalChoice.blockingExits?.length && externalVehicleId)
     : admissionSource === "PERSONAL_PICKUP" ? completeCompanyPlate(pickupPlate)
     : Boolean(pickupVehicleType && completeCompanyPlate(pickupPlate) && pickupPhone.trim());
   const [queueReason, setQueueReason] = useState("");
@@ -443,7 +451,13 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
       await loadData(true);
       return true;
     } catch (err: any) {
-      setError(userFacingError(err, "ثبت پذیرش صف ناموفق بود."));
+      const failure = err?.response?.data;
+      if (failure?.code === "DRIVER_DELIVERY_PENDING") {
+        await loadData(true);
+        setError(formatBlockingExits(failure.blockingExits) || userFacingError(err, "ثبت پذیرش صف ناموفق بود."));
+      } else {
+        setError(userFacingError(err, "ثبت پذیرش صف ناموفق بود."));
+      }
       return false;
     } finally {
       mutationLock.current = false;
@@ -822,10 +836,10 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                     }
                   >
                     <option value="">انتخاب کنید</option>
-                    {admissionOptions.internalAssignments.map((option: any) => (
-                      <option key={option.assignmentId} value={option.driverId}>
-                        {option.driverName} · {option.plate} ·{" "}
-                        {option.fleetCode}
+                    {admissionOptions.internalAssignments.map(option => (
+                      <option key={option.assignmentId} value={option.driverId} disabled={Boolean(option.blockingExits?.length)}>
+                        {[`${option.driverName} · ${option.plate} · ${option.fleetCode}`, formatBlockingExits(option.blockingExits)]
+                          .filter(Boolean).join(" · ")}
                       </option>
                     ))}
                   </ErpSearchableSelect>
@@ -838,13 +852,13 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                       aria-label="راننده" value={externalDriverId}
                       onChange={(event) => {
                         setExternalDriverId(event.target.value);
-                        setExternalVehicleId(admissionOptions.externalDrivers.find((d: any) => d.id === event.target.value)?.vehicleId || "");
+                        setExternalVehicleId(admissionOptions.externalDrivers.find(driver => driver.id === event.target.value)?.vehicleId || "");
                       }}
                     >
                       <option value="">انتخاب کنید</option>
-                      {admissionOptions.externalDrivers.map((option: any) => (
-                        <option key={option.id} value={option.id}>
-                          {option.firstName} {option.lastName}
+                      {admissionOptions.externalDrivers.map(option => (
+                        <option key={option.id} value={option.id} disabled={Boolean(option.blockingExits?.length)}>
+                          {[`${option.firstName} ${option.lastName}`, formatBlockingExits(option.blockingExits)].filter(Boolean).join(" · ")}
                         </option>
                       ))}
                     </ErpSearchableSelect>

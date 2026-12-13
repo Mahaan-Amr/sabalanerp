@@ -8,6 +8,7 @@ import router from '../../routes/security';
 import accountingRouter from '../../routes/accounting';
 import dispatchConfirmationRouter from '../../routes/dispatch-confirmation';
 import { deliverPendingDispatchDeliverySms } from '../dispatchDeliverySmsWorker';
+import { assignHrVehicle, externalAssignmentScope, lockHrVehicleOperations } from '../hrVehicleOperations';
 import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
 import { createAuthoritativeSession, SESSION_COOKIE } from '../identitySessionService';
 
@@ -38,14 +39,26 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       customerId: customer.id, projectId: project.id, createdBy: 'guard-read-editor' } });
     const personnel = await prisma.personnel.create({ data: { firstName: 'Guard', lastName: 'Driver' } });
     const internalDriver = await prisma.internalDriverProfile.create({ data: {
-      personnelId: personnel.id, createdBy: 'guard-read-editor',
+      personnelId: personnel.id, createdBy: 'guard-read-editor', status: 'ACTIVE',
+      licenceNumber: 'test-547', licenceClass: 'پایه یک', licenceExpiresAt: new Date('2100-01-01'),
     } });
     const companyVehicle = await prisma.companyVehicle.create({ data: {
-      fleetCode: 'guard-history-test', vehicleType: 'TRUCK', createdBy: 'guard-read-editor',
+      fleetCode: 'guard-history-test', vehicleType: 'TRUCK', status: 'ACTIVE', createdBy: 'guard-read-editor',
     } });
     const assignment = await prisma.driverVehicleAssignment.create({ data: {
       driverId: internalDriver.id, vehicleId: companyVehicle.id, effectiveFrom: new Date('2026-11-19T08:00:00Z'),
       reason: 'Guard history fixture', recordedBy: 'guard-read-editor',
+    } });
+    await prisma.hrEmploymentRelationship.create({ data: {
+      personnelId: personnel.id, status: 'ACTIVE', effectiveFrom: assignment.effectiveFrom, createdBy: 'guard-read-editor',
+    } });
+    await prisma.internalDriverEligibilityPeriod.create({ data: {
+      driverId: internalDriver.id, status: 'ELIGIBLE', effectiveFrom: assignment.effectiveFrom,
+      reason: 'Guard history fixture', recordedBy: 'guard-read-editor',
+    } });
+    await prisma.companyVehiclePlate.create({ data: {
+      vehicleId: companyVehicle.id, plate: '11 ب 123 ایران 45', normalizedPlate: '11ب123ایران45',
+      effectiveFrom: assignment.effectiveFrom, reason: 'Guard history fixture', recordedBy: 'guard-read-editor',
     } });
     await prisma.driverBiometricEnrollment.create({ data: {
       personnelId: personnel.id, enrolledBy: 'guard-read-editor', confirmationPhone: '09120000002',
@@ -212,6 +225,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.deepEqual(pending, {
       receiptId: pending.receiptId, exitId: actualExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString(),
       status: 'PENDING', outcomeVersion: 0, canReturn: true, canReopen: false, canRecover: true,
+      admissionOverridden: false, canOverrideAdmission: false,
     });
     assert.equal(await guardReceipt(viewer), undefined);
     const post = (url: string, token: string, payload: object) => fetch(`${base}${url}`, {
@@ -229,6 +243,68 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       const row = data.rows.find((row: any) => row.exitId === actualExit.id);
       return [row.buyerConfirmed, row.returned];
     };
+    let currentVehicleId = ready.vehicle.id;
+    const requestAdmission = (purpose?: 'PROJECT_RETURN') => post('/canonical-driver-queue', guard, {
+      source: 'EXTERNAL', purpose, driverId: ready.driver.id, vehicleId: currentVehicleId,
+    });
+    const admissionOptions = await read('/admission-options', guard);
+    const blockedDriver = admissionOptions.body.data.externalDrivers.find((driver: any) => driver.id === ready.driver.id);
+    const blockingExits = [{ exitId: actualExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString() }];
+    assert.deepEqual(blockedDriver?.blockingExits, blockingExits);
+    for (const purpose of [undefined, 'PROJECT_RETURN'] as const) {
+      const blocked = await requestAdmission(purpose);
+      assert.equal(blocked.status, 409);
+      const failure = await blocked.json() as any;
+      assert.equal(failure.code, 'DRIVER_DELIVERY_PENDING');
+      assert.deepEqual(failure.blockingExits, blockingExits);
+    }
+
+    const lateOutage = await prisma.dispatchOutage.create({ data: {
+      status: 'ENDED', scope: 'GUARD', reason: 'isolated paper exit', verification: {}, verifiedBy: 'delivery-return-manager',
+      endedBy: 'delivery-return-manager', endedAt: occurredAt, actualEndedAt: occurredAt,
+      verifiedAt: occurredAt, actualStartedAt: new Date(occurredAt.getTime() - 2_000),
+    } });
+    const outageTurn = await prisma.guardDriverQueueTurn.create({ data: {
+      id: 'manager-outage-turn', status: 'VOIDED', driverSource: 'EXTERNAL', externalDriverId: ready.driver.id,
+      externalVehicleId: ready.vehicle.id, admittedBy: 'guard-read-editor', admissionSnapshot: {},
+      integrityHash: 'manager-outage-turn',
+    } });
+    const outageRevision = await prisma.logisticsAllocationRevision.create({ data: {
+      batchId: batch.id, loadingId: loading.id, queueTurnId: outageTurn.id, revisionNumber: 1,
+      snapshot: {}, integrityHash: 'outage-delivery-revision', finalizedBy: 'guard-read-editor',
+      candidate: { create: { status: 'ACCEPTED' } },
+    }, include: { candidate: true } });
+    const outageWaybill = await prisma.accountingDispatchWaybill.create({ data: {
+      candidateId: outageRevision.candidate!.id, status: 'EXIT_RECORDED', snapshot: {},
+      integrityHash: 'outage-delivery-waybill', issuedBy: 'guard-read-editor',
+    } });
+    const outageTime = new Date(occurredAt.getTime() - 1_000);
+    const outageExit = await prisma.manualOutageExit.create({ data: {
+      paperNumber: 'paper-547', outageId: lateOutage.id, waybillId: outageWaybill.id,
+      queueTurnId: outageTurn.id, allocationRevisionId: outageRevision.id, status: 'REGISTERED',
+      actualOccurredAt: outageTime, recordedAt: occurredAt, paperEvidence: {}, snapshot: {},
+      accountingApprovedAt: occurredAt, accountingApprovedBy: 'delivery-return-manager',
+      guardApprovedAt: occurredAt, guardApprovedBy: 'guard-read-editor',
+      recordedBy: 'delivery-return-manager', integrityHash: 'outage-delivery-exit', deliveryReceipt: { create: {} },
+    } });
+    const outageBlock = { exitId: outageExit.id, source: 'MANUAL_OUTAGE', occurredAt: outageTime.toISOString() };
+    const newVehicle = await prisma.externalVehicle.create({ data: {
+      vehicleType: 'کامیون', status: 'ACTIVE', statusRecordedBy: 'guard-read-editor', createdBy: 'guard-read-editor',
+      plates: { create: { plate: '22 ب 234 ایران 56', normalizedPlate: '22ب234ایران56',
+        effectiveFrom: occurredAt, reason: 'Guard history fixture', recordedBy: 'guard-read-editor' } },
+      documents: { create: { documentType: 'VEHICLE_REGISTRATION', reference: 'replacement-547', recordedBy: 'guard-read-editor' } },
+    } });
+    await prisma.$transaction(async raw => {
+      const tx = externalAssignmentScope(raw);
+      await lockHrVehicleOperations(tx);
+      await assignHrVehicle(tx, { driverId: ready.driver.id, vehicleId: newVehicle.id, confirmed: true,
+        expectedAssignmentIds: [blockedDriver.assignmentId] }, 'guard-read-editor');
+    });
+    currentVehicleId = newVehicle.id;
+    const afterVehicleChange = await requestAdmission();
+    assert.equal(afterVehicleChange.status, 409);
+    assert.deepEqual((await afterVehicleChange.json() as any).blockingExits, [outageBlock, ...blockingExits]);
+
     assert.deepEqual(await accountingOutcome(), [false, false]);
     assert.equal((await change('return', viewer, 0)).status, 403);
     const returns = await Promise.all([change('return', guard, 0), change('return', guard, 0)]);
@@ -236,9 +312,19 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.deepEqual(await accountingOutcome(), [false, true]);
     assert.equal((await guardReceipt(guard)).canReturn, false);
 
-    const admission = await post('/canonical-driver-queue', guard, {
-      source: 'EXTERNAL', purpose: 'PROJECT_RETURN', driverId: ready.driver.id, vehicleId: ready.vehicle.id,
-    });
+    const blockedByOutage = await requestAdmission('PROJECT_RETURN');
+    assert.equal(blockedByOutage.status, 409);
+    assert.deepEqual((await blockedByOutage.json() as any).blockingExits, [outageBlock]);
+    const historyWithOutage = await read('?history=true', manager);
+    const outageReceipt = historyWithOutage.body.data.find((turn: any) => turn.id === outageTurn.id).deliveryReceipts[0];
+    const changeOutage = (action: 'return' | 'reopen' | 'override-admission', token: string, outcomeVersion: number) =>
+      post(`/delivery-receipts/${outageReceipt.receiptId}/${action}`, token, { outcomeVersion });
+    assert.equal(outageReceipt.canOverrideAdmission, true);
+    assert.equal((await changeOutage('override-admission', manager, 0)).status, 200);
+    assert.equal((await changeOutage('return', guard, 0)).status, 200);
+    assert.equal((await changeOutage('reopen', manager, 1)).status, 200);
+
+    const admission = await requestAdmission('PROJECT_RETURN');
     assert.equal(admission.status, 201);
     const admitted = (await admission.json() as any).data;
     assert.equal(admitted.projectReturnStatus, 'AWAITING_RECEIPT');
@@ -257,6 +343,29 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       ['DELIVERY_RECEIPT_REOPENED', 'delivery-return-manager', 2],
     ]);
 
+    const reopenedAdmission = await requestAdmission();
+    assert.equal(reopenedAdmission.status, 409);
+    assert.deepEqual((await reopenedAdmission.json() as any).blockingExits, blockingExits);
+    const override = (token: string, outcomeVersion: number) =>
+      post(`/delivery-receipts/${pending.receiptId}/override-admission`, token, { outcomeVersion });
+    assert.equal((await override(workspaceAdmin, 2)).status, 403);
+    assert.equal((await override(manager, 1)).status, 409);
+    assert.equal((await override(manager, 2)).status, 200);
+    assert.equal((await override(manager, 2)).status, 409);
+    assert.deepEqual(await accountingOutcome(), [false, false]);
+    const afterOverride = await guardReceipt(guard);
+    assert.equal(afterOverride.status, 'PENDING');
+    assert.equal(afterOverride.admissionOverridden, true);
+    assert.equal(afterOverride.canOverrideAdmission, false);
+    const overrideEvents = await read(`/${recordedTurn.id}/events`, manager);
+    const overrideEvent = overrideEvents.body.data.find((event: any) => event.eventType === 'DELIVERY_RECEIPT_ADMISSION_OVERRIDDEN');
+    assert.equal(overrideEvent.actorId, 'delivery-return-manager');
+    assert.equal(overrideEvent.payload.exitId, actualExit.id);
+    assert.ok(Date.parse(overrideEvent.recordedAt) >= occurredAt.getTime());
+    const ordinaryConflict = await requestAdmission();
+    assert.equal(ordinaryConflict.status, 409);
+    assert.equal((await ordinaryConflict.json() as any).code, undefined);
+
     const primaryContact = await prisma.crmContact.create({ data: {
       customerId: customer.id, firstName: 'Guard', lastName: 'Fixture', mobile: '09120000545', isPrimary: true,
     } });
@@ -273,8 +382,13 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     const anotherExit = await prisma.guardPhysicalExit.create({ data: {
       waybillId: anotherWaybill.id, queueTurnId: 'history-b', allocationRevisionId: anotherRevision.id,
       method: 'MANAGER_RECORDED_PAST_EXIT', occurredAt, recordedBy: 'delivery-return-manager', snapshot: {},
-      integrityHash: 'another-delivery-exit', deliveryReceipt: { create: {} },
+      integrityHash: 'another-delivery-exit', deliveryReceipt: { create: { confirmationPhone: '09120000546' } },
     }, include: { deliveryReceipt: true } });
+    const blockedInternal = await post('/canonical-driver-queue', guard, { source: 'INTERNAL', driverId: internalDriver.id });
+    assert.equal(blockedInternal.status, 409);
+    assert.deepEqual((await blockedInternal.json() as any).blockingExits, [
+      { exitId: anotherExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString() },
+    ]);
     const resend = (token: string, payload: object = {}) => post(
       `/delivery-receipts/${pending.receiptId}/resend`, token, payload);
     assert.equal((await resend(viewer)).status, 403);
@@ -289,12 +403,12 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' },
       body: payload ? JSON.stringify(payload) : undefined,
     });
-    const readSms = async () => {
+    const readSms = async (exitId = actualExit.id) => {
       await deliverPendingDispatchDeliverySms(prisma);
       const response = await authenticated(`${apiBase}dispatch-confirmation/sandbox/sms-inbox`, accounting);
       assert.equal(response.status, 200);
       const { data } = await response.json() as any;
-      return data.find((message: any) => message.reference === actualExit.id);
+      return data.find((message: any) => message.reference === exitId);
     };
     const first = await readSms();
     assert.equal(first.recipient, '0912••••45');
@@ -344,6 +458,39 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.equal((await resend(guard)).status, 409);
     assert.equal((await change('return', guard, 2)).status, 409);
     assert.deepEqual(await accountingOutcome(), [true, false]);
+    const internalReceiptPath = `/delivery-receipts/${anotherExit.deliveryReceipt!.id}`;
+    assert.equal((await post(`${internalReceiptPath}/return`, guard, { outcomeVersion: 0 })).status, 200);
+    let concurrentAdmission: Promise<Response> | undefined;
+    await prisma.$transaction(async tx => {
+      // Park the real admission after it has started its serializable snapshot.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('HR_VEHICLE_OPERATIONS'))`;
+      concurrentAdmission = post('/canonical-driver-queue', guard, { source: 'INTERNAL', driverId: internalDriver.id });
+      let waiting = false;
+      for (let attempt = 0; attempt < 30 && !waiting; attempt++) {
+        const [lock] = await tx.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (
+            SELECT FROM pg_locks WHERE locktype = 'advisory'
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = 0 AND objsubid = 1
+              AND objid::bigint = (hashtext('HR_VEHICLE_OPERATIONS')::bigint & 4294967295)
+              AND NOT granted
+          ) AS waiting
+        `;
+        waiting = lock.waiting;
+        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(waiting, true, 'admission must hold its original snapshot while the receipt reopens');
+      assert.equal((await post(`${internalReceiptPath}/reopen`, manager, { outcomeVersion: 1 })).status, 200);
+    });
+    const admissionAfterConcurrentReopen = await concurrentAdmission!;
+    assert.equal(admissionAfterConcurrentReopen.status, 409);
+    assert.deepEqual((await admissionAfterConcurrentReopen.json() as any).blockingExits, [
+      { exitId: anotherExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString() },
+    ]);
+    assert.equal((await post(`${internalReceiptPath}/resend`, guard, {})).status, 200);
+    const internalSms = await readSms(anotherExit.id);
+    assert.equal((await post(`${internalReceiptPath}/verify`, guard, { code: internalSms.code })).status, 200);
+    assert.equal((await post('/canonical-driver-queue', guard, { source: 'INTERNAL', driverId: internalDriver.id })).status, 201);
     await prisma.guardDriverQueueTurn.update({ where: { id: 'history-exit' }, data: { status: 'LOADING_FINALIZED' } });
     const withActualExit = await read('?history=true', guard);
     assert.deepEqual(withActualExit.body.data.find((turn: any) => turn.id === 'history-exit').sepidarInvoiceNumbers,

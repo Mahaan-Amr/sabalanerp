@@ -1598,6 +1598,28 @@
   color: var(--sds-text-primary);
 }
 
+.sds-action.sds-record-sort-plain,
+[data-erp-material="glass"] .sds-action.sds-record-sort-plain {
+  border-color: transparent;
+  border-radius: var(--sds-radius-control);
+  background: transparent;
+  box-shadow: none;
+  color: var(--sds-text-primary);
+}
+
+.sds-action.sds-record-sort-plain:is(:hover, :focus-visible, [data-sort-active="true"]),
+[data-erp-material="glass"] .sds-action.sds-record-sort-plain:is(:hover, :focus-visible, [data-sort-active="true"]) {
+  background: var(--sds-surface-raised);
+}
+
+.sds-record-sort-plain > svg {
+  color: var(--sds-text-secondary);
+}
+
+.sds-record-sort-plain[data-sort-active="true"] > svg {
+  color: var(--sds-text-primary);
+}
+
 .sds-compact-record-table td {
   padding-block: var(--sds-space-2);
   border-block-start: 1px solid var(--sds-border-default);

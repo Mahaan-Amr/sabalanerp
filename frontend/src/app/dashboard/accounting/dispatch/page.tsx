@@ -815,7 +815,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       {section === "candidates" && <>
         <ErpFilters layout="compact" showLabels filters={visibleFilters(candidateRows)} />
         <ErpListContent rows={visibleCandidates} rowKey={row => row.id} density="compact"
-          rowActionMode="menu" columns={dispatchTableColumns(false)} isLoading={loading && !candidateRows.length}
+          rowActionMode="menu" columns={dispatchTableColumns(false)} sortHeaderAppearance="plain" isLoading={loading && !candidateRows.length}
           emptyState={noRows("پرونده‌ای برای صدور بارنامه وجود ندارد")}
           rowActions={row => rowActions(row.owner)}
           footer={totalPages > 1 && <ErpPagination currentPage={currentPage} totalPages={totalPages}
@@ -992,7 +992,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
             return <>
               <ErpFilters layout="compact" showLabels filters={visibleFilters(rows)} />
               <ErpListContent rows={rows.filter(candidateMatches)} rowKey={row => row.id} density="compact"
-                columns={dispatchTableColumns(true)} rowActionMode="menu" isLoading={loading && !rows.length}
+                columns={dispatchTableColumns(true)} rowActionMode="menu" sortHeaderAppearance="plain" isLoading={loading && !rows.length}
                 emptyState={noRows("پرونده ارسالی در این دامنه وجود ندارد")}
                 rowActions={row => [
                   ...row.members.flatMap((member, index): ErpAction[] => {

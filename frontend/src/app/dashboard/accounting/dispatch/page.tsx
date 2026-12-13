@@ -1,6 +1,7 @@
 "use client";
 
 import DispatchFinancialFollowups from '@/features/accounting/DispatchFinancialFollowups';
+import DriverDistribution from '@/features/accounting/DriverDistribution';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { FaBan, FaEye, FaFileAlt, FaFileInvoiceDollar, FaFingerprint, FaListAlt, FaTruck, FaRedo, FaReply, FaSync, FaWrench } from "react-icons/fa";
@@ -59,7 +60,7 @@ const lostDispatchIdentity = (error: unknown) => errorStatus(error) === 401 || e
 const dispatchAccessDenied = (error: unknown) => lostDispatchIdentity(error) || errorStatus(error) === 403;
 const dispatchDeniedNotice = { kind: "error", text: "دسترسی به اطلاعات ارسال مجاز نیست." } as const;
 const loadingIssueKey = (actorId: string, loadingId: string) => JSON.stringify([actorId, loadingId]);
-type DispatchSection = "candidates" | "confirmation" | "cases" | "financial";
+type DispatchSection = "candidates" | "confirmation" | "cases" | "financial" | "driver-distribution";
 type ReasonAction = {
   type: "reject" | "void" | "replace" | "revoke" | "reconstruct";
   id: string;
@@ -793,7 +794,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       backHref="/dashboard/accounting"
       onBack={section === "confirmation" ? () => setSection("candidates") : undefined}
       actions={[{ label: "به‌روزرسانی", icon: FaSync, onClick: () => {
-        void loadDispatch();
+        if (section !== "driver-distribution") void loadDispatch();
         setCaseRefresh(current => current + 1);
       }, tone: "neutral" }]}
     >
@@ -805,10 +806,12 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
             { value: "confirmation", label: "تأیید راننده" },
             { value: "cases", label: "پرونده‌های ارسال" },
             { value: "financial", label: "ثبت مالی معوق" },
+            { value: "driver-distribution", label: "توزیع رانندگان" },
           ]}
         />
       {dispatchNotice && <ErpInlineState kind={dispatchNotice.kind} title={dispatchNotice.text} />}
       {section === "financial" && <DispatchFinancialFollowups refreshKey={caseRefresh} />}
+      {section === "driver-distribution" && <DriverDistribution key={caseRefresh} api={api} />}
       {section === "candidates" && <>
         <ErpFilters layout="compact" showLabels filters={visibleFilters(candidateRows)} />
         <ErpListContent rows={visibleCandidates} rowKey={row => row.id} density="compact"

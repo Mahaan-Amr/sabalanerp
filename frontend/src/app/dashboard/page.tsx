@@ -7,6 +7,7 @@ import {
   FaBuilding,
   FaCalendarAlt,
   FaChartLine,
+  FaClipboardList,
   FaCog,
   FaDatabase,
   FaExclamationTriangle,
@@ -216,6 +217,7 @@ function ManagementDashboard({ admin }: { admin: boolean }) {
             { label: 'قرارداد جدید', href: '/dashboard/sales/contracts/create', icon: FaPlus },
             { label: 'مشتری جدید', href: '/dashboard/crm/customers/create', icon: FaUsers },
             { label: 'گزارش فروش', href: '/dashboard/sales/reports', icon: FaChartLine },
+            { label: 'پیگیری مدیریتی رسیدهای تحویل', href: '/dashboard/delivery-receipt-management', icon: FaClipboardList },
           ]}
         />
 

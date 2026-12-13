@@ -1,20 +1,17 @@
 import type { Prisma } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
-import type { SalesReportAccess } from '../salesReportingService';
-import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
-import { commitmentContractScope } from '../sellerCommitments/contractScope';
+import { commitmentActorIsPartner, commitmentContractScope, commitmentPartnerCaseVisible, requireEvidenceSeller } from '../sellerCommitments/contractScope';
 import { commitmentProviders } from '../sellerCommitments/providers';
 import { amountInToman, CommitmentDecimal } from '../sellerCommitments/money';
 import { commercialFinalityFacts } from '../sellerCommitments/finalizedContracts';
-import { CommitmentError, type CommitmentEvidenceContext } from '../sellerCommitments/types';
+import { CommitmentError, type CommitmentEvidenceAccess, type CommitmentEvidenceContext } from '../sellerCommitments/types';
 import { commercialProductValues } from './commercialProducts';
-import { collectionRate } from './collectionRate';
+import { collectionObligationsBySeller, collectionRate, collectionTotals } from './collectionRate';
 import { treasuryCashMovements } from './treasuryCashMovements';
 import { recordedCashMovements } from './recordedCashMovements';
 import { ordinaryReceiptContracts } from '../sellerCommitments/ordinaryReceiptContracts';
 import { visibleEvidence } from '../sellerCommitments/detailAccess';
 import { accountingRegistrations, createdOrdinaryContracts } from './contractIndicators';
-import { realizationCountGrowth } from './realizationGrowth';
+import { growthValue, previousGrowthPeriod, realizationCountGrowth } from './realizationGrowth';
 
 export type GoalMetricUnit = 'TOMAN' | 'COUNT' | 'PERCENT' | 'DAY' | 'M2' | 'M' | 'PIECE';
 export type GoalMetricDirection = 'AT_LEAST' | 'AT_MOST';
@@ -27,7 +24,7 @@ export type GoalTemplate = {
   filters: string[];
 };
 export type GoalMetricEvidence = {id: string; occurredAt: Date; reference: string; value: string; note?: string};
-export type GoalMetricContext = {db: Prisma.TransactionClient; sellerId: string; access: SalesReportAccess; start: Date; end: Date};
+export type GoalMetricContext = {db: Prisma.TransactionClient; sellerId: string; access: CommitmentEvidenceAccess; start: Date; end: Date};
 export type GoalMetricResult = {actual: string | null; evidence: GoalMetricEvidence[]};
 
 const sales = 'قرارداد و فروش';
@@ -100,7 +97,7 @@ const unavailable: GoalMetricResult = {actual: null, evidence: []};
 
 async function salesRealizations(range: CommitmentEvidenceContext, saleKind?: string) {
   const {db, access, sellerId, month} = range;
-  const partner = await db.partnerProfile.findUnique({where: {userId: access.userId}, select: {id: true}});
+  const partner = await commitmentActorIsPartner(db, access);
   if (partner && saleKind === 'ORDINARY') return [];
   const partitions: Prisma.SalesContractWhereInput[] = [];
   if (!partner && saleKind !== 'PARTNER') partitions.push({partnerKind: null, partnerCaseId: null});
@@ -112,16 +109,13 @@ async function salesRealizations(range: CommitmentEvidenceContext, saleKind?: st
     select: {contractId: true, effectiveAt: true, contract: {select: {partnerCaseId: true}}},
   });
   const seen = new Set<string>();
-  const result: Contribution[] = [];
+  const result: Array<Contribution & {contractId: string}> = [];
   for (const event of events) {
     if (seen.has(event.contractId)) continue;
     seen.add(event.contractId);
-    if (event.contract.partnerCaseId) {
-      const read = await authorizePartnerSalesCaseRead(db, {actorId: access.userId, caseId: event.contract.partnerCaseId,
-        correlationId: randomUUID()});
-      if (!read.ok) continue;
-    }
-    result.push({occurredAt: event.effectiveAt, reference: 'رویداد تحقق فروش', value: '1'});
+    if (event.contract.partnerCaseId &&
+      !await commitmentPartnerCaseVisible(db, access, sellerId, event.contract.partnerCaseId)) continue;
+    result.push({contractId: event.contractId, occurredAt: event.effectiveAt, reference: 'رویداد تحقق فروش', value: '1'});
   }
   return result;
 }
@@ -129,16 +123,17 @@ async function salesRealizations(range: CommitmentEvidenceContext, saleKind?: st
 export async function evaluateGoalMetric(templateKey: string, input: Record<string, string>, context: GoalMetricContext): Promise<GoalMetricResult> {
   const filters = validateGoalFilters(templateKey, input);
   const definition = goalTemplate(templateKey);
-  if (!context.access.canManage && context.sellerId !== context.access.userId) {
-    throw new CommitmentError(403, 'به هدف‌های این فروشنده دسترسی ندارید.');
-  }
+  requireEvidenceSeller(context.access, context.sellerId);
   const range: CommitmentEvidenceContext = {...context, month: {key: '', start: context.start, end: context.end}};
   if (templateKey === 'CUSTOMER_CASH_COLLECTIONS') {
-    const partner = await range.db.partnerProfile.findUnique({where: {userId: range.access.userId}, select: {id: true}});
+    const partner = await commitmentActorIsPartner(range.db, range.access);
     const ordinary = partner ? new Map<string, string>() : await ordinaryReceiptContracts(range);
     const [standalone, treasury] = await Promise.all([recordedCashMovements(range, ordinary), treasuryCashMovements(range, ordinary)]);
     if (!treasury) return unavailable;
     const rows = treasury.concat(standalone);
+    if ('teamSellerIds' in range.access) {
+      return sumEvidence(rows.map(({occurredAt, value}) => ({occurredAt, value, reference: definition.label})));
+    }
     if (!rows.length) return sumEvidence([]);
     const evidence = await visibleEvidence(range, rows.map(({value, ...row}, index) => ({
       ...row, amountToman: value, id: 'receipt-' + (index + 1),
@@ -166,7 +161,10 @@ export async function evaluateGoalMetric(templateKey: string, input: Record<stri
     const values = await commercialProductValues(range, facts, filters.productId, unit);
     return values ? sumEvidence(values) : unavailable;
   }
-  if (templateKey === 'SALES_REALIZATION_COUNT') return sumEvidence(await salesRealizations(range, filters.saleKind));
+  if (templateKey === 'SALES_REALIZATION_COUNT') {
+    const rows = await salesRealizations(range, filters.saleKind);
+    return sumEvidence(rows.map(({occurredAt, reference, value}) => ({occurredAt, reference, value})));
+  }
   if (templateKey === 'FINALIZED_CUSTOMER_COUNT') {
     const contracts = await commercialFinalityFacts(range, filters);
     const firstByCustomer = new Map<string, Date>();
@@ -192,4 +190,70 @@ export async function evaluateGoalMetric(templateKey: string, input: Record<stri
   }
   const rows = await commitmentProviders[templateKey].evidence(range);
   return sumEvidence(rows.map(row => ({occurredAt: row.occurredAt, reference: definition.label, value: row.amountToman})));
+}
+
+export async function evaluateTeamGoalMetric(templateKey: string, input: unknown,
+  context: Omit<GoalMetricContext, 'sellerId'>, sellerIds: string[]) {
+  const filters = validateGoalFilters(templateKey, input);
+  const actuals = new Map<string, string | null>();
+  const range = (sellerId: string, period = {start: context.start, end: context.end}): CommitmentEvidenceContext =>
+    ({...context, sellerId, month: {key: '', ...period}});
+  let actual: string | null = null;
+  let additive = false;
+  if (templateKey === 'COLLECTION_RATE') {
+    const obligations = await collectionObligationsBySeller(range(sellerIds[0]), sellerIds, filters.saleKind);
+    if (obligations) {
+      for (const [id, items] of obligations) {
+        actuals.set(id, collectionTotals(items).actual?.toFixed() ?? null);
+      }
+      actual = collectionTotals([...obligations.values()].flat()).actual?.toFixed() ?? null;
+    }
+  } else if (templateKey === 'SALES_REALIZATION_COUNT_GROWTH' || templateKey === 'SALES_REALIZATION_COUNT') {
+    const growth = templateKey === 'SALES_REALIZATION_COUNT_GROWTH';
+    const prior = growth ? previousGrowthPeriod(context) : undefined;
+    const currentIds = new Set<string>();
+    const previousIds = new Set<string>();
+    let personalTotal = 0;
+    for (const id of sellerIds) {
+      const current = await salesRealizations(range(id), filters.saleKind);
+      current.forEach(row => currentIds.add(row.contractId));
+      personalTotal += current.length;
+      if (!prior) {
+        actuals.set(id, String(current.length));
+        continue;
+      }
+      const previous = await salesRealizations(range(id, prior), filters.saleKind);
+      previous.forEach(row => previousIds.add(row.contractId));
+      actuals.set(id, growthValue(current.length, previous.length));
+    }
+    actual = growth ? growthValue(currentIds.size, previousIds.size) : String(currentIds.size);
+    additive = !growth && personalTotal === currentIds.size;
+  } else if (templateKey === 'FINALIZED_CUSTOMER_COUNT') {
+    const combined = new Set<string>();
+    let complete = true;
+    let personalTotal = 0;
+    for (const id of sellerIds) {
+      const facts = await commercialFinalityFacts(range(id), filters);
+      const customers = new Set(facts.flatMap(row => row.customerId ? [row.customerId] : []));
+      customers.forEach(customer => combined.add(customer));
+      personalTotal += customers.size;
+      const valid = facts.every(row => row.customerId);
+      complete &&= valid;
+      actuals.set(id, valid ? String(customers.size) : null);
+    }
+    if (complete) actual = String(combined.size);
+    additive = complete && combined.size === personalTotal;
+  } else {
+    for (const id of sellerIds) {
+      actuals.set(id, (await evaluateGoalMetric(templateKey, filters, {...context, sellerId: id})).actual);
+    }
+    additive = true;
+    let combined = new CommitmentDecimal(0);
+    for (const value of actuals.values()) {
+      if (value === null) return {actual, actuals, additive};
+      combined = combined.plus(value);
+    }
+    actual = combined.toFixed();
+  }
+  return {actual, actuals, additive};
 }

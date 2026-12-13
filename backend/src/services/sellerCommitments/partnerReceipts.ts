@@ -1,15 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import type { AccountingPaymentStatus, Prisma } from '@prisma/client';
-import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
 import { readPartnerInvoiceSource } from '../partnerSales/accounting/invoiceSource';
 import { assertPartnerAccountingWitnesses, readPartnerReceivableEvidence } from '../partnerSales/accounting/receivableEvidence';
 import { sumPartnerCollections } from '../partnerSales/accounting/collections';
-import { buildSalesReportContractWhere } from '../salesReportingService';
+import { commitmentContractWhere, commitmentPartnerCaseVisible } from './contractScope';
 import type { CommitmentEvidenceContext } from './types';
 
 export async function partnerReceipts({db, sellerId, access}: CommitmentEvidenceContext, where: Prisma.AccountingPaymentStatusWhereInput, includeDatedChanges = false) {
   const cases = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},
-    customerContract: {is: {AND: [buildSalesReportContractWhere(access, {sellerId}), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
+    customerContract: {is: {AND: [commitmentContractWhere(access, sellerId), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
     select: {id: true, caseNumber: true, internalRecordId: true, internalRecord: {select: {recordNumber: true}}}});
   const sources = new Map(cases.map(row => [row.internalRecordId, row]));
   const payments: AccountingPaymentStatus[] = [];
@@ -25,8 +23,7 @@ export async function partnerReceipts({db, sellerId, access}: CommitmentEvidence
     const invoice = receivable.invoiceRecord;
     const owner = sources.get(invoice?.sourceId ?? null);
     if (!invoice || !owner?.internalRecord) continue;
-    const permission = await authorizePartnerSalesCaseRead(db, {actorId: access.userId, caseId: owner.id, correlationId: randomUUID()});
-    if (!permission.ok) continue;
+    if (!await commitmentPartnerCaseVisible(db, access, sellerId, owner.id)) continue;
     const {preparation} = await readPartnerInvoiceSource(db, invoice, owner.id);
     readPartnerReceivableEvidence(receivable, preparation);
     for (const payment of receivable.paymentStatuses) {

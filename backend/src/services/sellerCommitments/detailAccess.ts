@@ -9,6 +9,7 @@ import { SalesInvoiceError } from '../salesDispatchInvoice/source';
 import type { CommitmentEvidence, CommitmentEvidenceContext } from './types';
 
 export async function visibleEvidence({db, access}: CommitmentEvidenceContext, rows: CommitmentEvidence[], label: string) {
+  if ('teamSellerIds' in access) throw new Error('Team goals can only publish aggregate evidence.');
   const actor = await db.user.findUniqueOrThrow({where: {id: access.userId},
     select: {id: true, role: true, departmentId: true, isActive: true, partnerProfile: {select: {id: true}}}});
   const rights = await getEffectiveUserAccess(db, {userId: actor.id, userRole: actor.role});

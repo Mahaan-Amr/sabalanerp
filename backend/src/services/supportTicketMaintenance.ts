@@ -8,6 +8,7 @@ import { resolveWorkspaceRecipientIds } from './domainNotificationRecipients';
 import { supportTicketStorageDirectory, removeSupportStoredFile, runOwnedSupportFileWork } from './supportFileRuntime';
 import { lockSupportTicket, lockSupportStoredFile } from './supportTicketStorage';
 import { removeExpiredSupportAttachment, supportRetentionPlanProtectsStagedFile } from './supportRetentionFileJournal';
+import { isCrmStagedStorageName } from './crm/followUpMedia';
 
 const closedStatuses = ['RESOLVED', 'CLOSED'];
 const day = 86_400_000;
@@ -186,8 +187,12 @@ export const runSupportTicketMaintenance = (prisma: PrismaClient, now = new Date
     if (!name.startsWith('staged-') || path.basename(name) !== name) continue;
     const removed = await prisma.$transaction(async tx => {
       await lockSupportStoredFile(tx, name);
-      if (await tx.supportTicketAttachment.count({ where: { storageName: name, deletedAt: null } })) return false;
-      if (await supportRetentionPlanProtectsStagedFile(tx, name)) return false;
+      if (isCrmStagedStorageName(name)) {
+        if (await tx.crmFollowUpAttachment.count({ where: { storageName: name } })) return false;
+      } else {
+        if (await tx.supportTicketAttachment.count({ where: { storageName: name, deletedAt: null } })) return false;
+        if (await supportRetentionPlanProtectsStagedFile(tx, name)) return false;
+      }
       const target = path.join(storageDir, name);
       const stat = await fs.promises.lstat(target).catch(error => {
         if (error?.code === 'ENOENT') return null;

@@ -119,12 +119,14 @@ router.post('/loadings/:id/past-exit', async (req: any, res: Response) => {
   if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
   const { waybillId, occurredAt, explanation, notifyBuyer } = req.body ?? {};
   if (typeof waybillId !== 'string' || !waybillId.trim() || typeof occurredAt !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(occurredAt) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(occurredAt) ||
       typeof notifyBuyer !== 'boolean' || (explanation !== undefined && (typeof explanation !== 'string' || explanation.length > 2000))) {
     return res.status(400).json({ success: false, error: 'بارنامه، زمان خروج یا تنظیم پیامک نامعتبر است.' });
   }
-  const departure = new Date(occurredAt);
-  if (!Number.isFinite(departure.getTime()) || departure.toISOString() !== occurredAt.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z')) {
+  const canonicalTime = occurredAt.replace(/(\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/,
+    (_match, seconds, fraction = '') => `${seconds}.${fraction.padEnd(3, '0')}Z`);
+  const departure = new Date(canonicalTime);
+  if (!Number.isFinite(departure.getTime()) || departure.toISOString() !== canonicalTime) {
     return res.status(400).json({ success: false, error: 'زمان واقعی خروج نامعتبر است.' });
   }
   try {

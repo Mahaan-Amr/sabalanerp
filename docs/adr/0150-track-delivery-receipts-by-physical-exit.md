@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # ثبت رسید تحویل در سطح خروج واقعی

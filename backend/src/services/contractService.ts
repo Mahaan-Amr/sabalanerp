@@ -7,6 +7,8 @@ import { validateSpecialCustomerCreditPlan } from './specialCustomerCredit';
 import { refreshDispatchExpiryExemption } from './ordinaryContractLifecycle';
 import { closeContractDispatchDuty } from './crossWorkspaceDutyAdapters/contractDispatchDutyAdapter';
 import { contractConfirmationService, type RequestEvidenceMeta } from './contractConfirmationService';
+import { contractCustomerProfileSelect } from './crmContractCustomerProfile';
+import { isQualifyingCrmSale } from './crmFirstSale';
 import { commercialStartFields, isOrdinaryCommercialFlow, assertCommercialActionAvailable, invalidateCommercialApprovals, approveOrdinarySales, lockOrdinaryContract } from './ordinaryContractLifecycle';
 import { randomUUID } from 'node:crypto';
 // Contract service
@@ -872,7 +874,7 @@ export async function createContract(
         }, {
           findCustomer: id => tx.crmCustomer.findUnique({
             where: { id },
-            select: { id: true, firstName: true, lastName: true, companyName: true }
+            select: { id: true, companyName: true, ...contractCustomerProfileSelect }
           }),
           findProject: id => tx.projectAddress.findUnique({ where: { id }, select: { id: true, customerId: true } })
         });
@@ -1231,7 +1233,7 @@ export async function updateContract(
     }, {
       findCustomer: id => tx.crmCustomer.findUnique({
         where: { id },
-        select: { id: true, firstName: true, lastName: true, companyName: true }
+        select: { id: true, companyName: true, ...contractCustomerProfileSelect }
       }),
       findProject: id => tx.projectAddress.findUnique({ where: { id }, select: { id: true, customerId: true } })
     });
@@ -1497,6 +1499,7 @@ export async function updateContract(
         contractId, requestedBy: userId, transaction: tx,
         canCancelApproved: options.cancellationAuthority!.canCancelApproved,
         meta: options.cancellationAuthority!.meta,
+        wasQualifyingCrmSaleBeforeEdit: transactionContract.customerId === persistedContract.customerId && isQualifyingCrmSale(transactionContract),
       });
       if (!cancellation.success) throw new Error(cancellation.error);
       if (transactionCorrection) await completeSalesContractCorrectionEdit(tx, {

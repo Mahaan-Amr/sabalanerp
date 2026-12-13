@@ -1,7 +1,12 @@
+import { lockPartnerOperationsControl } from './partnerSales/authorization/technicalRollout';
+import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
+import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
 import { exactQuantityText } from './exactQuantity';
 import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
+import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt, enqueueDispatchDeliveryCode,
+  isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
 import { freezeSalesInvoiceCorrection } from './salesDispatchInvoice/correction';
@@ -554,11 +559,12 @@ export const endErpWideOutage = (prisma: PrismaClient, input: { outageId: string
     return outage;
   });
 
-export const registerManualOutageExit = (prisma: PrismaClient, input: { id: string; actorId: string; authority: Authority }) =>
+export const registerManualOutageExit = (prisma: PrismaClient, input: { id: string; actorId: string; authority: Authority; notifyBuyer?: boolean }) =>
   serializable(prisma, async (tx) => {
     if (input.authority.workspace !== 'security' || input.authority.workspacePermission !== 'admin') {
       throw new DispatchRecoveryConflictError('Retrospective outage registration requires a Guard supervisor.');
     }
+    if (input.notifyBuyer) await lockPartnerOperationsControl(tx);
     const initial = await tx.manualOutageExit.findUnique({ where: { id: input.id }, include: { waybill: { include: {
       exitAuthorizations: { where: { status: 'ACTIVE' } }, candidate: { include: { allocationRevision: true } },
     } } } });
@@ -569,8 +575,22 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
     const record = await tx.manualOutageExit.findUnique({ where: { id: input.id }, include: { outage: true,
       waybill: { include: { candidate: { include: { allocationRevision: { include: { lines: true, queueTurn: true } } } } } } } });
     if (!record) throw new DispatchRecoveryValidationError('Manual outage record was not found.');
-    if (record.status === 'REGISTERED') return record;
-    if (record.status !== 'APPROVED' || !record.accountingApprovedBy || !record.guardApprovedBy || record.accountingApprovedBy === record.guardApprovedBy) {
+    if (record.status === 'REGISTERED' && !input.notifyBuyer) return record;
+    if (input.notifyBuyer) {
+      const allocation = record.waybill.candidate.allocationRevision;
+      if (!await canAccessGuardReceipt(tx, {
+        actorId: input.actorId, correlationId: randomUUID(), reason: 'درخواست ارسال کد رسید خروج ثبت‌شده هنگام قطعی',
+      }, allocation, 'MANAGER_GUARD_WRITE')) {
+        throw new DispatchRecoveryValidationError('رسید خروج یافت نشد.');
+      }
+      const [actor] = await tx.$queryRaw<{ role: string; isActive: boolean }[]>`
+        SELECT role, "isActive" FROM users WHERE id = ${input.actorId} FOR SHARE
+      `;
+      if (!actor?.isActive || !hasManagerialLoadingAuthority(actor.role)) {
+        throw new DispatchRecoveryConflictError('فقط مدیر یا ادمین می‌تواند ارسال اولیهٔ کد تحویل را انتخاب کند.');
+      }
+    }
+    if (!['APPROVED', 'REGISTERED'].includes(record.status) || !record.accountingApprovedBy || !record.guardApprovedBy || record.accountingApprovedBy === record.guardApprovedBy) {
       throw new DispatchRecoveryConflictError('Distinct Accounting and Guard approvals are required.');
     }
     if (record.outage.status !== 'ENDED' || !record.outage.endedAt) throw new DispatchRecoveryConflictError('Retrospective registration is available only after ERP recovery.');
@@ -579,11 +599,31 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
     }
     const waybill = record.waybill;
     const revision = waybill.candidate.allocationRevision;
+    const at = new Date();
+    const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+    const driverSource = revision.queueTurn.driverSource;
+    const eligible = isDispatchDeliveryReceiptEligible(driverSource, record.actualOccurredAt, effectiveAt);
+    if (record.status === 'REGISTERED') {
+      if (eligible) {
+        const receipt = await tx.dispatchDeliveryReceipt.findUnique({ where: { manualOutageExitId: record.id } });
+        if (receipt) {
+          await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${receipt.id} FOR UPDATE`;
+          const current = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({ where: { id: receipt.id } });
+          if (current.status === 'PENDING' && current.deliveryGeneration === 0) {
+            const delivery = await enqueueDispatchDeliveryCode(tx, { receiptId: current.id, now: at });
+            await appendAudit(tx, { aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id,
+              eventType: 'MANUAL_OUTAGE_EXIT_DELIVERY_CODE_REQUESTED',
+              payload: { receiptId: current.id, generation: delivery.generation },
+              actorId: input.actorId, authority: input.authority, at });
+          }
+        }
+      }
+      return record;
+    }
     if (waybill.status !== 'ISSUED' || revision.queueTurn.status !== 'LOADING_FINALIZED') throw new DispatchRecoveryConflictError('Waybill or queue state conflicts with the paper record.');
     let salesInvoiceId: string;
     try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, record.actualOccurredAt); }
     catch (error) { if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message); throw error; }
-    const at = new Date();
     const revisionSnapshot = revision.snapshot as Record<string, any>;
     const admission = revision.queueTurn.admissionSnapshot as Record<string, any>;
     const phoneNumber = String(revisionSnapshot?.notification?.confirmationPhone || '').trim() || null;
@@ -620,19 +660,26 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
       actorId: input.actorId, payload: { manualOutageExitId: record.id, paperNumber: record.paperNumber, waybillId: waybill.id } });
     const registered = await tx.manualOutageExit.update({ where: { id: record.id }, data: { status: 'REGISTERED',
       recordedAt: at, recordedBy: input.actorId, snapshot: json(snapshot), integrityHash } });
-    const intent = await tx.dispatchBuyerSmsIntent.create({ data: { manualOutageExitId: record.id, idempotencyKey: `BUYER_OUTAGE_EXIT:${record.id}`,
-      phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate, payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate }),
-      status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+    if (eligible) {
+      await createDispatchDeliveryReceipt(tx, { manualOutageExitId: record.id, confirmationPhone: phoneNumber,
+        now: at, sendCode: input.notifyBuyer === true });
+    } else if (!effectiveAt || at < effectiveAt || isDispatchDeliveryReceiptExempt(driverSource)) {
+      const intent = await tx.dispatchBuyerSmsIntent.create({ data: { manualOutageExitId: record.id,
+        idempotencyKey: `BUYER_OUTAGE_EXIT:${record.id}`, phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate,
+        payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate }),
+        status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+      await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: intent.id, phoneNumber, at });
+      if (!phoneNumber) await tx.dispatchEvidenceException.create({ data: { exceptionType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION',
+        aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id, createdBy: input.actorId,
+        detail: json({ paperNumber: record.paperNumber, reason: 'No confirmed buyer notification phone was snapshotted.' }) } });
+    }
     await registerDispatchFinancialFollowup(tx, revision.id, revision.loadingId, at);
-    await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: intent.id, phoneNumber, at });
-    if (!phoneNumber) await tx.dispatchEvidenceException.create({ data: { exceptionType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION',
-      aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id, createdBy: input.actorId,
-      detail: json({ paperNumber: record.paperNumber, reason: 'No confirmed buyer notification phone was snapshotted.' }) } });
     await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
       .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
     await appendAudit(tx, { aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id, eventType: 'MANUAL_OUTAGE_EXIT_REGISTERED',
       payload: { paperNumber: record.paperNumber, waybillId: waybill.id, actualOccurredAt: record.actualOccurredAt,
-        recordedAt: at, before: { waybill: 'ISSUED', queueTurn: 'LOADING_FINALIZED' },
+        recordedAt: at, ...(eligible && input.notifyBuyer && { deliveryCodeRequested: true }),
+        before: { waybill: 'ISSUED', queueTurn: 'LOADING_FINALIZED' },
         after: { waybill: 'EXIT_RECORDED', queueTurn: 'EXIT_RECORDED' }, integrityHash },
       actorId: input.actorId, authority: input.authority, at });
     return registered;

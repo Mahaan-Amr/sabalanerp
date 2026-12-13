@@ -25,6 +25,7 @@ import {
   type InvoiceSource,
 } from "./source";
 import { renderSalesInvoicePdf, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
+import { dispatchDeliveryReceiptsAreActive } from "../dispatchDeliveryReceipts";
 import { resendBuyerInvoiceCodeByInvoice } from "./buyerConfirmation";
 import { issuePartnerCustomerDispatchInvoice } from "./partnerCustomerInvoice";
 import { readSepidarInvoiceNumbers } from "../sepidarDispatchInvoices";
@@ -363,6 +364,7 @@ export function createSalesInvoiceService(
         const recovery = !replacementNeedsCorrection && ctx.workspace === 'accounting' && cutover && latest.size === 1 &&
           rows.length && rows.every(row => row.voidedAt) && !documentsComplete
           ? await readLegacyLoadingRecovery(tx, loadingId, cutover.cutoverAt) : null;
+        const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
         return {
           ready: Boolean(hash) && !replacementNeedsCorrection,
           replacementNeedsCorrection,
@@ -388,6 +390,7 @@ export function createSalesInvoiceService(
               decidedAt: buyerConfirmation.decidedAt,
               discrepancy: buyerConfirmation.discrepancy,
               linkExpiresAt: buyerConfirmation.linkExpiresAt,
+              linkRetired: buyerLinksRetired,
               smsStatus: buyerConfirmation.initialSmsIntent.status,
             } } : {}),
             number: row.number.toString(),

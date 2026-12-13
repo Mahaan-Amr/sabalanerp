@@ -87,10 +87,10 @@ const sameStagedFile = (verified: BigIntStats, current: BigIntStats) =>
   && current.size === verified.size && current.mtimeNs === verified.mtimeNs && current.ctimeNs === verified.ctimeNs;
 
 /** Verify bytes before opening the ticket transaction. Recheck identity under the janitor lock. */
-export async function verifySupportStoredArtifact(name: string, sha256: string, size: number) {
+export async function verifySupportStoredArtifact(name: string, sha256: string, size: number, maximumBytes = 25 * 1024 * 1024) {
   const bound = owner(), key = storageKey(name), target = path.join(supportTicketStorageDirectory(), key);
   if (bound) {
-    const read = await bound.files.readSettledDigest(key, 25 * 1024 * 1024);
+    const read = await bound.files.readSettledDigest(key, maximumBytes);
     if (!read.head || read.head.operation !== 'PUT' || read.byteLength !== size || read.sha256 !== sha256) {
       throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
     }
@@ -104,11 +104,17 @@ export async function verifySupportStoredArtifact(name: string, sha256: string, 
   try {
     const before = await handle.stat({ bigint: true });
     if (!sameStagedFile(before, await fs.lstat(target, { bigint: true }))
-      || before.size !== BigInt(size) || before.size > 25n * 1024n * 1024n) {
+      || before.size !== BigInt(size) || before.size > BigInt(maximumBytes)) {
       throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
     }
-    const bytes = await handle.readFile();
-    if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256
+    const checksum = createHash('sha256');
+    let bytesRead = 0;
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      bytesRead += chunk.length;
+      if (bytesRead > size) throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
+      checksum.update(chunk);
+    }
+    if (bytesRead !== size || checksum.digest('hex') !== sha256
       || !sameStagedFile(before, await handle.stat({ bigint: true }))) {
       throw Error('SUPPORT_STAGED_ARTIFACT_UNPROVEN');
     }

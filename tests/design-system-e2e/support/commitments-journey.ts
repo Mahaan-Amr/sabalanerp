@@ -8,6 +8,7 @@ import { assertNoHorizontalOverflow } from './design-system';
 
 type ConfigurableJourney = (setup: {
   managerPage: Page; sellerPage: Page; sellerName: string; secondSellerName: string; outsiderName: string; indicatorLabel: string;
+  revokeManagerSalesAccess: () => Promise<void>;
 }) => Promise<void>;
 
 export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page, configurableJourney?: ConfigurableJourney) {
@@ -59,7 +60,12 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page,
       await open(sellerPage, seller);
       configurableJourneyStarted = true;
       await configurableJourney({managerPage, sellerPage, sellerName: label(seller), secondSellerName: label(kept),
-        outsiderName: label(outsider), indicatorLabel: 'شمار قرارداد آزمون ' + suffix});
+        outsiderName: label(outsider), indicatorLabel: 'شمار قرارداد آزمون ' + suffix,
+        revokeManagerSalesAccess: async () => {
+          await db.workspacePermission.update({where: {userId_workspace: {userId: manager, workspace: 'sales'}},
+            data: {permissionLevel: 'none'}});
+        },
+      });
       return;
     }
     await expect(managerPage.getByRole('combobox', {name: 'ماه شمسی'})).toBeVisible();
@@ -182,6 +188,9 @@ export async function runCommitmentsJourney(managerPage: Page, sellerPage: Page,
     try {
       await db.$transaction(async tx => {
         if (configurableJourneyStarted) {
+          await tx.salesTeamGoalRevision.deleteMany({where: {goal: {createdById: manager}}});
+          await tx.salesTeamGoalMember.deleteMany({where: {goal: {createdById: manager}}});
+          await tx.salesTeamGoal.deleteMany({where: {createdById: manager}});
           const goals = await tx.sellerGoal.findMany({where: {sellerId: {in: ids}}, select: {id: true}});
           await tx.sellerGoalRevision.deleteMany({where: {goalId: {in: goals.map(goal => goal.id)}}});
           await tx.sellerGoal.deleteMany({where: {sellerId: {in: ids}}});

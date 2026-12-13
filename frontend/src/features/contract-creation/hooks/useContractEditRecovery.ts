@@ -33,8 +33,8 @@ const createStableClientId = (prefix: string): string => {
   return `${prefix}-${randomId}`;
 };
 
-const activeDraftStorageKey = (userId: string) =>
-  `sabalan-contract-active-draft:${userId}`;
+const activeDraftStorageKey = (userId: string, creationEntry?: string) =>
+  `sabalan-contract-active-draft:${userId}${creationEntry ? `:${creationEntry}` : ''}`;
 
 export const decideContractRecoveryDelivery = ({
   mode,
@@ -74,26 +74,34 @@ export const getOrCreateContractBrowserSessionId = (): string => {
 
 export const getOrCreateContractDraftId = (
   userId: string,
-  contractId?: string | null
+  contractId?: string | null,
+  creationEntry?: string,
 ): string => {
   if (contractId) return `contract-${contractId}`;
   if (typeof window === 'undefined') return `draft-${userId}`;
-  const key = activeDraftStorageKey(userId);
+  const key = activeDraftStorageKey(userId, creationEntry);
   const existing = window.localStorage.getItem(key);
   if (existing) return existing;
   return createStableClientId('draft');
 };
 
-export const activateContractDraftId = (userId: string, draftId: string): void => {
+export const activateContractDraftId = (userId: string, draftId: string, creationEntry?: string): void => {
   if (typeof window !== 'undefined') {
-    window.localStorage.setItem(activeDraftStorageKey(userId), draftId);
+    window.localStorage.setItem(activeDraftStorageKey(userId, creationEntry), draftId);
   }
 };
 
-export const createFreshContractDraftId = (userId: string): string => {
+export const clearActiveContractDraftId = (userId: string, draftId: string, creationEntry?: string): void => {
+  if (typeof window !== 'undefined') {
+    const key = activeDraftStorageKey(userId, creationEntry);
+    if (window.localStorage.getItem(key) === draftId) window.localStorage.removeItem(key);
+  }
+};
+
+export const createFreshContractDraftId = (userId: string, creationEntry?: string): string => {
   const created = createStableClientId('draft');
   if (typeof window !== 'undefined') {
-    window.localStorage.removeItem(activeDraftStorageKey(userId));
+    window.localStorage.removeItem(activeDraftStorageKey(userId, creationEntry));
   }
   return created;
 };

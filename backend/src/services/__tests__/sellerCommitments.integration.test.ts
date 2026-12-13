@@ -4,7 +4,10 @@ import test from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { seedHistoricalAccountingRead } from './partnerAccountingHistoricalReadSeed';
 import { buildCaseCommitmentEvent } from '../partnerSales/cases/events';
+import { finalizedContracts } from '../sellerCommitments/finalizedContracts';
+import { commitmentMonth } from '../sellerCommitments/month';
 import { readCommitments, saveTarget, readCommitmentDetails } from '../sellerCommitments/service';
+import { evaluateTeamGoalMetric } from '../sellerGoals/metrics';
 
 const url = process.env.LOCAL_QA_DATABASE_URL || 'postgresql://postgres:sabalanerp-local-only@127.0.0.1:55432/sabalanerp?connection_limit=4&pool_timeout=10';
 const location = new URL(url);
@@ -35,6 +38,19 @@ test('a committed Partner case contributes the evidenced Sabalan price once acro
       const admin = {userId: actorId, role: 'ADMIN', canCompany: true, canManage: true};
       const {evidence} = await readCommitmentDetails(snapshot, admin, query);
       assert.deepEqual(evidence.map(item => [item.id,item.reference,item.amountToman]), [[event.eventId,row.internalRecord.recordNumber,'1234567890.123456789012']]);
+      await tx.user.update({where: {id: actorId}, data: {isActive: false}});
+      const month = commitmentMonth(query.month);
+      const access = {teamDepartmentId: 'historical-department', teamSellerIds: new Set([actorId, row.profile.userId])};
+      const team = {db: tx, sellerId: actorId, access, month};
+      assert.deepEqual((await finalizedContracts(team)).map(item => item.amountToman.toFixed()), ['1234567890.123456789012']);
+      assert.deepEqual(await finalizedContracts({...team, access: {...access, teamDepartmentId: 'other-department'}}), []);
+      assert.equal((await evaluateTeamGoalMetric('FINALIZED_CONTRACT', {saleKind: 'PARTNER'}, {
+        db: tx, access, start: month.start, end: month.end,
+      }, [...access.teamSellerIds])).actual, '1234567890.123456789012');
+      await tx.contractLifecycleRequest.create({data: {contractId: row.customerContractId,
+        contractNumberSnapshot: row.customerContract.contractNumber, kind: 'DELETE', status: 'EXECUTED',
+        reason: 'Archived test case', requestedBy: actorId, executedAt: when}});
+      assert.deepEqual(await finalizedContracts(team), []);
       throw rollback;
     }, {timeout: 30000}), error => error === rollback);
   } finally { await db.$disconnect(); }

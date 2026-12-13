@@ -6,6 +6,7 @@ import { configurableGoalsChanged, goalDirection, goalUnits, rangeLabel, saleKin
 import { GoalRangeFields } from './configurable-goals-fields';
 import { ArchiveGoalRecord, GoalAmounts, GoalAssignment, GoalEvidence, GoalTargetEditor } from './configurable-goal-sheets';
 import { IndicatorEditor } from './configurable-indicator-editor';
+import { TeamGoals } from './team-goals';
 
 type Comparison = GoalRange & { indicatorId: string; indicatorVersion?: number };
 const emptyComparison: Comparison = {indicatorId: '', startsOn: '', endsOn: ''};
@@ -61,7 +62,8 @@ export function ConfigurableGoals() {
         </div>
       </div>
     </ErpDisclosure>}
-    <ErpSection title={canManage ? 'هدف‌های فروشندگان' : 'هدف‌های من'}>
+    <TeamGoals catalog={catalog}/>
+    <ErpSection title={canManage ? 'هدف‌های فردی فروشندگان' : 'هدف‌های فردی من'}>
       <div className="space-y-4">
         {canManage && <>
           <div className="flex flex-wrap items-center gap-3">

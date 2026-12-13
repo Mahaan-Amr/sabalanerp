@@ -226,11 +226,37 @@ export const sanitizedDispatchArtifactMetadata = (storageKey: string) => {
   return { byteLength: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
 };
 
-const sanitizeDatabase = async (databaseUrl: string) => {
-  const disabledPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
-  const sanitizedExportKey = performanceExportKeyFromEnvironment();
+const crmCloneRedactionGuards = {
+  crm_customers: ['partner_customer_owner_write_guard', 'crm_customer_retained_identity_guard'],
+  project_addresses: ['partner_project_address_owner_write_guard', 'retained_address_guard'],
+  phone_numbers: ['partner_phone_owner_write_guard', 'retained_phone_guard'],
+  crm_contacts: ['partner_contact_owner_write_guard', 'retained_contact_guard'],
+  crm_follow_up_reports: ['partner_follow_up_owner_write_guard'],
+  crm_next_actions: ['partner_next_action_owner_write_guard'],
+  crm_follow_up_attachments: ['crm_follow_up_attachment_withdraw_only'],
+} as const;
+
+const crmCloneRedactionGuardSql = (mode: 'DISABLE' | 'ENABLE') => Object.entries(crmCloneRedactionGuards)
+  .flatMap(([table, guards]) => guards.map(guard => `ALTER TABLE "${table}" ${mode} TRIGGER "${guard}";`))
+  .join('\n');
+
+const sanitizedDatabaseSql = (database: string, disabledPassword: string, sanitizedExportKeyId: string): string => {
+  if (!/^sabalan_sanitize_[0-9a-f]{12}$/.test(database)) {
+    throw new Error('Sanitization requires a dedicated recovery clone.');
+  }
   const sanitizedExportHash = crypto.createHash('sha256').update(sanitizedText).digest('hex');
-  const sql = `
+  return `
+    BEGIN;
+    DO $clone$
+    BEGIN
+      IF current_database() <> '${database}' THEN
+        RAISE EXCEPTION 'Cannot sanitize outside the selected recovery clone';
+      END IF;
+    END
+    $clone$;
+    -- Only this disposable clone may have its CRM evidence redacted. These
+    -- guards stay active in the source and are restored before the clone commits.
+    ${crmCloneRedactionGuardSql('DISABLE')}
     DELETE FROM "auth_sessions";
     DELETE FROM "recognized_browser_profiles";
     DELETE FROM "authentication_events";
@@ -267,6 +293,22 @@ const sanitizeDatabase = async (databaseUrl: string) => {
     UPDATE "phone_numbers" SET "number" = '000' || substr(md5("id"), 1, 8);
     UPDATE "crm_contacts" SET "firstName" = 'Contact', "lastName" = substr(md5("id"), 1, 8), "email" = NULL, "phone" = NULL, "mobile" = NULL, "communicationHistory" = NULL;
     UPDATE "crm_leads" SET "companyName" = 'Company ' || substr(md5("id"), 1, 8), "contactName" = 'Contact ' || substr(md5("id"), 1, 8), "email" = NULL, "phone" = NULL, "notes" = NULL;
+    UPDATE "crm_follow_up_reports" SET
+      "summary" = CASE WHEN "summary" = '' THEN '' ELSE 'Sanitized follow-up' END,
+      "outcome" = CASE WHEN "outcome" = '' THEN '' ELSE 'Sanitized outcome' END,
+      "noNextActionReason" = NULL;
+    UPDATE "crm_next_actions" SET "title" = 'Sanitized action', "instructions" = 'Sanitized instructions';
+    UPDATE "crm_follow_up_attachments" SET
+      "name" = 'Sanitized CRM media',
+      "size" = ${sanitizedText.length}, "sha256" = '${sanitizedExportHash}',
+      "withdrawalReason" = CASE WHEN "withdrawalReason" IS NULL THEN NULL ELSE 'Sanitized withdrawal reason' END;
+    UPDATE "crm_timeline_events" SET "description" = NULL
+      WHERE "eventType" IN ('follow_up', 'follow_up_attachment_withdrawn');
+    -- This database is the sanitized clone. Complete packages retain the
+    -- immutable evidence, including both contact and reviewer snapshots.
+    DELETE FROM "crm_follow_up_reviews";
+    DELETE FROM "crm_follow_up_corrections";
+    DELETE FROM "crm_follow_up_review_states";
     UPDATE "hr_candidates" SET "firstName" = 'Candidate', "lastName" = substr(md5("id"), 1, 8), "mobile" = '000' || substr(md5("id"), 1, 8), "nationalCode" = NULL, "foreignIdentityNumber" = NULL, "postalCode" = NULL, "profileJson" = NULL;
     DELETE FROM "hr_candidate_invitations";
     UPDATE "hr_application_form_revisions" SET
@@ -285,7 +327,8 @@ const sanitizeDatabase = async (databaseUrl: string) => {
         ELSE '${sanitizedDispatchArtifactMetadata('artifact.bin').sha256}'
       END;
     UPDATE "performance_export_receipts"
-      SET "artifactHash" = '${sanitizedExportHash}', "artifactSize" = ${sanitizedText.length}, "artifactKeyId" = '${sanitizedExportKey.keyId}'
+      SET "artifactHash" = '${sanitizedExportHash}', "artifactSize" = ${sanitizedText.length},
+        "artifactKeyId" = '${sanitizedExportKeyId.replace(/'/g, "''")}'
       WHERE "status" IN ('READY', 'DOWNLOADED');
     DO $sanitization$
     DECLARE sensitive RECORD;
@@ -314,9 +357,16 @@ const sanitizeDatabase = async (databaseUrl: string) => {
       END LOOP;
     END
     $sanitization$;
+    ${crmCloneRedactionGuardSql('ENABLE')}
+    COMMIT;
   `;
-  const config = databaseConfig(databaseUrl);
-  await psql(databaseUrl, config.database, sql);
+};
+
+const sanitizeDatabase = async (databaseUrl: string) => {
+  const { database } = databaseConfig(databaseUrl);
+  const disabledPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+  const sanitizedExportKey = performanceExportKeyFromEnvironment();
+  await psql(databaseUrl, database, sanitizedDatabaseSql(database, disabledPassword, sanitizedExportKey.keyId));
 };
 
 const regularFiles = async (root: string, relative = ''): Promise<string[]> => {
@@ -478,13 +528,15 @@ export const createRecoveryPackage = async (input: {
       await dumpDatabase(process.env.DATABASE_URL || '', databaseDump);
     }
     await input.onProgress(35);
+    const storedEvidence = await Promise.all([
+      input.prisma.supportTicketAttachment.findMany({
+        where: { storageName: { not: null } },
+        select: { storageName: true },
+      }),
+      input.prisma.crmFollowUpAttachment.findMany({ select: { storageName: true } }),
+    ]);
     const referencedSupportTicketStorageNames = new Set(
-      (
-        await input.prisma.supportTicketAttachment.findMany({
-          where: { storageName: { not: null } },
-          select: { storageName: true },
-        })
-      )
+      storedEvidence.flat()
         .map((attachment) => path.basename(String(attachment.storageName || '')))
         .filter(Boolean),
     );
@@ -783,7 +835,7 @@ const liveStoredFileReferenceCandidates = (
     ];
   }
   if (tableName.startsWith('hr_')) return [path.join(applicationRoot, 'storage', 'hr-hiring', storageName)];
-  if (tableName === 'support_ticket_attachments') {
+  if (tableName === 'support_ticket_attachments' || tableName === 'crm_follow_up_attachments') {
     return [path.join(applicationRoot, 'storage', 'support-tickets', storageName)];
   }
   return [
@@ -812,9 +864,10 @@ const validateStoredFileReferences = async (client: PrismaClient, payloadRoot: s
     for (const row of values) {
       const storageName = path.basename(String(row.value || ''));
       if (!storageName) continue;
+      const inPrivateEvidenceDirectory = ['support_ticket_attachments', 'crm_follow_up_attachments'].includes(column.tableName);
       const candidates = column.tableName.startsWith('hr_')
         ? [path.join(payloadRoot, 'files', 'hr-hiring', storageName)]
-        : column.tableName === 'support_ticket_attachments'
+        : inPrivateEvidenceDirectory
           ? [path.join(payloadRoot, 'files', 'support-tickets', storageName)]
         : [
             path.join(payloadRoot, 'files', 'uploads', 'security-vehicle-pairs', storageName),
@@ -1338,6 +1391,7 @@ export const recoveryEngineInternals = {
   databaseConfig,
   databaseUrlWithName,
   safeDatabaseName,
+  sanitizedDatabaseSql,
   dispatchArtifactBackupPath,
   dispatchDocumentStorageDirectory: DISPATCH_DOCUMENT_STORAGE_DIR,
   performanceExportBackupPath,

@@ -1,10 +1,8 @@
 import { Prisma, type AccountingPaymentStatus } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
-import { authorizePartnerSalesCaseRead } from '../partnerSales/cases/contractDetail';
 import { readPartnerInvoiceSource } from '../partnerSales/accounting/invoiceSource';
 import { assertPartnerAccountingWitnesses, readPartnerReceivableEvidence } from '../partnerSales/accounting/receivableEvidence';
-import { buildSalesReportContractWhere } from '../salesReportingService';
 import { ordinaryReceiptContracts } from '../sellerCommitments/ordinaryReceiptContracts';
+import { commitmentActorIsPartner, commitmentContractWhere, commitmentPartnerCaseVisible } from '../sellerCommitments/contractScope';
 import { amountInToman, CommitmentDecimal } from '../sellerCommitments/money';
 import { treasuryPaymentIds } from '../sellerCommitments/treasuryCollections';
 import type { CommitmentEvidenceContext } from '../sellerCommitments/types';
@@ -30,7 +28,7 @@ function datedCollection(payment: AccountingPaymentStatus, end: Date) {
 
 async function realizedContracts(context: CommitmentEvidenceContext, saleKind?: string) {
   const {db, access, sellerId} = context;
-  const profile = await db.partnerProfile.findUnique({where: {userId: access.userId}, select: {id: true}});
+  const profile = await commitmentActorIsPartner(db, access);
   const ordinaryIds: string[] = [];
   const cases = new Map<string, {caseId: string; contractId: string}>();
   if (!profile && saleKind !== 'PARTNER') {
@@ -38,12 +36,13 @@ async function realizedContracts(context: CommitmentEvidenceContext, saleKind?: 
   }
   if (saleKind !== 'ORDINARY') {
     const partner = await db.partnerSaleCase.findMany({where: {internalRecordId: {not: null},
-      customerContract: {is: {AND: [buildSalesReportContractWhere(access, {sellerId}), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
+      customerContract: {is: {AND: [commitmentContractWhere(access, sellerId), {realizedSellerId: sellerId, partnerKind: 'PARTNER_CUSTOMER'}]}}},
       select: {id: true, internalRecordId: true, customerContractId: true}});
     for (const row of partner) {
       if (!row.internalRecordId || !row.customerContractId) continue;
-      const permission = await authorizePartnerSalesCaseRead(db, {actorId: access.userId, caseId: row.id, correlationId: randomUUID()});
-      if (permission.ok) cases.set(row.internalRecordId, {caseId: row.id, contractId: row.customerContractId});
+      if (await commitmentPartnerCaseVisible(db, access, sellerId, row.id)) {
+        cases.set(row.internalRecordId, {caseId: row.id, contractId: row.customerContractId});
+      }
     }
   }
   return {ordinaryIds, cases};
@@ -94,27 +93,55 @@ async function recordedObligations(context: CommitmentEvidenceContext, sources: 
   return {obligations, receiptIds};
 }
 
-export async function collectionRate(context: CommitmentEvidenceContext, saleKind?: string): Promise<GoalMetricResult> {
-  const sources = await realizedContracts(context, saleKind);
+export async function collectionObligationsBySeller(context: CommitmentEvidenceContext, sellerIds: string[], saleKind?: string) {
+  const sources: Awaited<ReturnType<typeof realizedContracts>> = {ordinaryIds: [], cases: new Map()};
+  const sellerByContract = new Map<string, string>();
+  const obligations = new Map<string, Obligation[]>();
+  for (const sellerId of sellerIds) {
+    const sellerSources = await realizedContracts({...context, sellerId}, saleKind);
+    obligations.set(sellerId, []);
+    for (const contractId of [...sellerSources.ordinaryIds, ...[...sellerSources.cases.values()].map(row => row.contractId)]) {
+      if (sellerByContract.has(contractId)) return null;
+      sellerByContract.set(contractId, sellerId);
+    }
+    sources.ordinaryIds.push(...sellerSources.ordinaryIds);
+    for (const [id, source] of sellerSources.cases) sources.cases.set(id, source);
+  }
   const recorded = await recordedObligations(context, sources);
-  if (!recorded) return unavailable;
+  if (!recorded) return null;
   const posted = await postedCommercialObligations(context, [...sources.ordinaryIds, ...[...sources.cases.values()].map(row => row.contractId)]);
   const contractsWithRecordedObligations = new Set(recorded.obligations.map(item => item.contractId));
   // Coexisting balances for the same contract need an explicit migration identity before they can be combined.
-  if (posted.some(item => contractsWithRecordedObligations.has(item.contractId))) return unavailable;
+  if (posted.some(item => contractsWithRecordedObligations.has(item.contractId))) return null;
   const linkedReceipts = posted.length ? await treasuryPaymentIds(context.db, recorded.receiptIds) : new Set<string>();
   const shares = await currentTreasuryShares(context, posted);
-  if (!shares || shares.sharedLegacySources.some(id => linkedReceipts.has(id))) return unavailable;
+  if (!shares || shares.sharedLegacySources.some(id => linkedReceipts.has(id))) return null;
   const items = [...recorded.obligations];
   for (const item of posted) {
     const collected = shares.byOpenItem.get(item.id) ?? zero();
-    if (collected.isNegative() || collected.gt(item.due)) return unavailable;
+    if (collected.isNegative() || collected.gt(item.due)) return null;
     items.push({...item, collected});
   }
+  for (const item of items) {
+    const sellerId = sellerByContract.get(item.contractId);
+    if (!sellerId) return null;
+    obligations.get(sellerId)!.push(item);
+  }
+  return obligations;
+}
+
+export function collectionTotals(items: readonly Obligation[]) {
   const denominator = items.reduce((sum, item) => sum.plus(item.due), zero());
-  if (!denominator.gt(0)) return unavailable;
   const numerator = items.reduce((sum, item) => sum.plus(item.collected), zero());
-  const actual = numerator.times(100).div(denominator).toDecimalPlaces(2);
+  const actual = denominator.gt(0) ? numerator.times(100).div(denominator).toDecimalPlaces(2) : null;
+  return {denominator, actual};
+}
+
+export async function collectionRate(context: CommitmentEvidenceContext, saleKind?: string): Promise<GoalMetricResult> {
+  const items = (await collectionObligationsBySeller(context, [context.sellerId], saleKind))?.get(context.sellerId);
+  if (!items) return unavailable;
+  const {denominator, actual} = collectionTotals(items);
+  if (!actual) return unavailable;
   const evidence = items.sort((a, b) => b.dueAt.getTime() - a.dueAt.getTime()).map((item, index) => {
     const share = item.collected.times(100).div(denominator).toDecimalPlaces(2, CommitmentDecimal.ROUND_DOWN);
     return {id: 'row-' + (index + 1), occurredAt: item.dueAt, reference: 'مطالبه سررسیدشده', value: share.toFixed(),

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { evaluateGoalMetric, goalTemplates } from '../sellerGoals/metrics';
+import { evaluateGoalMetric, evaluateTeamGoalMetric, goalTemplates } from '../sellerGoals/metrics';
 import { evidenceRange } from '../sellerGoals/inputs';
 import type { AccountingPaymentStatus, Prisma } from '@prisma/client';
 import { allocateCustomerReceiptPrisma, confirmBankMatchPrisma, createReceivableCheckPrisma, importBankStatementLinePrisma,
@@ -153,6 +153,12 @@ test('authorized Partner wholesale collections can fund the goal, private retail
     const projected = await evaluateGoalMetric(key, {}, owner);
     assert.deepEqual(projected.evidence.map(entry => [entry.reference, entry.value]), [[row.caseNumber, '30']]);
     assert.ok(!JSON.stringify(projected).includes(row.internalRecord.recordNumber));
+    const team = await evaluateTeamGoalMetric(key, {}, {
+      db: tx, access: {teamDepartmentId: 'historical-department', teamSellerIds: new Set([ownerId, actorId])},
+      ...range('2026-10-11', '2026-10-13'),
+    }, [ownerId, actorId]);
+    assert.equal(team.actual, '30');
+    assert.deepEqual([...team.actuals], [[ownerId, '30'], [actorId, '0']]);
     assert.equal((await evaluateGoalMetric(key, {}, manager)).actual, '0');
   });
 });

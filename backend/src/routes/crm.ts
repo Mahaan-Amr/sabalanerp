@@ -1,5 +1,8 @@
 import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { customerActivityCategorySchema, recordCustomerActivityCategory } from '../services/customerActivityCategory';
+import { contractCustomerProfileReadyWhere, contractCustomerProfileSelect, isContractCustomerProfileReady } from '../services/crmContractCustomerProfile';
+import { crmRelationshipSelect, effectiveCrmRelationshipStage } from '../services/crmFirstSale';
+import { createCrmCancelledSaleRelationshipReviews } from './crmCancelledSaleRelationshipReviews';
 import { readPartnerCustomerCrm, mutatePartnerCustomerCrm, readPartnerCustomerContractFinance, authorizePartnerCrmContractsRead } from '../services/partnerCustomerCrm';
 import { readCustomerBuyerItems } from '../services/customerBuyerItems';
 import { getEffectiveUserAccess } from '../services/effectiveAccessService';
@@ -11,9 +14,10 @@ import express, { Response, type NextFunction } from 'express';
 import { body, validationResult } from 'express-validator';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { protect } from '../middleware/auth';
-import { ordinaryCustomerCreationGuard } from '../middleware/ordinaryCustomerCreation';
-import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
-import { requireFeatureAccess, requireAnyFeatureAccess, FEATURE_PERMISSIONS, FEATURES, FEATURE_WORKSPACE_MAP,
+import { assertOrdinaryCustomerCreator, ordinaryCustomerCreationGuard, PartnerCustomerRouteRequiredError } from '../middleware/ordinaryCustomerCreation';
+import { requireWorkspaceAccess, resolveWorkspacePermission, WORKSPACE_PERMISSIONS, WORKSPACES,
+  type Workspace } from '../middleware/workspace';
+import { requireFeatureAccess, requireAnyFeatureAccess, resolveAnyFeaturePermission, FEATURE_PERMISSIONS, FEATURES, FEATURE_WORKSPACE_MAP,
   type Feature } from '../middleware/feature';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
 import { resolveEffectiveNarrowAuthority, resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
@@ -22,7 +26,12 @@ import { transferDecisionRecipients, canReadTransferNotice } from '../services/p
 import { createPartnerCrmService } from '../services/partnerSales/crm/service';
 import { createAuditedPartnerAuthorization } from '../services/partnerSales/authorization/audited';
 import { publishNotificationEvent } from '../services/notificationService';
+import { canApplyFollowUpAssessment, followUpCorrectionInput, followUpReviewHistory, followUpReviewInput,
+  followUpReviewStateSelect, lockFollowUpReviewContext, ordinaryFollowUpScope,
+  visibleFollowUpReviewState } from '../services/crm/followUpReviews';
 import type { Result } from '@sabalanerp/partner-sales-contracts';
+import { registerFollowUpMediaRoutes } from './crmFollowUpMedia';
+import { bindFollowUpMedia, FollowUpMediaInputError, followUpAttachmentInclude, prepareFollowUpMedia } from '../services/crm/followUpMedia';
 
 const router = express.Router();
 const DEBUG_LOGS = process.env.NODE_ENV !== 'production';
@@ -255,6 +264,7 @@ const projectInclude = {
 } as const;
 
 const followUpInclude = {
+  attachments: followUpAttachmentInclude,
   customer: {
     select: {
       id: true,
@@ -322,20 +332,30 @@ type OrdinaryProjectReassignmentResult =
 
 type LockedCrmActor = { id: string; role: string; isActive: boolean };
 
-const lockCurrentCrmAuthority = async (tx: Prisma.TransactionClient, actor: LockedCrmActor,
-  requestedFeatures: Feature[]) => {
-  if (!actor.isActive) return false;
+const lockCrmPermissionRows = async (tx: Prisma.TransactionClient, actor: LockedCrmActor, requestedFeatures: Feature[],
+  workspace: Workspace = WORKSPACES.CRM) => {
   const features = [...new Set(requestedFeatures)].sort();
   await tx.$queryRaw`SELECT id FROM workspace_permissions
-    WHERE "userId" = ${actor.id} AND workspace = ${WORKSPACES.CRM} FOR UPDATE`;
+    WHERE "userId" = ${actor.id} AND workspace = ${workspace} FOR UPDATE`;
   await tx.$queryRaw(Prisma.sql`SELECT id FROM feature_permissions
-    WHERE "userId" = ${actor.id} AND workspace = ${WORKSPACES.CRM}
+    WHERE "userId" = ${actor.id} AND workspace = ${workspace}
       AND feature IN (${Prisma.join(features)}) ORDER BY feature FOR UPDATE`);
   await tx.$queryRaw`SELECT id FROM role_workspace_permissions
-    WHERE role = ${actor.role} AND workspace = ${WORKSPACES.CRM} FOR UPDATE`;
+    WHERE role = ${actor.role} AND workspace = ${workspace} FOR UPDATE`;
   await tx.$queryRaw(Prisma.sql`SELECT id FROM role_feature_permissions
-    WHERE role = ${actor.role} AND workspace = ${WORKSPACES.CRM}
+    WHERE role = ${actor.role} AND workspace = ${workspace}
       AND feature IN (${Prisma.join(features)}) ORDER BY feature FOR UPDATE`);
+};
+
+const hasCurrentWorkspaceEdit = async (tx: Prisma.TransactionClient, actor: LockedCrmActor, workspace: Workspace) => {
+  const permission = await resolveWorkspacePermission(tx, actor, workspace);
+  return actor.role === 'ADMIN' || permission === 'edit' || permission === 'admin';
+};
+
+const lockCurrentCrmAuthority = async (tx: Prisma.TransactionClient, actor: LockedCrmActor,
+  features: Feature[]) => {
+  if (!actor.isActive) return false;
+  await lockCrmPermissionRows(tx, actor, features);
   try {
     for (const feature of features) await resolveEffectiveNarrowAuthority(tx as unknown as PrismaClient, {
       userId: actor.id, workspace: WORKSPACES.CRM, feature, requiredPermission: 'edit' });
@@ -573,25 +593,29 @@ const ensureOwnershipOrDeny = async (
   return true;
 };
 
+const normalizedCustomerPhones = (phones?: Array<{ number?: unknown }>): string[] => Array.from(new Set(
+  (Array.isArray(phones) ? phones : []).map(phone => normalizePhoneNumber(phone?.number)).filter(Boolean),
+)).sort();
+
+const lockCustomerPhones = async (tx: Prisma.TransactionClient, phones?: Array<{ number?: unknown }>) => {
+  for (const phone of normalizedCustomerPhones(phones)) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-customer-phone:' + phone}, 0))`;
+  }
+};
+
 const findDuplicateCustomers = async (params: {
   nationalCode?: unknown;
   phoneNumbers?: Array<{ number?: unknown }>;
-  scope?: Record<string, unknown>;
-}) => {
+  scope?: Prisma.CrmCustomerWhereInput;
+}, database: Pick<Prisma.TransactionClient, 'crmCustomer'> = prisma) => {
   const normalizedNationalCode = normalizeNationalCode(params.nationalCode);
-  const normalizedPhones = Array.from(
-    new Set(
-      (Array.isArray(params.phoneNumbers) ? params.phoneNumbers : [])
-        .map((phone) => normalizePhoneNumber(phone?.number))
-        .filter(Boolean)
-    )
-  );
+  const normalizedPhones = normalizedCustomerPhones(params.phoneNumbers);
 
   if (!normalizedNationalCode && normalizedPhones.length === 0) {
     return [];
   }
 
-  const candidates = await prisma.crmCustomer.findMany({
+  const candidates = await database.crmCustomer.findMany({
     where: { AND: [
       params.scope || {},
       { isActive: true },
@@ -600,7 +624,7 @@ const findDuplicateCustomers = async (params: {
           normalizedPhones.length > 0 ? { phoneNumbers: { some: { isActive: true } } } : undefined
         ].filter(Boolean) as any },
     ] },
-    select: customerSuggestionSelect
+    select: { ...customerSuggestionSelect, isProspectiveContact: true },
   });
 
   return candidates.filter((customer) => {
@@ -610,6 +634,40 @@ const findDuplicateCustomers = async (params: {
       normalizedPhones.includes(normalizePhoneNumber(phone.number))
     );
     return nationalCodeMatches || phoneMatches;
+  });
+};
+
+type DuplicateCustomerMatches = Awaited<ReturnType<typeof findDuplicateCustomers>>;
+type DuplicateCustomerSummary = Pick<DuplicateCustomerMatches[number], 'id' | 'firstName' | 'lastName' | 'companyName'>;
+
+const duplicateCustomerSummary = ({ id, firstName, lastName, companyName }: DuplicateCustomerSummary): DuplicateCustomerSummary =>
+  ({ id, firstName, lastName, companyName });
+
+const visibleDuplicateIds = async (
+  database: Pick<Prisma.TransactionClient, 'crmCustomer'>,
+  scope: Prisma.CrmCustomerWhereInput,
+  duplicates: DuplicateCustomerMatches,
+) => {
+  const rows = await database.crmCustomer.findMany({
+    where: { AND: [scope, { id: { in: duplicates.map(match => match.id) } }] },
+    select: { id: true },
+  });
+  return new Set(rows.map(match => match.id));
+};
+
+const duplicateCheckMatch = ({ isProspectiveContact, ...match }: DuplicateCustomerMatches[number]) =>
+  isProspectiveContact ? duplicateCustomerSummary(match) : match;
+
+class DuplicateCustomerError extends Error {
+  constructor(readonly matches: DuplicateCustomerMatches) {
+    super('Customer already exists with this phone number or national code');
+  }
+}
+
+const sendDuplicateCustomer = (res: Response, error: DuplicateCustomerError): void => {
+  res.status(409).json({
+    success: false, code: 'DUPLICATE_CUSTOMER', error: error.message,
+    data: { matches: error.matches.map(duplicateCheckMatch) },
   });
 };
 
@@ -629,7 +687,7 @@ router.post(
         success: true,
         data: {
           hasDuplicate: duplicateCustomers.length > 0,
-          matches: duplicateCustomers
+          matches: duplicateCustomers.map(duplicateCheckMatch)
         }
       });
     } catch (error) {
@@ -891,10 +949,13 @@ router.post('/partner/customer-transfers/:id/decision', protect, partnerCrmEndpo
     transferId: req.params.id, correlationId }));
 }));
 
-const customerDirectoryAccess = requireAnyFeatureAccess(
-  [FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL, FEATURES.SALES_CUSTOMERS_VIEW],
-  FEATURE_PERMISSIONS.VIEW,
-);
+const customerDirectoryFeatures = [FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL, FEATURES.SALES_CUSTOMERS_VIEW];
+const customerDirectoryAccess = requireAnyFeatureAccess(customerDirectoryFeatures, FEATURE_PERMISSIONS.VIEW);
+const ordinaryCustomerDirectoryReadScope = async (req: any): Promise<Prisma.CrmCustomerWhereInput | null> => {
+  const permission = await resolveAnyFeaturePermission(prisma, req.user, customerDirectoryFeatures, FEATURE_PERMISSIONS.VIEW);
+  if (permission === null) return null;
+  return { ...await buildCustomerScope(req, true), partnerOwnerProfileId: null };
+};
 const customerPageSize = (value: unknown, fallback: number, maximum: number) =>
   Math.max(1, Math.min(maximum, Number.parseInt(String(value), 10) || fallback));
 
@@ -947,25 +1008,163 @@ const customerDirectorySelect = {
 } satisfies Prisma.CrmCustomerSelect;
 const customerDirectoryOrder: Prisma.CrmCustomerOrderByWithRelationInput[] = [{ createdAt: 'desc' }, { id: 'desc' }];
 
+const readyProjectForContract = async (db: Prisma.TransactionClient, req: any, customerId: string) => {
+  const projectId = typeof req.query.potentialProjectId === 'string' ? req.query.potentialProjectId : undefined;
+  if (!projectId || !await hasCurrentWorkspaceEdit(db, req.user, WORKSPACES.SALES)
+    || !await resolveAnyFeaturePermission(db, req.user, [FEATURES.SALES_CONTRACTS_CREATE], FEATURE_PERMISSIONS.EDIT)) return false;
+  return Boolean(await db.crmPotentialProject.findFirst({
+    where: { id: projectId, customerId, responsibleSellerId: req.user.id, partnerRevision: null,
+      status: 'آماده قرارداد', wonSalesContractId: null },
+    select: { id: true },
+  }));
+};
+
 router.get('/customer-options', protect, customerDirectoryAccess, async (req: any, res: Response): Promise<void> => {
   try {
-    const scope = await buildCustomerScope(req, true);
+    const directoryScope = await buildCustomerScope(req, true);
+    const firstSaleSelection = req.query.purpose === 'first-sale';
     const id = typeof req.query.id === 'string' ? req.query.id : undefined;
+    if (req.query.purpose === 'follow-up') {
+      const contacts = await prisma.crmCustomer.findMany({
+        where: { AND: [
+          { partnerOwnerProfileId: null, activeCard: { isNot: null } },
+          { OR: [directoryScope, { potentialProjects: { some: { responsibleSellerId: req.user.id, partnerRevision: null } } }] },
+          id === undefined ? customerSearchFilter(req.query.search) : { id },
+        ] },
+        select: { id: true, firstName: true, lastName: true, companyName: true, phoneNumbers: customerDisplayPhone },
+        orderBy: customerDirectoryOrder, take: id === undefined ? customerPageSize(req.query.limit, 20, 30) : 1,
+      });
+      res.json({ success: true, data: contacts.map(({ phoneNumbers, ...contact }) => ({
+        ...contact, phone: phoneNumbers[0]?.number ?? null,
+      })) });
+      return;
+    }
+    const projectHandoff = id && (firstSaleSelection || req.query.purpose === 'contract')
+      && await readyProjectForContract(prisma, req, id);
+    const scope = projectHandoff ? { partnerOwnerProfileId: null, activeCard: { isNot: null } }
+      : firstSaleSelection ? { ...directoryScope, partnerOwnerProfileId: null }
+        : directoryScope;
     const customerType = typeof req.query.customerType === 'string' ? req.query.customerType : undefined;
+    const contractCustomerProfile = req.query.purpose === 'contract' ? contractCustomerProfileReadyWhere : {};
     const where: Prisma.CrmCustomerWhereInput = {
-      AND: [scope, id === undefined ? customerSearchFilter(req.query.search) : { id }, { customerType }],
+      AND: [scope, id === undefined ? customerSearchFilter(req.query.search) : { id }, { customerType }, contractCustomerProfile],
     };
     const customers = await prisma.crmCustomer.findMany({
-      where, select: customerOptionSelect, orderBy: customerDirectoryOrder,
+      where, select: { ...customerOptionSelect, ...contractCustomerProfileSelect }, orderBy: customerDirectoryOrder,
       take: id === undefined ? customerPageSize(req.query.limit, 20, 30) : 1,
     });
     res.json({
       success: true,
-      data: customers.map(({ phoneNumbers, ...customer }) => ({ ...customer, phone: phoneNumbers[0]?.number ?? null })),
+      data: customers.map(({ phoneNumbers, isProspectiveContact, activityCategory, ...customer }) => ({
+        ...customer, phone: phoneNumbers[0]?.number ?? null,
+        ...(firstSaleSelection && { profileReady: isContractCustomerProfileReady({ ...customer, isProspectiveContact, activityCategory }) }),
+      })),
     });
   } catch (error) {
     console.error('Get CRM customer options error:', error);
     res.status(500).json({ success: false, error: 'Server error' });
+  }
+});
+
+const firstSaleCustomerAccess = [protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKSPACE_PERMISSIONS.EDIT),
+  requireFeatureAccess(FEATURES.SALES_CONTRACTS_CREATE, FEATURE_PERMISSIONS.EDIT),
+  customerDirectoryAccess, ordinaryCustomerCreationGuard(prisma)];
+
+const firstSaleCustomerSelect = (db: Prisma.TransactionClient) => ({
+  ...contractCustomerProfileSelect, ...crmRelationshipSelect(db),
+  ...customerOwnershipSelect, customerType: true, companyName: true, nationalCode: true, phoneNumbers: customerDisplayPhone,
+} satisfies Prisma.CrmCustomerSelect);
+
+const firstSaleCustomerResponse = (customer: Prisma.CrmCustomerGetPayload<{ select: ReturnType<typeof firstSaleCustomerSelect> }>) => ({
+  id: customer.id,
+  name: `${customer.firstName} ${customer.lastName}`.trim(),
+  firstName: customer.firstName,
+  lastName: customer.lastName,
+  customerType: customer.customerType,
+  activityCategory: customer.activityCategory,
+  companyName: customer.companyName,
+  nationalCode: customer.nationalCode,
+  phone: customer.phoneNumbers[0]?.number ?? null,
+  relationshipStage: effectiveCrmRelationshipStage(customer),
+  profileReady: isContractCustomerProfileReady(customer),
+});
+
+router.get('/first-sale-customers/:id', ...firstSaleCustomerAccess, async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const projectHandoff = await readyProjectForContract(prisma, req, req.params.id);
+    const scope = projectHandoff ? { activeCard: { isNot: null } } : await buildCustomerScope(req, true);
+    const customer = await prisma.crmCustomer.findFirst({
+      where: { AND: [scope, { id: req.params.id, partnerOwnerProfileId: null }] }, select: firstSaleCustomerSelect(prisma),
+    });
+    if (!customer) { res.status(404).json({ success: false, error: 'مخاطب در دسترس نیست.' }); return; }
+    res.json({ success: true, data: firstSaleCustomerResponse(customer) });
+  } catch (error) { next(error); }
+});
+
+router.put('/first-sale-customers/:id', ...firstSaleCustomerAccess, async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const { firstName, lastName, customerType, activityCategory } = req.body ?? {};
+    const category = customerActivityCategorySchema.safeParse(activityCategory);
+    if (typeof firstName !== 'string' || !firstName.trim() || typeof lastName !== 'string' || !lastName.trim()
+      || !['Individual', 'Company', 'Government'].includes(customerType) || !category.success) {
+      res.status(400).json({ success: false, error: 'اطلاعات الزامی مشتری را تکمیل کنید.' });
+      return;
+    }
+    const data = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${req.params.id} FOR UPDATE`;
+      if (typeof req.query.potentialProjectId === 'string') {
+        await tx.$queryRaw`SELECT id FROM crm_potential_projects WHERE id = ${req.query.potentialProjectId} FOR UPDATE`;
+      }
+      await assertOrdinaryCustomerCreator(tx, req.user.id);
+      const actor = await tx.user.findUnique({ where: { id: req.user.id }, select: { id: true, role: true, isActive: true } });
+      if (!actor?.isActive) {
+        res.status(403).json({ success: false, error: 'مجوز تکمیل اطلاعات مخاطب وجود ندارد.' });
+        return;
+      }
+      const currentUser = { ...req.user, ...actor };
+      await lockCrmPermissionRows(tx, actor, [FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL,
+        FEATURES.CRM_CUSTOMERS_ASSIGN_OWNER]);
+      await lockCrmPermissionRows(tx, actor, [FEATURES.SALES_CONTRACTS_CREATE, FEATURES.SALES_CUSTOMERS_VIEW,
+        FEATURES.SALES_CUSTOMERS_ASSIGN_OWNER], WORKSPACES.SALES);
+      if (!await hasCurrentWorkspaceEdit(tx, actor, WORKSPACES.SALES)
+        || !await resolveAnyFeaturePermission(tx, currentUser, [FEATURES.SALES_CONTRACTS_CREATE], FEATURE_PERMISSIONS.EDIT)
+        || !await resolveAnyFeaturePermission(tx, currentUser, customerDirectoryFeatures, FEATURE_PERMISSIONS.VIEW)) {
+        res.status(403).json({ success: false, error: 'مجوز تکمیل اطلاعات مخاطب وجود ندارد.' });
+        return;
+      }
+      const [capabilities, canAssignOwner] = await Promise.all([
+        customerManagementCapabilities(tx, actor.id), canAssignCustomerOwner({ user: currentUser }, tx),
+      ]);
+      const projectHandoff = await readyProjectForContract(tx, { user: currentUser, query: req.query }, req.params.id);
+      const scope = projectHandoff ? {} : customerScopeForActor({ userId: actor.id, canAssignOwner,
+        role: !capabilities.canViewAllCustomers && actor.role === 'ADMIN' ? 'USER' : actor.role,
+        canViewAll: capabilities.canViewAllCustomers });
+      const customer = await tx.crmCustomer.findFirst({
+        where: { ...scope, id: req.params.id, partnerOwnerProfileId: null, activeCard: { isNot: null } },
+        select: firstSaleCustomerSelect(tx),
+      });
+      if (!customer) {
+        res.status(404).json({ success: false, error: 'مخاطب در دسترس نیست.' });
+        return;
+      }
+      if (!projectHandoff && !await ensureOwnershipOrDeny({ user: currentUser }, res, customer, 'first_sale_profile', tx)) return;
+      if (isContractCustomerProfileReady(customer)) return firstSaleCustomerResponse(customer);
+
+      const updated = await tx.crmCustomer.update({
+        where: { id: customer.id },
+        data: { firstName: firstName.trim(), lastName: lastName.trim(), customerType, activityCategory: category.data,
+          updatedBy: req.user.id },
+        select: firstSaleCustomerSelect(tx),
+      });
+      await recordCustomerActivityCategory(tx, customer.id, req.user.id, customer.activityCategory, category.data);
+      return firstSaleCustomerResponse(updated);
+    });
+    if (data) res.json({ success: true, data });
+  } catch (error) {
+    if (error instanceof PartnerCustomerRouteRequiredError) {
+      res.status(409).json({ success: false, code: error.code, error: error.message }); return;
+    }
+    next(error);
   }
 });
 
@@ -1157,7 +1356,8 @@ router.put('/customers/:id/credit', protect, requireAnyFeatureAccess([FEATURES.C
 
 router.get('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL, FEATURES.SALES_CUSTOMERS_VIEW], FEATURE_PERMISSIONS.VIEW), async (req: any, res: Response): Promise<void> => {
   try {
-    const scope = await buildCustomerScope(req, true);
+    const projectHandoff = await readyProjectForContract(prisma, req, req.params.id);
+    const scope = projectHandoff ? { partnerOwnerProfileId: null, activeCard: { isNot: null } } : await buildCustomerScope(req, true);
     const managed = await prisma.crmCustomer.findFirst({ where: { AND: [scope, { id: req.params.id }] },
       include: { contacts: true, phoneNumbers: true, projectAddresses: true,
         ownerUser: { select: { id: true, firstName: true, lastName: true, username: true } } } });
@@ -1249,6 +1449,67 @@ router.get('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUST
       success: false,
       error: 'Server error'
     });
+  }
+});
+
+router.post('/prospective-contacts', protect, ordinaryCustomerCreationGuard(prisma), requireAnyFeatureAccess([
+  FEATURES.CRM_CUSTOMERS_CREATE, FEATURES.SALES_CUSTOMERS_CREATE,
+], FEATURE_PERMISSIONS.EDIT), async (req: any, res: Response): Promise<void> => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  if (!name) {
+    res.status(400).json({ success: false, error: 'نام مخاطب را وارد کنید.' });
+    return;
+  }
+  const suppliedPhone = typeof req.body?.phone === 'string' ? req.body.phone : '';
+  if (validateRequiredIranianMobileNumber(suppliedPhone)) {
+    res.status(400).json({ success: false, error: 'شماره موبایل باید ۱۱ رقم باشد و با ۰۹ شروع شود.' });
+    return;
+  }
+  const phone = normalizePhoneNumber(suppliedPhone);
+
+  try {
+    const userId = req.user.id;
+    const visibleScope = await ordinaryCustomerDirectoryReadScope(req);
+    const phoneNumbers = [{ number: phone }];
+    const customer = await prisma.$transaction(async tx => {
+      await assertOrdinaryCustomerCreator(tx, userId);
+      await lockCustomerPhones(tx, phoneNumbers);
+      const duplicates = await findDuplicateCustomers({ phoneNumbers }, tx);
+      if (duplicates.length > 0) {
+        if (!visibleScope) throw new DuplicateCustomerError([]);
+        const visibleIds = await visibleDuplicateIds(tx, visibleScope, duplicates);
+        throw new DuplicateCustomerError(duplicates.filter(match => visibleIds.has(match.id)));
+      }
+      return tx.crmCustomer.create({
+        data: {
+          // Keep the supplied display name without guessing family-name boundaries.
+          firstName: name,
+          lastName: '',
+          relationshipStage: 'IDENTIFIED',
+          isProspectiveContact: true,
+          ownerUserId: userId,
+          createdBy: userId,
+          updatedBy: userId,
+          phoneNumbers: { create: { number: phone, type: 'mobile', isPrimary: true } },
+        },
+        select: { id: true, relationshipStage: true },
+      });
+    });
+    res.status(201).json({ success: true, data: { ...customer, name, phone } });
+  } catch (error) {
+    if (error instanceof DuplicateCustomerError) {
+      res.status(409).json({
+        success: false, code: 'DUPLICATE_CUSTOMER', error: 'این شماره موبایل قبلاً در CRM ثبت شده است.',
+        data: { matches: error.matches.map(duplicateCustomerSummary) },
+      });
+      return;
+    }
+    if (error instanceof PartnerCustomerRouteRequiredError) {
+      res.status(409).json({ success: false, code: error.code, error: error.message });
+      return;
+    }
+    console.error('Create CRM prospective contact error:', error);
+    res.status(500).json({ success: false, error: 'Server error' });
   }
 });
 
@@ -1353,19 +1614,6 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
       return;
     }
 
-    const duplicateCustomers = await findDuplicateCustomers({ nationalCode, phoneNumbers });
-    if (duplicateCustomers.length > 0) {
-      res.status(409).json({
-        success: false,
-        code: 'DUPLICATE_CUSTOMER',
-        error: 'Customer already exists with this phone number or national code',
-        data: {
-          matches: duplicateCustomers
-        }
-      });
-      return;
-    }
-
     const normalizedNationalCode = normalizeNationalCode(nationalCode) || null;
 
     // Create customer with all related data
@@ -1399,13 +1647,10 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
     let customer;
     try {
       customer = await prisma.$transaction(async tx => {
-        // Partner activation locks this same User. Recheck after taking the
-        // lock so an already-open ordinary form cannot race conversion.
-        await tx.$queryRaw`SELECT id FROM users WHERE id = ${req.user.id} FOR UPDATE`;
-        if (await tx.partnerProfile.findUnique({ where: { userId: req.user.id }, select: { id: true } })) {
-          throw Object.assign(new Error('این حساب فروشنده همکار است؛ مشتری را از مسیر مشتریان همکار ثبت کنید.'),
-            { code: 'PARTNER_CUSTOMER_ROUTE_REQUIRED' });
-        }
+        await assertOrdinaryCustomerCreator(tx, req.user.id);
+        await lockCustomerPhones(tx, phoneNumbers);
+        const duplicates = await findDuplicateCustomers({ nationalCode, phoneNumbers }, tx);
+        if (duplicates.length > 0) throw new DuplicateCustomerError(duplicates);
         const created = await tx.crmCustomer.create({
             data: {
             // Basic Information
@@ -1513,7 +1758,19 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
         return created;
       });
     } catch (prismaError: any) {
-      if (prismaError.code === 'PARTNER_CUSTOMER_ROUTE_REQUIRED') {
+      if (prismaError instanceof DuplicateCustomerError) {
+        const prospectiveMatches = prismaError.matches.filter(match => match.isProspectiveContact);
+        if (prospectiveMatches.length === 0) {
+          sendDuplicateCustomer(res, prismaError);
+          return;
+        }
+        const scope = await ordinaryCustomerDirectoryReadScope(req);
+        const visibleIds = scope ? await visibleDuplicateIds(prisma, scope, prospectiveMatches) : new Set<string>();
+        sendDuplicateCustomer(res, new DuplicateCustomerError(prismaError.matches.filter(match =>
+          !match.isProspectiveContact || visibleIds.has(match.id))));
+        return;
+      }
+      if (prismaError instanceof PartnerCustomerRouteRequiredError) {
         res.status(409).json({ success: false, code: prismaError.code, error: prismaError.message });
         return;
       }
@@ -2628,6 +2885,7 @@ router.get('/potential-projects', protect, requireWorkspaceAccess(WORKSPACES.CRM
     const canManage = await canManageCrmPipeline(req);
 
     const where: any = { isActive: true, partnerRevision: null };
+    if (typeof req.query.customerId === 'string' && req.query.customerId) where.customerId = req.query.customerId;
     if (status) where.status = status;
     if (scope === 'pipeline') where.status = { notIn: ['برنده شده', 'از دست رفته'], ...(status ? { equals: status } : {}) };
     if (workType) where.workType = workType;
@@ -2664,11 +2922,13 @@ router.get('/potential-projects/:id', protect, requireWorkspaceAccess(WORKSPACES
   try {
     const project = await ensureProjectAccessOrDeny(req, res, req.params.id);
     if (!project) return;
+    const showEvidence = await hasFeaturePermission(req.user, [FEATURES.CRM_FOLLOW_UPS_VIEW], 'view') &&
+      !await prisma.partnerProfile.findUnique({ where: { userId: req.user.id }, select: { id: true } });
 
     const [followUps, nextActions, timeline] = await Promise.all([
       prisma.crmFollowUpReport.findMany({
         where: { potentialProjectId: project.id },
-        include: followUpInclude,
+        include: { ...followUpInclude, attachments: showEvidence ? followUpAttachmentInclude : false },
         orderBy: { happenedAt: 'desc' },
         take: 25
       }),
@@ -2847,29 +3107,112 @@ router.put('/potential-projects/:id/reassign', protect, requireWorkspaceAccess(W
 
 // ==================== CRM FOLLOW-UPS AND NEXT ACTIONS ====================
 
-router.get('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.VIEW), requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_VIEW, FEATURE_PERMISSIONS.VIEW), async (req: any, res: Response): Promise<void> => {
+const followUpReadAccess = [protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.VIEW),
+  requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_VIEW, FEATURE_PERMISSIONS.VIEW)];
+const followUpEditAccess = [requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.EDIT),
+  requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURE_PERMISSIONS.EDIT)];
+const hasPartnerProfile = (database: Prisma.TransactionClient, id: string) =>
+  database.partnerProfile.findUnique({ where: { userId: id }, select: { id: true } });
+
+type FollowUpActor = LockedCrmActor & { firstName: string; lastName: string; username: string };
+
+export async function lockFollowUpReviewActor(tx: Prisma.TransactionClient, actorId: string, action: 'review' | 'correct') {
+  const [actor] = await tx.$queryRaw<FollowUpActor[]>`
+    SELECT id, role::text AS role, "isActive", "firstName", "lastName", username FROM users WHERE id = ${actorId} FOR UPDATE`;
+  if (!actor?.isActive || await hasPartnerProfile(tx, actor.id)) return null;
+  const managedFeature = FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN;
+  const viewFeature = FEATURES.CRM_FOLLOW_UPS_VIEW;
+  const createFeature = FEATURES.CRM_FOLLOW_UPS_CREATE;
+  await lockCrmPermissionRows(tx, actor, [managedFeature, viewFeature, ...(action === 'correct' ? [createFeature] : [])]);
+  const currentAccess = await getEffectiveUserAccess(tx, { userId: actor.id, userRole: actor.role });
+  const workspace = currentAccess.workspaces.find(item => item.workspace === WORKSPACES.CRM)?.permission;
+  const canEdit = workspace === 'edit' || workspace === 'admin';
+  const canView = (canEdit || workspace === 'view') && currentAccess.features.some(item => item.feature === viewFeature);
+  if (!canView || (action === 'correct' && (!canEdit ||
+    !currentAccess.features.some(item => item.feature === createFeature && item.permission !== 'view')))) return null;
+  const canManage = await hasFeaturePermission(actor, [managedFeature], 'edit', tx);
+  return action === 'review' && !canManage ? null : { actor, canManage };
+}
+
+const followUpHistoryResponse = <T extends { reviewState: { revision: number; pendingAt: Date | null } | null }>(
+  { reviewState, ...report }: T,
+) => ({ ...ordinaryCrmResponse(report), ...visibleFollowUpReviewState(reviewState) });
+
+router.use('/cancelled-sale-relationship-reviews', createCrmCancelledSaleRelationshipReviews({
+  canReadQueue: async req => Boolean(req.user && !await hasPartnerProfile(prisma, req.user.id) && await canManageCrmPipeline(req)),
+  lockReviewActor: (tx, actorId) => lockFollowUpReviewActor(tx, actorId, 'review'),
+}));
+
+router.get('/follow-up-contacts/:id', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
   try {
+    if (await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, error: 'گزارش پیگیری در بخش فروش همکاری در دسترس است.' });
+      return;
+    }
+    const canManage = await canManageCrmPipeline(req);
+    const readScope = canManage ? null : await ordinaryCustomerDirectoryReadScope(req);
+    const contact = await prisma.crmCustomer.findFirst({
+      where: {
+        id: req.params.id, partnerOwnerProfileId: null, activeCard: { isNot: null },
+        ...(!canManage && { OR: [
+          ...(readScope ? [readScope] : []),
+          { ownerUserId: req.user.id },
+          { ownerUserId: null, createdBy: req.user.id },
+          { potentialProjects: { some: { responsibleSellerId: req.user.id, partnerRevision: null } } },
+        ] }),
+      },
+      select: { id: true, firstName: true, lastName: true, companyName: true, ...crmRelationshipSelect(prisma) },
+    });
+    if (!contact) {
+      res.status(404).json({ success: false, error: 'مخاطب در دسترس نیست.' });
+      return;
+    }
+    const { salesContracts, relationshipStage, ...identity } = contact;
+    res.json({ success: true, data: { ...identity, relationshipStage: effectiveCrmRelationshipStage({ relationshipStage, salesContracts }) } });
+  } catch (error) {
+    console.error('Get CRM follow-up contact failed:', error);
+    res.status(500).json({ success: false, error: 'دریافت اطلاعات مخاطب انجام نشد.' });
+  }
+});
+
+const ordinaryFollowUpActor = registerFollowUpMediaRoutes(router, {
+  canManage: canManageCrmPipeline,
+  readScope: ordinaryFollowUpScope,
+  lockReviewer: async (tx, actorId) => Boolean((await lockFollowUpReviewActor(tx, actorId, 'review'))?.canManage),
+});
+
+router.get('/follow-ups', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    if (await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, error: 'گزارش پیگیری در بخش فروش همکاری در دسترس است.' });
+      return;
+    }
     const page = Math.max(parseInt(req.query.page as string) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 20, 1), 100);
     const skip = (page - 1) * limit;
     const canManage = await canManageCrmPipeline(req);
-    const where: any = { ...ordinaryCrmRelatedVisibility };
+    const pending = req.query.review === 'pending';
+    if (pending && !canManage) {
+      res.status(403).json({ success: false, error: 'دسترسی به صف بررسی پیگیری‌ها وجود ندارد.' });
+      return;
+    }
+    const where = ordinaryFollowUpScope(req.user.id, canManage);
     if (req.query.customerId) where.customerId = String(req.query.customerId);
     if (req.query.potentialProjectId) where.potentialProjectId = String(req.query.potentialProjectId);
-    if (!canManage && req.user?.role !== 'ADMIN') where.sellerId = req.user.id;
+    if (pending) where.reviewState = { is: { pendingAt: { not: null } } };
 
     const [followUps, total] = await Promise.all([
       prisma.crmFollowUpReport.findMany({
         where,
-        include: followUpInclude,
+        include: { ...followUpInclude, reviewState: followUpReviewStateSelect },
         skip,
         take: limit,
-        orderBy: { happenedAt: 'desc' }
+        orderBy: pending ? [{ reviewState: { pendingAt: 'asc' } }, { id: 'asc' }] : [{ happenedAt: 'desc' }, { id: 'asc' }]
       }),
       prisma.crmFollowUpReport.count({ where })
     ]);
 
-    res.json({ success: true, data: followUps.map(ordinaryCrmResponse),
+    res.json({ success: true, data: followUps.map(followUpHistoryResponse), permissions: { canReview: canManage },
       pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
   } catch (error) {
     console.error('Get CRM follow-ups error:', error);
@@ -2877,13 +3220,140 @@ router.get('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSP
   }
 });
 
-router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.EDIT), requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURE_PERMISSIONS.EDIT), [
+router.get('/follow-ups/:id', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    if (await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, error: 'گزارش پیگیری در بخش فروش همکاری در دسترس است.' });
+      return;
+    }
+    const canManage = await canManageCrmPipeline(req);
+    const record = await prisma.crmFollowUpReport.findFirst({
+      where: { id: req.params.id, ...ordinaryFollowUpScope(req.user.id, canManage) },
+      include: { ...followUpInclude, attachments: followUpAttachmentInclude, reviewState: followUpReviewStateSelect, ...followUpReviewHistory,
+        customer: { select: { ...followUpInclude.customer.select, ...crmRelationshipSelect(prisma), relationshipStageVersion: true } } },
+    });
+    if (!record) {
+      res.status(404).json({ success: false, error: 'گزارش پیگیری پیدا نشد.' });
+      return;
+    }
+    const { salesContracts, ...contact } = record.customer;
+    const effectiveContact = { ...contact, relationshipStage: effectiveCrmRelationshipStage({ ...contact, salesContracts }) };
+    const report = followUpHistoryResponse({ ...record, customer: effectiveContact });
+    res.json({ success: true, data: { ...report, canReview: canManage && report.reviewStatus !== 'REVIEWED',
+      canCorrect: record.sellerId === req.user.id, canWithdraw: canManage,
+      canApplyAssessment: canApplyFollowUpAssessment(effectiveContact) } });
+  } catch (error) {
+    console.error('Get CRM follow-up error:', error);
+    res.status(500).json({ success: false, error: 'خطا در دریافت گزارش پیگیری' });
+  }
+});
+
+type FollowUpWriteResult =
+  | { status: 201; data: unknown }
+  | { status: 403 | 404 | 409; code: string; error: string };
+
+const followUpRevisionConflict = { status: 409, code: 'FOLLOW_UP_REVIEW_STALE',
+  error: 'نسخه یا وضعیت بررسی گزارش تغییر کرده است. گزارش را دوباره باز کنید.' } as const;
+const followUpStageConflict = { status: 409, code: 'FOLLOW_UP_RELATIONSHIP_STALE',
+  error: 'سطح فعلی مخاطب تغییر کرده است. گزارش را دوباره باز کنید.' } as const;
+const followUpWriteForbidden = { status: 403, code: 'FOLLOW_UP_REVIEW_FORBIDDEN',
+  error: 'مجوز انجام این عملیات برای این گزارش وجود ندارد.' } as const;
+const followUpNotFound = { status: 404, code: 'FOLLOW_UP_NOT_FOUND', error: 'گزارش پیگیری پیدا نشد.' } as const;
+
+const mutateFollowUpHistory = (actorId: string, reportId: string, input:
+  | { action: 'review'; data: ReturnType<typeof followUpReviewInput.parse> }
+  | { action: 'correct'; data: ReturnType<typeof followUpCorrectionInput.parse> },
+): Promise<FollowUpWriteResult> => prisma.$transaction(async tx => {
+  if (!await lockFollowUpReviewContext(tx, reportId)) return followUpNotFound;
+  const access = await lockFollowUpReviewActor(tx, actorId, input.action);
+  if (!access) return followUpWriteForbidden;
+  const record = await tx.crmFollowUpReport.findFirst({
+    where: { id: reportId, ...ordinaryFollowUpScope(actorId, access.canManage) },
+    select: { sellerId: true, reviewState: followUpReviewStateSelect,
+      customer: { select: { id: true, partnerOwnerProfileId: true, ...crmRelationshipSelect(tx), relationshipStageVersion: true } } },
+  });
+  if (!record) return followUpNotFound;
+  const { actor } = access;
+  const witness = { id: actor.id, firstName: actor.firstName, lastName: actor.lastName, username: actor.username };
+  const { revision, reviewStatus } = visibleFollowUpReviewState(record.reviewState);
+  if (input.action === 'correct' && record.sellerId !== actorId) return followUpWriteForbidden;
+  if (revision !== input.data.revision || (input.action === 'review' && reviewStatus === 'REVIEWED')) return followUpRevisionConflict;
+
+  if (input.action === 'correct') {
+    const correction = await tx.crmFollowUpCorrection.create({
+      data: { reportId, revision: revision + 1, author: witness, text: input.data.text },
+    });
+    const pendingAt = correction.createdAt;
+    await tx.crmFollowUpReviewState.upsert({
+      where: { reportId },
+      create: { reportId, revision: correction.revision, pendingAt },
+      update: { revision: correction.revision, pendingAt },
+    });
+    return { status: 201, data: correction };
+  }
+
+  const { assessedStage, applyToRelationship, relationshipStageVersion } = input.data;
+  if (applyToRelationship) {
+    if (record.customer.relationshipStageVersion !== relationshipStageVersion ||
+      !canApplyFollowUpAssessment({
+        ...record.customer, relationshipStage: effectiveCrmRelationshipStage(record.customer),
+      })) return followUpStageConflict;
+    await tx.crmCustomer.update({
+      where: { id: record.customer.id },
+      data: { relationshipStage: assessedStage, relationshipStageVersion: { increment: 1 } },
+    });
+  }
+  const review = await tx.crmFollowUpReview.create({
+    data: { reportId, revision, reviewer: witness, assessedStage, appliedToRelationship: applyToRelationship },
+  });
+  await tx.crmFollowUpReviewState.upsert({
+    where: { reportId }, create: { reportId, revision }, update: { pendingAt: null },
+  });
+  return { status: 201, data: review };
+});
+
+router.post('/follow-ups/:id/reviews', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    if (!await canManageCrmPipeline(req) || await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, ...followUpWriteForbidden });
+      return;
+    }
+    const input = followUpReviewInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ success: false, error: 'اطلاعات ارزیابی گزارش معتبر نیست.' });
+      return;
+    }
+    const result = await mutateFollowUpHistory(req.user.id, req.params.id, { action: 'review', data: input.data });
+    res.status(result.status).json({ success: result.status === 201, ...result });
+  } catch (error) {
+    console.error('Review CRM follow-up error:', error);
+    res.status(500).json({ success: false, error: 'خطا در ثبت بررسی گزارش پیگیری' });
+  }
+});
+
+router.post('/follow-ups/:id/corrections', ...followUpReadAccess, ...followUpEditAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    const input = followUpCorrectionInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ success: false, error: 'متن اصلاحیه گزارش معتبر نیست.' });
+      return;
+    }
+    const result = await mutateFollowUpHistory(req.user.id, req.params.id, { action: 'correct', data: input.data });
+    res.status(result.status).json({ success: result.status === 201, ...result });
+  } catch (error) {
+    console.error('Correct CRM follow-up error:', error);
+    res.status(500).json({ success: false, error: 'خطا در ثبت اصلاحیه گزارش پیگیری' });
+  }
+});
+
+router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.EDIT), requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURE_PERMISSIONS.EDIT), ordinaryFollowUpActor, [
+  body('mode').optional().equals('quick'),
   body('customerId').notEmpty().withMessage('انتخاب مخاطب/مشتری الزامی است'),
-  body('communicationType').notEmpty().withMessage('نوع ارتباط الزامی است'),
-  body('workType').notEmpty().withMessage('نوع کار/معامله الزامی است'),
-  body('happenedAt').notEmpty().withMessage('زمان پیگیری الزامی است'),
-  body('summary').notEmpty().withMessage('خلاصه اتفاقات الزامی است'),
-  body('outcome').notEmpty().withMessage('نتیجه پیگیری الزامی است')
+  body('communicationType').isString().bail().trim().notEmpty().withMessage('نوع ارتباط الزامی است'),
+  body('workType').if((_value, { req }) => req.body.mode !== 'quick').notEmpty().withMessage('نوع کار/معامله الزامی است'),
+  body('happenedAt').if((_value, { req }) => req.body.mode !== 'quick').notEmpty().withMessage('زمان پیگیری الزامی است'),
+  body('summary').if((_value, { req }) => req.body.mode !== 'quick').isString().bail().trim().notEmpty().withMessage('خلاصه اتفاقات الزامی است'),
+  body('outcome').if((_value, { req }) => req.body.mode !== 'quick').isString().bail().trim().notEmpty().withMessage('نتیجه پیگیری الزامی است')
 ], async (req: any, res: Response): Promise<void> => {
   try {
     const errors = validationResult(req);
@@ -2892,9 +3362,24 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
       return;
     }
 
+    const quick = req.body.mode === 'quick';
     const hasNextAction = req.body.hasNextAction !== false;
-    if (hasNextAction && (!req.body.nextAction?.title || !req.body.nextAction?.dueAt || !req.body.nextAction?.communicationType || !req.body.nextAction?.instructions)) {
+    const next = req.body.nextAction;
+    const happenedAt = parseOptionalDate(req.body.happenedAt);
+    const dueAt = parseOptionalDate(next?.dueAt);
+    const summary = normalizeNullableText(req.body.summary) ?? '';
+    const outcome = normalizeNullableText(req.body.outcome) ?? '';
+    const instructions = typeof next?.instructions === 'string' ? next.instructions.trim() : '';
+    const nextTitle = quick ? instructions.slice(0, 180) : normalizeNullableText(next?.title);
+    const nextCommunication = quick ? normalizeNullableText(next?.communicationType) ?? req.body.communicationType : next?.communicationType;
+    if (hasNextAction && (!nextTitle || !dueAt || !nextCommunication || !instructions)) {
       res.status(400).json({ success: false, error: 'اقدام بعدی برای پیگیری فعال الزامی است.' });
+      return;
+    }
+    if (quick && ((req.body.happenedAt && !happenedAt) || (req.body.summary != null && typeof req.body.summary !== 'string')
+      || (req.body.workType != null && typeof req.body.workType !== 'string')
+      || summary.length > 10_000 || instructions.length > 10_000)) {
+      res.status(400).json({ success: false, error: 'زمان و متن گزارش پیگیری را بررسی کنید.' });
       return;
     }
 
@@ -2907,29 +3392,60 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
         return;
       }
     }
-    const customer = project ? { id: project.customerId } : await prisma.crmCustomer.findFirst({ where: {
-      id: req.body.customerId, partnerOwnerProfileId: null }, select: { id: true } });
-    if (!customer) {
-      res.status(404).json({ success: false, error: 'مخاطب/مشتری پیدا نشد.' });
+    const stagedMedia = await prepareFollowUpMedia(req.body.attachmentTokens, req.user.id);
+    if (!summary && !stagedMedia.some(media => media.file.kind === 'AUDIO')) {
+      res.status(400).json({ success: false, error: 'یادداشت یا خلاصه صوتی پیگیری را وارد کنید.' });
       return;
     }
-
     const report = await prisma.$transaction(async (tx) => {
+      const customerId = String(req.body.customerId);
+      await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${customerId} FOR UPDATE`;
+      if (project) await tx.$queryRaw`SELECT id FROM crm_potential_projects WHERE id = ${project.id} FOR UPDATE`;
+      await assertOrdinaryCustomerCreator(tx, req.user.id);
+      const actor = await tx.user.findUnique({ where: { id: req.user.id }, select: { id: true, role: true, isActive: true } });
+      if (!actor?.isActive) return false;
+      await lockCrmPermissionRows(tx, actor, [FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN]);
+      if (!await hasCurrentWorkspaceEdit(tx, actor, WORKSPACES.CRM) || !await resolveAnyFeaturePermission(tx,
+        { ...req.user, ...actor }, [FEATURES.CRM_FOLLOW_UPS_CREATE], FEATURE_PERMISSIONS.EDIT)) return false;
+      const canManage = actor.role === 'ADMIN' ||
+        await hasFeaturePermission(actor, [FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN], 'edit', tx);
+      if (project) {
+        project = await tx.crmPotentialProject.findFirst({
+          where: { id: project.id, partnerRevision: null, customerId,
+            ...(canManage ? {} : { responsibleSellerId: actor.id }) },
+          select: { id: true, customerId: true, workType: true, responsibleSellerId: true },
+        });
+        if (!project) return null;
+      }
+      const workType = quick && project ? project.workType : normalizeNullableText(req.body.workType);
+      const contactScope = canManage ? {} : customerScopeForActor({
+        userId: actor.id, role: actor.role, canAssignOwner: false,
+      });
+      const customer = project ? { id: project.customerId } : await tx.crmCustomer.findFirst({
+        where: {
+          ...contactScope, id: customerId, partnerOwnerProfileId: null,
+          activeCard: { isNot: null },
+        },
+        select: { id: true },
+      });
+      if (!customer) return null;
       const created = await tx.crmFollowUpReport.create({
         data: {
           customerId: customer.id,
           potentialProjectId: project?.id || null,
           sellerId: req.user.id,
+          reviewState: { create: { revision: 1, pendingAt: new Date() } },
           communicationType: String(req.body.communicationType),
-          workType: String(req.body.workType),
-          happenedAt: parseOptionalDate(req.body.happenedAt) || new Date(),
-          summary: String(req.body.summary).trim(),
-          outcome: String(req.body.outcome).trim(),
+          workType,
+          happenedAt: happenedAt ?? new Date(),
+          summary,
+          outcome,
           hasNextAction,
           noNextActionReason: hasNextAction ? null : normalizeNullableText(req.body.noNextActionReason)
         },
-        include: followUpInclude
+        select: { id: true }
       });
+      await bindFollowUpMedia(tx, created.id, stagedMedia);
 
       if (hasNextAction) {
         await tx.crmNextAction.create({
@@ -2938,11 +3454,11 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
             potentialProjectId: project?.id || null,
             followUpReportId: created.id,
             assignedToId: project?.responsibleSellerId || req.user.id,
-            title: String(req.body.nextAction.title).trim(),
-            communicationType: String(req.body.nextAction.communicationType),
-            workType: normalizeNullableText(req.body.nextAction.workType || req.body.workType),
-            dueAt: parseOptionalDate(req.body.nextAction.dueAt) || new Date(),
-            instructions: String(req.body.nextAction.instructions).trim()
+            title: nextTitle!,
+            communicationType: String(nextCommunication),
+            workType: quick ? workType : normalizeNullableText(next.workType || req.body.workType),
+            dueAt: dueAt!,
+            instructions
           }
         });
       }
@@ -2954,13 +3470,21 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
           actorId: req.user.id,
           eventType: 'follow_up',
           title: 'ثبت گزارش پیگیری',
-          description: created.outcome
+          description: outcome || summary || null
         }
       });
 
       return created;
     });
 
+    if (report === false) {
+      res.status(403).json({ success: false, error: 'مجوز ثبت گزارش پیگیری وجود ندارد.' });
+      return;
+    }
+    if (!report) {
+      res.status(404).json({ success: false, error: 'مخاطب یا پروژه برای ثبت پیگیری در دسترس نیست.' });
+      return;
+    }
     const fullReport = await prisma.crmFollowUpReport.findUnique({
       where: { id: report.id },
       include: followUpInclude
@@ -2968,6 +3492,10 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
 
     res.status(201).json({ success: true, data: fullReport ? ordinaryCrmResponse(fullReport) : null });
   } catch (error) {
+    if (error instanceof FollowUpMediaInputError || error instanceof PartnerCustomerRouteRequiredError) {
+      res.status(error instanceof FollowUpMediaInputError ? 400 : 403).json({ success: false, error: error.message });
+      return;
+    }
     console.error('Create CRM follow-up error:', error);
     res.status(500).json({ success: false, error: 'خطا در ثبت گزارش پیگیری' });
   }

@@ -2,11 +2,15 @@ import type { Prisma } from '@prisma/client';
 import type { SalesReportAccess } from '../salesReportingService';
 
 export type CommitmentMonth = { key: string; start: Date; end: Date };
+export type CommitmentEvidenceAccess = SalesReportAccess | {
+  teamDepartmentId: string | null;
+  teamSellerIds: ReadonlySet<string>;
+};
 export type CommitmentEvidenceContext = {
   db: Prisma.TransactionClient;
   sellerId: string;
   month: CommitmentMonth;
-  access: SalesReportAccess;
+  access: CommitmentEvidenceAccess;
 };
 export type CommitmentEvidence = {
   id: string;

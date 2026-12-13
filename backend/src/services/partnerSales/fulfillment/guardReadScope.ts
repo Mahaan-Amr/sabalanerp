@@ -58,12 +58,19 @@ export function readGuardQueueTurnEvidence(database: PrismaClient, actor: Partne
       where: { id: { in: loadingIds }, sourceKind: 'PARTNER_CASE' }, select: { id: true, partnerCaseId: true },
     }) : [];
     const byLoading = new Map(loadings.map(row => [row.id, row.partnerCaseId]));
+    const receiptCaseId = (event: GuardDriverQueueEvent) => {
+      const value = object(event.payload)?.receiptCaseId;
+      return typeof value === 'string' ? value : null;
+    };
+    const caseIds = [...loadings.map(row => row.partnerCaseId), ...turn.events.map(receiptCaseId)];
     const allowed = new Set<string>();
-    for (const caseId of [...new Set(loadings.flatMap(row => row.partnerCaseId ? [row.partnerCaseId] : []))].sort()) {
+    for (const caseId of [...new Set(caseIds.filter((id): id is string => Boolean(id)))].sort()) {
       if ((await authorizePartnerLoading(tx, actor, caseId, 'GUARD_READ')).ok) allowed.add(caseId);
     }
 
     const privateEvent = (event: GuardDriverQueueEvent) => {
+      const receiptOwner = receiptCaseId(event);
+      if (receiptOwner && !allowed.has(receiptOwner)) return true;
       const source = object(object(event.payload)?.source);
       const loadingId = eventLoadingId(event);
       const caseId = loadingId ? byLoading.get(loadingId) : undefined;

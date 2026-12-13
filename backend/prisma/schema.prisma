@@ -78,6 +78,9 @@ model User {
   sellerCommitmentTargets SellerCommitmentRevision[] @relation("CommitmentSeller")
   sellerCommitmentChanges SellerCommitmentRevision[] @relation("CommitmentManager")
   sellerGoals SellerGoal[]
+  salesTeamGoalsCreated SalesTeamGoal[]
+  salesTeamGoalMemberships SalesTeamGoalMember[]
+  salesTeamGoalChanges SalesTeamGoalRevision[]
   sellerGoalChanges SellerGoalRevision[]
   sellerGoalIndicatorChanges SellerGoalIndicatorVersion[]
   archivedSellerGoalIndicators SellerGoalIndicator[]
@@ -1471,6 +1474,7 @@ model Department {
   users          User[]
   personnel      Personnel[]
   sellerGoalIndicators SellerGoalIndicator[]
+  salesTeamGoals SalesTeamGoal[]
 
   @@map("departments")
 }
@@ -2096,6 +2100,7 @@ model SalesContract {
 
   @@index([createdBy, creatorSequenceNumber])
   @@index([responsibleSellerId])
+  @@index([customerId])
   @@index([customerCreditCustomerId])
   @@index([realizedSellerId])
   @@index([realizedAt])
@@ -2268,6 +2273,7 @@ model SellerGoalIndicatorVersion {
   indicator   SellerGoalIndicator @relation(fields: [indicatorId], references: [id], onDelete: Restrict)
   actor       User @relation(fields: [actorId], references: [id], onDelete: Restrict)
   goals       SellerGoal[]
+  teamGoals   SalesTeamGoal[]
 
   @@id([indicatorId, version])
   @@index([actorId])
@@ -2307,6 +2313,59 @@ model SellerGoalRevision {
   @@map("seller_goal_revisions")
 }
 
+model SalesTeamGoal {
+  id               String    @id
+  createdById      String
+  requestHash      String
+  departmentId     String?
+  name             String
+  month            String?
+  monthlyMetric    String?
+  indicatorId      String?
+  indicatorVersion Int?
+  startsOn         DateTime  @db.Date
+  endsOn           DateTime  @db.Date
+  version          Int       @default(1)
+  archivedAt       DateTime? @db.Timestamptz(3)
+  createdBy        User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  department       Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  definition       SellerGoalIndicatorVersion? @relation(fields: [indicatorId, indicatorVersion], references: [indicatorId, version], onDelete: Restrict)
+  members          SalesTeamGoalMember[]
+  revisions        SalesTeamGoalRevision[]
+
+  @@index([month, departmentId, archivedAt])
+  @@index([departmentId, startsOn, endsOn])
+  @@index([indicatorId, indicatorVersion])
+  @@map("sales_team_goals")
+}
+
+model SalesTeamGoalMember {
+  goalId   String
+  sellerId String
+  goal     SalesTeamGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  seller   User @relation(fields: [sellerId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, sellerId])
+  @@index([sellerId])
+  @@map("sales_team_goal_members")
+}
+
+model SalesTeamGoalRevision {
+  goalId    String
+  version   Int
+  target    Decimal  @db.Decimal(28, 12)
+  portions  Json
+  actorId   String
+  archived  Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  goal      SalesTeamGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  actor     User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, version])
+  @@index([actorId])
+  @@map("sales_team_goal_revisions")
+}
+
 model SalesReportPreset {
   id            String   @id @default(cuid())
   name          String
@@ -2322,6 +2381,14 @@ model SalesReportPreset {
   @@index([ownerId])
   @@index([visibility, departmentId])
   @@map("sales_report_presets")
+}
+
+enum CrmRelationshipStage {
+  IDENTIFIED
+  POTENTIAL
+  NEGOTIATING
+  READY_TO_BUY
+  ACTUAL_CUSTOMER
 }
 
 model CrmCustomer {
@@ -2348,6 +2415,9 @@ model CrmCustomer {
   activityCategory         String?
   industry                 String?
   status                   String                          @default("Active")
+  relationshipStage        CrmRelationshipStage?
+  relationshipStageVersion Int                             @default(0)
+  isProspectiveContact     Boolean                         @default(false)
   primaryContactId         String?                         @unique
   address                  String?
   city                     String?
@@ -2545,7 +2615,7 @@ model CrmFollowUpReport {
   potentialProjectId String?
   sellerId           String
   communicationType  String
-  workType           String
+  workType           String?
   happenedAt         DateTime
   summary            String
   outcome            String
@@ -2557,12 +2627,72 @@ model CrmFollowUpReport {
   potentialProject   CrmPotentialProject? @relation(fields: [potentialProjectId], references: [id], onDelete: SetNull)
   seller             User                 @relation("CrmFollowUpSeller", fields: [sellerId], references: [id], onDelete: Cascade)
   nextAction         CrmNextAction?
+  reviewState        CrmFollowUpReviewState?
+  corrections        CrmFollowUpCorrection[]
+  reviews            CrmFollowUpReview[]
+  attachments        CrmFollowUpAttachment[]
 
   @@index([customerId])
   @@index([potentialProjectId])
   @@index([sellerId])
   @@index([happenedAt])
   @@map("crm_follow_up_reports")
+}
+
+model CrmFollowUpReviewState {
+  reportId  String              @id
+  revision  Int
+  pendingAt DateTime?
+  report    CrmFollowUpReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([pendingAt, reportId])
+  @@map("crm_follow_up_review_states")
+}
+
+model CrmFollowUpCorrection {
+  id        String              @id @default(cuid())
+  reportId  String
+  revision  Int
+  author    Json
+  text      String
+  createdAt DateTime            @default(now())
+  report    CrmFollowUpReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, revision])
+  @@map("crm_follow_up_corrections")
+}
+
+model CrmFollowUpReview {
+  id                    String               @id @default(cuid())
+  reportId              String
+  revision              Int
+  reviewer              Json
+  assessedStage         CrmRelationshipStage?
+  appliedToRelationship Boolean
+  createdAt             DateTime             @default(now())
+  report                CrmFollowUpReport     @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, revision])
+  @@map("crm_follow_up_reviews")
+}
+
+model CrmFollowUpAttachment {
+  id               String            @id @default(cuid())
+  reportId         String
+  storageName      String            @unique
+  name             String
+  mimeType         String
+  size             Int
+  kind             String
+  sha256           String
+  createdAt        DateTime          @default(now())
+  withdrawnAt      DateTime?
+  withdrawnById    String?
+  withdrawalReason String?
+  report           CrmFollowUpReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, createdAt])
+  @@map("crm_follow_up_attachments")
 }
 
 model CrmNextAction {
@@ -4162,9 +4292,100 @@ model GuardPhysicalExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([occurredAt])
   @@map("guard_physical_exits")
+}
+
+enum DispatchDeliveryReceiptStatus {
+  PENDING
+  CONFIRMED
+  RETURNED
+}
+
+model DispatchDeliveryAdmissionFence {
+  driverKey String @id
+  revision  BigInt @default(0)
+
+  @@map("dispatch_delivery_admission_fences")
+}
+
+model DispatchDeliveryReceiptActivation {
+  id          Int      @id
+  effectiveAt DateTime
+
+  @@map("dispatch_delivery_receipt_activation")
+}
+
+model DispatchDeliveryReceipt {
+  id                    String                        @id @default(cuid())
+  physicalExitId        String?                       @unique
+  manualOutageExitId    String?                       @unique
+  status                DispatchDeliveryReceiptStatus @default(PENDING)
+  outcomeVersion        Int                           @default(0)
+  confirmationPhone     String?
+  deliveryGeneration    Int                           @default(0)
+  confirmedAt           DateTime?
+  confirmedBy           String?
+  admissionOverrideAt   DateTime?
+  admissionOverrideBy   String?
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+  physicalExit          GuardPhysicalExit?            @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
+  manualOutageExit      ManualOutageExit?              @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
+
+  codeDeliveries        DispatchDeliveryCodeDelivery[]
+
+  @@map("dispatch_delivery_receipts")
+}
+
+model DispatchDeliveryCodeDelivery {
+  receiptId           String
+  generation          Int
+  outcomeVersion      Int
+  phoneNumber         String?
+  codeSeed            String?
+  codeDigest          String?                    @unique
+  expiresAt           DateTime
+  status              DispatchBuyerSmsStatus
+  attemptCount        Int                        @default(0)
+  availableAt         DateTime
+  lastAttemptAt       DateTime?
+  sentAt              DateTime?
+  providerMessageId   String?
+  lastError           String?
+  createdAt           DateTime
+  receipt             DispatchDeliveryReceipt    @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  recovery           DispatchDeliveryCodeRecovery?
+
+  @@id([receiptId, generation])
+  @@index([status, availableAt])
+  @@map("dispatch_delivery_code_deliveries")
+}
+
+model DispatchDeliveryCodeRecovery {
+  receiptId           String
+  generation          Int
+  actorId             String
+  action              String
+  previousPhone       String?
+  phoneNumber         String?
+  createdAt           DateTime @default(now())
+  delivery            DispatchDeliveryCodeDelivery @relation(fields: [receiptId, generation], references: [receiptId, generation], onDelete: Restrict, map: "dispatch_delivery_code_recoveries_delivery_fkey")
+
+  @@id([receiptId, generation])
+  @@map("dispatch_delivery_code_recoveries")
+}
+
+model DispatchDeliveryCodeAttemptLimit {
+  key          String   @id
+  bucketStart  DateTime
+  attempts     Int
+
+  @@index([bucketStart])
+  @@map("dispatch_delivery_code_attempt_limits")
 }
 
 model DispatchBuyerSmsIntent {
@@ -4313,8 +4534,10 @@ model ManualOutageExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([outageId, status])
+  @@index([status, actualOccurredAt])
   @@map("manual_outage_exits")
 }
 

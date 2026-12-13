@@ -7,7 +7,7 @@ import {
 
 const lookup = {
   findCustomer: async (id: string) => id === 'customer-1'
-    ? { id, firstName: 'فریبا', lastName: 'پور شهید', companyName: null }
+    ? { id, firstName: 'فریبا', lastName: 'پور شهید', companyName: null, isProspectiveContact: false, activityCategory: null }
     : null,
   findProject: async (id: string) => id === 'project-1'
     ? { id, customerId: 'customer-1' }
@@ -24,6 +24,17 @@ assert.throws(
   (error: unknown) => error instanceof ContractPartyIdentityValidationError &&
     error.message === 'تغییر مشتری فقط همراه با اطلاعات کامل مشتری، پروژه و متن تازه قرارداد مجاز است.'
 );
+
+// Reviewing a legacy Customer does not put its existing contract profile back into intake.
+await validateContractPartyIdentity({
+  customerId: 'customer-1',
+  content: '<p>قرارداد فریبا پور شهید</p>',
+  contractData: { customerId: 'customer-1', customer: { id: 'customer-1', firstName: 'فریبا', lastName: 'پور شهید' }, projectId: 'project-1', project: { id: 'project-1' } }
+}, {
+  ...lookup,
+  findCustomer: async id => ({ id, firstName: 'فریبا', lastName: 'پور شهید', companyName: null,
+    isProspectiveContact: false, relationshipStage: 'POTENTIAL', activityCategory: null }),
+});
 
 await validateContractPartyIdentity({
   customerId: 'customer-1',
@@ -43,7 +54,7 @@ await validateContractPartyIdentity({
 }, {
   ...lookup,
   findCustomer: async (id: string) => id === 'customer-1'
-    ? { id, firstName: 'عیسی', lastName: 'کرمی ، یوسف صادقی', companyName: null }
+    ? { id, firstName: 'عیسی', lastName: 'کرمی ، یوسف صادقی', companyName: null, isProspectiveContact: true, activityCategory: 'NONE' }
     : null
 });
 
@@ -55,6 +66,18 @@ await assert.rejects(
   }, lookup),
   (error: unknown) => error instanceof ContractPartyIdentityValidationError &&
     error.message === 'متن قرارداد با مشتری اصلی قرارداد یکسان نیست.'
+);
+
+await assert.rejects(
+  validateContractPartyIdentity({ customerId: 'customer-1' }, {
+    ...lookup,
+    findCustomer: async id => ({
+      id, firstName: 'فریبا پور شهید', lastName: '', companyName: null,
+      isProspectiveContact: true, activityCategory: null,
+    }),
+  }),
+  (error: unknown) => error instanceof ContractPartyIdentityValidationError &&
+    error.message === 'پیش از انتخاب این مخاطب برای قرارداد، اطلاعات مشتری را در CRM تکمیل کنید.'
 );
 
 await assert.rejects(
@@ -84,6 +107,4 @@ await assert.rejects(
 );
 };
 
-void run();
-
-console.log('contract party identity backend tests passed');
+void run().then(() => console.log('contract party identity backend tests passed'));

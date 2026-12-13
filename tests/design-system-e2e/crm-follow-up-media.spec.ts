@@ -44,10 +44,27 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
   }));
 
   await page.goto(`/dashboard/crm/follow-ups/create?customerId=${contact.id}`);
+  const methods = page.getByRole('group', { name: 'روش ثبت پیگیری' });
+  const text = methods.getByRole('button', { name: 'متن', exact: true });
+  const voice = methods.getByRole('button', { name: 'صدا', exact: true });
+  const attachments = methods.getByRole('button', { name: 'عکس یا ویدیو', exact: true });
   const record = page.getByRole('button', { name: 'ضبط خلاصه صوتی', exact: true });
   const stop = page.getByRole('button', { name: 'پایان ضبط', exact: true });
+  const note = page.getByLabel('یادداشت پیگیری');
+  await expect(methods.getByRole('button', { pressed: false })).toHaveCount(3);
+  await expect(note).toBeHidden();
+  await expect(record).toBeHidden();
+  await expect(page.getByRole('button', { name: 'افزودن عکس یا ویدیو' })).toBeHidden();
+  await text.click();
+  await voice.click();
+  await attachments.click();
+  await expect(methods.getByRole('button', { pressed: true })).toHaveCount(3);
+  await expect(note).toBeVisible();
+  await text.click();
+  await expect(note).toBeHidden();
   await record.click();
   await expect(stop).toBeVisible();
+  await expect(voice).toBeDisabled();
   await page.waitForTimeout(300);
   await stop.click();
   await expect(page.locator('audio')).toBeVisible();
@@ -59,7 +76,24 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
   await page.waitForTimeout(300);
   await stop.click();
   await expect(page.locator('audio')).toBeVisible();
-  await page.locator('input[type="file"]').setInputFiles({ name: 'site.png', mimeType: 'image/png', buffer: png });
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'افزودن عکس یا ویدیو' }).click(),
+  ]);
+  expect(fileChooser.isMultiple()).toBe(true);
+  await fileChooser.setFiles({ name: 'site.png', mimeType: 'image/png', buffer: png });
+  await expect(page.getByText('site.png', { exact: true })).toBeVisible();
+  await voice.click();
+  await expect(page.locator('audio')).toBeHidden();
+  await expect(page.getByText('site.png', { exact: true })).toBeVisible();
+  await voice.click();
+  await expect(page.locator('audio')).toBeVisible();
+  await attachments.click();
+  await expect(page.getByText('site.png', { exact: true })).toBeHidden();
+  await attachments.click();
+  await expect(page.getByText('site.png', { exact: true })).toBeVisible();
+  await voice.click();
+  await attachments.click();
   await page.getByText('اقدام بعدی ندارد', { exact: true }).click();
   await page.getByRole('button', { name: 'ذخیره گزارش', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/dashboard/crm/follow-ups\\?customerId=${contact.id}$`));
@@ -84,6 +118,12 @@ test('a seller can switch to a full report and retain its distinct written outco
   await page.getByRole('button', { name: 'گزارش کامل', exact: true }).click();
   await page.getByLabel('یادداشت پیگیری').fill('در محل پروژه صحبت شد.');
   await page.getByLabel('نتیجه پیگیری').fill('پیشنهاد تحویل شد.');
+  const text = page.getByRole('group', { name: 'روش ثبت پیگیری' }).getByRole('button', { name: 'متن', exact: true });
+  await text.click();
+  await expect(page.getByLabel('نتیجه پیگیری')).toBeHidden();
+  await text.click();
+  await expect(page.getByLabel('یادداشت پیگیری')).toHaveValue('در محل پروژه صحبت شد.');
+  await expect(page.getByLabel('نتیجه پیگیری')).toHaveValue('پیشنهاد تحویل شد.');
   await page.getByRole('combobox', { name: 'نوع کار/معامله' }).click();
   await page.getByRole('option', { name: 'استعلام قیمت', exact: true }).click();
   await page.getByText('اقدام بعدی ندارد', { exact: true }).click();

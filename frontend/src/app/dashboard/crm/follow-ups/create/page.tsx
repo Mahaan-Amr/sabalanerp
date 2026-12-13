@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { FaFont, FaMicrophone, FaPaperclip } from 'react-icons/fa';
 import {
   ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpFieldView, ErpGlassDropdowns, ErpInput,
-  ErpInlineState, ErpPage, ErpPersianDateField, ErpSearchableSelect, ErpSection, ErpSegmentedControl, ErpTextarea,
+  ErpInlineState, ErpPage, ErpPersianDateField, ErpPressable, ErpSearchableSelect, ErpSection, ErpSegmentedControl, ErpTextarea,
 } from '@/components/erp';
 import { ModelDraftRecovery } from '@/components/ModelDraftRecovery';
 import { CrmCustomerPicker } from '@/features/crm/customer-workflow/CrmCustomerPicker';
@@ -19,6 +20,12 @@ type ProjectResults = { customerId: string; rows: ProjectOption[]; failed?: bool
 type LinkedProject = { id: string; project?: ProjectOption & { customer: Parameters<typeof crmPersonName>[0] } };
 
 const followUpsHref = (id: string | null) => `/dashboard/crm/follow-ups${id ? `?customerId=${encodeURIComponent(id)}` : ''}`;
+const reportSections = [
+  { key: 'text', label: 'متن', icon: FaFont },
+  { key: 'voice', label: 'صدا', icon: FaMicrophone },
+  { key: 'attachments', label: 'عکس یا ویدیو', icon: FaPaperclip },
+] as const;
+type ReportSection = typeof reportSections[number]['key'];
 
 export default function CreateFollowUpPage() {
   const router = useRouter();
@@ -35,6 +42,7 @@ export default function CreateFollowUpPage() {
   const [recording, setRecording] = useState(false);
   const [voice, setVoice] = useState<File | null>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [openSections, setOpenSections] = useState<Partial<Record<ReportSection, boolean>>>({});
   const submitLock = useRef(false);
   const [form, setForm] = useState<FollowUpDraft>({
     mode: 'quick',
@@ -92,6 +100,11 @@ export default function CreateFollowUpPage() {
   const selectedProjectId = projectId || form.potentialProjectId;
   const customerId = linkedProject?.customerId || form.customerId;
   const fullReport = form.mode === 'full';
+  const visibleSections = {
+    text: openSections.text ?? (fullReport || Boolean(form.summary.trim())),
+    voice: Boolean(openSections.voice),
+    attachments: Boolean(openSections.attachments),
+  };
   const workType = selectedProjectId ? selectedProject?.workType : form.workType;
   const retryProjects = () => { setResults(undefined); setLinked(undefined); setRetry(value => value + 1); };
 
@@ -127,12 +140,13 @@ export default function CreateFollowUpPage() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (submissionUncertain || recording || submitLock.current || (projectId && !linkedProject)) return;
-    if (!customerId || !form.communicationType || (!form.summary.trim() && !voice)) {
+    if (!customerId || !form.communicationType || (!fullReport && !form.summary.trim() && !voice)) {
       setError('مخاطب، نوع ارتباط و یک یادداشت یا خلاصه صوتی را وارد کنید.');
       return;
     }
     const happenedAt = persianDateTimeToApiDate(form.happenedAt);
     if (fullReport && (!workType || !form.summary.trim() || !form.outcome.trim())) {
+      if (!form.summary.trim() || !form.outcome.trim()) setOpenSections(previous => ({ ...previous, text: true }));
       setError('برای گزارش کامل، نوع کار، یادداشت و نتیجه پیگیری را وارد کنید.');
       return;
     }
@@ -193,7 +207,10 @@ export default function CreateFollowUpPage() {
         <fieldset disabled={saving || submissionUncertain} className="min-w-0 space-y-5">
           <ErpSegmentedControl value={form.mode}
             options={[{ value: 'quick', label: 'گزارش سریع' }, { value: 'full', label: 'گزارش کامل' }]}
-            onChange={mode => update('mode', mode)} />
+            onChange={mode => {
+              update('mode', mode);
+              if (mode === 'full') setOpenSections(previous => ({ ...previous, text: true }));
+            }} />
           <ErpSection title="گزارش پیگیری">
             <div className="grid gap-4 md:grid-cols-2">
               {projectId ? <ErpFieldView label="مخاطب پروژه" value={linkedProject
@@ -206,17 +223,34 @@ export default function CreateFollowUpPage() {
                   {CRM_COMMUNICATION_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
                 </ErpSearchableSelect>
               </ErpField>
-              <ErpField label="یادداشت پیگیری" required={fullReport} className="md:col-span-2">
-                <ErpTextarea value={form.summary} maxLength={10_000} rows={3} required={fullReport}
-                  onChange={event => update('summary', event.target.value)} />
-              </ErpField>
-              {fullReport && <ErpField label="نتیجه پیگیری" required className="md:col-span-2">
-                <ErpTextarea value={form.outcome} maxLength={10_000} rows={2} required
-                  onChange={event => update('outcome', event.target.value)} />
-              </ErpField>}
             </div>
-            <div className="mt-4">
+            <div className="mt-4 space-y-4">
+              <div role="group" aria-label="روش ثبت پیگیری" className="flex flex-wrap gap-2">
+                {reportSections.map(({ key, label, icon: Icon }) => (
+                  <ErpPressable key={key} aria-label={label} title={label} aria-pressed={visibleSections[key]}
+                    aria-controls={`follow-up-report-${key}`} disabled={key === 'voice' && recording}
+                    tone={visibleSections[key] ? 'primary' : 'neutral'}
+                    variant={visibleSections[key] ? 'solid' : 'outline'}
+                    className="inline-flex h-11 w-11 items-center justify-center"
+                    onClick={() => setOpenSections(previous => ({ ...previous, [key]: !visibleSections[key] }))}>
+                    <Icon aria-hidden="true" className="h-4 w-4" />
+                  </ErpPressable>
+                ))}
+              </div>
+              <div id="follow-up-report-text" hidden={!visibleSections.text}>
+                {visibleSections.text && <div className="space-y-4">
+                  <ErpField label="یادداشت پیگیری" required={fullReport}>
+                    <ErpTextarea value={form.summary} maxLength={10_000} rows={3} required={fullReport}
+                      onChange={event => update('summary', event.target.value)} />
+                  </ErpField>
+                  {fullReport && <ErpField label="نتیجه پیگیری" required>
+                    <ErpTextarea value={form.outcome} maxLength={10_000} rows={2} required
+                      onChange={event => update('outcome', event.target.value)} />
+                  </ErpField>}
+                </div>}
+              </div>
               <FollowUpDraftMedia voice={voice} onVoice={setVoice} files={files} onFiles={setFiles}
+                showVoice={visibleSections.voice} showAttachments={visibleSections.attachments}
                 onRecording={setRecording} disabled={saving || submissionUncertain} />
             </div>
           </ErpSection>

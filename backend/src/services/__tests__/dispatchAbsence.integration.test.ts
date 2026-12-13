@@ -53,7 +53,7 @@ async function checkBuyer(client: PrismaClient, invoiceId: string, number: strin
     return localDispatchSmsInboxEnabled() ? original.call(smsService, message) : { success: true };
   };
   try {
-    await sendBuyerInvoiceConfirmation(row, number);
+    await sendBuyerInvoiceConfirmation(row, number, client);
     const first = messages[0];
     assert.equal((await getBuyerInvoiceConfirmation(first.token, row.lastRequestedAt, client))?.invoiceNumber, number);
     assert.equal(await readBuyerInvoicePdf(first.token, '', row.lastRequestedAt, client), null);
@@ -67,7 +67,7 @@ async function checkBuyer(client: PrismaClient, invoiceId: string, number: strin
     assert.equal(await resendBuyerInvoiceCodeByInvoice(client, invoiceId, duty.sourceId, duty.currentAssigneeUserId, later), true);
     const renewed = await client.salesInvoiceBuyerConfirmation.findUniqueOrThrow({ where: { invoiceId } });
     assert.equal(renewed.codeGeneration, 1);
-    await sendBuyerInvoiceConfirmation(renewed, number);
+    await sendBuyerInvoiceConfirmation(renewed, number, client);
     const sent = messages[1];
     assert.equal(sent.token, first.token);
     if (localDispatchSmsInboxEnabled()) {

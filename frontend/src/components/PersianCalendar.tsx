@@ -124,6 +124,9 @@ export default function PersianCalendarComponent({
 
   useEffect(() => {
     if (!open) return;
+    // A glass sheet clips fixed-position descendants. The top layer keeps the
+    // calendar interactive while its DOM stays inside the sheet's focus scope.
+    if (panelRef.current?.popover === 'manual') panelRef.current.showPopover();
     const trigger = triggerRef.current;
     updateLayout();
     const onPointerDown = (event: MouseEvent) => {
@@ -134,7 +137,13 @@ export default function PersianCalendarComponent({
         panelContains: Boolean(panelRef.current?.contains(target)),
       })) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const overlays = document.querySelectorAll('[data-erp-overlay-root]');
+      if (overlays.item(overlays.length - 1) !== panelRef.current) return;
+      event.preventDefault();
+      setOpen(false);
+    };
     window.addEventListener('resize', updateLayout);
     window.addEventListener('scroll', updateLayout, true);
     document.addEventListener('mousedown', onPointerDown);
@@ -232,8 +241,11 @@ export default function PersianCalendarComponent({
       data-erp-dropdown-material={glass ? 'glass' : undefined}
       data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
       ref={panelRef}
+      popover={overlayPortalContainer ? 'manual' : undefined}
       className={`persian-calendar-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border ${glass ? '' : 'border-[var(--sds-border-default)] bg-[var(--sds-surface-panel)] shadow-[var(--sds-shadow-raised)]'} ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
-      style={mobile ? { inset: 'auto 0 0 0', maxHeight: '92dvh' } : { top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}
+      style={mobile
+        ? { inset: 'auto 0 0 0', margin: 0, maxHeight: '92dvh' }
+        : { inset: 'auto', top: position.top, left: position.left, margin: 0, width: position.width, maxHeight: position.maxHeight }}
       initial={reduceMotion ? false : mobile ? { opacity: 0, y: 28 } : { opacity: 0, y: -6, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={reduceMotion ? { opacity: 0 } : mobile ? { opacity: 0, y: 20 } : { opacity: 0, y: -4, scale: 0.98 }}

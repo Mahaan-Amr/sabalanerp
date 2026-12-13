@@ -5,6 +5,7 @@ export type LoadingMeasurementCorrection = { productRowId: string; quantity: str
 export type PartnerAreaCalculation = { khatRas: string; pieceCount: string; plus: string; minus: string };
 
 export type PartnerLoadingRead = {
+  partnerName?: string | null;
   loadingId: string;
   loadingNumber: string;
   contractNumber: string;
@@ -19,7 +20,10 @@ export type PartnerLoadingRead = {
   detail: {
     loadingDate: string;
     finalizedAt: string | null;
-    drivers: { firstName: string | null; vehiclePlate: string | null; vehicleType: string | null; phone: string | null }[];
+    drivers: { firstName: string | null; vehiclePlate: string | null; vehicleType: string | null; phone: string | null;
+      allocation?: { id: string; revisionNumber: number; exitedAt: string | null; waybillNumbers: string[];
+        lines: { productRowId: string; quantity: string; unit: string }[] };
+    }[];
     lines: { id: string; name: string; unit: string; quantity: string }[];
   } | null;
   source: {

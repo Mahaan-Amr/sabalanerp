@@ -1,5 +1,6 @@
 "use client";
 import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
+import { LoadingAllocationCards } from "@/features/logistics/LoadingAllocationCards";
 import ManagerPastExit from "@/features/logistics/ManagerPastExit";
 import { useAuth } from "@/contexts/AuthContext";
 import { loadingAllocationRequiredMessage, loadingFinalizationPrerequisite } from "@/features/logistics/loadingFinalization";
@@ -25,7 +26,7 @@ import {
   ErpLoading,
   ErpSection,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpSummaryGrid,
   ErpTextarea,
@@ -102,6 +103,7 @@ export default function LoadingDetailPage() {
   const load = useCallback(async () => {
     try {
       setIsLoading(true);
+      setActionError("");
       const [response, availability] = await Promise.all([
         logisticsAPI.getLoading(params.id),
         dashboardAPI.getActionAvailability("logistics"),
@@ -115,7 +117,7 @@ export default function LoadingDetailPage() {
         if (record.source?.sourceKind === "PARTNER_CASE") {
           const partner: PartnerLoadingRead = record;
           setLoading({
-            id: partner.loadingId, sourceKind: partner.source.sourceKind,
+            id: partner.loadingId, partnerName: partner.partnerName, sourceKind: partner.source.sourceKind,
             loadingNumber: partner.loadingNumber, status: partner.status,
             loadingDate: partner.detail?.loadingDate, finalizedAt: partner.detail?.finalizedAt,
             customer: { firstName: partner.source.recipient.displayName },
@@ -134,6 +136,8 @@ export default function LoadingDetailPage() {
       }
       setActionAvailability(availability.data.data || {});
     } catch (error: any) {
+      setActionAvailability({});
+      if ([401, 403, 404].includes(error?.response?.status)) setLoading(null);
       setActionError(userFacingError(error, "اطلاعات بارگیری دریافت نشد."));
     } finally {
       setIsLoading(false);
@@ -211,14 +215,14 @@ export default function LoadingDetailPage() {
     if (requested === 'cancel' && loading.sourceKind !== 'PARTNER_CASE' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
   }, [isLoading, loading, actionAvailability, canFinalize, searchParams]);
 
-  if (isLoading) return <ErpLoading />;
-  if (!loading)
+  if (isLoading && loading?.id !== params.id) return <ErpLoading />;
+  if (!loading || loading.id !== params.id)
     return (
       <LogisticsPage
         title="بارگیری پیدا نشد"
         backHref="/dashboard/logistics/loadings"
       >
-        <div />
+        <ErpInlineState kind="error" title={actionError || "بارگیری در دسترس نیست."} action={{ label: "تلاش دوباره", onClick: load }} />
       </LogisticsPage>
     );
 
@@ -324,7 +328,7 @@ export default function LoadingDetailPage() {
 
   return (
     <LogisticsPage printPreview={section === "print"}
-      eyebrow="لجستیک"
+      headerDetails={<StatusBadge status={loading.status} />}
       title={dispatchCaseReference(loading.loadingNumber)}
       description={[`${loading.customer?.firstName || ""} ${loading.customer?.lastName || ""}`.trim(), loading.project?.projectName || loading.project?.address].filter(Boolean).join(" · ")}
       backHref="/dashboard/logistics/loadings"
@@ -364,7 +368,7 @@ export default function LoadingDetailPage() {
           action={{ label: "تلاش مجدد", onClick: load }}
         />
       )}
-      <ErpSegmentedControl
+      <ErpSegmentedControl appearance="toolbar"
         value={section}
         onChange={setSection}
         options={[
@@ -392,10 +396,10 @@ export default function LoadingDetailPage() {
           <ErpSummaryGrid
             columns={3}
             items={[
-              {
-                label: "وضعیت",
-                value: <StatusBadge status={loading.status} />,
-              },
+              ...(loading.sourceKind === "PARTNER_CASE" ? [
+                { label: "همکار", value: loading.partnerName || "نام ثبت نشده" },
+                { label: "مشتری نهایی", value: loading.customer.firstName },
+              ] : []),
               { label: "تاریخ بارگیری", value: dateFa(loading.loadingDate) },
               { label: "راننده", value: driverSummary },
               { label: "پلاک", value: plateSummary },
@@ -420,6 +424,7 @@ export default function LoadingDetailPage() {
         </ErpSection>
       )}
 
+      {section === "items" && <LoadingAllocationCards loading={loading} />}
       {section === "items" && (
         <ErpSection title="اقلام بارگیری">
           <div className="space-y-3">
@@ -487,8 +492,7 @@ export default function LoadingDetailPage() {
         open={measurement !== null}
         onClose={() => { if (!saving) setMeasurement(null); }}
         title="اصلاح مدیریتی واحد"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={measurement && (
           <div className="flex justify-end gap-2">
@@ -590,8 +594,7 @@ export default function LoadingDetailPage() {
           if (!saving) setAction(null);
         }}
         title="نهایی‌سازی بارگیری"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -630,8 +633,7 @@ export default function LoadingDetailPage() {
           if (!saving) setAction(null);
         }}
         title="حذف پیش‌نویس"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -666,8 +668,7 @@ export default function LoadingDetailPage() {
           }
         }}
         title={cancelLabel}
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -740,8 +741,7 @@ export default function LoadingDetailPage() {
           if (!saving) setAction(null);
         }}
         title="اصلاح مقدار بارگیری"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -783,7 +783,7 @@ export default function LoadingDetailPage() {
         <div className="space-y-4">
           {sheetError}
           <ErpField label="قلم بارگیری" required>
-            <ErpSelect
+            <ErpSearchableSelect aria-label="قلم بارگیری" placeholder="انتخاب کنید"
               value={correction.sourceContractItemId}
               onChange={(event) => {
                 const line = loading.lines.find(
@@ -804,7 +804,7 @@ export default function LoadingDetailPage() {
                   قرارداد {line.sourceContract?.contractNumber}
                 </option>
               ))}
-            </ErpSelect>
+            </ErpSearchableSelect>
           </ErpField>
           <ErpField label="مقدار تغییر" required>
             <ErpInput

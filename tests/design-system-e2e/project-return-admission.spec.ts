@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { loginAsAdmin } from './support/design-system';
+import { assertNoHorizontalOverflow, loginAsAdmin, setTheme, setViewportAndZoom } from './support/design-system';
 
-test('Guard completes and records exit for a personal-car return cancelled without delivery', async ({ page }) => {
+test('Guard completes and records exit for a personal-car return cancelled without delivery', async ({ page }, testInfo) => {
   let status: 'AWAITING_RECEIPT' | 'CANCELLED_WITHOUT_DELIVERY' | null = null;
   let exited = false;
   let completedAt: string | null = null;
@@ -69,8 +69,17 @@ test('Guard completes and records exit for a personal-car return cancelled witho
 
   await page.goto('/dashboard/logistics/returns');
   await page.getByRole('button', { name: 'لغو بدون تحویل', exact: true }).click();
-  await page.getByRole('dialog', { name: 'لغو مرجوعی بدون تحویل' })
-    .getByRole('button', { name: 'تأیید لغو', exact: true }).click();
+  const returnDialog = page.getByRole('dialog', { name: 'لغو مرجوعی بدون تحویل' });
+  await expect(returnDialog).toHaveAttribute('data-erp-sheet-appearance', 'form');
+  for (const width of [1440, 390]) {
+    await setViewportAndZoom(page, { width, height: 844 });
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(page, theme);
+      await assertNoHorizontalOverflow(page);
+      await returnDialog.screenshot({ path: testInfo.outputPath(`cancel-return-${width}-${theme}.png`) });
+    }
+  }
+  await returnDialog.getByRole('button', { name: 'تأیید لغو', exact: true }).click();
   await expect(page.getByText('لغو بدون تحویل · در انتظار خروج', { exact: true })).toBeVisible();
 
   await page.goto('/dashboard/security/vehicles');

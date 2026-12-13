@@ -102,14 +102,14 @@ export function ApplicantFormalAssessments({
                     </ErpField>
                   );})}
                 </div>
+                <ErpField label="یادداشت اختیاری">
                 <ErpTextarea
                   value={drafts[selection.assessmentKind]?.notes || ""}
                   onChange={(event) => update(selection.assessmentKind, "notes", event.target.value)}
-                  placeholder="یادداشت اختیاری"
                   aria-label={`یادداشت ${labels[selection.assessmentKind]}`}
                 />
-                <label className="block space-y-1 text-sm font-semibold">
-                  <span>نمودارها و گزارش‌ها (اختیاری، حداکثر ۵ فایل)</span>
+                </ErpField>
+                <ErpField label="نمودارها و گزارش‌ها (اختیاری، حداکثر ۵ فایل)">
                   <ErpInput
                     type="file"
                     multiple
@@ -119,7 +119,7 @@ export function ApplicantFormalAssessments({
                       [selection.assessmentKind]: Array.from(event.target.files || []).slice(0, 5),
                     }))}
                   />
-                </label>
+                </ErpField>
                 <ErpButton
                   label="ثبت نهایی نتیجه"
                   tone="success"

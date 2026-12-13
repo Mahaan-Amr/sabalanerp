@@ -53,7 +53,7 @@ export default function NextActionsPage() {
     { id: 'seller', header: 'مسئول', cell: row => crmUserName(row.assignedTo ?? undefined), priority: 'meta' },
   ];
 
-  return <ErpListPage
+  return <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
     title={overdue ? 'اقدام‌های عقب‌افتاده' : 'اقدام‌های پیگیری'}
     eyebrow="ارتباط با مشتری"
     backHref="/dashboard/crm"

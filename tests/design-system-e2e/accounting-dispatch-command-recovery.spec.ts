@@ -58,7 +58,8 @@ for (const result of ['acknowledged', 'recovered', 'resumed', 'reloaded'] as con
     });
 
     await page.goto('/dashboard/accounting/dispatch');
-    const openLoading = () => page.getByRole('row').filter({ hasText: 'راننده الف' })
+    const loadingRows = page.getByRole('row').or(page.getByRole('list', { name: 'نتایج', exact: true }).locator(':scope > [role=listitem]'));
+    const openLoading = () => loadingRows.filter({ hasText: 'راننده الف' })
       .getByRole('button', { name: 'جزئیات اقلام و اسناد بارگیری' }).click();
     await openLoading();
     const dialog = page.getByRole('dialog');
@@ -96,7 +97,7 @@ for (const result of ['acknowledged', 'recovered', 'resumed', 'reloaded'] as con
     await expect.poll(() => reads).toEqual(result === 'reloaded' ? [null, null, 'group-a', 'group-a'] : [null, 'group-a', 'group-a']);
     expect(posts).toHaveLength(result === 'resumed' ? 2 : 1);
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('row').filter({ hasText: 'راننده ب' })).toContainText('پذیرفته‌شده');
-    await expect(page.getByRole('row').filter({ hasText: 'راننده ج' })).toContainText('در انتظار بررسی');
+    await expect(loadingRows.filter({ hasText: 'راننده ب' })).toContainText('پذیرفته‌شده');
+    await expect(loadingRows.filter({ hasText: 'راننده ج' })).toContainText('در انتظار بررسی');
   });
 }

@@ -1,4 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { setTheme } from '../design-system-e2e/support/design-system';
+import { installAccountingSessionFixture } from './support/accountingSessionFixture';
 
 const login = async (page: Page) => {
   await page.goto('/login');
@@ -195,6 +197,73 @@ test('داشبورد پایان دوره در عرض باریک، وضعیت‌�
   expect(await page.evaluate(() => getComputedStyle(document.body).direction)).toBe('rtl');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('پایان-دوره-عرض-باریک.png'), fullPage: true });
+});
+
+test('asset, period-close and ledger dialogs use the shared glass form in all four layouts', async ({ page }) => {
+  await installAccountingSessionFixture(page);
+  await mockLedger(page, 'ACCOUNTING_MANAGER', true, false, true);
+  await page.route('**/api/accounting/ledger/vouchers?**', route => {
+    expect(route.request().method()).toBe('GET');
+    return json(route, 200, { success: true, data: [{
+      id: 'voucher-draft', description: 'سند پیش‌نویس آزمایشی', status: 'DRAFT',
+      documentDate: '2026-09-21T00:00:00.000Z', debitTotalRials: '1000',
+    }] });
+  });
+  const asset = {
+    id: 'asset-1', registerNumber: 'دارایی-۱', titlePersian: 'دستگاه برش', status: 'ACTIVE',
+    bookCostRials: '120000000', taxCostRials: '100000000', components: [],
+  };
+  await page.route('**/api/accounting/period-end/**', route => {
+    const request = route.request();
+    expect(request.method()).toBe('GET');
+    const isOverview = new URL(request.url()).pathname.endsWith('/overview');
+    return json(route, 200, { success: true, data: isOverview ? {
+      assets: [asset, { ...asset, id: 'asset-2', registerNumber: 'دارایی-۲', status: 'UNDER_CONSTRUCTION' }],
+      closeRuns: [
+        { id: 'close-1', runIdentity: 'دوره آماده', closeType: 'PERIOD', status: 'READY', steps: [] },
+        { id: 'close-2', runIdentity: 'دوره بسته‌شده', closeType: 'PERIOD', status: 'HARD_CLOSED', steps: [] },
+      ],
+    } : [] });
+  });
+
+  async function checkDialog(trigger: string, title: string) {
+    const button = page.getByRole('button', { name: trigger, exact: true });
+    await button.click();
+    const sheet = page.getByRole('dialog', { name: title, exact: true });
+    await expect(sheet).toHaveAttribute('data-erp-sheet-appearance', 'form');
+    await expect(sheet.locator('xpath=..')).toHaveAttribute('data-erp-material', 'glass');
+    expect(await sheet.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth + 1
+        && getComputedStyle(element).direction === 'rtl';
+    })).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await expect(button).toBeFocused();
+  }
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ['light', 'dark'] as const) {
+      await page.goto('/dashboard/accounting/period-end');
+      await expect(page.getByRole('heading', { name: 'دارایی‌های ثابت' })).toBeVisible();
+      await setTheme(page, theme);
+      await checkDialog('تعریف سیاست طبقه', 'سیاست طبقه دارایی');
+      await checkDialog('ثبت دارایی', 'ثبت دارایی ثابت');
+      await checkDialog('ثبت بهای دارایی', 'ثبت بهای دارایی در جریان تکمیل');
+      await checkDialog('ثبت آماده‌به‌کار', 'آماده‌به‌کار شدن دارایی');
+      await checkDialog('ثبت استهلاک دوره', 'استهلاک دوره‌ای');
+      await page.getByRole('button', { name: 'بستن دوره', exact: true }).click();
+      await page.getByRole('textbox', { name: 'دلیل بستن قطعی' }).fill('دلیل آزمایشی برای بررسی پنجره');
+      await checkDialog('بستن قطعی', 'تأیید بستن قطعی');
+      await checkDialog('بازگشایی کنترل‌شده', 'تأیید بازگشایی کنترل‌شده');
+
+      await page.goto('/dashboard/accounting/ledger');
+      await checkDialog('قطعی‌سازی', 'تأیید قطعی‌سازی سند');
+      await checkDialog('مشاهده شواهد', 'شواهد و منشأ سند');
+      await checkDialog('برگشت سند', 'برگشت سند قطعی');
+    }
+  }
 });
 
 test('دفتر روزنامه با خطای محلی پیش‌نویس قابل استفاده می‌ماند و تراز فقط هنگام انتخاب خوانده می‌شود', async ({ page }) => {

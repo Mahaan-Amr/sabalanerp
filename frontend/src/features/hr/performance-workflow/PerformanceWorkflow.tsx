@@ -199,7 +199,7 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
   if (loading && !Object.keys(capabilities).length) return <ErpLoading />;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · ارزیابی محرمانه عملکرد"
       title="گردش ارزیابی عملکرد"
       description="هر بخش فقط برای سرپرست مسئول و بررسی‌کننده مجاز نمایش داده می‌شود."

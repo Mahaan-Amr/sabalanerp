@@ -332,7 +332,8 @@ test("Candidate accepts the latest offer with fresh dedicated evidence", async (
   await page.getByLabel("کد ورود شش‌رقمی").fill("123456");
   await page.getByRole("button", { name: "تأیید و ورود" }).click();
 
-  await page.getByLabel("تصمیم درباره پیشنهاد همکاری").selectOption("ACCEPTED");
+  await page.getByRole("combobox", { name: "تصمیم درباره پیشنهاد همکاری" }).click();
+  await page.getByRole("option", { name: "پذیرش پیشنهاد" }).click();
   await page
     .getByLabel("پیشنهاد همکاری را مطالعه کرده‌ام و می‌پذیرم.")
     .check();

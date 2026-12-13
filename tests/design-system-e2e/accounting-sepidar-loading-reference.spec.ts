@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { setTheme } from './support/design-system';
 
 type Invoice = { number: string; amountRial: string | null };
 type AuditEntry = {
@@ -72,6 +73,41 @@ async function mockAccounting(page: Page, state: {
     await route.fulfill({ json: { success: true, data: { invoices: state.invoices, auditEntry: entry } } });
   });
 }
+
+test('Sepidar register and edit dialogs match the Sales form on desktop and mobile', async ({ page }) => {
+  await signIn(page);
+  const state = { invoices: [] as Invoice[], history: [] as AuditEntry[] };
+  await mockAccounting(page, state);
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ['light', 'dark'] as const) {
+      for (const editing of [false, true]) {
+        state.invoices = editing ? [{ number: '00123', amountRial: '100000000' }] : [];
+        await page.goto('/dashboard/accounting/dispatch');
+        await setTheme(page, theme);
+        const row = viewport.width < 600
+          ? page.getByRole('list', { name: 'نتایج', exact: true }).getByRole('listitem')
+              .filter({ hasText: 'راننده الف' }).filter({ has: page.getByRole('button', { name: 'سایر عملیات' }) })
+          : page.getByRole('row').filter({ hasText: 'راننده الف' });
+        await row.getByRole('button', { name: 'سایر عملیات' }).click();
+        const action = editing ? 'اصلاح فاکتورهای سپیدار' : 'ثبت فاکتور سپیدار';
+        await page.getByRole('dialog', { name: 'سایر عملیات' }).getByRole('button', { name: action }).click();
+        const title = editing ? action : 'ثبت فاکتورهای سپیدار';
+        const dialog = page.getByRole('dialog', { name: title, exact: true });
+        await expect(dialog).toHaveAttribute('data-erp-sheet-appearance', 'form');
+        await expect(dialog.locator('xpath=..')).toHaveAttribute('data-erp-material', 'glass');
+        await expect(dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' })).toBeVisible();
+        expect(await dialog.evaluate(element => {
+          const { left, right } = element.getBoundingClientRect();
+          return left >= 0 && right <= innerWidth + 1
+            && getComputedStyle(element).direction === 'rtl';
+        })).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+      }
+    }
+  }
+});
 
 test('registers several Sepidar invoices for the whole loading and finds all driver rows by them', async ({ page }) => {
   await signIn(page);

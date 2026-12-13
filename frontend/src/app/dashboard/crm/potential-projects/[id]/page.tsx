@@ -51,7 +51,7 @@ export default function PotentialProjectDetailPage() {
   const { project, followUps, nextActions, timeline } = data;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       title={project.title}
       eyebrow="پروژه احتمالی CRM"
       description={`${crmPersonName(project.customer)} · ${crmUserName(project.responsibleSeller)}`}

@@ -1,5 +1,5 @@
 'use client';
-import { ErpAdaptiveSelect, ErpButton, ErpCard, ErpDisclosure, ErpField, ErpGlassDropdowns, ErpPage, ErpSection, type ErpTone, ErpEmptyState, ErpInlineState, ErpInput, ErpLoading, ErpPagination, ErpPressable, ErpSearchableSelect, ErpSegmentedControl, ErpSheet, ErpStatus, ErpTextarea } from '@/components/erp';
+import { ErpAdaptiveSelect, ErpButton, ErpMetricCard, ErpDisclosure, ErpField, ErpGlassDropdowns, ErpPage, ErpSection, type ErpTone, ErpEmptyState, ErpInlineState, ErpInput, ErpLoading, ErpPagination, ErpPressable, ErpSearchableSelect, ErpSegmentedControl, ErpSheet, ErpStatus, ErpTextarea } from '@/components/erp';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -138,11 +138,7 @@ const reportMetricTones: Record<string, ErpTone> = {
 function Metric({ label, value, hint, tone = 'teal', compactValue = false }: {
   label: string; value: React.ReactNode; hint?: string; tone?: string; compactValue?: boolean;
 }) {
-  return <ErpCard tone={reportMetricTones[tone]} className="min-w-0 p-4">
-    <p className="sds-text-secondary text-xs font-semibold">{label}</p>
-    <p className={`sds-text-primary mt-2 break-words font-bold tabular-nums ${compactValue ? 'text-base' : 'text-lg'}`}>{value}</p>
-    {hint && <p className="sds-text-secondary mt-2 text-xs leading-5">{hint}</p>}
-  </ErpCard>;
+  return <ErpMetricCard label={label} value={value} hint={hint} compactValue={compactValue} tone={reportMetricTones[tone]} />;
 }
 
 function Table({ columns, rows, onRow }: { columns: Array<{ key: string; label: string; render?: (row: any) => React.ReactNode }>; rows: any[]; onRow?: (row: any) => void }) {

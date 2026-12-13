@@ -112,11 +112,6 @@ export default function AccountingActionModal({
     onSubmit(values);
   };
 
-  const fieldClass = (invalid: boolean) =>
-    `min-h-11 w-full rounded-lg border bg-[var(--sds-surface-subtle)] px-3 py-2 text-sm text-[var(--sds-text-primary)] outline-none transition focus:border-[var(--sds-accent)] focus:bg-[var(--sds-surface-raised)] focus:ring-2 focus:ring-[var(--sds-accent)]/15 dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)] dark:focus:border-[var(--sds-border-strong)] ${
-      invalid ? 'border-[var(--sds-danger-border)] dark:border-[var(--sds-danger-border)]' : 'border-[var(--sds-border-default)] dark:border-[var(--sds-border-strong)]'
-    }`;
-
   return (
     <ErpSheet appearance="form"
       open={open}
@@ -154,7 +149,6 @@ export default function AccountingActionModal({
                     onChange={(event) => setValue(field.id, event.target.value)}
                     placeholder={field.placeholder}
                     rows={4}
-                    className={fieldClass(invalid)}
                   />
                 ) : field.type === 'date' ? (
                   <PersianCalendarComponent
@@ -178,7 +172,6 @@ export default function AccountingActionModal({
                     onChange={(next) => setValue(field.id, next)}
                     min={0}
                     placeholder={field.placeholder}
-                    className={fieldClass(invalid)}
                   />
                 ) : field.type === 'select' ? (
                   <ErpSearchableSelect
@@ -196,7 +189,6 @@ export default function AccountingActionModal({
                     onBlur={() => setTouched((current) => ({ ...current, [field.id]: true }))}
                     onChange={(event) => setValue(field.id, event.target.value)}
                     placeholder={field.placeholder}
-                    className={fieldClass(invalid)}
                   />
                 )}
               </ErpField>

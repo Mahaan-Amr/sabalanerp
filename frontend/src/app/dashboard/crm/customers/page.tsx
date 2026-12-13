@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
 import { useSearchParams } from 'next/navigation';
 import { FaBan, FaBuilding, FaCheckCircle, FaEdit, FaEnvelope, FaExclamationTriangle, FaEye, FaLock, FaMapMarkerAlt, FaPhone, FaPlus, FaTrash, FaUser, FaUsers } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpEmptyState, ErpDisclosure, ErpFieldView, ErpFilters, ErpGlassDropdowns, ErpListPage, ErpInlineState, ErpMetricGrid, type ErpColumn, type ErpFilter, type ErpMetric, type ErpTone } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpEmptyState, ErpDisclosure, ErpFilters, ErpGlassDropdowns, ErpListPage, ErpInlineState, ErpMetricGrid, type ErpColumn, type ErpFilter, type ErpMetric, type ErpTone } from '@/components/erp';
 import { crmAPI, dashboardAPI } from '@/lib/api';
 import { CustomerPermanentDeletion } from '@/features/crm/customer-workflow/CustomerPermanentDeletion';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -411,16 +411,9 @@ export default function CustomersPage() {
     <DropdownMaterial>
     {receiptId && <ErpInlineState kind="success" title={`مشتری حذف شد. رسید حذف: ${receiptId}`} />}
     <ErpListPage
-      appearance={salesDirectory ? 'glass' : undefined}
-      eyebrow={salesDirectory ? undefined : 'ارتباط با مشتری'}
-      title="مدیریت مشتریان"
-      metrics={salesDirectory ? undefined : metrics}
-      density={salesDirectory ? 'compact' : 'default'}
-      rowActionMode={salesDirectory ? 'menu' : 'icons'}
-      actions={canCreateCustomers ? [{ label: 'مشتری جدید', href: customerHref('/dashboard/crm/customers/create'), icon: FaPlus, tone: 'primary', variant: salesDirectory ? 'glass' : 'solid' }] : []}
-      filterLayout={salesDirectory ? 'compact' : 'default'}
-      showFilterLabels={salesDirectory}
-      filters={salesDirectory ? primaryFilters : directoryFilters}
+      appearance="glass" title="مدیریت مشتریان" density="compact" rowActionMode="menu"
+      actions={canCreateCustomers ? [{ label: 'مشتری جدید', href: customerHref('/dashboard/crm/customers/create'), icon: FaPlus, tone: 'primary', variant: 'glass' }] : []}
+      filterLayout="compact" showFilterLabels filters={primaryFilters}
       isLoading={loading}
       rows={customers}
       rowKey={(customer) => customer.id}
@@ -456,15 +449,8 @@ export default function CustomersPage() {
           action={canCreateCustomers ? { label: 'افزودن مشتری جدید', href: customerHref('/dashboard/crm/customers/create'), icon: FaPlus, tone: 'primary', variant: 'solid' } : undefined}
         />
       }
-      footer={(!salesDirectory || pagination.pages > 1) && (
+      footer={pagination.pages > 1 && (
         <div className="space-y-4">
-          {!salesDirectory && <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <ErpFieldView label="قفل" value={filters.isLocked === null ? 'همه' : filters.isLocked ? 'بله' : 'خیر'} tone="warning" />
-            <ErpFieldView label="بلک‌لیست" value={filters.isBlacklisted === null ? 'همه' : filters.isBlacklisted ? 'بله' : 'خیر'} tone="danger" />
-            <div className="flex items-end">
-              <ErpButton label="پاک کردن فیلترها" onClick={clearFilters} tone="neutral" variant="outline" />
-            </div>
-          </div>}
           {pagination.pages > 1 && (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <span className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
@@ -482,7 +468,7 @@ export default function CustomersPage() {
         </div>
       )}
     >
-      {salesDirectory && <>
+      <>
         <ErpMetricGrid items={metrics} density="compact" />
         <ErpDisclosure density="compact" title={activeSupplementaryCount
           ? `فیلترهای بیشتر (${activeSupplementaryCount.toLocaleString('fa-IR')} فعال)`
@@ -492,7 +478,7 @@ export default function CustomersPage() {
             <ErpButton label="پاک کردن فیلترها" onClick={clearFilters} tone="neutral" variant="outline" />
           </div>}
         </ErpDisclosure>
-      </>}
+      </>
     </ErpListPage>
     <CustomerPermanentDeletion customerId={deletionId} onClose={() => setDeletionId(null)} onDeleted={receipt => { setDeletionId(null); setReceiptId(receipt); refreshCustomers(); }} />
     </DropdownMaterial>

@@ -29,10 +29,10 @@ test('personal pickup selects a passenger car without manual identity and clears
     return route.continue();
   });
   await page.goto(`/dashboard/logistics/loadings/new?draftId=${draft.id}`);
-  const personalButton = page.getByRole('button', { name: 'راننده شخصی', exact: true });
-  await expect(personalButton).toHaveAttribute('aria-pressed', 'false');
+  const personalButton = page.getByRole('switch', { name: 'راننده شخصی', exact: true });
+  await expect(personalButton).toHaveAttribute('aria-checked', 'false');
   await personalButton.click();
-  await expect(personalButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(personalButton).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('main').last()).toContainText('سواری');
   await expect(page.getByRole('button', { name: 'رانندگان دیگر', exact: true })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: /پلاک|کد ملی|شماره همراه/ })).toHaveCount(0);
@@ -43,7 +43,7 @@ test('personal pickup selects a passenger car without manual identity and clears
   await page.getByRole('button', { name: /راننده عادی آزمون/ }).click();
   await expect(page.locator('main').last()).not.toContainText('سواری');
   await expect(personalButton).toBeEnabled();
-  await expect(personalButton).toHaveAttribute('aria-pressed', 'false');
+  await expect(personalButton).toHaveAttribute('aria-checked', 'false');
 });
 
 test('Partner loading follows the shared wizard and recovers a lost finalization response', async ({ page }) => {
@@ -119,7 +119,7 @@ test('Partner loading follows the shared wizard and recovers a lost finalization
   await expect(page.getByRole('heading', { name: 'انتخاب رانندگان آماده بارگیری' })).toBeVisible();
   await next.click();
   await expect(page.getByText('حداقل یک راننده وارد محوطه بارگیری را انتخاب کنید.')).toBeVisible();
-  await page.getByRole('button', { name: 'راننده شخصی', exact: true }).click();
+  await page.getByRole('switch', { name: 'راننده شخصی', exact: true }).click();
   await next.click();
   await expect(page.getByRole('heading', { name: 'مقداردهی بر اساس راننده' })).toBeVisible();
   await page.getByRole('button', { name: 'مقدار مستقیم', exact: true }).click();

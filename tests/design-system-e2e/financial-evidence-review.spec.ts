@@ -231,7 +231,9 @@ test('dedicated review remains usable in dark mobile layout', async ({ page }) =
   await expect(caseSurface).toBeVisible();
   await assertNoHorizontalOverflow(page);
   await assertMinimumTargetSize(page.getByRole('link', { name: 'رفتن به قرارداد فروش', exact: true }).last());
-  await expect(page.getByRole('button', { name: 'بازآزمایی شواهد', exact: true })).toHaveCount(0);
+  const recheck = caseSurface.getByRole('button', { name: 'بازآزمایی شواهد', exact: true });
+  await expect(recheck).toBeVisible();
+  await assertMinimumTargetSize(recheck);
   await assertNoSeriousAxeViolations(page);
 });
 
@@ -240,6 +242,7 @@ test('evidence recovery is referred automatically without a user support action'
   await installAccountingFixture(page, true, {
     ...reviewCase,
     remediationKind: 'EVIDENCE_RECOVERY',
+    canRetryReconciliation: false,
     guidance: 'نسخه تولیدکننده و قاعده تاریخی باید با سند حسابرسی بازیابی شود.',
     primaryAction: null,
     checklist: [
@@ -252,7 +255,7 @@ test('evidence recovery is referred automatically without a user support action'
   await page.goto(caseHref);
   await waitForStableState(page);
 
-  await expect(page.getByRole('button', { name: /گزارش مشکل فنی|ارجاع برای بازیابی/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /گزارش مشکل فنی|ارجاع برای بازیابی|بازآزمایی شواهد/ })).toHaveCount(0);
   await expect(page.getByText('سامانه مورد غیرقابل‌بازیابی را خودکار برای پشتیبانی فنی ثبت می‌کند')).toBeVisible();
 });
 

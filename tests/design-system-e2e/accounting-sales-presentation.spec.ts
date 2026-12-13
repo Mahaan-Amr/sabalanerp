@@ -35,6 +35,27 @@ for (const profile of ['iPhone 13', 'Pixel 7'] as const) {
       await expect(page.getByRole('heading', { name: 'کارهای امروز' })).toBeVisible({ timeout: 60000 });
       for (const theme of ['light', 'dark'] as const) {
         await setTheme(page, theme);
+        for (const width of [694, 390]) {
+          await page.setViewportSize({ width, height: 844 });
+          const ranges = page.getByRole('group', { name: 'بازه زمانی نمودار روند مالی' }).getByRole('button');
+          await expect(ranges).toHaveCount(4);
+          const layout = await ranges.evaluateAll(buttons => buttons.map(button => {
+            const label = button.querySelector('span')!;
+            const text = document.createRange();
+            text.selectNodeContents(label);
+            const labelBox = text.getBoundingClientRect();
+            const buttonBox = button.getBoundingClientRect();
+            const fragments = Array.from(text.getClientRects());
+            return {
+              singleLine: fragments.length > 0 && fragments.every(fragment => Math.abs(fragment.top - fragments[0].top) < 1),
+              fits: labelBox.left >= buttonBox.left && labelBox.right <= buttonBox.right,
+              height: buttonBox.height,
+              top: buttonBox.top,
+            };
+          }));
+          expect(layout.every(option => option.singleLine && option.fits)).toBe(true);
+          expect(new Set(layout.map(option => `${option.top}:${option.height}`)).size).toBe(1);
+        }
         for (const zoom of [1, 2]) {
           await page.evaluate(value => { document.documentElement.style.zoom = String(value); }, zoom);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);

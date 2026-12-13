@@ -113,7 +113,7 @@ export default function CreateFollowUpPage() {
   if (optionsError) return <ErpEmptyState title="خطا در بارگذاری فرم" description={optionsError} action={{ label: 'تلاش دوباره', onClick: loadOptions, tone: 'primary' }} />;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       title="ثبت گزارش پیگیری"
       eyebrow="ارتباط با مشتری"
       description="گزارش اتفاق فعلی و اقدام بعدی لازم برای ادامه پیگیری."
@@ -121,7 +121,7 @@ export default function CreateFollowUpPage() {
       actions={presentationScope === 'workspace' ? [] : [{ label: saving ? 'در حال ذخیره...' : 'ذخیره', icon: FaSave, tone: 'primary', variant: 'solid', disabled: saving||submissionUncertain, onClick: () => document.getElementById('followup-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }]}
     >
 
-      {submissionUncertain&&<ErpEmptyState title="نتیجهٔ ثبت نامشخص است" description="پیش از ارسال دوباره، نتیجه را در فهرست گزارش‌ها بررسی کنید. متن قابل حفظ و دریافت است؛ تازه‌سازی خودکار انجام نمی‌شود."/>}
+      {submissionUncertain&&<ErpEmptyState title="نتیجهٔ ثبت نامشخص است" description="پیش از ارسال دوباره، نتیجه را در فهرست گزارش‌ها بررسی کنید. متن قابل حفظ و دریافت است." action={{ label: 'بررسی فهرست گزارش‌ها', href: '/dashboard/crm/follow-ups' }}/>}
       <ModelDraftRecovery recovery={draftRecovery} empty={draftEmpty}/>
       {error && <ErpEmptyState title="خطا" description={error} />}
       <form id="followup-form" onSubmit={submit} className={presentationScope === 'workspace' ? "mx-auto max-w-[850px] space-y-5" : "space-y-5"}>

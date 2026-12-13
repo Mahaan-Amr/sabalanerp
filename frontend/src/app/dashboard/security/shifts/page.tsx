@@ -321,7 +321,7 @@ export default function SecurityShiftsPage() {
       {loading && !slots.length && !plans.length ? <ErpSkeleton lines={6} /> : <>
       {message && <ErpInlineState kind="success" title={message} />}
       {error && <ErpInlineState kind={slots.length || plans.length ? 'stale' : 'error'} title={error} action={{ label: 'تلاش مجدد', onClick: load }} />}
-      <ErpSegmentedControl<ShiftView> value={view} onChange={setView} options={viewOptions} />
+      <ErpSegmentedControl<ShiftView> appearance="toolbar" value={view} onChange={setView} options={viewOptions} />
 
       <ErpCard className="p-4" tone={currentShift?.activeSession ? 'success' : currentShift?.currentSlot ? 'warning' : 'neutral'}>
         {currentShift?.activeSession ? (
@@ -418,7 +418,7 @@ export default function SecurityShiftsPage() {
 
       {view === 'current' && defaults && (
         <ErpSection title="پوشش شیفت‌ها">
-          <ErpSegmentedControl<CoverageCategory>
+          <ErpSegmentedControl<CoverageCategory> appearance="toolbar"
             value={coverageCategory}
             onChange={(category) => {
               setCoverageCategory(category);

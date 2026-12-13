@@ -283,12 +283,12 @@ export default function PermissionsPage() {
 
   if (loading) return <ErpLoading />;
   return (
-    <ErpPage eyebrow="منابع انسانی" title="مدیریت دسترسی کاربران" description="نقش، دسترسی فضای کاری و مجوزهای جزئی تمام سامانه را از یک محل مدیریت کنید.">
+    <ErpPage appearance="glass" eyebrow="منابع انسانی" title="مدیریت دسترسی کاربران" description="نقش، دسترسی فضای کاری و مجوزهای جزئی تمام سامانه را از یک محل مدیریت کنید.">
       {feedback && <ErpInlineState kind={feedback.kind} title={<span>{feedback.title}{feedback.description && <small className="mt-1 block font-normal">{feedback.description}</small>}</span>} />}
       {actor && !canAdministerHrAccess(actor.role) && (
         <ErpInlineState kind="permission" title="نمایش فقط‌خواندنی دسترسی‌های منابع انسانی" />
       )}
-      <ErpSegmentedControl options={[{ value: 'users', label: 'دسترسی کاربران' }, { value: 'roles', label: 'پیش‌فرض‌های نقش', disabled: actor?.role !== 'ADMIN' }]} value={tab} onChange={setTab} />
+      <ErpSegmentedControl appearance="toolbar" options={[{ value: 'users', label: 'دسترسی کاربران' }, { value: 'roles', label: 'پیش‌فرض‌های نقش', disabled: actor?.role !== 'ADMIN' }]} value={tab} onChange={setTab} />
       {tab === 'roles' ? (
         <ErpSection title="پیش‌فرض‌های نقش" description="این دسترسی‌ها ارثی هستند و فقط مدیر سامانه می‌تواند آن‌ها را تغییر دهد.">
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">

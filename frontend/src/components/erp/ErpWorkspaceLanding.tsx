@@ -46,21 +46,23 @@ export function ErpWorkspaceLandingGroups({ children }: { children: ReactNode })
 }
 
 export type ErpShortcut = {
-  href: string;
   label: string;
   icon?: ErpAction['icon'];
   detail?: ReactNode;
-};
+} & ({ href: string; disabled?: boolean } | { disabled: true; href?: never });
 
-export function ErpShortcutLink({ href, label, icon: Icon, detail }: ErpShortcut) {
-  return (
-    <Link href={href} className="sds-shortcut-link">
+export function ErpShortcutLink({ href, label, icon: Icon, detail, disabled }: ErpShortcut) {
+  const content = (
+    <>
       {Icon && <Icon aria-hidden="true" className="sds-shortcut-icon" />}
       <span className="sds-shortcut-label">{label}</span>
       {detail != null && <span className="sds-shortcut-detail">{detail}</span>}
-      <FaChevronLeft aria-hidden="true" className="sds-shortcut-chevron" />
-    </Link>
+      {!disabled && <FaChevronLeft aria-hidden="true" className="sds-shortcut-chevron" />}
+    </>
   );
+  return disabled
+    ? <span className="sds-shortcut-link" aria-disabled="true">{content}</span>
+    : <Link href={href} className="sds-shortcut-link">{content}</Link>;
 }
 
 export function ErpShortcutGroup({
@@ -78,7 +80,7 @@ export function ErpShortcutGroup({
       <h2 id={titleId}>{title}</h2>
       <ul className="sds-shortcut-list">
         {error && <li><ErpInlineState kind="error" title={error} className="sds-shortcut-error" /></li>}
-        {items.map(item => <li key={item.href}><ErpShortcutLink {...item} /></li>)}
+        {items.map(item => <li key={item.href ?? item.label}><ErpShortcutLink {...item} /></li>)}
       </ul>
     </section>
   );

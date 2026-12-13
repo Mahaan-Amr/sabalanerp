@@ -22,6 +22,7 @@ for (const width of [1280, 390]) test(`managed Partner customer has read-only de
     return route.fulfill({ json: { success: true, data: customer } });
   });
   await page.goto('/dashboard/crm/customers');
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await expect(page.locator('p:visible').filter({ hasText: /^قاسم آزمون همکار$/ }).first()).toBeVisible();
   await expect(page.getByRole('link', { name: 'ویرایش', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'حذف دائمی', exact: true }).first().click();
@@ -43,6 +44,7 @@ test('Admin sees edit blacklist and lock actions on a Partner customer', async (
     data: [{ ...customer, canManageCustomerCard: true, partnerRevision: 1 }],
     permissions: { canViewAllCustomers: true, canDeleteCustomers: true }, pagination: { page: 1, total: 1, pages: 1 } } }));
   await page.goto('/dashboard/crm/customers');
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await expect(page.getByRole('link', { name: 'ویرایش', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'افزودن به بلک‌لیست', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'قفل کردن', exact: true })).toBeVisible();
@@ -95,7 +97,8 @@ for (const width of [1280, 390]) test(`permanent card deletion explicitly retain
     expect(route.request().postDataJSON()).toEqual({ reason: 'حذف کارت و حفظ سابقه', confirmed: true, previewToken: 'retention-preview' });
     deleted = true; return route.fulfill({ json: { success: true, data: { receiptId: 'retention-receipt', mode: 'RETAIN_HISTORY' } } });
   });
-  await page.goto('/dashboard/crm/customers'); await page.getByRole('button', { name: 'حذف دائمی', exact: true }).first().click();
+  await page.goto('/dashboard/crm/customers');
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click(); await page.getByRole('button', { name: 'حذف دائمی', exact: true }).first().click();
   const dialog = page.getByRole('dialog'); await expect(dialog.getByText('سوابق محفوظ', { exact: true })).toBeVisible();
   await expect(dialog.getByText('قرارداد فروش: ۲', { exact: true })).toBeVisible();
   await expect(dialog.getByText('پرونده فروش همکار: ۴', { exact: true })).toBeVisible();

@@ -190,8 +190,8 @@ export default function CustomerBuyerItemsPage({ partner = false }: { partner?: 
     { label: 'قرارداد مرتبط', shortLabel: 'قرارداد', value: new Set(filtered.map(row => row.contract.id)).size, icon: FaFileContract },
   ];
 
-  return <Material><ErpListPage appearance={partner || salesContext ? 'glass' : undefined}
-    density={partner || salesContext ? 'compact' : undefined} title="اقلام خریدار" description={data?.customerName} onBack={() => router.push(customerHref)}
+  return <Material><ErpListPage appearance="glass"
+    density="compact" title="اقلام خریدار" description={data?.customerName} onBack={() => router.push(customerHref)}
     rows={filtered} rowKey={row => row.id} columns={columns}
     rowActionMode="menu"
     rowActions={row => [{

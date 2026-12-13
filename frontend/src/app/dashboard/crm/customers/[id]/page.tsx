@@ -3,7 +3,7 @@
 import { CustomerActivityCategoryBadge } from '@/features/crm/customer-workflow/CustomerActivityCategory';
 import { PartnerCustomerSections, type PartnerCrmCustomer } from '@/features/crm/customer-workflow/PartnerCustomerSections';
 import { DirectCustomerTransfer } from '@/features/partner-sales/customers/DirectCustomerTransfer';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField as CustomerWorkflowField, ErpFieldView, ErpInlineState, ErpInput, ErpLoading, ErpPressable, ErpSegmentedControl, ErpSection, ErpSheet, ErpTextarea, useErpPresentationScope } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField as CustomerWorkflowField, ErpFieldView, ErpInlineState, ErpInput, ErpLoading, ErpPressable, ErpSegmentedControl, ErpSheet, ErpTextarea } from '@/components/erp';
 import { useState, useEffect, useRef } from 'react';
 import { salesCustomerDirectory, salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
 import { useParams, useRouter, usePathname, useSearchParams } from 'next/navigation';
@@ -168,9 +168,6 @@ export default function CustomerDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'projects' | 'contacts' | 'leads' | 'contracts'>('overview');
   const [showAddProjectModal, setShowAddProjectModal] = useState(false);
-  const presentationScope = useErpPresentationScope();
-  const DetailFrame = presentationScope === 'workspace' ? 'div' : ErpCard;
-  const DetailSection = presentationScope === 'workspace' ? ErpSection : 'div';
   const [removal, setRemoval] = useState<{ kind: 'project' | 'contact'; id: string } | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removalError, setRemovalError] = useState<string | null>(null);
@@ -376,12 +373,9 @@ export default function CustomerDetailPage() {
 
   const handleDeleteProject = async (projectId: string, confirmed = false) => {
     if (!confirmed) {
-      if (presentationScope === 'workspace') {
-        setRemovalError(null);
-        setRemoval({ kind: 'project', id: projectId });
-        return;
-      }
-      if (!confirm('آیا از حذف این آدرس پروژه اطمینان دارید؟')) return;
+      setRemovalError(null);
+      setRemoval({ kind: 'project', id: projectId });
+      return;
     }
 
     try {
@@ -412,12 +406,9 @@ export default function CustomerDetailPage() {
   const handleDeleteContact = async (contactId: string, confirmed = false) => {
     if (!customer) return;
     if (!confirmed) {
-      if (presentationScope === 'workspace') {
-        setRemovalError(null);
-        setRemoval({ kind: 'contact', id: contactId });
-        return;
-      }
-      if (!confirm('آیا از حذف این مخاطب اطمینان دارید؟')) return;
+      setRemovalError(null);
+      setRemoval({ kind: 'contact', id: contactId });
+      return;
     }
 
     try {
@@ -641,9 +632,9 @@ export default function CustomerDetailPage() {
       </div>
 
       {/* Tabs */}
-      <DetailFrame>
-        {presentationScope !== 'workspace' && <ErpSegmentedControl
-          appearance={salesContext || ownerPortal ? 'toolbar' : undefined}
+      <ErpCard>
+        <ErpSegmentedControl
+          appearance="toolbar"
           value={activeTab}
           onChange={setActiveTab}
           options={[
@@ -653,11 +644,11 @@ export default function CustomerDetailPage() {
             { value: 'leads', label: 'سرنخ‌ها', icon: FaHistory },
             { value: 'contracts', label: 'قراردادها', icon: FaFileContract },
           ]}
-        />}
+        />
 
-        <div className={presentationScope === 'workspace' ? "p-4 sm:p-6 space-y-6" : "p-4 sm:p-6"}>
-          {(presentationScope === 'workspace' || activeTab === 'overview') && (
-            <DetailSection className="space-y-6">
+        <div className="p-4 sm:p-6">
+          {(activeTab === 'overview') && (
+            <div className="space-y-6">
               <CustomerCreditPanel customerId={customer.id} onChanged={() => void fetchCustomer()} />
               {/* Basic Information */}
               <div>
@@ -750,11 +741,11 @@ export default function CustomerDetailPage() {
                   <ErpFieldView label="آخرین بروزرسانی" value={<>{formatDate(customer.updatedAt)}</>} />
                 </div>
               </CustomerWorkflowSection>
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'projects') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'projects') && (
+            <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">آدرس‌های پروژه</h3>
                 {hasPermission('crm' as any, 'edit' as any) && (
@@ -868,11 +859,11 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'contacts') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'contacts') && (
+            <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">مخاطبین</h3>
                 {hasPermission('crm' as any, 'edit' as any) && (
@@ -954,11 +945,11 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'leads') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'leads') && (
+            <div className="space-y-6">
               <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">سرنخ‌ها</h3>
 
               {(!customer.leads || customer.leads.length === 0) ? (
@@ -986,11 +977,11 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'contracts') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'contracts') && (
+            <div className="space-y-6">
               <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">قراردادها</h3>
 
               {(!customer.salesContracts || customer.salesContracts.length === 0) ? (
@@ -1019,10 +1010,10 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
         </div>
-      </DetailFrame>
+      </ErpCard>
 
       {/* Admin Actions */}
       {hasPermission('crm' as any, 'admin' as any) && (

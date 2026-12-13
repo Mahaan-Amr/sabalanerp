@@ -9,7 +9,7 @@ import {
   ErpButton,
   ErpEmptyState,
   ErpLoading,
-  ErpNeumorphicCard,
+  ErpCard,
   ErpPage,
   ErpProgressRingCard,
 } from "@/components/erp";
@@ -76,7 +76,7 @@ export default function HrPositionCapacityPage() {
 
   if (loading) return <ErpLoading />;
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی"
       title="نمای ظرفیت جایگاه‌ها"
       backHref="/dashboard/hr"
@@ -104,7 +104,7 @@ export default function HrPositionCapacityPage() {
               : `${coverage.inUse.toLocaleString("fa-IR")} در استفاده · ${coverage.reservedForStart.toLocaleString("fa-IR")} رزرو شروع · ${coverage.vacancy.toLocaleString("fa-IR")} خالی`}
           />
         </div>
-        <ErpNeumorphicCard className="p-4 sm:p-5">
+        <ErpCard className="p-4 sm:p-5">
           <div className="flex flex-wrap gap-2">
             {filters.map((filter) => (
               <ErpButton
@@ -123,7 +123,7 @@ export default function HrPositionCapacityPage() {
           <div className="mt-4 space-y-3">
             {positions.map((position: any) => (
               <div key={position.id} id={`position-${position.id}`} tabIndex={-1}>
-              <ErpNeumorphicCard as="article" className="p-4">
+              <ErpCard className="p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <p className="font-bold text-[var(--sds-text-primary)]">
@@ -168,7 +168,7 @@ export default function HrPositionCapacityPage() {
                     variant="outline"
                   />
                 </div>
-              </ErpNeumorphicCard>
+              </ErpCard>
               </div>
             ))}
             {!positions.length && (
@@ -178,7 +178,7 @@ export default function HrPositionCapacityPage() {
               />
             )}
           </div>
-        </ErpNeumorphicCard>
+        </ErpCard>
       </div>
     </ErpPage>
   );

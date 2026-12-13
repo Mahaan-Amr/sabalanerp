@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { FaBoxOpen, FaClipboardCheck, FaMapMarkerAlt, FaTimes, FaTruck } from 'react-icons/fa';
 import {
-  ErpButton, ErpCheckbox, ErpEmptyState, ErpField, ErpInlineState, ErpNeumorphicWorkflowProgress,
+  ErpButton, ErpCheckbox, ErpEmptyState, ErpField, ErpInlineState, ErpGlassWorkflowProgress,
   ErpSearchableSelect, ErpSection, ErpSheet, ErpSkeleton, ErpSummaryGrid,
 } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
@@ -246,7 +246,15 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
         action={{ label: 'بازگشت به صف مرجوعی', href: listHref }} />
       : !visits.length ? <ErpEmptyState title="ورود در انتظار تحویل مرجوعی وجود ندارد" />
       : <div className="space-y-4">
-        <ErpNeumorphicWorkflowProgress steps={steps.slice(firstStep - 1)} currentStep={step} ariaLabel="مراحل دریافت مرجوعی پروژه" />
+        <ErpGlassWorkflowProgress disabled={pending || uncertain}
+          onStepClick={target => {
+            if (pending || uncertain || target >= step) return;
+            setStep(target);
+            setValidationError('');
+            setError('');
+          }}
+          steps={steps.slice(firstStep - 1).map(item => ({ ...item, disabled: item.id > step,
+            disabledReason: item.id > step ? 'ابتدا مرحلهٔ جاری را تکمیل کنید.' : undefined }))} currentStep={step} ariaLabel="مراحل دریافت مرجوعی پروژه" />
         <ErpSection>
           {step === 1 && <ErpField label="راننده و خودرو" required>
             <ErpSearchableSelect value={visit?.id ?? ''} required
@@ -335,7 +343,7 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
               tone="primary" disabled={pending || nextDisabled} onClick={() => void advance()} />
           </div>
         </ErpSection>
-        <ErpSheet open={Boolean(selectionChange)} onClose={() => setSelectionChange(undefined)} presentation="modal"
+        <ErpSheet open={Boolean(selectionChange)} onClose={() => setSelectionChange(undefined)} appearance="form" presentation="modal"
           title={selectionChange?.kind === 'customer' ? 'تغییر مشتری' : 'حذف پروژه'} footer={<>
             <ErpButton label="بازگشت" variant="ghost" onClick={() => setSelectionChange(undefined)} />
             <ErpButton label={selectionChange?.kind === 'customer' ? 'تأیید تغییر مشتری' : 'تأیید حذف پروژه'}

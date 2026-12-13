@@ -1,15 +1,6 @@
-import type { ComponentProps, ReactNode } from 'react';
-import { ErpPage, ErpPresentationProvider } from '@/components/erp';
+import type { ComponentProps } from 'react';
+import { ErpPage } from '@/components/erp';
 
-/** Compose existing workspace surfaces without changing shared navigation or documents. */
-export function LogisticsWorkspace({ children, printPreview = false }: { children: ReactNode; printPreview?: boolean }) {
-  return (
-    <ErpPresentationProvider scope={printPreview ? "default" : "workspace"}><div className={printPreview ? 'min-w-0' : 'sds-neumorphic-scope sds-neumorphic-workflow-scope min-w-0 pb-6'}>
-      {children}
-    </div></ErpPresentationProvider>
-  );
-}
-
-export function LogisticsPage({ printPreview = false, ...props }: ComponentProps<typeof ErpPage> & { printPreview?: boolean }) {
-  return <LogisticsWorkspace printPreview={printPreview}><ErpPage {...props} /></LogisticsWorkspace>;
+export function LogisticsPage({ printPreview, ...props }: ComponentProps<typeof ErpPage> & { printPreview?: boolean }) {
+  return <ErpPage appearance={printPreview ? undefined : 'glass'} {...props} />;
 }

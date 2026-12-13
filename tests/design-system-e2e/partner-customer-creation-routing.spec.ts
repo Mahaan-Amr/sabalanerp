@@ -32,7 +32,8 @@ test('Partner identity uses Partner creation without a URL flag and returns to i
   await page.getByRole('textbox', { name: 'نام', exact: true }).fill('قاسم');
   await page.getByRole('textbox', { name: 'نام خانوادگی', exact: true }).fill('آزمون');
   await page.getByRole('textbox', { name: 'شماره تماس اول', exact: true }).fill('09120000001');
-  await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری' }).selectOption('NONE');
+  await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری' }).click();
+  await page.getByRole('option', { name: 'هیچ کدام', exact: true }).click();
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await page.getByRole('textbox', { name: 'نام پروژه', exact: true }).fill('پروژه آزمون');
   await page.getByRole('textbox', { name: 'آدرس', exact: true }).fill('نشانی آزمون');

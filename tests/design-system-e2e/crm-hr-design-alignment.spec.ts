@@ -10,10 +10,10 @@ test('live CRM dashboard loads through the existing local backend', async ({ pag
   expect(response.ok()).toBe(true);
   expect((await response.json()).success).toBe(true);
   await expect(page.getByRole('heading', { name: 'مدیریت ارتباط و پیگیری مشتری' })).toBeVisible();
-  await expect(page.locator('main.sds-workspace').getByRole('region', { name: 'شاخص‌های کلیدی' }).locator('.sds-neumorphic-card')).toHaveCount(4);
+  await expect(page.locator('.sds-landing').getByRole('region', { name: 'شاخص‌های کلیدی' }).getByRole('link')).toHaveCount(4);
 });
 
-test('CRM dashboard prioritizes follow-ups and preserves HR card presentation across themes and mobile', async ({ page }, testInfo) => {
+test('CRM dashboard prioritizes follow-ups and uses Sales landing cards across themes and mobile', async ({ page }, testInfo) => {
   await page.route('**/api/crm/dashboard', route => route.fulfill({ json: { success: true, data: {
     permissions: { canManage: true }, customers: { total: 289, active: 280 },
     projects: { total: 1, byStatus: [{ status: 'در حال پیگیری', count: 1 }], bySeller: [], won: 0, lost: 0, dormant: 0, estimatedPipelineValue: 0 },
@@ -21,10 +21,10 @@ test('CRM dashboard prioritizes follow-ups and preserves HR card presentation ac
     recentCustomers: [], recentProjects: [], recentTimeline: [],
   } } }));
   await page.goto('/dashboard/crm');
-  const main = page.locator('main.sds-workspace');
+  const main = page.locator('.sds-landing');
   const metrics = main.getByRole('region', { name: 'شاخص‌های کلیدی' });
   await expect(metrics).toContainText('۲۸۹');
-  await expect(metrics.locator('.sds-neumorphic-card')).toHaveCount(4);
+  await expect(metrics.getByRole('link')).toHaveCount(4);
   await expect(main.getByRole('link', { name: /تماس با مشتری/ })).toHaveAttribute('href', '/dashboard/crm/customers/crm-parity');
   expect(await main.getByRole('heading', { name: 'صف پیگیری تیم' }).evaluate(el => Boolean(el.compareDocumentPosition(document.querySelector('[aria-label="شاخص‌های کلیدی"]')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
   for (const theme of ['light', 'dark'] as const) {
@@ -46,17 +46,17 @@ test('CRM dashboard prioritizes follow-ups and preserves HR card presentation ac
   await assertNoHorizontalOverflow(page);
 });
 
-test('CRM forms propagate HR presentation into body portals while Sales retains its presentation', async ({ page }) => {
+test('CRM forms propagate glass material into body portals while Sales retains its presentation', async ({ page }) => {
   await page.goto('/dashboard/crm/customers/create');
   await expect(page.getByRole('heading', { name: 'ایجاد مشتری جدید' })).toBeVisible();
-  await expect(page.locator('.sds-neumorphic-workflow-scope').first()).toBeVisible();
+  await expect(page.locator('.sds-glass-workflow').first()).toBeVisible();
   await expect(page.locator('.dashboard-shell')).toHaveAttribute('data-erp-presentation', 'workspace');
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await page.getByRole('button', { name: 'اطلاعات تکمیلی' }).click();
   const date = page.getByRole('button', { name: /تاریخ تولد|تاریخ تولد را انتخاب کنید/ }).first();
   await date.click();
   const calendar = page.locator('.persian-calendar-portal');
-  await expect(calendar).toHaveClass(/sds-neumorphic-scope/);
+  await expect(calendar).toHaveAttribute('data-erp-dropdown-material', 'glass');
   await page.keyboard.press('Escape');
   await expect(calendar).toHaveCount(0);
   await page.goto('/dashboard/crm/customers?workspace=sales');
@@ -81,12 +81,13 @@ test('CRM customer modal retains focus and pending protection through failed sav
     return route.fulfill({ json: { success: true, data: route.request().url().endsWith('/credit') ? { trustCategory: 'NORMAL', policyVersion: 1, limitRials: null, usedRials: '0', availableRials: null, deficitRials: '0', canManage: false } : {} } });
   });
   await page.goto('/dashboard/crm/customers/crm-parity');
+  await page.getByRole('button', { name: 'مخاطبین', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'مخاطبین', exact: true })).toBeVisible();
   const add = page.getByRole('button', { name: 'افزودن مخاطب', exact: true });
   await add.click();
   const dialog = page.getByRole('dialog', { name: 'افزودن مخاطب' });
   await expect(dialog).toBeVisible();
-  await expect(page.locator('[data-erp-sheet-root]')).toHaveClass(/sds-neumorphic-scope/);
+  await expect(page.locator('[data-erp-sheet-root]')).toHaveAttribute('data-erp-material', 'glass');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(add).toBeFocused();
@@ -123,6 +124,7 @@ test('CRM removal confirmations preserve cancellation, failure recovery, and the
     return route.fulfill({ json: { success: true, data: route.request().url().endsWith('/credit') ? { trustCategory: 'NORMAL', policyVersion: 1, limitRials: null, usedRials: '0', availableRials: null, deficitRials: '0', canManage: false } : {} } });
   });
   await page.goto('/dashboard/crm/customers/crm-removal');
+  await page.getByRole('button', { name: 'مخاطبین', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'مخاطبین', exact: true })).toBeVisible();
   const remove = page.getByRole('button', { name: 'حذف مخاطب', exact: true });
   await remove.click();
@@ -176,7 +178,8 @@ test('CRM Sales-style wizard preserves validation, supplementary draft fields an
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'دسته‌بندی فعالیت مشتری الزامی است' })).toBeVisible();
   await expect(progress.locator('[aria-current="step"]')).toHaveAccessibleName('اطلاعات پایه');
-  await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری', exact: true }).selectOption('NONE');
+  await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری', exact: true }).click();
+  await page.getByRole('option', { name: 'هیچ کدام' }).click();
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await expect(progress.locator('[aria-current="step"]')).toHaveAccessibleName('اطلاعات پروژه');
   await page.getByRole('textbox', { name: 'نام پروژه', exact: true }).fill('پروژه نمونه');
@@ -186,7 +189,7 @@ test('CRM Sales-style wizard preserves validation, supplementary draft fields an
   await projectManager.fill('حسین رضایی');
   await page.getByRole('button', { name: 'قبلی', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'نام', exact: true })).toHaveValue('مینا');
-  await expect(page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری', exact: true })).toHaveValue('NONE');
+  await expect(page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری', exact: true })).toContainText('هیچ کدام');
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await expect(projectManager).toHaveValue('حسین رضایی');
   await expect(page.getByRole('textbox', { name: 'نام پروژه', exact: true })).toHaveValue('پروژه نمونه');

@@ -7,8 +7,8 @@ import {
   ErpEmptyState,
   ErpField,
   ErpInput,
-  ErpNeumorphicInteractiveCard,
-  ErpPressable,
+  ErpSelectionCard,
+  CompactSwitch,
   ErpSection,
 } from "@/components/erp";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
@@ -85,17 +85,10 @@ export function LoadingDriverPicker({
 
   return (
     <ErpSection title="انتخاب رانندگان آماده بارگیری">
-      <div className="mb-4 flex flex-wrap gap-3">
-        <ErpPressable
-          tone="primary"
-          variant={personalPickup ? "solid" : "outline"}
-          aria-pressed={personalPickup}
-          disabled={pending}
-          onClick={onTogglePersonal}
-          className="inline-flex items-center justify-center px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          راننده شخصی
-        </ErpPressable>
+      <div className="mb-4 flex min-h-11 items-center gap-3">
+        <span className="text-sm font-semibold">راننده شخصی</span>
+        <CompactSwitch label="راننده شخصی" checked={personalPickup} disabled={pending}
+          onChange={next => { if (next !== personalPickup) onTogglePersonal(); }} />
       </div>
       <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
         <ErpField label="جستجوی راننده">
@@ -121,17 +114,13 @@ export function LoadingDriverPicker({
             driver.reservedLoading?.id !== loadingId &&
             !selected;
           return (
-            <ErpNeumorphicInteractiveCard
+            <ErpSelectionCard
               key={driver.id}
               type="button"
               onClick={() => onToggleDriver(driver)}
               disabled={pending || reservedForOther}
-              aria-pressed={selected}
-              className={`min-w-0 p-4 text-right disabled:cursor-not-allowed disabled:opacity-60 ${
-                selected
-                  ? "border-[var(--sds-accent)] bg-[var(--sds-accent-soft)]"
-                  : "border-[var(--sds-border-default)] dark:border-[var(--sds-border-strong)]"
-              }`}
+              aria-pressed={selected} selected={selected}
+              className="min-w-0 p-4 text-right"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -173,7 +162,7 @@ export function LoadingDriverPicker({
                       : "آماده بارگیری"}
                 </ErpBadge>
               </div>
-            </ErpNeumorphicInteractiveCard>
+            </ErpSelectionCard>
           );
         })}
         {filteredDrivers.length === 0 && (search || !personalPickup) && (

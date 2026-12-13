@@ -106,7 +106,7 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
   return <>
     {current.map(item => <ErpButton key={item.id} label={`ثبت خروج بارنامهٔ ${item.dispatchNumber}`} tone="success"
       onClick={() => { setCurrentExit(item); setCurrentError(""); }} />)}
-    <ErpSheet open={Boolean(currentExit)} onClose={() => setCurrentExit(null)} pending={saving} presentation="modal"
+    <ErpSheet open={Boolean(currentExit)} onClose={() => setCurrentExit(null)} pending={saving} appearance="form" presentation="modal"
       title="ثبت خروج خودرو" footer={<div className="flex flex-wrap justify-end gap-2">
         <ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => setCurrentExit(null)} />
         <ErpButton label="تأیید خروج" tone="success" disabled={saving} onClick={() => void submitCurrent()} />
@@ -115,7 +115,7 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
       <p className="text-sm">خروج بارنامهٔ {currentExit?.dispatchNumber} با زمان فعلی ثبت می‌شود.</p>
     </ErpSheet>
     <ErpButton label="ثبت خروج انجام‌شده" variant="outline" onClick={() => void begin()} />
-    <ErpSheet open={open} onClose={() => setOpen(false)} pending={pending || saving} presentation="modal"
+    <ErpSheet open={open} onClose={() => setOpen(false)} pending={pending || saving} appearance="form" presentation="modal"
       title="ثبت خروج انجام‌شده" footer={<div className="flex flex-wrap justify-end gap-2">
         <ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => setOpen(false)} />
         <ErpButton label="ثبت خروج" tone="success" disabled={pending || saving || !options.some(item => item.id === waybillId)}

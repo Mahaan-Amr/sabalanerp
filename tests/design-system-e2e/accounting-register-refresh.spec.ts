@@ -139,7 +139,9 @@ test('a different browser-session actor cannot inherit open receipt data', async
   const register = registers[0];
   await page.route('**/api/accounting/receivables?**', route => validResponse(route, register));
   await page.goto('/dashboard/accounting/receivables');
-  const row = page.getByRole('row').filter({ hasText: recordNumber });
+  const row = page.getByRole('row')
+    .or(page.getByRole('list', { name: 'نتایج', exact: true }).locator(':scope > [role=listitem]'))
+    .filter({ hasText: recordNumber });
   await row.getByRole('button', { name: 'ثبت دریافت', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'ثبت دریافت' })).toBeVisible();
 

@@ -150,7 +150,7 @@ export const isRetryableDispatchTransactionError = (error: unknown) => error ins
   && (error.code === 'P2034'
     || (error.code === 'P2010' && ['40001', '40P01'].includes(String(error.meta?.code || ''))));
 
-type PartnerLoadingRead = { contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
+type PartnerLoadingRead = { partnerName: string | null; contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
   notes: string | null; selectedRowIds: string[] | null; remainingRows: Array<{ productRowId: string; quantity: string }>;
   areaWidthsMeters: Record<string, string>;
   detail: Awaited<ReturnType<typeof readPartnerLoadingDetail>> | null;
@@ -162,7 +162,10 @@ async function readPartnerLoadingDetail(tx: Tx, loading: { id: string; loadingDa
     where: { loadingId: loading.id, sourceKind: 'PARTNER_CASE' },
     orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
     distinct: ['queueTurnId'],
-    select: { snapshot: true, lines: { select: { productRowId: true, quantity: true } } },
+    select: { id: true, revisionNumber: true, snapshot: true,
+      physicalExit: { select: { occurredAt: true } },
+      candidate: { select: { waybills: { select: { number: true } } } },
+      lines: { select: { productRowId: true, quantity: true, unit: true } } },
   });
   const quantities = new Map<string, Prisma.Decimal>();
   const drivers = revisions.map(revision => {
@@ -173,7 +176,11 @@ async function readPartnerLoadingDetail(tx: Tx, loading: { id: string; loadingDa
     const snapshot = revision.snapshot as { queueTurn?: { admissionSnapshot?: { driver?: { phone?: unknown } } } } | null;
     const phone = snapshot?.queueTurn?.admissionSnapshot?.driver?.phone;
     return { firstName: summary.driverName, vehiclePlate: summary.plate, vehicleType: summary.vehicleType,
-      phone: typeof phone === 'string' ? phone : null };
+      phone: typeof phone === 'string' ? phone : null,
+      allocation: { id: revision.id, revisionNumber: revision.revisionNumber,
+        exitedAt: revision.physicalExit?.occurredAt.toISOString() ?? null,
+        waybillNumbers: revision.candidate?.waybills.map(waybill => waybill.number.toString()) ?? [],
+        lines: revision.lines.map(line => ({ productRowId: line.productRowId, quantity: line.quantity.toFixed(), unit: line.unit })) } };
   });
   const lines = source.rows.flatMap(row => {
     const quantity = quantities.get(row.productRowId);
@@ -298,7 +305,10 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
   if (!validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success) return partnerFailure('INVALID_PAYLOAD');
   await lockPartnerOperationsControl(tx);
   const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, include: {
-    partnerCase: { select: { customerContract: { select: { contractNumber: true } } } },
+    partnerCase: { select: {
+      customerContract: { select: { contractNumber: true } },
+      profile: { select: { user: { select: { firstName: true, lastName: true } } } },
+    } },
     guardQueueTurns: { where: { driverSource: 'PERSONAL_PICKUP', status: 'RESERVED_FOR_LOADING' }, select: { id: true } },
   } });
   if (!loading || loading.sourceKind !== 'PARTNER_CASE' || !loading.partnerCaseId) return partnerFailure('NOT_FOUND');
@@ -322,6 +332,7 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
   const deliveries = loading.status === 'DRAFT' ? await readLoadablePartnerDraftDeliveries(tx, expected.data.caseId) : [];
   const delivery = deliveries.find(item => item.deliveryId === source.value.deliveryId);
   return { ok: true, value: { loadingId: loading.id, loadingNumber: loading.loadingNumber, status: loading.status,
+    partnerName: [loading.partnerCase?.profile.user.firstName, loading.partnerCase?.profile.user.lastName].filter(Boolean).join(' ') || null,
     contractNumber: loading.partnerCase?.customerContract?.contractNumber ?? '',
     notes: loading.notes, selectedRowIds, remainingRows: delivery?.remainingRows ?? [],
     areaWidthsMeters: Object.fromEntries(loading.status === 'DRAFT' ? await readPartnerLoadingWidths(tx, source.value) : []),

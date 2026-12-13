@@ -3,7 +3,8 @@ import { ErpBadge, ErpButton, ErpCard, ErpField as SalesAuthoringField, ErpField
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { Product } from '@/types/product';
-import { resolveBackendAssetUrl, salesAPI } from '@/lib/api';
+import { dashboardAPI, resolveBackendAssetUrl, salesAPI } from '@/lib/api';
+import { canEditProducts } from '@/lib/permissions';
 import { formatPrice } from '@/lib/numberFormat';
 import FormattedNumberInput from '@/components/FormattedNumberInput';
 import CatalogImagePicker from '@/components/CatalogImagePicker';
@@ -48,6 +49,19 @@ const ProductDetailPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error' | 'permission' | 'stale'; title: string }>();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [editAccess, setEditAccess] = useState(false);
+  const [accessError, setAccessError] = useState(false);
+  const [accessAttempt, setAccessAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setAccessError(false);
+    dashboardAPI.getProfile().then(response => {
+      if (!active) return;
+      setEditAccess(response.data.success && canEditProducts(response.data.data));
+      setAccessError(!response.data.success);
+    }).catch(() => { if (active) { setEditAccess(false); setAccessError(true); } });
+    return () => { active = false; };
+  }, [accessAttempt]);
   const [editing, setEditing] = useState(false);
   const [savedFormSnapshot, setSavedFormSnapshot] = useState<ProductEditValues | null>(null);
   const productRequestSequenceRef = useRef(0);
@@ -119,6 +133,7 @@ const ProductDetailPage: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!editAccess || saving) return;
     try {
       setSaving(true);
       const response = await salesAPI.updateProduct(productId, {
@@ -202,10 +217,10 @@ const ProductDetailPage: React.FC = () => {
       appearance="glass"
       title={product.namePersian || generateFullProductName(product)}
       description={product.namePersian !== generateFullProductName(product) ? generateFullProductName(product) : undefined}
-      actions={[{
+      actions={editAccess ? [{
         label: editing ? 'لغو ویرایش' : 'ویرایش', onClick: editing ? cancelEditing : () => setEditing(true),
         tone: editing ? 'neutral' : 'primary', variant: editing ? 'outline' : 'glass', disabled: saving,
-      }]}
+      }] : []}
       headerDetails={<ErpSummaryGrid columns={3} items={[
         { label: 'قیمت پایه', value: product.basePrice == null
           ? 'قیمت تعیین نشده' : formatPrice(product.basePrice, product.currency) },
@@ -217,6 +232,7 @@ const ProductDetailPage: React.FC = () => {
         ? { kind: 'error', title: getSalesErrorSummary(fieldErrors) }
         : feedback ?? (editing && savedFormSnapshot && hasSalesDraftChanged(formData, savedFormSnapshot) ? { kind: 'stale', title: 'تغییرات این فرم تا زمان ذخیره نهایی نشده‌اند.' } : undefined)}
     >
+      {accessError && <ErpInlineState kind="error" title="دریافت دسترسی ویرایش محصول ممکن نشد" action={{ label: 'تلاش مجدد', onClick: () => setAccessAttempt(n => n + 1) }} />}
       {loadError && (
         <ErpInlineState
           kind="stale"

@@ -7,6 +7,8 @@ import { useRouter, usePathname, useSearchParams, useParams } from "next/navigat
 import Link from "next/link";
 import {
   FaHome,
+  FaTruck,
+  FaClock,
   FaFileContract,
   FaUsers,
   FaBuilding,
@@ -49,7 +51,7 @@ import {
   ErpInlineState,
 } from '@/components/erp';
 import { NotificationCenter } from "@/components/NotificationCenter";
-import { hasHrFeature, type HrBaseFeature } from '@/features/hr/hrAccessNavigation';
+import { projectHrNavigation } from '@/features/hr/hrAccessNavigation';
 import { PersonalPerformanceBadge } from '@/features/hr/performance-badge/PerformanceBadge';
 import { deniesDashboardWorkspaceRoute } from './dashboardRouteGuard';
 import { installWorkspaceHistoryTracking, workspaceRoot } from '@/lib/workspaceBackNavigation';
@@ -147,6 +149,14 @@ const captureSensitiveCandidateItems = (): SensitiveCandidateItem[] => {
   return items;
 };
 
+const hrBottomDestinations: Partial<Record<string, { label: string; icon: typeof FaUsers; exact?: boolean }>> = {
+  dashboard: { label: 'داشبورد', icon: FaChartLine, exact: true },
+  structure: { label: 'ساختار', icon: FaBuilding },
+  hiring: { label: 'جذب', icon: FaUserPlus },
+  personnel: { label: 'پرسنل', icon: FaUsers },
+  migration: { label: 'تطبیق', icon: FaClipboardList },
+};
+
 export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const [user, setUser] = useState<User | null>(null);
   const renderUser=useRef(user);renderUser.current=user;
@@ -215,7 +225,12 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     && searchParams.get("workspace") === "sales";
   const isPurchasingWorkspace = pathname.startsWith('/dashboard/purchasing');
   const isAccountingWorkspace = pathname === '/dashboard/accounting' || pathname.startsWith('/dashboard/accounting/');
-  const glassWorkspace = isAccountingWorkspace || isPurchasingWorkspace || isSalesWorkspace || isSalesCustomerScreen
+  const isGuardWorkspace = pathname === '/dashboard/security' || pathname.startsWith('/dashboard/security/');
+  const isCrmWorkspace = usesCrmPresentation(pathname, searchParams);
+  const isLogisticsWorkspace = pathname === "/dashboard/logistics" || pathname.startsWith("/dashboard/logistics/");
+  const isInventoryWorkspace = pathname === "/dashboard/inventory" || pathname.startsWith("/dashboard/inventory/");
+  const isMainDashboard = pathname === "/dashboard";
+  const glassWorkspace = isMainDashboard || isInventoryWorkspace || isLogisticsWorkspace || isCrmWorkspace || isHrWorkspace || isGuardWorkspace || isAccountingWorkspace || isPurchasingWorkspace || isSalesWorkspace || isSalesCustomerScreen
     || (pathname.startsWith('/dashboard/crm/customers/') && searchParams.get('returnTo') === 'contract');
   const salesCustomerWorkspace = isSalesCustomerScreen
     ? accessibleWorkspaces.find(workspace => workspace.id === WORKSPACES.SALES)
@@ -223,9 +238,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const displayedWorkspace = salesCustomerWorkspace ?? accessibleWorkspaces.find(workspace => workspace.id === currentWorkspace);
   const showsSalesMobileNavigation = isSalesWorkspace || isSalesCustomerScreen;
   const mobileDrawerOpen = sidebarOpen && mobileViewport;
-  const isCrmWorkspace = usesCrmPresentation(pathname, searchParams);
-  const isNeumorphicWorkspace = isHrWorkspace || isCrmWorkspace;
-  const hasMobileBottomNavigation = isAccountingWorkspace || isHrWorkspace || isPurchasingWorkspace || showsSalesMobileNavigation || isCrmWorkspace;
+  const hasMobileBottomNavigation = isLogisticsWorkspace || isGuardWorkspace || isAccountingWorkspace || isHrWorkspace || isPurchasingWorkspace || showsSalesMobileNavigation || isCrmWorkspace;
   const isWorkspaceDetail = pathname !== "/dashboard";
   const effectiveHrFeatures = user?.permissions?.features || [];
   const routeAvailability = checkedRoute?.pathname === pathname ? checkedRoute : null;
@@ -239,7 +252,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     routeAllowed: routeAvailability?.allowed ?? null,
   });
   const deniesFeatureRoute = Boolean(!isHrWorkspace && routeAvailability?.allowed === false);
-  const fillsWorkspaceLanding = (pathname === "/dashboard/sales" || pathname === "/dashboard/purchasing" || pathname === "/dashboard/accounting") && !deniesWorkspaceRoute && !deniesFeatureRoute;
+  const fillsWorkspaceLanding = (isMainDashboard || pathname === "/dashboard/inventory" || pathname === "/dashboard/logistics" || pathname === "/dashboard/crm" || pathname === "/dashboard/hr" || pathname === "/dashboard/security" || pathname === "/dashboard/sales" || pathname === "/dashboard/purchasing" || pathname === "/dashboard/accounting") && !deniesWorkspaceRoute && !deniesFeatureRoute && !deniesHrRoute;
   const showsSalesProgress = !deniesWorkspaceRoute && !deniesFeatureRoute &&
     accessibleWorkspaces.some(workspace => workspace.id === 'sales') &&
     workspaceRoot(`${pathname}?${searchParams}`) === '/dashboard/sales';
@@ -284,47 +297,10 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       controller.abort();
     };
   }, [isTaskScopedDutyRoute, pathname]);
-  const hrMobileNavigation = [
-    {
-      id: "dashboard",
-      label: "داشبورد",
-      href: "/dashboard/hr",
-      icon: FaChartLine,
-      exact: true,
-      feature: 'DASHBOARD' as HrBaseFeature,
-    },
-    {
-      id: "structure",
-      label: "ساختار",
-      href: "/dashboard/hr/structure",
-      icon: FaBuilding,
-      feature: 'ORGANIZATIONAL_STRUCTURE' as HrBaseFeature,
-    },
-    {
-      id: "hiring",
-      label: "جذب",
-      href: "/dashboard/hr/hiring",
-      icon: FaUserPlus,
-      feature: 'RECRUITMENT_CASES' as HrBaseFeature,
-    },
-    {
-      id: "personnel",
-      label: "پرسنل",
-      href: "/dashboard/hr/personnel",
-      icon: FaUsers,
-      feature: 'PERSONNEL' as HrBaseFeature,
-    },
-    {
-      id: "migration",
-      label: "تطبیق",
-      href: "/dashboard/hr/migration",
-      icon: FaClipboardList,
-      feature: 'DATA_MIGRATION_RECONCILIATION' as HrBaseFeature,
-    },
-  ];
-  const visibleHrMobileNavigation = hrMobileNavigation.filter(({ feature }) => (
-    hasHrFeature(effectiveHrFeatures, feature)
-  ));
+  const visibleHrMobileNavigation = projectHrNavigation(effectiveHrFeatures, user?.role).flatMap(({ id, href }) => {
+    const destination = hrBottomDestinations[id];
+    return destination ? [{ id, href, ...destination }] : [];
+  });
   const crmMobileNavigation = [
     { id: 'dashboard', label: 'داشبورد', href: '/dashboard/crm', icon: FaChartLine, exact: true },
     { id: 'customers', label: 'مشتریان', href: '/dashboard/crm/customers', icon: FaUsers },
@@ -713,6 +689,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         ref={sidebarRef}
         id="dashboard-sidebar"
         data-dashboard-sidebar
+        data-main-dashboard={isMainDashboard || undefined}
+        data-rail-collapsed={sidebarCollapsed || undefined}
         data-drawer-open={mobileDrawerOpen || undefined}
         role={mobileDrawerOpen ? "dialog" : undefined}
         aria-modal={mobileDrawerOpen || undefined}
@@ -871,7 +849,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         ref={dashboardContentRef}
         data-dashboard-content
         data-erp-presentation={isCrmWorkspace ? 'workspace' : undefined}
-        className={`transition-all duration-300 ${isCrmWorkspace ? 'sds-neumorphic-workflow-scope' : ''} ${isWorkspaceDetail ? "dashboard-workspace-detail" : ""} ${fillsWorkspaceLanding ? "flex min-h-dvh flex-col" : ""}`}
+        className={`transition-all duration-300 ${isWorkspaceDetail ? "dashboard-workspace-detail" : ""} ${fillsWorkspaceLanding ? "flex min-h-dvh flex-col" : ""}`}
       >
         {/* Top Bar */}
         <header
@@ -900,7 +878,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             <div className="min-w-0">
               <div ref={setPageHeadingTarget} data-dashboard-page-heading />
               <h1 className="sds-dashboard-topbar-page-title sds-dashboard-topbar-fallback">
-                {fillsWorkspaceLanding ? (isAccountingWorkspace ? "داشبورد حسابداری" : isPurchasingWorkspace ? "داشبورد خرید" : "داشبورد فروش") : displayedWorkspace ? `فضای کاری ${displayedWorkspace.namePersian}` : "داشبورد اصلی"}
+                {isMainDashboard ? "داشبورد اصلی" : fillsWorkspaceLanding ? (isLogisticsWorkspace ? "داشبورد لجستیک" : isCrmWorkspace ? "مدیریت ارتباط و پیگیری مشتری" : isHrWorkspace ? "داشبورد منابع انسانی" : isGuardWorkspace ? "داشبورد گارد" : isAccountingWorkspace ? "داشبورد حسابداری" : isPurchasingWorkspace ? "داشبورد خرید" : "داشبورد فروش") : displayedWorkspace ? `فضای کاری ${displayedWorkspace.namePersian}` : "داشبورد اصلی"}
               </h1>
             </div>
             <div className="sds-dashboard-topbar-tools" data-sales-progress={showsSalesProgress || undefined}>
@@ -916,7 +894,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           className={`${sidebarCollapsed ? "lg:mr-20" : "lg:mr-64"} transition-[margin] duration-300 motion-reduce:transition-none ${
             fillsWorkspaceLanding
               ? "flex min-w-0 flex-1 flex-col"
-              : isNeumorphicWorkspace
+              : isCrmWorkspace
               ? "p-4 pb-28 sm:p-6 sm:pb-28 xl:p-8"
               : hasMobileBottomNavigation
                 ? "p-4 pb-28 sm:p-6 sm:pb-28 lg:pb-6"
@@ -943,14 +921,15 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             ) : children}
           </ErpPageHeadingContext.Provider>
         </main>
-        {isHrWorkspace && visibleHrMobileNavigation.length > 0 && (
+        {isHrWorkspace && !deniesWorkspaceRoute && visibleHrMobileNavigation.length > 0 && (
           <ErpMobileBottomNavigation
+            variant="compact"
             items={visibleHrMobileNavigation}
             ariaLabel="ناوبری منابع انسانی"
           />
         )}
         {isCrmWorkspace && !deniesWorkspaceRoute && accessibleWorkspaces.some((workspace) => workspace.id === 'crm') && (
-          <ErpMobileBottomNavigation items={crmMobileNavigation} ariaLabel="ناوبری مدیریت ارتباط با مشتری" />
+          <ErpMobileBottomNavigation variant="compact" items={crmMobileNavigation} ariaLabel="ناوبری مدیریت ارتباط با مشتری" />
         )}
         {isAccountingWorkspace && !deniesWorkspaceRoute && !deniesFeatureRoute &&
           accessibleWorkspaces.some(workspace => workspace.id === WORKSPACES.ACCOUNTING) && (
@@ -962,12 +941,31 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             { id: 'reports', label: 'گزارش و تنظیمات', href: '/dashboard/accounting/workflows/reports', icon: FaChartLine },
           ]} />
         )}
+        {isLogisticsWorkspace && !deniesWorkspaceRoute && !deniesFeatureRoute &&
+          accessibleWorkspaces.some(workspace => workspace.id === WORKSPACES.LOGISTICS) && (
+          <ErpMobileBottomNavigation variant="compact" ariaLabel="ناوبری لجستیک" items={[
+            { id: 'dashboard', label: 'داشبورد لجستیک', href: '/dashboard/logistics', icon: FaHome, exact: true },
+            ...(user.permissions?.features?.some(item => item.feature === 'logistics_loadings_view' && ['view', 'edit', 'admin'].includes(item.permissionLevel))
+              ? [{ id: 'loadings', label: 'بارگیری‌ها', href: '/dashboard/logistics/loadings', icon: FaTruck }] : []),
+            { id: 'returns', label: 'مرجوعی‌ها', href: '/dashboard/logistics/returns', icon: FaBox },
+            { id: 'duties', label: 'وظایف', href: '/dashboard/logistics/duties', icon: FaClipboardList },
+          ]} />
+        )}
         {isPurchasingWorkspace && !deniesWorkspaceRoute && !deniesFeatureRoute &&
           accessibleWorkspaces.some(workspace => workspace.id === 'purchasing') && (
           <ErpMobileBottomNavigation variant="compact" ariaLabel="ناوبری خرید" items={[
             { id: 'dashboard', label: 'داشبورد', href: '/dashboard/purchasing', icon: FaHome, exact: true },
             { id: 'inquiries', label: 'استعلام‌ها', href: '/dashboard/purchasing/inquiries', icon: FaClipboardList },
             { id: 'requests', label: 'درخواست‌ها', href: '/dashboard/purchasing/requests', icon: FaFileContract },
+          ]} />
+        )}
+        {isGuardWorkspace && !deniesWorkspaceRoute && !deniesFeatureRoute &&
+          accessibleWorkspaces.some(workspace => workspace.id === WORKSPACES.SECURITY) && (
+          <ErpMobileBottomNavigation variant="compact" ariaLabel="ناوبری گارد" items={[
+            { id: 'dashboard', label: 'داشبورد گارد', href: '/dashboard/security', icon: FaHome, exact: true },
+            { id: 'vehicles', label: 'تردد خودروها', href: '/dashboard/security/vehicles', icon: FaTruck },
+            { id: 'attendance', label: 'حضور و غیاب', href: '/dashboard/security/attendance', icon: FaUsers },
+            { id: 'shifts', label: 'شیفت‌ها', href: '/dashboard/security/shifts', icon: FaClock },
           ]} />
         )}
         {showsSalesMobileNavigation && (

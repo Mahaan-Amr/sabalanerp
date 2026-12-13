@@ -93,7 +93,7 @@ export default function CreatePotentialProjectPage() {
   if (optionsError) return <ErpEmptyState title="خطا در بارگذاری فرم" description={optionsError} action={{ label: 'تلاش دوباره', onClick: loadOptions, tone: 'primary' }} />;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       title="ثبت پروژه احتمالی"
       eyebrow="ارتباط با مشتری"
       description="پروژه یا فرصتی که هنوز به قرارداد فروش تبدیل نشده است."

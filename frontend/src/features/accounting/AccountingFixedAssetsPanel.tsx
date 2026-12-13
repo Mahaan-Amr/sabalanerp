@@ -151,8 +151,8 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
     {notice && <ErpInlineState kind="success" title={notice} />}
     {error && !sheet && <ErpInlineState kind="error" title={error} />}
     <div className="mb-3 flex flex-wrap gap-2">
-      {canManage && <ErpButton label="تعریف سیاست طبقه" variant="outline" onClick={() => { setPolicy(blankPolicy); setError(null); setSheet('policy'); }} />}
-      {canWrite && <ErpButton label="ثبت دارایی" onClick={() => { setError(null); setSheet('asset'); }} />}
+      {canManage && <ErpButton label="تعریف سیاست طبقه" opensDialog variant="outline" onClick={() => { setPolicy(blankPolicy); setError(null); setSheet('policy'); }} />}
+      {canWrite && <ErpButton label="ثبت دارایی" opensDialog onClick={() => { setError(null); setSheet('asset'); }} />}
     </div>
     {!assets.length ? <ErpEmptyState title="دارایی ثابتی ثبت نشده است." /> : <div className="space-y-2">{assets.map((row: any) =>
       <ErpCard key={row.id} className="p-4">
@@ -165,9 +165,9 @@ export function AccountingFixedAssetsPanel({ book, years, policies, assets, acce
           <span>آماده‌به‌کار: {dateFa(row.readyForUseAt)}</span>
         </div>
         {canWrite && <div className="mt-3 flex flex-wrap gap-2">
-          {row.status === 'UNDER_CONSTRUCTION' && <ErpButton label="ثبت بهای دارایی" variant="outline" onClick={() => chooseTarget('cost', row.id)} />}
-          {row.status === 'UNDER_CONSTRUCTION' && <ErpButton label="ثبت آماده‌به‌کار" variant="outline" onClick={() => chooseTarget('ready', row.id)} />}
-          {row.status === 'ACTIVE' && <ErpButton label="ثبت استهلاک دوره" variant="outline" onClick={() => chooseTarget('depreciation', row.id)} />}
+          {row.status === 'UNDER_CONSTRUCTION' && <ErpButton label="ثبت بهای دارایی" opensDialog variant="outline" onClick={() => chooseTarget('cost', row.id)} />}
+          {row.status === 'UNDER_CONSTRUCTION' && <ErpButton label="ثبت آماده‌به‌کار" opensDialog variant="outline" onClick={() => chooseTarget('ready', row.id)} />}
+          {row.status === 'ACTIVE' && <ErpButton label="ثبت استهلاک دوره" opensDialog variant="outline" onClick={() => chooseTarget('depreciation', row.id)} />}
         </div>}
       </ErpCard>)}</div>}
 

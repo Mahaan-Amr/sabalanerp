@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getOperationalErrorMessage } from '@/lib/operationalError';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const CreateStoneFinishingPage: React.FC = () => {
   const router = useRouter();
@@ -69,20 +69,19 @@ const CreateStoneFinishingPage: React.FC = () => {
   };
 
   return (
-    <InventoryMasterDataPage title="ایجاد فرآوری سنگ" description="تعریف نوع فرآوری، پرداخت یا سطح نهایی سنگ" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
-        kind="stoneFinishing"
-        values={formData}
-        errors={errors}
-        pending={loading}
-        submissionUncertain={submissionUncertain}
-        draftScope={{route:'/dashboard/inventory/services/stone-finishings/create',record:'new',baseVersion:'new'}}
-        submitLabel="ایجاد فرآوری سنگ"
-        onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
-        onSubmit={handleSubmit}
-        onCancel={handleCancel}
-      />
-    </InventoryMasterDataPage>
+    <InventoryMasterDataForm
+      title="ایجاد فرآوری سنگ"
+      kind="stoneFinishing"
+      values={formData}
+      errors={errors}
+      pending={loading}
+      submissionUncertain={submissionUncertain}
+      draftScope={{route:'/dashboard/inventory/services/stone-finishings/create',record:'new',baseVersion:'new'}}
+      submitLabel="ایجاد فرآوری سنگ"
+      onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
+      onSubmit={handleSubmit}
+      onCancel={handleCancel}
+    />
   );
 };
 

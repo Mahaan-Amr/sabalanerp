@@ -120,10 +120,10 @@ export default function PositionHistoryPage() {
   };
 
   if (loading) return <ErpLoading />;
-  if (!data) return <ErpPage title="سوابق جایگاه" backHref={backHref}><ErpEmptyState icon={FaHistory} title="جایگاه پیدا نشد" /></ErpPage>;
+  if (!data) return <ErpPage appearance="glass" title="سوابق جایگاه" backHref={backHref}><ErpEmptyState icon={FaHistory} title="جایگاه پیدا نشد" /></ErpPage>;
 
   return (
-    <ErpPage eyebrow="منابع انسانی" title={data.position.title} backHref={backHref}>
+    <ErpPage appearance="glass" eyebrow="منابع انسانی" title={data.position.title} backHref={backHref}>
       {error && <ErpInlineState kind="error" title={error} />}
       {success && <ErpInlineState kind="success" title={success} />}
       {data.detail?.deleted && <ErpInlineState

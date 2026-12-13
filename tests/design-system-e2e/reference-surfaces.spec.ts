@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { loginAsAdmin as login, seedContractNavigation, waitForStableState } from './support/design-system';
+import { loginAsAdmin as login, seedContractNavigation, setViewportAndZoom, waitForStableState } from './support/design-system';
 
 const semanticColors = async (page: Page) =>
   page.locator('.sds-workspace').evaluate((element) => {
@@ -136,7 +136,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   await openCompiledRoute('/dashboard/sales/contracts/collaboration/create');
   const collaborationWorkflow = page.locator('main.sds-workspace.sds-glass-workflow');
   await expect(collaborationWorkflow).toBeVisible({ timeout: 60_000 });
-  await expect(collaborationWorkflow.getByRole('heading', { name: 'قرارداد همکاری در فروش', exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('heading', { name: 'قرارداد همکاری در فروش', exact: true })).toBeVisible();
 
   await page.route('**/sales/contracts/e2e-edit', async (route) => {
     await route.fulfill({
@@ -185,7 +185,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openCompiledRoute('/dashboard/sales/contracts/e2e-edit/edit');
   const editWorkflow = page.locator('main.sds-workspace.sds-glass-workflow');
-  await expect(editWorkflow.getByRole('heading', { name: 'ویرایش قرارداد', exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('heading', { name: 'ویرایش قرارداد', exact: true })).toBeVisible();
   const editProgress = editWorkflow.getByRole('navigation', { name: 'مراحل ویرایش قرارداد' });
   await editProgress.getByRole('button', { name: 'انتخاب مشتری' }).click();
   const createCustomer = editWorkflow.getByRole('button', { name: 'ایجاد مشتری', exact: true }).first();
@@ -353,7 +353,7 @@ test('Guard renders through the semantic interface in both themes and mobile wid
   await login(page);
   await page.goto('/dashboard/security');
 
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('[data-dashboard-main] .sds-landing-fill');
   await expect(workspace).toHaveCount(1);
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'داشبورد گارد', exact: true })).toBeVisible();
 
@@ -375,7 +375,7 @@ test('Guard renders through the semantic interface in both themes and mobile wid
   await expect(page.getByRole('dialog', { name: 'گارد' }).getByRole('button', { name: 'تغییر فضای کاری' })).toBeVisible();
   await page.getByRole('button', { name: 'بستن منوی اصلی' }).last().click();
   await expect(page.getByRole('dialog', { name: 'گارد' })).toHaveCount(0);
-  const workspaceFits = await page.locator('main.sds-workspace').evaluate((element) => {
+  const workspaceFits = await page.locator('[data-dashboard-main] .sds-landing-fill').evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return rect.left >= 0 && rect.right <= document.documentElement.clientWidth + 1;
   });
@@ -1501,7 +1501,9 @@ test('Inventory and Logistics routes share focused responsive canonical surfaces
 
   for (const route of routes) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = route.endsWith('/create')
+      ? page.getByRole('dialog')
+      : page.locator('[data-dashboard-main] > .sds-workspace');
     await expect(workspace).toBeVisible();
     expect(await workspace.evaluate((element) =>
       Array.from(element.querySelectorAll('input, select, textarea'))
@@ -1542,8 +1544,10 @@ test('Accounting routes share focused responsive canonical surfaces', async ({ p
 
   for (const route of routes) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
-    await expect(workspace).toBeVisible();
+    const workspace = page.locator(route === '/dashboard/accounting'
+      ? '[data-dashboard-main] section.sds-landing'
+      : '[data-dashboard-main] main.sds-workspace');
+    await expect(workspace, route).toBeVisible({ timeout: 60_000 });
     expect(await workspace.evaluate((element) =>
       Array.from(element.querySelectorAll('input, select, textarea'))
         .every((field) => (
@@ -1615,7 +1619,7 @@ test('Guard attendance and vehicle operations use canonical fields and responsiv
 
   await page.goto('/dashboard/security/attendance');
   const attendance = page.locator('main.sds-workspace');
-  await expect(attendance.getByRole('heading', { name: 'حضور و غیاب', exact: true })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'حضور و غیاب', exact: true })).toBeVisible();
   const attendanceSearch = attendance.getByRole('textbox', { name: 'جستجو در حضور و غیاب' });
   await expect(attendanceSearch).toBeVisible();
   const attendanceFields = await attendance.evaluate((element) => {
@@ -1651,12 +1655,28 @@ test('Guard attendance and vehicle operations use canonical fields and responsiv
   });
   await page.goto('/dashboard/security/vehicles');
   const vehicles = page.locator('main.sds-workspace');
-  await expect(vehicles.getByRole('heading', { name: 'تردد خودروها', exact: true })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'تردد خودروها', exact: true })).toBeVisible();
   await expect(vehicles.getByRole('heading', { name: 'رانندگان حاضر', exact: true })).toBeVisible();
+  const operations = vehicles.getByRole('group', { name: 'گزینه‌ها', exact: true }).filter({
+    has: page.getByRole('button', { name: 'خروج مجاز', exact: true }),
+  });
+  const operationLabelsFit = () => operations.evaluate((group) => {
+    const track = group.getBoundingClientRect();
+    return Array.from(group.querySelectorAll('button')).every((button) => {
+      const bounds = button.getBoundingClientRect();
+      const label = button.querySelector('span')?.getBoundingClientRect();
+      return label && bounds.left >= track.left && bounds.right <= track.right
+        && label.left >= bounds.left - 1 && label.right <= bounds.right + 1;
+    });
+  });
+  expect(await operationLabelsFit()).toBe(true);
+  await setViewportAndZoom(page, { width: 1440, height: 1000 }, 2);
+  expect(await operationLabelsFit()).toBe(true);
+  await setViewportAndZoom(page, { width: 390, height: 844 });
   await vehicles.getByRole('button', { name: 'پذیرش راننده', exact: true }).last().click();
   const admission = page.getByRole('dialog', { name: 'پذیرش راننده و خودرو', exact: true });
   const vehicleFields = await admission.evaluate((element) => {
-    const fields = Array.from(element.querySelectorAll('input:not([type="checkbox"]), select, textarea'));
+    const fields = Array.from(element.querySelectorAll('input:not([type="checkbox"]), select, textarea, [role="combobox"]'));
     return {
       count: fields.length,
       canonical: fields.every((field) => (
@@ -1705,7 +1725,7 @@ test('remaining Guard management routes share one responsive semantic frame', as
   for (const [route, title] of routes) {
     await page.goto(route);
     const workspace = page.locator('main.sds-workspace');
-    await expect(workspace.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: title, exact: true })).toBeVisible();
     expect(await workspace.evaluate((element) => getComputedStyle(element).direction)).toBe('rtl');
     expect(await workspace.evaluate((element) => {
       const rect = element.getBoundingClientRect();
@@ -1766,7 +1786,7 @@ test('Guard personnel worktime report previews the selected scope and daily rest
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/security/reports/personnel-attendance');
   const workspace = page.locator('main.sds-workspace');
-  await expect(workspace.getByRole('heading', { name: 'گزارش کارکرد پرسنل' })).toBeVisible();
+  await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'گزارش کارکرد پرسنل' })).toBeVisible();
   await expect(workspace.getByRole('button', { name: 'ماه جاری تا امروز' })).toHaveAttribute('aria-pressed', 'true');
   await workspace.getByRole('button', { name: 'ماه گذشته', exact: true }).click();
   await expect(workspace.getByText(/^کارکرد عادی \/ خالص:/)).toBeVisible();
@@ -1810,6 +1830,7 @@ test('Guard personnel worktime report previews the selected scope and daily rest
 test('Guard exception dialog uses canonical dropdown and calendar interactions', async ({ page }) => {
   await login(page);
   await page.goto('/dashboard/security/exceptions');
+  await page.setViewportSize({ width: 390, height: 844 });
 
   const workspace = page.locator('main.sds-workspace');
   await workspace.getByRole('button', { name: 'ثبت مورد', exact: true }).click();
@@ -1832,6 +1853,9 @@ test('Guard exception dialog uses canonical dropdown and calendar interactions',
   const calendar = page.getByRole('dialog', { name: 'انتخاب تاریخ شمسی' });
   await expect(calendar).toBeVisible();
   await expect(calendar.getByRole('gridcell').first()).toHaveClass(/sds-action/);
+  await page.keyboard.press('Escape');
+  await expect(calendar).toBeHidden();
+  await expect(page.getByRole('dialog', { name: 'ثبت استثنا', exact: true })).toBeVisible();
 });
 
 test('public, identity, and confirmation routes share the responsive semantic foundation', async ({ page }) => {

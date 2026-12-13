@@ -1057,7 +1057,7 @@ export default function CreateCustomerPage() {
   const isReturningToContract =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('returnTo') === 'contract';
-  const usesContractDesign = salesCustomerFlow || (isReturningToContract && !partnerContractMode);
+  const usesContractDesign = presentationScope === 'workspace' || salesCustomerFlow || (isReturningToContract && !partnerContractMode);
 
   const returnToContract = () => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -1080,7 +1080,7 @@ export default function CreateCustomerPage() {
       title="ایجاد مشتری جدید"
       description={usesContractDesign ? undefined : 'اطلاعات مشتری را مرحله‌به‌مرحله ثبت کنید.'}
       appearance={usesContractDesign ? 'glass' : undefined}
-      showGlassBack={salesCustomerFlow && !isReturningToContract}
+      showGlassBack={(presentationScope === 'workspace' || salesCustomerFlow) && !isReturningToContract}
       backHref={partnerContractMode ? '/dashboard/sales/partner-customers' : customerDirectory}
       actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', onClick: returnToContract }] : []}
       progress={{
@@ -1190,7 +1190,7 @@ export default function CreateCustomerPage() {
         </CustomerWorkflowSection>
       )}
 
-      {usesContractDesign || presentationScope === 'workspace' ? <WizardNavigation currentStep={step + 1} totalSteps={steps.length}
+      {usesContractDesign ? <WizardNavigation currentStep={step + 1} totalSteps={steps.length}
         onPrevious={handlePrevious} onNext={handleNext} onSubmit={handleSubmit} loading={loading}
         labels={{ previous: 'قبلی', next: 'بعدی', submit: 'ثبت مشتری', submitting: 'در حال ثبت...' }} /> : <>
       {/* Navigation */}

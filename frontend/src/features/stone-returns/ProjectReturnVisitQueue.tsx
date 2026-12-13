@@ -69,7 +69,7 @@ export function ProjectReturnVisitQueue() {
         </div>
       </ErpCard>)}
     </div>
-    <ErpSheet open={Boolean(target)} onClose={() => setTarget(undefined)} title="لغو مرجوعی بدون تحویل" presentation="modal" pending={pending}
+    <ErpSheet open={Boolean(target)} onClose={() => setTarget(undefined)} title="لغو مرجوعی بدون تحویل" appearance="form" presentation="modal" pending={pending}
       footer={<div className="flex flex-wrap justify-end gap-2">
         <ErpButton label="انصراف" variant="ghost" disabled={pending} onClick={() => setTarget(undefined)} />
         <ErpButton label="تأیید لغو" tone="danger" disabled={pending} onClick={() => target && void cancelVisit(target)} />

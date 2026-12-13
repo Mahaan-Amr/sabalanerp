@@ -50,7 +50,7 @@ export default function PersonnelIdentityPanel({ personnelId, canEdit, onSaved }
       {canEdit && <ErpButton label="ویرایش مشخصات" variant="soft" onClick={() => open('edit')} />}
       <ErpButton label="تاریخچهٔ مشخصات" variant="ghost" onClick={() => open('history')} />
     </div>
-    <ErpSheet open={mode !== null} onClose={close} title={mode === 'edit' ? 'ویرایش مشخصات پرسنل' : 'تاریخچهٔ مشخصات پرسنل'} presentation="modal" scope="workspace" size="default" pending={busy || loading}>
+    <ErpSheet open={mode !== null} onClose={close} title={mode === 'edit' ? 'ویرایش مشخصات پرسنل' : 'تاریخچهٔ مشخصات پرسنل'} presentation="modal" appearance={mode === "history" ? "preview" : "form"} size="default" pending={busy || loading}>
       <div className="space-y-4" dir="rtl">
         {loading && <ErpLoading />}
         {error && <ErpInlineState kind="error" title={error} />}
@@ -81,7 +81,7 @@ export default function PersonnelIdentityPanel({ personnelId, canEdit, onSaved }
         </>}
       </div>
     </ErpSheet>
-    <ErpSheet open={discard} onClose={() => setDiscard(false)} title="کنارگذاشتن تغییرات مشخصات؟" presentation="modal" scope="workspace" size="default">
+    <ErpSheet open={discard} onClose={() => setDiscard(false)} title="کنارگذاشتن تغییرات مشخصات؟" presentation="modal" appearance="form" size="default">
       <div className="flex flex-wrap gap-2"><ErpButton label="ادامهٔ ویرایش" onClick={() => setDiscard(false)} /><ErpButton label="کنارگذاشتن تغییرات" tone="danger" variant="outline" onClick={() => { setDiscard(false); setMode(null); }} /></div>
     </ErpSheet>
   </>;

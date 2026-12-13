@@ -11,7 +11,8 @@ import { ManagementView, actionLabels, type ManagementChoice } from './Managemen
 import { PartnerDecision } from './PartnerDecision';
 import { useWorkspaceQuery } from './useWorkspaceQuery';
 
-export function ManagementWorkspace({ queryPort, commandPort, managementPort }: {
+export function ManagementWorkspace({ queryPort, commandPort, managementPort, backHref = "/dashboard/sales" }: {
+  backHref?: string;
   queryPort: PartnerQueryV2Port; commandPort: PartnerCommandPort; managementPort: PartnerManagementCommandV2Port;
 }) {
   const [section, setSection] = useState<'PROFILES' | 'TRANSFERS'>(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('transferId') ? 'TRANSFERS' : 'PROFILES');
@@ -105,7 +106,7 @@ export function ManagementWorkspace({ queryPort, commandPort, managementPort }: 
       : choice?.action === 'CUSTOMER_TRANSFER_DECIDE' ? 'فقط مالکیت جاری مشتری تعیین می‌شود؛ تاریخچه، مسئولیت پروژه و اعتبار فروش تغییر نمی‌کند.'
         : choice?.action === 'RESPONDER_REASSIGN' ? 'فقط ردیف‌های منتظر پاسخ واگذار می‌شوند؛ سابقه تصمیم‌های قبلی تغییر نمی‌کند.'
           : 'این تصمیم با هویت شما و دلیل ثبت می‌شود. سامانه پیش از ثبت، مجوز و شرایط جاری را دوباره بررسی می‌کند.';
-  return <ErpPage appearance="glass" title="مدیریت همکاران" backHref="/dashboard/sales"
+  return <ErpPage appearance="glass" title="مدیریت همکاران" backHref={backHref}
     actions={[{ label: 'تازه‌سازی', variant: 'outline', disabled: locked || resource.loading, onClick: () => void refreshDecision() }]}>
     <ErpSegmentedControl appearance="toolbar" value={section} onChange={value => { setSection(value); setChoice(null); setSearch(''); setTransferId(undefined); }}
       options={([{ value: 'PROFILES' as const, label: 'فروشندگان همکار', disabled: locked }, { value: 'TRANSFERS' as const, label: 'درخواست‌های انتقال مشتری', disabled: locked }]).filter(option => !resource.view?.availableSections || resource.view.availableSections.includes(option.value))} />

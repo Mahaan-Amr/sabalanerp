@@ -1,6 +1,6 @@
 'use client';
-import { ErpWorkspacePage } from '@/components/erp';
+import { ErpPage } from '@/components/erp';
 import AttendanceDevicePanel from '@/features/attendance-device/AttendanceDevicePanel';
 export default function AttendanceDevicesPage() {
-  return <ErpWorkspacePage title="اتصال دستگاه حضور و غیاب"><AttendanceDevicePanel /></ErpWorkspacePage>;
+  return <ErpPage appearance="glass" title="اتصال دستگاه حضور و غیاب"><AttendanceDevicePanel /></ErpPage>;
 }

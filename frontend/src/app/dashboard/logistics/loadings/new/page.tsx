@@ -5,12 +5,13 @@ import {
   ErpCheckboxControl,
   ErpField,
   ErpInput,
-  ErpNeumorphicInteractiveCard,
-  ErpNeumorphicWorkflowProgress,
+  ErpSelectionCard,
+  ErpGlassWorkflowProgress,
+  ErpNeumorphicWorkflowLayout,
   ErpNeumorphicWorkflowNavigation,
   ErpTextarea,
 } from "@/components/erp";
-import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -286,6 +287,21 @@ export default function NewLoadingPage() {
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const editVersion = useRef(0);
+  const [unsaved, setUnsaved] = useState(false);
+  const [finalizationUncertain, setFinalizationUncertain] = useState(false);
+  useEffect(() => { setUnsaved(false); setFinalizationUncertain(false); }, [draft?.id]);
+  const markEdited = () => {
+    editVersion.current++;
+    setUnsaved(true);
+    setMessage("");
+  };
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
   const [selectingProjectId, setSelectingProjectId] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -528,8 +544,10 @@ export default function NewLoadingPage() {
           const selectedIds = loading.personalTurnId ? [loading.personalTurnId] : queueDrivers
             .filter(driver => driver.canonicalQueueStatus === "RESERVED_FOR_LOADING").map(driver => driver.id);
           setDraft({ ...loading, id: loading.loadingId, projectId: project.id, project });
-          setSelectedCustomer(current => current?.id === project.customerId ? current
-            : { id: project.customerId, customerName: loading.source.recipient.displayName });
+          setSelectedCustomer(current => ({
+            ...(current?.id === project.customerId ? current : {}),
+            id: project.customerId, customerName: loading.source.recipient.displayName,
+          }));
           setProjects(current => fromProject && current.some(item => item.id === project.id) ? current : [project]);
           setRemaining({ project, groups });
           setNotes(loading.notes || "");
@@ -642,16 +660,19 @@ export default function NewLoadingPage() {
   };
 
   const updateLine = (key: string, patch: Partial<DraftLine>) => {
+    markEdited();
     setLines((current) =>
       current.map((line) => (line.key === key ? { ...line, ...patch } : line)),
     );
   };
 
   const removeLine = (key: string) => {
+    markEdited();
     setLines((current) => current.filter((line) => line.key !== key));
   };
 
   const toggleSource = (source: any) => {
+    markEdited();
     if (selectedSourceIds.has(source.contractItemId)) {
       setLines((current) =>
         current.filter(
@@ -704,6 +725,7 @@ export default function NewLoadingPage() {
     lineKey: string,
     patch: Partial<DraftLine>,
   ) => {
+    markEdited();
     setDriverLineInputs((current) => ({
       ...current,
       [driverIdValue]: {
@@ -782,6 +804,7 @@ export default function NewLoadingPage() {
     }));
 
   const saveDraft = async (lockOwned = false) => {
+    const savingVersion = editVersion.current;
     if (!draft?.id) return false;
     if (!lockOwned && mutationLock.current) return false;
     if (!lockOwned) mutationLock.current = true;
@@ -809,7 +832,10 @@ export default function NewLoadingPage() {
           expected: partnerDraft.source.owner, notes, allocations,
           rowIds: lines.map(line => line.source.contractItemId),
         });
-        setMessage("پیش‌نویس ذخیره شد.");
+        if (savingVersion === editVersion.current) {
+          setUnsaved(false);
+          setMessage("پیش‌نویس ذخیره شد.");
+        }
         return true;
       }
       const reservedTurnIds = (draft.guardQueueTurns || [])
@@ -830,7 +856,10 @@ export default function NewLoadingPage() {
       if (response.data.success) {
         setDraft(response.data.data);
         await loadDrivers(draft.id);
-        setMessage("پیش‌نویس ذخیره شد.");
+        if (savingVersion === editVersion.current) {
+          setUnsaved(false);
+          setMessage("پیش‌نویس ذخیره شد.");
+        }
         return true;
       }
     } catch (err: any) {
@@ -908,6 +937,7 @@ export default function NewLoadingPage() {
         setSaving(false);
       }
     }
+    markEdited();
     if (personalPickup) {
       setSelectedDriverIds([driver.id]);
     } else {
@@ -995,10 +1025,15 @@ export default function NewLoadingPage() {
         router.push(`/dashboard/logistics/loadings/${draft.id}`);
       }
     } catch (err: any) {
-      if (partnerDraft) {
+      {
         const refreshed = await logisticsAPI.getLoading(draft.id).catch(() => null);
         if (refreshed?.data.data?.status === "FINALIZED") {
           router.push(`/dashboard/logistics/loadings/${draft.id}`);
+          return;
+        }
+        if (!refreshed) {
+          setFinalizationUncertain(true);
+          setError("نتیجهٔ نهایی‌سازی مشخص نیست. وضعیت بارگیری را از پرونده بررسی کنید.");
           return;
         }
       }
@@ -1052,17 +1087,17 @@ export default function NewLoadingPage() {
 
   const goBack = async () => {
     if (draft?.id && step !== "customer" && step !== "project") {
-      await saveDraft();
+      if (!await saveDraft()) return;
     }
     const index = steps.findIndex((item) => item.id === step);
     setStep(steps[Math.max(index - 1, 0)].id);
   };
 
   const renderStepNav = () => (
-    <ErpNeumorphicWorkflowProgress
+    <ErpGlassWorkflowProgress
       ariaLabel="مراحل بارگیری"
       currentStep={steps.findIndex(item => item.id === step)}
-      clickable
+      disabled={saving}
       steps={steps.map((item, index) => ({
         id: index, label: item.label,
         icon: [FaUser, FaBuilding, FaFileContract, FaTruck, FaRulerCombined, FaCheck][index],
@@ -1108,16 +1143,13 @@ export default function NewLoadingPage() {
           />
         )}
         {customerLookup.status === "ready" && customerLookup.customers.map((customer) => (
-          <ErpNeumorphicInteractiveCard
+          <ErpSelectionCard
             key={customer.projectId ?? customer.id}
             type="button"
             onClick={() => loadCustomerProjects(customer)}
             aria-pressed={selectedCustomer?.id === customer.id && selectedCustomer?.projectId === customer.projectId}
-            className={`min-w-0 p-4 text-right ${
-              selectedCustomer?.id === customer.id && selectedCustomer?.projectId === customer.projectId
-                ? "border-[var(--sds-accent)] bg-[var(--sds-accent-soft)]"
-                : "border-[var(--sds-border-default)] dark:border-[var(--sds-border-strong)]"
-            }`}
+            selected={selectedCustomer?.id === customer.id && selectedCustomer?.projectId === customer.projectId}
+            className="min-w-0 p-4 text-right"
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -1146,7 +1178,7 @@ export default function NewLoadingPage() {
                 {numberFa(customer.loadableProjectCount, 0)} پروژه قابل بارگیری
               </ErpBadge>
             </div>
-          </ErpNeumorphicInteractiveCard>
+          </ErpSelectionCard>
         ))}
         {customerLookup.status === "ready" && customerLookup.customers.length === 0 && (
           <ErpEmptyState icon={FaUser} title="مشتری قابل بارگیری پیدا نشد" />
@@ -1169,7 +1201,7 @@ export default function NewLoadingPage() {
       )}
       <div className="flex flex-col gap-2">
         {projects.map((project) => (
-          <ErpNeumorphicInteractiveCard key={project.id} onClick={() => project.sourceKind === "PARTNER_CASE" ? void selectPartnerDelivery(project) : void selectProject(project.id)} disabled={Boolean(selectingProjectId)} aria-pressed={draft?.projectId === project.id} className="p-4 text-right disabled:opacity-60">
+          <ErpSelectionCard key={project.id} onClick={() => project.sourceKind === "PARTNER_CASE" ? void selectPartnerDelivery(project) : void selectProject(project.id)} disabled={Boolean(selectingProjectId)} selected={draft?.projectId === project.id} aria-pressed={draft?.projectId === project.id} className="p-4 text-right disabled:opacity-60">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
@@ -1197,7 +1229,7 @@ export default function NewLoadingPage() {
                 <ErpBadge tone="primary">{selectingProjectId === project.id ? "در حال انتخاب..." : "انتخاب"}</ErpBadge>
               </div>
             </div>
-          </ErpNeumorphicInteractiveCard>
+          </ErpSelectionCard>
         ))}
         {!projects.length && (
           <ErpEmptyState
@@ -1311,7 +1343,7 @@ export default function NewLoadingPage() {
   );
 
   const renderLineQuantityInputs = (line: DraftLine) => (
-    <div className="sds-neumorphic-card mt-3 min-w-0 p-4">
+    <ErpCard className="mt-3 min-w-0 p-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <p className="text-sm font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
@@ -1406,7 +1438,7 @@ export default function NewLoadingPage() {
         مقدار محاسبه‌شده: {numberFa(calculateLineQuantity(line))}{" "}
         {unitLabels[line.source.unit] || "واحد ثبت‌شده"}
       </p>
-    </div>
+    </ErpCard>
   );
 
   const renderDriverLineQuantityInputs = (driver: any, line: DraftLine) => {
@@ -1415,7 +1447,7 @@ export default function NewLoadingPage() {
     const update = (patch: Partial<DraftLine>) =>
       updateDriverLineInput(driver.id, line.key, patch);
     return (
-      <div className="sds-neumorphic-card mt-3 min-w-0 p-4">
+      <ErpCard className="mt-3 min-w-0 p-4">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <p className="text-sm font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
@@ -1498,7 +1530,7 @@ export default function NewLoadingPage() {
         {areaWidthMeters && driverLine.mode === "linear" && (
           <p className="mt-2 text-xs sds-text-secondary">عرض قراردادی {numberFa(Number(areaWidthMeters) * 100)} سانتی‌متر</p>
         )}
-      </div>
+      </ErpCard>
     );
   };
 
@@ -1622,7 +1654,8 @@ export default function NewLoadingPage() {
       <div className="space-y-4">
         <div className="space-y-3">
           <ErpSummaryGrid columns={4} items={[
-            { label: "مشتری", value: selectedCustomer?.customerName || remaining?.project?.customerName || "انتخاب نشده" },
+            ...(partnerDraft ? [{ label: "همکار", value: partnerDraft.partnerName || "نام ثبت نشده" }] : []),
+            { label: partnerDraft ? "مشتری نهایی" : "مشتری", value: selectedCustomer?.customerName || remaining?.project?.customerName || "انتخاب نشده" },
             { label: "پروژه", value: selectedProject?.projectName || selectedProject?.address || "—" },
             { label: "رانندگان", value: selectedDrivers.length ? selectedDrivers.map(driver => [driver.firstName, driver.lastName, driver.vehiclePlate, driver.vehicleType].filter(Boolean).join(" · ")).join("، ") : "انتخاب نشده" },
             { label: "اقلام بار", value: `${numberFa(lines.length, 0)} ردیف` },
@@ -1635,7 +1668,7 @@ export default function NewLoadingPage() {
             <ErpTextarea
               className="min-h-28"
               value={notes}
-              onChange={(event) => setNotes(event.target.value)}
+              onChange={(event) => { markEdited(); setNotes(event.target.value); }}
             />
           </ErpField>
         </div>
@@ -1660,27 +1693,19 @@ export default function NewLoadingPage() {
   if (loading || (partnerDraft && partnerDraft.status !== "DRAFT")) return <ErpLoading />;
 
   return (
-    <LogisticsPage
-      eyebrow="لجستیک"
-      title="بارگیری جدید"
-      backHref="/dashboard/logistics/loadings"
-      actions={[
-        {
-          label: saving ? "در حال ذخیره..." : "ذخیره پیش‌نویس",
-          icon: FaSave,
-          onClick: () => void saveDraft(),
-          disabled: saving || !draft?.id,
-          tone: "neutral",
-        },
-      ]}
-    >
+    <ErpNeumorphicWorkflowLayout appearance="glass" title="بارگیری جدید" backHref="/dashboard/logistics/loadings"
+      context={<ErpButton label={saving ? "در حال ذخیره…" : "ذخیره پیش‌نویس"} icon={FaSave}
+        disabled={saving || !draft?.id} onClick={() => void saveDraft()} variant="outline" />}>
       {renderStepNav()}
+      {unsaved && <ErpInlineState kind="stale" title="تغییرات پیش‌نویس هنوز ذخیره نشده است." />}
       {message && <ErpInlineState kind="success" title={message} />}
-      {error && <ErpInlineState kind="error" title={error} />}
+      {error && <ErpInlineState kind="error" title={error} action={finalizationUncertain && draft?.id
+        ? { label: "بررسی وضعیت بارگیری", href: `/dashboard/logistics/loadings/${encodeURIComponent(draft.id)}` } : undefined} />}
 
       {selectedCustomer && selectedProject && !["customer", "project"].includes(step) && (
         <div className="flex flex-wrap gap-6 text-sm sds-text-secondary">
-          <div>مشتری: <strong className="sds-text-primary">{selectedCustomer.customerName || selectedCustomer.companyName}</strong></div>
+          {partnerDraft && <div>همکار: <strong>{partnerDraft.partnerName || "نام ثبت نشده"}</strong></div>}
+          <div>{partnerDraft ? "مشتری نهایی" : "مشتری"}: <strong className="sds-text-primary">{selectedCustomer.customerName || selectedCustomer.companyName}</strong></div>
           <div>پروژه: <strong className="sds-text-primary">{selectedProject.projectName || selectedProject.address}</strong></div>
           {draft?.loadingNumber && <div>{dispatchCaseReference(draft.loadingNumber)}</div>}
         </div>
@@ -1699,10 +1724,10 @@ export default function NewLoadingPage() {
         counterLabel={`مرحله ${(steps.findIndex(item => item.id === step) + 1).toLocaleString("fa-IR")} از ۶`}
         onPrimary={() => { void (step === "review" ? finalize() : goNext()); }}
         onPrevious={() => { void goBack(); }}
-        primaryDisabled={step === "review" && blockers.length > 0}
+        primaryDisabled={step === "review" && (blockers.length > 0 || finalizationUncertain)}
         previousDisabled={step === "customer" || saving}
         pending={saving}
       />
-    </LogisticsPage>
+    </ErpNeumorphicWorkflowLayout>
   );
 }

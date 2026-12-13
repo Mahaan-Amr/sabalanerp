@@ -1,11 +1,11 @@
 'use client';
-import { ErpInput, ErpSelect, ErpTextarea, ErpSheet, ErpField } from '@/components/erp';
+import { ErpInput, ErpAdaptiveSelect, ErpTextarea, ErpSheet, ErpField } from '@/components/erp';
 import React, { useEffect, useState } from 'react';
 import { FaBoxes, FaCog, FaEdit, FaPlus, FaToggleOff, FaToggleOn, FaTrash, FaWarehouse } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpEmptyState, ErpListPage, ErpLoading, ErpPresentationProvider, ErpQuickFilters } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpEmptyState, ErpListPage, ErpLoading, ErpInlineState, ErpSegmentedControl } from '@/components/erp';
 import { dashboardAPI, inventoryAPI } from '@/lib/api';
-import SuccessModal from '@/components/SuccessModal';
-import ErrorModal from '@/components/ErrorModal';
+import { useSearchParams } from 'next/navigation';
+import { formatInventoryMeasurement, inventoryMeasurementUnits } from '@/features/inventory/master-data/measurement';
 
 interface MasterDataItem {
   id: string;
@@ -16,7 +16,7 @@ interface MasterDataItem {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
-  value?: number;
+  value?: number | string;
   unit?: string;
 }
 
@@ -66,7 +66,7 @@ const measurableFields: FieldConfig[] = [
   { key: 'namePersian', label: 'نام فارسی', type: 'text', required: true },
   { key: 'name', label: 'نام انگلیسی', type: 'text' },
   { key: 'value', label: 'مقدار', type: 'number', required: true },
-  { key: 'unit', label: 'واحد', type: 'select', required: true, options: ['mm', 'cm', 'm'] },
+  { key: 'unit', label: 'واحد', type: 'select', required: true, options: Object.entries(inventoryMeasurementUnits).map(([value, label]) => ({ value, label })) },
   { key: 'description', label: 'توضیحات', type: 'textarea' },
 ];
 
@@ -93,13 +93,13 @@ const sectionActionKey: Record<string, string> = {
 
 const MasterDataManagement: React.FC = () => {
   const [deleteItem, setDeleteItem] = useState<MasterDataItem | null>(null);
-  useEffect(() => {
-    const section = new URLSearchParams(window.location.search).get('section');
-    if (section && createSections().some(item => item.id === section)) setActiveSection(section);
-  }, []);
+  const query = useSearchParams();
+  const requested = query.get('section');
+  const [availabilityAttempt, setAvailabilityAttempt] = useState(0);
+  const [availabilityError, setAvailabilityError] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
-  const [actionAvailability, setActionAvailability] = useState<any>({});
-  const [activeSection, setActiveSection] = useState<string>('cut-types');
+  const [revision, setRevision] = useState(0);
+  const [loadError, setLoadError] = useState(false);
   const [data, setData] = useState<MasterDataItem[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -107,20 +107,21 @@ const MasterDataManagement: React.FC = () => {
   const [editingItem, setEditingItem] = useState<MasterDataItem | null>(null);
   const [formData, setFormData] = useState<Record<string, any>>({});
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
-  const [showSuccessModal, setShowSuccessModal] = useState(false);
-  const [showErrorModal, setShowErrorModal] = useState(false);
-  const [modalMessage, setModalMessage] = useState('');
-  const [modalDetails, setModalDetails] = useState('');
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; title: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [masterDataSections, setMasterDataSections] = useState<MasterDataSection[]>(createSections);
 
+  const activeSection = requested && masterDataSections.some(section => section.id === requested) ? requested : 'cut-types';
   useEffect(() => {
+    let active = true;
+    setInitialLoading(true);
+    setAvailabilityError(false);
     const loadActionAvailability = async () => {
       try {
         const response = await dashboardAPI.getActionAvailability('inventory');
+        if (!active) return;
         if (response.data.success) {
           const actions = response.data.data || {};
-          setActionAvailability(actions);
           setMasterDataSections((prevSections) =>
             prevSections.map((section) => {
               const actionKey = sectionActionKey[section.id];
@@ -133,44 +134,39 @@ const MasterDataManagement: React.FC = () => {
               };
             })
           );
-        }
-      } catch (error) {
-        console.error('Error loading user profile:', error);
+        } else setAvailabilityError(true);
+      } catch {
+        if (active) setAvailabilityError(true);
       } finally {
-        setInitialLoading(false);
+        if (active) setInitialLoading(false);
       }
     };
 
-    loadActionAvailability();
-  }, []);
+    void loadActionAvailability();
+    return () => { active = false; };
+  }, [availabilityAttempt]);
 
+  const currentSection = masterDataSections.find(section => section.id === activeSection);
   useEffect(() => {
-    if (activeSection && Object.keys(actionAvailability).length) {
-      loadSectionData();
-    }
-  }, [activeSection, actionAvailability]);
-
-  const currentSection = masterDataSections.find((section) => section.id === activeSection);
-
-  const loadSectionData = async () => {
-    const section = masterDataSections.find((item) => item.id === activeSection);
-    if (!section || !section.canView) return;
-
+    let active = true;
+    setData([]);
+    setLoadError(false);
+    if (!currentSection?.canView) { setDataLoading(false); return; }
     setDataLoading(true);
-    try {
-      const response = await section.apiMethod({ search: searchTerm });
-      if (response.data.success) {
-        setData(response.data.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading data:', error);
-    } finally {
-      setDataLoading(false);
-    }
-  };
+    currentSection.apiMethod({ search: '' }).then(response => {
+      if (!active) return;
+      if (response.data.success) setData(response.data.data || []);
+      else setLoadError(true);
+    }).catch(() => { if (active) setLoadError(true); })
+      .finally(() => { if (active) setDataLoading(false); });
+    return () => { active = false; };
+  }, [currentSection, revision]);
 
   const handleSectionChange = (sectionId: string) => {
-    setActiveSection(sectionId);
+    const url = new URL(window.location.href);
+    url.searchParams.set('section', sectionId);
+    window.history.replaceState(null, '', url);
+    setFeedback(null);
     setSearchTerm('');
   };
 
@@ -178,6 +174,7 @@ const MasterDataManagement: React.FC = () => {
     setEditingItem(null);
     setFormData({});
     setFormErrors({});
+    setFeedback(null);
     setShowCreateModal(true);
   };
 
@@ -193,6 +190,7 @@ const MasterDataManagement: React.FC = () => {
       ...(item.unit && { unit: item.unit }),
     });
     setFormErrors({});
+    setFeedback(null);
     setShowCreateModal(true);
   };
 
@@ -203,14 +201,11 @@ const MasterDataManagement: React.FC = () => {
     setLoading(true);
     try {
       await section.deleteMethod(item.id);
-      setModalMessage(`وضعیت ${item.namePersian} با موفقیت تغییر کرد.`);
-      setShowSuccessModal(true);
-      loadSectionData();
+      setFeedback({ kind: 'success', title: `وضعیت ${item.namePersian} با موفقیت تغییر کرد.` });
+      setRevision(n => n + 1);
     } catch (error: any) {
       console.error('Error deleting item:', error);
-      setModalMessage('عملیات با خطا مواجه شد.');
-      setModalDetails(error.response?.data?.error || 'لطفا دوباره تلاش کنید.');
-      setShowErrorModal(true);
+      setFeedback({ kind: 'error', title: error.response?.data?.error || 'لطفا دوباره تلاش کنید.' });
     } finally {
       setLoading(false);
     }
@@ -223,20 +218,18 @@ const MasterDataManagement: React.FC = () => {
     setLoading(true);
     try {
       await section.updateMethod(item.id, { isActive: !item.isActive });
-      setModalMessage(`وضعیت ${item.namePersian} با موفقیت تغییر کرد.`);
-      setShowSuccessModal(true);
-      loadSectionData();
+      setFeedback({ kind: 'success', title: `وضعیت ${item.namePersian} با موفقیت تغییر کرد.` });
+      setRevision(n => n + 1);
     } catch (error: any) {
       console.error('Error toggling status:', error);
-      setModalMessage('عملیات با خطا مواجه شد.');
-      setModalDetails(error.response?.data?.error || 'لطفا دوباره تلاش کنید.');
-      setShowErrorModal(true);
+      setFeedback({ kind: 'error', title: error.response?.data?.error || 'لطفا دوباره تلاش کنید.' });
     } finally {
       setLoading(false);
     }
   };
 
   const handleSave = async () => {
+    if (loading || !currentSection || !(editingItem ? currentSection.canEdit : currentSection.canCreate)) return;
     const errors: Record<string, string> = {};
     currentSection?.fields.forEach((field) => {
       if (field.required && !formData[field.key]) {
@@ -253,23 +246,20 @@ const MasterDataManagement: React.FC = () => {
     try {
       if (editingItem) {
         await currentSection?.updateMethod(editingItem.id, formData);
-        setModalMessage(`${editingItem.namePersian} با موفقیت به روزرسانی شد.`);
+        setFeedback({ kind: 'success', title: `${editingItem.namePersian} با موفقیت به روزرسانی شد.` });
       } else {
         await currentSection?.createMethod(formData);
-        setModalMessage('مورد جدید با موفقیت ایجاد شد.');
+        setFeedback({ kind: 'success', title: 'مورد جدید با موفقیت ایجاد شد.' });
       }
 
-      setShowSuccessModal(true);
-      loadSectionData();
+      setRevision(n => n + 1);
       setShowCreateModal(false);
       setFormData({});
       setFormErrors({});
       setEditingItem(null);
     } catch (error: any) {
       console.error('Error saving item:', error);
-      setModalMessage('عملیات با خطا مواجه شد.');
-      setModalDetails(error.response?.data?.error || 'لطفا دوباره تلاش کنید.');
-      setShowErrorModal(true);
+      setFeedback({ kind: 'error', title: error.response?.data?.error || 'لطفا دوباره تلاش کنید.' });
     } finally {
       setLoading(false);
     }
@@ -284,40 +274,39 @@ const MasterDataManagement: React.FC = () => {
     return <ErpLoading />;
   }
 
+  if (availabilityError) return <ErpInlineState kind="error" title="دریافت دسترسی‌های داده‌های پایه ممکن نشد" action={{ label: 'تلاش مجدد', onClick: () => setAvailabilityAttempt(n => n + 1) }} />;
   return (
     <>
-      <ErpPresentationProvider scope="workspace"><div className="sds-neumorphic-scope sds-neumorphic-workflow-scope">
       <ErpListPage
         eyebrow="انبار"
         title="داده‌های پایه"
         backHref="/dashboard/inventory"
-        actions={currentSection?.canCreate ? [{ label: 'ایجاد مورد جدید', onClick: handleCreate, icon: FaPlus, tone: 'primary', variant: 'solid' }] : []}
+        actions={currentSection?.canCreate ? [{ label: 'ایجاد مورد جدید', onClick: handleCreate, opensDialog: true, icon: FaPlus, tone: 'primary', variant: 'solid' }] : []}
         filters={[
           { id: 'search', label: 'جستجو', type: 'search', value: searchTerm, placeholder: 'جستجو بر اساس کد، نام فارسی یا نام انگلیسی...', onChange: setSearchTerm },
         ]}
-        sectionNavigation={<ErpQuickFilters
+        sectionNavigation={<ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
           value={activeSection}
           onChange={handleSectionChange}
-          items={masterDataSections.map((section) => ({
-            id: section.id,
+          options={masterDataSections.map((section) => ({
             label: section.titlePersian,
             value: section.id,
-            tone: section.canView ? 'primary' : 'neutral',
           }))}
         />}
         rows={currentSection?.canView ? filteredData : []}
         rowKey={(item) => item.id}
-        rowActionMode="menu"
-        isLoading={dataLoading}
+        rowActionMode="menu" appearance="glass" density="compact" filterLayout="compact" showFilterLabels
+        isLoading={currentSection?.canView && dataLoading}
         columns={[
           {
             id: 'name',
             header: 'عنوان',
             priority: 'primary',
+            mobilePlacement: 'header',
             cell: (item) => (
               <div>
                 <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{item.namePersian}</p>
-                <p className="mt-1 font-mono text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{item.code}</p>
+                <p className="mt-1 font-mono text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]"><bdi dir="ltr">{item.code}</bdi></p>
               </div>
             ),
           },
@@ -326,46 +315,49 @@ const MasterDataManagement: React.FC = () => {
             id: 'measure',
             header: 'مقدار',
             mobileLabel: 'مقدار',
-            cell: (item) => item.value ? `${item.value.toLocaleString('fa-IR')} ${item.unit || ''}` : '-',
+            cell: (item) => item.value == null ? '-' : (
+              <bdi>{formatInventoryMeasurement(item.value, item.unit)}</bdi>
+            ),
           },
           {
-            id: 'status',
+            id: 'status', mobilePlacement: 'header',
             header: 'وضعیت',
             mobileLabel: 'وضعیت',
             cell: (item) => <ErpBadge tone={item.isActive ? 'success' : 'neutral'}>{item.isActive ? 'فعال' : 'غیرفعال'}</ErpBadge>,
           },
         ]}
         rowActions={(item) => [
-          ...(currentSection?.canEdit ? [{ label: 'ویرایش', onClick: () => handleEdit(item), icon: FaEdit, tone: 'info' as const }] : []),
+          ...(currentSection?.canEdit ? [{ label: 'ویرایش', onClick: () => handleEdit(item), opensDialog: true, icon: FaEdit, tone: 'info' as const }] : []),
           ...(currentSection?.canEdit ? [{ label: item.isActive ? 'غیرفعال کردن' : 'فعال کردن', onClick: () => handleToggleStatus(item), icon: item.isActive ? FaToggleOn : FaToggleOff, disabled: loading, tone: 'neutral' as const }] : []),
           ...(currentSection?.canDelete ? [{ label: 'حذف', onClick: () => setDeleteItem(item), icon: FaTrash, tone: 'danger' as const }] : []),
         ]}
         emptyState={
-          currentSection?.canView ? (
+          loadError ? <ErpInlineState kind="error" title="دریافت داده‌های پایه ممکن نشد" action={{ label: 'تلاش مجدد', onClick: () => setRevision(n => n + 1) }} /> : currentSection?.canView ? (
             <ErpEmptyState
               title={searchTerm ? 'موردی مطابق جستجو پیدا نشد' : 'هنوز موردی ثبت نشده است'}
               description={searchTerm ? 'عبارت جستجو را تغییر دهید.' : 'برای شروع، یک مورد جدید ایجاد کنید.'}
               icon={FaBoxes}
-              action={currentSection?.canCreate && !searchTerm ? { label: 'ایجاد مورد جدید', onClick: handleCreate, icon: FaPlus, tone: 'primary', variant: 'solid' } : undefined}
+              action={currentSection?.canCreate && !searchTerm ? { label: 'ایجاد مورد جدید', onClick: handleCreate, opensDialog: true, icon: FaPlus, tone: 'primary', variant: 'solid' } : undefined}
             />
           ) : (
             <ErpEmptyState title="دسترسی به این بخش ندارید" description="برای مشاهده یا مدیریت این اطلاعات با مدیر سیستم تماس بگیرید." icon={FaWarehouse} />
           )
         }
       >
+        {!showCreateModal && feedback && <ErpInlineState {...feedback} />}
       </ErpListPage>
-      </div></ErpPresentationProvider>
 
-      {currentSection && <ErpSheet open={showCreateModal} onClose={() => { setShowCreateModal(false); setFormData({}); setFormErrors({}); setEditingItem(null); }} presentation="modal" size="wide" pending={loading}
+      {currentSection && <ErpSheet open={showCreateModal} onClose={() => { setShowCreateModal(false); setFormData({}); setFormErrors({}); setEditingItem(null); }} presentation="modal" size="wide" appearance="form" pending={loading}
         title={`${editingItem ? 'ویرایش' : 'افزودن'} ${currentSection.titlePersian}`}
         footer={<div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" variant="outline" disabled={loading} onClick={() => { setShowCreateModal(false); setEditingItem(null); setFormData({}); setFormErrors({}); }} /><ErpButton label={loading ? 'در حال ذخیره…' : editingItem ? 'ذخیره تغییرات' : 'ثبت'} onClick={handleSave} disabled={loading} /></div>}
       >
+        {feedback && <ErpInlineState {...feedback} />}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {currentSection.fields.map((field) => <ErpField key={field.key} label={field.label} required={field.required} error={formErrors[field.key]} className={field.type === 'textarea' ? 'sm:col-span-2' : undefined}>
             {field.type === 'textarea' ? <ErpTextarea id={field.key} value={formData[field.key] || ''} onChange={event => setFormData({ ...formData, [field.key]: event.target.value })} rows={3} />
-            : field.type === 'select' ? <ErpSelect id={field.key} value={formData[field.key] !== undefined ? String(formData[field.key]) : ''} onChange={event => setFormData({ ...formData, [field.key]: field.key === 'isActive' ? event.target.value === 'true' : event.target.value })}>
+            : field.type === 'select' ? <ErpAdaptiveSelect label={field.label} id={field.key} value={formData[field.key] !== undefined ? String(formData[field.key]) : ''} onValueChange={value => setFormData({ ...formData, [field.key]: field.key === 'isActive' ? value === 'true' : value })}>
               <option value="">انتخاب کنید</option>{field.options?.map(option => <option key={typeof option === 'string' ? option : String(option.value)} value={typeof option === 'string' ? option : String(option.value)}>{typeof option === 'string' ? option : option.label}</option>)}
-            </ErpSelect> : <ErpInput id={field.key} type={field.type} value={formData[field.key] || ''} onChange={event => setFormData({ ...formData, [field.key]: event.target.value })} />}
+            </ErpAdaptiveSelect> : <ErpInput id={field.key} type={field.type} value={formData[field.key] || ''} onChange={event => setFormData({ ...formData, [field.key]: event.target.value })} />}
           </ErpField>)}
         </div>
       </ErpSheet>}
@@ -373,8 +365,6 @@ const MasterDataManagement: React.FC = () => {
         footer={<div className="flex flex-wrap gap-3"><ErpButton label="تأیید غیرفعال‌سازی" tone="danger" disabled={loading} onClick={async () => { if (deleteItem) { await handleDelete(deleteItem); setDeleteItem(null); } }} /><ErpButton label="انصراف" variant="outline" disabled={loading} onClick={() => setDeleteItem(null)} /></div>}
       ><p>«{deleteItem?.namePersian}» غیرفعال می‌شود؛ سوابق مرتبط حفظ خواهند شد.</p></ErpSheet>
 
-      <SuccessModal isOpen={showSuccessModal} onClose={() => setShowSuccessModal(false)} title="عملیات موفق" message={modalMessage} buttonText="باشه" autoClose autoCloseDelay={2000} />
-      <ErrorModal isOpen={showErrorModal} onClose={() => setShowErrorModal(false)} title="خطا" message={modalMessage} details={modalDetails} buttonText="باشه" />
     </>
   );
 };

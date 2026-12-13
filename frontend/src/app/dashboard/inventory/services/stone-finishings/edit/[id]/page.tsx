@@ -1,10 +1,10 @@
 'use client';
-import { ErpLoading } from '@/components/erp';
+import { ErpButton, ErpSheet, ErpLoading, ErpInlineState } from '@/components/erp';
 import React, { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { getOperationalErrorMessage } from '@/lib/operationalError';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const EditStoneFinishingPage: React.FC = () => {
   const router = useRouter();
@@ -12,6 +12,9 @@ const EditStoneFinishingPage: React.FC = () => {
   const finishingId = params?.id;
 
   const [loading, setLoading] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
   const [formData, setFormData] = useState({
     code: '',
@@ -27,6 +30,8 @@ const EditStoneFinishingPage: React.FC = () => {
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    setLoadError('');
+    setInitialLoading(true);
     const loadFinishing = async () => {
       if (!finishingId) return;
       try {
@@ -45,18 +50,18 @@ const EditStoneFinishingPage: React.FC = () => {
             isActive: data.isActive
           });
         } else {
-          setErrors({ general: 'فرآوری سنگ یافت نشد' });
+          setLoadError('فرآوری سنگ یافت نشد');
         }
       } catch (error) {
         console.error('Error loading stone finishing:', error);
-        setErrors({ general: 'فرآوری سنگ یافت نشد' });
+        setLoadError('فرآوری سنگ یافت نشد');
       } finally {
         setInitialLoading(false);
       }
     };
 
     loadFinishing();
-  }, [finishingId]);
+  }, [finishingId, loadAttempt]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,13 +106,16 @@ const EditStoneFinishingPage: React.FC = () => {
 
   const handleDelete = async () => {
     if (!finishingId) return;
-    if (!confirm('آیا از حذف این فرآوری سنگ مطمئن هستید؟')) return;
+    if (loading) return;
+    setLoading(true);
     try {
       await servicesAPI.deleteStoneFinishing(finishingId);
       router.push('/dashboard/inventory/services');
     } catch (error) {
-      console.error('Error deleting stone finishing:', error);
-      setErrors({ general: 'فرآوری سنگ یافت نشد' });
+      setErrors({ general: getOperationalErrorMessage(error, { failedAction: 'حذف فرآوری سنگ', nextStep: 'وضعیت قلم و مجوز حذف را بررسی کنید.' }) });
+      setConfirmDelete(false);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -116,10 +124,15 @@ const EditStoneFinishingPage: React.FC = () => {
   };
 
   if (initialLoading) return <ErpLoading />;
+  if (loadError) return <ErpInlineState kind="error" title={loadError} actions={[
+    { label: 'تلاش مجدد', onClick: () => setLoadAttempt(n => n + 1) },
+    { label: 'بازگشت به خدمات', href: '/dashboard/inventory/services' },
+  ]} />;
 
   return (
-    <InventoryMasterDataPage title="ویرایش فرآوری سنگ" description="اطلاعات فرآوری سنگ، قیمت و وضعیت آن را به‌روزرسانی کنید" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
+    <>
+    <InventoryMasterDataForm
+        title="ویرایش فرآوری سنگ"
         kind="stoneFinishing"
         values={formData}
         errors={errors}
@@ -128,9 +141,13 @@ const EditStoneFinishingPage: React.FC = () => {
         onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
         onSubmit={handleSubmit}
         onCancel={handleCancel}
-        deleteAction={{ label: 'حذف فرآوری سنگ', onClick: handleDelete }}
+        deleteAction={{ label: 'حذف فرآوری سنگ', onClick: () => setConfirmDelete(true) }}
       />
-    </InventoryMasterDataPage>
+      <ErpSheet open={confirmDelete} title="تأیید حذف فرآوری سنگ" presentation="modal" pending={loading} onClose={() => setConfirmDelete(false)}
+        footer={<div className="flex gap-3"><ErpButton label="حذف" tone="danger" disabled={loading} onClick={handleDelete} /><ErpButton label="انصراف" variant="outline" disabled={loading} onClick={() => setConfirmDelete(false)} /></div>}>
+        آیا از حذف «{formData.namePersian}» مطمئن هستید؟
+      </ErpSheet>
+    </>
   );
 };
 

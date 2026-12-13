@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from 'react';
+import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { renderGlassChartTooltip } from '@/components/reporting/GlassChartTooltip';
 import { FaDownload, FaSync } from 'react-icons/fa';
 import {
   ErpBadge,
@@ -14,7 +16,7 @@ import {
   ErpPage,
   ErpSection,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect, ErpSelect,
 } from '@/components/erp';
 import { personnelPerformanceAPI } from '@/lib/api';
 import { apiError } from '@/features/hr/hrUi';
@@ -124,7 +126,7 @@ export default function PerformanceInsights() {
   const canCalibration = Boolean(capabilities.VIEW_EVALUATOR_CALIBRATION);
   const canExport = Boolean(capabilities.REQUEST_PERFORMANCE_EXPORT) && surface !== 'calibration' && report && !report.suppressed;
 
-  return <ErpPage
+  return <ErpPage appearance="glass"
     eyebrow="منابع انسانی · عملکرد محرمانه"
     title="تحلیل، رتبه‌بندی و خروجی عملکرد"
     description="گزارش‌ها فقط از نتیجه‌های مصوب و جمعیت مجاز ساخته می‌شوند؛ گروه‌های کوچک به‌صورت خودکار سرکوب می‌شوند."
@@ -142,7 +144,7 @@ export default function PerformanceInsights() {
         <p className="sm:col-span-2 text-sm text-[var(--sds-text-secondary)]">{destinationHandoff.package.reason}</p>
       </ErpCard>
     </ErpSection>}
-    <ErpSegmentedControl value={surface} onChange={changeSurface} options={[
+    <ErpSegmentedControl appearance="toolbar" value={surface} onChange={changeSurface} options={[
       { value: 'aggregate', label: 'تحلیل تجمیعی', disabled: !canAggregate },
       { value: 'ranking', label: 'تحلیل نام‌دار', disabled: !canRanking },
       { value: 'calibration', label: 'کالیبراسیون ارزیاب', disabled: !canCalibration },
@@ -156,7 +158,7 @@ export default function PerformanceInsights() {
 
     {surface === 'calibration' && canCalibration && <ErpSection title="کنترل تشخیصی ارزیاب" description="حداقل ده بخش پذیرفته‌شده از پنج Personnel و دو بازه لازم است.">
       <ErpCard className="grid gap-3 p-4 sm:grid-cols-[1fr_auto] sm:items-end">
-        <ErpField label="ارزیاب"><ErpSelect value={evaluatorPersonnelId} onChange={(event) => setEvaluatorPersonnelId(event.target.value)}><option value="">انتخاب ارزیاب</option>{evaluators.map((evaluator) => <option key={evaluator.id} value={evaluator.id}>{evaluator.firstName} {evaluator.lastName}{evaluator.employeeNumber ? ` · ${evaluator.employeeNumber}` : ''}</option>)}</ErpSelect></ErpField>
+        <ErpField label="ارزیاب"><ErpSearchableSelect aria-label="ارزیاب" value={evaluatorPersonnelId} onChange={(event) => setEvaluatorPersonnelId(event.target.value)}><option value="">انتخاب ارزیاب</option>{evaluators.map((evaluator) => <option key={evaluator.id} value={evaluator.id}>{evaluator.firstName} {evaluator.lastName}{evaluator.employeeNumber ? ` · ${evaluator.employeeNumber}` : ''}</option>)}</ErpSearchableSelect></ErpField>
         <ErpButton label="بررسی کالیبراسیون" onClick={runCalibration} disabled={pending || !evaluatorPersonnelId.trim()} />
       </ErpCard>
       {report && <ErpCard className="mt-3 p-4">{report.sufficient
@@ -167,6 +169,18 @@ export default function PerformanceInsights() {
     {surface !== 'calibration' && (canAggregate || canRanking) && <ErpSection title={surface === 'ranking' ? 'گروه‌های هم‌سطح' : 'توزیع سطح‌های مصوب'}>
       {report?.suppressed && <ErpInlineState kind="permission" title={report.messageFa} />}
       {!report?.suppressed && surface === 'aggregate' && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{(report?.levelDistribution || []).map((row: any) => <ErpCard key={row.levelCode} className="p-4"><ErpBadge tone={performanceLevelTone(row.levelCode)}>{row.labelFa}</ErpBadge><p className="mt-3 text-2xl font-black">{row.count.toLocaleString('fa-IR')}</p><p className="text-xs text-[var(--sds-text-muted)]">{row.percent.toLocaleString('fa-IR')}٪ جمعیت واجد شرایط</p></ErpCard>)}</div>}
+      {surface === 'aggregate' && !report?.suppressed && report?.levelDistribution?.length > 0 && (
+        <div className="sds-report-chart-plot mt-4 h-64 min-w-0" dir="ltr" role="group" aria-label="نمودار تعداد پرسنل در هر سطح مصوب">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={report.levelDistribution} margin={{ top: 8, right: 12, bottom: 8, left: 8 }}>
+              <XAxis dataKey="labelFa" reversed tick={{ fill: 'var(--sds-text-secondary)', fontSize: 12 }} />
+              <YAxis orientation="right" allowDecimals={false} tickFormatter={value => Number(value).toLocaleString('fa-IR')} />
+              <Tooltip content={renderGlassChartTooltip} formatter={value => Number(value).toLocaleString('fa-IR')} />
+              <Bar dataKey="count" name="تعداد پرسنل" fill="var(--sds-accent)" isAnimationActive={false} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
       {surface === 'aggregate' && report?.trend && <ErpCard className="mt-4 p-4"><h3 className="font-bold">روند جمعیت ثابت و قابل‌مقایسه</h3>{report.trend.suppressed
         ? <p className="mt-2 text-sm text-[var(--sds-text-muted)]">برای نمایش روند، جمعیت ثابت کافی در دسترس نیست.</p>
         : <>{report.trend.fixedCohortSuppressed ? <p className="mt-2 text-sm text-[var(--sds-text-muted)]">روند جمعیت ثابت برای حفاظت از گروه‌های کوچک نمایش داده نمی‌شود.</p> : <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-4">{report.trend.periods.map((period: any) => <div key={period.periodKey} className="rounded-xl border border-[var(--sds-border-default)] p-3"><p className="text-sm font-bold">بازه {period.periodKey}</p><div className="mt-2 space-y-1 text-xs text-[var(--sds-text-secondary)]">{period.levelDistribution.map((row: any) => <p key={row.levelCode}>{row.labelFa}: {row.count.toLocaleString('fa-IR')}</p>)}</div></div>)}</div>}<h3 className="mt-4 font-bold">ترکیب جمعیت هر ماه</h3>{report.trend.populationComposition?.suppressed

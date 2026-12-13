@@ -383,7 +383,7 @@ export default function DriverEligibilityWorkspace({ external = false, workspace
         </div>
       )}
 
-      <ErpSegmentedControl
+      <ErpSegmentedControl appearance="toolbar"
         value={section}
         onChange={setSection}
         options={driverEligibilitySections}

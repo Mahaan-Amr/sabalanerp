@@ -63,7 +63,7 @@ export default function CollateralTemplatesPage() {
   };
   if (!rows) return <ErpLoading />;
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="امور مالی · استخدام"
       title="قالب‌های چک‌لیست وثیقه"
       description="هر تغییر یک نسخه جدید و غیرقابل بازنویسی می‌سازد."

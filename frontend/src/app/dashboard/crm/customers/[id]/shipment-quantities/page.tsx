@@ -11,13 +11,13 @@ export default function CustomerShipmentQuantitiesPage() {
   const customerHref = `/dashboard/crm/customers/${customerId}`;
   return (
     <ErpPage
-      appearance={salesContext ? 'glass' : undefined}
+      appearance="glass"
       eyebrow={salesContext ? undefined : "مشتری"}
       title="وضعیت ارسال مشتری"
       description="جمع شناخته‌شده هر واحد با امکان ردیابی تا قرارداد و ردیف مبدأ"
       backHref={salesContext ? salesCustomerHref(customerHref) : customerHref}
     >
-      <ShipmentQuantitySummary customerId={customerId} compact={salesContext} />
+      <ShipmentQuantitySummary customerId={customerId} compact />
     </ErpPage>
   );
 }

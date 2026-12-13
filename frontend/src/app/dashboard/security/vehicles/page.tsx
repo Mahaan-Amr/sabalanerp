@@ -54,6 +54,8 @@ import {
   formatCompanyPlate,
 } from "@/features/dispatch-master-data/companyVehicleEntry";
 
+import { normalizeDigits } from "@/lib/numberFormat";
+
 const labelClass = erpFieldLabelClassName;
 const emptyAdmissionOptions = { internalAssignments: [], externalDrivers: [], externalVehicles: [] };
 
@@ -106,6 +108,13 @@ const emptyInbound = {
     accountOrCardNumber: "",
     ownerName: "",
   },
+};
+
+const driverSourceLabels: Record<string, string> = {
+  INTERNAL: "راننده داخلی",
+  EXTERNAL: "راننده بیرونی",
+  CUSTOMER_PICKUP: "راننده متفرقه",
+  PERSONAL_PICKUP: "خودروی شخصی",
 };
 
 const purposeLabel: Record<string, string> = {
@@ -187,6 +196,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [movements, setMovements] = useState<any[]>([]);
   const [queueTurns, setQueueTurns] = useState<any[]>([]);
   const [queueHistory, setQueueHistory] = useState<any[]>([]);
+  const [queueSearch, setQueueSearch] = useState("");
   const [canonicalQueue, setCanonicalQueue] = useState<any[]>([]);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [authorizedExits, setAuthorizedExits] = useState<AuthorizedExit[]>([]);
@@ -215,7 +225,6 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [customers, setCustomers] = useState<CrmCustomerOption[]>([]);
   const customerSearchRequest = useRef<AbortController>();
   const [customerSearch, setCustomerSearch] = useState("");
-  const [previewUrl, setPreviewUrl] = useState("");
   const [inboundForm, setInboundForm] = useState<any>(emptyInbound);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -503,6 +512,13 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
     }
   };
 
+  const query = normalizeDigits(queueSearch.trim());
+  const visibleTurns = canonicalQueue.filter(turn => {
+    const snapshot = turn.admissionSnapshot;
+    return normalizeDigits([snapshot?.driver?.firstName, snapshot?.driver?.lastName, snapshot?.plate?.plate, snapshot?.driver?.phone]
+      .filter(Boolean).join(" ")).includes(query);
+  });
+
   return (
     <ErpWorkspacePage
       className="guard-workspace"
@@ -534,7 +550,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
             />
           )}
 
-          <ErpSegmentedControl<VehicleSection>
+          <ErpSegmentedControl<VehicleSection> appearance="toolbar" mobileColumns={2}
             value={activeSection}
             onChange={selectSection}
             options={[
@@ -567,7 +583,6 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
           {activeSection === "queue" && (
             <ErpSection
               title="رانندگان حاضر"
-              description="ابتدا راننده را پذیرش کنید؛ سپس فقط اقدام مناسب وضعیت فعلی او نمایش داده می‌شود."
               actions={
                 canEditQueue
                   ? [
@@ -581,14 +596,18 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
               }
             >
               <div className="space-y-4">
-                {!canonicalQueue.length ? (
+                {(canonicalQueue.length > 0 || query) && <ErpField label="جستجو در صف">
+                  <ErpInput type="search" value={queueSearch} onChange={event => setQueueSearch(event.target.value)}
+                    placeholder="نام راننده، شماره تماس یا پلاک" />
+                </ErpField>}
+                {!visibleTurns.length ? (
                   <ErpEmptyState
                     icon={FaClock}
-                    title="مراجعه جاری در صف وجود ندارد"
+                    title={query ? "راننده‌ای مطابق جستجو پیدا نشد" : "مراجعه جاری در صف وجود ندارد"}
                   />
                 ) : (
                   <div className="space-y-3">
-                    {canonicalQueue.map((turn) => {
+                    {visibleTurns.map((turn) => {
                       const snapshot = turn.admissionSnapshot || {};
                       const personal = turn.driverSource === "PERSONAL_PICKUP";
                       const completedPersonalReturn = personal && Boolean(turn.projectReturnReleasedAt);
@@ -599,17 +618,18 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                       const driverName =
                         [snapshot.driver?.firstName, snapshot.driver?.lastName]
                           .filter(Boolean)
-                          .join(" ") || "راننده ثبت‌شده";
+                          .join(" ") || (personal ? "خودروی شخصی" : "راننده ثبت‌شده");
                       return (
                         <ErpCard key={turn.id} className="p-4">
                           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                             <div>
                               <p className="font-semibold sds-text-primary">
                                 {driverName} ·{" "}
-                                {snapshot.plate?.plate || "بدون پلاک"}
+                                <bdi>{snapshot.plate?.plate || "بدون پلاک"}</bdi>
                               </p>
+                              <GuardDriverPhone phone={snapshot.driver?.phone} />
                               <p className="mt-1 text-sm sds-text-muted">
-                                {snapshot.vehicle?.vehicleType || "خودرو"} ·
+                                {driverSourceLabels[turn.driverSource] && `${driverSourceLabels[turn.driverSource]} · `} {snapshot.vehicle?.vehicleType || "خودرو"} ·
                                 پذیرش{" "}
                                 {new Date(turn.admittedAt).toLocaleString(
                                   "fa-IR",
@@ -737,7 +757,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
             presentation="modal"
             pending={saving}
             footer={
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <ErpButton
                   label="انصراف"
                   variant="ghost"
@@ -772,7 +792,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                   <option value="PROJECT_RETURN">مرجوعی پروژه</option>
                 </ErpSearchableSelect>
               </label>
-              <ErpSegmentedControl<AdmissionSource>
+              <ErpSegmentedControl<AdmissionSource> appearance="toolbar" mobileColumns={2}
                 value={admissionSource}
                 onChange={setAdmissionSource}
                 options={[
@@ -877,7 +897,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                 }} />
             </div>}>
             {error && <ErpInlineState kind="error" title={error} />}
-            <p>{projectReturnExit?.driverName} · {projectReturnExit?.plate}</p>
+            <p>{projectReturnExit?.driverName} · <bdi>{projectReturnExit?.plate}</bdi></p>
           </ErpSheet>
           <ErpSheet
             open={Boolean(queueActionTarget)}
@@ -895,7 +915,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
             presentation="modal"
             pending={saving}
             footer={
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <ErpButton
                   label="انصراف"
                   variant="ghost"
@@ -959,9 +979,9 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
             }}
             title="تأیید ابطال پذیرش"
             presentation="modal"
-            dismissible={!saving}
+            pending={saving}
             footer={
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <ErpButton
                   label="انصراف"
                   variant="ghost"
@@ -1018,9 +1038,9 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
             }}
             title="تأیید خروج فیزیکی"
             presentation="modal"
-            dismissible={!saving}
+            pending={saving}
             footer={
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <ErpButton
                   label="انصراف"
                   variant="ghost"
@@ -1108,10 +1128,10 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                           {pair.firstName} {pair.lastName}
                         </p>
                         <p className="mt-1 text-sm sds-text-muted">
-                          {pair.vehicleType} · {pair.vehiclePlate}
+                          {pair.vehicleType} · <bdi>{pair.vehiclePlate}</bdi>
                         </p>
                         <p className="mt-1 text-xs sds-text-muted">
-                          {pair.phone} · {pair.nationalCode}
+                          <bdi dir="ltr">{pair.phone}</bdi> · <bdi dir="ltr">{pair.nationalCode}</bdi>
                         </p>
                       </div>
                       <ErpBadge tone="warning">فقط سابقه</ErpBadge>
@@ -1313,12 +1333,12 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                         <div className="flex flex-wrap items-start justify-between gap-3 [&>*]:min-w-0 [&>*]:max-w-full [&>*]:break-words">
                           <div>
                             <p className="font-semibold sds-text-primary">
-                              بارنامه {authorization.dispatchNumber}
+                              بارنامه <bdi dir="ltr">{authorization.dispatchNumber}</bdi>
                             </p>
                             <p className="mt-1 text-sm sds-text-muted">
                               {snapshot.driver?.firstName}{" "}
                               {snapshot.driver?.lastName} ·{" "}
-                              {authorization.summary?.driverSource === "PERSONAL_PICKUP" ? "سواری" : snapshot.plate?.plate || "بدون پلاک"}
+                              {authorization.summary?.driverSource === "PERSONAL_PICKUP" ? "سواری" : <bdi>{snapshot.plate?.plate || "بدون پلاک"}</bdi>}
                             </p>
                             {authorization.summary?.personalPickup && <div className="mt-2 space-y-1 text-sm sds-text-secondary">
                               <p>مشتری: {authorization.summary.customerName}</p>
@@ -1420,35 +1440,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
               </div>
             </ErpSection>
           )}
-          {previewUrl && (
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label="پیش‌نمایش تصویر"
-              className="fixed inset-0 z-[100] grid place-items-center bg-[var(--sds-surface-overlay)] p-4"
-            >
-              <ErpPressable
-                aria-label="بستن پیش‌نمایش"
-                onClick={() => setPreviewUrl("")}
-                className="absolute inset-0 h-full w-full cursor-default rounded-none bg-transparent"
-              />
-              <div className="relative z-10 max-h-full max-w-5xl">
-                <img
-                  src={previewUrl}
-                  alt="پیش‌نمایش تصویر"
-                  className="max-h-[90vh] max-w-full rounded-xl object-contain"
-                />
-                <ErpPressable
-                  onClick={() => setPreviewUrl("")}
-                  tone="primary"
-                  variant="solid"
-                  className="absolute left-2 top-2 px-3 py-2 font-semibold"
-                >
-                  بستن
-                </ErpPressable>
-              </div>
-            </div>
-          )}
+
         </>
       )}
       {activeSection === "exceptions" && canApproveDispatchConfirmation && (

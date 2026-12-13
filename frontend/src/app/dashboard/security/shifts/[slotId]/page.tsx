@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { FaRedo } from 'react-icons/fa';
-import { ErpBadge, ErpInlineState, ErpSection, ErpSkeleton, ErpWorkspacePage } from '@/components/erp';
+import { ErpBadge, ErpFieldView, ErpInlineState, ErpSection, ErpSkeleton, ErpWorkspacePage } from '@/components/erp';
 import { securityAPI } from '@/lib/api';
 import PersianCalendar from '@/lib/persian-calendar';
 
@@ -58,11 +58,11 @@ export default function SecurityPlannedShiftDetailPage() {
               </div>
               <ErpBadge tone={slot.operationalState === 'MANAGER_REVIEW' ? 'warning' : 'neutral'}>{status}</ErpBadge>
             </div>
-            <dl className="mt-5 grid gap-4 border-t border-[var(--sds-border-subtle)] pt-4 text-sm dark:border-[var(--sds-border-subtle)] sm:grid-cols-3">
-              <div><dt className="text-xs sds-text-muted">بازه برنامه</dt><dd className="mt-1 font-semibold">{dateTime(slot.startsAt)} تا {dateTime(slot.endsAt)}</dd></div>
-              <div><dt className="text-xs sds-text-muted">نیروی برنامه‌ریزی‌شده</dt><dd className="mt-1 font-semibold">{personName(slot.plannedPersonnel)}</dd></div>
-              <div><dt className="text-xs sds-text-muted">جایگزین</dt><dd className="mt-1 font-semibold">{personName(slot.replacementPersonnel)}</dd></div>
-            </dl>
+            <div className="mt-4 grid min-w-0 gap-2 sm:grid-cols-3">
+              <ErpFieldView label="بازه برنامه" value={`${dateTime(slot.startsAt)} تا ${dateTime(slot.endsAt)}`} />
+              <ErpFieldView label="نیروی برنامه‌ریزی‌شده" value={personName(slot.plannedPersonnel)} />
+              <ErpFieldView label="جایگزین" value={personName(slot.replacementPersonnel)} />
+            </div>
           </ErpSection>
 
           {slot.managerReviewRequired && <ErpInlineState kind="stale" title="بازه برنامه پایان یافته اما جلسه شیفت ثبت نشده است؛ تصمیم مدیر در صفحه شیفت‌ها لازم است." />}

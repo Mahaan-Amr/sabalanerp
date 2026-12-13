@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpSection, ErpSelect } from '@/components/erp';
+import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpSection, ErpSearchableSelect } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { ProjectReturnMeasurement, ProjectReturnWidth } from './ProjectReturnMeasurement';
 import { damagedProjectReturnAreaLabel, healthyProjectReturnAreaLabel, projectReturnDetailsText } from './projectReturnAreaFacts';
@@ -112,7 +112,7 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
         </li>)}
       </ul>}
       {configurations.length > 1 && <ErpField label="مشخصات سنگ" required>
-        <ErpSelect value={configurationKey} onChange={event => {
+        <ErpSearchableSelect aria-label="مشخصات سنگ" placeholder="انتخاب مشخصات سنگ" value={configurationKey} onChange={event => {
           setConfigurationKey(event.target.value);
           setManualWidth('');
         }}>
@@ -121,7 +121,7 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
             {[option.productName, option.suggestedWidthMeters && `عرض مادر ${option.suggestedWidthMeters} متر`,
               projectReturnDetailsText(option.productDetails)].filter(Boolean).join(' · ')}
           </option>)}
-        </ErpSelect>
+        </ErpSearchableSelect>
       </ErpField>}
       {item.unit === 'meter' && !loadingWidth && <ProjectReturnWidth recorded={suggestedWidth} manual={manualWidth}
         onChange={setManualWidth} validate={validate} />}

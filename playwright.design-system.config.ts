@@ -26,7 +26,8 @@ export default defineConfig({
   projects: [
     {
       name: 'desktop-chromium',
-      use: { ...devices['Desktop Chrome'], channel: 'chrome' }
+      // On macOS, the installed Chrome can leave updater children holding its stdio open.
+      use: { ...devices['Desktop Chrome'], channel: process.platform === 'darwin' ? undefined : 'chrome' }
     }
   ]
 });

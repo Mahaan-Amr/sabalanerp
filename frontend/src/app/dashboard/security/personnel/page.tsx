@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { FaClock, FaPlus, FaRedo, FaSearch, FaShieldAlt } from 'react-icons/fa';
 import { ErpButton, ErpEmptyState, ErpInlineState, ErpSection, ErpSheet, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
-import { ErpInput, ErpPressable, ErpSelect } from '@/components/erp';
+import { ErpInput, ErpPressable, ErpSearchableSelect, ErpSelect } from '@/components/erp';
 import { securityAPI } from '@/lib/api';
 import { askSecurityAction, notifySecurity } from '@/components/SecurityNoticeHost';
 
@@ -119,15 +119,15 @@ export default function PersonnelPage() {
         </ErpSection>
       </>}
 
-      <ErpSheet open={showAssignForm} onClose={() => setShowAssignForm(false)} title="افزودن نیروی گارد">
+      <ErpSheet presentation="modal" pending={saving} open={showAssignForm} onClose={() => setShowAssignForm(false)} title="افزودن نیروی گارد">
         <form onSubmit={assign} className="space-y-4">
-          <label className="block"><span className="mb-2 block text-sm font-semibold">کاربر</span><ErpSelect value={assignFormData.userId} onChange={(event) => setAssignFormData({ ...assignFormData, userId: event.target.value })} className={inputClass} required><option value="">انتخاب کاربر واجد شرایط</option>{users.map((user) => <option key={user.id} value={user.id}>{user.firstName} {user.lastName} ({user.department?.namePersian || user.role})</option>)}</ErpSelect>{users.length === 0 && <p className="mt-2 text-xs sds-text-muted">کاربر واجد شرایطی برای افزودن وجود ندارد.</p>}</label>
+          <label className="block"><span className="mb-2 block text-sm font-semibold">کاربر</span><ErpSearchableSelect aria-label="کاربر واجد شرایط" value={assignFormData.userId} onChange={(event) => setAssignFormData({ ...assignFormData, userId: event.target.value })} className={inputClass} required><option value="">انتخاب کاربر واجد شرایط</option>{users.map((user) => <option key={user.id} value={user.id}>{user.firstName} {user.lastName} ({user.department?.namePersian || user.role})</option>)}</ErpSearchableSelect>{users.length === 0 && <p className="mt-2 text-xs sds-text-muted">کاربر واجد شرایطی برای افزودن وجود ندارد.</p>}</label>
           <label className="block"><span className="mb-2 block text-sm font-semibold">سمت</span><ErpInput value={assignFormData.position} onChange={(event) => setAssignFormData({ ...assignFormData, position: event.target.value })} className={inputClass} required /></label>
           <label className="block"><span className="mb-2 block text-sm font-semibold">شیفت</span><ErpSelect value={assignFormData.shiftId} onChange={(event) => setAssignFormData({ ...assignFormData, shiftId: event.target.value })} className={inputClass} required><option value="">انتخاب شیفت</option>{shifts.map((shift) => <option key={shift.id} value={shift.id}>{shift.namePersian} ({formatTime(shift.startTime)} تا {formatTime(shift.endTime)})</option>)}</ErpSelect></label>
-          <div className="flex justify-end gap-2 pt-2"><ErpButton label="انصراف" onClick={() => setShowAssignForm(false)} tone="neutral" variant="ghost" /><ErpPressable type="submit" disabled={saving || !assignFormData.userId || !assignFormData.shiftId} className="min-h-11 rounded-xl bg-[var(--sds-accent)] px-4 text-sm font-bold text-[var(--sds-on-accent)] disabled:opacity-50">{saving ? 'در حال ثبت…' : 'ثبت نیرو'}</ErpPressable></div>
+          <div className="flex justify-end gap-2 pt-2"><ErpButton label="انصراف" disabled={saving} onClick={() => setShowAssignForm(false)} tone="neutral" variant="ghost" /><ErpPressable type="submit" disabled={saving || !assignFormData.userId || !assignFormData.shiftId} className="min-h-11 rounded-xl bg-[var(--sds-accent)] px-4 text-sm font-bold text-[var(--sds-on-accent)] disabled:opacity-50">{saving ? 'در حال ثبت…' : 'ثبت نیرو'}</ErpPressable></div>
         </form>
       </ErpSheet>
-      {detailPerson && <ErpSheet open onClose={() => setDetailPerson(null)} title={`${detailPerson.user.firstName} ${detailPerson.user.lastName}`}>
+      {detailPerson && <ErpSheet presentation="modal" open onClose={() => setDetailPerson(null)} title={`${detailPerson.user.firstName} ${detailPerson.user.lastName}`}>
         <div className="space-y-6">
           <section><h3 className="font-bold">پروفایل</h3><dl className="mt-3 grid grid-cols-2 gap-3 text-sm"><div><dt className="text-xs sds-text-muted">حساب</dt><dd className="mt-1 font-semibold">@{detailPerson.user.username}</dd></div><div><dt className="text-xs sds-text-muted">بخش</dt><dd className="mt-1 font-semibold">{detailPerson.user.department?.namePersian || '—'}</dd></div><div className="col-span-2"><dt className="text-xs sds-text-muted">ایمیل</dt><dd className="mt-1 break-all font-semibold">{detailPerson.user.email || '—'}</dd></div></dl></section>
           <section className="border-t border-[var(--sds-border-subtle)] pt-5 dark:border-[var(--sds-border-subtle)]"><h3 className="font-bold">تخصیص عملیاتی</h3><p className="mt-3 text-sm">{detailPerson.position} · {detailPerson.shift.namePersian} · {formatTime(detailPerson.shift.startTime)} تا {formatTime(detailPerson.shift.endTime)}</p><ErpStatus label={detailPerson.isActive ? 'دسترسی عملیاتی فعال' : 'دسترسی عملیاتی غیرفعال'} tone={detailPerson.isActive ? 'success' : 'neutral'} /></section>

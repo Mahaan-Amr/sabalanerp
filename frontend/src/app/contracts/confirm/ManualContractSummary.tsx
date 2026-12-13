@@ -2,7 +2,7 @@ import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresen
 import React from 'react';
 import type { CustomerContractOutput } from '@sabalanerp/partner-sales-contracts';
 import { formatPartnerMoney, formatPartnerMoneyTotal, subtractPartnerDecimal, multiplyPartnerDecimal, partnerPaymentMethodCopy, partnerProductTypeCopy } from '@/features/partner-sales/presentation';
-import { ErpNeumorphicCard, ErpNeumorphicDisclosure } from '@/components/erp';
+import { ErpCard, ErpDisclosure, ErpFieldView } from '@/components/erp';
 import { formatDisplayNumber, formatPriceWithRial, toFiniteNumber } from '@/lib/numberFormat';
 import PersianCalendar from '@/lib/persian-calendar';
 import { getContractProductNonServiceSubtotal } from '@/features/contract-creation/utils/contractProductPricing';
@@ -18,6 +18,7 @@ type PublicContract = {
   contract: {
     commercialFlowVersion?: number;
     contractNumber: string;
+    titlePersian?: string;
     createdAt?: string;
     contractData: any;
     totalAmount: number | string | null;
@@ -158,38 +159,48 @@ export function buildPartnerManualContractSummary(output: CustomerContractOutput
 }
 
 const Field = ({ label, children }: { label: string; children: React.ReactNode }) => (
-  <div className="flex justify-between gap-4 text-sm"><span className="text-secondary">{label}:</span><span className="font-medium text-primary text-left">{children}</span></div>
+  <ErpFieldView appearance="row" label={label} value={children} />
 );
 const Table = ({ headings, rows }: { headings: string[]; rows: React.ReactNode[][] }) => (
-  <div role="region" aria-label={headings.join('، ')} tabIndex={rows.length ? 0 : undefined}
-    className="overflow-x-auto px-4 pb-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--sds-focus-ring)]">
-    {rows.length === 0 ? <p className="text-sm text-muted">—</p> : <table className="w-full min-w-[680px] text-sm">
-      <thead><tr className="border-b border-[var(--sds-border-default)] text-secondary">{headings.map(heading => <th key={heading} className="py-2 text-right">{heading}</th>)}</tr></thead>
-      <tbody>{rows.map((cells, index) => <tr key={index} className="border-b border-[var(--sds-border-subtle)]">{cells.map((cell, cellIndex) => <td key={cellIndex} className="py-2 pl-3 text-secondary">{cell}</td>)}</tr>)}</tbody>
-    </table>}
-  </div>
+  rows.length === 0 ? <p className="sds-text-muted text-sm">—</p> : <>
+    <div className="space-y-3 md:hidden">
+      {rows.map((cells, index) => <ErpCard key={index} className="p-3">
+        {cells.map((cell, column) => <Field key={headings[column]} label={headings[column]}>{cell}</Field>)}
+      </ErpCard>)}
+    </div>
+    <div role="region" aria-label={headings.join('، ')} tabIndex={0} className="hidden overflow-x-auto md:block">
+      <table className="w-full text-start text-sm">
+        <thead><tr>{headings.map(heading => <th scope="col" key={heading} className="sds-text-secondary p-2 text-start">{heading}</th>)}</tr></thead>
+        <tbody>{rows.map((cells, index) => <tr key={index} className="border-t border-[var(--sds-border-subtle)]">
+          {cells.map((cell, column) => <td key={column} className="p-2">{cell}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </>
 );
 
-export default function ManualContractSummary({ data, customerOutput }: { data?: PublicContract; customerOutput?: CustomerContractOutput }) {
+export default function ManualContractSummary({ data, customerOutput, decision }: { data?: PublicContract; customerOutput?: CustomerContractOutput; decision?: "PENDING" | "REJECTED" | "APPROVED" }) {
   if (!data && !customerOutput) return null;
   const summary = customerOutput ? buildPartnerManualContractSummary(customerOutput) : buildManualContractSummary(data!);
   const { contract, snapshot, money } = summary;
   const customerName = [contract.customer.firstName, contract.customer.lastName].filter(Boolean).join(' ') || contract.customer.companyName || 'مشتری';
   return <div className="space-y-3" dir="rtl">
-    <ErpNeumorphicCard className="p-5 sm:p-6">
+    <ErpCard className="p-5 sm:p-6">
       <h2 className="mb-5 text-2xl font-bold text-primary">خلاصه قرارداد</h2>
       <div className="grid gap-4 md:grid-cols-2">
         <div className="space-y-4">
-          <ErpNeumorphicCard className="space-y-2 p-4"><h3 className="mb-3 font-semibold text-secondary">اطلاعات قرارداد</h3>
+          <ErpCard className="space-y-2 p-4"><h3 className="mb-3 font-semibold text-secondary">اطلاعات قرارداد</h3>
+            {data?.contract.titlePersian && <Field label="عنوان">{data.contract.titlePersian}</Field>}
+            {customerOutput && <Field label="نسخه">{customerOutput.revision.toLocaleString("fa-IR")}</Field>}
             <Field label="شماره قرارداد">{contract.contractNumber}</Field>
             <Field label="تاریخ قرارداد">{date(snapshot.contractDate || contract.createdAt)}</Field>
             <Field label="وضعیت">{customerOutput ? status(customerOutput.status) : contractLifecycleLabel({ status: data!.contractStatus, commercialFlowVersion: data!.commercialFlowVersion ?? data!.contract.commercialFlowVersion })}</Field>
-          </ErpNeumorphicCard>
-          <ErpNeumorphicCard className="space-y-2 p-4"><h3 className="mb-3 font-semibold text-secondary">اطلاعات مشتری</h3>
+          </ErpCard>
+          <ErpCard className="space-y-2 p-4"><h3 className="mb-3 font-semibold text-secondary">اطلاعات مشتری</h3>
             <Field label="نام">{customerName}</Field><Field label="شماره موبایل تایید">{value(contract.customer.phoneNumber)}</Field>
-          </ErpNeumorphicCard>
+          </ErpCard>
         </div>
-        <div className="space-y-4"><ErpNeumorphicCard className="space-y-2 p-4"><h3 className="mb-3 font-semibold text-secondary">جمع‌بندی مالی</h3>
+        <div className="space-y-4"><ErpCard className="space-y-2 p-4"><h3 className="mb-3 font-semibold text-secondary">جمع‌بندی مالی</h3>
           <Field label={customerOutput ? 'مبلغ پیش از تعدیل' : 'جمع محصولات'}>{money(summary.productsTotal)}</Field>
           {!customerOutput && <Field label="جمع خدمات">{money(summary.servicesTotal)}</Field>}
           {toFiniteNumber(snapshot.discount?.amount) > 0 && <Field label="تخفیف">{money(snapshot.discount.amount)}</Field>}
@@ -199,12 +210,12 @@ export default function ManualContractSummary({ data, customerOutput }: { data?:
           <div className="border-t border-[var(--sds-border-default)] pt-2"><Field label="مبلغ نهایی قرارداد">{customerOutput
             ? formatPartnerMoneyTotal(customerOutput.totals.payable, customerOutput.totals.currency, 'IRT') : money(summary.grandTotal)}</Field></div>
           <Field label={customerOutput ? 'مبلغ خارج از برنامه پرداخت' : 'مانده پرداخت'}>{money(summary.remaining)}</Field>
-        </ErpNeumorphicCard>
-          <ErpNeumorphicCard className="p-4"><Field label="وضعیت تایید مشتری">{status(customerOutput?.confirmation === 'VERIFIED' ? 'VERIFIED' : data?.status ?? 'PENDING')}</Field></ErpNeumorphicCard>
+        </ErpCard>
+          <ErpCard className="p-4"><Field label="وضعیت تایید مشتری">{decision === 'REJECTED' ? 'رد شده' : status(decision === 'APPROVED' || customerOutput?.confirmation === 'VERIFIED' ? 'VERIFIED' : data?.status ?? 'PENDING')}</Field></ErpCard>
         </div>
       </div>
-    </ErpNeumorphicCard>
-    {customerOutput && <ErpNeumorphicCard className="space-y-2 p-4">
+    </ErpCard>
+    {customerOutput && <ErpCard className="space-y-2 p-4">
       <h3 className="font-semibold text-secondary">فروشنده و پروژه</h3>
       <Field label="فروشنده">{customerOutput.seller.displayName}</Field>
       <Field label="تلفن فروشنده">{customerOutput.seller.phone}</Field>
@@ -212,27 +223,27 @@ export default function ManualContractSummary({ data, customerOutput }: { data?:
       {customerOutput.project && <><Field label="پروژه">{customerOutput.project.title}</Field>
         <Field label="نشانی پروژه">{customerOutput.project.address ?? '—'}</Field></>}
       <p className="text-sm text-secondary">{customerOutput.legalText}</p>
-    </ErpNeumorphicCard>}
-    <ErpNeumorphicDisclosure open><summary className="cursor-pointer px-4 py-3 font-semibold text-primary">محصولات قرارداد ({summary.productRows.length})</summary>
+    </ErpCard>}
+    <ErpDisclosure className="sds-disclosure-motion" density="compact" expanded title={<> محصولات قرارداد ({summary.productRows.length})</>}>
       <Table headings={['کد', 'نام', 'نوع', 'ابعاد', 'تعداد', 'متراژ', 'نرخ', 'مبلغ کل']} rows={summary.productRows.map((row: any) => [row.code, row.name, row.type, row.dimensions, formatDisplayNumber(row.quantity), row.area === undefined ? '—' : formatDisplayNumber(row.area), money(row.unitPrice), money(row.total)])} />
-    </ErpNeumorphicDisclosure>
-    <ErpNeumorphicDisclosure><summary className="cursor-pointer px-4 py-3 font-semibold text-primary">خدمات و عملیات وابسته ({summary.dependentServices.length})</summary>
+    </ErpDisclosure>
+    <ErpDisclosure className="sds-disclosure-motion" density="compact" title={<> خدمات و عملیات وابسته ({summary.dependentServices.length})</>}>
       <Table headings={['محصول', 'دسته', 'شرح', 'مقدار', 'نرخ', 'هزینه']} rows={summary.dependentServices.map(row => [row.product, row.category, row.name, row.amount, row.rate, money(row.cost)])} />
-    </ErpNeumorphicDisclosure>
-    <ErpNeumorphicDisclosure open><summary className="cursor-pointer px-4 py-3 font-semibold text-primary">خدمات مستقل ({summary.independentServices.length})</summary>
+    </ErpDisclosure>
+    <ErpDisclosure className="sds-disclosure-motion" density="compact" expanded title={<> خدمات مستقل ({summary.independentServices.length})</>}>
       <Table headings={['دسته', 'شرح', 'مقدار', 'نرخ', 'هزینه']} rows={summary.independentServices.map((row: any) => [row.category, row.name, row.amount, row.rate, money(row.cost)])} />
-    </ErpNeumorphicDisclosure>
-    <ErpNeumorphicDisclosure><summary className="cursor-pointer px-4 py-3 font-semibold text-primary">برنامه تحویل ({summary.deliveries.length})</summary>
+    </ErpDisclosure>
+    <ErpDisclosure className="sds-disclosure-motion" density="compact" title={<> برنامه تحویل ({summary.deliveries.length})</>}>
       <div className="space-y-3 px-4 pb-4">{summary.deliveries.length === 0 ? <p className="text-sm text-muted">—</p> : summary.deliveries.map((delivery: any) =>
-        <ErpNeumorphicCard key={delivery.id} className="space-y-2 p-4"><div className="grid gap-2 sm:grid-cols-2">
+        <ErpCard key={delivery.id} className="space-y-2 p-4"><div className="grid gap-2 sm:grid-cols-2">
           <Field label="تاریخ">{delivery.deliveryDate}</Field><Field label="آدرس">{delivery.deliveryAddress}</Field>
           <Field label="مدیر پروژه">{delivery.projectManagerName}</Field><Field label="تحویل‌گیرنده">{delivery.receiverName}</Field>
         </div><Field label="توضیحات">{delivery.notes}</Field>
           <div className="text-sm text-secondary">اقلام: {delivery.products.length > 0 ? delivery.products.join('، ') : '—'}</div>
-        </ErpNeumorphicCard>)}</div>
-    </ErpNeumorphicDisclosure>
-    <ErpNeumorphicDisclosure><summary className="cursor-pointer px-4 py-3 font-semibold text-primary">برنامه پرداخت ({summary.payments.length})</summary>
+        </ErpCard>)}</div>
+    </ErpDisclosure>
+    <ErpDisclosure className="sds-disclosure-motion" density="compact" title={<> برنامه پرداخت ({summary.payments.length})</>}>
       <Table headings={['روش', 'مبلغ', 'تاریخ پرداخت', 'تاریخ تحویل چک', 'شماره چک', 'صاحب چک', 'وضعیت']} rows={summary.payments.map(row => [row.methodLabel, money(row.amount), date(row.paymentDate), date(row.handoverDate), value(row.checkNumber), value(row.checkOwnerName), paymentStatus(row.status)])} />
-    </ErpNeumorphicDisclosure>
+    </ErpDisclosure>
   </div>;
 }

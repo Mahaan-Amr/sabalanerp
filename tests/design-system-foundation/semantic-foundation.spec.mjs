@@ -422,7 +422,7 @@ test('shared feedback, catalog sync, and Accounting actions compose the canonica
 
 test('Guard and Product Selection both cross the shared interface seam', () => {
   assert.match(guardSource, /from '@\/components\/erp'/);
-  assert.match(guardSource, /<ErpWorkspacePage/);
+  assert.match(guardSource, /<ErpWorkspaceLanding fill/);
   assert.match(productSelectionSource, /from '@\/components\/erp'/);
   assert.match(productSelectionSource, /className="sds-workspace /);
   assert.match(productSelectionSource, /<ErpInlineState kind="error"/);
@@ -699,7 +699,7 @@ test('every Guard route consumes the shared semantic interface', () => {
   for (const [path, source] of guardPageSources) {
     assert.doesNotMatch(source, hardcodedPalette, `${path} must use semantic meanings`);
     assert.doesNotMatch(source, rawControl, `${path} must consume canonical controls`);
-    assert.match(source, /ErpWorkspacePage/, `${path} must use the shared workspace frame`);
+    assert.match(source, path === 'page.tsx' ? /ErpWorkspaceLanding/ : /ErpWorkspacePage/, `${path} must use the shared workspace frame`);
   }
 });
 

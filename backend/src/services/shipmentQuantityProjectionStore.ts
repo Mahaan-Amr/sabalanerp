@@ -506,30 +506,47 @@ async function readCommercialOptimizerMeters(tx: Prisma.TransactionClient, contr
   };
 }
 
-export const readShipmentQuantityProjection = async (
+type ShipmentReadOptions = {
+  cutoff?: string;
+  mode?: 'OPERATIONAL_AS_OF' | 'AUDIT_KNOWN_AT';
+  excludedApprovedPricingVersionId?: string;
+};
+
+const readShipmentQuantityFacts = async (
   prisma: Prisma.TransactionClient,
-  scope: Scope,
-  options: {
-    cutoff?: string;
-    mode?: 'OPERATIONAL_AS_OF' | 'AUDIT_KNOWN_AT';
-    excludedApprovedPricingVersionId?: string;
-  } = {},
-): Promise<ShipmentQuantityProjection> => {
-  if (!scope.contractId && !scope.customerId) throw new Error('A contract or customer scope is required');
+  scope: Scope & { reportContractIds?: string[] },
+  options: ShipmentReadOptions,
+) => {
+  const report = scope.reportContractIds !== undefined;
+  if (!scope.contractId && !scope.customerId && !report) throw new Error('A contract or customer scope is required');
   const contracts = await prisma.salesContract.findMany({
     where: {
       ...(scope.contractId ? { id: scope.contractId } : {}),
+      ...(report ? { id: { in: scope.reportContractIds } } : {}),
       ...(scope.customerId ? { customerId: scope.customerId } : {}),
     },
-    include: {
-      items: { orderBy: { createdAt: 'asc' } },
+    select: {
+      id: true, contractNumber: true, contractData: true, partnerKind: true, partnerCaseId: true,
+      commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true,
+      customerAcceptanceRevision: true, status: true, isInactive: true, firstFinancialRecordAt: true,
+      commercialExpiresAt: true, dispatchExpiryExempt: true, signedAt: true, createdAt: true, updatedAt: true,
+      items: { orderBy: { createdAt: 'asc' }, select: {
+        id: true, productId: true, productRowId: true, productType: true, quantity: true, retiredAt: true, retirementEvidence: true,
+      } },
       logisticsLoadingLines: {
         where: { loading: { status: 'FINALIZED' } },
-        include: { loading: { include: { securityVehicleMovements: true } }, corrections: true },
+        select: {
+          id: true, sourceContractItemId: true, quantity: true, unit: true,
+          loading: { select: { finalizedAt: true, updatedAt: true, securityVehicleMovements: {
+            select: { direction: true, status: true, occurredAt: true },
+          } } },
+          corrections: { select: { id: true, deltaQuantity: true, createdAt: true } },
+        },
       },
     },
   });
-  if (contracts.length === 0) return projectShipmentQuantities([], options);
+  if (contracts.length === 0) return { projection: projectShipmentQuantities([], options),
+    evidence: [] as ShipmentQuantityEvidence[], approvedContracts: new Set<string>() };
 
   const contractIds = contracts.map((contract) => contract.id);
   const [approvals, persisted, previous, approvedPricingVersions] = await Promise.all([
@@ -604,13 +621,13 @@ export const readShipmentQuantityProjection = async (
     });
   }
   const explicitContractRows = new Set(persisted.filter((item) => item.kind === 'CONTRACTED_SET').map((item) => item.contractItemId));
-  if (!options.cutoff && !options.mode && contracts.some(contract => !approvedAt.has(contract.id) && isCommerciallyFinal(contract))) {
-    const continuity = await readAccountingDispatchContinuity(prisma);
-    if (continuity.activatedAt) {
+  if ((report || (!options.cutoff && !options.mode)) && contracts.some(contract => !approvedAt.has(contract.id) && isCommerciallyFinal(contract))) {
+    const activatedAt = report ? null : (await readAccountingDispatchContinuity(prisma)).activatedAt;
+    if (report || activatedAt) {
       for (const contract of contracts) {
         if (approvedAt.has(contract.id) || contract.partnerKind || contract.partnerCaseId || !isCommerciallyFinal(contract) ||
-            commercialDeadlinePassed(contract)) continue;
-        const at = new Date(Math.max(continuity.activatedAt.getTime(), contract.signedAt?.getTime() ?? contract.createdAt.getTime())).toISOString();
+            (!report && commercialDeadlinePassed(contract))) continue;
+        const at = new Date(Math.max(activatedAt?.getTime() ?? 0, contract.signedAt?.getTime() ?? contract.createdAt.getTime())).toISOString();
         const unsealedItems = contract.items.filter(item =>
           !item.retiredAt && !explicitContractRows.has(item.id) && !approvedPricingContractItems.has(item.id));
         const optimizerItems = new Set(unsealedItems.filter(item => item.productType === 'longitudinal' && item.quantity.isZero() &&
@@ -744,11 +761,18 @@ export const readShipmentQuantityProjection = async (
       productName: String(snapshot.name || snapshot.stoneName || snapshot.productName || '').trim() || null,
     });
   });
-  return {
+  return { evidence, approvedContracts: new Set(approvedAt.keys()), projection: {
     ...result,
     rows: result.rows.map((row) => ({ ...row, ...presentation.get(row.contractItemId) })),
-  };
+  } };
 };
+
+export const readShipmentQuantityProjection = async (prisma: Prisma.TransactionClient, scope: Scope,
+  options: ShipmentReadOptions = {}): Promise<ShipmentQuantityProjection> =>
+  (await readShipmentQuantityFacts(prisma, scope, options)).projection;
+
+export const readLogisticsReportContractQuantities = (prisma: Prisma.TransactionClient, contractIds: string[], cutoff: string) =>
+  readShipmentQuantityFacts(prisma, { reportContractIds: contractIds }, { cutoff });
 
 export const rebuildShipmentQuantityProjection = async (prisma: PrismaClient, scope: Scope) => {
   await captureFinanciallyApprovedContractQuantityVersions(prisma, scope);

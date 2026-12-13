@@ -111,6 +111,7 @@ test('resending a fallback OTP uses the current confirmation phone', async () =>
   const session = {
     id: 'session', status: 'ACTIVE', driverSource: 'INTERNAL', driverId: 'driver',
     method: 'INTERNAL_FALLBACK', expiresAt: new Date('2026-10-01T11:00:00Z'),
+    continuityRevision: null,
     waybillIntegrityHash: 'waybill-hash', waybill: { number: 42, status: 'ISSUED', integrityHash: 'waybill-hash' },
   };
   const sent: string[] = [];

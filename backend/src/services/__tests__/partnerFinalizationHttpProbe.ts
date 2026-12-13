@@ -394,6 +394,14 @@ async function main() {
         reasonDetail: 'خروج فیزیکی آزمایشی پرونده همکار',
       }, logisticsSession.token, `${expected.caseId}-physical-exit`);
       assert.equal(exited.status, 201, JSON.stringify(exited.body));
+      const details = await request(`/loadings/${loadingId}`);
+      assert.equal(details.status, 200);
+      const allocation = details.body.data.detail.drivers.find((driver: { allocation: { id: string } }) =>
+        driver.allocation.id === revisionId)?.allocation;
+      assert.ok(allocation);
+      assert.equal(allocation.exitedAt, exited.body.data.occurredAt);
+      assert.ok(allocation.waybillNumbers.includes(String(issued.body.data.waybill.number)));
+      assert.equal(allocation.lines[0].productRowId, revision.lines[0].productRowId);
       const physicalEvidence = await prisma.shipmentQuantityEvidence.findMany({ where: {
         kind: 'PHYSICAL_EXIT', metadata: { path: ['physicalExitId'], equals: exited.body.data.id },
       } });

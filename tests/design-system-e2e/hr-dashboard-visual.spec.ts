@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import {
   assertMinimumTargetSize,
@@ -8,11 +6,6 @@ import {
   assertVisibleFocus,
   setTheme,
 } from './support/design-system';
-
-const screenshotDirectory = path.resolve(
-  __dirname,
-  '../../.scratch/hr-dashboard-design-system/screenshots',
-);
 
 const login = async (page: Page) => {
   await page.goto('/login');
@@ -38,7 +31,9 @@ test('HR opens the shared fullscreen menu and a transparent workspace dismiss la
   await page.getByRole('button', { name: 'بازکردن منوی اصلی' }).click();
   const sidebar = page.getByRole('dialog', { name: 'منابع انسانی' });
   await expect.poll(() => sidebar.boundingBox()).toEqual({ x: 0, y: 0, width: 900, height: 900 });
-  await expect(page.locator('[data-dashboard-content]')).toHaveCSS('filter', /blur\(/);
+  const content = page.locator('[data-dashboard-content]');
+  await expect(content).toHaveAttribute('inert', '');
+  await expect(content).toHaveCSS('filter', 'none');
 
   await sidebar.getByRole('button', { name: 'تغییر فضای کاری' }).click();
   const workspaceBackdrop = 'button[aria-label="بستن فهرست فضاهای کاری"]';
@@ -55,7 +50,7 @@ test('HR opens the shared fullscreen menu and a transparent workspace dismiss la
   await expect(page.locator('[data-dashboard-sidebar]')).toBeHidden();
 });
 
-test('HR landing preserves real data and produces the approved responsive theme artifacts', async ({ page }) => {
+test('HR landing preserves real data and produces the approved responsive theme artifacts', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const runtimeErrors: string[] = [];
   page.on('console', (message) => {
@@ -66,7 +61,6 @@ test('HR landing preserves real data and produces the approved responsive theme 
   });
   page.on('pageerror', (error) => runtimeErrors.push(error.message));
 
-  fs.mkdirSync(screenshotDirectory, { recursive: true });
   await page.setViewportSize({ width: 1920, height: 1080 });
   await login(page);
   runtimeErrors.length = 0;
@@ -89,11 +83,11 @@ test('HR landing preserves real data and produces the approved responsive theme 
   await page.goto('/dashboard/hr', { waitUntil: 'domcontentloaded' });
 
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await page.screenshot({ path: path.join(screenshotDirectory, 'desktop-dark-1920x1080.png') });
+  await page.screenshot({ path: testInfo.outputPath('desktop-dark-1920x1080.png') });
 
   await page.getByRole('button', { name: 'فعال‌کردن حالت روشن' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await page.screenshot({ path: path.join(screenshotDirectory, 'desktop-light-1920x1080.png') });
+  await page.screenshot({ path: testInfo.outputPath('desktop-light-1920x1080.png') });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('button', { name: 'بازکردن منوی اصلی' })).toBeVisible();
@@ -107,7 +101,7 @@ test('HR landing preserves real data and produces the approved responsive theme 
   await expect(page.getByRole('navigation', { name: 'ناوبری منابع انسانی' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: path.join(screenshotDirectory, 'mobile-light-390x844.png') });
+  await page.screenshot({ path: testInfo.outputPath('mobile-light-390x844.png') });
 
   await page.getByRole('button', { name: 'بازکردن منوی اصلی' }).click();
   const mobileSidebar = page.locator('[data-dashboard-sidebar]');
@@ -117,12 +111,12 @@ test('HR landing preserves real data and produces the approved responsive theme 
   await mobileSidebar.getByRole('button', { name: 'بستن منوی اصلی' }).click();
   await expect(mobileSidebar).toBeHidden();
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: path.join(screenshotDirectory, 'mobile-dark-390x844.png') });
+  await page.screenshot({ path: testInfo.outputPath('mobile-dark-390x844.png') });
 
   expect(runtimeErrors).toEqual([]);
 });
 
-test('limited HR landing is minimal, neumorphic, and shows only effective feature links', async ({ page }, testInfo) => {
+test('limited HR landing is compact, and shows only effective feature links', async ({ page }, testInfo) => {
   await login(page);
   await page.route('**/api/dashboard/profile', async (route) => {
     const response = await route.fetch();
@@ -160,7 +154,7 @@ test('limited HR landing is minimal, neumorphic, and shows only effective featur
   await expect(page.getByText('پرسنل ثبت‌شده')).toHaveCount(0);
   expect(dashboardRequests).toBe(0);
 
-  const cards = availableSections.locator('.sds-neumorphic-card.sds-neumorphic-interactive');
+  const cards = availableSections.getByRole('link');
   await expect(cards).toHaveCount(3);
   await assertMinimumTargetSize(cards);
   await assertVisibleFocus(cards.first());
@@ -170,7 +164,7 @@ test('limited HR landing is minimal, neumorphic, and shows only effective featur
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);
     await page.screenshot({ path: testInfo.outputPath(`limited-desktop-${theme}.png`), fullPage: true });
-    expect(await cards.first().evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe('none');
+    await expect(page.locator('[data-erp-material="glass"]').first()).toBeVisible();
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -184,6 +178,22 @@ test('limited HR landing is minimal, neumorphic, and shows only effective featur
   await assertMinimumTargetSize(cards);
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);
-    await page.locator('main.sds-workspace').screenshot({ path: testInfo.outputPath(`limited-mobile-${theme}.png`) });
+    await page.locator('.sds-landing-fill').screenshot({ path: testInfo.outputPath(`limited-mobile-${theme}.png`) });
   }
+});
+
+test('HR account with no workspace or feature grant sees the empty landing', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/dashboard/profile', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data = { ...body.data, role: 'USER', permissions: { workspaces: [], features: [] } };
+    await route.fulfill({ response, json: body });
+  });
+  let dashboardReads = 0;
+  await page.route('**/api/hr/dashboard', route => { dashboardReads++; return route.continue(); });
+  await page.goto('/dashboard/hr');
+  await expect(page.getByText('برای مشاهده یک بخش، مدیر سامانه باید مجوز پایه همان بخش را ثبت کند.')).toBeVisible();
+  await expect(page.locator('.sds-landing-fill a')).toHaveCount(0);
+  expect(dashboardReads).toBe(0);
 });

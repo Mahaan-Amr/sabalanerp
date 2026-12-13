@@ -62,7 +62,7 @@ assert.deepEqual(
 );
 assert.deepEqual(
   buildSecurityQuickAccess(true).map((item) => item.id),
-  ['attendance', 'shift-report', 'vehicles', 'exceptions', 'shifts', 'reports', 'personnel'],
+  ['attendance', 'shift-report', 'vehicles', 'exceptions', 'shifts', 'reports', 'personnel-report-history', 'personnel'],
 );
 assert.equal(buildSecurityQuickAccess(true)[3].title, 'استثناها و مأموریت‌ها');
 

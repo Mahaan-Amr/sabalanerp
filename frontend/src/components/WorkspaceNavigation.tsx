@@ -837,6 +837,10 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
               },
             ],
           },
+          {
+            name: "Returns", namePersian: "مرجوعی‌ها", href: "/dashboard/logistics/returns",
+            icon: FaTruck, show: true,
+          },
         ];
 
       default:

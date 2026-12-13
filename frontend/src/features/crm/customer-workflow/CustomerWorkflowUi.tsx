@@ -90,7 +90,7 @@ export function CustomerWorkflowPage({
   return (
     <Presentation>
     <ErpPage title={title} description={description} backHref={appearance === 'glass' && !showGlassBack ? undefined : backHref} headerDetails={headerDetails}
-      actions={actions} appearance={appearance}>
+      actions={actions} appearance={scope === 'workspace' ? 'glass' : appearance}>
       {feedback && <CustomerWorkflowFeedback feedback={feedback} />}
       <div className={appearance === 'glass' || scope === 'workspace' ? "mx-auto w-full max-w-[850px] space-y-5" : "space-y-5"}>
         {progress && <CustomerWorkflowProgress {...progress} />}

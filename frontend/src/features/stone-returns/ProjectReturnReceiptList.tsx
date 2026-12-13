@@ -30,13 +30,13 @@ export function ProjectReturnReceiptList() {
     return () => { current = false; };
   }, [after, retry]);
 
-  return <ErpListPage title="پرونده‌های مرجوعی پروژه" backHref="/dashboard/logistics/returns"
+  return <ErpListPage appearance="glass" density="compact" title="پرونده‌های مرجوعی پروژه" backHref="/dashboard/logistics/returns"
     rows={items} rowKey={row => row.id}
     columns={[
       { id: 'customer', header: 'مشتری', mobileLabel: 'مشتری', priority: 'primary', cell: row => row.customerName },
       { id: 'projects', header: 'پروژه', mobileLabel: 'پروژه', cell: row => row.version.projects.map(project => project.projectName).join('، ') || '—' },
       { id: 'products', header: 'محصول', mobileLabel: 'محصول', cell: row => row.version.items.map(item => item.productName).join('، ') },
-      { id: 'status', header: 'وضعیت', mobileLabel: 'وضعیت', cell: row => <ErpStatus {...projectReturnReceiptStatus(row)} /> },
+      { id: 'status', mobilePlacement: 'header', header: 'وضعیت', mobileLabel: 'وضعیت', cell: row => <ErpStatus {...projectReturnReceiptStatus(row)} /> },
       { id: 'date', header: 'زمان ثبت', mobileLabel: 'زمان ثبت', cell: row => new Date(row.createdAt).toLocaleString('fa-IR') },
     ]}
     rowActionMode="menu"

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { loginAsAdmin } from './support/design-system';
+import { assertNoHorizontalOverflow, loginAsAdmin, setTheme, setViewportAndZoom } from './support/design-system';
 
-test('Logistics records multiple project products with direct and line-based quantities at 390px', async ({ page }) => {
+test('Logistics records multiple project products with direct and line-based quantities at 390px', async ({ page }, testInfo) => {
   const visit = {
     id: 'return-506', driverSource: 'PERSONAL_PICKUP', status: 'WAITING_AT_GATE', projectReturnStatus: 'AWAITING_RECEIPT',
     driverName: 'راننده آزمون', vehicleType: 'سواری', plate: '12 ب 345 ایران 67', admittedAt: '2026-11-25T08:00:00.000Z',
@@ -11,7 +11,7 @@ test('Logistics records multiple project products with direct and line-based qua
   const direct = { productId: 'product-506', configurationKey: 'a'.repeat(64), unit: 'squareMeter', healthyQuantity: '35', damagedQuantity: '5' };
   const linear = { productId: 'product-507', configurationKey: 'b'.repeat(64), unit: 'meter', healthyQuantity: '13.5', damagedCalculation: linearCalculation, effectiveWidthMeters: '0.4' };
   const receipt = {
-    operationStatus: 'ACTIVE', canManage: true, operational: null, versions: [], operations: [],
+    operationStatus: 'ACTIVE', canManage: true, operational: { canEdit: true, canRequestRework: true }, versions: [], operations: [],
     id: 'case-506', customerId: 'customer-506', customerName: 'مشتری آزمون', createdAt: visit.admittedAt,
     visit: { ...visit, projectReturnStatus: 'RECEIVED' },
     version: {
@@ -22,6 +22,21 @@ test('Logistics records multiple project products with direct and line-based qua
         { ...linear, id: 'item-507', productName: 'سنگ طولی', productCode: 'LINEAR-507', damagedQuantity: '3.8', healthyAreaSquareMeters: '5.4', damagedAreaSquareMeters: '1.52' },
       ],
     },
+  };
+  const reviewReturnModal = async (name: string, label?: string) => {
+    if (label) await page.getByRole('button', { name: label, exact: true }).click();
+    const modal = page.getByRole('dialog', { name, exact: true });
+    await expect(modal).toHaveAttribute('data-erp-sheet-appearance', 'form');
+    for (const width of [1440, 390]) {
+      await setViewportAndZoom(page, { width, height: 844 });
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(page, theme);
+        await assertNoHorizontalOverflow(page);
+        await modal.screenshot({ path: testInfo.outputPath(`${name}-${width}-${theme}.png`) });
+      }
+    }
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
   };
   let persisted = false;
   await page.route(/\/api\/logistics\/project-return-visits(?:[/?]|$)/, route => route.fulfill({
@@ -42,7 +57,7 @@ test('Logistics records multiple project products with direct and line-based qua
       return route.fulfill({ status: 201, json: { success: true, data: receipt } });
     }
     if (url.pathname.endsWith('/customers')) return route.fulfill({
-      json: { success: true, data: [{ id: receipt.customerId, label: receipt.customerName }] },
+      json: { success: true, data: [{ id: receipt.customerId, label: receipt.customerName }, { id: 'alternate-customer', label: 'مشتری دیگر' }] },
     });
     if (url.pathname.endsWith('/projects')) return route.fulfill({
       json: { success: true, data: projects.map(({ projectId, projectName }) => ({ id: projectId, label: projectName })) },
@@ -52,7 +67,10 @@ test('Logistics records multiple project products with direct and line-based qua
       expect(url.searchParams.getAll('projectId')).toEqual(['project-506', 'project-507']);
       const entries = receipt.version.items.map(({ productId, productName, productCode, unit, configurationKey }) => ({ productId, productName, productCode, unit, configurationKey }));
       return route.fulfill({ json: { success: true,
-        data: entries.filter(item => item.productName.includes(url.searchParams.get('search') || '')),
+        data: entries.filter(item => {
+          const search = url.searchParams.get('search') || '';
+          return item.productName.includes(search) || item.productCode.includes(search);
+        }),
       } });
     }
     if (url.pathname.endsWith('/case-506')) {
@@ -66,7 +84,7 @@ test('Logistics records multiple project products with direct and line-based qua
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/logistics/returns');
   await page.getByRole('link', { name: 'ثبت دریافت', exact: true }).click();
-  await expect(page.getByText('مرحله ۱ از ۳', { exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: /مرحلهٔ ۱ از ۳، مشتری و پروژه/ })).toBeVisible();
   await expect(page.getByRole('combobox', { name: /راننده و خودرو/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'مرحله قبل', exact: true })).toHaveCount(0);
   await page.getByRole('combobox', { name: 'انتخاب مشتری', exact: true }).click();
@@ -101,6 +119,12 @@ test('Logistics records multiple project products with direct and line-based qua
   await length.getByRole('textbox', { name: 'تعداد · ردیف 2' }).fill('۲');
   await expect(length.getByRole('textbox', { name: /اضافه|کسر/ })).toHaveCount(0);
   await expect(length.getByText('۱٫۵۲ مترمربع', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'مرحله قبل', exact: true }).click();
+  await reviewReturnModal('حذف پروژه', 'حذف پروژه سپید');
+  await page.getByRole('combobox', { name: 'انتخاب مشتری', exact: true }).click();
+  await page.getByRole('option', { name: 'مشتری دیگر', exact: true }).click();
+  await reviewReturnModal('تغییر مشتری');
+  await page.getByRole('button', { name: 'مرحله بعد', exact: true }).click();
   await page.getByRole('button', { name: 'مرحله بعد', exact: true }).click();
   await expect(page.getByText('پروژه سپید، پروژه دوم', { exact: true })).toBeVisible();
   await expect(page.getByText(/^۳٫۸.*متر طول/)).toBeVisible();
@@ -116,6 +140,8 @@ test('Logistics records multiple project products with direct and line-based qua
   await expect(page.getByText(/^۳٫۸.*متر طول/)).toBeVisible();
   await expect(page.getByText('۵٫۴ مترمربع', { exact: true })).toBeVisible();
   await expect(page.getByText('۱٫۵۲ مترمربع', { exact: true })).toBeVisible();
+  await reviewReturnModal('لغو پروندهٔ مرجوعی', 'لغو پرونده');
+  await reviewReturnModal('درخواست بررسی حسابداری', 'درخواست بررسی حسابداری');
   await page.route('**/api/accounting/project-returns/case-506', route => route.fulfill({
     json: { success: true, data: {
       receipt, allocationStatus: 'RECEIVED', correctionBlocks: [], draft: null, prior: null, canAllocate: false,

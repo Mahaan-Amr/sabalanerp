@@ -4,7 +4,7 @@ import { ErpInlineState } from "@/components/erp";
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { FaCheckCircle, FaExclamationTriangle, FaPlay, FaSync } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpCard, ErpLoading, ErpPage, ErpSection, ErpSheet } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpLoading, ErpMetricGrid, ErpPage, ErpSection, ErpSheet } from '@/components/erp';
 import { apiError } from '@/features/hr/hrUi';
 import {
   migrationAttentionFlagLabel,
@@ -78,7 +78,7 @@ export default function HrMigrationPage() {
   const previewBlockers = Number(dryRun?.totals.actionableConflicts || 0) + Number(dryRun?.totals.blockingFailures || 0);
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · تطبیق داده"
       title="آمادگی Cutover منابع انسانی"
       description="هر ردیف یک وضعیت اصلی صادقانه و پرچم‌های مستقل دارد؛ فقط پرچم‌های باز مرز Cutover را می‌بندند."
@@ -105,11 +105,11 @@ export default function HrMigrationPage() {
         </div>
       </ErpCard>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <MetricLink label="همه ردیف‌ها" value={summary?.total || 0} href={reconciliationFilterHref({}, returnPath)} />
-        <MetricLink label="مسدودکننده Cutover" value={summary?.blockers || 0} href={reconciliationFilterHref({ cutoverBlocker: true }, returnPath)} tone="warning" />
-        <MetricLink label="بدون مانع" value={summary?.clearForCutover || 0} href={reconciliationFilterHref({ cutoverBlocker: false }, returnPath)} tone="success" />
-      </div>
+      <ErpMetricGrid density="compact" items={[
+        { label: 'همه ردیف‌ها', value: (summary?.total || 0).toLocaleString('fa-IR'), href: reconciliationFilterHref({}, returnPath) },
+        { label: 'مسدودکننده Cutover', value: (summary?.blockers || 0).toLocaleString('fa-IR'), href: reconciliationFilterHref({ cutoverBlocker: true }, returnPath), tone: 'warning' },
+        { label: 'بدون مانع', value: (summary?.clearForCutover || 0).toLocaleString('fa-IR'), href: reconciliationFilterHref({ cutoverBlocker: false }, returnPath), tone: 'success' },
+      ]} />
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <ErpSection title="وضعیت‌های اصلی" description="جمع این وضعیت‌ها دقیقاً با کل ردیف‌ها برابر است.">
@@ -140,7 +140,7 @@ export default function HrMigrationPage() {
         </ErpSection>
       )}
 
-      <ErpSheet open={confirmOpen} onClose={() => { if (!pending) setConfirmOpen(false); }} title="اجرای تطبیق کنترل‌شده" presentation="modal" dismissible={!pending}>
+      <ErpSheet open={confirmOpen} onClose={() => { if (!pending) setConfirmOpen(false); }} title="اجرای تطبیق کنترل‌شده" presentation="modal" pending={pending}>
         <ErpCard className="p-5">
           <p className="text-sm leading-7 text-[var(--sds-text-secondary)]">این اجرا قابل‌تکرار است، واقعیت تاریخی تازه‌ای نمی‌سازد و تصمیم‌های ثبت‌شده بازبین را حفظ می‌کند. ردیف دارای ابهام هویتی از عملیات خودکار خودش کنار گذاشته می‌شود و اجرای سایر ردیف‌ها ادامه دارد.</p>
           <div className="mt-5 flex flex-wrap gap-3">
@@ -151,10 +151,6 @@ export default function HrMigrationPage() {
       </ErpSheet>
     </ErpPage>
   );
-}
-
-function MetricLink({ label, value, href, tone = 'neutral' }: { label: string; value: number; href: string; tone?: 'neutral' | 'success' | 'warning' }) {
-  return <Link href={href} className="group rounded-[var(--sds-radius-card)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)]"><ErpCard tone={tone} interactive className="h-full p-4"><p className="text-sm text-[var(--sds-text-secondary)]">{label}</p><p className="mt-2 text-2xl font-black">{value.toLocaleString('fa-IR')}</p></ErpCard></Link>;
 }
 
 function FilterRow({ label, count, href, danger = false }: { label: string; count: number; href: string; danger?: boolean }) {

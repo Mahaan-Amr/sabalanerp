@@ -7,6 +7,7 @@ import { getEffectiveUserAccess } from './effectiveAccessService';
 import { readPartnerRouteAuthority } from './partnerSales/authorization/centralAuthority';
 import { PERFORMANCE_ACTION_PERMISSION_CODES } from './hrActionPermissionCatalog';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
+import { canReadLogisticsReport, logisticsReportAccessMessage } from './logisticsReportAccess';
 
 type Rule = { pattern: RegExp; workspace: string; features: string[]; level?: 'view' | 'edit' | 'admin'; narrow?: boolean;
   partnerPurposes?: readonly string[]; partnerProfileStates?: readonly string[] };
@@ -88,6 +89,10 @@ export const resolveWorkspaceRouteAvailability = async (
   input: { userId: string; role: string; path: string },
   scopedResolver = readPartnerRouteAuthority,
 ) => {
+  if (/^\/dashboard\/logistics\/reports(?:\/|\?|$)/.test(input.path)) {
+    const allowed = await canReadLogisticsReport(prisma, { id: input.userId, role: input.role });
+    return { allowed, reason: allowed ? null : logisticsReportAccessMessage };
+  }
   if (hasManagerialLoadingAuthority(input.role) &&
       /^\/dashboard\/(?:accounting\/dispatch|logistics\/loadings)(?:\/|\?|$)/.test(input.path)) {
     return { allowed: true, reason: null };

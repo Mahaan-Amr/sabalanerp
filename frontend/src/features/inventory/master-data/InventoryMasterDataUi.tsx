@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPage, ErpSection, ErpSelect, ErpTextarea, type ErpAction } from '@/components/erp';
+import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpSheet, ErpAdaptiveSelect, ErpTextarea } from '@/components/erp';
 import CatalogImagePicker from '@/components/CatalogImagePicker';
 import { servicesAPI } from '@/lib/api';
 import {ModelDraftRecovery} from '@/components/ModelDraftRecovery';
@@ -22,28 +22,6 @@ export type InventoryMasterDataValues = {
   images: string[];
   isActive: boolean;
 };
-
-export function InventoryMasterDataPage({
-  title,
-  description,
-  backHref,
-  actions,
-  error,
-  children,
-}: React.PropsWithChildren<{
-  title: React.ReactNode;
-  description?: React.ReactNode;
-  backHref: string;
-  actions?: ErpAction[];
-  error?: React.ReactNode;
-}>) {
-  return (
-    <ErpPage title={title} description={description} backHref={backHref} actions={actions}>
-      {error && <ErpInlineState kind="error" title={error} />}
-      <ErpSection className="mx-auto w-full max-w-3xl">{children}</ErpSection>
-    </ErpPage>
-  );
-}
 
 type InventoryMasterDataConfiguration = {
   entity: string;
@@ -70,6 +48,7 @@ const configurations: Record<InventoryMasterDataKind, InventoryMasterDataConfigu
 };
 
 export function InventoryMasterDataForm({
+  title,
   kind,
   values,
   errors,
@@ -82,6 +61,7 @@ export function InventoryMasterDataForm({
   draftScope,
   submissionUncertain=false,
 }: {
+  title?: string;
   kind: InventoryMasterDataKind;
   values: InventoryMasterDataValues;
   errors: Record<string, string>;
@@ -112,8 +92,13 @@ export function InventoryMasterDataForm({
   const price = copy.price;
   const priceValue = price?.key === 'pricePerSquareMeter' ? values.pricePerSquareMeter : values.pricePerMeter;
   const priceError = price ? errors[price.key] || (price.legacyError ? errors[price.legacyError] : undefined) : undefined;
-  return (
-    <form onSubmit={onSubmit} className="space-y-6" data-inventory-master-data-kind={kind}>
+  const busy = pending || submissionUncertain || uploadsPending > 0;
+  const form = (
+    <form onSubmit={event => {
+      if (busy) event.preventDefault();
+      else onSubmit(event);
+    }} className="space-y-6" data-inventory-master-data-kind={kind}>
+      {errors.general && <ErpInlineState kind="error" title={errors.general} />}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <ErpField label={copy.code} error={errors.code} required>
         <ErpInput id={`${kind}-code`} value={values.code} onChange={(event) => onChange({ code: event.target.value })} placeholder="کد یکتا" />
@@ -139,10 +124,10 @@ export function InventoryMasterDataForm({
       )}
       {copy.calculationBase && (
         <ErpField label="مبنای محاسبه">
-          <ErpSelect id={`${kind}-calculation-base`} value={values.calculationBase || 'length'} onChange={(event) => onChange({ calculationBase: event.target.value as 'length' | 'squareMeters' })}>
+          <ErpAdaptiveSelect label="مبنای محاسبه" id={`${kind}-calculation-base`} value={values.calculationBase || 'length'} onValueChange={value => onChange({ calculationBase: value as 'length' | 'squareMeters' })}>
             <option value="length">طول (متر)</option>
             <option value="squareMeters">مساحت (متر مربع)</option>
-          </ErpSelect>
+          </ErpAdaptiveSelect>
         </ErpField>
       )}
       {supportsMinimum && (
@@ -160,9 +145,10 @@ export function InventoryMasterDataForm({
       <CatalogImagePicker images={values.images} onChange={(images) => onChange({ images })}
         onUploadPendingChange={value=>setUploadsPending(count=>Math.max(0,count+(value?1:-1)))}/>
       <ErpCheckbox label="فعال" checked={values.isActive} onChange={(event) => onChange({ isActive: event.target.checked })} />
-      <InventoryMasterDataActions pending={pending||submissionUncertain||uploadsPending>0} submitLabel={submitLabel} onCancel={onCancel} deleteAction={deleteAction} />
+      <InventoryMasterDataActions pending={busy} submitLabel={submitLabel} onCancel={onCancel} deleteAction={deleteAction} />
     </form>
   );
+  return title ? <ErpSheet open title={title} onClose={onCancel} pending={busy} presentation="modal" size="wide" appearance="form">{form}</ErpSheet> : form;
 }
 
 function InventoryMasterDataDraftControls({kind,values,onChange,scope,pending,submissionUncertain}:{

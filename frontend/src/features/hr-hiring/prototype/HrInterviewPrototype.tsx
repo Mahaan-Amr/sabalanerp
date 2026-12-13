@@ -1810,7 +1810,7 @@ export default function HrInterviewPrototype() {
 
   return (
     <div dir="rtl" className="pb-24">
-      <ErpPage
+      <ErpPage appearance="glass"
         eyebrow="نمونه آزمایشی · اطلاعات ذخیره نمی‌شود"
         title="مصاحبه اولیه HR و بررسی‌های مدیریت"
         description={`طرح ${variant}: ${variantNames[variant]} · متقاضی نمونه: مریم رضایی · کارشناس فروش`}

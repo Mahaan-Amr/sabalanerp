@@ -15,7 +15,7 @@ import {
   FaUsers,
   FaWarehouse,
 } from "react-icons/fa";
-import { ErpBadge, ErpDropdownOptics, ErpInput, ErpPressable } from '@/components/erp';
+import { ErpBadge, ErpDropdownOptics, ErpInput, ErpPressable, ErpSelectionCard } from '@/components/erp';
 import { useErpGlassDropdowns } from '@/components/erp/ErpPresentation';
 import { dropdownSearchThreshold, normalizeDropdownSearch } from '@/components/erp/dropdownSearch';
 import {
@@ -136,35 +136,39 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
   ) => {
     const Icon = workspace.icon;
     const active = currentWorkspace === workspace.id;
+    const Choice = layout === "card" ? ErpSelectionCard : ErpPressable;
     return (
-      <ErpPressable
+      <Choice
+        {...(layout === "card" ? { selected: active } : {})}
         key={workspace.id ?? "main"}
         type="button"
         aria-pressed={active}
         tone={active ? "primary" : "neutral"}
-        variant={active ? "soft" : "ghost"}
+        variant={active ? "soft" : layout === "card" ? "outline" : "ghost"}
         onClick={() => selectWorkspace(workspace.id)}
         className={
           layout === "card"
-            ? "sds-neumorphic-card sds-neumorphic-interactive inline-flex min-h-24 w-full flex-nowrap items-center justify-start p-4 text-right"
+            ? "inline-flex min-h-16 w-full flex-nowrap items-center justify-start p-4 text-right"
             : "inline-flex w-full flex-nowrap items-center justify-start gap-3 px-3 py-2 text-right"
         }
       >
-        <span className="sds-tone-primary sds-tone-surface inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--sds-radius-control)]">
-          <Icon className="h-5 w-5" aria-hidden="true" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <strong className="sds-text-primary block truncate text-sm">
-            {workspace.namePersian}
-          </strong>
-          {!compact && (
-            <span className="sds-text-muted mt-1 block truncate text-xs">
-              {workspace.description}
-            </span>
-          )}
-        </span>
-        {workspace.id && permissionBadge(workspace.id)}
-      </ErpPressable>
+        <>
+          <span className="sds-tone-primary sds-tone-surface inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--sds-radius-control)]">
+            <Icon className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <strong className="sds-text-primary block truncate text-sm">
+              {workspace.namePersian}
+            </strong>
+            {!compact && (
+              <span className="sds-text-muted mt-1 block truncate text-xs">
+                {workspace.description}
+              </span>
+            )}
+          </span>
+          {workspace.id && permissionBadge(workspace.id)}
+        </>
+      </Choice>
     );
   };
 
@@ -227,7 +231,7 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
             aria-label="بستن فهرست فضاهای کاری"
             data-workspace-switcher-backdrop
             tabIndex={inFooter ? -1 : undefined}
-            onClick={() => setIsOpen(false)}
+            onClick={() => { setIsOpen(false); triggerRef.current?.focus(); }}
             className="fixed inset-0 z-10 min-h-0 rounded-none bg-transparent p-0 hover:!bg-transparent"
           />
           <div

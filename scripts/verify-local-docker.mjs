@@ -66,15 +66,25 @@ async function expectPage(url, expectedText, label) {
   console.log(`✓ ${label}`);
 }
 
-console.log('Building and starting the production-like local Docker stack...');
-const startupStatus = startStandardLocal(compose, ['--build', '-d', '--wait']);
-if (startupStatus !== 0) process.exit(startupStatus);
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length === 1 && args[0] !== '--running')) {
+  throw new Error('Usage: npm run docker:verify -- [--running]');
+}
+if (args[0] === '--running') {
+  console.log('Verifying the running sabalanerp-local Docker stack...');
+  runDocker([...compose, 'ps']);
+} else {
+  console.log('Building and starting the production-like local Docker stack...');
+  const startupStatus = startStandardLocal(compose, ['--build', '-d', '--wait']);
+  if (startupStatus !== 0) process.exit(startupStatus);
+}
 
+const backendUrl = publishedUrl('backend', 5000);
 const frontendUrl = publishedUrl('frontend', 3000);
 const inquiryUrl = publishedUrl('inquiry', 3001);
 
 await expectJson(
-  'http://127.0.0.1:5000/api/health',
+  `${backendUrl}/api/health`,
   (body) => body.status === 'OK' && body.database === 'OK',
   'backend and database health',
 );

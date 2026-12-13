@@ -364,6 +364,19 @@ _Avoid_: using a cached value to authorize loading, presenting an uncertain row 
 The evidence condition attached to each Shipment Quantity Reconciliation: `CURRENT`, `STALE`, `LEGACY_UNRECONCILED`, or `EVIDENCE_CONFLICT`. Non-current rows retain their last verified truth when available and block new loading authorization; aggregates label known subtotals and affected-row counts instead of claiming completeness.
 _Avoid_: converting missing or conflicting evidence to zero, presenting a partial subtotal as complete, or allowing stale projection cache to authorize a reservation
 
+**گزارش‌های لجستیک**:
+نمای مدیریتی مقدار ارسال‌شده و تعهد ارسال‌نشده به تفکیک قرارداد، نوع سنگ و شمارهٔ محصول، با جمع مستقل برای هر واحد. در فروش همکار، تعهد فیزیکی سبلان یک‌بار به پروندهٔ فروش همکار نسبت داده می‌شود و گزارش با مشخصات همکار، مشتری نهایی و پروژه قابل جست‌وجو است.
+دسترسی به این گزارش مختص مدیریت مجموعه و ادمین است.
+_Avoid_: گزارش بارگیری عملیاتی، یکی‌گرفتن دسترسی مدیریت مجموعه با دسترسی مدیر لجستیک، یا نمایش تعهد سنگ به‌عنوان طلب مالی
+
+**تعهد ارسال‌نشده**:
+ماندهٔ مثبت تعهد جاری هر قلم سنگ یک قرارداد تجاری قطعی پس از کسر مقدار ارسال‌شدهٔ همان قلم بر مبنای خروج واقعی و اصلاحات قطعی. تعهد قرارداد قطعی در انتظار تأیید مالی در مانده می‌آید؛ قرارداد لغوشده فقط سابقهٔ ارسال دارد.
+_Avoid_: ماندهٔ قابل بارگیری، کسر بارگیری نهایی‌شده به‌عنوان ارسال، تهاتر ارسال مازاد با ماندهٔ قلم یا قرارداد دیگر، یا واردکردن پیش‌نویس به جمع تعهد جاری
+
+**تفکیک تعهد ارسال‌نشده**:
+«بارگیری نهایی‌شده، بدون خروج» بخش رزروشدهٔ تعهد ارسال‌نشده است که هنوز خروج واقعی ندارد. «بدون بارگیری نهایی» بخش باقیماندهٔ همان تعهد است و اقلام دارای بارگیری پیش‌نویس را هم دربرمی‌گیرد.
+_Avoid_: تعبیر بارگیری نهایی‌شده به‌عنوان مجوز خروج یا تحویل به مشتری
+
 **Displayed Monetary Amount**:
 A monetary value presented to a user in Sabalan ERP, including interactive screens, print/PDF output, and Excel exports. Contract product unit prices and row amounts retain their commercial precision; the final payable Contract total follows Contract Monetary Rounding. Other monetary presentation uses the nearest whole unit of its stated currency, and display formatting alone never changes a commercial obligation.
 _Avoid_: rounding Contract product rows to reconstruct a payable total, changing commercial obligations through display formatting alone, or allowing different user-facing outputs to disagree about the same payable amount

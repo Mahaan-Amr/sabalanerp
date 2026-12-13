@@ -7,9 +7,9 @@ test('Applicant personal information adopts the opt-in visual system without cha
   await page.getByRole('button', { name: 'تأیید و ورود' }).click();
 
   await expect(page.getByRole('heading', { name: 'جایگاه آزمایشی کارشناس حسابداری' })).toBeVisible();
-  await expect(page.locator('main.sds-neumorphic-applicant-shell')).toHaveCount(1);
+  await expect(page.locator('main[data-erp-material=glass]')).toHaveCount(1);
   await expect(
-    page.locator('section.sds-neumorphic-applicant-card').filter({
+    page.locator('.sds-card').filter({
       has: page.getByRole('heading', { name: 'مشخصات فردی', exact: true }),
     }),
   ).toHaveCount(1);

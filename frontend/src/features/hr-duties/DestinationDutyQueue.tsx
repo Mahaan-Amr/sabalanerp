@@ -149,7 +149,7 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
     { id: 'available', label: 'قابل دریافت', value: summary.available.toLocaleString('fa-IR'), icon: FaUserCheck, tone: 'success' },
     ...(summary.canManageTriage ? [{ id: 'triage', label: 'بدون مسئول', value: summary.triage.toLocaleString('fa-IR'), icon: FaUserShield, tone: 'purple' as const }] : []),
   ] : [];
-  const glassPresentation = workspace === 'sales' || workspace === 'purchasing' || workspace === 'accounting';
+  const glassPresentation = workspace === 'inventory' || workspace === 'logistics' || workspace === 'hr' || workspace === 'crm' || workspace === 'security' || workspace === 'sales' || workspace === 'purchasing' || workspace === 'accounting';
   const queueNavigation = <ErpSegmentedControl appearance={glassPresentation ? 'toolbar' : undefined} mobileDensity="compact"
     options={options} value={displayedView} onChange={setView} />;
 

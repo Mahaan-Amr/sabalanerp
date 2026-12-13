@@ -23,7 +23,7 @@ import {
   ErpLoading,
   ErpPage,
   ErpSection,
-  ErpSelect,
+  ErpSearchableSelect, ErpSelect,
   ErpTextarea,
 } from "@/components/erp";
 import { dateFa, toIsoDate } from "@/features/hr/hrUi";
@@ -108,7 +108,7 @@ export default function HrTasksPage() {
   };
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       title="وظایف منابع انسانی"
       eyebrow="منابع انسانی"
       backHref="/dashboard/hr"
@@ -187,7 +187,7 @@ export default function HrTasksPage() {
               />
             </ErpField>
             <ErpField label="مسئول">
-              <ErpSelect
+              <ErpSearchableSelect aria-label="مسئول"
                 value={form.assignedToUserId}
                 onChange={(event) =>
                   setForm({ ...form, assignedToUserId: event.target.value })
@@ -199,7 +199,7 @@ export default function HrTasksPage() {
                     {userName(user)}
                   </option>
                 ))}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </ErpField>
             <ErpField label="مهلت" required>
               <PersianCalendarComponent
@@ -356,7 +356,7 @@ function HrWorkItemRow({ item, users, canManage, currentUserId, busy, run }: any
       </div>
       {canManage && item.sourceType !== "HIRING_ACTION" && (
         <div className="mt-4 grid gap-2 border-t border-[var(--sds-border-subtle)] pt-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
-          <ErpSelect
+          <ErpSearchableSelect
             aria-label="مسئول جدید"
             value={assignee}
             onChange={(event) => setAssignee(event.target.value)}
@@ -367,7 +367,7 @@ function HrWorkItemRow({ item, users, canManage, currentUserId, busy, run }: any
                 {userName(user)}
               </option>
             ))}
-          </ErpSelect>
+          </ErpSearchableSelect>
           <ErpInput
             aria-label="دلیل تغییر"
             value={reason}

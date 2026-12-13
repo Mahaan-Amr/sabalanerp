@@ -1,10 +1,10 @@
 'use client';
-import { ErpBadge, ErpField, ErpInput, ErpSelect } from '@/components/erp';
+import { ErpBadge, ErpField, ErpInput, ErpAdaptiveSelect } from '@/components/erp';
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { FaPlus, FaEdit, FaTrash, FaToggleOn, FaToggleOff, FaFileExcel } from 'react-icons/fa';
 import { dashboardAPI, servicesAPI } from '@/lib/api';
-import { ErpButton, ErpInlineState, ErpLoading, ErpQuickFilters, ErpListPage, ErpEmptyState, ErpPresentationProvider, ErpSheet } from '@/components/erp';
+import { ErpButton, ErpInlineState, ErpLoading, ErpSegmentedControl, ErpListPage, ErpEmptyState, ErpSheet } from '@/components/erp';
 import CatalogExcelSyncModal from '@/components/CatalogExcelSyncModal';
 import { getOperationalErrorMessage } from '@/lib/operationalError';
 import { formatPrice } from '@/lib/numberFormat';
@@ -135,9 +135,14 @@ const ServicesPage: React.FC = () => {
   });
   const [editingLayerTypeId, setEditingLayerTypeId] = useState<string | null>(null);
   const [savingLayerType, setSavingLayerType] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [mutationError, setMutationError] = useState('');
+  const [toggling, setToggling] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchByTab, setSearchByTab] = useState<Partial<Record<ActiveTab, string>>>({});
+  const searchTerm = searchByTab[activeTab] || '';
+  const setSearchTerm = (value: string) => setSearchByTab(previous => ({ ...previous, [activeTab]: value }));
   const [showExcelModal, setShowExcelModal] = useState(false);
   const [availability, setAvailability] = useState<Availability>({});
   const [minimumAccess, setMinimumAccess] = useState(false);
@@ -204,9 +209,10 @@ const ServicesPage: React.FC = () => {
       }
     } catch (error) {
       console.error('Error loading data:', error);
-      setLoadError('دریافت فهرست داده‌های پایه ناموفق بود.');
+      setLoadError('دریافت کاتالوگ خدمات ممکن نشد.');
     } finally {
       setLoading(false);
+      setInitialLoading(false);
     }
   };
 
@@ -215,7 +221,9 @@ const ServicesPage: React.FC = () => {
   );
 
   const handleToggleStatus = async (type: 'service' | 'cutting-type' | 'sub-service' | 'stair-length' | 'layer-type' | 'stone-finishing', id: string) => {
-    if (!can('TOGGLE', mutationTab[type])) return;
+    if (toggling || !can('TOGGLE', mutationTab[type])) return;
+    setToggling(true);
+    setMutationError('');
     try {
       const response = type === 'service'
         ? await servicesAPI.toggleServiceStatus(id)
@@ -257,12 +265,15 @@ const ServicesPage: React.FC = () => {
         }
       }
     } catch (error) {
-      console.error('Error toggling status:', error);
+      setMutationError(getOperationalErrorMessage(error, { failedAction: 'تغییر وضعیت', nextStep: 'وضعیت قلم را بررسی کنید.' }));
+    } finally {
+      setToggling(false);
     }
   };
 
   const handleDelete = async (type: 'service' | 'cutting-type' | 'sub-service' | 'stair-length' | 'layer-type' | 'stone-finishing', id: string) => {
-    if (!can('DELETE', mutationTab[type])) return;
+    if (!can('DELETE', mutationTab[type])) return false;
+    setMutationError('');
 
     try {
       const response = type === 'service'
@@ -292,8 +303,10 @@ const ServicesPage: React.FC = () => {
           setStoneFinishings(prev => prev.filter(item => item.id !== id));
         }
       }
+      return response.data.success;
     } catch (error) {
-      console.error('Error deleting item:', error);
+      setMutationError(getOperationalErrorMessage(error, { failedAction: 'حذف قلم', nextStep: 'مجوز و وضعیت قلم را بررسی کنید.' }));
+      return false;
     }
   };
 
@@ -324,7 +337,7 @@ const ServicesPage: React.FC = () => {
   };
 
   const handleSaveStairLength = async () => {
-    if (!can(editingStairLengthId ? 'EDIT' : 'CREATE', 'stair-lengths')) return;
+    if (savingStairLength || !can(editingStairLengthId ? 'EDIT' : 'CREATE', 'stair-lengths')) return;
     if (!stairLengthForm.value?.trim()) {
       setFormError('مقدار استاندارد را وارد کنید');
       return;
@@ -385,7 +398,7 @@ const ServicesPage: React.FC = () => {
   };
 
   const handleSaveLayerType = async () => {
-    if (!can(editingLayerTypeId ? 'EDIT' : 'CREATE', 'layer-types')) return;
+    if (savingLayerType || !can(editingLayerTypeId ? 'EDIT' : 'CREATE', 'layer-types')) return;
     if (!layerTypeForm.name.trim()) {
       setFormError('نام نوع لایه را وارد کنید');
       return;
@@ -425,35 +438,20 @@ const ServicesPage: React.FC = () => {
     }
   };
 
-  const filteredServices = services.filter(service =>
-    service.namePersian.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    service.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (service.description && service.description.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
-
-  const filteredCuttingTypes = cuttingTypes.filter(cuttingType =>
-    cuttingType.namePersian.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    cuttingType.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (cuttingType.description && cuttingType.description.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
-
-  const filteredSubServices = subServices.filter(subService =>
-    subService.namePersian.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    subService.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (subService.description && subService.description.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
-
-  const filteredLayerTypes = layerTypes.filter(layerType =>
-    layerType.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (layerType.description && layerType.description.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
-
-  const filteredStoneFinishings = stoneFinishings.filter(finishing =>
-    finishing.namePersian.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    finishing.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (finishing.name && finishing.name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-    (finishing.description && finishing.description.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const query = searchTerm.trim().toLowerCase();
+  const matchesSearch = (...values: Array<string | undefined | null>) =>
+    values.some(value => value?.toLowerCase().includes(query));
+  const matchesCatalog = (item: Service | CuttingType | SubService | StoneFinishing) =>
+    matchesSearch(item.namePersian, item.name, item.code, item.description);
+  const filteredServices = services.filter(matchesCatalog);
+  const filteredCuttingTypes = cuttingTypes.filter(matchesCatalog);
+  const filteredSubServices = subServices.filter(matchesCatalog);
+  const filteredStoneFinishings = stoneFinishings.filter(matchesCatalog);
+  const filteredLayerTypes = layerTypes.filter(item => matchesSearch(item.name, item.description));
+  const filteredStairLengths = stairLengths.filter(item => matchesSearch(
+    item.label || 'طول استاندارد', item.description, String(item.value),
+    item.value.toLocaleString('fa-IR'), item.unit, item.unit === 'cm' ? 'سانتی‌متر' : 'متر',
+  ));
 
   const tabLabels: Record<ActiveTab, string> = {
     services: 'خدمات',
@@ -464,17 +462,17 @@ const ServicesPage: React.FC = () => {
     'stone-finishings': 'فرآوری سنگ'
   };
   const tabOptions = [
-    { id: 'services', label: 'خدمات', value: 'services', count: services.length, tone: 'primary' as const },
-    { id: 'cutting-types', label: 'انواع ابزار', value: 'cutting-types', count: cuttingTypes.length, tone: 'info' as const },
-    { id: 'sub-services', label: 'ابزارها', value: 'sub-services', count: subServices.length, tone: 'success' as const },
-    { id: 'stair-lengths', label: 'طول پله', value: 'stair-lengths', count: stairLengths.length, tone: 'warning' as const },
-    { id: 'layer-types', label: 'نوع لایه', value: 'layer-types', count: layerTypes.length, tone: 'purple' as const },
-    { id: 'stone-finishings', label: 'فرآوری سنگ', value: 'stone-finishings', count: stoneFinishings.length, tone: 'neutral' as const },
+    { label: 'خدمات', value: 'services', count: services.length },
+    { label: 'انواع ابزار', value: 'cutting-types', count: cuttingTypes.length },
+    { label: 'ابزارها', value: 'sub-services', count: subServices.length },
+    { label: 'طول پله', value: 'stair-lengths', count: stairLengths.length },
+    { label: 'نوع لایه', value: 'layer-types', count: layerTypes.length },
+    { label: 'فرآوری سنگ', value: 'stone-finishings', count: stoneFinishings.length },
   ].filter((tab) => can('VIEW', tab.value as ActiveTab));
 
   const searchPlaceholder = `جستجو در ${tabLabels[activeTab]}...`;
 
-  if (loading && !savingStairLength && !savingLayerType) {
+  if (initialLoading) {
     return <ErpLoading />;
   }
 
@@ -483,7 +481,7 @@ const ServicesPage: React.FC = () => {
     services: filteredServices.map(item => ({ ...item, title: item.namePersian, englishName: item.name, edit: () => router.push(`/dashboard/inventory/services/services/edit/${item.id}`) })),
     'cutting-types': filteredCuttingTypes.map(item => ({ ...item, title: item.namePersian, englishName: item.name, rate: item.pricePerMeter, unit: 'متر طول', edit: () => router.push(`/dashboard/inventory/services/cutting-types/edit/${item.id}`) })),
     'sub-services': filteredSubServices.map(item => ({ ...item, title: item.namePersian, englishName: item.name, rate: item.pricePerMeter, unit: item.calculationBase === 'squareMeters' ? 'متر مربع' : 'متر طول', edit: () => router.push(`/dashboard/inventory/services/sub-services/edit/${item.id}`) })),
-    'stair-lengths': stairLengths.map(item => ({ ...item, title: item.label || 'طول استاندارد', unit: `${item.value.toLocaleString('fa-IR')} ${item.unit === 'cm' ? 'سانتی‌متر' : 'متر'}`, edit: () => handleEditStairLength(item) })),
+    'stair-lengths': filteredStairLengths.map(item => ({ ...item, title: item.label || 'طول استاندارد', unit: `${item.value.toLocaleString('fa-IR')} ${item.unit === 'cm' ? 'سانتی‌متر' : 'متر'}`, edit: () => handleEditStairLength(item) })),
     'layer-types': filteredLayerTypes.map(item => ({ ...item, title: item.name, rate: item.pricePerLayer, unit: { set: 'هر مجموعه', physicalPiece: 'هر قطعه فیزیکی', meter: 'متر طول', squareMeter: 'مترمربع' }[item.calculationUnit || 'set'], edit: () => handleEditLayerType(item) })),
     'stone-finishings': filteredStoneFinishings.map(item => ({ ...item, title: item.namePersian, englishName: item.name, rate: item.unitPrice ?? item.pricePerSquareMeter, unit: item.calculationBase === 'length' ? 'متر طول' : 'متر مربع', edit: () => router.push(`/dashboard/inventory/services/stone-finishings/edit/${item.id}`) })),
   };
@@ -498,45 +496,43 @@ const ServicesPage: React.FC = () => {
   };
   return (
     <>
-    <ErpPresentationProvider scope="workspace"><div className="sds-neumorphic-scope sds-neumorphic-workflow-scope">
     <ErpListPage<CatalogRow>
-      title="خدمات" eyebrow="انبار" backHref="/dashboard/inventory" rowActionMode="menu"
+      title="خدمات" eyebrow="انبار" backHref="/dashboard/inventory" rowActionMode="menu" appearance="glass" density="compact" filterLayout="compact" showFilterLabels
       actions={[
-        ...(can('CREATE') || can('EDIT') ? [{ label: 'اکسل', icon: FaFileExcel, onClick: () => setShowExcelModal(true), tone: 'neutral' as const, variant: 'outline' as const }] : []),
-        ...(can('CREATE') ? [{ label: `افزودن ${tabLabels[activeTab]}`, icon: FaPlus, onClick: addItem }] : []),
+        ...(can('CREATE') || can('EDIT') ? [{ label: 'اکسل', icon: FaFileExcel, onClick: () => setShowExcelModal(true), opensDialog: true, tone: 'neutral' as const, variant: 'outline' as const }] : []),
+        ...(can('CREATE') ? [{ label: `افزودن ${tabLabels[activeTab]}`, icon: FaPlus, onClick: addItem, opensDialog: inline }] : []),
       ]}
-      sectionNavigation={<ErpQuickFilters value={activeTab} onChange={value => { closeInline(); setActiveTab(value as ActiveTab); }} items={tabOptions} />}
+      sectionNavigation={<ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={activeTab} onChange={value => { closeInline(); setMutationError(''); setActiveTab(value as ActiveTab); }} options={tabOptions.map(tab => ({ value: tab.value, label: `${tab.label} (${tab.count.toLocaleString('fa-IR')})` }))} />}
       filters={[{ id: 'search', label: 'جست‌وجو', type: 'search', value: searchTerm, onChange: setSearchTerm, placeholder: searchPlaceholder }]}
-      rows={can('VIEW') ? rowsByTab[activeTab] : []} rowKey={item => item.id}
+      rows={!loadError && can('VIEW') ? rowsByTab[activeTab] : []} rowKey={item => item.id}
       isLoading={loading}
       columns={[
-        { id: 'name', header: 'نام', priority: 'primary', cell: item => <div className="min-w-0"><p className="break-words font-semibold">{item.title}</p>{item.code && <p dir="ltr" className="mt-1 break-all text-xs text-[var(--sds-text-secondary)]">{item.code}</p>}</div> },
+        { id: 'name', header: 'نام', priority: 'primary', mobilePlacement: 'header', cell: item => <div className="min-w-0"><p className="break-words font-semibold">{item.title}</p>{item.code && <p className="mt-1 break-all text-xs text-[var(--sds-text-secondary)]"><bdi dir="ltr">{item.code}</bdi></p>}</div> },
         ...(!inline ? [{ id: 'englishName', header: 'نام انگلیسی', cell: (item: CatalogRow) => item.englishName || '—' }] : []),
         ...(activeTab !== 'services' && activeTab !== 'stair-lengths' ? [{ id: 'rate', header: 'قیمت (تومان)', cell: (item: CatalogRow) => item.rate == null ? '—' : formatPrice(item.rate) }] : []),
         ...(activeTab !== 'services' ? [{ id: 'unit', header: activeTab === 'stair-lengths' ? 'طول / واحد' : 'واحد محاسبه', cell: (item: CatalogRow) => item.unit || '—' }] : []),
         ...(['sub-services', 'stone-finishings'].includes(activeTab) ? [{ id: 'minimumQuantity', header: 'حداقل مقدار', cell: (item: CatalogRow) => Number(item.minimumQuantity) > 0
           ? `${Number(item.minimumQuantity).toLocaleString('fa-IR', { maximumFractionDigits: 3 })} ${item.unit}` : 'بدون محدودیت' }] : []),
         { id: 'description', header: 'توضیحات', cell: item => <span className="break-words">{item.description || '—'}</span> },
-        { id: 'status', header: 'وضعیت', cell: item => <ErpBadge tone={item.isActive ? 'success' : 'neutral'}>{item.isActive ? 'فعال' : 'غیرفعال'}</ErpBadge> },
+        { id: 'status', mobilePlacement: 'header', header: 'وضعیت', cell: item => <ErpBadge tone={item.isActive ? 'success' : 'neutral'}>{item.isActive ? 'فعال' : 'غیرفعال'}</ErpBadge> },
       ]}
       rowActions={item => [
-        ...(can('EDIT') ? [{ label: 'ویرایش', icon: FaEdit, onClick: item.edit, tone: 'neutral' as const }] : []),
+        ...(can('EDIT') ? [{ label: 'ویرایش', icon: FaEdit, onClick: item.edit, opensDialog: inline, tone: 'neutral' as const }] : []),
         ...(minimumAccess && ['sub-services', 'stone-finishings'].includes(activeTab) ? [{ label: 'تغییر حداقل مقدار', icon: FaEdit, tone: 'neutral' as const,
           onClick: () => { setMinimumValue(item.minimumQuantity?.toString() ?? ''); setMinimumError('');
             setMinimumTarget({ id: item.id, kind: activeTab === 'sub-services' ? 'tool' : 'finishing', name: item.title, unit: item.unit || '' }); } }] : []),
-        ...(can('TOGGLE') ? [{ label: item.isActive ? 'غیرفعال کردن' : 'فعال کردن', icon: item.isActive ? FaToggleOn : FaToggleOff, onClick: () => handleToggleStatus(typeByTab[activeTab], item.id), tone: 'neutral' as const }] : []),
-        ...(can('DELETE') ? [{ label: 'حذف', icon: FaTrash, onClick: () => setDeleteTarget({ type: typeByTab[activeTab], id: item.id, name: item.title }), tone: 'danger' as const }] : []),
+        ...(can('TOGGLE') ? [{ label: item.isActive ? 'غیرفعال کردن' : 'فعال کردن', icon: item.isActive ? FaToggleOn : FaToggleOff, disabled: toggling, onClick: () => handleToggleStatus(typeByTab[activeTab], item.id), tone: 'neutral' as const }] : []),
+        ...(can('DELETE') ? [{ label: 'حذف', icon: FaTrash, onClick: () => { setMutationError(''); setDeleteTarget({ type: typeByTab[activeTab], id: item.id, name: item.title }); }, tone: 'danger' as const }] : []),
       ]}
-      emptyState={<ErpEmptyState title={can('VIEW') ? 'موردی یافت نشد' : 'دسترسی مشاهده این بخش را ندارید'} description={can('VIEW') ? 'عبارت جست‌وجو را تغییر دهید یا مورد جدید اضافه کنید.' : undefined} />}
+      emptyState={loadError ? <ErpInlineState kind="error" title={loadError} action={{ label: 'تلاش مجدد', onClick: loadData }} /> : <ErpEmptyState title={can('VIEW') ? 'موردی یافت نشد' : 'دسترسی مشاهده این بخش را ندارید'} description={can('VIEW') ? 'عبارت جست‌وجو را تغییر دهید یا مورد جدید اضافه کنید.' : undefined} />}
     >
-      {loadError && <ErpInlineState kind="error" title={loadError} action={{ label: 'تلاش مجدد', onClick: loadData }} />}
+      {!deleteTarget && mutationError && <ErpInlineState kind="error" title={mutationError} />}
     </ErpListPage>
-    </div></ErpPresentationProvider>
     <ErpSheet open={minimumTarget !== null} onClose={() => setMinimumTarget(null)} title={`حداقل مقدار ${minimumTarget?.name ?? ''}`}
-      presentation="modal" pending={minimumSaving}
+      presentation="modal" appearance="form" pending={minimumSaving}
       footer={<div className="flex flex-wrap gap-3"><ErpButton label="انصراف" variant="outline" disabled={minimumSaving} onClick={() => setMinimumTarget(null)} />
         <ErpButton label={minimumSaving ? 'در حال ذخیره…' : 'ذخیره حداقل مقدار'} disabled={minimumSaving} onClick={async () => {
-          if (!minimumTarget) return;
+          if (!minimumTarget || minimumSaving) return;
           setMinimumSaving(true); setMinimumError('');
           try {
             await servicesAPI.updateOperationMinimum(minimumTarget.kind, minimumTarget.id, minimumValue);
@@ -548,7 +544,7 @@ const ServicesPage: React.FC = () => {
         <ErpInput type="number" min={0} step="0.001" value={minimumValue} disabled={minimumSaving} onChange={event => setMinimumValue(event.target.value)} />
       </ErpField>
     </ErpSheet>
-    <ErpSheet open={showInlineForm && inline} onClose={closeInline} title={`${editingInline ? 'ویرایش' : 'افزودن'} ${tabLabels[activeTab]}`} presentation="modal" size="wide" pending={savingInline}
+    <ErpSheet open={showInlineForm && inline} onClose={closeInline} title={`${editingInline ? 'ویرایش' : 'افزودن'} ${tabLabels[activeTab]}`} presentation="modal" size="wide" appearance="form" pending={savingInline}
       footer={<div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" variant="outline" disabled={savingInline} onClick={closeInline} /><ErpButton label={savingInline ? 'در حال ذخیره…' : editingInline ? 'ذخیره تغییرات' : 'ثبت'} disabled={savingInline || !can(editingInline ? 'EDIT' : 'CREATE')} onClick={activeTab === 'stair-lengths' ? handleSaveStairLength : handleSaveLayerType} /></div>}
     >
       {formError && <ErpInlineState kind="error" title={formError} />}
@@ -556,19 +552,19 @@ const ServicesPage: React.FC = () => {
         {activeTab === 'stair-lengths' ? <>
           <ErpField label="برچسب (اختیاری)"><ErpInput id="stair-label" value={stairLengthForm.label} onChange={event => setStairLengthForm(prev => ({ ...prev, label: event.target.value }))} /></ErpField>
           <ErpField label="مقدار طول" required><ErpInput id="stair-value" type="number" step="0.01" min="0" value={stairLengthForm.value} onChange={event => setStairLengthForm(prev => ({ ...prev, value: event.target.value }))} /></ErpField>
-          <ErpField label="واحد"><ErpSelect id="stair-unit" value={stairLengthForm.unit} onChange={event => setStairLengthForm(prev => ({ ...prev, unit: event.target.value as 'm' | 'cm' }))}><option value="m">متر</option><option value="cm">سانتی‌متر</option></ErpSelect></ErpField>
+          <ErpField label="واحد"><ErpAdaptiveSelect label="واحد" id="stair-unit" value={stairLengthForm.unit} onValueChange={value => setStairLengthForm(prev => ({ ...prev, unit: value as 'm' | 'cm' }))}><option value="m">متر</option><option value="cm">سانتی‌متر</option></ErpAdaptiveSelect></ErpField>
           <ErpField label="توضیحات"><ErpInput id="stair-description" value={stairLengthForm.description} onChange={event => setStairLengthForm(prev => ({ ...prev, description: event.target.value }))} /></ErpField>
         </> : <>
           <ErpField label="نام نوع لایه" required><ErpInput id="layer-name" value={layerTypeForm.name} onChange={event => setLayerTypeForm(prev => ({ ...prev, name: event.target.value }))} /></ErpField>
           <ErpField label="قیمت هر لایه (تومان)" required><ErpInput id="layer-price" numberFormat="money" type="number" min="0" step="1000" value={layerTypeForm.pricePerLayer} onChange={event => setLayerTypeForm(prev => ({ ...prev, pricePerLayer: event.target.value }))} /></ErpField>
-          <ErpField label="واحد محاسبه"><ErpSelect id="layer-unit" value={layerTypeForm.calculationUnit} onChange={event => setLayerTypeForm(prev => ({ ...prev, calculationUnit: event.target.value as LayerType['calculationUnit'] }))}><option value="set">هر مجموعه</option><option value="physicalPiece">هر قطعه فیزیکی</option><option value="meter">متر طول</option><option value="squareMeter">مترمربع</option></ErpSelect></ErpField>
+          <ErpField label="واحد محاسبه"><ErpAdaptiveSelect label="واحد محاسبه" id="layer-unit" value={layerTypeForm.calculationUnit} onValueChange={value => setLayerTypeForm(prev => ({ ...prev, calculationUnit: value as LayerType['calculationUnit'] }))}><option value="set">هر مجموعه</option><option value="physicalPiece">هر قطعه فیزیکی</option><option value="meter">متر طول</option><option value="squareMeter">مترمربع</option></ErpAdaptiveSelect></ErpField>
           <ErpField label="توضیحات"><ErpInput id="layer-description" value={layerTypeForm.description} onChange={event => setLayerTypeForm(prev => ({ ...prev, description: event.target.value }))} /></ErpField>
         </>}
       </div>
     </ErpSheet>
     <ErpSheet open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="تأیید حذف" presentation="modal" pending={deleting}
-      footer={<div className="flex flex-wrap gap-3"><ErpButton label="حذف" tone="danger" disabled={deleting} onClick={async () => { if (!deleteTarget) return; setDeleting(true); try { await handleDelete(deleteTarget.type, deleteTarget.id); setDeleteTarget(null); } finally { setDeleting(false); } }} /><ErpButton label="انصراف" variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)} /></div>}
-    ><p>آیا از حذف «{deleteTarget?.name}» اطمینان دارید؟</p></ErpSheet>
+      footer={<div className="flex flex-wrap gap-3"><ErpButton label="حذف" tone="danger" disabled={deleting} onClick={async () => { if (!deleteTarget || deleting) return; setDeleting(true); try { if (await handleDelete(deleteTarget.type, deleteTarget.id)) setDeleteTarget(null); } finally { setDeleting(false); } }} /><ErpButton label="انصراف" variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)} /></div>}
+    >{mutationError && <ErpInlineState kind="error" title={mutationError} />}<p>آیا از حذف «{deleteTarget?.name}» اطمینان دارید؟</p></ErpSheet>
 
       <CatalogExcelSyncModal
         isOpen={showExcelModal}

@@ -1,9 +1,10 @@
 "use client";
 import {
-  ErpActionMenu,
+  ErpListContent,
+  ErpFilters,
+  ErpCheckbox,
   ErpCheckboxControl,
   ErpField,
-  ErpInput,
   ErpSheet,
   ErpTextarea,
 } from "@/components/erp";
@@ -15,7 +16,6 @@ import {
   FaBan,
   FaCheck,
   FaPlus,
-  FaSearch,
   FaSync,
   FaTrash,
   FaTruck,
@@ -28,11 +28,11 @@ import {
   ErpInlineState,
   ErpLoading,
   ErpPagination,
-  ErpQuickFilters,
+
 } from "@/components/erp";
 import { dashboardAPI, logisticsAPI } from "@/lib/api";
 import { normalizeDigits } from "@/lib/numberFormat";
-import { StatusBadge, dateFa, loadingDriversName } from "../logistics-ui";
+import { StatusBadge, dateFa, loadingDriversName, statusLabels } from "../logistics-ui";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 
@@ -92,6 +92,8 @@ export default function LogisticsLoadingsPage() {
       }
       setActionAvailability(availability.data.data || {});
     } catch (err: any) {
+      setActionAvailability({});
+      if ([401, 403].includes(err?.response?.status)) { setRows([]); setSelectedIds([]); }
       setError(userFacingError(err, "دریافت بارگیری‌ها ناموفق بود."));
     } finally {
       setIsLoading(false);
@@ -208,6 +210,22 @@ export default function LogisticsLoadingsPage() {
     setActionRequest({ action, targets: [row] });
   };
 
+  const requestedRowId = searchParams.get("loadingId");
+  const requestedAction = searchParams.get("action");
+  const handledRequest = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedRowId || isLoading || !["cancel", "delete"].includes(requestedAction ?? "")) return;
+    const row = rows.find(item => item.id === requestedRowId && item.status === "DRAFT");
+    const key = requestedRowId + "/" + requestedAction;
+    if (!row || handledRequest.current === key) return;
+    if (requestedAction === "delete" && actionAvailability.EDIT_LOADING?.enabled ||
+        requestedAction === "cancel" && actionAvailability.CANCEL_LOADING?.enabled) {
+      handledRequest.current = key;
+      setActionReason("");
+      setActionRequest({ action: requestedAction, targets: [row] });
+    }
+  }, [requestedRowId, requestedAction, rows, isLoading, actionAvailability]);
+
   const eligibleRows = (action: "finalize" | "delete" | "cancel" | "print") => {
     if (action === "finalize") return selectedRows.filter(canFinalize);
     if (action === "delete") return selectedRows.filter(canDelete);
@@ -264,6 +282,9 @@ export default function LogisticsLoadingsPage() {
           );
         }
       }
+      setActionRequest(null);
+      setActionReason("");
+      setSelectedIds([]);
       await reloadAfterAction();
       if (failures.length) {
         setError(`برخی عملیات‌ها ناموفق بود: ${failures.join(" | ")}`);
@@ -273,27 +294,29 @@ export default function LogisticsLoadingsPage() {
             ? `${actionLabel(action)} ${dispatchCaseReference(targets[0].loadingNumber)} انجام شد.`
             : `${actionLabel(action)} گروهی برای ${targets.length.toLocaleString("fa-IR")} بارگیری انجام شد.`,
         );
-        setActionRequest(null);
-        setActionReason("");
       }
+    } catch (reason) {
+      setActionAvailability({});
+      setError(userFacingError(reason, "نتیجهٔ ثبت را با به‌روزرسانی فهرست بررسی کنید."));
     } finally {
       mutationLock.current = false;
       setActing(false);
     }
   };
 
-  if (isLoading) return <ErpLoading />;
+  if (isLoading && !rows.length) return <ErpLoading />;
 
   return (
     <LogisticsPage
+      backHref="/dashboard/logistics"
       title="بارگیری‌ها"
       actions={[
-        {
+        ...(may("CREATE_LOADING") ? [{
           label: "بارگیری جدید",
-          variant: "solid",
+          variant: "solid" as const,
           href: "/dashboard/logistics/loadings/new",
           icon: FaPlus,
-        },
+        }] : []),
         {
           label: "به‌روزرسانی",
           onClick: () => {
@@ -305,51 +328,14 @@ export default function LogisticsLoadingsPage() {
       ]}
     >
       {message && <ErpInlineState kind="success" title={message} />}
-      {error && <ErpInlineState kind="error" title={error} />}
+      {error && <ErpInlineState kind="error" title={error} action={{ label: "به‌روزرسانی فهرست", onClick: load }} />}
 
-      <ErpCard className="p-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <ErpField label="جستجوی بارگیری" className="w-full lg:max-w-xl lg:flex-1">
-          <div className="relative">
-            <FaSearch className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--sds-text-secondary)]" />
-            <ErpInput
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="جستجو در شماره، مشتری، پروژه، راننده یا وضعیت"
-              className="pr-10"
-            />
-          </div>
-          </ErpField>
-          <ErpQuickFilters
-            value={status}
-            onChange={(value) => setStatus(value)}
-            items={[
-              { id: "ALL", value: "ALL", label: "همه", count: counts.ALL },
-              {
-                id: "DRAFT",
-                value: "DRAFT",
-                label: "پیش‌نویس",
-                count: counts.DRAFT,
-                tone: "warning",
-              },
-              {
-                id: "FINALIZED",
-                value: "FINALIZED",
-                label: "نهایی‌شده",
-                count: counts.FINALIZED,
-                tone: "success",
-              },
-              {
-                id: "CANCELLED",
-                value: "CANCELLED",
-                label: "لغوشده",
-                count: counts.CANCELLED,
-                tone: "danger",
-              },
-            ]}
-          />
-        </div>
-      </ErpCard>
+      <ErpFilters layout="compact" showLabels filters={[
+        { id: 'search', type: 'search', label: 'جستجوی بارگیری', value: search, onChange: setSearch,
+          placeholder: 'شماره، مشتری، پروژه، راننده یا وضعیت' },
+        { id: 'status', type: 'select', label: 'وضعیت بارگیری', value: status, onChange: setStatus,
+          options: Object.entries(counts).map(([value, count]) => ({ value, count, label: statusLabels[value] || 'همه' })) },
+      ]} />
 
       {selectedRows.length > 0 && (
         <ErpCard className="p-4">
@@ -424,96 +410,40 @@ export default function LogisticsLoadingsPage() {
         </ErpCard>
       )}
 
-      <ErpCard className="overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="block w-full text-right text-sm lg:table">
-            <thead className="hidden bg-[var(--sds-surface-subtle)] text-xs sds-text-secondary lg:table-header-group"><tr>
-              <th className="px-3 py-3"><label className="inline-flex min-h-11 min-w-11 items-center justify-center"><ErpCheckboxControl aria-label="انتخاب همه بارگیری‌های نمایش‌داده‌شده" checked={allVisibleSelected} onChange={toggleVisible} /></label></th>
-              <th className="px-3 py-3">بارگیری / مشتری</th><th className="px-3 py-3">وضعیت</th><th className="px-3 py-3">رانندگان</th><th className="px-3 py-3">تاریخ</th><th className="px-3 py-3">عملیات</th>
-            </tr></thead>
-            <tbody className="block divide-y divide-[var(--sds-border-subtle)] lg:table-row-group">
-              {filteredRows.map(row => <tr key={row.id} className={`grid grid-cols-[44px_minmax(0,1fr)] items-start gap-y-3 p-3 md:grid-cols-[44px_minmax(0,1fr)_auto] lg:table-row lg:p-0 ${selectedIds.includes(row.id) ? 'bg-[var(--sds-accent-soft)]' : ''}`}>
-                <td className="block lg:table-cell lg:px-3 lg:py-3"><label className="inline-flex min-h-11 min-w-11 items-center justify-center"><ErpCheckboxControl aria-label={`انتخاب ${dispatchCaseReference(row.loadingNumber)}`} checked={selectedIds.includes(row.id)} onChange={() => toggleSelected(row.id)} /></label></td>
-                <td className="block min-w-0 lg:table-cell lg:px-3 lg:py-3">
-                  <ErpButton label={dispatchCaseReference(row.loadingNumber)} href={loadingHref(row)} variant="ghost" className="max-w-full whitespace-normal text-right" />
-                  <p className="mt-1 text-base font-bold sds-text-primary">{row.customerName || 'مشتری ثبت نشده'}</p>
-                  <p className="mt-1 text-sm sds-text-secondary">پروژه: {row.projectName || 'ثبت نشده'}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs sds-text-secondary">{(row.lineCount || 0).toLocaleString('fa-IR')} ردیف {row.correctionCount > 0 && <ErpBadge tone="warning">{row.correctionCount.toLocaleString('fa-IR')} اصلاح</ErpBadge>}</div>
-                </td>
-                <td className="col-span-2 block md:col-span-1 md:self-center lg:table-cell lg:px-3 lg:py-3">
-                  <StatusBadge status={row.status} />
-                  {needsAllocation(row) && <p className="mt-1 text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}
-                </td>
-                <td className="col-span-2 block text-sm md:col-span-1 md:col-start-2 lg:table-cell lg:px-3 lg:py-3">{loadingDriversName(row)}</td>
-                <td className="col-span-2 block text-xs sds-text-secondary md:col-span-1 md:text-left lg:table-cell lg:text-right lg:px-3 lg:py-3">{dateFa(row.loadingDate)}</td>
-                <td className="col-span-2 block w-full md:col-span-3 lg:table-cell lg:w-auto lg:min-w-44 lg:px-3 lg:py-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <ErpButton label={canEdit(row) ? 'ادامه' : 'مشاهده'} href={loadingHref(row, canEdit(row))} variant="outline" />
-                        <ErpActionMenu
-                          portal
-                          label="اقدامات بیشتر"
-                          actions={[
-                            ...(canFinalize(row)
-                              ? [
-                                  {
-                                    label: "نهایی‌سازی",
-                                    icon: FaCheck,
-                                    tone: "success" as const,
-                                    disabled: acting,
-                                    onClick: () => {
-                                      void runSingle(row, "finalize");
-                                    },
-                                  },
-                                ]
-                              : []),
-                            ...(canCancel(row)
-                              ? [
-                                  {
-                                    label: row.status === "FINALIZED" ? "لغو بارگیری نهایی‌شده پیش از خروج" : "لغو بارگیری",
-                                    icon: FaBan,
-                                    tone: "danger" as const,
-                                    disabled: acting,
-                                    onClick: () => {
-                                      void runSingle(row, "cancel");
-                                    },
-                                  },
-                                ]
-                              : []),
-                            ...(canDelete(row)
-                              ? [
-                                  {
-                                    label: "حذف پیش‌نویس",
-                                    icon: FaTrash,
-                                    tone: "danger" as const,
-                                    disabled: acting,
-                                    onClick: () => {
-                                      void runSingle(row, "delete");
-                                    },
-                                  },
-                                ]
-                              : []),
-                          ]}
-                        />
-                  </div>
-                </td>
-              </tr>)}
-            </tbody>
-          </table>
-        </div>
-        {!filteredRows.length && (
-          <div className="p-8">
-            <ErpEmptyState
-              icon={FaTruck}
-              title="بارگیری‌ای برای نمایش وجود ندارد"
-              action={{
-                label: "بارگیری جدید",
-                href: "/dashboard/logistics/loadings/new",
-                icon: FaPlus,
-              }}
-            />
-          </div>
-        )}
-      </ErpCard>
+      <ErpListContent density="compact" rows={filteredRows} rowKey={row => row.id}
+        columns={[
+          { id: 'selection', mobilePlacement: 'header',
+            header: <ErpCheckbox label="انتخاب همه بارگیری‌های نمایش‌داده‌شده" checked={allVisibleSelected} onChange={toggleVisible} />,
+            cell: row => <label className="inline-flex min-h-11 min-w-11 items-center justify-center">
+              <ErpCheckboxControl aria-label={`انتخاب ${dispatchCaseReference(row.loadingNumber)}`}
+                checked={selectedIds.includes(row.id)} onChange={() => toggleSelected(row.id)} />
+            </label> },
+          { id: 'loading', header: 'بارگیری / مشتری', priority: 'primary', cell: row => <>
+            <ErpButton label={dispatchCaseReference(row.loadingNumber)} href={loadingHref(row)} variant="ghost" />
+            <p className="font-bold">{row.customerName || 'مشتری ثبت نشده'}</p>
+            <p className="text-sm sds-text-secondary">{row.projectName || 'پروژه ثبت نشده'}</p>
+            <p className="text-xs sds-text-secondary">{(row.lineCount || 0).toLocaleString('fa-IR')} ردیف
+              {row.correctionCount > 0 && <ErpBadge tone="warning">{row.correctionCount.toLocaleString('fa-IR')} اصلاح</ErpBadge>}
+            </p></> },
+          { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: row => <>
+            <StatusBadge status={row.status} />
+            {needsAllocation(row) && <p className="text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}</> },
+          { id: 'drivers', header: 'رانندگان', cell: loadingDriversName },
+          { id: 'date', header: 'تاریخ', cell: row => dateFa(row.loadingDate) },
+        ]}
+        rowActionMode="menu"
+        rowActions={row => [
+          { label: canEdit(row) ? 'ادامه' : 'مشاهده', href: loadingHref(row, canEdit(row)) },
+          ...(canFinalize(row) ? [{ label: 'نهایی‌سازی', icon: FaCheck, tone: 'success' as const,
+            disabled: acting, onClick: () => void runSingle(row, 'finalize') }] : []),
+          ...(row.sourceKind === 'PARTNER_CASE' && row.status === 'DRAFT' ? [] : [{ label: 'چاپ', onClick: () => void runSingle(row, 'print') }]),
+          ...(canCancel(row) ? [{ label: row.status === 'FINALIZED' ? 'لغو بارگیری نهایی‌شده پیش از خروج' : 'لغو بارگیری',
+            icon: FaBan, tone: 'danger' as const, disabled: acting, onClick: () => void runSingle(row, 'cancel') }] : []),
+          ...(canDelete(row) ? [{ label: 'حذف پیش‌نویس', icon: FaTrash, tone: 'danger' as const,
+            disabled: acting, onClick: () => void runSingle(row, 'delete') }] : []),
+        ]}
+        emptyState={!error && <ErpEmptyState icon={FaTruck} title="بارگیری‌ای برای نمایش وجود ندارد" />}
+      />
 
       <ErpPagination
         currentPage={1}
@@ -524,6 +454,7 @@ export default function LogisticsLoadingsPage() {
         itemLabel="بارگیری"
       />
       <ErpSheet
+        scope="workspace"
         open={Boolean(actionRequest)}
         onClose={() => {
           if (!acting) {
@@ -532,8 +463,7 @@ export default function LogisticsLoadingsPage() {
           }
         }}
         title={`${actionRequest ? actionLabel(actionRequest.action) : ""} ${actionRequest?.targets.length === 1 ? dispatchCaseReference(actionRequest.targets[0].loadingNumber) : `${actionRequest?.targets.length.toLocaleString("fa-IR")} بارگیری`}`}
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={acting}
         footer={
           <div className="flex justify-end gap-2">

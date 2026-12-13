@@ -613,7 +613,7 @@ export const ordersAPI = {
 
 // Dashboard API
 export const dashboardAPI = {
-  getStats: () => api.get('/dashboard/stats'),
+  getStats: (request?: Pick<AxiosRequestConfig, 'signal'>) => api.get('/dashboard/stats', request),
   getProfile: (request?: Pick<AxiosRequestConfig, 'signal'>) => api.get('/dashboard/profile', request),
   getRouteAvailability: (path: string, request?: Pick<AxiosRequestConfig, 'signal'>) =>
     api.get('/dashboard/route-availability', { ...request, params: { path } }),

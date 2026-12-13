@@ -417,6 +417,9 @@ export default function UsersManagementPage() {
   return (
     <>
       <ErpListPage
+        filterLayout={pathname.startsWith("/dashboard/hr/") ? "compact" : undefined}
+        density={pathname.startsWith("/dashboard/hr/") ? "compact" : undefined}
+        rowActionMode={pathname.startsWith("/dashboard/hr/") ? "menu" : "icons"}
         eyebrow="مدیریت سیستم"
         title="مدیریت کاربران"
         metrics={metrics}

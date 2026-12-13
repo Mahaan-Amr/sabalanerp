@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getOperationalErrorMessage } from '@/lib/operationalError';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const CreateSubServicePage: React.FC = () => {
   const router = useRouter();
@@ -60,20 +60,19 @@ const CreateSubServicePage: React.FC = () => {
   };
 
   return (
-    <InventoryMasterDataPage title="ایجاد ابزار جدید" description="تعریف ابزار با قیمت و مبنای محاسبه مستقل" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
-        kind="subService"
-        values={formData}
-        errors={errors}
-        pending={loading}
-        submissionUncertain={submissionUncertain}
-        draftScope={{route:'/dashboard/inventory/services/sub-services/create',record:'new',baseVersion:'new'}}
-        submitLabel="ایجاد ابزار"
-        onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
-        onSubmit={handleSubmit}
-        onCancel={handleCancel}
-      />
-    </InventoryMasterDataPage>
+    <InventoryMasterDataForm
+      title="ایجاد ابزار جدید"
+      kind="subService"
+      values={formData}
+      errors={errors}
+      pending={loading}
+      submissionUncertain={submissionUncertain}
+      draftScope={{route:'/dashboard/inventory/services/sub-services/create',record:'new',baseVersion:'new'}}
+      submitLabel="ایجاد ابزار"
+      onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
+      onSubmit={handleSubmit}
+      onCancel={handleCancel}
+    />
   );
 };
 

@@ -81,6 +81,7 @@ router.get('/stats', protect, requireFeatureAccess(FEATURES.CORE_DASHBOARD_STATS
           id: true,
           contractNumber: true,
           titlePersian: true,
+          commercialFlowVersion: true,
           status: true,
           totalAmount: true,
           currency: true,

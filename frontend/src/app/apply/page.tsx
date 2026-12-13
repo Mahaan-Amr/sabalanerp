@@ -1,9 +1,9 @@
 'use client';
-import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPressable, ErpRialInput, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
-import { useEffect, useMemo, useState } from "react";
+import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPressable, ErpRialInput, ErpSearchableSelect, ErpSection, ErpLoading, ErpSheet, ErpTextarea } from '@/components/erp';
+import { useEffect, useMemo, useRef, useState } from "react";
 import { applicantHiringAPI, hiringError } from "@/lib/hiringApi";
 import { normalizeIranianMobile } from "@/lib/phoneFormat";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import { ErpPublicPage } from "@/components/erp/ErpPublicPage";
 import PersianCalendarComponent from "@/components/PersianCalendar";
 import PersianCalendar from "@/lib/persian-calendar";
 import { toIsoDate } from "@/features/hr/hrUi";
@@ -112,6 +112,7 @@ export default function ApplicantFormPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
+  const exitTrigger = useRef<HTMLButtonElement>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [formErrors, setFormErrors] = useState<ApplicantFieldError[]>([]);
   const [assessmentValidationRequested, setAssessmentValidationRequested] = useState(false);
@@ -197,6 +198,7 @@ export default function ApplicantFormPage() {
     try {
       setBusy(true);
       setError("");
+      setMessage("");
       await action();
       setDirty(false);
       setMessage(success);
@@ -271,9 +273,10 @@ export default function ApplicantFormPage() {
   };
 
   const focusField = (field: string) => {
-    const target = document.getElementById(`applicant-field-${field}`);
-    target?.scrollIntoView({ behavior: "smooth", block: "center" });
-    window.setTimeout(() => target?.focus(), 250);
+    const target = document.getElementById(`applicant-${isCorrection ? "correction" : "field"}-${field}`)
+      ?? (isCorrection ? document.getElementById(`applicant-correction-${field.split(".")[0]}`) : null);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
   };
 
   const validationErrors = () => {
@@ -302,7 +305,7 @@ export default function ApplicantFormPage() {
     setFormErrors(nextErrors);
     setAssessmentValidationRequested(true);
     if (nextErrors.length) {
-      focusField(nextErrors[0].field);
+      requestAnimationFrame(() => focusField(nextErrors[0].field));
       return;
     }
     await run(async () => {
@@ -332,19 +335,26 @@ export default function ApplicantFormPage() {
     setError("");
     setDirty(false);
     setDiscardOpen(false);
+    setData(blank);
+    setFormErrors([]);
+    setAssessmentValidationRequested(false);
+    setDeclaration(false);
+    setOfferDecision("");
+    setOfferAccepted(false);
+    setDecline({ category: "", note: "" });
+    setOtp("");
   };
 
   if (!verified)
     return (
-      <main dir="rtl" lang="fa" className="sds-workspace sds-neumorphic-applicant-shell hr-applicant-shell min-h-screen px-4 py-16 text-[var(--sds-text-primary)]">
-        <section className="sds-neumorphic-applicant-card mx-auto max-w-md p-7">
-          <div className="mb-4 flex justify-end"><ThemeToggle /></div>
-          <h1 className="text-2xl font-black">فرم استخدام سبلان</h1>
+      <ErpPublicPage title="فرم استخدام سبلان" compact>
+        <ErpCard className="p-5 sm:p-7">
+          <h2 className="text-lg font-bold">ورود به پرونده</h2>
           <p className="mt-2 text-sm text-[var(--sds-text-secondary)]">
             شماره همراهی که پیامک را دریافت کرده و کد شش‌رقمی همان پیامک را وارد کنید.
           </p>
           {error && <ErpInlineState className="mt-4" kind="error" title={error} />}
-          <>
+          <form onSubmit={(event) => { event.preventDefault(); if (!busy && normalizeIranianMobile(mobile) && otp.length === 6) void verify(); }}>
             <ErpField className="mt-6" label="شماره همراه">
               <ErpInput
                 dir="ltr"
@@ -371,13 +381,15 @@ export default function ApplicantFormPage() {
               label="تأیید و ورود"
               className="mt-4 w-full"
               disabled={busy || !normalizeIranianMobile(mobile) || otp.length !== 6}
-              onClick={verify}
+              type="submit"
             />
             <p className="mt-4 text-xs text-[var(--sds-text-secondary)]">اگر کد شما منقضی شده است، با واحد منابع انسانی تماس بگیرید.</p>
-          </>
-        </section>
-      </main>
+          </form>
+        </ErpCard>
+      </ErpPublicPage>
     );
+
+  if (!application) return <ErpPublicPage title="فرم استخدام سبلان" compact><ErpLoading /></ErpPublicPage>;
 
   if (application?.closed) {
     const closedMessage = application.candidateMessageCode === "APPLICATION_HIRED"
@@ -388,64 +400,33 @@ export default function ApplicantFormPage() {
           ? "این درخواست بسته شده و دیگر قابل تغییر نیست."
           : "بررسی این درخواست پایان یافته و پرونده در حالت فقط‌خواندنی قرار دارد.";
     return (
-      <main dir="rtl" lang="fa" className="sds-workspace sds-neumorphic-applicant-shell hr-applicant-shell min-h-screen px-4 py-16 text-[var(--sds-text-primary)]">
-        <ErpCard className="mx-auto max-w-xl space-y-5 p-6 sm:p-8">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-bold text-[var(--sds-text-secondary)]">وضعیت درخواست همکاری</p>
-              <h1 className="mt-1 text-2xl font-black">{application.positionTitle || "فرم استخدام سبلان"}</h1>
-            </div>
-            <ThemeToggle />
-          </div>
+      <ErpPublicPage title={application.positionTitle || "وضعیت درخواست همکاری"} compact>
+        <ErpCard className="space-y-5 p-6 sm:p-8">
           <ErpInlineState kind="empty" title={closedMessage} />
           <p className="text-sm leading-7 text-[var(--sds-text-secondary)]">
             برای پرسش درباره ادامه فرایند با واحد منابع انسانی تماس بگیرید. دلایل و یادداشت‌های داخلی در این صفحه نمایش داده نمی‌شوند.
           </p>
-          <ErpPressable
-            type="button"
-            onClick={() => {
-              sessionStorage.removeItem("hrApplicantSession");
-              setVerified(false);
-              setApplication(undefined);
-            }}
-            className="min-h-11 w-full rounded-xl border border-[var(--sds-border-default)] px-4 py-2 font-bold"
-          >
-            خروج امن
-          </ErpPressable>
+          <ErpButton label="خروج امن" variant="outline" onClick={endSession} />
         </ErpCard>
-      </main>
+      </ErpPublicPage>
     );
   }
 
   return (
-    <main dir="rtl" lang="fa" className="sds-workspace sds-neumorphic-applicant-shell hr-applicant-shell min-h-screen px-3 py-6 text-[var(--sds-text-primary)] sm:px-6">
-      <div className="mx-auto max-w-6xl">
-        <header className="sds-neumorphic-applicant-card p-6 text-[var(--sds-text-primary)]">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs text-[var(--sds-success)]">پرسشنامه استخدام</p>
-              <h1 className="mt-1 text-2xl font-black">
-                {application?.position?.title || "فرم متقاضی"}
-              </h1>
-            </div>
-            <ErpPressable
-              type="button"
-              onClick={() => dirty ? setDiscardOpen(true) : endSession()}
-              className="rounded-xl border border-[var(--sds-border-strong)] px-4 py-2 text-sm font-bold hover:bg-[var(--sds-surface-raised)]"
-            >
-              خروج امن
-            </ErpPressable>
-            <ThemeToggle />
+    <ErpPublicPage title={application?.position?.title || "فرم متقاضی"}
+      actions={<ErpPressable ref={exitTrigger} type="button" variant="outline" tone="neutral" onClick={() => dirty ? setDiscardOpen(true) : endSession()}>خروج امن</ErpPressable>}>
+        <ErpCard className="space-y-2 p-4">
+          <div className="flex items-center justify-between text-sm font-semibold">
+            <span>تکمیل پرسشنامه استخدام</span><span>{completion.toLocaleString("fa-IR")}٪</span>
           </div>
-          <div className="mt-5 h-2 rounded-full bg-[var(--sds-surface-raised)]">
-            <div
-              className="h-2 rounded-full bg-[var(--sds-success-surface)]"
-              style={{ width: `${completion}%` }}
-            />
-          </div>
-        </header>
+          <progress aria-label="تکمیل پرسشنامه استخدام" max={100} value={completion}
+            className="block h-2 w-full accent-[var(--sds-accent)]" />
+          {!submitted && <ErpButton label="رفتن به ذخیره و ارسال" href={isCorrection ? "#applicant-correction-declaration" : "#applicant-field-declaration"}
+            variant="ghost" className="sm:hidden" />}
+        </ErpCard>
         <ErpSheet
           open={discardOpen}
+          returnFocusElement={exitTrigger.current}
           onClose={() => setDiscardOpen(false)}
           title="خروج بدون ذخیره تغییرات"
           presentation="modal"
@@ -467,7 +448,7 @@ export default function ApplicantFormPage() {
             <ul className="mt-2 list-inside list-disc space-y-1 text-sm">
               {formErrors.map((item, index) => (
                 <li key={`${item.field}-${index}`}>
-                  <ErpPressable type="button" variant="ghost" tone="danger" className="h-auto min-h-0 p-0 text-right underline" onClick={() => focusField(item.field)}>
+                  <ErpPressable type="button" variant="ghost" tone="danger" className="min-h-11 text-right underline" onClick={() => focusField(item.field)}>
                     {item.message}
                   </ErpPressable>
                 </li>
@@ -492,7 +473,7 @@ export default function ApplicantFormPage() {
                 >
                   {key === "nationalCode" || key === "mobile" || key === "postalCode" ? (
                     <ErpInput
-                      id={`applicant-field-${key}`}
+                      id={`applicant-correction-${key}`}
                       inputMode={key === "mobile" ? "tel" : "numeric"}
                       maxLength={key === "mobile" ? 11 : 10}
                       value={String(data[key] ?? "")}
@@ -500,7 +481,7 @@ export default function ApplicantFormPage() {
                     />
                   ) : key === "graduationYear" ? (
                     <PersianCalendarComponent
-                      id="applicant-field-graduationYear"
+                      id="applicant-correction-graduationYear"
                       yearOnly
                       enableYearSelection
                       minYear={1300}
@@ -510,22 +491,22 @@ export default function ApplicantFormPage() {
                     />
                   ) : key === "educationLevel" ? (
                     <div className="space-y-3">
-                      <ErpSelect id="applicant-field-educationLevel" value={String(data.educationLevel ?? "")} onChange={(event) => {
+                      <ErpSearchableSelect aria-label="آخرین مقطع" id="applicant-correction-educationLevel" value={String(data.educationLevel ?? "")} onChange={(event) => {
                         set("educationLevel", event.target.value);
                         if (event.target.value !== "OTHER") set("educationLevelOther", "");
                       }}>
                         <option value="">انتخاب</option>
                         {EDUCATION_LEVEL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                      </ErpSelect>
+                      </ErpSearchableSelect>
                       {data.educationLevel === "OTHER" && (
                         <ErpField label="عنوان مقطع" required error={inlineError("educationLevelOther")}>
-                          <ErpInput id="applicant-field-educationLevelOther" value={String(data.educationLevelOther ?? "")} onChange={(event) => set("educationLevelOther", event.target.value)} />
+                          <ErpInput id="applicant-correction-educationLevelOther" value={String(data.educationLevelOther ?? "")} onChange={(event) => set("educationLevelOther", event.target.value)} />
                         </ErpField>
                       )}
                     </div>
                   ) : (
                     <ErpTextarea
-                      id={`applicant-field-${key}`}
+                      id={`applicant-correction-${key}`}
                       value={typeof data[key] === "object" ? JSON.stringify(data[key]) : String(data[key] ?? "")}
                       onChange={(e) => setCorrectionValue(key, e.target.value)}
                     />
@@ -534,11 +515,11 @@ export default function ApplicantFormPage() {
                 );
               })}
             </div>
-            <div id="applicant-field-declaration" tabIndex={-1}>
+            <div id="applicant-correction-declaration" tabIndex={-1}>
               <ErpCheckbox className="mt-4" label="صحت نسخه اصلاح‌شده را تأیید می‌کنم." checked={declaration} onChange={(e) => { setDeclaration(e.target.checked); setFormErrors((current) => current.filter((item) => item.field !== "declaration")); }} />
               {formErrors.some((item) => item.field === "declaration") && <p className="mt-2 text-sm text-[var(--sds-danger)]">تأیید صحت نسخه اصلاح‌شده الزامی است.</p>}
             </div>
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               <ErpButton
                 label="ذخیره پیش‌نویس"
                 disabled={busy}
@@ -561,9 +542,9 @@ export default function ApplicantFormPage() {
         )}
         <fieldset
           disabled={submitted || busy || isCorrection}
-          className="mt-5 space-y-5 disabled:opacity-70"
+          className="mt-5 min-w-0 space-y-5"
         >
-          <Section title="مشخصات فردی" emphasis="neumorphic">
+          <ErpSection title="مشخصات فردی">
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               <ErpField label="نام">
                 <ErpInput
@@ -603,7 +584,7 @@ export default function ApplicantFormPage() {
                 />
               </ErpField>
               <ErpField label="وضعیت نظام وظیفه">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false} aria-label="وضعیت نظام وظیفه"
                   id="applicant-field-militaryStatus"
                   value={data.militaryStatus}
                   onChange={(e) => set("militaryStatus", e.target.value)}
@@ -613,7 +594,7 @@ export default function ApplicantFormPage() {
                   <option>معاف</option>
                   <option>مشمول</option>
                   <option>غیرقابل اعمال</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               <ErpField label="نام پدر">
                 <ErpInput
@@ -630,7 +611,7 @@ export default function ApplicantFormPage() {
                 />
               </ErpField>
               <ErpField label="وضعیت تأهل">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false} aria-label="وضعیت تأهل"
                   id="applicant-field-maritalStatus"
                   value={data.maritalStatus}
                   onChange={(e) => set("maritalStatus", e.target.value)}
@@ -638,7 +619,7 @@ export default function ApplicantFormPage() {
                   <option value="">انتخاب</option>
                   <option value="SINGLE">مجرد</option>
                   <option value="MARRIED">متأهل</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               {data.maritalStatus === "MARRIED" && (
                 <>
@@ -661,14 +642,14 @@ export default function ApplicantFormPage() {
                 </>
               )}
               <ErpField label="نوع هویت">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false} aria-label="نوع هویت"
                   id="applicant-field-identityKind"
                   value={data.identityKind}
                   onChange={(e) => set("identityKind", e.target.value)}
                 >
                   <option value="IRANIAN">ایرانی</option>
                   <option value="FOREIGN">اتباع خارجی</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               {data.identityKind === "IRANIAN" ? (
                 <ErpField label="کد ملی" error={submitted || isCorrection ? undefined : nationalCodeError}>
@@ -705,8 +686,8 @@ export default function ApplicantFormPage() {
                 </>
               )}
             </div>
-          </Section>
-          <Section title="تماس و سکونت">
+          </ErpSection>
+          <ErpSection title="تماس و سکونت">
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               <ErpField label="نشانی محل سکونت">
                 <ErpTextarea
@@ -735,9 +716,10 @@ export default function ApplicantFormPage() {
                   onChange={(e) => set("mobile", normalizeIdentifierDigits(e.target.value))}
                 />
               </ErpField>
-              <ErpField label="تلفن منزل یا ندارم">
+              <ErpField label="شماره تلفن منزل">
                 <ErpInput
                   id="applicant-field-homePhone"
+                  inputMode="tel"
                   value={data.homePhone}
                   onChange={(e) => set("homePhone", normalizeIdentifierDigits(e.target.value))}
                 />
@@ -757,11 +739,11 @@ export default function ApplicantFormPage() {
                 />
               </ErpField>
             </div>
-          </Section>
-          <Section title="تحصیلات و بیمه">
+          </ErpSection>
+          <ErpSection title="تحصیلات و بیمه">
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
               <ErpField label="آخرین مقطع">
-                <ErpSelect
+                <ErpSearchableSelect aria-label="آخرین مقطع"
                   id="applicant-field-educationLevel"
                   value={data.educationLevel}
                   onChange={(e) => {
@@ -771,7 +753,7 @@ export default function ApplicantFormPage() {
                 >
                   <option value="">انتخاب</option>
                   {EDUCATION_LEVEL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               {data.educationLevel === "OTHER" && (
                 <ErpField label="عنوان مقطع" error={formErrors.find((item) => item.field === "educationLevelOther")?.message}>
@@ -801,7 +783,7 @@ export default function ApplicantFormPage() {
                 />
               </ErpField>
               <ErpField label="سابقه بیمه تأمین اجتماعی">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false} aria-label="سابقه بیمه تأمین اجتماعی"
                   id="applicant-field-hasSocialSecurityHistory"
                   value={String(data.hasSocialSecurityHistory)}
                   onChange={(e) =>
@@ -811,10 +793,10 @@ export default function ApplicantFormPage() {
                   <option value="">انتخاب</option>
                   <option value="true">دارم</option>
                   <option value="false">ندارم</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
             </div>
-          </Section>
+          </ErpSection>
           <Repeater
             title="سوابق کار حرفه‌ای"
             rows={data.workHistory}
@@ -877,7 +859,7 @@ export default function ApplicantFormPage() {
                   />
                 </ErpField>
                 <ErpField label="سطح تسلط">
-                  <ErpSelect
+                  <ErpSearchableSelect searchable={false} aria-label="سطح تسلط"
                     id={`applicant-field-skills.${i}.proficiency`}
                     value={row.proficiency}
                     onChange={(e) => updateList("skills", i, "proficiency", e.target.value)}
@@ -886,7 +868,7 @@ export default function ApplicantFormPage() {
                     <option value="BEGINNER">مقدماتی</option>
                     <option value="INTERMEDIATE">متوسط</option>
                     <option value="ADVANCED">پیشرفته</option>
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
               </div>
             )}
@@ -908,7 +890,7 @@ export default function ApplicantFormPage() {
                   />
                 </ErpField>
                 <ErpField label="سطح خواندن/نوشتن">
-                  <ErpSelect
+                  <ErpSearchableSelect searchable={false} aria-label="سطح خواندن/نوشتن"
                     id={`applicant-field-languages.${i}.level`}
                     value={row.level}
                     onChange={(e) => updateList("languages", i, "level", e.target.value)}
@@ -917,10 +899,10 @@ export default function ApplicantFormPage() {
                     <option value="BEGINNER">مقدماتی</option>
                     <option value="INTERMEDIATE">متوسط</option>
                     <option value="ADVANCED">پیشرفته</option>
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <ErpField label="سطح مکالمه">
-                  <ErpSelect
+                  <ErpSearchableSelect searchable={false} aria-label="سطح مکالمه"
                     id={`applicant-field-languages.${i}.proficiency`}
                     value={row.proficiency}
                     onChange={(e) => updateList("languages", i, "proficiency", e.target.value)}
@@ -929,30 +911,30 @@ export default function ApplicantFormPage() {
                     <option value="BEGINNER">مقدماتی</option>
                     <option value="INTERMEDIATE">متوسط</option>
                     <option value="ADVANCED">پیشرفته</option>
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
               </div>
             )}
           />
-          <Section title="ترجیحات همکاری">
+          <ErpSection title="ترجیحات همکاری">
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
               <ErpField label="نوع همکاری">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false} aria-label="نوع همکاری"
                   value={data.cooperationType}
                   onChange={(e) => set("cooperationType", e.target.value)}
                 >
                   <option value="FULL_TIME">تمام‌وقت</option>
                   <option value="PART_TIME">پاره‌وقت</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               <ErpField label="مدت همکاری">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false} aria-label="مدت همکاری"
                   value={data.cooperationDuration}
                   onChange={(e) => set("cooperationDuration", e.target.value)}
                 >
                   <option value="LONG_TERM">بلندمدت</option>
                   <option value="SHORT_TERM">کوتاه‌مدت</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               <ErpField label="شغل و سمت مورد تقاضا">
                 <ErpInput
@@ -968,8 +950,8 @@ export default function ApplicantFormPage() {
                 />
               </ErpField>
             </div>
-          </Section>
-          <Section title="پرسش‌های مصاحبه اولیه">
+          </ErpSection>
+          <ErpSection title="پرسش‌های مصاحبه اولیه">
             <div className="space-y-4">
               {questions.map((question, i) => (
                 <ErpField key={question} label={`${i + 1}. ${question}`}>
@@ -985,8 +967,8 @@ export default function ApplicantFormPage() {
                 </ErpField>
               ))}
             </div>
-          </Section>
-          <section className="rounded-3xl bg-[var(--sds-surface-raised)] p-5 shadow-sm">
+          </ErpSection>
+          <ErpCard className="p-5">
             <div id="applicant-field-declaration" tabIndex={-1}>
               <ErpCheckbox
                 label="صحت اطلاعات فوق را تأیید می‌کنم و اطلاعیه نگهداری اطلاعات پرونده و جست‌وجوی پروفایل عادی در بانک متقاضیان را پذیرفته‌ام."
@@ -1004,7 +986,7 @@ export default function ApplicantFormPage() {
                 onClick={submitApplication}
               />
             </div>
-          </section>
+          </ErpCard>
         </fieldset>
         {submitted && <ErpInlineState className="mt-5" kind="success" title="فرم نهایی ثبت شده و تا زمان درخواست اصلاح منابع انسانی قفل است." />}
         <ApplicantFormalAssessments
@@ -1015,8 +997,7 @@ export default function ApplicantFormPage() {
           onAssessmentValid={(kind) => setFormErrors((current) => current.filter((item) => item.field !== `assessment-${kind}`))}
         />
         {application?.compensation && (
-          <section className="mt-5 rounded-3xl bg-[var(--sds-surface-raised)] p-5 shadow-sm">
-            <h2 className="text-lg font-black">حقوق و مزایا</h2>
+          <ErpSection title="حقوق و مزایا" className="mt-5">
             <div className="mt-3 divide-y">
               {(application.compensation.componentsJson || []).map(
                 (item: any) => (
@@ -1067,14 +1048,14 @@ export default function ApplicantFormPage() {
             {!application.compensation.candidateDecision && (
               <div className="mt-4 space-y-3 border-t pt-4">
                 <ErpField label="تصمیم درباره پیشنهاد همکاری">
-                  <ErpSelect
+                  <ErpSearchableSelect searchable={false} aria-label="تصمیم درباره پیشنهاد همکاری"
                     value={offerDecision}
                     onChange={(event) => { setOfferDecision(event.target.value); setOfferAccepted(false); }}
                   >
                     <option value="">انتخاب کنید</option>
                     <option value="ACCEPTED">پذیرش پیشنهاد</option>
                     <option value="DECLINED">رد پیشنهاد</option>
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 {offerDecision === "ACCEPTED" && (
                   <div className="space-y-3">
@@ -1093,7 +1074,7 @@ export default function ApplicantFormPage() {
                 )}
                 {offerDecision === "DECLINED" && (
                   <div className="grid gap-2 border-t pt-3 md:grid-cols-2">
-                    <ErpSelect
+                    <ErpField label="دلیل رد پیشنهاد"><ErpSearchableSelect searchable={false} aria-label="دلیل رد پیشنهاد"
                       value={decline.category}
                       onChange={(event) => setDecline({ ...decline, category: event.target.value })}
                     >
@@ -1103,12 +1084,11 @@ export default function ApplicantFormPage() {
                       <option value="START_DATE">تاریخ شروع همکاری</option>
                       <option value="PERSONAL">شرایط شخصی</option>
                       <option value="OTHER">سایر</option>
-                    </ErpSelect>
-                    <ErpInput
-                      placeholder="توضیح تکمیلی (اختیاری)"
+                    </ErpSearchableSelect></ErpField>
+                    <ErpField label="توضیح تکمیلی (اختیاری)"><ErpInput
                       value={decline.note}
                       onChange={(event) => setDecline({ ...decline, note: event.target.value })}
-                    />
+                    /></ErpField>
                     <ErpButton
                       label="رد پیشنهاد"
                       tone="danger"
@@ -1128,29 +1108,12 @@ export default function ApplicantFormPage() {
                 )}
               </div>
             )}
-          </section>
+          </ErpSection>
         )}
-      </div>
-    </main>
+    </ErpPublicPage>
   );
 }
 
-function Section({
-  title,
-  children,
-  emphasis = "default",
-}: {
-  title: string;
-  children: React.ReactNode;
-  emphasis?: "default" | "neumorphic";
-}) {
-  return (
-    <section className={emphasis === "neumorphic" ? "sds-neumorphic-applicant-card p-5 sm:p-6" : "rounded-3xl bg-[var(--sds-surface-raised)] p-5 shadow-sm"}>
-      <h2 className="mb-4 text-lg font-black">{title}</h2>
-      {children}
-    </section>
-  );
-}
 function Repeater({
   title,
   rows,
@@ -1165,7 +1128,7 @@ function Repeater({
   render: (row: any, index: number) => React.ReactNode;
 }) {
   return (
-    <Section title={title}>
+    <ErpSection title={title}>
       <div className="space-y-3">
         {rows.map((row, index) => (
           <div key={index} className="space-y-2 rounded-xl border border-[var(--sds-border-default)] p-3">
@@ -1174,13 +1137,7 @@ function Repeater({
           </div>
         ))}
       </div>
-      <ErpPressable
-        type="button"
-        onClick={add}
-        className="mt-3 rounded-lg border px-3 py-1 text-sm"
-      >
-        افزودن ردیف
-      </ErpPressable>
-    </Section>
+      <ErpButton label="افزودن ردیف" className="mt-3" variant="outline" onClick={add} />
+    </ErpSection>
   );
 }

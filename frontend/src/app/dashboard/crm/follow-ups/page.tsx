@@ -60,7 +60,7 @@ export default function FollowUpsPage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       title="گزارش‌های پیگیری"
       eyebrow="ارتباط با مشتری"
       actions={[{ label: 'ثبت گزارش', href: '/dashboard/crm/follow-ups/create', icon: FaPlus, tone: 'primary', variant: 'solid' }]}

@@ -1,6 +1,6 @@
 'use client';
-import { ErpWorkspacePage } from '@/components/erp';
+import { ErpPage } from '@/components/erp';
 import AttendanceRestManager from '@/features/attendance-device/AttendanceRestManager';
 export default function AttendanceRestPage() {
-  return <ErpWorkspacePage title="استراحت پرسنل" backHref="/dashboard/hr/personnel"><AttendanceRestManager /></ErpWorkspacePage>;
+  return <ErpPage appearance="glass" title="استراحت پرسنل" backHref="/dashboard/hr/personnel"><AttendanceRestManager /></ErpPage>;
 }

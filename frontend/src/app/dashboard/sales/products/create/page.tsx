@@ -1,5 +1,7 @@
 'use client';
 
+import { formatInventoryMeasurement } from '@/features/inventory/master-data/measurement';
+
 import { contractNavigationStorage } from '@/features/contract-creation/utils/contractNavigationStorage';
 import { ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpFieldView, ErpGlassWorkflowProgress, ErpInput, ErpPressable, ErpAdaptiveSelect } from '@/components/erp';
 import React, { useState, useEffect, useRef } from 'react';
@@ -219,8 +221,8 @@ const SearchableDropdown = ({
                     {item.namePersian}
                   </h4>
                   <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
-                    کد: {item.code}
-                    {item.value && item.unit && ` ⬢ ${item.value} ${item.unit}`}
+                    کد: <bdi dir="ltr">{item.code}</bdi>
+                    {item.value != null && item.unit && <> · <bdi>{formatInventoryMeasurement(item.value, item.unit)}</bdi></>}
                   </p>
                   {item.description && (
                     <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)] mt-1">
@@ -242,8 +244,8 @@ const SearchableDropdown = ({
       <ErpCard tone="primary" className="p-4">
         <h4 className="font-medium text-[var(--sds-accent)] dark:text-[var(--sds-accent)] mb-2">انتخاب شده:</h4>
         <p className="text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">
-          <strong>{selectedItem.namePersian}</strong> ({selectedItem.code})
-          {selectedItem.value && selectedItem.unit && ` - ${selectedItem.value} ${selectedItem.unit}`}
+          <strong>{selectedItem.namePersian}</strong> (<bdi dir="ltr">{selectedItem.code}</bdi>)
+          {selectedItem.value != null && selectedItem.unit && <> · <bdi>{formatInventoryMeasurement(selectedItem.value, selectedItem.unit)}</bdi></>}
         </p>
         {selectedItem.description && (
           <p className="text-sm text-[var(--sds-accent)] dark:text-[var(--sds-accent)] mt-1">
@@ -610,8 +612,8 @@ export default function CreateStoneProductWizard() {
   };
 
   const handleCreateProduct = async () => {
-    if (!validateCurrentStep()) return;
-
+    if (loading || !validateCurrentStep()) return;
+    let created = false;
     try {
       setLoading(true);
 
@@ -666,9 +668,10 @@ export default function CreateStoneProductWizard() {
       const response = await salesAPI.createProduct(productData);
 
       if (response.data.success) {
+        created = true;
         setModalMessage('محصول با موفقیت ایجاد شد!');
         setShowSuccessModal(true);
-        // Auto redirect after modal closes
+        // Keep submit protected while the success dialog hands off to the destination.
         setTimeout(() => {
           // Check if we should return to contract wizard
           const urlParams = new URLSearchParams(window.location.search);
@@ -719,7 +722,7 @@ export default function CreateStoneProductWizard() {
       }));
       setShowErrorModal(true);
     } finally {
-      setLoading(false);
+      if (!created) setLoading(false);
     }
   };
 
@@ -915,7 +918,7 @@ export default function CreateStoneProductWizard() {
       appearance="glass"
       title="ایجاد محصول سنگ"
       backHref="/dashboard/sales/products"
-      actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', onClick: returnToContract }] : []}
+      actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', disabled: loading, onClick: returnToContract }] : []}
       feedback={loadError
         ? { kind: loadErrorKind, title: loadError, action: { label: 'تلاش دوباره', onClick: loadMasterData } }
         : getSalesErrorSummary(errors)
@@ -925,7 +928,7 @@ export default function CreateStoneProductWizard() {
           : undefined}
     >
       <ErpGlassWorkflowProgress currentStep={currentStep} ariaLabel="مراحل ایجاد محصول" disabled={loading}
-        steps={WIZARD_STEPS.map(({ id, title, icon }) => ({ id, label: title, icon, disabled: id > currentStep }))}
+        steps={WIZARD_STEPS.map(({ id, title, icon }) => ({ id, label: `${id.toLocaleString('fa-IR')} · ${title}`, icon, disabled: id > currentStep }))}
         onStepClick={step => { if (!loading && step < currentStep) setCurrentStep(step); }} />
       <SalesAuthoringSection title={WIZARD_STEPS[currentStep - 1].title}>
         {renderStepContent()}

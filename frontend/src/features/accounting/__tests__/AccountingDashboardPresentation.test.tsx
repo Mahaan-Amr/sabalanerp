@@ -9,20 +9,10 @@ import {
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-test('dashboard loading view preserves both panels and all ten metric-card positions', () => {
+test('dashboard loading view follows the balance-first landing layout', () => {
   const html = renderToStaticMarkup(<AccountingDashboardSkeleton />);
-  assert.match(html, /aria-label="در حال بارگذاری روند مالی"/);
-  assert.match(html, /aria-label="در حال بارگذاری سررسیدها"/);
-  assert.match(html, /aria-label="در حال بارگذاری شاخص‌های عملیاتی"/);
-  assert.ok(
-    html.indexOf('aria-label="در حال بارگذاری شاخص‌های عملیاتی"')
-      < html.indexOf('aria-label="در حال بارگذاری روند مالی"'),
-    'metric-card skeleton must render before the trend and deadline panels',
-  );
-  assert.match(html, /grid grid-cols-1 items-stretch gap-5/);
-  assert.match(html, /grid grid-cols-2 gap-3 xl:grid-cols-4/);
-  assert.equal((html.match(/sds-skeleton block rounded-xl h-48/g) || []).length, 4);
-  assert.equal((html.match(/sds-skeleton block rounded-xl h-8 w-12/g) || []).length, 10);
+  const panels = Array.from(html.matchAll(/aria-label="در حال بارگذاری ([^"]+)"/g), match => match[1]);
+  assert.deepEqual(panels, ['داشبورد حسابداری', 'روند مالی', 'سررسیدها', 'کارهای امروز']);
 });
 
 test('loaded operational metrics keep canonical drilldowns and hide unavailable HR counts', () => {

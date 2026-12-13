@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import api from '@/lib/api';
-import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
+import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpSearchableSelect, ErpSheet, ErpTextarea } from '@/components/erp';
 type Case = { personnelId: string; name: string; date: string; evidenceHash: string; issueLabels: string[]; requiredMinutes: number | null; canConfirm: boolean; handoverRequired?: boolean };
 type Assignee = { userId: string; user: { firstName: string; lastName: string } };
 export default function AttendanceAbsenceCases({ assignees, onChange }: { assignees: Assignee[]; onChange?: () => void | Promise<void> }) {
@@ -65,10 +65,10 @@ export default function AttendanceAbsenceCases({ assignees, onChange }: { assign
       title="تحویل موارد به شیفت بعد" footer={<ErpButton label="ثبت تحویل"
         disabled={handoverBusy || !handoverRequired || !assigneeId || !handoverReason.trim()} onClick={submitHandover} />}>
       <div className="space-y-4">
-        <ErpField label="مسئول پیگیری"><ErpSelect value={assigneeId} onChange={e => setAssigneeId(e.target.value)}>
+        <ErpField label="مسئول پیگیری"><ErpSearchableSelect aria-label="مسئول پیگیری" value={assigneeId} onChange={e => setAssigneeId(e.target.value)}>
           <option value="">انتخاب کنید</option>
           {assignees.map(a => <option key={a.userId} value={a.userId}>{a.user.firstName} {a.user.lastName}</option>)}
-        </ErpSelect></ErpField>
+        </ErpSearchableSelect></ErpField>
         <ErpField label="دلیل"><ErpTextarea value={handoverReason} onChange={e => setHandoverReason(e.target.value)} /></ErpField>
         {handoverError && <ErpInlineState kind="error" title={handoverError} />}
       </div>

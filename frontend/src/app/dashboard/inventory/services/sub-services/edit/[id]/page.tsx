@@ -1,10 +1,10 @@
 'use client';
-import { ErpLoading } from '@/components/erp';
+import { ErpLoading, ErpInlineState } from '@/components/erp';
 import React, { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { getOperationalErrorMessage } from '@/lib/operationalError';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const EditSubServicePage: React.FC = () => {
   const router = useRouter();
@@ -12,6 +12,8 @@ const EditSubServicePage: React.FC = () => {
   const subServiceId = params.id as string;
 
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
   const [formData, setFormData] = useState({
     code: '',
@@ -27,8 +29,10 @@ const EditSubServicePage: React.FC = () => {
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    setLoadError('');
+    setInitialLoading(true);
     loadSubService();
-  }, [subServiceId]);
+  }, [subServiceId, loadAttempt]);
 
   const loadSubService = async () => {
     try {
@@ -49,11 +53,11 @@ const EditSubServicePage: React.FC = () => {
           isActive: subService.isActive
         });
       } else {
-        setErrors({ general: 'خطا در دریافت اطلاعات ابزار' });
+        setLoadError('خطا در دریافت اطلاعات ابزار');
       }
     } catch (error) {
       console.error('Error loading sub-service:', error);
-      setErrors({ general: 'خطا در دریافت اطلاعات ابزار' });
+      setLoadError('خطا در دریافت اطلاعات ابزار');
     } finally {
       setInitialLoading(false);
     }
@@ -95,20 +99,23 @@ const EditSubServicePage: React.FC = () => {
   };
 
   if (initialLoading) return <ErpLoading />;
+  if (loadError) return <ErpInlineState kind="error" title={loadError} actions={[
+    { label: 'تلاش مجدد', onClick: () => setLoadAttempt(n => n + 1) },
+    { label: 'بازگشت به خدمات', href: '/dashboard/inventory/services' },
+  ]} />;
 
   return (
-    <InventoryMasterDataPage title="ویرایش ابزار" description="اطلاعات ابزار، قیمت و مبنای محاسبه آن را به‌روزرسانی کنید" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
-        kind="subService"
-        values={formData}
-        errors={errors}
-        pending={loading}
-        submitLabel="ذخیره ابزار"
-        onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
-        onSubmit={handleSubmit}
-        onCancel={handleCancel}
-      />
-    </InventoryMasterDataPage>
+    <InventoryMasterDataForm
+      title="ویرایش ابزار"
+      kind="subService"
+      values={formData}
+      errors={errors}
+      pending={loading}
+      submitLabel="ذخیره ابزار"
+      onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
+      onSubmit={handleSubmit}
+      onCancel={handleCancel}
+    />
   );
 };
 

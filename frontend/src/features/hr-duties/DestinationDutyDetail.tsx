@@ -219,7 +219,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
     finally { setPendingAction(null); }
   };
 
-  const glassPresentation = workspace === 'sales' || workspace === 'purchasing' || workspace === 'accounting';
+  const glassPresentation = workspace === 'inventory' || workspace === 'logistics' || workspace === 'hr' || workspace === 'crm' || workspace === 'security' || workspace === 'sales' || workspace === 'purchasing' || workspace === 'accounting';
   const appearance = glassPresentation ? 'glass' as const : undefined;
 
   if (!state.data && state.loading) {
@@ -480,7 +480,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
           open={loadingCancellationConfirmationOpen}
           onClose={() => setLoadingCancellationConfirmationOpen(false)}
           title="تأیید ابطال اسناد و لغو بارگیری"
-          presentation="modal"
+          appearance={workspace === 'logistics' ? 'form' : undefined} presentation="modal"
           scope={overlayScope}
           pending={pendingAction === 'APPROVE'}
           footer={
@@ -500,7 +500,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
         open={reassignmentConfirmationOpen}
         onClose={() => setReassignmentConfirmationOpen(false)}
         title="تأیید انتقال مسئولیت"
-        presentation="modal"
+        appearance={workspace === 'logistics' ? 'form' : undefined} presentation="modal"
         scope={overlayScope}
         pending={pendingAction === 'REASSIGN'}
         footer={(

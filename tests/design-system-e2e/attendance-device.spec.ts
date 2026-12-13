@@ -1,3 +1,4 @@
+import { captureDialog } from './support/dialog-review';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '../../backend/node_modules/@prisma/client';
@@ -66,6 +67,7 @@ test('shadow initial review shows latest scan and saves inside or unknown withou
   await expect(card.getByText(/آخرین اسکن امروز/)).toContainText('با جبران ساعت');
   await card.getByRole('button', { name: 'تعیین وضعیت اولیه', exact: true }).click();
   const initialDialog = page.getByRole('dialog', { name: `وضعیت اولیه ${personName}` });
+  await captureDialog(page, initialDialog, testInfo, 'device-initial-review');
   await expect(initialDialog).toBeVisible();
   const viewport = page.viewportSize()!;
   await expect.poll(async () => { const box = await initialDialog.boundingBox(); return Math.abs(box!.x + box!.width / 2 - viewport.width / 2); }).toBeLessThan(5);
@@ -192,6 +194,7 @@ test('device mapping and review handover dialogs are centered and preserve compa
   const terminal = page.getByText(`دستگاه آزمون ${key.slice(0,6)}`, { exact: true }).locator('../..');
   await terminal.getByRole('button', { name: 'افزودن یا تغییر اتصال فرد', exact: true }).click();
   const mapping = page.getByRole('dialog', { name: 'اتصال فرد به دستگاه', exact: true });
+  await captureDialog(page, mapping, testInfo, 'device-personnel-mapping');
   const centered = async (dialog: typeof mapping) => {
     const viewport = page.viewportSize()!;
     await expect.poll(async () => { const box = await dialog.boundingBox(); return Math.abs(box!.x + box!.width / 2 - viewport.width / 2); }).toBeLessThan(5);
@@ -202,6 +205,7 @@ test('device mapping and review handover dialogs are centered and preserve compa
   await page.keyboard.press('Escape');
   await handoverButton.click();
   const handover = page.getByRole('dialog', { name: 'تحویل موارد به شیفت بعد', exact: true });
+  await captureDialog(page, handover, testInfo, 'attendance-handover');
   await expect(handover).toBeVisible(); await centered(handover);
   await page.screenshot({ path: testInfo.outputPath('handover-centered-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 }); await centered(handover);
@@ -235,6 +239,7 @@ test('audited correction stays pending through preview and requires every fact b
   await review.getByRole('button', { name: 'سوابق و شواهد', exact: true }).click();
   await review.getByRole('button', { name: 'بررسی ابطال یا خروج نامعلوم', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: `اصلاح حسابرسی‌شده ${personName}` });
+  await captureDialog(page, dialog, testInfo, 'attendance-audited-correction');
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('نوع اصلاح', { exact: true }).selectOption('UNKNOWN_EXIT');
   await dialog.getByLabel('دلیل و مبنای اصلاح', { exact: true }).fill('آزمون محلی؛ خروج تأییدشده با ساعت نامعلوم');

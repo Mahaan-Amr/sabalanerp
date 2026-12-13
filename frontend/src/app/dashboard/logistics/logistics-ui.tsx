@@ -23,7 +23,9 @@ export const unitLabels: Record<string, string> = {
 };
 
 export const numberFa = (value: any, digits = 3) => {
-  const numeric = Number(value || 0);
+  if (value == null || value === "") return "—";
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "—";
   return numeric.toLocaleString('fa-IR', { maximumFractionDigits: digits });
 };
 

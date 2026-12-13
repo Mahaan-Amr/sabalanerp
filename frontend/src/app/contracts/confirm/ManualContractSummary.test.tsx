@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { ThemeContext } from '@/contexts/ThemeContext';
+import { renderToStaticMarkup as render } from 'react-dom/server';
 import { createPartnerFixtures } from '@sabalanerp/partner-sales-contracts/testing';
 import ManualContractSummary, { buildManualContractSummary, buildPartnerManualContractSummary } from './ManualContractSummary';
 import ConfirmationContractView from './ConfirmationContractView';
+
+Object.assign(globalThis, { React });
+const renderToStaticMarkup = (element: React.ReactElement) => render(
+  <ThemeContext.Provider value={{ theme: 'light', toggleTheme() {}, setTheme() {} }}>{element}</ThemeContext.Provider>
+);
 
 const data = {
   sessionId: 'ordinary-session', otpExpiresAt: '2026-10-28T00:00:00.000Z', linkExpiresAt: '2026-10-28T00:00:00.000Z',
@@ -83,3 +89,19 @@ for (const label of ['خلاصه قرارداد', 'محصولات قرارداد
 }
 assert.ok(!partnerHtml.includes('wholesaleUnitPrice'));
 assert.ok(!partnerHtml.includes('sha256-v1:'));
+
+for (const banner of ['CANCELLED', 'SUPERSEDED'] as const) {
+  const historical = renderToStaticMarkup(<ConfirmationContractView {...confirmationProps} onReject={() => {}}
+    data={{ contract: retail, verifiedAt: '2026-10-04T11:00:00Z', linkExpiresAt: '2026-10-28T00:00:00Z',
+      sellerFinalized: true, decision: 'APPROVED', readOnly: true, banner }} />);
+  assert.ok(historical.includes(banner === 'CANCELLED' ? 'لغو شده است' : 'نسخه جدید جایگزین شده'));
+  assert.ok(historical.includes('تایید شده در تاریخ'));
+  for (const action of ['ثبت کد تایید', 'ارسال مجدد کد', 'رد این نسخه']) assert.ok(!historical.includes(action));
+}
+
+const rejected = renderToStaticMarkup(<ConfirmationContractView {...confirmationProps} onReject={() => {}}
+  data={{ contract: retail, verifiedAt: null, linkExpiresAt: '2026-10-28T00:00:00Z',
+    sellerFinalized: false, decision: 'REJECTED', readOnly: true, banner: null }} />);
+assert.ok(rejected.includes('رد این نسخه توسط مشتری ثبت شده است.'));
+assert.ok(rejected.includes('رد شده'));
+assert.ok(!rejected.includes('ثبت کد تایید'));

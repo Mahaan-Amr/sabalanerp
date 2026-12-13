@@ -100,7 +100,7 @@ export default function HrMigrationReconciliationPage() {
   const reviewOptions = selected ? allowedReviewOutcomes(selected.attentionFlags, selected.primaryState) : [];
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · تطبیق داده"
       title={title}
       description="این جمعیت دقیقاً با فیلتر انتخاب‌شده از خلاصه Cutover تطبیق دارد."

@@ -1,3 +1,4 @@
+import { captureDialog } from './support/dialog-review';
 import { expect, test } from "@playwright/test";
 import {
   assertMinimumTargetSize,
@@ -114,7 +115,7 @@ test("HR work schedule and Persian time selection are RTL, keyboard, mobile, and
     data: { workSchedules: [], workScheduleCapabilities: { canEdit: true } },
   } }));
   await page.goto("/dashboard/hr/personnel");
-  const personnel = page.locator('[data-personnel-id="work-schedule-qa"]');
+  const personnel = page.locator('[data-personnel-id="work-schedule-qa"]:visible');
   await expect(personnel).toHaveCount(1);
   await expect(personnel).toBeVisible();
   await personnel.getByRole("button").first().click();
@@ -144,7 +145,7 @@ test("HR work schedule and Persian time selection are RTL, keyboard, mobile, and
 
 test("Hiring lifecycle journey remains keyboard, reduced-motion, mobile, zoom, and theme safe", async ({
   page,
-}) => {
+}, testInfo) => {
   await loginAsAdmin(page);
   let finalRejectionPayload: Record<string, unknown> | undefined;
   await page.route(
@@ -163,7 +164,7 @@ test("Hiring lifecycle journey remains keyboard, reduced-motion, mobile, zoom, a
   await expect(
     page.getByRole("heading", { name: "جذب و پرونده‌های متقاضیان" }),
   ).toBeVisible({ timeout: 15_000 });
-  const firstCase = page.locator('[id^="hiring-case-"] a').first();
+  const firstCase = page.locator('a[data-hiring-case]:visible').first();
   await expect(firstCase).toBeVisible();
   const [caseResponse] = await Promise.all([
     page.waitForResponse(
@@ -183,6 +184,7 @@ test("Hiring lifecycle journey remains keyboard, reduced-motion, mobile, zoom, a
     .getByRole("button", { name: "رد نهایی پرونده", exact: true })
     .click();
   const rejectionDialog = page.getByRole("dialog", { name: "رد نهایی پرونده" });
+  await captureDialog(page, rejectionDialog, testInfo, 'hiring-final-rejection');
   await expect(rejectionDialog).toBeVisible();
   await rejectionDialog
     .getByRole("textbox", { name: "دلیل رد نهایی پرونده" })
@@ -197,16 +199,16 @@ test("Hiring lifecycle journey remains keyboard, reduced-motion, mobile, zoom, a
   ).toBeVisible();
   expect(finalRejectionPayload?.reason).toBe("آزمون گذار کامل چرخه جذب");
   const phases = page
-    .getByRole("list", { name: "مراحل جذب" })
+    .getByRole("navigation", { name: "مراحل جذب" })
     .first()
     .getByRole("button");
   await expect(phases).toHaveCount(expectedPhaseCount);
   await phases.first().focus();
   await page.keyboard.press("Enter");
-  await expect(phases.first()).toHaveAttribute("aria-pressed", "true");
+  await expect(phases.first()).toHaveAttribute("aria-current", "step");
   for (let index = 1; index < expectedPhaseCount; index += 1) {
     await phases.nth(index).click();
-    await expect(phases.nth(index)).toHaveAttribute("aria-pressed", "true");
+    await expect(phases.nth(index)).toHaveAttribute("aria-current", "step");
   }
   await setViewportAndZoom(page, { width: 390, height: 844 });
   for (const theme of ["light", "dark"] as const) {
@@ -214,7 +216,7 @@ test("Hiring lifecycle journey remains keyboard, reduced-motion, mobile, zoom, a
     await assertNoSeriousAxeViolations(page);
   }
   await assertMinimumTargetSize(
-    page.getByRole("list", { name: "مراحل جذب" }).last().getByRole("button"),
+    page.getByRole("navigation", { name: "مراحل جذب" }).last().getByRole("combobox"),
   );
   await setViewportAndZoom(page, { width: 780, height: 844 }, 2);
   await assertNoHorizontalOverflow(page);

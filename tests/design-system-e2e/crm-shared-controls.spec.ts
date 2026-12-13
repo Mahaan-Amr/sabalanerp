@@ -21,6 +21,7 @@ test('selected searchable dropdown uses a field-specific empty option and contra
   for (const theme of ['light', 'dark'] as const) {
     await setViewportAndZoom(page, { width: 390, height: 844 });
     await setTheme(page, theme);
+    await page.getByRole('button', { name: 'نمای کلی', exact: true }).click();
     const trigger = page.getByRole('combobox', { name: 'مسئول فروش' });
     await expect(trigger).toContainText('امین آزمایشی');
     await expect(page.getByRole('button', { name: 'پاک‌کردن انتخاب' })).toHaveCount(0);
@@ -30,6 +31,7 @@ test('selected searchable dropdown uses a field-specific empty option and contra
     await page.getByRole('textbox', { name: 'جستجوی گزینه‌ها' }).fill('امین');
     await expect(page.getByRole('option', { name: 'امین آزمایشی' })).toBeVisible();
     await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'قراردادها', exact: true }).click();
     const contract = page.locator('.sds-card').filter({ has: page.getByText('قرارداد شماره 100312', { exact: true }) }).last();
     await expect(contract).toContainText('قطعی');
     expect(await contract.evaluate(el => Array.from(el.querySelectorAll('a, span')).every(child => {
@@ -140,6 +142,7 @@ test('customer restriction metrics filter all matching results and preserve the 
   await metrics.getByRole('button', { name: /قفل‌شده/ }).click();
   await expect.poll(() => requests.at(-1)?.searchParams.get('isLocked')).toBe('true');
   expect(requests.at(-1)?.searchParams.get('isBlacklisted')).toBe('true');
+  await page.getByRole('button', { name: /فیلترهای بیشتر/ }).click();
   await page.getByRole('combobox', { name: 'قفل', exact: true }).click();
   await page.getByRole('option', { name: 'همه وضعیت‌های قفل' }).click();
   await expect.poll(() => requests.at(-1)?.searchParams.has('isLocked')).toBe(false);
@@ -166,7 +169,7 @@ test('Sales customer directory prioritizes search and keeps restricted actions i
   await sidebar.getByRole('button', { name: 'مشتریان', exact: true }).click();
   await sidebar.getByRole('link', { name: 'همه مشتریان', exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/crm\/customers\?workspace=sales$/);
-  await expect(page.locator('[data-dashboard-topbar]').getByText('فروش', { exact: true })).toBeVisible();
+  await expect(page.locator('nav[aria-label="ناوبری فروش"]')).toHaveCount(1);
   const directory = page.locator('main.sds-glass-workflow');
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'مدیریت مشتریان' })).toBeVisible();
   const search = directory.getByRole('searchbox', { name: 'جستجو' });
@@ -214,7 +217,7 @@ test('Sales customer directory prioritizes search and keeps restricted actions i
   await view.evaluate(link => link.scrollIntoView({ block: 'center' }));
   await view.click();
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'مینا آزمایشی' })).toBeVisible();
-  await expect(page.locator('[data-dashboard-topbar]').getByText('فروش', { exact: true })).toBeVisible();
+  await expect(page.locator('nav[aria-label="ناوبری فروش"]')).toHaveCount(1);
 });
 
 test('restriction totals remain accurate with an API version that has no summary', async ({ page }) => {

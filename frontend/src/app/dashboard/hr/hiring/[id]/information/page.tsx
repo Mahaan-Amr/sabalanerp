@@ -11,7 +11,8 @@ import {
   ErpLoading,
   ErpPage,
   ErpSection,
-  ErpSelect,
+  ErpSearchableSelect,
+  ErpSegmentedControl,
 } from "@/components/erp";
 import { dateTimeFa } from "@/features/hr/hrUi";
 import { applicantBirthDateDisplay } from "@/features/hr-hiring/applicantInformationPresentation";
@@ -177,7 +178,7 @@ export default function ApplicantFullInformationPage() {
   };
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · پرونده متقاضی"
       title="اطلاعات کامل متقاضی"
       description={data ? `${data.candidateName} · ${data.positionTitle}` : "نمایش مجوزمحور اطلاعات پرونده"}
@@ -186,14 +187,13 @@ export default function ApplicantFullInformationPage() {
       {error && <ErpInlineState kind="error" title={error} />}
       {data && <>
         <div className="md:hidden">
-          <ErpSelect aria-label="بخش اطلاعات متقاضی" value={selectedKey} onChange={(event) => selectSection(event.target.value)}>
+          <ErpSearchableSelect aria-label="بخش اطلاعات متقاضی" value={selectedKey} onChange={(event) => selectSection(event.target.value)}>
             {groupKeys.map((key) => <option key={key} value={key}>{groupLabels[key]}</option>)}
-          </ErpSelect>
+          </ErpSearchableSelect>
         </div>
-        <nav aria-label="بخش‌های اطلاعات متقاضی" className="hidden flex-wrap gap-2 md:flex">
-          {groupKeys.map((key) => (
-            <ErpButton key={key} label={groupLabels[key]} variant={selectedKey === key ? "solid" : "soft"} onClick={() => selectSection(key)} />
-          ))}
+        <nav aria-label="بخش‌های اطلاعات متقاضی" className="hidden md:block">
+          <ErpSegmentedControl appearance="toolbar" value={selectedKey} onChange={selectSection}
+            options={groupKeys.map(key => ({ value: key, label: groupLabels[key] }))} />
         </nav>
         {selectedGroup && <ErpSection title={groupLabels[selectedGroup.key]}>
           {selectedGroup.status === "RESTRICTED" ? (

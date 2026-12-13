@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ErpButton, ErpDisclosure, ErpInlineState, ErpSection, ErpSheet, ErpSkeleton, ErpStatus } from '@/components/erp';
+import { ErpButton, ErpCard, ErpDisclosure, ErpInlineState, ErpSection, ErpSheet, ErpSkeleton, ErpStatus } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { LogisticsPage } from '@/features/logistics/LogisticsWorkspace';
 import {
@@ -141,8 +141,8 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
         {receipt.canSubmitCorrection && <ProjectReturnCorrectionForm key={receipt.version.id} receipt={receipt}
           onSubmitted={() => setRetry(value => value + 1)} />}
         {!receipt.canSubmitCorrection && <ErpSection title="اقلام مرجوعی">
-          <ul className="divide-y divide-[var(--sds-border-subtle)]">
-            {shown.version.items.map(item => <li key={item.id} className="py-2 first:pt-0 last:pb-0">
+          <ul className="space-y-3">
+            {shown.version.items.map(item => <li key={item.id}><ErpCard className="p-4">
               <div className="grid min-w-0 gap-2 sm:grid-cols-2 sm:items-center">
                 <div className="min-w-0">
                   <h3 className="break-words text-sm font-semibold">{item.productName}</h3>
@@ -155,7 +155,7 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
               </div>
               {item.healthyCalculation && <ProjectReturnRecordedCalculation label="خط راس مقدار سالم" calculation={item.healthyCalculation} />}
               {item.damagedCalculation && <ProjectReturnRecordedCalculation label="خط راس مقدار آسیب‌دیده" calculation={item.damagedCalculation} />}
-            </li>)}
+            </ErpCard></li>)}
           </ul>
         </ErpSection>}
         {(receipt.versions.length > 1 || receipt.operations.length > 0) && <ErpSection title="سابقهٔ پرونده">
@@ -171,7 +171,7 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
             </li>)}
           </ul>}
         </ErpSection>}
-        <ErpSheet open={Boolean(confirm)} onClose={() => setConfirm(undefined)} presentation="modal" pending={pending}
+        <ErpSheet open={Boolean(confirm)} onClose={() => setConfirm(undefined)} appearance="form" presentation="modal" pending={pending}
           title={confirm === 'cancel' ? 'لغو پروندهٔ مرجوعی' : 'درخواست بررسی حسابداری'}
           footer={<>
             <ErpButton label="بازگشت" variant="ghost" disabled={pending} onClick={() => setConfirm(undefined)} />

@@ -1,9 +1,12 @@
 'use client';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { isAxiosError } from 'axios';
 import { FaBalanceScale, FaClipboardCheck, FaChartLine, FaMoneyCheckAlt, FaSync } from 'react-icons/fa';
 import {
-  ErpShortcutGroup,
+  ErpShortcutLink,
+  ErpSection,
+  ErpDisclosure,
   ErpWorkspaceLanding,
   ErpWorkspaceLandingGroups,
   ErpWorkspaceLandingHeader,
@@ -15,7 +18,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { AccountingWorkInbox } from '@/features/accounting/AccountingWorkInbox';
 import { accountingGroupHref, accountingNavigationGroups } from '@/features/accounting/accountingNavigation';
 import { AccountingFinancialTrend } from '@/features/accounting/AccountingFinancialTrend';
-import { AccountingDashboardSkeleton, AccountingOperationalMetricGrid } from '@/features/accounting/AccountingDashboardPresentation';
+import { AccountingDashboardSkeleton, AccountingPendingLinks, AccountingOperationalMetricGrid } from '@/features/accounting/AccountingDashboardPresentation';
 import {
   pendingFinancialTrend,
   failFinancialTrend,
@@ -38,6 +41,14 @@ import {
   canonicalizeAccountingDashboardQuery,
   patchAccountingDashboardQuery,
 } from '@/features/accounting/accountingQueryState';
+
+const isTemporaryDashboardDisconnect = (error: unknown) => {
+  if (!isAxiosError(error)) return false;
+  const { response, code } = error;
+  if (!response) return code === 'ERR_NETWORK';
+  return [502, 503, 504].includes(response.status)
+    || (response.status === 500 && response.data === 'Internal Server Error');
+};
 
 export default function AccountingDashboardPage() {
   const router = useRouter();
@@ -100,7 +111,13 @@ export default function AccountingDashboardPage() {
     dispatchWorkspace({ type: 'start' });
     setFinancialTrend((previous) => pendingFinancialTrend(previous, requestedRange));
     try {
-      const response = await accountingAPI.getDashboard(dashboardParams(requestedRange));
+      const params = dashboardParams(requestedRange);
+      const response = await accountingAPI.getDashboard(params).catch(async (error: unknown) => {
+        if (!isTemporaryDashboardDisconnect(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (requestGeneration !== workspaceRequestGeneration.current) throw error;
+        return accountingAPI.getDashboard(params);
+      });
       if (requestGeneration !== workspaceRequestGeneration.current) return;
       if (!response.data.success) {
         dispatchWorkspace({ type: 'failure', message: 'داده‌های حسابداری دریافت نشد.' });
@@ -291,7 +308,6 @@ export default function AccountingDashboardPage() {
         void loadFinancialTrend(range);
       }}
       onRetry={() => void loadFinancialTrend(trendRange)}
-      compact
     />
   );
 
@@ -362,14 +378,8 @@ export default function AccountingDashboardPage() {
             <p role="status" className="sds-text-muted text-sm">در حال به‌روزرسانی داده‌های حسابداری…</p>
           )}
 
-          <AccountingWorkInbox contracts={workspace.queues?.contracts || []} />
-          <ErpInlineState kind="permission"
-            title="رکوردهای مالی قدیمی، مانده رسمی دفترکل جدید نمی‌سازند. مرجعیت نهایی پس از تطبیق و انتقال کنترل‌شده تعیین می‌شود."
-            action={{ label: 'دفترکل و کدینگ', onClick: () => router.push('/dashboard/accounting/ledger'), tone: 'primary' }} />
-          <AccountingOperationalMetricGrid commandCenter={commandCenter} hrMetrics={dashboardHrMetrics} />
-
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(20rem,.9fr)]">
-            <div className="min-w-0">{financialTrendPanel}</div>
+          {financialTrendPanel}
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <div className="min-w-0">
               <AccountingDeadlinesPanel
                 deadlines={workspace.deadlines}
@@ -377,8 +387,13 @@ export default function AccountingDashboardPage() {
                 onTypeChange={(deadlineType) => router.replace(dashboardHref({ deadlineType }), { scroll: false })}
               />
             </div>
+            <ErpSection title="کارهای امروز">
+              <AccountingPendingLinks commandCenter={commandCenter} />
+              <ErpDisclosure density="compact" title="جزئیات قراردادهای در انتظار">
+                <AccountingWorkInbox contracts={workspace.queues?.contracts || []} />
+              </ErpDisclosure>
+            </ErpSection>
           </div>
-
           {hrMetrics.status === 'failed' && (
             <ErpInlineState
               kind="error"
@@ -386,13 +401,23 @@ export default function AccountingDashboardPage() {
             />
           )}
         </div>
-        {accountingNavigationGroups.map(group => (
-          <ErpShortcutGroup key={group.id} title={group.label} items={[
-            { label: group.description, href: accountingGroupHref(group.id),
-              icon: ({ review: FaClipboardCheck, money: FaMoneyCheckAlt, records: FaBalanceScale, reports: FaChartLine })[group.id] },
-            ...group.links,
-          ]} />
-        ))}
+        <div className="grid items-start gap-3 sm:col-span-2 sm:grid-cols-2 xl:grid-cols-4">
+          {accountingNavigationGroups.map(group => (
+            <ErpDisclosure key={group.id} density="compact" title={group.label}>
+              <ErpShortcutLink label={group.description} href={accountingGroupHref(group.id)}
+                icon={({ review: FaClipboardCheck, money: FaMoneyCheckAlt, records: FaBalanceScale, reports: FaChartLine })[group.id]} />
+              {group.links.map(link => <ErpShortcutLink key={link.href} {...link} />)}
+            </ErpDisclosure>
+          ))}
+        </div>
+        <ErpDisclosure density="compact" title="سایر شاخص‌های عملیاتی و مبنای ارقام" className="sm:col-span-2">
+          <div className="space-y-3">
+            <ErpInlineState kind="permission"
+              title="رکوردهای مالی قدیمی، مانده رسمی دفترکل جدید نمی‌سازند. مرجعیت نهایی پس از تطبیق و انتقال کنترل‌شده تعیین می‌شود."
+              action={{ label: 'دفترکل و کدینگ', onClick: () => router.push('/dashboard/accounting/ledger'), tone: 'primary' }} />
+            <AccountingOperationalMetricGrid commandCenter={commandCenter} hrMetrics={dashboardHrMetrics} />
+          </div>
+        </ErpDisclosure>
       </ErpWorkspaceLandingGroups>
     </ErpWorkspaceLanding>
   );

@@ -39,6 +39,7 @@ export type ErpAction = {
   variant?: 'solid' | 'soft' | 'outline' | 'ghost' | 'glass';
   disabled?: boolean;
   ariaDisabled?: boolean;
+  opensDialog?: boolean;
   title?: string;
   className?: string;
   size?: 'compact';
@@ -200,6 +201,7 @@ export function ErpButton({
   variant = 'soft',
   disabled,
   ariaDisabled,
+  opensDialog,
   title,
   className: extraClassName,
   size,
@@ -234,7 +236,12 @@ export function ErpButton({
   }
 
   return (
-    <button type={type} onClick={ariaDisabled ? event => event.preventDefault() : onClick} disabled={disabled}
+    <button type={type} aria-haspopup={opensDialog ? 'dialog' : undefined}
+      onClick={ariaDisabled ? event => event.preventDefault() : opensDialog ? event => {
+        // Safari does not focus a tapped button. Give the sheet a stable return target.
+        event.currentTarget.focus({ preventScroll: true });
+        onClick?.();
+      } : onClick} disabled={disabled}
       aria-disabled={ariaDisabled || undefined} className={className} title={title}>
       {content}
     </button>
@@ -600,10 +607,22 @@ export function ErpSection({ title, description, actions, children, className }:
   );
 }
 
+export function ErpMetricCard({ label, value, hint, tone = 'neutral', compactValue = false, href }: Pick<ErpMetric, 'label' | 'value' | 'hint' | 'tone' | 'href'> & { compactValue?: boolean }) {
+  const card = (
+    <ErpCard tone={tone} interactive={Boolean(href)} className="h-full min-w-0 p-4">
+      <p className="sds-text-secondary text-xs font-semibold">{label}</p>
+      <p className={cx('sds-text-primary mt-2 font-bold tabular-nums [overflow-wrap:anywhere]', compactValue ? 'text-base' : 'text-lg')}>{value}</p>
+      {hint && <p className="sds-text-secondary mt-2 text-xs leading-5">{hint}</p>}
+    </ErpCard>
+  );
+  return href ? <Link href={href} className="block min-w-0 rounded-[var(--sds-radius-card)] focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)]">{card}</Link> : card;
+}
+
 export function ErpMetricGrid({ items, density = 'default', label = 'شاخص‌های کلیدی' }: { items: ErpMetric[]; density?: 'default' | 'compact'; label?: string }) {
   const presentationScope = useErpPresentationScope();
+  const glass = useErpGlassMaterial();
   if (!items.length) return null;
-  if (presentationScope === 'workspace') {
+  if (presentationScope === 'workspace' && !glass) {
     return <ErpNeumorphicMetricGrid label={label} mobileColumns={1} items={items.map((item) => ({ ...item, id: item.label, icon: item.icon || FaInfoCircle }))} />;
   }
   const compact = density === 'compact';
@@ -915,7 +934,7 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
       aria-label="گزینه‌ها"
       role="group"
       className={cx('gap-1 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-1 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:flex-wrap',
-        mobileColumns === 2 ? 'grid grid-cols-2 sm:flex' : 'flex overflow-x-auto',
+        mobileColumns === 2 ? 'sds-segmented-two-column grid grid-cols-2 sm:flex' : 'flex overflow-x-auto',
         appearance === 'toolbar' && 'sds-segmented-toolbar',
         mobileDensity === 'compact' && 'sds-segmented-mobile-compact')}
     >
@@ -1490,12 +1509,14 @@ export type ErpNeumorphicWorkflowStep = {
 export function ErpNeumorphicWorkflowLayout({
   title,
   context,
+  backHref,
   children,
   className,
   appearance = 'default',
 }: WithChildren & {
   title: React.ReactNode;
   context?: React.ReactNode;
+  backHref?: string;
   className?: string;
   appearance?: 'default' | 'glass';
 }) {
@@ -1503,6 +1524,7 @@ export function ErpNeumorphicWorkflowLayout({
     <ErpWorkspacePage
       title={title}
       context={context}
+      backHref={backHref}
       className={cx(
         'relative z-0',
         appearance === 'glass' ? 'sds-glass-workflow pb-5' : 'sds-neumorphic-workflow-scope py-4 sm:py-8',
@@ -2024,7 +2046,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
     const onKeyDown = (event: KeyboardEvent) => {
       const overlayRoots = document.querySelectorAll<HTMLElement>('[data-erp-overlay-root]');
       if (event.key === 'Escape') {
-        if (overlayRoots.item(overlayRoots.length - 1) === overlayRootRef.current && dismissibleRef.current) onCloseRef.current();
+        if (!event.defaultPrevented && overlayRoots.item(overlayRoots.length - 1) === overlayRootRef.current && dismissibleRef.current) onCloseRef.current();
         return;
       }
       const sheetRoots = document.querySelectorAll<HTMLElement>('[data-erp-sheet-root]');

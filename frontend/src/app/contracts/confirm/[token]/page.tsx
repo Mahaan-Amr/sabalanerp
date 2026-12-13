@@ -1,9 +1,10 @@
 'use client';
+import { ErpPublicPage } from '@/components/erp/ErpPublicPage';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { publicContractsAPI } from '@/lib/api';
 import ConfirmationContractView, { ConfirmationData } from '../ConfirmationContractView';
-import { ErpCard, ErpInlineState, ErpLoading } from '@/components/erp';
+import { ErpButton, ErpCard, ErpInlineState, ErpLoading } from '@/components/erp';
 
 export default function TokenContractConfirmationPage() {
   const params = useParams<{ token: string }>();
@@ -30,7 +31,8 @@ export default function TokenContractConfirmationPage() {
       }
       setData(response.data.data);
     } catch (err: any) {
-      setError(err.response?.data?.error || 'خطا در بارگذاری قرارداد');
+      const reason = err.response?.data?.error;
+      setError(reason === 'Invalid confirmation link' ? 'لینک تایید معتبر نیست' : reason || 'خطا در بارگذاری قرارداد');
       setData(null);
     } finally {
       setLoading(false);
@@ -96,17 +98,21 @@ export default function TokenContractConfirmationPage() {
   };
 
   if (loading) {
-    return <main className="sds-workspace flex min-h-screen items-center justify-center text-primary"><ErpLoading /></main>;
+    return <ErpPublicPage title="تایید دیجیتال قرارداد" compact><ErpLoading /></ErpPublicPage>;
   }
 
   if (!data) {
     return (
-      <main className="sds-workspace flex min-h-screen items-center justify-center p-6 text-primary">
+      <ErpPublicPage title="تایید دیجیتال قرارداد" compact>
         <ErpCard className="w-full max-w-lg p-6">
-          <h1 className="mb-3 text-xl font-bold">خطا در دسترسی به قرارداد</h1>
+          <h2 className="mb-3 text-xl font-bold">خطا در دسترسی به قرارداد</h2>
           <ErpInlineState kind="error" title={error || 'لینک تایید معتبر نیست'} />
+          <div className="mt-4 flex flex-wrap gap-2">
+            <ErpButton label="تلاش دوباره" variant="outline" onClick={loadData} />
+            <ErpButton label="جست‌وجو با شماره قرارداد" variant="ghost" href="/contracts/confirm" />
+          </div>
         </ErpCard>
-      </main>
+      </ErpPublicPage>
     );
   }
 

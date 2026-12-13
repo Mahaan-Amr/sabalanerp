@@ -53,6 +53,9 @@ export default function PersonnelAttendanceReportPage() {
   const [search, setSearch] = useState('');
   const [preview, setPreview] = useState<ReportPreview | null>(null);
   const [loading, setLoading] = useState(false);
+  const [previewKey, setPreviewKey] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [previewError, setPreviewError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
 
@@ -76,19 +79,35 @@ export default function PersonnelAttendanceReportPage() {
     includeNoMovement, mergeMatchingNames,
   }), [endGregorian, includeNoMovement, mergeMatchingNames, permittedRole, restMinutes, selectedIds, startGregorian, validationError]);
 
+  const optionsKey = JSON.stringify(options);
   useEffect(() => {
-    if (!options) { setPreview(null); return; }
+    if (!options) {
+      setPreview(null);
+      setPreviewKey('');
+      setPreviewError('');
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
+    setPreviewError('');
     setError('');
     const timer = window.setTimeout(() => {
       securityAPI.previewPersonnelAttendance(options)
-        .then((response) => { if (active) setPreview(response.data.data); })
-        .catch((requestError) => { if (active) { setPreview(null); setError(requestError.response?.data?.error || 'پیش‌نمایش گزارش کارکرد ناموفق بود.'); } })
+        .then((response) => {
+          if (!active) return;
+          setPreview(response.data.data);
+          setPreviewKey(optionsKey);
+        })
+        .catch((requestError) => {
+          if (!active) return;
+          if ([401, 403].includes(requestError.response?.status)) setPreview(null);
+          setPreviewError(requestError.response?.data?.error || 'پیش‌نمایش گزارش کارکرد ناموفق بود.');
+        })
         .finally(() => { if (active) setLoading(false); });
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [options]);
+  }, [options, optionsKey, retry]);
 
   const togglePerson = (id: string) => setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   const people = (preview?.availablePeople || []).filter((person) => person.name.includes(search.trim()));
@@ -96,8 +115,9 @@ export default function PersonnelAttendanceReportPage() {
   const grossTotal = preview?.people.reduce((sum, person) => sum + person.grossMinutes, 0) || 0;
   const netTotal = preview?.people.reduce((sum, person) => sum + person.netMinutes, 0) || 0;
   const detailPerson = preview?.people.find((person) => person.key === detailKey) || null;
+  const canExport = Boolean(options && preview?.people.length && !previewError && !loading && previewKey === optionsKey);
   const exportPdf = async () => {
-    if (!options || !preview?.people.length || loading) return;
+    if (!options || !canExport || exporting) return;
     setExporting(true);
     setError('');
     try {
@@ -113,7 +133,7 @@ export default function PersonnelAttendanceReportPage() {
   return <ErpWorkspacePage className="guard-workspace" title="گزارش کارکرد پرسنل" backHref="/dashboard/security/reports" context="کارکرد روزانه بر پایه برنامه کاری و استراحت تخصیص‌یافته">
     <ErpSection title="بازه گزارش">
       <div className="space-y-4">
-        <ErpSegmentedControl value={period} onChange={(value) => changePeriod(value as Period)} options={[{ value: 'previous', label: 'ماه گذشته' }, { value: 'current', label: 'ماه جاری تا امروز' }, { value: 'custom', label: 'بازه دلخواه' }]} />
+        <ErpSegmentedControl appearance="toolbar" value={period} onChange={(value) => changePeriod(value as Period)} options={[{ value: 'previous', label: 'ماه گذشته' }, { value: 'current', label: 'ماه جاری تا امروز' }, { value: 'custom', label: 'بازه دلخواه' }]} />
         <div className="grid gap-3 sm:grid-cols-2">
           <ErpField label="از تاریخ" required><PersianCalendarComponent value={range.start} onChange={(start) => { setPeriod('custom'); setRange((current) => ({ ...current, start })); }} placeholder="شروع بازه" /></ErpField>
           <ErpField label="تا تاریخ" required><PersianCalendarComponent value={range.end} onChange={(end) => { setPeriod('custom'); setRange((current) => ({ ...current, end })); }} placeholder="پایان بازه" /></ErpField>
@@ -145,12 +165,16 @@ export default function PersonnelAttendanceReportPage() {
     {validationError && <ErpInlineState kind="error" title={validationError} />}
     {error && <ErpInlineState kind="error" title={error} />}
     <ErpSection title="پیش‌نمایش">
-      {loading ? <ErpSkeleton lines={5} /> : preview?.people.length ? <div className="space-y-4">
+      {previewError && <ErpInlineState kind={preview ? 'stale' : 'error'}
+        title={preview ? `${previewError} آخرین پیش‌نمایش موفق نمایش داده می‌شود.` : previewError}
+        action={{ label: 'تلاش مجدد', onClick: () => setRetry(value => value + 1) }} />}
+      {preview && loading && <p role="status" className="text-sm sds-text-secondary">در حال به‌روزرسانی؛ آخرین پیش‌نمایش موفق نمایش داده می‌شود.</p>}
+      {loading && !preview ? <ErpSkeleton lines={5} /> : preview?.people.length ? <div className="space-y-4">
         <ErpSummaryGrid columns={3} items={[{ label: 'نفر', value: preview.people.length.toLocaleString('fa-IR') }, { label: 'جمع حضور فیزیکی', value: preview.people.some(p => p.physicalDurationUnknown) ? `${timeLabel(grossTotal)} معلوم · ناقص` : timeLabel(grossTotal) }, { label: 'جمع کارکرد عادی / خالص', value: preview.people.every(p => p.netCalculationUnknown) ? 'نامشخص' : preview.people.some(p => p.durationUnknown) ? `${timeLabel(netTotal)} معلوم · ناقص` : timeLabel(netTotal) }]} />
         <p className="text-xs sds-text-muted">{preview.records.toLocaleString('fa-IR')} نفرـروز در گزارش · {preview.validIntervals.toLocaleString('fa-IR')} بازه معتبر{preview.openIntervals ? ` · ${preview.openIntervals.toLocaleString('fa-IR')} بازه با زمان نامعلوم` : ''}</p>
         <div className="grid gap-3 lg:grid-cols-2">{preview.people.map((person) => <ErpCard key={person.key} className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-bold sds-text-primary">{person.name}{person.provisional ? ' · غیرنهایی' : ''}</h3><p className="mt-1 text-xs sds-text-muted">{person.daysWithMovement.toLocaleString('fa-IR')} روز دارای تردد</p></div><div className="text-left text-sm"><p className="sds-text-secondary">حضور فیزیکی: <strong className="sds-text-primary">{(person.physicalDurationUnknown ? `${timeLabel(person.grossMinutes)} معلوم · ناقص` : timeLabel(person.grossMinutes))}</strong></p><p className="mt-1 sds-text-secondary">کارکرد عادی / خالص: <strong className="sds-text-primary">{(person.netCalculationUnknown ? 'نامشخص' : person.durationUnknown ? `${timeLabel(person.netMinutes)} معلوم · ناقص` : timeLabel(person.netMinutes))}</strong></p></div></div>{person.days.some(d => d.accounting) && <p className="mt-2 text-xs sds-text-secondary">کسری: {metric(person.shortageMinutes)} · مأموریت: {metric(person.missionMinutes)} · مرخصی: {metric(person.leaveMinutes)} · خارج برنامه: {metric(person.outsideScheduleMinutes)}</p>}<div className="mt-2 space-y-1 text-xs sds-text-secondary">{Array.from(new Set(person.days.filter(d => d.accounting).map(d => policyLabel(d.accounting!)))).map(label => <p key={label}>{label}</p>)}</div><div className="mt-3"><ErpButton label="جزئیات روزها" variant="ghost" onClick={() => setDetailKey(person.key)} /></div></ErpCard>)}</div>
-      </div> : <ErpEmptyState icon={FaUsers} title="در این بازه رکوردی برای گزارش وجود ندارد" />}
-      <div className="mt-4"><ErpButton label={exporting ? 'در حال ساخت PDF…' : `دریافت PDF ${preview?.people.length?.toLocaleString('fa-IR') || ''} نفر`} icon={FaFilePdf} onClick={exportPdf} disabled={exporting || loading || !preview?.people.length} /></div>
+      </div>  : previewError ? null : <ErpEmptyState icon={FaUsers} title="در این بازه رکوردی برای گزارش وجود ندارد" />}
+      <div className="mt-4"><ErpButton label={exporting ? 'در حال ساخت PDF…' : `دریافت PDF ${preview?.people.length?.toLocaleString('fa-IR') || ''} نفر`} icon={FaFilePdf} onClick={exportPdf} disabled={exporting || !canExport} /></div>
     </ErpSection>
     <ErpSheet open={Boolean(detailPerson)} onClose={() => setDetailKey(null)} title={detailPerson ? `روزهای ${detailPerson.name}` : 'روزهای کارکرد'} presentation="modal" size="wide">
       {detailPerson && <div className="space-y-4">

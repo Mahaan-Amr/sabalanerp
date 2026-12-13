@@ -70,7 +70,7 @@ test('Guard admits a canonical visit and advances it while legacy history remain
       if (external) expect(request.postDataJSON()).toMatchObject({ source: 'EXTERNAL', driverId: 'external-driver-1', vehicleId: 'external-vehicle-1' });
       canonicalTurns = [{
         id: external ? 'turn-2' : 'turn-1', status: 'WAITING_AT_GATE', driverSource: external ? 'EXTERNAL' : 'INTERNAL', admittedAt: '2026-08-07T08:00:00.000Z',
-        admissionSnapshot: { driver: { firstName: 'راننده', lastName: external ? 'متفرقه' : 'داخلی' }, vehicle: { vehicleType: 'کامیون' }, plate: { plate: external ? '22ج222ایران22' : '11ب111ایران11' } },
+        admissionSnapshot: { driver: { firstName: 'راننده', lastName: external ? 'متفرقه' : 'داخلی', phone: '09120000000' }, vehicle: { vehicleType: 'کامیون' }, plate: { plate: external ? '22ج222ایران22' : '11ب111ایران11' } },
       }];
       await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: canonicalTurns[0] }) });
       return;
@@ -100,7 +100,14 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await page.getByRole('option', { name: /راننده داخلی.*F-101/ }).click();
   await admission.getByRole('button', { name: 'ثبت پذیرش', exact: true }).click();
   await expect.poll(() => admissions).toBe(1);
-  await expect(workspace.getByText(/راننده داخلی/)).toBeVisible();
+  const search = workspace.getByRole('searchbox', { name: 'جستجو در صف' });
+  await search.fill('۰۹۱۲۰۰۰۰۰۰۰');
+  const identity = workspace.getByText(/راننده داخلی · 11ب111ایران11/);
+  await expect(identity).toBeVisible();
+  await search.fill('بدون نتیجه');
+  await expect(identity).toBeHidden();
+  await expect(workspace.getByText('راننده‌ای مطابق جستجو پیدا نشد')).toBeVisible();
+  await search.fill('');
   await workspace.getByRole('button', { name: 'ورود برای بارگیری', exact: true }).click();
   await expect(workspace.getByText('آماده بارگیری', { exact: true })).toBeVisible();
   await workspace.getByRole('button', { name: 'خروج بدون بارگیری', exact: true }).click();

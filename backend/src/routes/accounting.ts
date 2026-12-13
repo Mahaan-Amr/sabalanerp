@@ -546,7 +546,7 @@ router.get('/seller-loadings/:loadingId', protect, async (req: AuthRequest, res:
           buyerConfirmation: { select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, codeGeneration: true, lastRequestedAt: true,
             initialSmsIntent: { select: { status: true } } } } } });
       const confirmation = invoice?.buyerConfirmation;
-      const buyerLinksRetired = dispatchDeliveryReceiptsAreActive();
+      const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
       return { buyerLinksRetired, loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
         invoice: invoice && (!allowed.partnerCaseId || invoice.partnerCustomerInvoice)
           ? { id: invoice.id, number: (invoice.partnerCustomerInvoice?.number ?? invoice.number).toString(),
@@ -554,7 +554,7 @@ router.get('/seller-loadings/:loadingId', protect, async (req: AuthRequest, res:
               status: confirmation.decidedAt ? (confirmation.discrepancy ? 'DISCREPANCY' : 'CONFIRMED')
                 : buyerLinksRetired ? 'RETIRED' : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
               smsStatus: confirmation.initialSmsIntent.status,
-              resendAvailableAt: buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
+              resendAvailableAt: buyerLinksRetired ? null : buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
             } : null } : null,
         context: sellerDispatchLoadingContext(allowed),
         parts: sellerDispatchLoadingParts(allowed),
@@ -900,7 +900,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId);
         if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId);
       }
-      const buyerLinksRetired = dispatchDeliveryReceiptsAreActive();
+      const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
       const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, buyerConfirmation }) => [
         loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
           buyerConfirmation: buyerConfirmation ? {

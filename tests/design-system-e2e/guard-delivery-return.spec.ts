@@ -33,6 +33,9 @@ test('Guard history confirms full return and reopens its exact departure at mobi
       return route.fulfill({ json: { data: { status: 'PENDING' } } });
     }
     if (action === 'verify') {
+      if (route.request().postDataJSON().code === '11111111') {
+        return route.fulfill({ status: 422, json: { error: 'کد برای این خروج معتبر نیست.' } });
+      }
       expect(route.request().postDataJSON()).toEqual({ code: '12345678' });
       status = 'CONFIRMED';
       return route.fulfill({ json: { success: true } });
@@ -81,7 +84,51 @@ test('Guard history confirms full return and reopens its exact departure at mobi
   const confirmSheet = page.getByRole('dialog', { name: 'ثبت رسید تحویل' });
   const confirm = confirmSheet.getByRole('button', { name: 'ثبت رسید', exact: true });
   await expect(confirm).toBeDisabled();
-  await confirmSheet.getByLabel('کد تحویل').fill('۱۲۳۴۵۶۷۸');
+  const deliveryCode = confirmSheet.getByLabel('کد تحویل');
+  await deliveryCode.fill('۱۱۱۱۱۱۱۱');
+  await confirm.click();
+  await expect(deliveryCode).toHaveAttribute('aria-invalid', 'true');
+  await expect(deliveryCode).toHaveAccessibleDescription('کد برای این خروج معتبر نیست.');
+  await deliveryCode.fill('۱۲۳۴۵۶۷۸');
   await confirm.click();
   await expect(page.getByText('تأیید خریدار', { exact: true })).toBeVisible();
+});
+
+test('manager can reach receipt correction from Dashboard without a Guard workspace', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.route('**/api/auth/me', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({ response, json: { ...body, data: { ...body.data, role: 'MANAGER' } } });
+  });
+  await page.route('**/api/workspace-permissions/user-workspaces', route =>
+    route.fulfill({ json: { success: true, data: [] } }));
+  let reopened = false;
+  await page.route('**/api/security/canonical-driver-queue?**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('history')).toBe('true');
+    expect(query.get('receiptManagement')).toBe('true');
+    return route.fulfill({ json: { success: true, data: [{
+      id: 'manager-receipt-turn', status: 'EXIT_RECORDED', admittedAt: '2026-12-13T08:00:00Z',
+      admissionSnapshot: { driver: { firstName: 'راننده', lastName: 'آزمون' } },
+      deliveryReceipts: [{
+        receiptId: 'managed-receipt', exitId: 'managed-exit', source: 'PHYSICAL', occurredAt: '2026-12-13T09:00:03Z',
+        status: reopened ? 'PENDING' : 'RETURNED', outcomeVersion: reopened ? 2 : 1,
+        canReopen: !reopened, canOverrideAdmission: reopened, canReturn: false, canRecover: false,
+      }],
+    }], pagination: { page: 1, total: 1, pageSize: 10 } } });
+  });
+  await page.route('**/api/security/delivery-receipts/managed-receipt/reopen', route => {
+    expect(route.request().postDataJSON()).toEqual({ outcomeVersion: 1 });
+    reopened = true;
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.goto('/dashboard');
+  await page.getByRole('link', { name: 'پیگیری مدیریتی رسیدهای تحویل' }).click();
+  await expect(page.getByRole('heading', { name: 'پیگیری مدیریتی رسیدهای تحویل' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'ثبت رسید تحویل', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'رویدادهای نوبت', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'اصلاح برگشت بار', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'بازگشایی خروج', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'رفع قفل پذیرش', exact: true })).toBeVisible();
 });

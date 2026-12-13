@@ -1669,11 +1669,11 @@ export type GuardAdmissionBlockingExit = {
 export type GuardAdmissionOptions = {
   internalAssignments: {
     assignmentId: string; driverId: string; driverName: string; fleetCode: string; plate: string;
-    blockingExits: GuardAdmissionBlockingExit[];
+    blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;
   }[];
   externalDrivers: {
     id: string; firstName: string; lastName: string; vehicleId: string;
-    blockingExits: GuardAdmissionBlockingExit[];
+    blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;
   }[];
   externalVehicles: { id: string; vehicleType: string; plate: string }[];
 };
@@ -1754,8 +1754,8 @@ export const createSecurityAPI = (api: RequestClient) => ({
   getVehiclePairPhoto: (photoId: string) => api.get(`/security/vehicle-pairs/photos/${photoId}`, { responseType: 'blob' }),
   getDriverQueue: (history = false) => api.get('/security/driver-queue', { params: { history } }),
   getCanonicalDriverQueue: () => api.get('/security/canonical-driver-queue'),
-  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal) =>
-    api.get('/security/canonical-driver-queue', { params: { history: true, page }, signal }),
+  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal, receiptManagement?: boolean) =>
+    api.get('/security/canonical-driver-queue', { params: { history: true, page, receiptManagement }, signal }),
   getCanonicalDriverQueueEvents: (id: string, signal?: AbortSignal) =>
     api.get(`/security/canonical-driver-queue/${encodeURIComponent(id)}/events`, { signal }),
   verifyDeliveryReceipt: (receiptId: string, code: string) =>

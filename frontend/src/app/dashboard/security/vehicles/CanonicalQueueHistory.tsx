@@ -94,7 +94,8 @@ const turnLabel = (turn: HistoryTurn) => {
   return `${name} · ${plate?.plate || "بدون پلاک"}`;
 };
 
-export default function CanonicalQueueHistory({ refresh, securityAPI }: {
+export default function CanonicalQueueHistory({ refresh, securityAPI, receiptManagement = false }: {
+  receiptManagement?: boolean;
   refresh: number;
   securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents" |
     "changeDeliveryReceipt" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
@@ -109,7 +110,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
   useEffect(() => {
     const controller = new AbortController();
     setHistory({ status: "loading" });
-    securityAPI.getCanonicalDriverQueueHistory(page, controller.signal)
+    securityAPI.getCanonicalDriverQueueHistory(page, controller.signal, receiptManagement)
       .then(({ data }) => {
         if (!controller.signal.aborted) {
           setHistory({ status: "ready", data });
@@ -123,7 +124,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
         }
       });
     return () => controller.abort();
-  }, [page, refresh, retry, securityAPI]);
+  }, [page, receiptManagement, refresh, retry, securityAPI]);
 
   const selected = history.status === "ready" ? history.data.data.find(turn => turn.id === selectedId) : undefined;
   useEffect(() => {
@@ -148,7 +149,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
       )}
       {history.status === "ready" && (
         <>
-          {!history.data.data.length && <ErpEmptyState icon={FaClipboardList} title="سابقه‌ای برای نوبت‌ها وجود ندارد" />}
+          {!history.data.data.length && <ErpEmptyState icon={FaClipboardList} title={receiptManagement ? "رسیدی برای پیگیری در این صفحه وجود ندارد." : "سابقه‌ای برای نوبت‌ها وجود ندارد"} />}
           {history.data.data.map(turn => (
             <ErpCard key={turn.id} className="p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -173,7 +174,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
                 <GuardDeliveryReceipts receipts={turn.deliveryReceipts} securityAPI={securityAPI}
                   onChanged={() => setRetry(value => value + 1)} />
               ) : null}
-              <ErpButton
+              {!receiptManagement && <ErpButton
                 className="mt-2"
                 label="رویدادهای نوبت"
                 icon={FaClipboardList}
@@ -182,7 +183,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
                   setEvents({ status: "loading" });
                   setSelectedId(turn.id);
                 }}
-              />
+              />}
             </ErpCard>
           ))}
           <ErpPagination

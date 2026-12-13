@@ -19,7 +19,7 @@ import { shipmentSourceForAllocationLine } from './allocationSource';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { readPartnerShipmentQuantityProjection } from './partnerSales/fulfillment/quantityStore';
 import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
-import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsAreActive, dispatchDeliveryReceiptsEffectiveAt,
+import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt,
   isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 
 const exitDeliverySelect = { smsIntent: true, deliveryReceipt: { select: {
@@ -96,7 +96,7 @@ export class PhysicalGateExitService {
       } } },
       orderBy: [{ issuedAt: 'desc' }, { id: 'asc' }],
     });
-    const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
+    const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(this.prisma, this.now());
     return records.map(({ candidate, number, ...record }) => ({ ...record, number: String(number),
       deliveryReceiptsEffectiveAt: effectiveAt?.toISOString() ?? null,
       pickup: isDispatchDeliveryReceiptExempt(candidate.allocationRevision.queueTurn.driverSource),
@@ -275,8 +275,9 @@ export class PhysicalGateExitService {
         payload: { ...snapshot, integrityHash: exit.integrityHash }, actorId: input.actorId, at });
       await registerDispatchFinancialFollowup(tx, revision.id, loading.id, input.occurredAt);
       const phoneNumber = String(asRecord(asRecord(revision.snapshot).notification).confirmationPhone || '').trim() || null;
-      const buyerLinksRetired = dispatchDeliveryReceiptsAreActive(at);
-      if (isDispatchDeliveryReceiptEligible(turn.driverSource, input.occurredAt)) {
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+      const buyerLinksRetired = effectiveAt !== null && at >= effectiveAt;
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, input.occurredAt, effectiveAt)) {
         await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber,
           now: at, sendCode: input.notifyBuyer });
       } else if (input.notifyBuyer && (!buyerLinksRetired || isDispatchDeliveryReceiptExempt(turn.driverSource))) {
@@ -413,7 +414,8 @@ export class PhysicalGateExitService {
       if (closed.count !== 1) throw new PhysicalGateExitConflictError('The queue turn changed during physical exit.');
       await appendQueueEvent(tx, { turnId: turn.id, eventType: 'PHYSICAL_EXIT_RECORDED', fromStatus: GuardDriverQueueTurnStatus.LOADING_FINALIZED,
         toStatus: GuardDriverQueueTurnStatus.EXIT_RECORDED, actorId, payload: { physicalExitId: exitId, authorizationId: authorization.id, waybillId: waybill.id } });
-      if (isDispatchDeliveryReceiptEligible(turn.driverSource, at)) {
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, at, effectiveAt)) {
         await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber, now: at, sendCode: true });
       } else {
         const smsIntent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId, idempotencyKey: `BUYER_EXIT:${exitId}`,

@@ -10,6 +10,9 @@ test('Accounting shows the outcome of each driver departure for a shared invoice
     recoveries: [],
   } } }));
   await page.route('**/api/accounting/driver-distribution/receipt-first/correct-phone', route => {
+    if (route.request().postDataJSON().phoneNumber === '0912') {
+      return route.fulfill({ status: 400, json: { error: 'شمارهٔ همراه خریدار معتبر نیست.' } });
+    }
     expect(route.request().postDataJSON()).toEqual({ phoneNumber: '09351110066' });
     phone = '09351110066';
     return route.fulfill({ json: { data: { status: 'PENDING' } } });
@@ -52,7 +55,12 @@ test('Accounting shows the outcome of each driver departure for a shared invoice
   await expect(detail.getByText('کد منقضی شده')).toBeVisible();
   const correct = detail.getByRole('button', { name: 'اصلاح شماره و ارسال کد' });
   await expect(correct).toBeDisabled();
-  await detail.getByLabel('شمارهٔ تازهٔ خریدار').fill('09351110066');
+  const correctedPhone = detail.getByLabel('شمارهٔ تازهٔ خریدار');
+  await correctedPhone.fill('0912');
+  await correct.click();
+  await expect(correctedPhone).toHaveAttribute('aria-invalid', 'true');
+  await expect(correctedPhone).toHaveAccessibleDescription(/شمارهٔ همراه خریدار معتبر نیست/);
+  await correctedPhone.fill('09351110066');
   await correct.click();
   await expect(detail.getByText('پیامک در صف ارسال قرار گرفت.')).toBeVisible();
   await expect(detail.getByText('09351110066')).toBeVisible();

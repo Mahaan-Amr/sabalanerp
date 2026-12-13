@@ -9,6 +9,7 @@ import accountingRouter from '../../routes/accounting';
 import dispatchConfirmationRouter from '../../routes/dispatch-confirmation';
 import { deliverPendingDispatchDeliverySms } from '../dispatchDeliverySmsWorker';
 import { assignHrVehicle, externalAssignmentScope, lockHrVehicleOperations } from '../hrVehicleOperations';
+import { seedAuthorizationCase } from './partnerAuthorizationFixture';
 import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
 import { createAuthoritativeSession, SESSION_COOKIE } from '../identitySessionService';
 
@@ -228,6 +229,15 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       admissionOverridden: false, canOverrideAdmission: false,
     });
     assert.equal(await guardReceipt(viewer), undefined);
+    const managementHistory = await read('?history=true&receiptManagement=true', manager);
+    assert.equal(managementHistory.status, 200);
+    assert.equal(managementHistory.body.capabilities.canEdit, false);
+    const managementReceipt = managementHistory.body.data.find((turn: any) => turn.id === recordedTurn.id)?.deliveryReceipts[0];
+    assert.equal(managementReceipt?.canOverrideAdmission, true);
+    assert.equal(managementReceipt?.canReturn, false);
+    assert.equal(managementReceipt?.canRecover, false);
+    assert.equal((await read('?history=true&receiptManagement=true', guard)).status, 403);
+    assert.equal((await read('', manager)).status, 403);
     const post = (url: string, token: string, payload: object) => fetch(`${base}${url}`, {
       method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' },
       body: JSON.stringify(payload),
@@ -307,6 +317,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
 
     assert.deepEqual(await accountingOutcome(), [false, false]);
     assert.equal((await change('return', viewer, 0)).status, 403);
+    assert.equal((await change('return', manager, 0)).status, 403);
     const returns = await Promise.all([change('return', guard, 0), change('return', guard, 0)]);
     assert.deepEqual(returns.map(response => response.status).sort(), [200, 409]);
     assert.deepEqual(await accountingOutcome(), [false, true]);
@@ -495,6 +506,69 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     const withActualExit = await read('?history=true', guard);
     assert.deepEqual(withActualExit.body.data.find((turn: any) => turn.id === 'history-exit').sepidarInvoiceNumbers,
       ['008765', '98765']);
+
+    const restrictedGuardId = 'delivery-case-guard';
+    const restrictedGuard = await createActor(restrictedGuardId, 'edit');
+    await createActor('delivery-case-owner');
+    const profile = await prisma.partnerProfile.create({ data: {
+      id: 'delivery-case-owner', userId: 'delivery-case-owner', state: 'ACTIVE',
+    } });
+    const guardedCase = await prisma.$transaction(tx => seedAuthorizationCase(tx, profile.id));
+    const guardedDriver = await createReadyPartnerLoadingDriver(prisma, 'guard-read-editor', {
+      firstName: 'راننده', lastName: 'فروش همکار', nationalCode: '0000000547', phone: '09120000547',
+      vehicleType: 'کامیون', plate: '13 ب 345 ایران 67', normalizedPlate: '13ب345ایران67',
+    });
+    const caseTurn = await prisma.guardDriverQueueTurn.create({ data: {
+      id: 'partner-delivery-case-turn', status: 'EXIT_RECORDED', driverSource: 'EXTERNAL',
+      externalDriverId: guardedDriver.driver.id, externalVehicleId: guardedDriver.vehicle.id,
+      admittedBy: 'guard-read-editor', integrityHash: 'partner-delivery-case-turn', admissionSnapshot: {},
+    } });
+    const caseRevision = await prisma.logisticsAllocationRevision.create({ data: {
+      batchId: batch.id, loadingId: loading.id, queueTurnId: caseTurn.id, revisionNumber: 1,
+      sourceKind: 'PARTNER_CASE', partnerCaseId: guardedCase.id, partnerCaseRevision: 1,
+      partnerIntegrityHash: `sha256-v1:${'a'.repeat(64)}`, partnerInternalRecordId: guardedCase.internalId,
+      partnerDeliveryId: 'guarded-delivery', snapshot: {}, integrityHash: 'partner-delivery-case-revision',
+      finalizedBy: 'guard-read-editor', candidate: { create: { status: 'ACCEPTED' } },
+    }, include: { candidate: true } });
+    const caseWaybill = await prisma.accountingDispatchWaybill.create({ data: {
+      candidateId: caseRevision.candidate!.id, status: 'EXIT_RECORDED', snapshot: {}, integrityHash: 'partner-delivery-case-waybill',
+      issuedBy: 'guard-read-editor',
+    } });
+    const caseExit = await prisma.guardPhysicalExit.create({ data: {
+      waybillId: caseWaybill.id, queueTurnId: caseTurn.id, allocationRevisionId: caseRevision.id, occurredAt,
+      method: 'MANAGER_RECORDED_PAST_EXIT',
+      recordedBy: 'guard-read-editor', snapshot: {}, integrityHash: 'partner-delivery-case-exit',
+      deliveryReceipt: { create: { confirmationPhone: '09120000547' } },
+    }, include: { deliveryReceipt: true } });
+    for (const action of ['FULFILLMENT_READ', 'FULFILLMENT_WRITE']) {
+      const id = `${restrictedGuardId}-${action}`;
+      await prisma.effectiveActionGrant.create({ data: { id, principalKind: 'USER', principalId: restrictedGuardId,
+        subjectUserId: restrictedGuardId, domain: 'PARTNER', action, purpose: 'FULFILLMENT', rootKind: 'CASE', effect: 'ALLOW',
+        scope: 'PURPOSE_BOUND', boundRootId: 'another-case', reason: 'isolated Guard scope fixture',
+        grantedBy: 'guard-read-editor', correlationId: id } });
+    }
+    const caseReceiptPath = `/delivery-receipts/${caseExit.deliveryReceipt!.id}`;
+    assert.equal((await post(`${caseReceiptPath}/resend`, guard, {})).status, 200);
+    const caseSms = await readSms(caseExit.id);
+    const caseHistory = await read('?history=true', restrictedGuard);
+    assert.equal(caseHistory.body.data.find((turn: any) => turn.id === caseTurn.id)?.deliveryReceipts, undefined);
+    const options = await read('/admission-options', restrictedGuard);
+    const option = options.body.data.externalDrivers.find((driver: any) => driver.id === guardedDriver.driver.id);
+    assert.equal(option?.deliveryBlocked, true);
+    assert.deepEqual(option?.blockingExits, []);
+    const restrictedAdmission = await post('/canonical-driver-queue', restrictedGuard, {
+      source: 'EXTERNAL', driverId: guardedDriver.driver.id, vehicleId: guardedDriver.vehicle.id,
+    });
+    assert.equal(restrictedAdmission.status, 409);
+    assert.deepEqual((await restrictedAdmission.json() as any).blockingExits, []);
+    for (const [action, token] of [
+      ['verify', restrictedGuard], ['resend', restrictedGuard], ['return', restrictedGuard],
+      ['reopen', manager], ['override-admission', manager],
+    ] as const) {
+      const response = await post(`${caseReceiptPath}/${action}`, token, { code: caseSms.code, outcomeVersion: 0 });
+      assert.equal(response.status, 404, action);
+    }
+    assert.equal((await post(`${caseReceiptPath}/verify`, guard, { code: caseSms.code })).status, 200);
 
   } finally {
     if (server) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));

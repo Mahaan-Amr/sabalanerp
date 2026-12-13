@@ -105,9 +105,13 @@ test('Accounting receives two independent actual departures with their shared is
         password: 'test-not-login', firstName: 'فروشنده', lastName: 'آزمون', role: 'SALES', isActive: true,
       } });
       const authorizedPickupIds: string[] = [];
-      for (const [driverSource, method, name] of [
-        ['CUSTOMER_PICKUP', 'CUSTOMER_PICKUP_OTP', 'راننده متفرقه'],
-        ['PERSONAL_PICKUP', 'PERSONAL_PICKUP_ACCOUNTING', 'راننده شخصی'],
+      const restrictedPickupIds: string[] = [];
+      for (const [driverSource, method, name, historicalPermit] of [
+        ['CUSTOMER_PICKUP', 'CUSTOMER_PICKUP_OTP', 'راننده متفرقه', null],
+        ['PERSONAL_PICKUP', 'PERSONAL_PICKUP_ACCOUNTING', 'راننده شخصی', null],
+        ['PERSONAL_PICKUP', 'PERSONAL_PICKUP_ACCOUNTING', 'سواری معتبر هنگام خروج', 'VALID'],
+        ['CUSTOMER_PICKUP', 'CUSTOMER_PICKUP_OTP', 'متفرقه پس از لغو مجوز', 'REVOKED'],
+        ['CUSTOMER_PICKUP', 'CUSTOMER_PICKUP_OTP', 'متفرقه بدون مجوز', 'MISSING'],
       ] as const) {
         const turn = await db.guardDriverQueueTurn.create({ data: {
           driverSource, status: 'LOADING_FINALIZED', loadingId: loading.id, admittedBy: actor.id,
@@ -127,24 +131,33 @@ test('Accounting receives two independent actual departures with their shared is
           status: 'CONFIRMED', waybillIntegrityHash: waybill.integrityHash, workstationId: 'seller-dispatch',
           expiresAt: new Date('2026-12-10T12:00:00.000Z'),
         } });
-        const authorization = await db.dispatchExitAuthorization.create({ data: {
+        const authorization = historicalPermit === 'MISSING' ? null : await db.dispatchExitAuthorization.create({ data: {
           waybillId: waybill.id, sessionId: session.id, method, driverSource, driverId: turn.id,
           waybillIntegrityHash: waybill.integrityHash, status: 'ACTIVE', evidenceSnapshot: {}, integrityHash: randomUUID(),
           issuedAt: new Date('2026-12-10T08:30:00.000Z'), validUntil: new Date('2026-12-10T12:00:00.000Z'),
         } });
         assert.ok(!(await distribution()).rows.some(row => row.driverName === name));
-        await db.dispatchExitAuthorization.update({ where: { id: authorization.id }, data: {
-          status: 'CONSUMED', consumedAt: secondExitAt, consumedBy: actor.id,
-        } });
+        if (authorization) {
+          const revokeAt = new Date(secondExitAt.getTime() + (historicalPermit === 'VALID' ? 1 : -1));
+          await db.dispatchExitAuthorization.update({ where: { id: authorization.id }, data: historicalPermit
+            ? { status: 'REVOKED', revokedAt: revokeAt, revokedBy: actor.id, revocationReason: 'Historical exit fixture' }
+            : { status: 'CONSUMED', consumedAt: secondExitAt, consumedBy: actor.id } });
+        }
         const exit = await db.guardPhysicalExit.create({ data: {
-          waybillId: waybill.id, queueTurnId: turn.id, allocationRevisionId: revision.id, authorizationId: authorization.id,
+          waybillId: waybill.id, queueTurnId: turn.id, allocationRevisionId: revision.id,
+          authorizationId: historicalPermit ? null : authorization!.id,
+          ...(historicalPermit && { method: 'MANAGER_RECORDED_PAST_EXIT' }),
           occurredAt: secondExitAt, recordedBy: actor.id, snapshot: {}, integrityHash: randomUUID(),
         } });
-        authorizedPickupIds.push(exit.id);
+        await db.guardDriverQueueTurn.update({ where: { id: turn.id }, data: { status: 'EXIT_RECORDED' } });
+        const outcomeIds = historicalPermit === 'MISSING' || historicalPermit === 'REVOKED' ? restrictedPickupIds : authorizedPickupIds;
+        outcomeIds.push(exit.id);
       }
       const { rows: withPickup } = await distribution();
       assert.deepEqual(withPickup.filter(row => authorizedPickupIds.includes(row.exitId))
-        .map(row => [row.buyerConfirmed, row.returned]), [[true, false], [true, false]]);
+        .map(row => [row.buyerConfirmed, row.returned]), [[true, false], [true, false], [true, false]]);
+      assert.deepEqual(withPickup.filter(row => restrictedPickupIds.includes(row.exitId))
+        .map(row => [row.buyerConfirmed, row.returned]), [[false, false], [false, false]]);
     });
   } finally {
     await db.$disconnect();

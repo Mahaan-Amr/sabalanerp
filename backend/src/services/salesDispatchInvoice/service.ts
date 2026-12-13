@@ -364,7 +364,7 @@ export function createSalesInvoiceService(
         const recovery = !replacementNeedsCorrection && ctx.workspace === 'accounting' && cutover && latest.size === 1 &&
           rows.length && rows.every(row => row.voidedAt) && !documentsComplete
           ? await readLegacyLoadingRecovery(tx, loadingId, cutover.cutoverAt) : null;
-        const buyerLinksRetired = dispatchDeliveryReceiptsAreActive();
+        const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
         return {
           ready: Boolean(hash) && !replacementNeedsCorrection,
           replacementNeedsCorrection,

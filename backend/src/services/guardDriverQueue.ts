@@ -1,4 +1,6 @@
-import { DriverDeliveryAdmissionError, fenceDeliveryAdmission, readDriverDeliveryBlocks } from './dispatchDeliveryAdmission';
+import type { PartnerLoadingActor } from './partnerSales/fulfillment/loadingAuthority';
+import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
+import { DriverDeliveryAdmissionError, fenceDeliveryAdmission, readDriverDeliveryBlocks, visibleDriverDeliveryBlocks } from './dispatchDeliveryAdmission';
 import { externalDriverBlockers, externalVehicleBlockers, externalOperationalReadiness } from './externalVehicleOperations';
 import { HrVehicleError, externalAssignmentScope, lockHrDriverFacts } from './hrVehicleOperations';
 import { normalizePlateDigits, requireCompanyPlate } from './companyVehicleEntry';
@@ -498,7 +500,7 @@ export const voidGuardQueueTurn = async (prisma: PrismaClient, input: { turnId: 
   return outcome;
 });
 
-export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, at = new Date()) => {
+export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, actor?: PartnerLoadingActor, at = new Date()) => {
   const openTurns = await prisma.guardDriverQueueTurn.findMany({ where: { status: { in: openQueueStatuses } }, select: {
     internalDriverId: true, externalDriverId: true, companyVehicleId: true, externalVehicleId: true,
   } });
@@ -548,17 +550,21 @@ export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, at = 
     if (externalDriverBlockers(driver, at).length || !driver.biometricEnrollments.length || !assignment || !readyExternalVehicles.some(v => v.id === assignment.vehicleId)) return [];
     return [{ id: driver.id, firstName: driver.firstName, lastName: driver.lastName, vehicleId: assignment.vehicleId, assignmentId: assignment.id }];
   });
-  const blocks = await readDriverDeliveryBlocks(prisma, {
-    internal: internalAssignments.map(driver => driver.driverId),
-    external: readyExternalDrivers.map(driver => driver.id),
+  return readPartnerSnapshot(prisma, async tx => {
+    const blocks = await readDriverDeliveryBlocks(tx, {
+      internal: internalAssignments.map(driver => driver.driverId),
+      external: readyExternalDrivers.map(driver => driver.id),
+    });
+    const caseAccess = new Map<string, boolean>();
+    const blockOptions = async (key: string) => {
+      const exits = blocks.get(key) ?? [];
+      const blockingExits = await visibleDriverDeliveryBlocks(tx, actor, exits, caseAccess);
+      return { blockingExits, ...(exits.length > 0 && !blockingExits.length && { deliveryBlocked: true }) };
+    };
+    const internal: Array<(typeof internalAssignments)[number] & Awaited<ReturnType<typeof blockOptions>>> = [];
+    for (const driver of internalAssignments) internal.push({ ...driver, ...await blockOptions(`INTERNAL:${driver.driverId}`) });
+    const external: Array<(typeof readyExternalDrivers)[number] & Awaited<ReturnType<typeof blockOptions>>> = [];
+    for (const driver of readyExternalDrivers) external.push({ ...driver, ...await blockOptions(`EXTERNAL:${driver.id}`) });
+    return { internalAssignments: internal, externalDrivers: external, externalVehicles: readyExternalVehicles };
   });
-  return {
-    internalAssignments: internalAssignments.map(driver => ({
-      ...driver, blockingExits: blocks.get(`INTERNAL:${driver.driverId}`) ?? [],
-    })),
-    externalDrivers: readyExternalDrivers.map(driver => ({
-      ...driver, blockingExits: blocks.get(`EXTERNAL:${driver.id}`) ?? [],
-    })),
-    externalVehicles: readyExternalVehicles,
-  };
 };

@@ -28,7 +28,7 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
         } } });
     });
   }
-  const buyerLinksRetired = dispatchDeliveryReceiptsAreActive(now);
+  const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(prisma, now);
   const exemptTurn = { driverSource: { in: [GuardDriverSource.PERSONAL_PICKUP, GuardDriverSource.CUSTOMER_PICKUP] } };
   const ready = await prisma.dispatchBuyerSmsIntent.findMany({ where: { status: { in: [DispatchBuyerSmsStatus.PENDING, DispatchBuyerSmsStatus.RETRY] },
     availableAt: { lte: now },
@@ -44,7 +44,7 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
         partnerCustomerInvoice: { select: { number: true } } } },
         initialSmsIntent: { select: { physicalExit: { select: { method: true } } } } },
     });
-    if (!buyerLinksRetired && dispatchDeliveryReceiptsAreActive()) {
+    if (!buyerLinksRetired && await dispatchDeliveryReceiptsAreActive(prisma)) {
       return { outcome: 'FAILED', retryable: true, detail: 'Dispatch delivery workflow changed before provider submission.' };
     }
     const historical = confirmation?.initialSmsIntent.physicalExit?.method === MANAGER_RECORDED_PAST_EXIT_SOURCE;
@@ -53,7 +53,7 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
     }
     const result = confirmation && (!confirmation.invoice.voidedAt || historical) && !confirmation.decidedAt && confirmation.codeExpiresAt > now
       ? await sendBuyerInvoiceConfirmation(confirmation,
-        (confirmation.invoice.partnerCustomerInvoice?.number ?? confirmation.invoice.number).toString())
+        (confirmation.invoice.partnerCustomerInvoice?.number ?? confirmation.invoice.number).toString(), prisma)
       : await smsService.sendDispatchExitNotice(message);
     if (result.success) return { outcome: 'SENT', providerMessageId: String(result.messageId || `sandbox:${message.idempotencyKey}`) };
     const detail = result.error || 'SMS.ir rejected the dispatch exit notice.';

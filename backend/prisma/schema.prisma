@@ -4239,6 +4239,13 @@ model DispatchDeliveryAdmissionFence {
   @@map("dispatch_delivery_admission_fences")
 }
 
+model DispatchDeliveryReceiptActivation {
+  id          Int      @id
+  effectiveAt DateTime
+
+  @@map("dispatch_delivery_receipt_activation")
+}
+
 model DispatchDeliveryReceipt {
   id                    String                        @id @default(cuid())
   physicalExitId        String?                       @unique

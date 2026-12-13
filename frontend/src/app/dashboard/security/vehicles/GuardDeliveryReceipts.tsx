@@ -53,7 +53,7 @@ const actions = {
   },
 } as const;
 
-const formatTime = (value: string) => new Date(value).toLocaleString("fa-IR");
+const formatTime = (value: string) => new Intl.DateTimeFormat("fa-IR", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Tehran" }).format(new Date(value));
 
 export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged }: {
   receipts: GuardDeliveryReceipt[];
@@ -63,6 +63,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
   const [selected, setSelected] = useState<{ receipt: GuardDeliveryReceipt; action: keyof typeof actions } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [codeError, setCodeError] = useState("");
   const [code, setCode] = useState("");
   const [sent, setSent] = useState(false);
   const [stale, setStale] = useState(false);
@@ -70,6 +71,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
 
   const start = (receipt: GuardDeliveryReceipt, action: keyof typeof actions) => {
     setError("");
+    setCodeError("");
     setStale(false);
     setCode("");
     setSent(false);
@@ -80,6 +82,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
     if (!selected || pending || stale) return;
     const { receipt, action } = selected;
     setError("");
+    setCodeError("");
     setPending(true);
     try {
       if (action === "resend") {
@@ -93,8 +96,11 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
       setSelected(null);
       onChanged();
     } catch (failure) {
-      setError(userFacingError(failure, "نتیجهٔ خروج ثبت نشد."));
-      if ((failure as { response?: { status?: number } })?.response?.status === 409) setStale(true);
+      const status = (failure as { response?: { status?: number } })?.response?.status;
+      const message = userFacingError(failure, "نتیجهٔ خروج ثبت نشد.");
+      if (action === "verify" && status === 422) setCodeError(message);
+      else setError(message);
+      if (status === 409) setStale(true);
     } finally {
       setPending(false);
     }
@@ -143,9 +149,9 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
             </time>
             {details.description && <p className="text-sm sds-text-primary">{details.description}</p>}
             {selected.action === "verify" && (
-              <ErpField label="کد تحویل">
+              <ErpField label="کد تحویل" error={codeError || undefined}>
                 <ErpInput dir="ltr" inputMode="numeric" autoComplete="one-time-code" maxLength={8}
-                  value={code} disabled={pending} onChange={event => setCode(event.target.value)} />
+                  value={code} disabled={pending} onChange={event => { setCode(event.target.value); setCodeError(""); }} />
               </ErpField>
             )}
             {sent && !error && <ErpInlineState kind="success" title="پیامک در صف ارسال قرار گرفت." />}

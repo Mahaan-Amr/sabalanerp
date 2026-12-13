@@ -207,8 +207,8 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [pickupPhone, setPickupPhone] = useState("");
   const internalChoice = admissionOptions.internalAssignments.find(driver => driver.driverId === internalDriverId);
   const externalChoice = admissionOptions.externalDrivers.find(driver => driver.id === externalDriverId);
-  const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalChoice && !internalChoice.blockingExits?.length)
-    : admissionSource === "EXTERNAL" ? Boolean(externalChoice && !externalChoice.blockingExits?.length && externalVehicleId)
+  const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalChoice && !internalChoice.deliveryBlocked && !internalChoice.blockingExits?.length)
+    : admissionSource === "EXTERNAL" ? Boolean(externalChoice && !externalChoice.deliveryBlocked && !externalChoice.blockingExits?.length && externalVehicleId)
     : admissionSource === "PERSONAL_PICKUP" ? completeCompanyPlate(pickupPlate)
     : Boolean(pickupVehicleType && completeCompanyPlate(pickupPlate) && pickupPhone.trim());
   const [queueReason, setQueueReason] = useState("");
@@ -837,8 +837,8 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                   >
                     <option value="">انتخاب کنید</option>
                     {admissionOptions.internalAssignments.map(option => (
-                      <option key={option.assignmentId} value={option.driverId} disabled={Boolean(option.blockingExits?.length)}>
-                        {[`${option.driverName} · ${option.plate} · ${option.fleetCode}`, formatBlockingExits(option.blockingExits)]
+                      <option key={option.assignmentId} value={option.driverId} disabled={Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
+                        {[`${option.driverName} · ${option.plate} · ${option.fleetCode}`, option.deliveryBlocked ? "خروج تعیین‌تکلیف‌نشده" : formatBlockingExits(option.blockingExits)]
                           .filter(Boolean).join(" · ")}
                       </option>
                     ))}
@@ -857,8 +857,8 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                     >
                       <option value="">انتخاب کنید</option>
                       {admissionOptions.externalDrivers.map(option => (
-                        <option key={option.id} value={option.id} disabled={Boolean(option.blockingExits?.length)}>
-                          {[`${option.firstName} ${option.lastName}`, formatBlockingExits(option.blockingExits)].filter(Boolean).join(" · ")}
+                        <option key={option.id} value={option.id} disabled={Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
+                          {[`${option.firstName} ${option.lastName}`, option.deliveryBlocked ? "خروج تعیین‌تکلیف‌نشده" : formatBlockingExits(option.blockingExits)].filter(Boolean).join(" · ")}
                         </option>
                       ))}
                     </ErpSearchableSelect>

@@ -1,12 +1,14 @@
 import type { PrismaClient } from '@prisma/client';
 import { appendQueueEvent, GuardQueueConflictError } from './guardDriverQueue';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
+import { randomUUID } from 'node:crypto';
+import { readReceiptDeparture } from './dispatchActualDeparture';
+import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
+import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
 
 export class DeliveryReceiptOutcomeError extends Error {
   constructor(public readonly status: 403 | 404, message: string) { super(message); }
 }
-
-const turnSelect = { id: true, status: true, driverSource: true } as const;
 
 export async function changeGuardDeliveryReceipt(database: PrismaClient, input: {
   receiptId: string; outcomeVersion: number; actorId: string; action: 'return' | 'reopen' | 'override-admission';
@@ -15,7 +17,12 @@ export async function changeGuardDeliveryReceipt(database: PrismaClient, input: 
   const overriding = input.action === 'override-admission';
   const from = reopening ? 'RETURNED' : 'PENDING';
   const status = reopening ? 'PENDING' : 'RETURNED';
-  return database.$transaction(async tx => {
+  return readPartnerSnapshot(database, async tx => {
+    const departure = await readReceiptDeparture(tx, input.receiptId);
+    if (!departure || !await canAccessGuardReceipt(tx, {
+      actorId: input.actorId, correlationId: randomUUID(), reason: 'ثبت نتیجه یا رفع قفل رسید تحویل',
+    }, departure.allocationRevision, reopening || overriding ? 'MANAGER_GUARD_WRITE' : 'GUARD_RECEIPT_WRITE')) return null;
+    const turn = departure.queueTurn;
     if (reopening || overriding) {
       const [actor] = await tx.$queryRaw<{ role: string; isActive: boolean }[]>`
         SELECT role, "isActive" FROM users WHERE id = ${input.actorId} FOR SHARE
@@ -26,24 +33,10 @@ export async function changeGuardDeliveryReceipt(database: PrismaClient, input: 
           : 'اصلاح برگشت بار در اختیار مدیر یا ادمین است.');
       }
     }
-
-    const receipt = await tx.dispatchDeliveryReceipt.findUnique({
-      where: { id: input.receiptId },
-      select: {
-        physicalExit: { select: { id: true, queueTurn: { select: turnSelect }, allocationRevision: { select: { loadingId: true } } } },
-        manualOutageExit: { select: { id: true, status: true, queueTurn: { select: turnSelect }, allocationRevision: { select: { loadingId: true } } } },
-      },
-    });
-    const outage = receipt?.manualOutageExit;
-    const departure = receipt?.physicalExit ?? (outage?.status === 'REGISTERED' ? outage : null);
-    const turn = departure?.queueTurn;
-    if (!departure || !turn || (turn.driverSource !== 'INTERNAL' && turn.driverSource !== 'EXTERNAL')) {
-      throw new DeliveryReceiptOutcomeError(404, 'رسید خروج یافت نشد.');
-    }
-
     const evidence = {
       loadingId: departure.allocationRevision.loadingId, exitId: departure.id,
-      source: receipt?.physicalExit ? 'PHYSICAL' : 'MANUAL_OUTAGE', receiptId: input.receiptId,
+      source: departure.source, receiptId: input.receiptId,
+      ...(departure.allocationRevision.partnerCaseId && { receiptCaseId: departure.allocationRevision.partnerCaseId }),
     };
     if (overriding) {
       const admissionOverrideAt = new Date();
@@ -80,5 +73,8 @@ export async function changeGuardDeliveryReceipt(database: PrismaClient, input: 
       },
     });
     return { receiptId: input.receiptId, status, outcomeVersion };
+  }).then(result => {
+    if (!result) throw new DeliveryReceiptOutcomeError(404, 'رسید خروج یافت نشد.');
+    return result;
   });
 }

@@ -43,7 +43,9 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
       .catch(() => { if (!controller.signal.aborted) setCurrent([]); });
     return () => controller.abort();
   }, [api, finalized, loadingPath]);
-  const occurredAt = new Date(`${time}:${(seconds || "0").padStart(2, "0")}+03:30`);
+  const [wholeSeconds, fraction] = seconds.split(".");
+  const timestampSeconds = `${wholeSeconds.padStart(2, "0")}.${(fraction ?? "").padEnd(3, "0")}`;
+  const occurredAt = new Date(`${time}:${timestampSeconds}+03:30`);
   const options = time ? waybills.filter(waybill =>
     occurredAt.getTime() >= Date.parse(waybill.issuedAt) && (!waybill.voidedAt || occurredAt.getTime() < Date.parse(waybill.voidedAt))) : [];
 
@@ -135,10 +137,10 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
           {pending ? <ErpLoading /> : waybills.length ? <>
             <ErpPersianDateField label="تاریخ و ساعت واقعی خروج (تهران)" valueFormat="local-datetime" value={time} required
               disableFutureDates onChange={value => { setTime(value); setWaybillId(""); }} />
-            {time && <ErpField label="ثانیه (اختیاری)">
-              <ErpInput inputMode="numeric" value={seconds} onChange={(event) => {
-                const next = normalizeDigits(event.target.value);
-                if (/^\d{0,2}$/.test(next) && Number(next) < 60) { setSeconds(next); setWaybillId(""); }
+            {time && <ErpField label="ثانیه (اختیاری)" hint="می‌توانید تا سه رقم اعشار وارد کنید.">
+              <ErpInput inputMode="decimal" value={seconds} onChange={(event) => {
+                const next = normalizeDigits(event.target.value).replace("٫", ".");
+                if (/^(?:\d{0,2}|\d{1,2}\.\d{0,3})$/.test(next) && Number(next) < 60) { setSeconds(next); setWaybillId(""); }
               }} />
             </ErpField>}
             {time && (options.length ? <ErpField label="بارنامهٔ معتبر در زمان خروج" required>

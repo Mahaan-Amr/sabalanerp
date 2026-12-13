@@ -4,7 +4,8 @@ import { DispatchDocumentAuthorizationError } from './dispatchDocuments/service'
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from './partnerSales/accounting/capabilities';
 import { createAuditedPartnerAuthorization } from './partnerSales/authorization/audited';
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
-import { isDispatchDeliveryRecoveryAvailable } from './dispatchDeliveryRecovery';
+import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
+import { dispatchDeliveryReceiptsEffectiveAt, isDispatchDeliveryReceiptEligible } from './dispatchDeliveryReceipts';
 
 type ExitKind = 'GUARD_PHYSICAL_EXIT' | 'MANUAL_OUTAGE_EXIT';
 type Cursor = { occurredAt: string; exitId: string; exitKind: ExitKind };
@@ -44,11 +45,20 @@ const commonSelect = {
   queueTurn: { select: { id: true, driverSource: true, admissionSnapshot: true } },
   deliveryReceipt: { select: { id: true, status: true } },
 } as const;
+const pickupAuthorizationSelect = {
+  status: true, driverSource: true, driverId: true, waybillId: true, waybillIntegrityHash: true,
+  method: true, issuedAt: true, validUntil: true, consumedAt: true, revokedAt: true,
+} satisfies Prisma.DispatchExitAuthorizationSelect;
+const pickupMethods: Partial<Record<GuardDriverSource, string>> = {
+  CUSTOMER_PICKUP: 'CUSTOMER_PICKUP_OTP',
+  PERSONAL_PICKUP: 'PERSONAL_PICKUP_ACCOUNTING',
+};
 const physicalSelect = {
-  ...commonSelect, occurredAt: true,
-  waybill: { select: { integrityHash: true } },
-  authorization: { select: { status: true, driverSource: true, driverId: true, waybillId: true,
-    waybillIntegrityHash: true, method: true, issuedAt: true, validUntil: true, consumedAt: true, revokedAt: true } },
+  ...commonSelect, occurredAt: true, method: true,
+  waybill: { select: { integrityHash: true, exitAuthorizations: { where: {
+    method: { in: Object.values(pickupMethods) }, status: { in: ['ACTIVE', 'EXPIRED', 'REVOKED'] },
+  }, select: pickupAuthorizationSelect } } },
+  authorization: { select: pickupAuthorizationSelect },
 } satisfies Prisma.GuardPhysicalExitSelect;
 const outageSelect = { ...commonSelect, actualOccurredAt: true } satisfies Prisma.ManualOutageExitSelect;
 
@@ -59,20 +69,23 @@ type Departure = (PhysicalExit & { kind: 'GUARD_PHYSICAL_EXIT' }) |
 
 function hasValidPickupAuthorization(exit: PhysicalExit) {
   const { authorization, queueTurn, occurredAt } = exit;
-  const methods: Partial<Record<GuardDriverSource, string>> = {
-    CUSTOMER_PICKUP: 'CUSTOMER_PICKUP_OTP',
-    PERSONAL_PICKUP: 'PERSONAL_PICKUP_ACCOUNTING',
-  };
-  return Boolean(authorization && authorization.status === 'CONSUMED' &&
-    authorization.driverSource === queueTurn.driverSource && authorization.driverId === queueTurn.id &&
-    authorization.method === methods[queueTurn.driverSource] &&
-    authorization.waybillId === exit.waybillId && authorization.waybillIntegrityHash === exit.waybill.integrityHash &&
-    authorization.issuedAt <= occurredAt && authorization.validUntil > occurredAt &&
-    authorization.consumedAt?.getTime() === occurredAt.getTime() &&
-    (!authorization.revokedAt || authorization.revokedAt > occurredAt));
+  const method = pickupMethods[queueTurn.driverSource];
+  if (!method) return false;
+  const matchesAtDeparture = (candidate: NonNullable<PhysicalExit['authorization']>) =>
+    candidate.driverSource === queueTurn.driverSource && candidate.driverId === queueTurn.id &&
+    candidate.method === method && candidate.waybillId === exit.waybillId &&
+    candidate.waybillIntegrityHash === exit.waybill.integrityHash && candidate.issuedAt <= occurredAt &&
+    candidate.validUntil > occurredAt && (!candidate.revokedAt || candidate.revokedAt > occurredAt);
+  if (exit.method === MANAGER_RECORDED_PAST_EXIT_SOURCE) {
+    return exit.waybill.exitAuthorizations.some(candidate => candidate.consumedAt === null &&
+      (candidate.status !== 'REVOKED' || candidate.revokedAt !== null) && matchesAtDeparture(candidate));
+  }
+  return Boolean(authorization?.status === 'CONSUMED' &&
+    authorization.consumedAt?.getTime() === occurredAt.getTime() && matchesAtDeparture(authorization));
+
 }
 
-function projectDeparture(exit: Departure, canRecover: boolean) {
+function projectDeparture(exit: Departure, canRecover: boolean, effectiveAt: Date | null) {
   const revision = exit.allocationRevision;
   const summary = projectAccountingDispatchCandidateSummary(revision.snapshot);
   const admission = record(exit.queueTurn.admissionSnapshot);
@@ -107,7 +120,7 @@ function projectDeparture(exit: Departure, canRecover: boolean) {
     salesInvoiceNumber: invoice?.number.toString() ?? null,
     buyerConfirmed: trackedDriver ? status === 'CONFIRMED' :
       exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit),
-    receiptId: canRecover && isDispatchDeliveryRecoveryAvailable(exit.queueTurn.driverSource, exit.occurredAt) ? exit.deliveryReceipt?.id ?? null : null,
+    receiptId: canRecover && isDispatchDeliveryReceiptEligible(exit.queueTurn.driverSource, exit.occurredAt, effectiveAt) ? exit.deliveryReceipt?.id ?? null : null,
     returned: trackedDriver && status === 'RETURNED',
   };
 }
@@ -129,63 +142,64 @@ export async function readDriverDistribution(database: PrismaClient, input: {
 }) {
   return readPartnerSnapshot(database, async tx => {
     const partnerProfile = await tx.partnerProfile.findUnique({ where: { userId: input.actorId }, select: { id: true } });
-    const allowedPartnerCases: string[] = [];
-    const writablePartnerCases = new Set<string>();
-    let enteredCaseAuthority = false;
-    if (!partnerProfile) {
-      const partnerRevisions = await tx.logisticsAllocationRevision.groupBy({
-        by: ['partnerCaseId'],
-        where: { sourceKind: 'PARTNER_CASE', partnerCaseId: { not: null },
-          OR: [{ physicalExit: { isNot: null } }, { manualOutageExit: { status: 'REGISTERED' } }] },
-        orderBy: { partnerCaseId: 'asc' },
-      });
-      const authority = createAuditedPartnerAuthorization(tx, { actorId: input.actorId, purpose: 'ACCOUNTING', channel: 'LIST' },
-        { correlationId: input.correlationId, reason: 'بررسی دسترسی توزیع رانندگان پرونده همکار' });
-      for (const { partnerCaseId } of partnerRevisions) {
-        if (!partnerCaseId) continue;
-        enteredCaseAuthority = true;
-        if ((await authority.authorize('ACCOUNTING_READ', { kind: 'CASE', id: partnerCaseId })).ok) {
-          allowedPartnerCases.push(partnerCaseId);
-          if ((await authority.authorize('ACCOUNTING_WRITE', { kind: 'CASE', id: partnerCaseId })).ok) {
-            writablePartnerCases.add(partnerCaseId);
-          }
+    const authority = createAuditedPartnerAuthorization(tx, { actorId: input.actorId, purpose: 'ACCOUNTING', channel: 'LIST' },
+      { correlationId: input.correlationId, reason: 'بررسی دسترسی توزیع رانندگان پرونده همکار' });
+    const caseRead = new Map<string, boolean>();
+    const allocationRevision: Prisma.LogisticsAllocationRevisionWhereInput = {
+      OR: [{ sourceKind: 'SALES_CONTRACT', partnerCaseId: null },
+        ...(!partnerProfile ? [{ sourceKind: 'PARTNER_CASE' as const, partnerCaseId: { not: null } }] : [])],
+    };
+    const departures: Departure[] = [];
+    let before = input.before;
+    // Scan the merged stream only as far as the next visible row. Restricted
+    // cases cannot starve the page or become the cursor returned to the caller.
+    while (departures.length <= pageSize) {
+      const [physical, manual] = await Promise.all([
+        tx.guardPhysicalExit.findMany({
+          where: { allocationRevision, OR: before && beforeCursor('occurredAt', 'GUARD_PHYSICAL_EXIT', before) },
+          select: physicalSelect, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: pageSize + 1,
+        }),
+        tx.manualOutageExit.findMany({
+          where: { status: 'REGISTERED', allocationRevision,
+            OR: before && beforeCursor('actualOccurredAt', 'MANUAL_OUTAGE_EXIT', before) },
+          select: outageSelect, orderBy: [{ actualOccurredAt: 'desc' }, { id: 'desc' }], take: pageSize + 1,
+        }),
+      ]);
+      const candidates: Departure[] = [
+        ...physical.map(exit => ({ ...exit, kind: 'GUARD_PHYSICAL_EXIT' as const })),
+        ...manual.map(exit => ({ ...exit, kind: 'MANUAL_OUTAGE_EXIT' as const, occurredAt: exit.actualOccurredAt })),
+      ];
+      candidates.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime() || descending(a.id, b.id) || descending(a.kind, b.kind));
+      for (const exit of candidates.slice(0, pageSize + 1)) {
+        const { partnerCaseId } = exit.allocationRevision;
+        if (partnerCaseId && !caseRead.has(partnerCaseId)) {
+          caseRead.set(partnerCaseId, (await authority.authorize('ACCOUNTING_READ', { kind: 'CASE', id: partnerCaseId })).ok);
         }
+        if (!partnerCaseId || caseRead.get(partnerCaseId)) departures.push(exit);
+        before = { occurredAt: exit.occurredAt.toISOString(), exitKind: exit.kind, exitId: exit.id };
+        if (departures.length > pageSize) break;
       }
+      if (candidates.length <= pageSize) break;
     }
     // Partner authorization takes Case locks before the actor and revision.
-    // The ordinary-only path enters the same actor -> revision fence here.
-    if (!enteredCaseAuthority) {
+    if (!caseRead.size) {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${input.actorId} FOR UPDATE`;
       await tx.$queryRaw`SELECT revision FROM effective_authorization_state WHERE id = 1 FOR UPDATE`;
     }
     if (!await readPartnerDispatchAccountingViewCapability(tx, input.actorId)) {
       throw new DispatchDocumentAuthorizationError('Current Accounting dispatch view authority is required.');
     }
-    const allocationRevision: Prisma.LogisticsAllocationRevisionWhereInput = {
-      OR: [{ sourceKind: 'SALES_CONTRACT' }, { sourceKind: 'PARTNER_CASE', partnerCaseId: { in: allowedPartnerCases } }],
-    };
-    const [physical, manual] = await Promise.all([
-      tx.guardPhysicalExit.findMany({
-        where: { allocationRevision, OR: input.before && beforeCursor('occurredAt', 'GUARD_PHYSICAL_EXIT', input.before) },
-        select: physicalSelect, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: pageSize + 1,
-      }),
-      tx.manualOutageExit.findMany({
-        where: { status: 'REGISTERED', allocationRevision,
-          OR: input.before && beforeCursor('actualOccurredAt', 'MANUAL_OUTAGE_EXIT', input.before) },
-        select: outageSelect, orderBy: [{ actualOccurredAt: 'desc' }, { id: 'desc' }], take: pageSize + 1,
-      }),
-    ]);
-    const departures: Departure[] = [
-      ...physical.map(exit => ({ ...exit, kind: 'GUARD_PHYSICAL_EXIT' as const })),
-      ...manual.map(exit => ({ ...exit, kind: 'MANUAL_OUTAGE_EXIT' as const, occurredAt: exit.actualOccurredAt })),
-    ];
-    departures.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime() || descending(a.id, b.id) || descending(a.kind, b.kind));
     const manageCodes = !partnerProfile && await readPartnerDispatchAccountingCapability(tx, input.actorId);
-    const rows = departures.slice(0, pageSize).map(exit => {
-      const { sourceKind, partnerCaseId } = exit.allocationRevision;
-      return projectDeparture(exit, manageCodes &&
-        (sourceKind === 'SALES_CONTRACT' || Boolean(partnerCaseId && writablePartnerCases.has(partnerCaseId))));
-    });
+    const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx);
+    const caseWrite = new Map<string, boolean>();
+    const rows: ReturnType<typeof projectDeparture>[] = [];
+    for (const exit of departures.slice(0, pageSize)) {
+      const { partnerCaseId } = exit.allocationRevision;
+      if (manageCodes && exit.deliveryReceipt && partnerCaseId && !caseWrite.has(partnerCaseId)) {
+        caseWrite.set(partnerCaseId, (await authority.authorize('ACCOUNTING_WRITE', { kind: 'CASE', id: partnerCaseId })).ok);
+      }
+      rows.push(projectDeparture(exit, manageCodes && (!partnerCaseId || caseWrite.get(partnerCaseId) === true), effectiveAt));
+    }
     const last = rows.at(-1);
     const nextCursor = last && departures.length > pageSize
       ? Buffer.from(JSON.stringify({ occurredAt: last.occurredAt, exitId: last.exitId, exitKind: last.exitKind })).toString('base64url')

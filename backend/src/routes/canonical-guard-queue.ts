@@ -1,4 +1,7 @@
-import { DriverDeliveryAdmissionError } from '../services/dispatchDeliveryAdmission';
+import { actualDepartureAllocation, actualDispatchDepartures } from '../services/dispatchActualDeparture';
+import { canAccessGuardReceipt } from '../services/partnerSales/fulfillment/guardReceiptScope';
+import { readPartnerSnapshot } from '../services/partnerSales/authorization/readSnapshot';
+import { DriverDeliveryAdmissionError, visibleDriverDeliveryBlocks } from '../services/dispatchDeliveryAdmission';
 import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { prisma } from '../lib/prisma';
 import express from 'express';
@@ -15,8 +18,8 @@ import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { readGuardQueueTurnEvidence, readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import { randomUUID } from 'node:crypto';
 import { changeGuardDeliveryReceipt, DeliveryReceiptOutcomeError } from '../services/dispatchDeliveryReceiptOutcome';
-import { assertDeliveryRecoveryReceipt, DispatchDeliveryRecoveryError, isDispatchDeliveryRecoveryAvailable, resendGuardDeliveryCode } from '../services/dispatchDeliveryRecovery';
-import { verifyDispatchDeliveryCode } from '../services/dispatchDeliveryReceipts';
+import { canRecoverGuardReceipt, DispatchDeliveryRecoveryError, resendGuardDeliveryCode } from '../services/dispatchDeliveryRecovery';
+import { dispatchDeliveryReceiptsEffectiveAt, isDispatchDeliveryReceiptEligible, verifyDispatchDeliveryCode } from '../services/dispatchDeliveryReceipts';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 
 const router = express.Router();
@@ -51,9 +54,6 @@ const responseTurn = (turn: any, redacted = false) => {
   };
 };
 const fail = (res: any, error: unknown, context: string) => {
-  if (error instanceof DriverDeliveryAdmissionError) return res.status(409).json({
-    success: false, code: 'DRIVER_DELIVERY_PENDING', error: error.message, blockingExits: error.blockingExits,
-  });
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034')
     return res.status(409).json({ success: false, error: 'وضعیت صف تغییر کرده است. دوباره تلاش کنید.' });
   if (error instanceof HrVehicleError) return res.status(error.statusCode).json({ success: false, error: error.message });
@@ -94,8 +94,13 @@ router.post('/manual-outage-exits/:id/guard-approval', protect, exitDeskAccess(g
 });
 
 router.post('/manual-outage-exits/:id/register', protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
-  try { return res.json({ success: true, data: await registerManualOutageExit(prisma, { id: req.params.id,
-    actorId: req.user!.id, authority: guardAuthority(req) }) }); }
+  try {
+    if (req.body?.notifyBuyer !== undefined && typeof req.body.notifyBuyer !== 'boolean') {
+      throw new GuardQueueValidationError('گزینهٔ ارسال کد معتبر نیست.');
+    }
+    return res.json({ success: true, data: await registerManualOutageExit(prisma, { id: req.params.id,
+      actorId: req.user!.id, authority: guardAuthority(req), notifyBuyer: req.body?.notifyBuyer }) });
+  }
   catch (error) { return fail(res, error, 'Register manual outage exit'); }
 });
 
@@ -129,12 +134,24 @@ const queueTurnSummary = {
 } satisfies Prisma.GuardDriverQueueTurnSelect;
 
 const receiptSummary = { select: { id: true, status: true, outcomeVersion: true, admissionOverrideAt: true } } as const;
-const exitAllocation = { select: { loadingId: true } } as const;
+const exitAllocation = actualDepartureAllocation;
 const historicalQueueTurn = {
   ...queueTurnSummary,
   physicalExit: { select: { id: true, occurredAt: true, allocationRevision: exitAllocation, deliveryReceipt: receiptSummary } },
   manualOutageExit: { select: { id: true, actualOccurredAt: true, allocationRevision: exitAllocation, status: true, deliveryReceipt: receiptSummary } },
 } satisfies Prisma.GuardDriverQueueTurnSelect;
+
+type DeliveryReceiptHistory = {
+  receiptId: string; exitId: string; source: 'PHYSICAL' | 'MANUAL_OUTAGE'; occurredAt: Date;
+  status: 'PENDING' | 'RETURNED' | 'CONFIRMED'; outcomeVersion: number; canReturn: boolean;
+  canRecover: boolean; canReopen: boolean; admissionOverridden: boolean; canOverrideAdmission: boolean;
+};
+type DeliveryHistoryTurn = {
+  turn: Prisma.GuardDriverQueueTurnGetPayload<{ select: typeof queueTurnSummary }>;
+  driverPhone?: string | null;
+  loadingId?: string;
+  deliveryReceipts: DeliveryReceiptHistory[];
+};
 
 const historicalDriverContacts = {
   externalDriver: { select: { phone: true } },
@@ -162,7 +179,9 @@ const canonicalQueueRead: express.RequestHandler = (req, res, next) =>
 
 router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: WorkspaceRequest, res) => {
   const redacted = req.workspacePermission === WORKSPACE_PERMISSIONS.VIEW;
-  const capabilities = { canEdit: !redacted };
+  const managerOnly = req.query.receiptManagement === 'true';
+  if (managerOnly && (!hasManagerialLoadingAuthority(req.user?.role) || req.query.history !== 'true')) return res.status(403).json({ success: false, error: 'پیگیری مدیریتی رسیدهای تحویل در اختیار مدیر یا ادمین است.' });
+  const capabilities = { canEdit: !redacted && !managerOnly };
   res.set('Cache-Control', 'private, no-store');
   try {
     if (req.query.history !== 'true') {
@@ -180,51 +199,87 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
       return res.status(400).json({ success: false, error: 'صفحه یا اندازهٔ صفحه نامعتبر است.' });
     }
 
+    const actionableReceipt: Prisma.DispatchDeliveryReceiptWhereInput = { OR: [
+      { status: 'RETURNED' }, { status: 'PENDING', admissionOverrideAt: null },
+    ] };
     const where: Prisma.GuardDriverQueueTurnWhereInput = {
       ...visibleQueueTurns,
-      AND: [{ OR: [
+      AND: [{ OR: managerOnly ? [
+        { physicalExit: { deliveryReceipt: actionableReceipt } },
+        { manualOutageExit: { status: 'REGISTERED', deliveryReceipt: actionableReceipt } },
+      ] : [
         { status: { in: [...historicalQueueStatuses] } },
         { physicalExit: { isNot: null } },
         { manualOutageExit: { status: 'REGISTERED' } },
       ] }],
     };
     const skip = (page - 1) * pageSize;
-    const { rows, total } = await prisma.$transaction(async tx => {
+    const canManage = hasManagerialLoadingAuthority(req.user?.role);
+    const actor = { actorId: req.user!.id, correlationId: randomUUID() };
+    const { history, total } = await readPartnerSnapshot(prisma, async tx => {
       const total = await tx.guardDriverQueueTurn.count({ where });
       const rows = skip < total ? await tx.guardDriverQueueTurn.findMany({
         where, skip, take: pageSize, select: { ...historicalQueueTurn, ...historicalDriverContacts },
         orderBy: [{ admittedAt: 'desc' }, { id: 'desc' }],
       }) : [];
-      return { rows, total };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    const canManage = hasManagerialLoadingAuthority(req.user?.role);
-    const history = rows.map(({ physicalExit, manualOutageExit, externalDriver, internalDriver, ...turn }) => {
-      const registeredOutage = manualOutageExit?.status === 'REGISTERED' ? manualOutageExit : null;
-      const departures = [
-        ...(physicalExit ? [{ ...physicalExit, source: 'PHYSICAL' as const }] : []),
-        ...(registeredOutage ? [{ ...registeredOutage, source: 'MANUAL_OUTAGE' as const, occurredAt: registeredOutage.actualOccurredAt }] : []),
-      ];
-      const deliveryReceipts = !redacted && (turn.driverSource === 'INTERNAL' || turn.driverSource === 'EXTERNAL')
-        ? departures.flatMap(({ id, source, occurredAt, deliveryReceipt }) => deliveryReceipt ? [{
-          receiptId: deliveryReceipt.id, exitId: id, source, occurredAt, status: deliveryReceipt.status,
-          outcomeVersion: deliveryReceipt.outcomeVersion, canReturn: deliveryReceipt.status === 'PENDING',
-          canRecover: deliveryReceipt.status === 'PENDING' && isDispatchDeliveryRecoveryAvailable(turn.driverSource, occurredAt),
-          canReopen: canManage && deliveryReceipt.status === 'RETURNED',
-          admissionOverridden: deliveryReceipt.admissionOverrideAt !== null,
-          canOverrideAdmission: canManage && deliveryReceipt.status === 'PENDING' && deliveryReceipt.admissionOverrideAt === null,
-        }] : [])
-        : [];
-      return {
-        turn,
-        driverPhone: redacted ? undefined : admittedDriverPhone(turn.admissionSnapshot)
-          ?? (externalDriver?.phone.trim() || internalDriver?.personnel.biometricEnrollments[0]?.confirmationPhone.trim() || null),
-        loadingId: physicalExit?.allocationRevision.loadingId ?? registeredOutage?.allocationRevision.loadingId,
-        deliveryReceipts,
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx);
+      const caseAccess = new Map<string, boolean>();
+      const hasReceiptAccess = async (
+        allocation: Parameters<typeof canAccessGuardReceipt>[2],
+        operation: Parameters<typeof canAccessGuardReceipt>[3],
+      ) => {
+        const key = `${allocation.sourceKind}:${allocation.partnerCaseId ?? ''}:${operation}`;
+        if (!caseAccess.has(key)) {
+          caseAccess.set(key, await canAccessGuardReceipt(tx, {
+            ...actor, reason: 'بررسی دسترسی به رسید تحویل خروج',
+          }, allocation, operation));
+        }
+        return caseAccess.get(key) === true;
       };
+      const history: DeliveryHistoryTurn[] = [];
+      for (const { physicalExit, manualOutageExit, externalDriver, internalDriver, ...turn } of rows) {
+        const departures = actualDispatchDepartures({ physicalExit, manualOutageExit });
+        const deliveryReceipts: DeliveryReceiptHistory[] = [];
+        if (!redacted && (turn.driverSource === 'INTERNAL' || turn.driverSource === 'EXTERNAL')) {
+          for (const { id, source, occurredAt, allocationRevision, deliveryReceipt } of departures) {
+            if (!deliveryReceipt) continue;
+            if (!await hasReceiptAccess(allocationRevision, managerOnly ? 'MANAGER_GUARD_READ' : 'GUARD_READ')) continue;
+            const pending = deliveryReceipt.status === 'PENDING';
+            const guardCanEdit = !managerOnly && pending && await hasReceiptAccess(allocationRevision, 'GUARD_RECEIPT_WRITE');
+            const managerCanEdit = canManage && (deliveryReceipt.status === 'RETURNED' ||
+              (pending && deliveryReceipt.admissionOverrideAt === null)) && await hasReceiptAccess(allocationRevision, 'MANAGER_GUARD_WRITE');
+            deliveryReceipts.push({
+              receiptId: deliveryReceipt.id, exitId: id, source, occurredAt, status: deliveryReceipt.status,
+              outcomeVersion: deliveryReceipt.outcomeVersion, canReturn: guardCanEdit,
+              canRecover: guardCanEdit && isDispatchDeliveryReceiptEligible(turn.driverSource, occurredAt, effectiveAt),
+              canReopen: managerCanEdit && deliveryReceipt.status === 'RETURNED',
+              admissionOverridden: deliveryReceipt.admissionOverrideAt !== null,
+              canOverrideAdmission: managerCanEdit && pending && deliveryReceipt.admissionOverrideAt === null,
+            });
+          }
+        }
+        if (managerOnly && !deliveryReceipts.some(receipt => receipt.canReopen || receipt.canOverrideAdmission)) continue;
+        history.push({
+          turn,
+          driverPhone: redacted || managerOnly ? undefined : admittedDriverPhone(turn.admissionSnapshot)
+            ?? (externalDriver?.phone.trim() || internalDriver?.personnel.biometricEnrollments[0]?.confirmationPhone.trim() || null),
+          loadingId: managerOnly ? undefined : departures[0]?.allocationRevision.loadingId,
+          deliveryReceipts,
+        });
+      }
+      return { history, total };
     });
     const invoices = await readGuardSepidarInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
       redacted ? [] : history.flatMap(({ loadingId }) => loadingId ?? []));
     const data = history.map(({ turn, loadingId, driverPhone, deliveryReceipts }) => {
+      if (managerOnly) {
+        const original = turn.admissionSnapshot as { driver?: { firstName?: string; lastName?: string }; plate?: { plate?: string } } | null;
+        return { id: turn.id, status: turn.status, admittedAt: turn.admittedAt,
+          admissionSnapshot: {
+            driver: { firstName: original?.driver?.firstName, lastName: original?.driver?.lastName },
+            plate: { plate: original?.plate?.plate },
+          }, deliveryReceipts };
+      }
       const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
       return { ...responseTurn(turn, redacted), ...(driverPhone !== undefined && { driverPhone }),
         ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }),
@@ -253,7 +308,7 @@ router.get('/canonical-driver-queue/:id/events', protect, exitDeskAccess(guardVi
 });
 
 for (const action of ['verify', 'resend'] as const) {
-  router.post(`/delivery-receipts/:receiptId/${action}`, protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
+  router.post(`/delivery-receipts/:receiptId/${action}`, protect, guardEdit, async (req: WorkspaceRequest, res) => {
     const { receiptId } = req.params;
     const actorId = req.user!.id;
     res.set('Cache-Control', 'private, no-store');
@@ -265,8 +320,9 @@ for (const action of ['verify', 'resend'] as const) {
         const data = await resendGuardDeliveryCode(prisma, { receiptId, actorId });
         return res.json({ success: true, data });
       }
-      await assertDeliveryRecoveryReceipt(prisma, receiptId);
-      const confirmed = await verifyDispatchDeliveryCode(prisma, { receiptId, actorId, code: req.body?.code });
+      const confirmed = await verifyDispatchDeliveryCode(prisma, { receiptId, actorId, code: req.body?.code,
+        authorizeGuard: tx => canRecoverGuardReceipt(tx, receiptId, actorId) });
+      if (confirmed === null) throw new DispatchDeliveryRecoveryError(404, 'رسید خروج یافت نشد.');
       return confirmed ? res.json({ success: true }) :
         res.status(422).json({ success: false, error: 'کد برای این خروج معتبر نیست یا مهلت آن گذشته است.' });
     } catch (error) {
@@ -278,7 +334,7 @@ for (const action of ['verify', 'resend'] as const) {
 }
 
 for (const action of ['return', 'reopen', 'override-admission'] as const) {
-  router.post(`/delivery-receipts/:receiptId/${action}`, protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
+  router.post(`/delivery-receipts/:receiptId/${action}`, protect, action === 'return' ? guardEdit : exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
     try {
       const outcomeVersion: unknown = req.body?.outcomeVersion;
       if (typeof outcomeVersion !== 'number' || !Number.isInteger(outcomeVersion) || outcomeVersion < 0 || outcomeVersion >= 2_147_483_647) {
@@ -295,9 +351,9 @@ for (const action of ['return', 'reopen', 'override-admission'] as const) {
   });
 }
 
-router.get('/canonical-driver-queue/admission-options', protect, guardEdit, async (_req: AuthRequest, res) => {
+router.get('/canonical-driver-queue/admission-options', protect, guardEdit, async (req: AuthRequest, res) => {
   try {
-    return res.json({ success: true, data: await listGuardQueueAdmissionOptions(prisma) });
+    return res.json({ success: true, data: await listGuardQueueAdmissionOptions(prisma, { actorId: req.user!.id, correlationId: randomUUID() }) });
   } catch (error) {
     console.error('Canonical Guard queue admission options error:', error);
     return res.status(500).json({ success: false, error: 'Admission options could not be loaded.' });
@@ -326,6 +382,11 @@ router.post('/canonical-driver-queue', protect, guardEdit, async (req: AuthReque
       : { source, purpose, actorId, driverId, vehicleId: req.body.vehicleId });
     return res.status(201).json({ success: true, data: responseTurn(turn) });
   } catch (error) {
+    if (error instanceof DriverDeliveryAdmissionError) {
+      const blockingExits = await readPartnerSnapshot(prisma, tx => visibleDriverDeliveryBlocks(tx,
+        { actorId: req.user!.id, correlationId: randomUUID() }, error.blockingExits)).catch(() => []);
+      return res.status(409).json({ success: false, code: 'DRIVER_DELIVERY_PENDING', error: error.message, blockingExits });
+    }
     return fail(res, error, 'Canonical Guard queue admission error:');
   }
 });

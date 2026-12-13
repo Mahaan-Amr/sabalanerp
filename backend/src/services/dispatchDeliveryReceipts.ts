@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import type { GuardDriverSource, Prisma, PrismaClient } from '@prisma/client';
+import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
 
 const CODE_LIFETIME_MS = 24 * 60 * 60_000;
 const LIMIT_WINDOW_MS = 5 * 60_000;
@@ -10,24 +11,41 @@ const addressLimit = Symbol('delivery receipt address limit');
 
 export class DispatchDeliveryReceiptConflictError extends Error {}
 
-export function dispatchDeliveryReceiptsEffectiveAt() {
+function configuredDeliveryReceiptCutoff() {
   const value = process.env.DISPATCH_DELIVERY_RECEIPTS_EFFECTIVE_AT;
   if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
   const instant = new Date(value);
   return Number.isNaN(instant.getTime()) ? null : instant;
 }
 
-export function dispatchDeliveryReceiptsAreActive(at = new Date()) {
-  const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
-  return effectiveAt !== null && at >= effectiveAt;
+async function readDeliveryReceiptActivation(db: Prisma.TransactionClient, at: Date) {
+  const where = { id: 1 };
+  const existing = await db.dispatchDeliveryReceiptActivation.findUnique({ where });
+  if (existing) return { effectiveAt: existing.effectiveAt, active: true };
+  const configured = configuredDeliveryReceiptCutoff();
+  if (!configured || at < configured) return { effectiveAt: configured, active: false };
+
+  // Commit one cutoff for all processes. A changed environment can only affect
+  // a planned activation, before any observer reaches its configured instant.
+  await db.dispatchDeliveryReceiptActivation.createMany({ data: [{ ...where, effectiveAt: configured }], skipDuplicates: true });
+  const activated = await db.dispatchDeliveryReceiptActivation.findUniqueOrThrow({ where });
+  return { effectiveAt: activated.effectiveAt, active: true };
+}
+
+export async function dispatchDeliveryReceiptsEffectiveAt(db: Prisma.TransactionClient, at = new Date()) {
+  return (await readDeliveryReceiptActivation(db, at)).effectiveAt;
+}
+
+export async function dispatchDeliveryReceiptsAreActive(db: Prisma.TransactionClient, at = new Date()) {
+  return (await readDeliveryReceiptActivation(db, at)).active;
 }
 
 export function isDispatchDeliveryReceiptExempt(driverSource: GuardDriverSource) {
   return driverSource === 'PERSONAL_PICKUP' || driverSource === 'CUSTOMER_PICKUP';
 }
 
-export function isDispatchDeliveryReceiptEligible(driverSource: GuardDriverSource, actualOccurredAt: Date) {
-  return (driverSource === 'INTERNAL' || driverSource === 'EXTERNAL') && dispatchDeliveryReceiptsAreActive(actualOccurredAt);
+export function isDispatchDeliveryReceiptEligible(driverSource: GuardDriverSource, actualOccurredAt: Date, effectiveAt: Date | null) {
+  return (driverSource === 'INTERNAL' || driverSource === 'EXTERNAL') && effectiveAt !== null && actualOccurredAt >= effectiveAt;
 }
 
 const fingerprint = (secret: string, purpose: string, value: string) => createHmac('sha256', secret)
@@ -136,19 +154,29 @@ async function consumeAttempt(tx: Prisma.TransactionClient, key: string, now: Da
   `) === 1;
 }
 
-export async function verifyDispatchDeliveryCode(db: PrismaClient, input: {
+type DeliveryCodeVerification = {
   code: unknown;
-  receiptId?: string;
-  actorId?: string;
-  ip?: string;
   now?: Date;
-}) {
+} & ({
+  receiptId: string;
+  actorId: string;
+  authorizeGuard: (tx: Prisma.TransactionClient) => Promise<boolean>;
+  ip?: never;
+} | {
+  receiptId?: never;
+  actorId?: never;
+  authorizeGuard?: never;
+  ip?: string;
+});
+
+export async function verifyDispatchDeliveryCode(db: PrismaClient, input: DeliveryCodeVerification) {
   const now = input.now ?? new Date();
-  const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
+  const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(db, now);
   const secret = process.env.JWT_SECRET;
   if (!secret || !effectiveAt || now < effectiveAt || (input.receiptId && !input.actorId)) return false;
   const code = typeof input.code === 'string' && input.code.length === 8 ? normalizeDigits(input.code) : '';
-  return db.$transaction(async tx => {
+  const confirm = async (tx: Prisma.TransactionClient) => {
+    if (input.authorizeGuard && !await input.authorizeGuard(tx)) return null;
     if (input.receiptId) {
       const scope = fingerprint(secret, 'guard-attempt', input.receiptId).toString('hex');
       if (!await consumeAttempt(tx, scope, now, MAX_GUARD_ATTEMPTS_PER_EXIT)) return false;
@@ -177,7 +205,8 @@ export async function verifyDispatchDeliveryCode(db: PrismaClient, input: {
         confirmedBy: input.receiptId ? input.actorId : null,
       },
     })).count === 1;
-  }).catch((error: unknown) => {
+  };
+  return (input.authorizeGuard ? readPartnerSnapshot(db, confirm) : db.$transaction(confirm)).catch((error: unknown) => {
     if (error === addressLimit) return false;
     throw error;
   });

@@ -22,7 +22,7 @@ type Departure = {
 type DistributionPage = { rows: Departure[]; nextCursor: string | null };
 type ReadState = { data: DistributionPage; error?: never } | { data?: never; error: string };
 
-const exitTime = new Intl.DateTimeFormat("fa-IR", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Tehran" });
+const exitTime = new Intl.DateTimeFormat("fa-IR", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Tehran" });
 const placeholder = "—";
 
 function ResultMark({ marked, label }: { marked: boolean; label: string }) {
@@ -78,6 +78,7 @@ function DeliveryRecovery({ api, receiptId, departure, onClose }: {
   const [phone, setPhone] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [phoneError, setPhoneError] = useState("");
   const [notice, setNotice] = useState("");
   const path = `/accounting/driver-distribution/${encodeURIComponent(receiptId)}`;
 
@@ -96,6 +97,7 @@ function DeliveryRecovery({ api, receiptId, departure, onClose }: {
   const submit = async (action: "resend" | "correct-phone") => {
     if (pending || detail?.status !== "PENDING") return;
     setError("");
+    setPhoneError("");
     setNotice("");
     setPending(true);
     try {
@@ -108,8 +110,10 @@ function DeliveryRecovery({ api, receiptId, departure, onClose }: {
       if (data.data.status === "PENDING") setNotice("پیامک در صف ارسال قرار گرفت.");
       else setError("ارسال پیامک نیاز به پیگیری دارد.");
     } catch (failure) {
-      setError(userFacingError(failure, "ارسال کد انجام نشد."));
       const status = (failure as { response?: { status?: number } })?.response?.status;
+      const message = userFacingError(failure, "ارسال کد انجام نشد.");
+      if (action === "correct-phone" && status === 400) setPhoneError(message);
+      else setError(message);
       if (status === 401 || status === 403 || status === 404 || status === 409) {
         setDetail(undefined);
         setRefresh(current => current + 1);
@@ -132,9 +136,9 @@ function DeliveryRecovery({ api, receiptId, departure, onClose }: {
           <ErpFieldView label="وضعیت کد" value={detail.deliveryStatus ? deliveryLabels[detail.deliveryStatus] : "بدون کد فعال"} />
           <ErpButton label="ارسال کد تازه" variant="outline" disabled={pending || !detail.confirmationPhone}
             onClick={() => submit("resend")} />
-          <ErpField label="شمارهٔ تازهٔ خریدار" hint="شماره را پیش از ارسال کد با خریدار بررسی کنید.">
+          <ErpField label="شمارهٔ تازهٔ خریدار" error={phoneError || undefined} hint="شماره را پیش از ارسال کد با خریدار بررسی کنید.">
             <ErpInput dir="ltr" type="tel" maxLength={40} value={phone} disabled={pending}
-              onChange={event => setPhone(event.target.value)} />
+              onChange={event => { setPhone(event.target.value); setPhoneError(""); }} />
           </ErpField>
           <ErpButton label="اصلاح شماره و ارسال کد" disabled={pending || !phone.trim()}
             onClick={() => submit("correct-phone")} />

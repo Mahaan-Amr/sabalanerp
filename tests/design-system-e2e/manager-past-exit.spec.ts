@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test';
 import { loginAsAdmin } from './support/design-system';
 
 for (const scenario of [
-  { title: 'offers managerial past-exit registration before delivery receipts activate', effectiveAt: null, notifyBuyer: false },
-  { title: 'lets the manager opt in to a delivery code for an eligible past exit', effectiveAt: '2026-12-09T05:30:07Z', notifyBuyer: true },
+  { title: 'offers managerial past-exit registration before delivery receipts activate', effectiveAt: null, seconds: '۰۷', issuedAt: '2026-12-08T13:29:40Z', expectedAt: '2026-12-09T05:30:07.000Z', notifyBuyer: false },
+  { title: 'lets the manager opt in to a delivery code for an eligible past exit', effectiveAt: '2026-12-09T05:30:07.125Z', seconds: '۰۷٫۱۲۵', issuedAt: '2026-12-09T05:30:07.125Z', expectedAt: '2026-12-09T05:30:07.125Z', notifyBuyer: true },
 ]) test(`a cancelled loading shows its canonical driver and ${scenario.title}`, async ({ page }) => {
   await loginAsAdmin(page);
   await page.clock.setFixedTime(new Date('2026-12-09T06:00:00Z'));
@@ -22,7 +22,7 @@ for (const scenario of [
   const pastExitRoute = `**/api/logistics/loadings/${loading.id}/past-exit`;
   await page.route(pastExitRoute, route => route.fulfill({
     json: route.request().method() === 'POST' ? { success: true, data: { id: 'managerial-exit' } } : { success: true, data: [
-      { id: 'original-waybill', number: '144', issuedAt: '2026-12-08T13:29:40Z', voidedAt: '2026-12-09T05:55:12Z', driverName: 'شهرام قاسمی',
+      { id: 'original-waybill', number: '144', issuedAt: scenario.issuedAt, voidedAt: '2026-12-09T05:55:12Z', driverName: 'شهرام قاسمی',
         pickup: false, deliveryReceiptsEffectiveAt: scenario.effectiveAt },
     ] },
   }));
@@ -49,7 +49,7 @@ for (const scenario of [
   await page.getByRole('button', { name: 'دقیقه 0', exact: true }).click();
   await page.getByRole('button', { name: 'ثبت ساعت', exact: true }).click();
   await page.getByRole('button', { name: 'تأیید', exact: true }).click();
-  await dialog.getByRole('textbox', { name: 'ثانیه (اختیاری)' }).fill('۰۷');
+  await dialog.getByRole('textbox', { name: 'ثانیه (اختیاری)' }).fill(scenario.seconds);
   await dialog.getByRole('combobox', { name: 'بارنامهٔ معتبر در زمان خروج' }).click();
   await page.getByRole('option', { name: /144.*شهرام قاسمی/ }).click();
   if (scenario.effectiveAt) {
@@ -60,7 +60,7 @@ for (const scenario of [
   const submitted = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/past-exit'));
   await dialog.getByRole('button', { name: 'ثبت خروج', exact: true }).click();
   expect((await submitted).postDataJSON()).toEqual({
-    waybillId: 'original-waybill', occurredAt: '2026-12-09T05:30:07.000Z', explanation: '', notifyBuyer: scenario.notifyBuyer,
+    waybillId: 'original-waybill', occurredAt: scenario.expectedAt, explanation: '', notifyBuyer: scenario.notifyBuyer,
   });
   await expect(page.getByText('خروج ثبت شد.', { exact: true })).toBeVisible();
 });

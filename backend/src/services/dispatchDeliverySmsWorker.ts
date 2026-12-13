@@ -67,7 +67,7 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
 
 export async function deliverPendingDispatchDeliverySms(db: PrismaClient, now = new Date(), send: Send = message =>
   smsService.sendDispatchDeliveryReceipt(message)) {
-  const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
+  const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(db, now);
   if (!effectiveAt || now < effectiveAt) return;
   await db.dispatchDeliveryCodeDelivery.updateMany({
     where: { status: 'SENDING', lastAttemptAt: { lte: new Date(now.getTime() - STALE_SENDING_MS) } },

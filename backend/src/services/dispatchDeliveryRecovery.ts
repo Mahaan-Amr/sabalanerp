@@ -1,4 +1,4 @@
-import type { GuardDriverSource, Prisma, PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import {
   dispatchDeliveryReceiptsEffectiveAt, enqueueDispatchDeliveryCode, isDispatchDeliveryReceiptEligible,
   normalizeDispatchDeliveryPhone,
@@ -6,36 +6,27 @@ import {
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from './partnerSales/accounting/capabilities';
 import { createAuditedPartnerAuthorization } from './partnerSales/authorization/audited';
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
+import { readReceiptDeparture } from './dispatchActualDeparture';
+import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
+import { randomUUID } from 'node:crypto';
 
 export class DispatchDeliveryRecoveryError extends Error {
   constructor(public readonly status: 400 | 404 | 409, message: string) { super(message); }
 }
 
-export function isDispatchDeliveryRecoveryAvailable(driverSource: GuardDriverSource, occurredAt: Date) {
-  const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
-  return Boolean(effectiveAt && new Date() >= effectiveAt && isDispatchDeliveryReceiptEligible(driverSource, occurredAt));
-}
-
-const departureScope = {
-  allocationRevision: { select: { sourceKind: true, partnerCaseId: true } },
-  queueTurn: { select: { driverSource: true } },
-} as const;
-
 export async function assertDeliveryRecoveryReceipt(tx: Prisma.TransactionClient, receiptId: string) {
-  const receipt = await tx.dispatchDeliveryReceipt.findUnique({
-    where: { id: receiptId },
-    select: {
-      physicalExit: { select: { ...departureScope, occurredAt: true } },
-      manualOutageExit: { select: { ...departureScope, actualOccurredAt: true, status: true } },
-    },
-  });
-  const outage = receipt?.manualOutageExit;
-  const exit = receipt?.physicalExit ??
-    (outage?.status === 'REGISTERED' ? { ...outage, occurredAt: outage.actualOccurredAt } : null);
-  if (!exit || !isDispatchDeliveryRecoveryAvailable(exit.queueTurn.driverSource, exit.occurredAt)) {
+  const exit = await readReceiptDeparture(tx, receiptId);
+  if (!exit || !isDispatchDeliveryReceiptEligible(exit.queueTurn.driverSource, exit.occurredAt, await dispatchDeliveryReceiptsEffectiveAt(tx))) {
     throw new DispatchDeliveryRecoveryError(404, 'رسید خروج یافت نشد.');
   }
   return exit.allocationRevision;
+}
+
+export async function canRecoverGuardReceipt(tx: Prisma.TransactionClient, receiptId: string, actorId: string) {
+  const revision = await assertDeliveryRecoveryReceipt(tx, receiptId);
+  return canAccessGuardReceipt(tx, {
+    actorId, correlationId: randomUUID(), reason: 'پیگیری کد رسید تحویل خروج',
+  }, revision, 'GUARD_RECEIPT_WRITE');
 }
 
 async function resendCode(tx: Prisma.TransactionClient, input: { receiptId: string; actorId: string; phoneNumber?: string }) {
@@ -60,9 +51,12 @@ async function resendCode(tx: Prisma.TransactionClient, input: { receiptId: stri
 }
 
 export function resendGuardDeliveryCode(db: PrismaClient, input: { receiptId: string; actorId: string }) {
-  return db.$transaction(async tx => {
-    await assertDeliveryRecoveryReceipt(tx, input.receiptId);
+  return readPartnerSnapshot(db, async tx => {
+    if (!await canRecoverGuardReceipt(tx, input.receiptId, input.actorId)) return null;
     return resendCode(tx, { receiptId: input.receiptId, actorId: input.actorId });
+  }).then(result => {
+    if (!result) throw new DispatchDeliveryRecoveryError(404, 'رسید خروج یافت نشد.');
+    return result;
   });
 }
 

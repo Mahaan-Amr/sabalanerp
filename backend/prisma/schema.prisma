@@ -2382,6 +2382,14 @@ model SalesReportPreset {
   @@map("sales_report_presets")
 }
 
+enum CrmRelationshipStage {
+  IDENTIFIED
+  POTENTIAL
+  NEGOTIATING
+  READY_TO_BUY
+  ACTUAL_CUSTOMER
+}
+
 model CrmCustomer {
   stoneReturnReceipts StoneReturnReceipt[]
   trustCategory                    String @default("NORMAL")
@@ -2406,6 +2414,7 @@ model CrmCustomer {
   activityCategory         String?
   industry                 String?
   status                   String                          @default("Active")
+  relationshipStage        CrmRelationshipStage?
   primaryContactId         String?                         @unique
   address                  String?
   city                     String?

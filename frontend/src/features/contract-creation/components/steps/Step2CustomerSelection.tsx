@@ -86,7 +86,7 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
     const timer = window.setTimeout(async () => {
       try {
         const response = await crmAPI.getCustomerOptions({
-          search: query || undefined, limit: query ? 20 : 3, customerType
+          search: query || undefined, limit: query ? 20 : 3, customerType, purpose: 'contract'
         }, controller.signal);
         assertSuccessfulSalesResponse(response);
         if (!controller.signal.aborted) setSearchResult({ key: searchKey, rows: response.data.data });
@@ -105,7 +105,7 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
   useEffect(() => {
     if (!canLoadCustomers || !customerId || !result || result.error?.kind === 'permission' || visibleSelection || restoredSelection) return;
     const controller = new AbortController();
-    crmAPI.getCustomerOptions({ id: customerId, limit: 1, customerType }, controller.signal).then(response => {
+    crmAPI.getCustomerOptions({ id: customerId, limit: 1, customerType, purpose: 'contract' }, controller.signal).then(response => {
       assertSuccessfulSalesResponse(response);
       if (!controller.signal.aborted) {
         setRestored({ key: restoreKey, row: response.data.data.find(row => row.id === customerId) });

@@ -93,6 +93,18 @@ test('ordinary CRM quick follow-ups bind private evidence and enforce the report
     })).status, 400);
 
     assert.equal((await stage(author.cookie, new TextEncoder().encode('<html>wrong format</html>'))).status, 400);
+    const maxAttachmentBytes = 50 * 1024 * 1024;
+    const paddedPng = Buffer.alloc(maxAttachmentBytes + 1);
+    png.copy(paddedPng);
+    assert.equal((await stage(author.cookie, paddedPng)).status, 413);
+    const maximumStage = await stage(author.cookie, paddedPng.subarray(0, maxAttachmentBytes));
+    assert.equal(maximumStage.status, 201);
+    const { data: { token: maximumToken } } = await maximumStage.json() as { data: { token: string } };
+    const maximumReport = await send('/follow-ups', 'POST', author.cookie, { ...quick, attachmentTokens: [maximumToken] });
+    assert.equal(maximumReport.status, 201);
+    const { data: maximumResult } = await maximumReport.json() as { data: { attachments: Array<{ size: number }> } };
+    assert.equal(maximumResult.attachments[0].size, maxAttachmentBytes);
+
     const discardedStage = await stage(author.cookie);
     assert.equal(discardedStage.status, 201);
     const { data: { token: discardedToken } } = await discardedStage.json() as { data: { token: string } };

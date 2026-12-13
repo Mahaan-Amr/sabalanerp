@@ -1,11 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { FaMicrophone, FaPaperclip, FaStop } from 'react-icons/fa';
+import { FaMicrophone, FaStop, FaUpload } from 'react-icons/fa';
 import { ErpButton, ErpIconButton, ErpInlineState, ErpInput } from '@/components/erp';
 import { FollowUpMediaPlayer, type FollowUpAttachment } from './FollowUpEvidence';
 
-const maxBytes = 9 * 1024 * 1024;
+const maxVoiceBytes = 9 * 1024 * 1024;
+const maxAttachmentBytes = 50 * 1024 * 1024;
 const maxRecordingMs = 120_000;
 const evidenceTypes = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'];
 const recordingTypes = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
@@ -84,7 +85,7 @@ export function FollowUpDraftMedia({ voice, files, onVoice, onFiles, onRecording
         const extension = mimeType.split('/')[1];
         const file = new File(chunks, `خلاصه-پیگیری.${extension}`, { type: mimeType });
         finish();
-        if (!file.size || file.size > maxBytes) {
+        if (!file.size || file.size > maxVoiceBytes) {
           setVoiceError('صدای ضبط‌شده خالی است یا بیشتر از ۹ مگابایت است.');
           return;
         }
@@ -120,8 +121,8 @@ export function FollowUpDraftMedia({ voice, files, onVoice, onFiles, onRecording
       setFileError('حداکثر ۴ عکس یا ویدئو قابل افزودن است.');
       return;
     }
-    if (accepted.some(file => !evidenceTypes.includes(file.type) || !file.size || file.size > maxBytes)) {
-      setFileError('فرمت یا اندازه یکی از فایل‌ها مجاز نیست. حداکثر اندازه هر فایل ۹ مگابایت است.');
+    if (accepted.some(file => !evidenceTypes.includes(file.type) || !file.size || file.size > maxAttachmentBytes)) {
+      setFileError('فرمت یا اندازه یکی از فایل‌ها مجاز نیست. حداکثر اندازه هر فایل ۵۰ مگابایت است.');
       return;
     }
     onFiles([...files, ...accepted]);
@@ -152,8 +153,9 @@ export function FollowUpDraftMedia({ voice, files, onVoice, onFiles, onRecording
             addFiles(event.currentTarget.files);
             event.currentTarget.value = '';
           }} />
-        <ErpButton label="افزودن عکس یا ویدیو" icon={FaPaperclip} disabled={disabled} onClick={() => fileInput.current?.click()} />
-        <p className="sds-text-secondary text-sm">JPEG، PNG، WebP، MP4، MOV یا WebM، تا ۹ مگابایت برای هر فایل</p>
+        <ErpIconButton label="افزودن عکس یا ویدیو" icon={FaUpload} tone="primary"
+          disabled={disabled} onClick={() => fileInput.current?.click()} />
+        <p className="sds-text-secondary text-sm">JPEG، PNG، WebP، MP4، MOV یا WebM، تا ۵۰ مگابایت برای هر فایل</p>
         {fileError && <ErpInlineState kind="error" title={fileError} />}
         {files.length > 0 && <ul className="space-y-3">
           {files.map((file, index) => <li key={`${index}-${file.name}`} className="min-w-0 space-y-2">

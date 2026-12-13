@@ -11,7 +11,8 @@ import {
   removeSupportStoredFile, verifySupportStoredArtifact,
 } from '../supportFileRuntime';
 
-const maxBytes = 9 * 1024 * 1024;
+const maxVoiceBytes = 9 * 1024 * 1024;
+const maxAttachmentBytes = 50 * 1024 * 1024;
 const tokenAgeMs = 30 * 60 * 1000;
 const probe = promisify(execFile);
 const allowedMime = {
@@ -50,7 +51,8 @@ export function createFollowUpMediaUpload() {
       destination: (_req, _file, done) => done(null, root),
       filename: (_req, _file, done) => done(null, `staged-crm-${randomUUID()}`),
     },
-    limits: { files: 1, fileSize: maxBytes, fields: 0 },
+    // The multipart parser reports a limit as soon as the byte count reaches it.
+    limits: { files: 1, fileSize: maxAttachmentBytes + 1, fields: 0 },
   });
 }
 
@@ -90,11 +92,14 @@ async function hasExpectedTracks(filePath: string, kind: StagedMedia['kind']) {
 
 export async function stageFollowUpMedia(file: Express.Multer.File, actorId: string) {
   const mimeType = file.mimetype.toLowerCase();
-  if (!Object.prototype.hasOwnProperty.call(allowedMime, mimeType) || file.size < 12 || file.size > maxBytes) {
-    throw new FollowUpMediaInputError('فقط عکس، ویدئو یا صدای مجاز تا ۹ مگابایت قابل افزودن است.');
+  if (!Object.prototype.hasOwnProperty.call(allowedMime, mimeType) || file.size < 12 || file.size > maxAttachmentBytes) {
+    throw new FollowUpMediaInputError('فقط عکس، ویدئو یا صدای مجاز قابل افزودن است. سقف هر عکس یا ویدئو ۵۰ مگابایت است.');
   }
   const mime = mimeType as AllowedMime;
   const kind = allowedMime[mime];
+  if (kind === 'AUDIO' && file.size > maxVoiceBytes) {
+    throw new FollowUpMediaInputError('حداکثر اندازه خلاصه صوتی ۹ مگابایت است.');
+  }
   const handle = await open(file.path, 'r');
   const bytes = Buffer.alloc(12);
   try { await handle.read(bytes, 0, bytes.length, 0); }
@@ -143,7 +148,9 @@ export async function prepareFollowUpMedia(tokens: unknown, actorId: string) {
   // the verified artifact identity against discard and expiry.
   return Promise.all(staged.map(async ({ actorId, expiresAt, sha256, ...file }) => {
     try {
-      return { file, expiresAt, sha256, recheck: await verifySupportStoredArtifact(file.storageName, sha256, file.size) };
+      const maximumBytes = file.kind === 'AUDIO' ? maxVoiceBytes : maxAttachmentBytes;
+      const recheck = await verifySupportStoredArtifact(file.storageName, sha256, file.size, maximumBytes);
+      return { file, expiresAt, sha256, recheck };
     } catch { throw new FollowUpMediaInputError(); }
   }));
 }

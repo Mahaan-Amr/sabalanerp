@@ -76,9 +76,13 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
   await page.waitForTimeout(300);
   await stop.click();
   await expect(page.locator('audio')).toBeVisible();
+  const upload = page.getByRole('button', { name: 'افزودن عکس یا ویدیو' });
+  await expect(upload.locator('svg')).toBeVisible();
+  await expect(upload).toHaveText('');
+  await expect(page.getByText('تا ۵۰ مگابایت برای هر فایل', { exact: false })).toBeVisible();
   const [fileChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'افزودن عکس یا ویدیو' }).click(),
+    upload.click(),
   ]);
   expect(fileChooser.isMultiple()).toBe(true);
   await fileChooser.setFiles({ name: 'site.png', mimeType: 'image/png', buffer: png });

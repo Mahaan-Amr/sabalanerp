@@ -34,7 +34,7 @@ export function registerFollowUpMediaRoutes(router: Router, access: {
     void multipart(req, res, async error => {
       if (error instanceof MulterError) {
         res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
-          .json({ success: false, error: 'فقط یک فایل تا ۹ مگابایت در هر بار بارگذاری مجاز است.' });
+          .json({ success: false, error: 'فقط یک فایل تا ۵۰ مگابایت در هر بار بارگذاری مجاز است.' });
         return;
       }
       if (error) { next(error); return; }

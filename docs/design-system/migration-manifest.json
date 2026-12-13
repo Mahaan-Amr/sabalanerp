@@ -141,6 +141,12 @@
       "reason": "Administrative permissions, security, reporting, calendar, discount, and settings surfaces use the shared semantic foundation."
     },
     {
+      "pattern": "frontend/src/app/dashboard/delivery-receipt-management/page.tsx",
+      "status": "migrated",
+      "acceptanceStatus": "in-progress",
+      "reason": "The management dashboard reuses the canonical Guard receipt history and shared correction controls."
+    },
+    {
       "pattern": "frontend/src/app/delivery-receipt/page.tsx",
       "status": "migrated",
       "acceptanceStatus": "in-progress",

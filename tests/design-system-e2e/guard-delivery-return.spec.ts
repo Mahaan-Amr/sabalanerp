@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { loginAsAdmin } from './support/design-system';
 
 test('Guard history confirms full return and reopens its exact departure at mobile width', async ({ page }) => {
-  let status: 'PENDING' | 'RETURNED' = 'PENDING';
+  let status: 'PENDING' | 'RETURNED' | 'CONFIRMED' = 'PENDING';
   let outcomeVersion = 0;
   let conflict = false;
   const commands: string[] = [];
@@ -19,7 +19,7 @@ test('Guard history confirms full return and reopens its exact departure at mobi
         admissionSnapshot: { driver: { firstName: 'راننده', lastName: 'آزمون' }, plate: { plate: '12 ب 345 ایران 67' } },
         deliveryReceipts: [{
           receiptId: 'target-receipt', source: 'PHYSICAL', exitId: 'recorded-exit', occurredAt: '2026-12-13T09:00:00Z',
-          status, outcomeVersion, canReturn: status === 'PENDING', canReopen: status === 'RETURNED',
+          status, outcomeVersion, canReturn: status === 'PENDING', canReopen: status === 'RETURNED', canRecover: status === 'PENDING',
         }],
       }] : [],
       pagination: { page: 1, total: history ? 1 : 0, pageSize: 10 },
@@ -28,6 +28,15 @@ test('Guard history confirms full return and reopens its exact departure at mobi
   await page.route('**/api/security/vehicle-movements**', route => route.fulfill({ json: { success: true, data: [] } }));
   await page.route('**/api/security/delivery-receipts/target-receipt/*', async route => {
     const action = new URL(route.request().url()).pathname.split('/').at(-1)!;
+    if (action === 'resend') {
+      expect(route.request().postDataJSON()).toEqual({});
+      return route.fulfill({ json: { data: { status: 'PENDING' } } });
+    }
+    if (action === 'verify') {
+      expect(route.request().postDataJSON()).toEqual({ code: '۱۲۳۴۵۶۷۸' });
+      status = 'CONFIRMED';
+      return route.fulfill({ json: { success: true } });
+    }
     expect(route.request().postDataJSON()).toEqual({ outcomeVersion });
     commands.push(action);
     if (conflict) return route.fulfill({ status: 409, json: { error: 'نتیجهٔ این خروج تغییر کرده است.' } });
@@ -62,4 +71,17 @@ test('Guard history confirms full return and reopens its exact departure at mobi
   await submitReturn.click();
   await expect(returnSheet.getByText('نتیجهٔ این خروج تغییر کرده است.')).toBeVisible();
   await expect(submitReturn).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'ارسال کد تازه', exact: true }).click();
+  const resendSheet = page.getByRole('dialog', { name: 'ارسال کد تازه' });
+  await resendSheet.getByRole('button', { name: 'ارسال کد', exact: true }).click();
+  await expect(resendSheet.getByText('پیامک در صف ارسال قرار گرفت.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'ثبت رسید تحویل', exact: true }).click();
+  const confirmSheet = page.getByRole('dialog', { name: 'ثبت رسید تحویل' });
+  const confirm = confirmSheet.getByRole('button', { name: 'ثبت رسید', exact: true });
+  await expect(confirm).toBeDisabled();
+  await confirmSheet.getByLabel('کد تحویل').fill('۱۲۳۴۵۶۷۸');
+  await confirm.click();
+  await expect(page.getByText('تأیید خریدار', { exact: true })).toBeVisible();
 });

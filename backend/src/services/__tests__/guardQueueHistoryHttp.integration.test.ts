@@ -6,6 +6,8 @@ import express from 'express';
 import { prisma } from '../../lib/prisma';
 import router from '../../routes/security';
 import accountingRouter from '../../routes/accounting';
+import dispatchConfirmationRouter from '../../routes/dispatch-confirmation';
+import { deliverPendingDispatchDeliverySms } from '../dispatchDeliverySmsWorker';
 import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
 import { createAuthoritativeSession, SESSION_COOKIE } from '../identitySessionService';
 
@@ -115,6 +117,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     app.use(express.json());
     app.use('/api/accounting', accountingRouter);
     app.use('/api/security', router);
+    app.use('/api/dispatch-confirmation', dispatchConfirmationRouter);
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server!.once('listening', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/security`;
@@ -166,6 +169,12 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.equal(limited.body.data[1].reason, undefined);
     assert.equal(limited.body.data[1].actorId, undefined);
 
+    process.env.NODE_ENV = 'development';
+    process.env.COMPOSE_PROJECT_NAME = 'sabalanerp-local';
+    process.env.SMS_IR_ENVIRONMENT = 'sandbox';
+    process.env.LOCAL_DISPATCH_SMS_INBOX = '1';
+    process.env.DISPATCH_DELIVERY_RECEIPTS_EFFECTIVE_AT = '2026-01-01T00:00:00Z';
+
     // The historical turn's state can differ from its actual departure.
     const workspaceAdmin = await createActor('guard-workspace-admin', 'admin');
     const manager = await createActor('delivery-return-manager', undefined, 'MANAGER');
@@ -180,7 +189,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     } });
     const revision = await prisma.logisticsAllocationRevision.create({ data: {
       batchId: batch.id, loadingId: loading.id, queueTurnId: recordedTurn.id, revisionNumber: 1,
-      snapshot: {}, integrityHash: 'manager-past-revision', finalizedBy: 'guard-read-editor',
+      snapshot: { notification: { confirmationPhone: '09120000545' } }, integrityHash: 'manager-past-revision', finalizedBy: 'guard-read-editor',
       candidate: { create: { status: 'ACCEPTED' } },
     }, include: { candidate: true } });
     const pastWaybill = await prisma.accountingDispatchWaybill.create({ data: {
@@ -191,7 +200,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     const actualExit = await prisma.guardPhysicalExit.create({ data: {
       waybillId: pastWaybill.id, queueTurnId: recordedTurn.id, allocationRevisionId: revision.id,
       method: 'MANAGER_RECORDED_PAST_EXIT', occurredAt, recordedBy: 'delivery-return-manager', snapshot: {},
-      integrityHash: 'manager-past-exit', deliveryReceipt: { create: {} },
+      integrityHash: 'manager-past-exit', deliveryReceipt: { create: { confirmationPhone: '09120000545' } },
     } });
     const guardReceipt = async (token: string) => {
       const result = await read('?history=true', token);
@@ -202,7 +211,7 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.equal(typeof pending?.receiptId, 'string');
     assert.deepEqual(pending, {
       receiptId: pending.receiptId, exitId: actualExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString(),
-      status: 'PENDING', outcomeVersion: 0, canReturn: true, canReopen: false,
+      status: 'PENDING', outcomeVersion: 0, canReturn: true, canReopen: false, canRecover: true,
     });
     assert.equal(await guardReceipt(viewer), undefined);
     const post = (url: string, token: string, payload: object) => fetch(`${base}${url}`, {
@@ -248,10 +257,91 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       ['DELIVERY_RECEIPT_REOPENED', 'delivery-return-manager', 2],
     ]);
 
-    // Establish a subsequent confirmation to exercise a stale Guard return request.
-    // Code issuance/verification is covered by the separate delivery-code lane.
-    await prisma.dispatchDeliveryReceipt.update({ where: { id: pending.receiptId },
-      data: { status: 'CONFIRMED', outcomeVersion: { increment: 1 } } });
+    const primaryContact = await prisma.crmContact.create({ data: {
+      customerId: customer.id, firstName: 'Guard', lastName: 'Fixture', mobile: '09120000545', isPrimary: true,
+    } });
+    await prisma.crmCustomer.update({ where: { id: customer.id }, data: { primaryContactId: primaryContact.id } });
+    const anotherRevision = await prisma.logisticsAllocationRevision.create({ data: {
+      batchId: batch.id, loadingId: loading.id, queueTurnId: 'history-b', revisionNumber: 1, snapshot: {},
+      integrityHash: 'another-delivery-revision', finalizedBy: 'guard-read-editor',
+      candidate: { create: { status: 'ACCEPTED' } },
+    }, include: { candidate: true } });
+    const anotherWaybill = await prisma.accountingDispatchWaybill.create({ data: {
+      candidateId: anotherRevision.candidate!.id, status: 'VOIDED', snapshot: {},
+      integrityHash: 'another-delivery-waybill', issuedBy: 'guard-read-editor',
+    } });
+    const anotherExit = await prisma.guardPhysicalExit.create({ data: {
+      waybillId: anotherWaybill.id, queueTurnId: 'history-b', allocationRevisionId: anotherRevision.id,
+      method: 'MANAGER_RECORDED_PAST_EXIT', occurredAt, recordedBy: 'delivery-return-manager', snapshot: {},
+      integrityHash: 'another-delivery-exit', deliveryReceipt: { create: {} },
+    }, include: { deliveryReceipt: true } });
+    const resend = (token: string, payload: object = {}) => post(
+      `/delivery-receipts/${pending.receiptId}/resend`, token, payload);
+    assert.equal((await resend(viewer)).status, 403);
+    assert.equal((await resend(guard, { phoneNumber: '09121110545' })).status, 400);
+    assert.equal((await resend(guard)).status, 200);
+
+    const accounting = await createActor('delivery-recovery-accounting', undefined, 'ADMIN');
+    const apiBase = base.replace(/security$/, '');
+    const accountingReceipt = `${apiBase}accounting/driver-distribution/${pending.receiptId}`;
+    const authenticated = (url: string, token: string, payload?: object) => fetch(url, {
+      method: payload ? 'POST' : 'GET',
+      headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' },
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    const readSms = async () => {
+      await deliverPendingDispatchDeliverySms(prisma);
+      const response = await authenticated(`${apiBase}dispatch-confirmation/sandbox/sms-inbox`, accounting);
+      assert.equal(response.status, 200);
+      const { data } = await response.json() as any;
+      return data.find((message: any) => message.reference === actualExit.id);
+    };
+    const first = await readSms();
+    assert.equal(first.recipient, '0912••••45');
+    assert.equal((await authenticated(accountingReceipt, guard)).status, 403);
+    assert.equal((await authenticated(`${accountingReceipt}/resend`, accounting, {})).status, 200);
+    const second = await readSms();
+    assert.notEqual(first.code, second.code);
+
+    assert.equal((await authenticated(`${accountingReceipt}/correct-phone`, accounting, {
+      phoneNumber: '۱۲۳',
+    })).status, 400);
+    assert.equal((await authenticated(`${accountingReceipt}/correct-phone`, accounting, {
+      phoneNumber: '+۹۸۹۳۵۱۱۱۰۰۶۶',
+    })).status, 200);
+    const corrected = await readSms();
+    assert.equal(corrected.recipient, '0935••••66');
+    const detailResponse = await authenticated(accountingReceipt, accounting);
+    assert.equal(detailResponse.status, 200);
+    const receiptDetail = (await detailResponse.json() as any).data;
+    assert.equal(receiptDetail.confirmationPhone, '09351110066');
+    assert.deepEqual(receiptDetail.recoveries.map((entry: any) =>
+      [entry.action, entry.actorId, entry.previousPhone, entry.phoneNumber]), [
+      ['CORRECT_PHONE', 'delivery-recovery-accounting', '09120000545', '09351110066'],
+      ['RESEND', 'delivery-recovery-accounting', '09120000545', '09120000545'],
+      ['RESEND', 'guard-read-editor', '09120000545', '09120000545'],
+    ]);
+    assert.ok(!JSON.stringify(await guardReceipt(guard)).includes('09351110066'));
+    assert.equal((await authenticated(`${accountingReceipt}/correct-phone`, guard, {
+      phoneNumber: '09127778888',
+    })).status, 403);
+    const sealedRevision = await prisma.logisticsAllocationRevision.findUniqueOrThrow({ where: { id: revision.id } });
+    assert.deepEqual(sealedRevision.snapshot, { notification: { confirmationPhone: '09120000545' } });
+    const unchangedContact = await prisma.crmContact.findUniqueOrThrow({ where: { id: primaryContact.id } });
+    assert.equal(unchangedContact.mobile, '09120000545');
+    assert.equal((await resend(guard)).status, 200);
+    const latest = await readSms();
+    assert.equal(latest.recipient, '0935••••66');
+    assert.notEqual(latest.code, corrected.code);
+    const confirm = (code: string) => post(`/delivery-receipts/${pending.receiptId}/verify`, guard, { code });
+    assert.equal((await confirm(first.code)).status, 422);
+    assert.equal((await confirm(second.code)).status, 422);
+    assert.equal((await confirm(corrected.code)).status, 422);
+    const wrongExit = await post(`/delivery-receipts/${anotherExit.deliveryReceipt!.id}/verify`, guard, { code: latest.code });
+    assert.equal(wrongExit.status, 422);
+    assert.equal((await confirm(latest.code)).status, 200);
+    assert.equal((await confirm(latest.code)).status, 422);
+    assert.equal((await resend(guard)).status, 409);
     assert.equal((await change('return', guard, 2)).status, 409);
     assert.deepEqual(await accountingOutcome(), [true, false]);
     await prisma.guardDriverQueueTurn.update({ where: { id: 'history-exit' }, data: { status: 'LOADING_FINALIZED' } });

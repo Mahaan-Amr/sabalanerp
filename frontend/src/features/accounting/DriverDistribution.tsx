@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { FaCheck } from "react-icons/fa";
-import { ErpButton, ErpEmptyState, ErpInlineState, ErpListContent, type ErpColumn } from "@/components/erp";
+import { ErpButton, ErpEmptyState, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpListContent, ErpLoading, ErpSheet,
+  type ErpColumn } from "@/components/erp";
+import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { useActorScopedHttp } from "@/hooks/useActorScopedHttp";
 
 type Departure = {
@@ -14,6 +16,7 @@ type Departure = {
   salesInvoiceNumber: string | null;
   buyerConfirmed: boolean;
   returned: boolean;
+  receiptId: string | null;
 };
 
 type DistributionPage = { rows: Departure[]; nextCursor: string | null };
@@ -41,9 +44,114 @@ const columns: ErpColumn<Departure>[] = [
     <ResultMark marked={row.returned} label="برگشت خورده" /> },
 ];
 
+const deliveryLabels = {
+  PENDING: "در صف ارسال",
+  SENDING: "در حال ارسال",
+  SENT: "ارسال شده",
+  RETRY: "در انتظار تلاش دوباره",
+  UNKNOWN: "نتیجهٔ ارسال نامشخص",
+  NEEDS_ATTENTION: "نیازمند پیگیری",
+  EXPIRED: "کد منقضی شده",
+} as const;
+
+type RecoveryDetail = {
+  status: "PENDING" | "CONFIRMED" | "RETURNED";
+  confirmationPhone: string | null;
+  deliveryStatus: keyof typeof deliveryLabels | null;
+  recoveries: {
+    generation: number;
+    action: "RESEND" | "CORRECT_PHONE";
+    previousPhone: string | null;
+    phoneNumber: string | null;
+    createdAt: string;
+  }[];
+};
+
+function DeliveryRecovery({ api, receiptId, departure, onClose }: {
+  api: ReturnType<typeof useActorScopedHttp>;
+  receiptId: string;
+  departure: Departure;
+  onClose: () => void;
+}) {
+  const [detail, setDetail] = useState<RecoveryDetail>();
+  const [refresh, setRefresh] = useState(0);
+  const [phone, setPhone] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const path = `/accounting/driver-distribution/${encodeURIComponent(receiptId)}`;
+
+  useEffect(() => {
+    const request = new AbortController();
+    api.get<{ data: RecoveryDetail }>(path, { signal: request.signal }).then(({ data }) => {
+      if (!request.signal.aborted) setDetail(data.data);
+    }).catch((failure: unknown) => {
+      if (request.signal.aborted) return;
+      setDetail(undefined);
+      setError(userFacingError(failure, "جزئیات رسید در دسترس نیست."));
+    });
+    return () => request.abort();
+  }, [api, path, refresh]);
+
+  const submit = async (action: "resend" | "correct-phone") => {
+    if (pending || detail?.status !== "PENDING") return;
+    setError("");
+    setNotice("");
+    setPending(true);
+    try {
+      const { data } = await api.post<{ data: { status: "PENDING" | "NEEDS_ATTENTION" } }>(
+        `${path}/${action}`, action === "correct-phone" ? { phoneNumber: phone.trim() } : {},
+      );
+      setPhone("");
+      setDetail(undefined);
+      setRefresh(current => current + 1);
+      if (data.data.status === "PENDING") setNotice("پیامک در صف ارسال قرار گرفت.");
+      else setError("ارسال پیامک نیاز به پیگیری دارد.");
+    } catch (failure) {
+      setError(userFacingError(failure, "ارسال کد انجام نشد."));
+      const status = (failure as { response?: { status?: number } })?.response?.status;
+      if (status === 401 || status === 403 || status === 404 || status === 409) {
+        setDetail(undefined);
+        setRefresh(current => current + 1);
+      }
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return <ErpSheet open title="جزئیات رسید تحویل" presentation="modal" pending={pending} onClose={onClose}>
+    <div className="space-y-4">
+      <ErpFieldView label="راننده" value={departure.driverName ?? placeholder} />
+      <ErpFieldView label="زمان خروج" value={exitTime.format(new Date(departure.occurredAt))} />
+      {error && <ErpInlineState kind="error" title={error} />}
+      {notice && <ErpInlineState kind="success" title={notice} />}
+      {!detail && !error && <ErpLoading />}
+      {detail && <>
+        <ErpFieldView label="شمارهٔ فعلی خریدار" value={<bdi>{detail.confirmationPhone ?? placeholder}</bdi>} />
+        {detail.status === "PENDING" ? <>
+          <ErpFieldView label="وضعیت کد" value={detail.deliveryStatus ? deliveryLabels[detail.deliveryStatus] : "بدون کد فعال"} />
+          <ErpButton label="ارسال کد تازه" variant="outline" disabled={pending || !detail.confirmationPhone}
+            onClick={() => submit("resend")} />
+          <ErpField label="شمارهٔ تازهٔ خریدار" hint="شماره را پیش از ارسال کد با خریدار بررسی کنید.">
+            <ErpInput dir="ltr" type="tel" maxLength={40} value={phone} disabled={pending}
+              onChange={event => setPhone(event.target.value)} />
+          </ErpField>
+          <ErpButton label="اصلاح شماره و ارسال کد" disabled={pending || !phone.trim()}
+            onClick={() => submit("correct-phone")} />
+        </> : <ErpFieldView label="نتیجهٔ خروج" value={detail.status === "CONFIRMED" ? "تأیید خریدار" : "برگشت خورده"} />}
+        {detail.recoveries.filter(entry => entry.action === "CORRECT_PHONE").map(entry => (
+          <ErpFieldView key={entry.generation} label={`اصلاح شماره · ${exitTime.format(new Date(entry.createdAt))}`}
+            value={<><bdi>{entry.previousPhone ?? placeholder}</bdi>{" ← "}<bdi>{entry.phoneNumber ?? placeholder}</bdi></>} />
+        ))}
+      </>}
+    </div>
+  </ErpSheet>;
+}
+
 export default function DriverDistribution({ api }: { api: ReturnType<typeof useActorScopedHttp> }) {
   const [cursors, setCursors] = useState<string[]>([]);
   const [read, setRead] = useState<ReadState>();
+  const [selected, setSelected] = useState<Departure | null>(null);
   const before = cursors[cursors.length - 1];
   useEffect(() => {
     const request = new AbortController();
@@ -67,8 +175,12 @@ export default function DriverDistribution({ api }: { api: ReturnType<typeof use
 
   const data = read?.data;
   const next = data?.nextCursor;
-  return <ErpListContent
+  return <>
+  <ErpListContent
     columns={columns}
+    rowActionMode="menu"
+    rowActions={data?.rows.some(row => row.receiptId) ? row => row.receiptId
+      ? [{ label: "جزئیات رسید", onClick: () => setSelected(row) }] : [] : undefined}
     rowKey={row => row.id}
     rows={data?.rows ?? []}
     isLoading={!data}
@@ -80,5 +192,8 @@ export default function DriverDistribution({ api }: { api: ReturnType<typeof use
       <ErpButton label="صفحهٔ بعد" variant="outline" disabled={!next}
         onClick={() => { if (next) setCursors(current => [...current, next]); }} />
     </div> : undefined}
-  />;
+  />
+  {selected?.receiptId && <DeliveryRecovery key={selected.receiptId} api={api} receiptId={selected.receiptId}
+    departure={selected} onClose={() => setSelected(null)} />}
+  </>;
 }

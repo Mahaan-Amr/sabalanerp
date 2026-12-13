@@ -3,10 +3,21 @@ import { loginAsAdmin } from './support/design-system';
 
 test('Accounting shows the outcome of each driver departure for a shared invoice', async ({ page }) => {
   await loginAsAdmin(page);
+  let phone = '09120000545';
+  await page.route('**/api/accounting/driver-distribution/receipt-first', route => route.fulfill({ json: { data: {
+    status: 'PENDING', confirmationPhone: phone,
+    deliveryStatus: phone === '09120000545' ? 'EXPIRED' : 'PENDING',
+    recoveries: [],
+  } } }));
+  await page.route('**/api/accounting/driver-distribution/receipt-first/correct-phone', route => {
+    expect(route.request().postDataJSON()).toEqual({ phoneNumber: '09351110066' });
+    phone = '09351110066';
+    return route.fulfill({ json: { data: { status: 'PENDING' } } });
+  });
   await page.route('**/api/accounting/driver-distribution', route => route.fulfill({ json: { data: {
     nextCursor: null,
     rows: [
-      { id: 'exit:1', driverName: 'راننده اول', customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
+      { id: 'exit:1', receiptId: 'receipt-first', driverName: 'راننده اول', customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
         occurredAt: '2026-12-10T09:00:00.000Z', salesInvoiceNumber: '10152', buyerConfirmed: false, returned: false },
       { id: 'exit:2', driverName: 'راننده دوم', customerName: 'مشتری آزمون', projectName: 'پروژه آزمون',
         occurredAt: '2026-12-10T09:30:00.000Z', salesInvoiceNumber: '10152', buyerConfirmed: true, returned: false },
@@ -35,4 +46,14 @@ test('Accounting shows the outcome of each driver departure for a shared invoice
   const card = page.getByRole('listitem').filter({ hasText: 'راننده دوم' });
   await expect(card).toBeVisible();
   await expect(card.getByRole('img', { name: 'تأیید خریدار' })).toBeVisible();
+  const firstCard = page.getByRole('listitem').filter({ hasText: 'راننده اول' });
+  await firstCard.getByRole('button', { name: 'جزئیات رسید', exact: true }).click();
+  const detail = page.getByRole('dialog', { name: 'جزئیات رسید تحویل' });
+  await expect(detail.getByText('کد منقضی شده')).toBeVisible();
+  const correct = detail.getByRole('button', { name: 'اصلاح شماره و ارسال کد' });
+  await expect(correct).toBeDisabled();
+  await detail.getByLabel('شمارهٔ تازهٔ خریدار').fill('09351110066');
+  await correct.click();
+  await expect(detail.getByText('پیامک در صف ارسال قرار گرفت.')).toBeVisible();
+  await expect(detail.getByText('09351110066')).toBeVisible();
 });

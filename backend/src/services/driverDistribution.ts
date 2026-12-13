@@ -1,9 +1,10 @@
 import type { GuardDriverSource, Prisma, PrismaClient } from '@prisma/client';
 import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 import { DispatchDocumentAuthorizationError } from './dispatchDocuments/service';
-import { readPartnerDispatchAccountingViewCapability } from './partnerSales/accounting/capabilities';
+import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from './partnerSales/accounting/capabilities';
 import { createAuditedPartnerAuthorization } from './partnerSales/authorization/audited';
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
+import { isDispatchDeliveryRecoveryAvailable } from './dispatchDeliveryRecovery';
 
 type ExitKind = 'GUARD_PHYSICAL_EXIT' | 'MANUAL_OUTAGE_EXIT';
 type Cursor = { occurredAt: string; exitId: string; exitKind: ExitKind };
@@ -29,6 +30,7 @@ export function parseDriverDistributionCursor(value: unknown): Cursor | null {
 const invoiceSelect = { id: true, number: true, issuedAt: true, voidedAt: true, snapshot: true } satisfies Prisma.SalesDispatchInvoiceSelect;
 const revisionSelect = {
   sourceKind: true,
+  partnerCaseId: true,
   snapshot: true,
   loading: { select: { salesDispatchInvoices: {
     select: invoiceSelect,
@@ -40,7 +42,7 @@ const commonSelect = {
   id: true, waybillId: true, recordedAt: true, snapshot: true,
   allocationRevision: { select: revisionSelect },
   queueTurn: { select: { id: true, driverSource: true, admissionSnapshot: true } },
-  deliveryReceipt: { select: { status: true } },
+  deliveryReceipt: { select: { id: true, status: true } },
 } as const;
 const physicalSelect = {
   ...commonSelect, occurredAt: true,
@@ -70,7 +72,7 @@ function hasValidPickupAuthorization(exit: PhysicalExit) {
     (!authorization.revokedAt || authorization.revokedAt > occurredAt));
 }
 
-function projectDeparture(exit: Departure) {
+function projectDeparture(exit: Departure, canRecover: boolean) {
   const revision = exit.allocationRevision;
   const summary = projectAccountingDispatchCandidateSummary(revision.snapshot);
   const admission = record(exit.queueTurn.admissionSnapshot);
@@ -105,6 +107,7 @@ function projectDeparture(exit: Departure) {
     salesInvoiceNumber: invoice?.number.toString() ?? null,
     buyerConfirmed: trackedDriver ? status === 'CONFIRMED' :
       exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit),
+    receiptId: canRecover && isDispatchDeliveryRecoveryAvailable(exit.queueTurn.driverSource, exit.occurredAt) ? exit.deliveryReceipt?.id ?? null : null,
     returned: trackedDriver && status === 'RETURNED',
   };
 }
@@ -127,6 +130,7 @@ export async function readDriverDistribution(database: PrismaClient, input: {
   return readPartnerSnapshot(database, async tx => {
     const partnerProfile = await tx.partnerProfile.findUnique({ where: { userId: input.actorId }, select: { id: true } });
     const allowedPartnerCases: string[] = [];
+    const writablePartnerCases = new Set<string>();
     let enteredCaseAuthority = false;
     if (!partnerProfile) {
       const partnerRevisions = await tx.logisticsAllocationRevision.groupBy({
@@ -142,6 +146,9 @@ export async function readDriverDistribution(database: PrismaClient, input: {
         enteredCaseAuthority = true;
         if ((await authority.authorize('ACCOUNTING_READ', { kind: 'CASE', id: partnerCaseId })).ok) {
           allowedPartnerCases.push(partnerCaseId);
+          if ((await authority.authorize('ACCOUNTING_WRITE', { kind: 'CASE', id: partnerCaseId })).ok) {
+            writablePartnerCases.add(partnerCaseId);
+          }
         }
       }
     }
@@ -173,7 +180,12 @@ export async function readDriverDistribution(database: PrismaClient, input: {
       ...manual.map(exit => ({ ...exit, kind: 'MANUAL_OUTAGE_EXIT' as const, occurredAt: exit.actualOccurredAt })),
     ];
     departures.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime() || descending(a.id, b.id) || descending(a.kind, b.kind));
-    const rows = departures.slice(0, pageSize).map(projectDeparture);
+    const manageCodes = !partnerProfile && await readPartnerDispatchAccountingCapability(tx, input.actorId);
+    const rows = departures.slice(0, pageSize).map(exit => {
+      const { sourceKind, partnerCaseId } = exit.allocationRevision;
+      return projectDeparture(exit, manageCodes &&
+        (sourceKind === 'SALES_CONTRACT' || Boolean(partnerCaseId && writablePartnerCases.has(partnerCaseId))));
+    });
     const last = rows.at(-1);
     const nextCursor = last && departures.length > pageSize
       ? Buffer.from(JSON.stringify({ occurredAt: last.occurredAt, exitId: last.exitId, exitKind: last.exitKind })).toString('base64url')

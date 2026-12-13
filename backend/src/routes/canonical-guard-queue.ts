@@ -14,6 +14,8 @@ import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { readGuardQueueTurnEvidence, readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import { randomUUID } from 'node:crypto';
 import { changeDeliveryReceiptReturn, DeliveryReceiptOutcomeError } from '../services/dispatchDeliveryReceiptOutcome';
+import { assertDeliveryRecoveryReceipt, DispatchDeliveryRecoveryError, isDispatchDeliveryRecoveryAvailable, resendGuardDeliveryCode } from '../services/dispatchDeliveryRecovery';
+import { verifyDispatchDeliveryCode } from '../services/dispatchDeliveryReceipts';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 
 const router = express.Router();
@@ -202,6 +204,7 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
         ? departures.flatMap(({ id, source, occurredAt, deliveryReceipt }) => deliveryReceipt ? [{
           receiptId: deliveryReceipt.id, exitId: id, source, occurredAt, status: deliveryReceipt.status,
           outcomeVersion: deliveryReceipt.outcomeVersion, canReturn: deliveryReceipt.status === 'PENDING',
+          canRecover: deliveryReceipt.status === 'PENDING' && isDispatchDeliveryRecoveryAvailable(turn.driverSource, occurredAt),
           canReopen: canManage && deliveryReceipt.status === 'RETURNED',
         }] : [])
         : [];
@@ -242,6 +245,31 @@ router.get('/canonical-driver-queue/:id/events', protect, exitDeskAccess(guardVi
     return fail(res, error, 'Read canonical Guard queue events');
   }
 });
+
+for (const action of ['verify', 'resend'] as const) {
+  router.post(`/delivery-receipts/:receiptId/${action}`, protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
+    const { receiptId } = req.params;
+    const actorId = req.user!.id;
+    res.set('Cache-Control', 'private, no-store');
+    try {
+      if (action === 'resend') {
+        if (req.body?.phoneNumber !== undefined) {
+          throw new DispatchDeliveryRecoveryError(400, 'اصلاح شمارهٔ خریدار در اختیار حسابداری است.');
+        }
+        const data = await resendGuardDeliveryCode(prisma, { receiptId, actorId });
+        return res.json({ success: true, data });
+      }
+      await assertDeliveryRecoveryReceipt(prisma, receiptId);
+      const confirmed = await verifyDispatchDeliveryCode(prisma, { receiptId, actorId, code: req.body?.code });
+      return confirmed ? res.json({ success: true }) :
+        res.status(422).json({ success: false, error: 'کد برای این خروج معتبر نیست یا مهلت آن گذشته است.' });
+    } catch (error) {
+      if (error instanceof DispatchDeliveryRecoveryError) return res.status(error.status).json({ success: false, error: error.message });
+      console.error('Guard delivery recovery failed', { errorName: error instanceof Error ? error.name : 'Unknown' });
+      return res.status(500).json({ success: false, error: 'پیگیری کد تحویل انجام نشد.' });
+    }
+  });
+}
 
 for (const action of ['return', 'reopen'] as const) {
   router.post(`/delivery-receipts/:receiptId/${action}`, protect, exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {

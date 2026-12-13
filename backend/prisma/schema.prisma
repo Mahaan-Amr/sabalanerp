@@ -4272,9 +4272,25 @@ model DispatchDeliveryCodeDelivery {
   createdAt           DateTime
   receipt             DispatchDeliveryReceipt    @relation(fields: [receiptId], references: [id], onDelete: Restrict)
 
+  recovery           DispatchDeliveryCodeRecovery?
+
   @@id([receiptId, generation])
   @@index([status, availableAt])
   @@map("dispatch_delivery_code_deliveries")
+}
+
+model DispatchDeliveryCodeRecovery {
+  receiptId           String
+  generation          Int
+  actorId             String
+  action              String
+  previousPhone       String?
+  phoneNumber         String?
+  createdAt           DateTime @default(now())
+  delivery            DispatchDeliveryCodeDelivery @relation(fields: [receiptId, generation], references: [receiptId, generation], onDelete: Restrict, map: "dispatch_delivery_code_recoveries_delivery_fkey")
+
+  @@id([receiptId, generation])
+  @@map("dispatch_delivery_code_recoveries")
 }
 
 model DispatchDeliveryCodeAttemptLimit {

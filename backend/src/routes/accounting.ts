@@ -118,6 +118,7 @@ import { projectAccountingDispatchCandidateSummary, projectAccountingDispatchLin
 import { parseSepidarInvoices, presentSepidarInvoices, readSepidarLoadingTotal,
   sepidarInvoiceFields, sepidarInvoiceTotalsMatch } from '../services/sepidarDispatchInvoices';
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from '../services/partnerSales/accounting/capabilities';
+import { DispatchDeliveryRecoveryError, manageAccountingDeliveryCode } from '../services/dispatchDeliveryRecovery';
 import { parseDriverDistributionCursor, readDriverDistribution } from '../services/driverDistribution';
 import accountingLedgerRouter from './accountingLedger';
 import accountingPeriodEndRouter from './accountingPeriodEnd';
@@ -772,6 +773,25 @@ router.get('/driver-distribution', accountingDispatchView, async (req: AuthReque
     return res.json({ data });
   } catch (error) { return dispatchError(res, error); }
 });
+
+for (const action of ['detail', 'resend', 'correct-phone'] as const) {
+  const path = '/driver-distribution/:receiptId';
+  const handler = async (req: AuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const binding = { receiptId: req.params.receiptId, actorId: req.user!.id, correlationId: randomUUID() };
+    try {
+      const data = await manageAccountingDeliveryCode(prisma, action === 'correct-phone'
+        ? { ...binding, action, phoneNumber: req.body?.phoneNumber } : { ...binding, action });
+      return data ? res.json({ data }) : res.status(404).json({ error: 'رسید خروج یافت نشد.' });
+    } catch (error) {
+      if (error instanceof DispatchDeliveryRecoveryError) return res.status(error.status).json({ error: error.message });
+      console.error('Accounting delivery recovery failed', { errorName: error instanceof Error ? error.name : 'Unknown' });
+      return res.status(500).json({ error: 'پیگیری کد تحویل انجام نشد.' });
+    }
+  };
+  if (action === 'detail') router.get(path, accountingDispatchEdit, handler);
+  else router.post(`${path}/${action}`, accountingDispatchEdit, handler);
+}
 
 router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthRequest, res: Response) => {
   const loadingId = typeof req.query.loadingId === 'string' ? req.query.loadingId.trim() : undefined;

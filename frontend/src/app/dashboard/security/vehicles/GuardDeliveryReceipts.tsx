@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ErpBadge, ErpButton, ErpInlineState, ErpSheet } from "@/components/erp";
+import { ErpBadge, ErpButton, ErpField, ErpInlineState, ErpInput, ErpSheet } from "@/components/erp";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { createSecurityAPI } from "@/lib/api";
 
@@ -13,6 +13,7 @@ export type GuardDeliveryReceipt = {
   status: "PENDING" | "CONFIRMED" | "RETURNED";
   outcomeVersion: number;
   canReturn: boolean;
+  canRecover: boolean;
   canReopen: boolean;
 };
 
@@ -23,6 +24,16 @@ const outcomes = {
 } as const;
 
 const actions = {
+  verify: {
+    title: "ثبت رسید تحویل",
+    label: "ثبت رسید",
+    description: "",
+  },
+  resend: {
+    title: "ارسال کد تازه",
+    label: "ارسال کد",
+    description: "کد تازه به شمارهٔ فعلی خریدار فرستاده می‌شود و کد قبلی این خروج اعتبارش را از دست می‌دهد.",
+  },
   return: {
     title: "ثبت برگشت کامل بار",
     label: "برگشت بار",
@@ -39,18 +50,22 @@ const formatTime = (value: string) => new Date(value).toLocaleString("fa-IR");
 
 export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged }: {
   receipts: GuardDeliveryReceipt[];
-  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "changeDeliveryReceiptReturn">;
+  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "changeDeliveryReceiptReturn" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
   onChanged: () => void;
 }) {
   const [selected, setSelected] = useState<{ receipt: GuardDeliveryReceipt; action: keyof typeof actions } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState(false);
   const [stale, setStale] = useState(false);
   const details = selected ? actions[selected.action] : null;
 
   const start = (receipt: GuardDeliveryReceipt, action: keyof typeof actions) => {
     setError("");
     setStale(false);
+    setCode("");
+    setSent(false);
     setSelected({ receipt, action });
   };
 
@@ -60,7 +75,14 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
     setError("");
     setPending(true);
     try {
-      await securityAPI.changeDeliveryReceiptReturn(receipt.receiptId, action, receipt.outcomeVersion);
+      if (action === "resend") {
+        const { data } = await securityAPI.resendDeliveryReceiptCode(receipt.receiptId);
+        setSent(true);
+        if (data.data.status === "NEEDS_ATTENTION") setError("ارسال پیامک نیاز به پیگیری دارد.");
+        return;
+      }
+      if (action === "verify") await securityAPI.verifyDeliveryReceipt(receipt.receiptId, code.trim());
+      else await securityAPI.changeDeliveryReceiptReturn(receipt.receiptId, action, receipt.outcomeVersion);
       setSelected(null);
       onChanged();
     } catch (failure) {
@@ -77,6 +99,12 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
         <div key={receipt.receiptId} className="mt-2 flex flex-wrap items-center gap-2">
           <time dateTime={receipt.occurredAt} className="text-sm sds-text-secondary">خروج {formatTime(receipt.occurredAt)}</time>
           <ErpBadge tone={outcomes[receipt.status].tone}>{outcomes[receipt.status].label}</ErpBadge>
+          {receipt.canRecover && (
+            <>
+              <ErpButton label={actions.verify.title} variant="outline" onClick={() => start(receipt, "verify")} />
+              <ErpButton label={actions.resend.title} variant="outline" onClick={() => start(receipt, "resend")} />
+            </>
+          )}
           {receipt.canReturn && (
             <ErpButton label={actions.return.label} variant="outline" tone="warning"
               onClick={() => start(receipt, "return")} />
@@ -92,15 +120,23 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
           setSelected(null);
           if (stale) onChanged();
         }}
-        footer={details && (
-          <ErpButton label={details.label} disabled={pending || stale} tone="warning" onClick={submit} />
+        footer={details && !sent && (
+          <ErpButton label={details.label} disabled={pending || stale || (selected?.action === "verify" && !/^[0-9۰-۹٠-٩]{8}$/.test(code.trim()))}
+            tone={selected?.action === "return" || selected?.action === "reopen" ? "warning" : "primary"} onClick={submit} />
         )}>
         {selected && details && (
           <div className="space-y-3">
             <time dateTime={selected.receipt.occurredAt} className="text-sm sds-text-secondary">
               خروج {formatTime(selected.receipt.occurredAt)}
             </time>
-            <p className="text-sm sds-text-primary">{details.description}</p>
+            {details.description && <p className="text-sm sds-text-primary">{details.description}</p>}
+            {selected.action === "verify" && (
+              <ErpField label="کد تحویل">
+                <ErpInput dir="ltr" inputMode="numeric" autoComplete="one-time-code" maxLength={8}
+                  value={code} disabled={pending} onChange={event => setCode(event.target.value)} />
+              </ErpField>
+            )}
+            {sent && !error && <ErpInlineState kind="success" title="پیامک در صف ارسال قرار گرفت." />}
             {error && <ErpInlineState kind="error" title={error} />}
           </div>
         )}

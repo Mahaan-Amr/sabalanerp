@@ -95,7 +95,8 @@ const turnLabel = (turn: HistoryTurn) => {
 
 export default function CanonicalQueueHistory({ refresh, securityAPI }: {
   refresh: number;
-  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents" | "changeDeliveryReceiptReturn">;
+  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents" |
+    "changeDeliveryReceiptReturn" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
 }) {
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);

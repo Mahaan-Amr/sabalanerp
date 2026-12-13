@@ -907,6 +907,12 @@ export type FirstSaleCustomerProfile = {
 };
 
 type CrmFollowUpContact = Pick<CrmCustomerOption, 'id' | 'firstName' | 'lastName' | 'companyName'>;
+export type CrmCustomerLookup = CrmFollowUpContact & Pick<CrmCustomerOption, 'phone'>;
+
+const currentContractPotentialProject = () => {
+  if (typeof window === 'undefined' || window.location.pathname.replace(/\/$/, '') !== '/dashboard/sales/contracts/create') return undefined;
+  return new URLSearchParams(window.location.search).get('potentialProjectId') || undefined;
+};
 
 // CRM Workspace API
 export const createCrmAPI = (api: RequestClient) => ({
@@ -914,19 +920,32 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCustomers: (params?: { page?: number; limit?: number; search?: string; status?: string; customerType?: string; trustCategory?: string; ownership?: string; isBlacklisted?: boolean; isLocked?: boolean; view?: 'directory' }, signal?: AbortSignal) =>
     api.get('/crm/customers', { params, signal }),
 
-  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' | 'first-sale' | 'follow-up' }, signal?: AbortSignal) =>
-    api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', { params, signal }),
+  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' | 'first-sale' }, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', {
+      params: { ...params, potentialProjectId: params.id ? currentContractPotentialProject() : undefined }, signal,
+    }),
+
+  getFollowUpContactOptions: (params: { search?: string; id?: string }, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: CrmCustomerLookup[] }>('/crm/customer-options', {
+      params: { ...params, purpose: 'follow-up' }, signal,
+    }),
 
   getFirstSaleCustomer: (id: string, signal?: AbortSignal) =>
-    api.get<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, { signal }),
+    api.get<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, {
+      params: { potentialProjectId: currentContractPotentialProject() }, signal,
+    }),
 
   completeFirstSaleCustomer: (id: string, profile: FirstSaleCustomerProfile) =>
-    api.put<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, profile),
+    api.put<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, profile, {
+      params: { potentialProjectId: currentContractPotentialProject() },
+    }),
 
   getCustomerOwners: () => api.get('/crm/customer-owners'),
   getSellers: () => api.get('/crm/sellers'),
   
-  getCustomer: (id: string, signal?: AbortSignal) => api.get(`/crm/customers/${id}`, { signal }),
+  getCustomer: (id: string, signal?: AbortSignal) => api.get(`/crm/customers/${id}`, {
+    params: { potentialProjectId: currentContractPotentialProject() }, signal,
+  }),
 
   createProspectiveContact: (payload: { name: string; phone: string }) =>
     api.post<{ success: true; data: { id: string; name: string; phone: string; relationshipStage: 'IDENTIFIED' } }>(

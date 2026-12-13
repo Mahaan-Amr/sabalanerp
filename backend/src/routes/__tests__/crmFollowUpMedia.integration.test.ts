@@ -123,6 +123,9 @@ test('ordinary CRM quick follow-ups bind private evidence and enforce the report
     assert.equal(report.nextAction.dueAt, '2027-01-02T03:04:00.000Z');
     assert.deepEqual(report.attachments, [{ id: report.attachments[0].id, name: 'project.png', mimeType: 'image/png',
       size: png.length, kind: 'IMAGE', withdrawnAt: null }]);
+    await assert.rejects(db.crmFollowUpAttachment.update({
+      where: { id: report.attachments[0].id }, data: { name: 'replaced.png' },
+    }), /CRM follow-up attachments can only be withdrawn once/);
     const listing = await read(`/follow-ups?customerId=${contactId}`, author.cookie);
     assert.equal(listing.status, 200);
     const { data: history } = await listing.json() as { data: typeof report[] };
@@ -149,6 +152,9 @@ test('ordinary CRM quick follow-ups bind private evidence and enforce the report
     assert.equal((await send(media + '/withdraw', 'POST', author.cookie, { reason: 'فایل اشتباه' })).status, 403);
     assert.equal((await send(media + '/withdraw', 'POST', admin.cookie, { reason: ' ' })).status, 400);
     assert.equal((await send(media + '/withdraw', 'POST', admin.cookie, { reason: 'فایل اشتباه' })).status, 200);
+    await assert.rejects(db.crmFollowUpAttachment.update({
+      where: { id: report.attachments[0].id }, data: { withdrawalReason: 'تغییر دلیل ثبت‌شده' },
+    }), /CRM follow-up attachments can only be withdrawn once/);
     assert.equal((await read(media, admin.cookie, 'bytes=0-7')).status, 404);
     const after = await read(`/follow-ups?customerId=${contactId}`, author.cookie);
     const { data } = await after.json() as { data: Array<{ id: string; attachments: Array<{ withdrawnAt: string | null }> }> };

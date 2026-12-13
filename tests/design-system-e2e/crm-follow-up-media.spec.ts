@@ -64,3 +64,30 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
   await page.getByRole('button', { name: 'ذخیره گزارش', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/dashboard/crm/follow-ups\\?customerId=${contact.id}$`));
 });
+
+test('a seller can switch to a full report and retain its distinct written outcome', async ({ page }) => {
+  await loginAsAdmin(page);
+  const contact = { id: 'full-contact', firstName: 'آوا', lastName: 'رضایی' };
+  await page.route('**/api/crm/customer-options**', route => route.fulfill({ json: { success: true, data: [contact] } }));
+  await page.route('**/api/crm/potential-projects?*', route => route.fulfill({ json: { success: true, data: [] } }));
+  await page.route(`**/api/crm/follow-up-contacts/${contact.id}`, route => route.fulfill({ json: { success: true, data: contact } }));
+  await page.route('**/api/crm/follow-ups', route => {
+    const body = route.request().postDataJSON();
+    expect(body.mode).toBeUndefined();
+    expect(body).toMatchObject({
+      customerId: contact.id, summary: 'در محل پروژه صحبت شد.', outcome: 'پیشنهاد تحویل شد.',
+      workType: 'استعلام قیمت', hasNextAction: false, noNextActionReason: 'پیگیری پایان یافت.',
+    });
+    return route.fulfill({ status: 201, json: { success: true, data: { id: 'full-report' } } });
+  });
+  await page.goto(`/dashboard/crm/follow-ups/create?customerId=${contact.id}`);
+  await page.getByRole('button', { name: 'گزارش کامل', exact: true }).click();
+  await page.getByLabel('یادداشت پیگیری').fill('در محل پروژه صحبت شد.');
+  await page.getByLabel('نتیجه پیگیری').fill('پیشنهاد تحویل شد.');
+  await page.getByRole('combobox', { name: 'نوع کار/معامله' }).click();
+  await page.getByRole('option', { name: 'استعلام قیمت', exact: true }).click();
+  await page.getByText('اقدام بعدی ندارد', { exact: true }).click();
+  await page.getByLabel('دلیل نداشتن اقدام بعدی').fill('پیگیری پایان یافت.');
+  await page.getByRole('button', { name: 'ذخیره گزارش', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/dashboard/crm/follow-ups\\?customerId=${contact.id}$`));
+});

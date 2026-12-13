@@ -3,20 +3,20 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
-  ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpFieldView, ErpGlassDropdowns,
-  ErpInlineState, ErpPage, ErpPersianDateField, ErpSearchableSelect, ErpSection, ErpTextarea,
+  ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpFieldView, ErpGlassDropdowns, ErpInput,
+  ErpInlineState, ErpPage, ErpPersianDateField, ErpSearchableSelect, ErpSection, ErpSegmentedControl, ErpTextarea,
 } from '@/components/erp';
 import { ModelDraftRecovery } from '@/components/ModelDraftRecovery';
 import { CrmCustomerPicker } from '@/features/crm/customer-workflow/CrmCustomerPicker';
-import { parseFollowUpDraft } from '@/features/crm/followUpDraft';
+import { parseFollowUpDraft, type FollowUpDraft } from '@/features/crm/followUpDraft';
 import { FollowUpDraftMedia } from '@/features/crm/FollowUpDraftMedia';
 import { crmAPI } from '@/lib/api';
-import { CRM_COMMUNICATION_TYPES, CRM_WORK_TYPES, persianDateTimeToApiDate } from '@/lib/crmPipeline';
+import { CRM_COMMUNICATION_TYPES, CRM_WORK_TYPES, crmPersonName, persianDateTimeToApiDate } from '@/lib/crmPipeline';
 import { useModelDraftRecovery } from '@/lib/useModelDraftRecovery';
 
-type FollowUpDraft = ReturnType<typeof parseFollowUpDraft>;
 type ProjectOption = { id: string; customerId: string; title: string; workType: string };
 type ProjectResults = { customerId: string; rows: ProjectOption[]; failed?: boolean };
+type LinkedProject = { id: string; project?: ProjectOption & { customer: Parameters<typeof crmPersonName>[0] } };
 
 const followUpsHref = (id: string | null) => `/dashboard/crm/follow-ups${id ? `?customerId=${encodeURIComponent(id)}` : ''}`;
 
@@ -27,6 +27,7 @@ export default function CreateFollowUpPage() {
   const projectId = search.get('projectId');
   const backHref = projectId ? `/dashboard/crm/potential-projects/${encodeURIComponent(projectId)}` : followUpsHref(contactId);
   const [results, setResults] = useState<ProjectResults>();
+  const [linked, setLinked] = useState<LinkedProject>();
   const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
   const [submissionUncertain, setSubmissionUncertain] = useState(false);
@@ -36,6 +37,7 @@ export default function CreateFollowUpPage() {
   const [files, setFiles] = useState<File[]>([]);
   const submitLock = useRef(false);
   const [form, setForm] = useState<FollowUpDraft>({
+    mode: 'quick',
     customerId: contactId || '',
     potentialProjectId: projectId || '',
     communicationType: CRM_COMMUNICATION_TYPES[0],
@@ -59,7 +61,7 @@ export default function CreateFollowUpPage() {
   });
 
   useEffect(() => {
-    if (!form.customerId) return;
+    if (projectId || !form.customerId) return;
     const controller = new AbortController();
     const customerId = form.customerId;
     crmAPI.getPotentialProjects({ customerId, limit: 100 }, controller.signal).then(({ data }) => {
@@ -69,26 +71,75 @@ export default function CreateFollowUpPage() {
       setResults({ customerId, rows: [], failed: failure.response?.status !== 403 });
     });
     return () => controller.abort();
-  }, [form.customerId, retry]);
+  }, [form.customerId, projectId, retry]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let active = true;
+    crmAPI.getPotentialProject(projectId).then(({ data }) => {
+      if (active) setLinked({ id: projectId, project: data.data?.project });
+    }).catch(() => {
+      if (active) setLinked({ id: projectId });
+    });
+    return () => { active = false; };
+  }, [projectId, retry]);
 
   const projectResults = results?.customerId === form.customerId ? results : undefined;
   const projects = projectResults?.rows ?? [];
-  const selectedProject = projects.find(project => project.id === form.potentialProjectId);
+  const linkedResult = linked?.id === projectId ? linked : undefined;
+  const linkedProject = linkedResult?.project;
+  const selectedProject = linkedProject ?? projects.find(project => project.id === form.potentialProjectId);
+  const selectedProjectId = projectId || form.potentialProjectId;
+  const customerId = linkedProject?.customerId || form.customerId;
+  const fullReport = form.mode === 'full';
+  const workType = selectedProjectId ? selectedProject?.workType : form.workType;
+  const retryProjects = () => { setResults(undefined); setLinked(undefined); setRetry(value => value + 1); };
 
   const update = <Key extends keyof FollowUpDraft>(key: Key, value: FollowUpDraft[Key]) =>
     setForm(previous => ({ ...previous, [key]: value }));
 
+  const details = <div className="grid gap-4 md:grid-cols-2">
+    {projectId ? <ErpFieldView label="پروژه احتمالی" value={linkedProject?.title} appearance="row" />
+      : <ErpField label="پروژه احتمالی">
+        <ErpSearchableSelect aria-label="پروژه احتمالی" value={form.potentialProjectId} disabled={!form.customerId}
+          loading={Boolean(form.customerId && !projectResults)}
+          onChange={event => update('potentialProjectId', event.target.value)}>
+          <option value="">پیگیری عمومی مخاطب</option>
+          {form.potentialProjectId && !selectedProject && <option value={form.potentialProjectId} disabled>پروژه انتخاب‌شده</option>}
+          {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+        </ErpSearchableSelect>
+      </ErpField>}
+    {selectedProjectId
+      ? selectedProject && <ErpFieldView label="نوع کار پروژه" value={selectedProject.workType} appearance="row" />
+      : <ErpField label="نوع کار/معامله" required={fullReport}>
+        <ErpSearchableSelect aria-label="نوع کار/معامله" value={form.workType} required={fullReport}
+          onChange={event => update('workType', event.target.value)}>
+          <option value="">{fullReport ? 'انتخاب نوع کار' : 'بدون نوع کار'}</option>
+          {CRM_WORK_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
+        </ErpSearchableSelect>
+      </ErpField>}
+    <ErpPersianDateField label="زمان پیگیری" showTime disableFutureDates placeholder="اکنون"
+      value={form.happenedAt} onChange={value => update('happenedAt', value)} />
+    {projectResults?.failed && <ErpInlineState kind="error" title="پروژه‌ها بارگیری نشدند."
+      action={{ label: 'تلاش دوباره', onClick: retryProjects }} />}
+  </div>;
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (submissionUncertain || recording || submitLock.current) return;
-    if (!form.customerId || !form.communicationType || (!form.summary.trim() && !voice)) {
+    if (submissionUncertain || recording || submitLock.current || (projectId && !linkedProject)) return;
+    if (!customerId || !form.communicationType || (!form.summary.trim() && !voice)) {
       setError('مخاطب، نوع ارتباط و یک یادداشت یا خلاصه صوتی را وارد کنید.');
       return;
     }
-    const instructions = form.nextInstructions.trim() || form.nextTitle.trim();
+    const happenedAt = persianDateTimeToApiDate(form.happenedAt);
+    if (fullReport && (!workType || !form.summary.trim() || !form.outcome.trim())) {
+      setError('برای گزارش کامل، نوع کار، یادداشت و نتیجه پیگیری را وارد کنید.');
+      return;
+    }
+    const instructions = form.nextInstructions.trim() || (fullReport ? '' : form.nextTitle.trim());
     const dueAt = persianDateTimeToApiDate(form.nextDueAt);
-    if (form.hasNextAction && (!instructions || !dueAt)) {
-      setError('اقدام بعدی و زمان انجام آن را مشخص کنید.');
+    if (form.hasNextAction && (!instructions || !dueAt || (fullReport && (!form.nextTitle.trim() || !form.nextCommunicationType)))) {
+      setError(fullReport ? 'عنوان، نوع ارتباط، دستور کار و زمان اقدام بعدی را مشخص کنید.' : 'اقدام بعدی و زمان انجام آن را مشخص کنید.');
       return;
     }
     submitLock.current = true;
@@ -103,23 +154,26 @@ export default function CreateFollowUpPage() {
       }
       createStarted = true;
       const response = await crmAPI.createFollowUp({
-        mode: 'quick',
-        customerId: form.customerId,
-        potentialProjectId: form.potentialProjectId || null,
+        ...(fullReport ? {} : { mode: 'quick' }),
+        customerId,
+        potentialProjectId: selectedProjectId || null,
         communicationType: form.communicationType,
-        workType: form.potentialProjectId ? null : form.workType || null,
-        happenedAt: persianDateTimeToApiDate(form.happenedAt),
+        workType: workType || null,
+        happenedAt: fullReport ? happenedAt || new Date().toISOString() : happenedAt,
         summary: form.summary,
         outcome: form.outcome,
         hasNextAction: form.hasNextAction,
         noNextActionReason: form.hasNextAction ? null : form.noNextActionReason,
-        nextAction: form.hasNextAction ? { instructions, dueAt, communicationType: form.nextCommunicationType || undefined } : null,
+        nextAction: form.hasNextAction ? {
+          ...(fullReport && { title: form.nextTitle.trim(), workType }),
+          instructions, dueAt, communicationType: form.nextCommunicationType || undefined,
+        } : null,
         attachmentTokens,
       });
       const savedProjectId = response.data.data.potentialProjectId;
       router.push(savedProjectId
         ? `/dashboard/crm/potential-projects/${encodeURIComponent(savedProjectId)}`
-        : followUpsHref(form.customerId));
+        : followUpsHref(customerId));
     } catch (failure) {
       const response = (failure as { response?: { status: number; data?: { error?: string } } }).response;
       const uncertain = createStarted && (!response || response.status >= 500);
@@ -137,19 +191,29 @@ export default function CreateFollowUpPage() {
         {submissionUncertain && <ErpInlineState kind="stale" title="نتیجه ثبت مشخص نیست. قبل از ارسال دوباره، تاریخچه را بررسی کنید." />}
         {error && <ErpInlineState kind="error" title={error} />}
         <fieldset disabled={saving || submissionUncertain} className="min-w-0 space-y-5">
+          <ErpSegmentedControl value={form.mode}
+            options={[{ value: 'quick', label: 'گزارش سریع' }, { value: 'full', label: 'گزارش کامل' }]}
+            onChange={mode => update('mode', mode)} />
           <ErpSection title="گزارش پیگیری">
             <div className="grid gap-4 md:grid-cols-2">
-              <CrmCustomerPicker value={form.customerId} onChange={customerId =>
-                setForm(previous => ({ ...previous, customerId, potentialProjectId: '' }))} />
+              {projectId ? <ErpFieldView label="مخاطب پروژه" value={linkedProject
+                ? crmPersonName(linkedProject.customer) : linkedResult ? '—' : 'در حال دریافت پروژه…'} appearance="row" />
+                : <CrmCustomerPicker value={form.customerId} purpose="follow-up" onChange={customerId =>
+                  setForm(previous => ({ ...previous, customerId, potentialProjectId: '' }))} />}
               <ErpField label="نوع ارتباط" required>
-                <ErpSearchableSelect value={form.communicationType} onChange={event => update('communicationType', event.target.value)}>
+                <ErpSearchableSelect aria-label="نوع ارتباط" value={form.communicationType}
+                  onChange={event => update('communicationType', event.target.value)}>
                   {CRM_COMMUNICATION_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
                 </ErpSearchableSelect>
               </ErpField>
-              <ErpField label="یادداشت پیگیری" className="md:col-span-2">
-                <ErpTextarea value={form.summary} maxLength={10_000} rows={3}
+              <ErpField label="یادداشت پیگیری" required={fullReport} className="md:col-span-2">
+                <ErpTextarea value={form.summary} maxLength={10_000} rows={3} required={fullReport}
                   onChange={event => update('summary', event.target.value)} />
               </ErpField>
+              {fullReport && <ErpField label="نتیجه پیگیری" required className="md:col-span-2">
+                <ErpTextarea value={form.outcome} maxLength={10_000} rows={2} required
+                  onChange={event => update('outcome', event.target.value)} />
+              </ErpField>}
             </div>
             <div className="mt-4">
               <FollowUpDraftMedia voice={voice} onVoice={setVoice} files={files} onFiles={setFiles}
@@ -162,41 +226,37 @@ export default function CreateFollowUpPage() {
               <ErpCheckbox label="اقدام بعدی ندارد" checked={!form.hasNextAction}
                 onChange={event => update('hasNextAction', !event.target.checked)} />
               {form.hasNextAction && <div className="grid gap-4 md:grid-cols-2">
-                <ErpField label="اقدام بعدی چیست؟" required>
-                  <ErpTextarea value={form.nextInstructions || form.nextTitle} maxLength={10_000} rows={2}
-                    onChange={event => setForm(previous => ({ ...previous, nextInstructions: event.target.value, nextTitle: '' }))} required />
+                {fullReport && <>
+                  <ErpField label="عنوان اقدام بعدی" required>
+                    <ErpInput value={form.nextTitle} maxLength={180} required onChange={event => update('nextTitle', event.target.value)} />
+                  </ErpField>
+                  <ErpField label="نوع ارتباط بعدی" required>
+                    <ErpSearchableSelect aria-label="نوع ارتباط بعدی" value={form.nextCommunicationType} required
+                      onChange={event => update('nextCommunicationType', event.target.value)}>
+                      <option value="">انتخاب نوع ارتباط</option>
+                      {CRM_COMMUNICATION_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
+                    </ErpSearchableSelect>
+                  </ErpField>
+                </>}
+                <ErpField label={fullReport ? 'دستور کار اقدام بعدی' : 'اقدام بعدی چیست؟'} required>
+                  <ErpTextarea value={form.nextInstructions} maxLength={10_000} rows={2}
+                    onChange={event => update('nextInstructions', event.target.value)} required />
                 </ErpField>
                 <ErpPersianDateField label="زمان اقدام بعدی" required showTime disablePastDates
                   value={form.nextDueAt} onChange={value => update('nextDueAt', value)} />
               </div>}
+              {fullReport && !form.hasNextAction && <ErpField label="دلیل نداشتن اقدام بعدی">
+                <ErpTextarea value={form.noNextActionReason} maxLength={10_000} rows={2}
+                  onChange={event => update('noNextActionReason', event.target.value)} />
+              </ErpField>}
             </div>
           </ErpSection>
 
-          <ErpDisclosure title={selectedProject ? `جزئیات پیگیری · ${selectedProject.title}` : 'جزئیات اختیاری'} density="compact">
-            <div className="grid gap-4 md:grid-cols-2">
-              <ErpField label="پروژه احتمالی">
-                <ErpSearchableSelect value={form.potentialProjectId} disabled={!form.customerId}
-                  loading={Boolean(form.customerId && !projectResults)}
-                  onChange={event => update('potentialProjectId', event.target.value)}>
-                  <option value="">پیگیری عمومی مخاطب</option>
-                  {form.potentialProjectId && !selectedProject && <option value={form.potentialProjectId} disabled>پروژه انتخاب‌شده</option>}
-                  {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
-                </ErpSearchableSelect>
-              </ErpField>
-              {form.potentialProjectId
-                ? selectedProject && <ErpFieldView label="نوع کار پروژه" value={selectedProject.workType} appearance="row" />
-                : <ErpField label="نوع کار/معامله">
-                  <ErpSearchableSelect value={form.workType} onChange={event => update('workType', event.target.value)}>
-                    <option value="">بدون نوع کار</option>
-                    {CRM_WORK_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
-                  </ErpSearchableSelect>
-                </ErpField>}
-              <ErpPersianDateField label="زمان پیگیری" showTime disableFutureDates placeholder="اکنون"
-                value={form.happenedAt} onChange={value => update('happenedAt', value)} />
-              {projectResults?.failed && <ErpInlineState kind="error" title="پروژه‌ها بارگیری نشدند."
-                action={{ label: 'تلاش دوباره', onClick: () => { setResults(undefined); setRetry(value => value + 1); } }} />}
-            </div>
-          </ErpDisclosure>
+          {linkedResult && !linkedProject && <ErpInlineState kind="error" title="پروژه برای ثبت پیگیری در دسترس نیست."
+            action={{ label: 'تلاش دوباره', onClick: retryProjects }} />}
+          {fullReport ? <ErpSection title="جزئیات پیگیری">{details}</ErpSection>
+            : <ErpDisclosure title={selectedProject ? `جزئیات پیگیری · ${selectedProject.title}` : 'جزئیات اختیاری'}
+              density="compact">{details}</ErpDisclosure>}
         </fieldset>
 
         <ErpDisclosure title="پیش‌نویس" density="compact">
@@ -206,7 +266,7 @@ export default function CreateFollowUpPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <ErpButton label="انصراف" href={backHref} tone="neutral" variant="ghost" disabled={saving} />
           <ErpButton label={saving ? 'در حال ثبت…' : 'ذخیره گزارش'} type="submit" variant="solid"
-            disabled={saving || recording || submissionUncertain} />
+            disabled={saving || recording || submissionUncertain || Boolean(projectId && !linkedProject)} />
         </div>
       </form>
     </ErpGlassDropdowns>

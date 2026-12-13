@@ -41,6 +41,9 @@ test('Sales completes the existing contact profile from follow-up history withou
   await page.route('**/api/crm/customer-options**', route => route.fulfill({
     json: { success: true, data: [saved ? completed : identity] },
   }));
+  await page.route(`**/api/crm/customers/${identity.id}`, route => route.fulfill({
+    json: { success: true, data: { ...completed, phoneNumbers: [{ number: identity.phone, isPrimary: true }], projectAddresses: [] } },
+  }));
   await page.route(`**/api/crm/customers/${identity.id}/project-addresses**`, route => route.fulfill({
     json: { success: true, data: [] },
   }));
@@ -51,8 +54,13 @@ test('Sales completes the existing contact profile from follow-up history withou
   await expect(page.getByRole('heading', { name: 'تکمیل اطلاعات مشتری', exact: true })).toBeVisible();
   await page.getByRole('textbox', { name: 'نام', exact: true }).fill('آوا');
   await page.getByRole('textbox', { name: 'نام خانوادگی', exact: true }).fill('رضایی');
-  await page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری' }).click();
-  await page.getByRole('option', { name: 'هیچ کدام', exact: true }).click();
+  const activity = page.getByRole('combobox', { name: 'دسته‌بندی فعالیت مشتری' });
+  if (await activity.evaluate(element => element.tagName === 'SELECT')) {
+    await activity.selectOption('NONE');
+  } else {
+    await activity.click();
+    await page.getByRole('option', { name: 'هیچ کدام', exact: true }).click();
+  }
   const submitted = page.waitForResponse(response => response.url().endsWith(`/first-sale-customers/${identity.id}`)
     && response.request().method() === 'PUT');
   await page.getByRole('button', { name: 'ذخیره و انتخاب مشتری', exact: true }).click();

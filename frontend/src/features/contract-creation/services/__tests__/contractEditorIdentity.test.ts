@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import {
+  activateContractDraftId,
+  clearActiveContractDraftId,
   decideContractRecoveryDelivery,
   getOrCreateContractBrowserSessionId,
+  getOrCreateContractDraftId,
 } from '../../hooks/useContractEditRecovery';
 
 class MemoryStorage {
@@ -23,6 +26,19 @@ Object.defineProperty(globalThis, 'performance', {
 const first = getOrCreateContractBrowserSessionId();
 const second = getOrCreateContractBrowserSessionId();
 assert.equal(second, first, 'same-document route re-entry must retain the current editor identity');
+
+const firstSaleEntry = JSON.stringify(['first-sale', 'customer-1', 'project-1']);
+const firstSaleDraft = getOrCreateContractDraftId('seller-1', null, firstSaleEntry);
+activateContractDraftId('seller-1', firstSaleDraft, firstSaleEntry);
+activateContractDraftId('seller-1', 'draft-other');
+assert.equal(getOrCreateContractDraftId('seller-1', null, firstSaleEntry), firstSaleDraft);
+assert.equal(getOrCreateContractDraftId('seller-1'), 'draft-other');
+assert.notEqual(getOrCreateContractDraftId('seller-2', null, firstSaleEntry), firstSaleDraft);
+assert.notEqual(getOrCreateContractDraftId('seller-1', null, JSON.stringify(['first-sale', 'customer-1', 'project-2'])), firstSaleDraft);
+clearActiveContractDraftId('seller-1', firstSaleDraft, firstSaleEntry);
+clearActiveContractDraftId('seller-1', firstSaleDraft);
+assert.notEqual(getOrCreateContractDraftId('seller-1', null, firstSaleEntry), firstSaleDraft);
+assert.equal(getOrCreateContractDraftId('seller-1'), 'draft-other');
 
 assert.equal(decideContractRecoveryDelivery({
   mode: 'offer',

@@ -73,6 +73,18 @@ test('ordinary first sale keeps its CRM identity and only current commercial fin
       await assert.rejects(fixture.salesContract.create({ data: contractData('incomplete') }), /Prospective contact profile must be completed/);
       const payload = JSON.stringify({ firstName: 'آوا', lastName: 'رضایی', customerType: 'Individual', activityCategory: 'NONE' });
       assert.equal((await fetch(endpoint, { method: 'PUT', headers: otherSellerHeaders, body: payload })).status, 404);
+      const project = await fixture.crmPotentialProject.create({ data: {
+        customerId: id, title: 'پروژهٔ آماده فروش', workType: 'فروش سنگ پروژه ساختمانی',
+        status: 'آماده قرارداد', responsibleSellerId: otherSellerId, createdBy: ownerId,
+      } });
+      const context = `potentialProjectId=${encodeURIComponent(project.id)}`;
+      assert.equal((await fetch(`${endpoint}?${context}`, { headers: otherSellerHeaders })).status, 200);
+      assert.equal((await fetch(`${base}/customers/${id}?${context}`, { headers: otherSellerHeaders })).status, 200);
+      const contacts = await fetch(`${base}/customer-options?id=${id}&purpose=follow-up`, { headers: otherSellerHeaders });
+      const summary = await contacts.json() as { data: Record<string, unknown>[] };
+      assert.equal(summary.data[0]?.id, id);
+      assert.equal(summary.data[0]?.trustCategory, undefined);
+      assert.equal((await fetch(`${endpoint}?${context}`, { method: 'PUT', headers: otherSellerHeaders, body: payload })).status, 200);
       const saves = await Promise.all([1, 2].map(() => fetch(endpoint, { method: 'PUT', headers, body: payload })));
       assert.deepEqual(saves.map(response => response.status), [200, 200]);
       assert.deepEqual(await getCustomer(), { id, relationshipStage: 'IDENTIFIED', profileReady: true, phone,
@@ -134,6 +146,7 @@ test('ordinary first sale keeps its CRM identity and only current commercial fin
         await fixture.salesReportingEvent.deleteMany({ where: { contract: { customerId } } });
         await fixture.salesContract.deleteMany({ where: { customerId } });
         await fixture.crmTimelineEvent.deleteMany({ where: { customerId } });
+        await fixture.crmPotentialProject.deleteMany({ where: { customerId } });
         await fixture.crmCustomer.delete({ where: { id: customerId } });
       }
       await fixture.department.deleteMany({ where: { id: departmentId } });

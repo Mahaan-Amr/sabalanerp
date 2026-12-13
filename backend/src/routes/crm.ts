@@ -15,7 +15,8 @@ import { body, validationResult } from 'express-validator';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { protect } from '../middleware/auth';
 import { assertOrdinaryCustomerCreator, ordinaryCustomerCreationGuard, PartnerCustomerRouteRequiredError } from '../middleware/ordinaryCustomerCreation';
-import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
+import { requireWorkspaceAccess, resolveWorkspacePermission, WORKSPACE_PERMISSIONS, WORKSPACES,
+  type Workspace } from '../middleware/workspace';
 import { requireFeatureAccess, requireAnyFeatureAccess, resolveAnyFeaturePermission, FEATURE_PERMISSIONS, FEATURES, FEATURE_WORKSPACE_MAP,
   type Feature } from '../middleware/feature';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
@@ -331,18 +332,24 @@ type OrdinaryProjectReassignmentResult =
 
 type LockedCrmActor = { id: string; role: string; isActive: boolean };
 
-const lockCrmPermissionRows = async (tx: Prisma.TransactionClient, actor: LockedCrmActor, requestedFeatures: Feature[]) => {
+const lockCrmPermissionRows = async (tx: Prisma.TransactionClient, actor: LockedCrmActor, requestedFeatures: Feature[],
+  workspace: Workspace = WORKSPACES.CRM) => {
   const features = [...new Set(requestedFeatures)].sort();
   await tx.$queryRaw`SELECT id FROM workspace_permissions
-    WHERE "userId" = ${actor.id} AND workspace = ${WORKSPACES.CRM} FOR UPDATE`;
+    WHERE "userId" = ${actor.id} AND workspace = ${workspace} FOR UPDATE`;
   await tx.$queryRaw(Prisma.sql`SELECT id FROM feature_permissions
-    WHERE "userId" = ${actor.id} AND workspace = ${WORKSPACES.CRM}
+    WHERE "userId" = ${actor.id} AND workspace = ${workspace}
       AND feature IN (${Prisma.join(features)}) ORDER BY feature FOR UPDATE`);
   await tx.$queryRaw`SELECT id FROM role_workspace_permissions
-    WHERE role = ${actor.role} AND workspace = ${WORKSPACES.CRM} FOR UPDATE`;
+    WHERE role = ${actor.role} AND workspace = ${workspace} FOR UPDATE`;
   await tx.$queryRaw(Prisma.sql`SELECT id FROM role_feature_permissions
-    WHERE role = ${actor.role} AND workspace = ${WORKSPACES.CRM}
+    WHERE role = ${actor.role} AND workspace = ${workspace}
       AND feature IN (${Prisma.join(features)}) ORDER BY feature FOR UPDATE`);
+};
+
+const hasCurrentWorkspaceEdit = async (tx: Prisma.TransactionClient, actor: LockedCrmActor, workspace: Workspace) => {
+  const permission = await resolveWorkspacePermission(tx, actor, workspace);
+  return actor.role === 'ADMIN' || permission === 'edit' || permission === 'admin';
 };
 
 const lockCurrentCrmAuthority = async (tx: Prisma.TransactionClient, actor: LockedCrmActor,
@@ -1001,14 +1008,42 @@ const customerDirectorySelect = {
 } satisfies Prisma.CrmCustomerSelect;
 const customerDirectoryOrder: Prisma.CrmCustomerOrderByWithRelationInput[] = [{ createdAt: 'desc' }, { id: 'desc' }];
 
+const readyProjectForContract = async (db: Prisma.TransactionClient, req: any, customerId: string) => {
+  const projectId = typeof req.query.potentialProjectId === 'string' ? req.query.potentialProjectId : undefined;
+  if (!projectId || !await hasCurrentWorkspaceEdit(db, req.user, WORKSPACES.SALES)
+    || !await resolveAnyFeaturePermission(db, req.user, [FEATURES.SALES_CONTRACTS_CREATE], FEATURE_PERMISSIONS.EDIT)) return false;
+  return Boolean(await db.crmPotentialProject.findFirst({
+    where: { id: projectId, customerId, responsibleSellerId: req.user.id, partnerRevision: null,
+      status: 'آماده قرارداد', wonSalesContractId: null },
+    select: { id: true },
+  }));
+};
+
 router.get('/customer-options', protect, customerDirectoryAccess, async (req: any, res: Response): Promise<void> => {
   try {
     const directoryScope = await buildCustomerScope(req, true);
     const firstSaleSelection = req.query.purpose === 'first-sale';
-    const scope = req.query.purpose === 'follow-up' || firstSaleSelection
-      ? { ...directoryScope, partnerOwnerProfileId: null }
-      : directoryScope;
     const id = typeof req.query.id === 'string' ? req.query.id : undefined;
+    if (req.query.purpose === 'follow-up') {
+      const contacts = await prisma.crmCustomer.findMany({
+        where: { AND: [
+          { partnerOwnerProfileId: null, activeCard: { isNot: null } },
+          { OR: [directoryScope, { potentialProjects: { some: { responsibleSellerId: req.user.id, partnerRevision: null } } }] },
+          id === undefined ? customerSearchFilter(req.query.search) : { id },
+        ] },
+        select: { id: true, firstName: true, lastName: true, companyName: true, phoneNumbers: customerDisplayPhone },
+        orderBy: customerDirectoryOrder, take: id === undefined ? customerPageSize(req.query.limit, 20, 30) : 1,
+      });
+      res.json({ success: true, data: contacts.map(({ phoneNumbers, ...contact }) => ({
+        ...contact, phone: phoneNumbers[0]?.number ?? null,
+      })) });
+      return;
+    }
+    const projectHandoff = id && (firstSaleSelection || req.query.purpose === 'contract')
+      && await readyProjectForContract(prisma, req, id);
+    const scope = projectHandoff ? { partnerOwnerProfileId: null, activeCard: { isNot: null } }
+      : firstSaleSelection ? { ...directoryScope, partnerOwnerProfileId: null }
+        : directoryScope;
     const customerType = typeof req.query.customerType === 'string' ? req.query.customerType : undefined;
     const contractCustomerProfile = req.query.purpose === 'contract' ? contractCustomerProfileReadyWhere : {};
     const where: Prisma.CrmCustomerWhereInput = {
@@ -1056,7 +1091,8 @@ const firstSaleCustomerResponse = (customer: Prisma.CrmCustomerGetPayload<{ sele
 
 router.get('/first-sale-customers/:id', ...firstSaleCustomerAccess, async (req: any, res: Response, next: NextFunction) => {
   try {
-    const scope = await buildCustomerScope(req, true);
+    const projectHandoff = await readyProjectForContract(prisma, req, req.params.id);
+    const scope = projectHandoff ? { activeCard: { isNot: null } } : await buildCustomerScope(req, true);
     const customer = await prisma.crmCustomer.findFirst({
       where: { AND: [scope, { id: req.params.id, partnerOwnerProfileId: null }] }, select: firstSaleCustomerSelect(prisma),
     });
@@ -1074,14 +1110,44 @@ router.put('/first-sale-customers/:id', ...firstSaleCustomerAccess, async (req: 
       res.status(400).json({ success: false, error: 'اطلاعات الزامی مشتری را تکمیل کنید.' });
       return;
     }
-    const scope = await buildCustomerScope(req, true);
     const data = await prisma.$transaction(async tx => {
-      await assertOrdinaryCustomerCreator(tx, req.user.id);
       await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${req.params.id} FOR UPDATE`;
+      if (typeof req.query.potentialProjectId === 'string') {
+        await tx.$queryRaw`SELECT id FROM crm_potential_projects WHERE id = ${req.query.potentialProjectId} FOR UPDATE`;
+      }
+      await assertOrdinaryCustomerCreator(tx, req.user.id);
+      const actor = await tx.user.findUnique({ where: { id: req.user.id }, select: { id: true, role: true, isActive: true } });
+      if (!actor?.isActive) {
+        res.status(403).json({ success: false, error: 'مجوز تکمیل اطلاعات مخاطب وجود ندارد.' });
+        return;
+      }
+      const currentUser = { ...req.user, ...actor };
+      await lockCrmPermissionRows(tx, actor, [FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL,
+        FEATURES.CRM_CUSTOMERS_ASSIGN_OWNER]);
+      await lockCrmPermissionRows(tx, actor, [FEATURES.SALES_CONTRACTS_CREATE, FEATURES.SALES_CUSTOMERS_VIEW,
+        FEATURES.SALES_CUSTOMERS_ASSIGN_OWNER], WORKSPACES.SALES);
+      if (!await hasCurrentWorkspaceEdit(tx, actor, WORKSPACES.SALES)
+        || !await resolveAnyFeaturePermission(tx, currentUser, [FEATURES.SALES_CONTRACTS_CREATE], FEATURE_PERMISSIONS.EDIT)
+        || !await resolveAnyFeaturePermission(tx, currentUser, customerDirectoryFeatures, FEATURE_PERMISSIONS.VIEW)) {
+        res.status(403).json({ success: false, error: 'مجوز تکمیل اطلاعات مخاطب وجود ندارد.' });
+        return;
+      }
+      const [capabilities, canAssignOwner] = await Promise.all([
+        customerManagementCapabilities(tx, actor.id), canAssignCustomerOwner({ user: currentUser }, tx),
+      ]);
+      const projectHandoff = await readyProjectForContract(tx, { user: currentUser, query: req.query }, req.params.id);
+      const scope = projectHandoff ? {} : customerScopeForActor({ userId: actor.id, canAssignOwner,
+        role: !capabilities.canViewAllCustomers && actor.role === 'ADMIN' ? 'USER' : actor.role,
+        canViewAll: capabilities.canViewAllCustomers });
       const customer = await tx.crmCustomer.findFirst({
-        where: { AND: [scope, { id: req.params.id, partnerOwnerProfileId: null }] }, select: firstSaleCustomerSelect(tx),
+        where: { ...scope, id: req.params.id, partnerOwnerProfileId: null, activeCard: { isNot: null } },
+        select: firstSaleCustomerSelect(tx),
       });
-      if (!(await ensureOwnershipOrDeny(req, res, customer, 'first_sale_profile', tx)) || !customer) return;
+      if (!customer) {
+        res.status(404).json({ success: false, error: 'مخاطب در دسترس نیست.' });
+        return;
+      }
+      if (!projectHandoff && !await ensureOwnershipOrDeny({ user: currentUser }, res, customer, 'first_sale_profile', tx)) return;
       if (isContractCustomerProfileReady(customer)) return firstSaleCustomerResponse(customer);
 
       const updated = await tx.crmCustomer.update({
@@ -1290,7 +1356,8 @@ router.put('/customers/:id/credit', protect, requireAnyFeatureAccess([FEATURES.C
 
 router.get('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL, FEATURES.SALES_CUSTOMERS_VIEW], FEATURE_PERMISSIONS.VIEW), async (req: any, res: Response): Promise<void> => {
   try {
-    const scope = await buildCustomerScope(req, true);
+    const projectHandoff = await readyProjectForContract(prisma, req, req.params.id);
+    const scope = projectHandoff ? { partnerOwnerProfileId: null, activeCard: { isNot: null } } : await buildCustomerScope(req, true);
     const managed = await prisma.crmCustomer.findFirst({ where: { AND: [scope, { id: req.params.id }] },
       include: { contacts: true, phoneNumbers: true, projectAddresses: true,
         ownerUser: { select: { id: true, firstName: true, lastName: true, username: true } } } });
@@ -3336,7 +3403,10 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
       if (project) await tx.$queryRaw`SELECT id FROM crm_potential_projects WHERE id = ${project.id} FOR UPDATE`;
       await assertOrdinaryCustomerCreator(tx, req.user.id);
       const actor = await tx.user.findUnique({ where: { id: req.user.id }, select: { id: true, role: true, isActive: true } });
-      if (!actor?.isActive) return null;
+      if (!actor?.isActive) return false;
+      await lockCrmPermissionRows(tx, actor, [FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN]);
+      if (!await hasCurrentWorkspaceEdit(tx, actor, WORKSPACES.CRM) || !await resolveAnyFeaturePermission(tx,
+        { ...req.user, ...actor }, [FEATURES.CRM_FOLLOW_UPS_CREATE], FEATURE_PERMISSIONS.EDIT)) return false;
       const canManage = actor.role === 'ADMIN' ||
         await hasFeaturePermission(actor, [FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN], 'edit', tx);
       if (project) {
@@ -3407,8 +3477,12 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
       return created;
     });
 
+    if (report === false) {
+      res.status(403).json({ success: false, error: 'مجوز ثبت گزارش پیگیری وجود ندارد.' });
+      return;
+    }
     if (!report) {
-      res.status(404).json({ success: false, error: 'مخاطب/مشتری پیدا نشد.' });
+      res.status(404).json({ success: false, error: 'مخاطب یا پروژه برای ثبت پیگیری در دسترس نیست.' });
       return;
     }
     const fullReport = await prisma.crmFollowUpReport.findUnique({

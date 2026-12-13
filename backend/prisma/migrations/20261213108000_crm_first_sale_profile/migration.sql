@@ -2,9 +2,12 @@ BEGIN;
 
 ALTER TABLE "crm_customers" ADD COLUMN "isProspectiveContact" BOOLEAN NOT NULL DEFAULT false;
 
--- Before manager assessments were introduced, quick intake was the only source of this stage.
-UPDATE "crm_customers" SET "isProspectiveContact" = true
-WHERE "relationshipStage" IS NOT NULL;
+-- Preserve the first-sale profile requirement for existing ordinary prospective contacts.
+UPDATE "crm_customers" AS customer SET "isProspectiveContact" = true
+WHERE customer."relationshipStage" IS NOT NULL
+  AND customer."partnerOwnerProfileId" IS NULL
+  AND customer."cardDeletedAt" IS NULL
+  AND EXISTS (SELECT 1 FROM "crm_customer_cards" AS card WHERE card."customerId" = customer.id);
 
 CREATE OR REPLACE FUNCTION require_completed_prospective_contract_customer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

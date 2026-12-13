@@ -226,11 +226,37 @@ export const sanitizedDispatchArtifactMetadata = (storageKey: string) => {
   return { byteLength: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
 };
 
-const sanitizeDatabase = async (databaseUrl: string) => {
-  const disabledPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
-  const sanitizedExportKey = performanceExportKeyFromEnvironment();
+const crmCloneRedactionGuards = {
+  crm_customers: ['partner_customer_owner_write_guard', 'crm_customer_retained_identity_guard'],
+  project_addresses: ['partner_project_address_owner_write_guard', 'retained_address_guard'],
+  phone_numbers: ['partner_phone_owner_write_guard', 'retained_phone_guard'],
+  crm_contacts: ['partner_contact_owner_write_guard', 'retained_contact_guard'],
+  crm_follow_up_reports: ['partner_follow_up_owner_write_guard'],
+  crm_next_actions: ['partner_next_action_owner_write_guard'],
+  crm_follow_up_attachments: ['crm_follow_up_attachment_withdraw_only'],
+} as const;
+
+const crmCloneRedactionGuardSql = (mode: 'DISABLE' | 'ENABLE') => Object.entries(crmCloneRedactionGuards)
+  .flatMap(([table, guards]) => guards.map(guard => `ALTER TABLE "${table}" ${mode} TRIGGER "${guard}";`))
+  .join('\n');
+
+const sanitizedDatabaseSql = (database: string, disabledPassword: string, sanitizedExportKeyId: string): string => {
+  if (!/^sabalan_sanitize_[0-9a-f]{12}$/.test(database)) {
+    throw new Error('Sanitization requires a dedicated recovery clone.');
+  }
   const sanitizedExportHash = crypto.createHash('sha256').update(sanitizedText).digest('hex');
-  const sql = `
+  return `
+    BEGIN;
+    DO $clone$
+    BEGIN
+      IF current_database() <> '${database}' THEN
+        RAISE EXCEPTION 'Cannot sanitize outside the selected recovery clone';
+      END IF;
+    END
+    $clone$;
+    -- Only this disposable clone may have its CRM evidence redacted. These
+    -- guards stay active in the source and are restored before the clone commits.
+    ${crmCloneRedactionGuardSql('DISABLE')}
     DELETE FROM "auth_sessions";
     DELETE FROM "recognized_browser_profiles";
     DELETE FROM "authentication_events";
@@ -301,7 +327,8 @@ const sanitizeDatabase = async (databaseUrl: string) => {
         ELSE '${sanitizedDispatchArtifactMetadata('artifact.bin').sha256}'
       END;
     UPDATE "performance_export_receipts"
-      SET "artifactHash" = '${sanitizedExportHash}', "artifactSize" = ${sanitizedText.length}, "artifactKeyId" = '${sanitizedExportKey.keyId}'
+      SET "artifactHash" = '${sanitizedExportHash}', "artifactSize" = ${sanitizedText.length},
+        "artifactKeyId" = '${sanitizedExportKeyId.replace(/'/g, "''")}'
       WHERE "status" IN ('READY', 'DOWNLOADED');
     DO $sanitization$
     DECLARE sensitive RECORD;
@@ -330,9 +357,16 @@ const sanitizeDatabase = async (databaseUrl: string) => {
       END LOOP;
     END
     $sanitization$;
+    ${crmCloneRedactionGuardSql('ENABLE')}
+    COMMIT;
   `;
-  const config = databaseConfig(databaseUrl);
-  await psql(databaseUrl, config.database, sql);
+};
+
+const sanitizeDatabase = async (databaseUrl: string) => {
+  const { database } = databaseConfig(databaseUrl);
+  const disabledPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+  const sanitizedExportKey = performanceExportKeyFromEnvironment();
+  await psql(databaseUrl, database, sanitizedDatabaseSql(database, disabledPassword, sanitizedExportKey.keyId));
 };
 
 const regularFiles = async (root: string, relative = ''): Promise<string[]> => {
@@ -1357,6 +1391,7 @@ export const recoveryEngineInternals = {
   databaseConfig,
   databaseUrlWithName,
   safeDatabaseName,
+  sanitizedDatabaseSql,
   dispatchArtifactBackupPath,
   dispatchDocumentStorageDirectory: DISPATCH_DOCUMENT_STORAGE_DIR,
   performanceExportBackupPath,

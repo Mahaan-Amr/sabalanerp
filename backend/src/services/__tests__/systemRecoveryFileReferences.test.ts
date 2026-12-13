@@ -9,6 +9,12 @@ import { encryptPerformanceExportArtifact, performanceExportKeyFromEnvironment }
 const applicationRoot = path.join(path.sep, 'srv', 'sabalanerp');
 const recoveryRoot = path.join(applicationRoot, 'storage', 'recovery');
 
+assert.throws(
+  () => recoveryEngineInternals.sanitizedDatabaseSql('sabalanerp', 'disabled-password', 'test-key'),
+  /dedicated recovery clone/,
+  'CRM redaction statements may only be prepared for an isolated sanitized clone',
+);
+
 assert.deepEqual(
   recoveryEngineInternals.liveStoredFileReferenceCandidates(
     'recovery_operations',

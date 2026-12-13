@@ -344,16 +344,17 @@ async function checkDeliveryReceipts(client: PrismaClient, accountantId: string,
     now = new Date(exits[1].occurredAt.getTime() + 24 * 60 * 60_000);
     assert.deepEqual(await verify(second.code), invalid);
     assert.equal((await distribution()).find(row => row.exitId === exits[1].id)?.buyerConfirmed, false);
+    console.log('Delivery receipts: two Partner departures on a shared invoice, sandbox retry to the end customer, exact Accounting results, replay and expiry rejection.');
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 }
 
 async function main() {
-  const isolated = testDeliveryReceipts ? await createTemporaryConcurrencyDatabase({
+  const isolated = await createTemporaryConcurrencyDatabase({
     sourceDatabaseUrl: target.toString(), repositoryRoot: path.resolve(process.cwd(), '..'), migrateEmptySchema: true,
-  }) : undefined;
-  const database = isolated?.client() ?? new PrismaClient();
+  });
+  const database = isolated.client();
   try {
     await database.$transaction(async tx => {
       const client = new Proxy(tx, { get(target, key, receiver) {
@@ -382,8 +383,17 @@ async function main() {
       const customer = await tx.crmCustomer.create({ data: { firstName: 'آزمون', lastName: 'ارسال',
         phoneNumbers: { create: { number: '09123456789', type: 'MOBILE', isPrimary: true } } } });
       const project = await tx.projectAddress.create({ data: { customerId: customer.id, address: 'نشانی آزمون' } });
-      const department = await tx.department.findFirstOrThrow();
-      const product = await tx.product.findFirstOrThrow();
+      const department = await tx.department.create({ data: { name: 'Dispatch test', namePersian: 'آزمون ارسال' } });
+      const product = await tx.product.create({ data: {
+        code: 'dispatch-test', name: 'Dispatch test', namePersian: 'سنگ آزمون',
+        cuttingDimensionCode: 'prepared', cuttingDimensionName: 'Prepared', cuttingDimensionNamePersian: 'آماده',
+        stoneTypeCode: 'test', stoneTypeName: 'Test', stoneTypeNamePersian: 'آزمون',
+        widthCode: '40', widthValue: 40, widthName: '40', thicknessCode: '2', thicknessValue: 2, thicknessName: '2',
+        mineCode: 'test', mineName: 'Test', mineNamePersian: 'آزمون',
+        finishCode: 'test', finishName: 'Test', finishNamePersian: 'آزمون',
+        colorCode: 'test', colorName: 'Test', colorNamePersian: 'آزمون',
+        qualityCode: 'test', qualityName: 'Test', qualityNamePersian: 'آزمون', images: [],
+      } });
       const rowId = randomUUID();
       const at = new Date();
       const contract = await tx.salesContract.create({ data: {
@@ -512,7 +522,7 @@ async function main() {
     if (error !== rollback) throw error;
   } finally {
     await database.$disconnect();
-    await isolated?.cleanup();
+    await isolated.cleanup();
     rmSync(storageRoot, { recursive: true, force: true });
   }
 }

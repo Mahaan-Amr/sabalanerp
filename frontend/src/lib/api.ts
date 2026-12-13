@@ -884,6 +884,26 @@ export type CrmCustomerOption = {
   ownerUserId: string | null;
   ownerUser: { id: string; firstName: string | null; lastName: string | null; username: string } | null;
   phone: string | null;
+  profileReady?: boolean;
+};
+
+export type FirstSaleCustomer = {
+  id: string;
+  name: string;
+  firstName: string;
+  lastName: string;
+  customerType: string;
+  activityCategory: 'BUILDER' | 'ARCHITECT' | 'NONE' | null;
+  phone: string | null;
+  relationshipStage: 'IDENTIFIED' | 'POTENTIAL' | 'NEGOTIATING' | 'READY_TO_BUY' | 'ACTUAL_CUSTOMER' | null;
+  profileReady: boolean;
+};
+
+export type FirstSaleCustomerProfile = {
+  firstName: string;
+  lastName: string;
+  customerType: 'Individual' | 'Company' | 'Government';
+  activityCategory: NonNullable<FirstSaleCustomer['activityCategory']>;
 };
 
 // CRM Workspace API
@@ -892,8 +912,14 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCustomers: (params?: { page?: number; limit?: number; search?: string; status?: string; customerType?: string; trustCategory?: string; ownership?: string; isBlacklisted?: boolean; isLocked?: boolean; view?: 'directory' }, signal?: AbortSignal) =>
     api.get('/crm/customers', { params, signal }),
 
-  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' }, signal?: AbortSignal) =>
+  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' | 'first-sale' }, signal?: AbortSignal) =>
     api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', { params, signal }),
+
+  getFirstSaleCustomer: (id: string, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, { signal }),
+
+  completeFirstSaleCustomer: (id: string, profile: FirstSaleCustomerProfile) =>
+    api.put<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, profile),
 
   getCustomerOwners: () => api.get('/crm/customer-owners'),
   getSellers: () => api.get('/crm/sellers'),

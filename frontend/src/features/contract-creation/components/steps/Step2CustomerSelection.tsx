@@ -7,12 +7,13 @@ import {
   ErpInlineState,
 } from '@/components/erp';
 import { useRouter } from 'next/navigation';
-import { crmAPI, type CrmCustomerOption } from '@/lib/api';
+import { crmAPI, type CrmCustomerOption, type FirstSaleCustomer } from '@/lib/api';
 import { assertSuccessfulSalesResponse, getSalesOperationalErrorKind, getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 import type { ContractWizardData } from '../../types/contract.types';
 import { applyLoadedCustomer, createCustomerSelectionUpdates } from '../../services/contractPartyIdentity';
 import { persistContractLocalValue } from '../../utils/contractRecoveryJournal';
 import { ContractCustomerStepView, type ContractCustomerOption } from '../shared/ContractWizardStepViews';
+import { FirstSaleCustomerProfile } from './FirstSaleCustomerProfile';
 
 interface Step2CustomerSelectionProps {
   wizardData: ContractWizardData;
@@ -23,6 +24,9 @@ interface Step2CustomerSelectionProps {
   canLoadCustomers: boolean;
   customerScopeId?: string;
   customerType?: string;
+  allowFirstSale: boolean;
+  firstSaleCustomer?: FirstSaleCustomer;
+  onFirstSaleCustomerHandled: () => void;
   onSelectionPending: (pending: boolean) => void;
   onSelectionAccess: (permitted: boolean) => void;
   currentStep: number;
@@ -41,7 +45,7 @@ const toRow = (customer: CrmCustomerOption): ContractCustomerOption => ({
   companyName: customer.companyName || undefined,
   phone: customer.phone || undefined,
   type: customer.customerType,
-  status: customer.status,
+  status: customer.profileReady === false ? 'نیازمند تکمیل اطلاعات' : customer.status,
   ownerLabel: [customer.ownerUser?.firstName, customer.ownerUser?.lastName].filter(Boolean).join(' ')
     || customer.ownerUser?.username || 'بدون مسئول فروش'
 });
@@ -55,6 +59,9 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
   canLoadCustomers,
   customerScopeId,
   customerType,
+  allowFirstSale,
+  firstSaleCustomer,
+  onFirstSaleCustomerHandled,
   onSelectionPending,
   onSelectionAccess,
   currentStep
@@ -67,6 +74,8 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
   const [searchRetry, retrySearch] = useState(0);
   const [restoreRetry, retryRestore] = useState(0);
   const [pendingSelection, setPendingSelection] = useState(false);
+  const [selectedProfile, setSelectedProfile] = useState<FirstSaleCustomer>();
+  const profile = canLoadCustomers && allowFirstSale ? selectedProfile ?? firstSaleCustomer : undefined;
   const selectionRequest = useRef<AbortController>();
   const query = customerSearchTerm.trim();
   const scopeKey = JSON.stringify([customerScopeId, customerType]);
@@ -75,7 +84,7 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
   const restoreKey = JSON.stringify([scopeKey, customerId, restoreRetry]);
   const result = canLoadCustomers && searchResult?.key === searchKey ? searchResult : undefined;
   const list = result?.rows ?? [];
-  const visibleSelection = list.find(row => row.id === customerId);
+  const visibleSelection = list.find(row => row.id === customerId && row.profileReady !== false);
   const restoredSelection = canLoadCustomers && restored?.key === restoreKey ? restored : undefined;
   const selectedOption = result?.error?.kind === 'permission' ? undefined : visibleSelection ?? restoredSelection?.row;
   const storedCustomer = wizardData.customer?.id === customerId ? wizardData.customer : null;
@@ -86,7 +95,7 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
     const timer = window.setTimeout(async () => {
       try {
         const response = await crmAPI.getCustomerOptions({
-          search: query || undefined, limit: query ? 20 : 3, customerType, purpose: 'contract'
+          search: query || undefined, limit: query ? 20 : 3, customerType, purpose: allowFirstSale ? 'first-sale' : 'contract'
         }, controller.signal);
         assertSuccessfulSalesResponse(response);
         if (!controller.signal.aborted) setSearchResult({ key: searchKey, rows: response.data.data });
@@ -100,7 +109,7 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [canLoadCustomers, query, customerType, searchKey]);
+  }, [allowFirstSale, canLoadCustomers, query, customerType, searchKey]);
 
   useEffect(() => {
     if (!canLoadCustomers || !customerId || !result || result.error?.kind === 'permission' || visibleSelection || restoredSelection) return;
@@ -141,6 +150,10 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
     onSelectionPending(false);
   }, [scopeKey, canLoadCustomers, onSelectionPending]);
 
+  useEffect(() => {
+    onSelectionPending(Boolean(profile) || pendingSelection);
+  }, [onSelectionPending, pendingSelection, profile]);
+
   const persistAndCreateCustomer = () => {
     const persisted = persistContractLocalValue(contractNavigationStorage, 'contractWizardState', {
       currentStep,
@@ -167,9 +180,19 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
     const controller = new AbortController();
     selectionRequest.current = controller;
     setPendingSelection(true);
-    onSelectionPending(true);
     setSelectionError(undefined);
     try {
+      if (customer.profileReady === false && allowFirstSale) {
+        const prospect = await crmAPI.getFirstSaleCustomer(customer.id, controller.signal);
+        assertSuccessfulSalesResponse(prospect);
+        if (controller.signal.aborted) return;
+        if (!prospect.data.data.profileReady) {
+          setSelectedProfile(prospect.data.data);
+          return;
+        }
+        customer = { ...customer, profileReady: true };
+        retrySearch(previous => previous + 1);
+      }
       const response = await crmAPI.getCustomer(customer.id, controller.signal);
       assertSuccessfulSalesResponse(response);
       if (controller.signal.aborted) return;
@@ -181,7 +204,6 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
     } finally {
       if (!controller.signal.aborted) {
         setPendingSelection(false);
-        onSelectionPending(false);
       }
     }
   };
@@ -191,6 +213,24 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
   const restoreError = restoredSelection?.error;
   const inaccessible = restoredSelection && !restoredSelection.row && !restoreError && !visibleSelection;
   const retryRestoration = () => { setSelectionError(undefined); retryRestore(previous => previous + 1); };
+  const closeProfile = () => {
+    setSelectedProfile(undefined);
+    onFirstSaleCustomerHandled();
+  };
+  if (profile) return <FirstSaleCustomerProfile key={profile.id} customer={profile} onCancel={closeProfile}
+    onCompleted={async id => {
+      const options = await crmAPI.getCustomerOptions({ id, limit: 1, purpose: 'contract' });
+      assertSuccessfulSalesResponse(options);
+      const row = options.data.data.find(customer => customer.id === id);
+      if (!row) throw new Error('CUSTOMER_SELECTION_UNAVAILABLE');
+      const response = await crmAPI.getCustomer(id);
+      assertSuccessfulSalesResponse(response);
+      if (response.data.data?.id !== id) throw new Error('CUSTOMER_SELECTION_UNAVAILABLE');
+      setRestored({ key: JSON.stringify([scopeKey, id, restoreRetry]), row });
+      updateWizardData(createCustomerSelectionUpdates(wizardData, response.data.data));
+      retrySearch(previous => previous + 1);
+      closeProfile();
+    }} />;
   return <div className="space-y-5">
     {storageError && <ErpInlineState kind="error" title={storageError} />}
     {customerScopeId && !canLoadCustomers &&

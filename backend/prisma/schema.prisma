@@ -2100,6 +2100,7 @@ model SalesContract {
 
   @@index([createdBy, creatorSequenceNumber])
   @@index([responsibleSellerId])
+  @@index([customerId])
   @@index([customerCreditCustomerId])
   @@index([realizedSellerId])
   @@index([realizedAt])
@@ -2415,6 +2416,7 @@ model CrmCustomer {
   industry                 String?
   status                   String                          @default("Active")
   relationshipStage        CrmRelationshipStage?
+  isProspectiveContact     Boolean                         @default(false)
   primaryContactId         String?                         @unique
   address                  String?
   city                     String?

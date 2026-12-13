@@ -39,7 +39,7 @@ import {
   FaChevronUp,
   FaTools
 } from 'react-icons/fa';
-import { salesAPI, crmAPI, dashboardAPI, servicesAPI } from '@/lib/api';
+import { salesAPI, crmAPI, dashboardAPI, servicesAPI, type FirstSaleCustomer } from '@/lib/api';
 import PersianCalendar from '@/lib/persian-calendar';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import { downloadBlobResponse } from '@/lib/downloadFile';
@@ -627,6 +627,7 @@ interface CreateContractWizardProps {
   contractId?: string;
   initialWizardData?: ContractWizardData | null;
   replacementWizardData?: ContractWizardData;
+  firstSaleCustomer?: FirstSaleCustomer;
   initialContractStatus?: string | null;
   correctionExpiresAt?: string | null;
   glassEdit?: boolean;
@@ -659,6 +660,7 @@ export default function CreateContractWizard({
   contractId,
   initialWizardData,
   replacementWizardData,
+  firstSaleCustomer,
   initialContractStatus = null,
   correctionExpiresAt = null,
   glassEdit = false,
@@ -668,6 +670,8 @@ export default function CreateContractWizard({
   const router = useRouter();
   const [reactivationTarget, setReactivationTarget] = useState<ContractReactivationTarget | null>(null);
   const replacementInitialized = useRef(false);
+  const firstSaleInitialized = useRef(false);
+  const [firstSaleProfileToComplete, setFirstSaleProfileToComplete] = useState(firstSaleCustomer?.profileReady ? undefined : firstSaleCustomer);
   const isContractEditMode = mode === 'edit';
   const applyContractMonetaryRounding = !isContractEditMode || initialContractStatus === 'DRAFT' ||
     Boolean(initialWizardData?.monetaryRounding);
@@ -1920,6 +1924,14 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   }, [isContractEditMode, replacementWizardData, setWizardData, setCurrentStep]);
 
   useEffect(() => {
+    if (isContractEditMode || !firstSaleCustomer || firstSaleInitialized.current) return;
+    firstSaleInitialized.current = true;
+    if (firstSaleCustomer.profileReady) updateWizardData({ customerId: firstSaleCustomer.id });
+    setCurrentStep(2);
+    setAutosaveHydrated(true);
+  }, [firstSaleCustomer, isContractEditMode, setCurrentStep, updateWizardData]);
+
+  useEffect(() => {
     if (!isContractEditMode || !initialWizardData) return;
     setWizardData(normalizeWizardFinishingProducts({
       ...initialWizardData,
@@ -2501,8 +2513,9 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   ]);
 
   const recoveryUserId = currentUser?.id || null;
+  const startsNewDraft = Boolean(replacementWizardData || firstSaleCustomer);
   const freshEntryRequestedRef = useRef(
-    !!replacementWizardData || typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1'
+    startsNewDraft || typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1'
   );
   const restoredNavigationHandoff = useRef(false);
   const replacementDraftIdRef = useRef<string | null>(null);
@@ -2516,11 +2529,11 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   const [discoveredRecoveryDraftId, setDiscoveredRecoveryDraftId] = useState<string | null>(null);
   const recoveryDraftId = useMemo(
     () => recoveryUserId
-      ? replacementWizardData && !isContractEditMode
+      ? startsNewDraft && !isContractEditMode
         ? replacementDraftIdRef.current ?? (replacementDraftIdRef.current = createFreshContractDraftId(recoveryUserId))
         : discoveredRecoveryDraftId ?? getOrCreateContractDraftId(recoveryUserId, isContractEditMode ? contractId : null)
       : null,
-    [contractId, discoveredRecoveryDraftId, isContractEditMode, recoveryUserId, replacementWizardData]
+    [contractId, discoveredRecoveryDraftId, isContractEditMode, recoveryUserId, startsNewDraft]
   );
   const recoveryScope = useMemo<ContractRecoveryScope | null>(
     () => recoveryUserId && recoveryDraftId
@@ -2722,7 +2735,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       return;
     }
 
-    const freshRequested = !!replacementWizardData || urlParams.get('fresh') === '1';
+    const freshRequested = startsNewDraft || urlParams.get('fresh') === '1';
     if (freshRequested) {
       setAutosaveHydrated(true);
       return;
@@ -2751,7 +2764,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     contractDraftStorageKey,
     isContractEditMode,
     recoveryDraftId,
-    replacementWizardData
+    startsNewDraft
   ]);
 
   const buildContractAutosaveDraft = useCallback((capturedAt = Date.now()) => {
@@ -5857,6 +5870,9 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
             canLoadCustomers={capabilities.canLoadCustomers}
             customerScopeId={customerScopeId}
             customerType={customerType}
+            allowFirstSale={!isContractEditMode && !isCollaborationContract}
+            firstSaleCustomer={firstSaleProfileToComplete}
+            onFirstSaleCustomerHandled={() => setFirstSaleProfileToComplete(undefined)}
             onSelectionPending={setCustomerSelectionPending}
             onSelectionAccess={applyCustomerSelectionAccess}
             currentStep={currentStep}

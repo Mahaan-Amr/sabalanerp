@@ -1,5 +1,7 @@
 import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { customerActivityCategorySchema, recordCustomerActivityCategory } from '../services/customerActivityCategory';
+import { contractCustomerProfileReadyWhere, contractCustomerProfileSelect, isContractCustomerProfileReady } from '../services/crmContractCustomerProfile';
+import { crmRelationshipSelect, effectiveCrmRelationshipStage } from '../services/crmFirstSale';
 import { readPartnerCustomerCrm, mutatePartnerCustomerCrm, readPartnerCustomerContractFinance, authorizePartnerCrmContractsRead } from '../services/partnerCustomerCrm';
 import { readCustomerBuyerItems } from '../services/customerBuyerItems';
 import { getEffectiveUserAccess } from '../services/effectiveAccessService';
@@ -604,7 +606,7 @@ const findDuplicateCustomers = async (params: {
           normalizedPhones.length > 0 ? { phoneNumbers: { some: { isActive: true } } } : undefined
         ].filter(Boolean) as any },
     ] },
-    select: { ...customerSuggestionSelect, relationshipStage: true },
+    select: { ...customerSuggestionSelect, isProspectiveContact: true },
   });
 
   return candidates.filter((customer) => {
@@ -635,8 +637,8 @@ const visibleDuplicateIds = async (
   return new Set(rows.map(match => match.id));
 };
 
-const duplicateCheckMatch = ({ relationshipStage, ...match }: DuplicateCustomerMatches[number]) =>
-  relationshipStage === null ? match : duplicateCustomerSummary(match);
+const duplicateCheckMatch = ({ isProspectiveContact, ...match }: DuplicateCustomerMatches[number]) =>
+  isProspectiveContact ? duplicateCustomerSummary(match) : match;
 
 class DuplicateCustomerError extends Error {
   constructor(readonly matches: DuplicateCustomerMatches) {
@@ -993,26 +995,97 @@ router.get('/customer-options', protect, customerDirectoryAccess, async (req: an
     const scope = await buildCustomerScope(req, true);
     const id = typeof req.query.id === 'string' ? req.query.id : undefined;
     const customerType = typeof req.query.customerType === 'string' ? req.query.customerType : undefined;
-    const contractCustomerProfile: Prisma.CrmCustomerWhereInput = req.query.purpose === 'contract' ? {
-      OR: [
-        { relationshipStage: null },
-        { activityCategory: { not: null }, firstName: { not: '' }, lastName: { not: '' } },
-      ],
-    } : {};
+    const firstSaleSelection = req.query.purpose === 'first-sale';
+    const contractCustomerProfile = firstSaleSelection ? { partnerOwnerProfileId: null }
+      : req.query.purpose === 'contract' ? contractCustomerProfileReadyWhere : {};
     const where: Prisma.CrmCustomerWhereInput = {
       AND: [scope, id === undefined ? customerSearchFilter(req.query.search) : { id }, { customerType }, contractCustomerProfile],
     };
     const customers = await prisma.crmCustomer.findMany({
-      where, select: customerOptionSelect, orderBy: customerDirectoryOrder,
+      where, select: { ...customerOptionSelect, ...contractCustomerProfileSelect }, orderBy: customerDirectoryOrder,
       take: id === undefined ? customerPageSize(req.query.limit, 20, 30) : 1,
     });
     res.json({
       success: true,
-      data: customers.map(({ phoneNumbers, ...customer }) => ({ ...customer, phone: phoneNumbers[0]?.number ?? null })),
+      data: customers.map(({ phoneNumbers, isProspectiveContact, activityCategory, ...customer }) => ({
+        ...customer, phone: phoneNumbers[0]?.number ?? null,
+        ...(firstSaleSelection && { profileReady: isContractCustomerProfileReady({ ...customer, isProspectiveContact, activityCategory }) }),
+      })),
     });
   } catch (error) {
     console.error('Get CRM customer options error:', error);
     res.status(500).json({ success: false, error: 'Server error' });
+  }
+});
+
+const firstSaleCustomerAccess = [protect, requireWorkspaceAccess(WORKSPACES.SALES, WORKSPACE_PERMISSIONS.EDIT),
+  requireFeatureAccess(FEATURES.SALES_CONTRACTS_CREATE, FEATURE_PERMISSIONS.EDIT),
+  customerDirectoryAccess, ordinaryCustomerCreationGuard(prisma)];
+
+const firstSaleCustomerSelect = (db: Prisma.TransactionClient) => ({
+  ...contractCustomerProfileSelect, ...crmRelationshipSelect(db),
+  ...customerOwnershipSelect, customerType: true, companyName: true, nationalCode: true, phoneNumbers: customerDisplayPhone,
+} satisfies Prisma.CrmCustomerSelect);
+
+const firstSaleCustomerResponse = (customer: Prisma.CrmCustomerGetPayload<{ select: ReturnType<typeof firstSaleCustomerSelect> }>) => ({
+  id: customer.id,
+  name: `${customer.firstName} ${customer.lastName}`.trim(),
+  firstName: customer.firstName,
+  lastName: customer.lastName,
+  customerType: customer.customerType,
+  activityCategory: customer.activityCategory,
+  companyName: customer.companyName,
+  nationalCode: customer.nationalCode,
+  phone: customer.phoneNumbers[0]?.number ?? null,
+  relationshipStage: effectiveCrmRelationshipStage(customer),
+  profileReady: isContractCustomerProfileReady(customer),
+});
+
+router.get('/first-sale-customers/:id', ...firstSaleCustomerAccess, async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const scope = await buildCustomerScope(req, true);
+    const customer = await prisma.crmCustomer.findFirst({
+      where: { AND: [scope, { id: req.params.id, partnerOwnerProfileId: null }] }, select: firstSaleCustomerSelect(prisma),
+    });
+    if (!customer) { res.status(404).json({ success: false, error: 'مخاطب در دسترس نیست.' }); return; }
+    res.json({ success: true, data: firstSaleCustomerResponse(customer) });
+  } catch (error) { next(error); }
+});
+
+router.put('/first-sale-customers/:id', ...firstSaleCustomerAccess, async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const { firstName, lastName, customerType, activityCategory } = req.body ?? {};
+    const category = customerActivityCategorySchema.safeParse(activityCategory);
+    if (typeof firstName !== 'string' || !firstName.trim() || typeof lastName !== 'string' || !lastName.trim()
+      || !['Individual', 'Company', 'Government'].includes(customerType) || !category.success) {
+      res.status(400).json({ success: false, error: 'اطلاعات الزامی مشتری را تکمیل کنید.' });
+      return;
+    }
+    const scope = await buildCustomerScope(req, true);
+    const data = await prisma.$transaction(async tx => {
+      await assertOrdinaryCustomerCreator(tx, req.user.id);
+      await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${req.params.id} FOR UPDATE`;
+      const customer = await tx.crmCustomer.findFirst({
+        where: { AND: [scope, { id: req.params.id, partnerOwnerProfileId: null }] }, select: firstSaleCustomerSelect(tx),
+      });
+      if (!(await ensureOwnershipOrDeny(req, res, customer, 'first_sale_profile', tx)) || !customer) return;
+      if (isContractCustomerProfileReady(customer)) return firstSaleCustomerResponse(customer);
+
+      const updated = await tx.crmCustomer.update({
+        where: { id: customer.id },
+        data: { firstName: firstName.trim(), lastName: lastName.trim(), customerType, activityCategory: category.data,
+          updatedBy: req.user.id },
+        select: firstSaleCustomerSelect(tx),
+      });
+      await recordCustomerActivityCategory(tx, customer.id, req.user.id, customer.activityCategory, category.data);
+      return firstSaleCustomerResponse(updated);
+    });
+    if (data) res.json({ success: true, data });
+  } catch (error) {
+    if (error instanceof PartnerCustomerRouteRequiredError) {
+      res.status(409).json({ success: false, code: error.code, error: error.message }); return;
+    }
+    next(error);
   }
 });
 
@@ -1333,6 +1406,7 @@ router.post('/prospective-contacts', protect, ordinaryCustomerCreationGuard(pris
           firstName: name,
           lastName: '',
           relationshipStage: 'IDENTIFIED',
+          isProspectiveContact: true,
           ownerUserId: userId,
           createdBy: userId,
           updatedBy: userId,
@@ -1605,7 +1679,7 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
       });
     } catch (prismaError: any) {
       if (prismaError instanceof DuplicateCustomerError) {
-        const prospectiveMatches = prismaError.matches.filter(match => match.relationshipStage !== null);
+        const prospectiveMatches = prismaError.matches.filter(match => match.isProspectiveContact);
         if (prospectiveMatches.length === 0) {
           sendDuplicateCustomer(res, prismaError);
           return;
@@ -1613,7 +1687,7 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
         const scope = await ordinaryCustomerDirectoryReadScope(req);
         const visibleIds = scope ? await visibleDuplicateIds(prisma, scope, prospectiveMatches) : new Set<string>();
         sendDuplicateCustomer(res, new DuplicateCustomerError(prismaError.matches.filter(match =>
-          match.relationshipStage === null || visibleIds.has(match.id))));
+          !match.isProspectiveContact || visibleIds.has(match.id))));
         return;
       }
       if (prismaError instanceof PartnerCustomerRouteRequiredError) {

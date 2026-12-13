@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FaFont, FaMicrophone, FaPaperclip } from 'react-icons/fa';
+import { FaPencilAlt } from 'react-icons/fa';
 import {
   ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpFieldView, ErpGlassDropdowns, ErpInput,
   ErpInlineState, ErpPage, ErpPersianDateField, ErpPressable, ErpSearchableSelect, ErpSection, ErpSegmentedControl, ErpTextarea,
@@ -20,12 +20,6 @@ type ProjectResults = { customerId: string; rows: ProjectOption[]; failed?: bool
 type LinkedProject = { id: string; project?: ProjectOption & { customer: Parameters<typeof crmPersonName>[0] } };
 
 const followUpsHref = (id: string | null) => `/dashboard/crm/follow-ups${id ? `?customerId=${encodeURIComponent(id)}` : ''}`;
-const reportSections = [
-  { key: 'text', label: 'متن', icon: FaFont },
-  { key: 'voice', label: 'صدا', icon: FaMicrophone },
-  { key: 'attachments', label: 'عکس یا ویدیو', icon: FaPaperclip },
-] as const;
-type ReportSection = typeof reportSections[number]['key'];
 
 export default function CreateFollowUpPage() {
   const router = useRouter();
@@ -42,7 +36,7 @@ export default function CreateFollowUpPage() {
   const [recording, setRecording] = useState(false);
   const [voice, setVoice] = useState<File | null>(null);
   const [files, setFiles] = useState<File[]>([]);
-  const [openSections, setOpenSections] = useState<Partial<Record<ReportSection, boolean>>>({});
+  const [textOpen, setTextOpen] = useState<boolean>();
   const submitLock = useRef(false);
   const [form, setForm] = useState<FollowUpDraft>({
     mode: 'quick',
@@ -100,11 +94,7 @@ export default function CreateFollowUpPage() {
   const selectedProjectId = projectId || form.potentialProjectId;
   const customerId = linkedProject?.customerId || form.customerId;
   const fullReport = form.mode === 'full';
-  const visibleSections = {
-    text: openSections.text ?? (fullReport || Boolean(form.summary.trim())),
-    voice: Boolean(openSections.voice),
-    attachments: Boolean(openSections.attachments),
-  };
+  const showText = textOpen ?? (fullReport || Boolean(form.summary.trim()));
   const workType = selectedProjectId ? selectedProject?.workType : form.workType;
   const retryProjects = () => { setResults(undefined); setLinked(undefined); setRetry(value => value + 1); };
 
@@ -146,7 +136,7 @@ export default function CreateFollowUpPage() {
     }
     const happenedAt = persianDateTimeToApiDate(form.happenedAt);
     if (fullReport && (!workType || !form.summary.trim() || !form.outcome.trim())) {
-      if (!form.summary.trim() || !form.outcome.trim()) setOpenSections(previous => ({ ...previous, text: true }));
+      if (!form.summary.trim() || !form.outcome.trim()) setTextOpen(true);
       setError('برای گزارش کامل، نوع کار، یادداشت و نتیجه پیگیری را وارد کنید.');
       return;
     }
@@ -209,7 +199,7 @@ export default function CreateFollowUpPage() {
             options={[{ value: 'quick', label: 'گزارش سریع' }, { value: 'full', label: 'گزارش کامل' }]}
             onChange={mode => {
               update('mode', mode);
-              if (mode === 'full') setOpenSections(previous => ({ ...previous, text: true }));
+              if (mode === 'full') setTextOpen(true);
             }} />
           <ErpSection title="گزارش پیگیری">
             <div className="grid gap-4 md:grid-cols-2">
@@ -224,34 +214,28 @@ export default function CreateFollowUpPage() {
                 </ErpSearchableSelect>
               </ErpField>
             </div>
-            <div className="mt-4 space-y-4">
-              <div role="group" aria-label="روش ثبت پیگیری" className="flex flex-wrap gap-2">
-                {reportSections.map(({ key, label, icon: Icon }) => (
-                  <ErpPressable key={key} aria-label={label} title={label} aria-pressed={visibleSections[key]}
-                    aria-controls={`follow-up-report-${key}`} disabled={key === 'voice' && recording}
-                    tone={visibleSections[key] ? 'primary' : 'neutral'}
-                    variant={visibleSections[key] ? 'solid' : 'outline'}
-                    className="inline-flex h-11 w-11 items-center justify-center"
-                    onClick={() => setOpenSections(previous => ({ ...previous, [key]: !visibleSections[key] }))}>
-                    <Icon aria-hidden="true" className="h-4 w-4" />
-                  </ErpPressable>
-                ))}
-              </div>
-              <div id="follow-up-report-text" hidden={!visibleSections.text}>
-                {visibleSections.text && <div className="space-y-4">
-                  <ErpField label="یادداشت پیگیری" required={fullReport}>
-                    <ErpTextarea value={form.summary} maxLength={10_000} rows={3} required={fullReport}
-                      onChange={event => update('summary', event.target.value)} />
-                  </ErpField>
-                  {fullReport && <ErpField label="نتیجه پیگیری" required>
-                    <ErpTextarea value={form.outcome} maxLength={10_000} rows={2} required
-                      onChange={event => update('outcome', event.target.value)} />
-                  </ErpField>}
-                </div>}
-              </div>
+            <div className="mt-4">
               <FollowUpDraftMedia voice={voice} onVoice={setVoice} files={files} onFiles={setFiles}
-                showVoice={visibleSections.voice} showAttachments={visibleSections.attachments}
-                onRecording={setRecording} disabled={saving || submissionUncertain} />
+                onRecording={setRecording} disabled={saving || submissionUncertain}
+                textControl={<ErpPressable aria-label="متن" title="متن" aria-expanded={showText}
+                  aria-controls="follow-up-report-text" tone={showText ? 'primary' : 'neutral'}
+                  variant={showText ? 'solid' : 'outline'} className="inline-flex h-11 w-11 items-center justify-center"
+                  onClick={() => setTextOpen(!showText)}>
+                  <FaPencilAlt aria-hidden="true" className="h-4 w-4" />
+                </ErpPressable>}>
+                <div id="follow-up-report-text" hidden={!showText}>
+                  {showText && <div className="space-y-4">
+                    <ErpField label="یادداشت پیگیری" required={fullReport}>
+                      <ErpTextarea value={form.summary} maxLength={10_000} rows={3} required={fullReport}
+                        onChange={event => update('summary', event.target.value)} />
+                    </ErpField>
+                    {fullReport && <ErpField label="نتیجه پیگیری" required>
+                      <ErpTextarea value={form.outcome} maxLength={10_000} rows={2} required
+                        onChange={event => update('outcome', event.target.value)} />
+                    </ErpField>}
+                  </div>}
+                </div>
+              </FollowUpDraftMedia>
             </div>
           </ErpSection>
 

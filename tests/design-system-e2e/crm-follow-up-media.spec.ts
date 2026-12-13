@@ -10,7 +10,7 @@ const png = Buffer.from(
   'base64',
 );
 
-test('a seller can record, discard and save a voice follow-up with a photo and no written note', async ({ page, context, baseURL }) => {
+test('the mobile toolbar records in place and opens photo selection directly', async ({ page, context, baseURL }) => {
   await context.grantPermissions(['microphone'], { origin: new URL(baseURL!).origin });
   await loginAsAdmin(page);
   const contact = { id: 'media-contact', firstName: 'آوا', lastName: 'رضایی' };
@@ -43,28 +43,27 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
     json: { success: true, data: [], pagination: { page: 1, limit: 20, total: 0, pages: 0 } },
   }));
 
+  await page.setViewportSize({ width: 446, height: 974 });
   await page.goto(`/dashboard/crm/follow-ups/create?customerId=${contact.id}`);
   const methods = page.getByRole('group', { name: 'روش ثبت پیگیری' });
   const text = methods.getByRole('button', { name: 'متن', exact: true });
-  const voice = methods.getByRole('button', { name: 'صدا', exact: true });
-  const attachments = methods.getByRole('button', { name: 'عکس یا ویدیو', exact: true });
-  const record = page.getByRole('button', { name: 'ضبط خلاصه صوتی', exact: true });
-  const stop = page.getByRole('button', { name: 'پایان ضبط', exact: true });
+  const record = methods.getByRole('button', { name: 'ضبط خلاصه صوتی', exact: true });
+  const stop = methods.getByRole('button', { name: 'پایان ضبط', exact: true });
+  const upload = methods.getByRole('button', { name: 'افزودن عکس یا ویدیو', exact: true });
   const note = page.getByLabel('یادداشت پیگیری');
-  await expect(methods.getByRole('button', { pressed: false })).toHaveCount(3);
+  await expect(methods.getByRole('button')).toHaveCount(3);
   await expect(note).toBeHidden();
-  await expect(record).toBeHidden();
-  await expect(page.getByRole('button', { name: 'افزودن عکس یا ویدیو' })).toBeHidden();
+  await expect(text).toHaveAttribute('aria-expanded', 'false');
+  await expect(record).toBeVisible();
+  await expect(page.getByRole('button', { name: 'افزودن عکس یا ویدیو', exact: true })).toHaveCount(1);
   await text.click();
-  await voice.click();
-  await attachments.click();
-  await expect(methods.getByRole('button', { pressed: true })).toHaveCount(3);
   await expect(note).toBeVisible();
-  await text.click();
-  await expect(note).toBeHidden();
+  const recordBounds = await record.boundingBox();
   await record.click();
   await expect(stop).toBeVisible();
-  await expect(voice).toBeDisabled();
+  await expect.poll(() => stop.boundingBox()).toEqual(recordBounds);
+  await expect(methods.getByRole('button')).toHaveCount(3);
+  await expect(note).toBeVisible();
   await page.waitForTimeout(300);
   await stop.click();
   await expect(page.locator('audio')).toBeVisible();
@@ -73,10 +72,6 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
 
   await record.click();
   await expect(stop).toBeVisible();
-  await page.waitForTimeout(300);
-  await stop.click();
-  await expect(page.locator('audio')).toBeVisible();
-  const upload = page.getByRole('button', { name: 'افزودن عکس یا ویدیو' });
   await expect(upload.locator('svg')).toBeVisible();
   await expect(upload).toHaveText('');
   await expect(page.getByText('تا ۵۰ مگابایت برای هر فایل', { exact: false })).toBeVisible();
@@ -87,17 +82,14 @@ test('a seller can record, discard and save a voice follow-up with a photo and n
   expect(fileChooser.isMultiple()).toBe(true);
   await fileChooser.setFiles({ name: 'site.png', mimeType: 'image/png', buffer: png });
   await expect(page.getByText('site.png', { exact: true })).toBeVisible();
-  await voice.click();
-  await expect(page.locator('audio')).toBeHidden();
-  await expect(page.getByText('site.png', { exact: true })).toBeVisible();
-  await voice.click();
+  await page.waitForTimeout(300);
+  await stop.click();
   await expect(page.locator('audio')).toBeVisible();
-  await attachments.click();
-  await expect(page.getByText('site.png', { exact: true })).toBeHidden();
-  await attachments.click();
+  await text.click();
+  await expect(note).toBeHidden();
+  await expect(page.locator('audio')).toBeVisible();
   await expect(page.getByText('site.png', { exact: true })).toBeVisible();
-  await voice.click();
-  await attachments.click();
+  await expect(methods.getByRole('button')).toHaveCount(3);
   await page.getByText('اقدام بعدی ندارد', { exact: true }).click();
   await page.getByRole('button', { name: 'ذخیره گزارش', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/dashboard/crm/follow-ups\\?customerId=${contact.id}$`));

@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { FaMicrophone, FaStop, FaUpload } from 'react-icons/fa';
-import { ErpButton, ErpIconButton, ErpInlineState, ErpInput } from '@/components/erp';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { FaMicrophone, FaStop, FaTrashAlt, FaUpload } from 'react-icons/fa';
+import { ErpIconButton, ErpInlineState, ErpInput, ErpPressable } from '@/components/erp';
 import { FollowUpMediaPlayer, type FollowUpAttachment } from './FollowUpEvidence';
 
 const maxVoiceBytes = 9 * 1024 * 1024;
@@ -24,15 +24,15 @@ function DraftMediaPreview({ file, kind }: { file: File; kind: FollowUpAttachmen
   return <FollowUpMediaPlayer key={preview.src} kind={kind} src={preview.src} name={file.name} />;
 }
 
-export function FollowUpDraftMedia({ voice, files, onVoice, onFiles, onRecording, showVoice, showAttachments, disabled }: {
+export function FollowUpDraftMedia({ voice, files, onVoice, onFiles, onRecording, disabled, textControl, children }: {
   voice: File | null;
   files: File[];
   onVoice: (file: File | null) => void;
   onFiles: (files: File[]) => void;
   onRecording: (recording: boolean) => void;
-  showVoice: boolean;
-  showAttachments: boolean;
   disabled: boolean;
+  textControl: ReactNode;
+  children: ReactNode;
 }) {
   const [state, setState] = useState<'idle' | 'requesting' | 'recording'>('idle');
   const [voiceError, setVoiceError] = useState('');
@@ -128,46 +128,56 @@ export function FollowUpDraftMedia({ voice, files, onVoice, onFiles, onRecording
     onFiles([...files, ...accepted]);
   };
 
-  const voiceDisabled = disabled || state !== 'idle';
-  return <>
-    <div id="follow-up-report-voice" hidden={!showVoice} className="space-y-3">
-      {showVoice && <>
+  const recording = state === 'recording';
+  const voiceLabel = recording ? 'پایان ضبط' : voice ? 'ضبط دوباره' : 'ضبط خلاصه صوتی';
+  const VoiceIcon = recording ? FaStop : FaMicrophone;
+  const toggleRecording = () => {
+    if (state === 'idle') void begin();
+    const recorder = active.current?.recorder;
+    if (recording && recorder?.state === 'recording') recorder.stop();
+  };
+
+  return <div className="space-y-3">
+    <div role="group" aria-label="روش ثبت پیگیری" className="flex flex-wrap gap-2">
+      {textControl}
+      <ErpPressable aria-label={voiceLabel} title={voiceLabel} disabled={disabled || state === 'requesting'}
+        tone={recording ? 'danger' : 'neutral'} variant={recording ? 'solid' : 'outline'}
+        className="inline-flex h-11 w-11 items-center justify-center" onClick={toggleRecording}>
+        <VoiceIcon aria-hidden="true" className="h-4 w-4" />
+      </ErpPressable>
+      <ErpPressable aria-label="افزودن عکس یا ویدیو" title="افزودن عکس یا ویدیو" aria-describedby="follow-up-attachment-limit"
+        disabled={disabled} variant="outline" className="inline-flex h-11 w-11 items-center justify-center"
+        onClick={() => fileInput.current?.click()}>
+        <FaUpload aria-hidden="true" className="h-4 w-4" />
+      </ErpPressable>
+    </div>
+    <ErpInput ref={fileInput} hidden type="file" accept={evidenceTypes.join(',')} multiple disabled={disabled}
+      onChange={event => {
+        addFiles(event.currentTarget.files);
+        event.currentTarget.value = '';
+      }} />
+    <p id="follow-up-attachment-limit" className="sds-text-secondary text-sm">
+      JPEG، PNG، WebP، MP4، MOV یا WebM، تا ۵۰ مگابایت برای هر فایل
+    </p>
+    {state === 'requesting' && <p className="sds-text-secondary text-sm" role="status">در انتظار دسترسی به میکروفون…</p>}
+    {recording && <p className="sds-text-secondary text-sm" role="status">در حال ضبط خلاصه پیگیری (تا ۲ دقیقه)</p>}
+    {voiceError && <ErpInlineState kind="error" title={voiceError} />}
+    {fileError && <ErpInlineState kind="error" title={fileError} />}
+    {children}
+    {voice && state === 'idle' && <div className="flex items-center gap-2">
+      <div className="min-w-0 flex-1"><DraftMediaPreview file={voice} kind="AUDIO" /></div>
+      <ErpIconButton label="حذف صدای ضبط‌شده" icon={FaTrashAlt} tone="danger"
+        disabled={disabled} onClick={() => onVoice(null)} />
+    </div>}
+    {files.length > 0 && <ul className="space-y-3">
+      {files.map((file, index) => <li key={`${index}-${file.name}`} className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          {state === 'recording' ? <ErpIconButton label="پایان ضبط" icon={FaStop} tone="danger"
-            onClick={() => { const recorder = active.current?.recorder; if (recorder?.state === 'recording') recorder.stop(); }} /> :
-            <ErpIconButton label={voice ? 'ضبط دوباره' : 'ضبط خلاصه صوتی'} icon={FaMicrophone} tone="primary"
-              disabled={voiceDisabled} onClick={() => void begin()} />}
-          {state === 'requesting' && <p className="sds-text-secondary text-sm" role="status">در انتظار دسترسی به میکروفون…</p>}
-          {state === 'recording' && <p className="sds-text-secondary text-sm" role="status">در حال ضبط خلاصه پیگیری (تا ۲ دقیقه)</p>}
-          {voice && state === 'idle' && <ErpButton label="حذف صدای ضبط‌شده" tone="danger" variant="ghost"
-            disabled={disabled} onClick={() => onVoice(null)} />}
+          <span className="min-w-0 break-all text-sm">{file.name}</span>
+          <ErpIconButton label={`حذف ${file.name}`} icon={FaTrashAlt} tone="danger" disabled={disabled}
+            onClick={() => onFiles(files.filter((_, position) => position !== index))} />
         </div>
-        {voice && state === 'idle' && <DraftMediaPreview file={voice} kind="AUDIO" />}
-        {voiceError && <ErpInlineState kind="error" title={voiceError} />}
-      </>}
-    </div>
-    <div id="follow-up-report-attachments" hidden={!showAttachments} className="space-y-3">
-      {showAttachments && <>
-        <ErpInput ref={fileInput} hidden type="file" accept={evidenceTypes.join(',')} multiple disabled={disabled}
-          onChange={event => {
-            addFiles(event.currentTarget.files);
-            event.currentTarget.value = '';
-          }} />
-        <ErpIconButton label="افزودن عکس یا ویدیو" icon={FaUpload} tone="primary"
-          disabled={disabled} onClick={() => fileInput.current?.click()} />
-        <p className="sds-text-secondary text-sm">JPEG، PNG، WebP، MP4، MOV یا WebM، تا ۵۰ مگابایت برای هر فایل</p>
-        {fileError && <ErpInlineState kind="error" title={fileError} />}
-        {files.length > 0 && <ul className="space-y-3">
-          {files.map((file, index) => <li key={`${index}-${file.name}`} className="min-w-0 space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0 break-all text-sm">{file.name}</span>
-              <ErpButton label={`حذف ${file.name}`} tone="danger" variant="ghost" disabled={disabled}
-                onClick={() => onFiles(files.filter((_, position) => position !== index))} />
-            </div>
-            <DraftMediaPreview file={file} kind={file.type.startsWith('image/') ? 'IMAGE' : 'VIDEO'} />
-          </li>)}
-        </ul>}
-      </>}
-    </div>
-  </>;
+        <DraftMediaPreview file={file} kind={file.type.startsWith('image/') ? 'IMAGE' : 'VIDEO'} />
+      </li>)}
+    </ul>}
+  </div>;
 }

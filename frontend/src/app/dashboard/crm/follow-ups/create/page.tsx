@@ -1,6 +1,6 @@
 'use client';
 import { ErpInput, ErpTextarea } from '@/components/erp';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FaSave } from 'react-icons/fa';
 import { ErpButton, ErpEmptyState, ErpLoading, ErpPage, ErpSection, useErpPresentationScope } from '@/components/erp';
@@ -56,11 +56,7 @@ export default function CreateFollowUpPage() {
   const draftRecovery=useModelDraftRecovery({workflow:'crm-follow-up-create',route:'/dashboard/crm/follow-ups/create',
     baseVersion:'new',record:JSON.stringify([contactId||'',projectId||'']),
     model:form,empty:draftEmpty,active:true,busy:saving,submissionUncertain,parse:parseFollowUpDraft,restore:setForm});
-  useEffect(() => {
-    loadOptions();
-  }, []);
-
-  const loadOptions = async () => {
+  const loadOptions = useCallback(async () => {
     setLoading(true);
     setOptionsError(null);
     try {
@@ -72,7 +68,11 @@ export default function CreateFollowUpPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [contactHistoryId]);
+
+  useEffect(() => {
+    loadOptions();
+  }, [loadOptions]);
 
   const update = (key: keyof typeof form, value: any) => setForm((prev) => ({ ...prev, [key]: value }));
 

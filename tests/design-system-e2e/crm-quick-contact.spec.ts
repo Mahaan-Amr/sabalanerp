@@ -58,6 +58,7 @@ test('an occupied phone warns the operator and preserves the intake fields for c
   await dialog.getByRole('button', { name: 'ثبت مخاطب', exact: true }).click();
 
   await expect(dialog.getByRole('status')).toContainText('این شماره تلفن قبلاً ثبت شده است');
+  await expect(dialog.getByRole('button', { name: /^پیگیری / })).toHaveCount(0);
   await expect(dialog.getByRole('textbox', { name: 'نام', exact: true })).toHaveValue('سارا آزمون');
   await expect(phone).toHaveValue('09123456789');
   await expect(page).toHaveURL(new RegExp(`${followUps}$`));
@@ -65,4 +66,24 @@ test('an occupied phone warns the operator and preserves the intake fields for c
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(create).toBeFocused();
+});
+
+test('a visible duplicate can be opened from the warning', async ({ page }) => {
+  await loginAsAdmin(page);
+  const existing = { id: 'existing-contact', firstName: 'سارا', lastName: 'آزمون' };
+  await page.route('**/api/crm/prospective-contacts', route => route.fulfill({ status: 409, json: {
+    success: false, code: 'DUPLICATE_CUSTOMER', data: { matches: [existing] },
+  } }));
+  await page.route('**/api/crm/customer-options**', route => route.fulfill({ json: { success: true, data: [existing] } }));
+
+  await page.goto(followUps);
+  await page.getByRole('button', { name: 'مخاطب جدید', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'مخاطب جدید' });
+  await dialog.getByRole('textbox', { name: 'نام', exact: true }).fill('نام تکراری');
+  await dialog.getByRole('textbox', { name: 'شماره تلفن', exact: true }).fill('09123456789');
+  await dialog.getByRole('button', { name: 'ثبت مخاطب', exact: true }).click();
+  await dialog.getByRole('button', { name: 'پیگیری سارا آزمون', exact: true }).click();
+
+  await expect(page).toHaveURL(new RegExp(`${followUps}\\?customerId=${existing.id}$`));
+  await expect(page.getByRole('heading', { name: 'سارا آزمون', exact: true })).toBeVisible();
 });

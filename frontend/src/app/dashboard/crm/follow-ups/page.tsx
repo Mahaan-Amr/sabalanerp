@@ -139,7 +139,7 @@ function FollowUpsList({ customerId, canCreateContact, canCreateReport }: {
         : <ErpEmptyState icon={FaTasks} title="گزارش پیگیری ثبت نشده است" action={canCreateReport ? createReport : undefined} />}
       footer={!loadError && <ErpPagination currentPage={page} totalPages={pagination.pages} totalItems={pagination.total} itemsPerPage={limit} onPageChange={(page) => setPagination((prev) => ({ ...prev, page }))} itemLabel="گزارش" />}
     >
-      {contactSheetOpen && <QuickContactForm onClose={() => setContactSheetOpen(false)} onCreated={(id) => {
+      {contactSheetOpen && <QuickContactForm onClose={() => setContactSheetOpen(false)} onOpenContact={(id) => {
         setContactSheetOpen(false);
         router.push(`${followUpsPath}?customerId=${encodeURIComponent(id)}`);
       }} />}

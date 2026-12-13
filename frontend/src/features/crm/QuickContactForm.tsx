@@ -6,12 +6,12 @@ import { ErpButton, ErpField, ErpInlineState, ErpInput, ErpSheet } from '@/compo
 import { crmAPI } from '@/lib/api';
 import { crmPersonName } from '@/lib/crmPipeline';
 
-type DuplicateMatch = Parameters<typeof crmPersonName>[0];
+type DuplicateMatch = NonNullable<Parameters<typeof crmPersonName>[0]> & { id: string };
 type ContactFailure = { code?: string; error?: string; data?: { matches?: DuplicateMatch[] } };
 
-export function QuickContactForm({ onClose, onCreated }: {
+export function QuickContactForm({ onClose, onOpenContact }: {
   onClose: () => void;
-  onCreated: (id: string) => void;
+  onOpenContact: (id: string) => void;
 }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -29,7 +29,7 @@ export function QuickContactForm({ onClose, onCreated }: {
     try {
       const { data } = await crmAPI.createProspectiveContact({ name: name.trim(), phone: phone.trim() });
       if (data.success && data.data?.id) {
-        onCreated(data.data.id);
+        onOpenContact(data.data.id);
         return;
       }
       setError('ثبت مخاطب انجام نشد. دوباره تلاش کنید.');
@@ -62,12 +62,13 @@ export function QuickContactForm({ onClose, onCreated }: {
           }} autoComplete="off" required disabled={saving} />
         </ErpField>
         {duplicate && (
-          <ErpInlineState kind="stale" title={(
-            <span>
-              این شماره تلفن قبلاً ثبت شده است.
-              {duplicate.length > 0 && <span className="block">{duplicate.map(crmPersonName).join('، ')}</span>}
-            </span>
-          )} />
+          <div className="space-y-2">
+            <ErpInlineState kind="stale" title="این شماره تلفن قبلاً ثبت شده است." />
+            {duplicate.filter(match => match.id).map(match => (
+              <ErpButton key={match.id} label={`پیگیری ${crmPersonName(match)}`} variant="outline"
+                onClick={() => onOpenContact(match.id)} />
+            ))}
+          </div>
         )}
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-2">

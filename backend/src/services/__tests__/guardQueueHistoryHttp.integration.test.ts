@@ -5,6 +5,8 @@ import type { GuardDriverQueueTurnStatus } from '@prisma/client';
 import express from 'express';
 import { prisma } from '../../lib/prisma';
 import router from '../../routes/security';
+import accountingRouter from '../../routes/accounting';
+import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
 import { createAuthoritativeSession, SESSION_COOKIE } from '../identitySessionService';
 
 test('Guard live queue, historical pages and selected event timeline preserve scope and order', {
@@ -18,9 +20,9 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
 
   let server: ReturnType<express.Express['listen']> | undefined;
   try {
-    const createActor = async (id: string, permission?: 'view' | 'edit') => {
+    const createActor = async (id: string, permission?: 'view' | 'edit' | 'admin', role: 'USER' | 'ADMIN' | 'MANAGER' = 'USER') => {
       await prisma.user.create({ data: {
-        id, username: id, email: `${id}@example.invalid`, password: 'not-a-login', firstName: 'Guard', lastName: 'Tester', role: 'USER',
+        id, username: id, email: `${id}@example.invalid`, password: 'not-a-login', firstName: 'Guard', lastName: 'Tester', role,
       } });
       if (permission) await prisma.workspacePermission.create({ data: { userId: id, workspace: 'security', permissionLevel: permission } });
       return (await createAuthoritativeSession(prisma, id, {})).token;
@@ -110,6 +112,8 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     ] });
 
     const app = express();
+    app.use(express.json());
+    app.use('/api/accounting', accountingRouter);
     app.use('/api/security', router);
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server!.once('listening', resolve));
@@ -161,6 +165,100 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.deepEqual(limited.body.data.map((event: { id: string }) => event.id), ['event-a', 'event-b']);
     assert.equal(limited.body.data[1].reason, undefined);
     assert.equal(limited.body.data[1].actorId, undefined);
+
+    // The historical turn's state can differ from its actual departure.
+    const workspaceAdmin = await createActor('guard-workspace-admin', 'admin');
+    const manager = await createActor('delivery-return-manager', undefined, 'MANAGER');
+    const ready = await createReadyPartnerLoadingDriver(prisma, 'guard-read-editor', {
+      firstName: 'راننده', lastName: 'آزمون', nationalCode: '0000000546', phone: '09120000546',
+      vehicleType: 'کامیون', plate: '12 ب 345 ایران 67', normalizedPlate: '12ب345ایران67',
+    });
+    const recordedTurn = await prisma.guardDriverQueueTurn.create({ data: {
+      id: 'manager-past-turn', status: 'VOIDED', driverSource: 'EXTERNAL',
+      externalDriverId: ready.driver.id, externalVehicleId: ready.vehicle.id, admittedBy: 'guard-read-editor',
+      integrityHash: 'manager-past-turn', admissionSnapshot: { driver: { firstName: 'راننده', lastName: 'آزمون' } },
+    } });
+    const revision = await prisma.logisticsAllocationRevision.create({ data: {
+      batchId: batch.id, loadingId: loading.id, queueTurnId: recordedTurn.id, revisionNumber: 1,
+      snapshot: {}, integrityHash: 'manager-past-revision', finalizedBy: 'guard-read-editor',
+      candidate: { create: { status: 'ACCEPTED' } },
+    }, include: { candidate: true } });
+    const pastWaybill = await prisma.accountingDispatchWaybill.create({ data: {
+      candidateId: revision.candidate!.id, status: 'VOIDED', snapshot: {},
+      integrityHash: 'manager-past-waybill', issuedBy: 'guard-read-editor',
+    } });
+    const occurredAt = new Date();
+    const actualExit = await prisma.guardPhysicalExit.create({ data: {
+      waybillId: pastWaybill.id, queueTurnId: recordedTurn.id, allocationRevisionId: revision.id,
+      method: 'MANAGER_RECORDED_PAST_EXIT', occurredAt, recordedBy: 'delivery-return-manager', snapshot: {},
+      integrityHash: 'manager-past-exit', deliveryReceipt: { create: {} },
+    } });
+    const guardReceipt = async (token: string) => {
+      const result = await read('?history=true', token);
+      assert.equal(result.status, 200);
+      return result.body.data.find((turn: any) => turn.id === recordedTurn.id)?.deliveryReceipts?.[0];
+    };
+    const pending = await guardReceipt(guard);
+    assert.equal(typeof pending?.receiptId, 'string');
+    assert.deepEqual(pending, {
+      receiptId: pending.receiptId, exitId: actualExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString(),
+      status: 'PENDING', outcomeVersion: 0, canReturn: true, canReopen: false,
+    });
+    assert.equal(await guardReceipt(viewer), undefined);
+    const post = (url: string, token: string, payload: object) => fetch(`${base}${url}`, {
+      method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const change = (action: 'return' | 'reopen', token: string, outcomeVersion: number) =>
+      post(`/delivery-receipts/${pending.receiptId}/${action}`, token, { outcomeVersion });
+    const accountingOutcome = async () => {
+      const result = await fetch(`${base.replace(/security$/, 'accounting')}/driver-distribution`, {
+        headers: { cookie: `${SESSION_COOKIE}=${manager}` },
+      });
+      assert.equal(result.status, 200);
+      const { data } = await result.json() as any;
+      const row = data.rows.find((row: any) => row.exitId === actualExit.id);
+      return [row.buyerConfirmed, row.returned];
+    };
+    assert.deepEqual(await accountingOutcome(), [false, false]);
+    assert.equal((await change('return', viewer, 0)).status, 403);
+    const returns = await Promise.all([change('return', guard, 0), change('return', guard, 0)]);
+    assert.deepEqual(returns.map(response => response.status).sort(), [200, 409]);
+    assert.deepEqual(await accountingOutcome(), [false, true]);
+    assert.equal((await guardReceipt(guard)).canReturn, false);
+
+    const admission = await post('/canonical-driver-queue', guard, {
+      source: 'EXTERNAL', purpose: 'PROJECT_RETURN', driverId: ready.driver.id, vehicleId: ready.vehicle.id,
+    });
+    assert.equal(admission.status, 201);
+    const admitted = (await admission.json() as any).data;
+    assert.equal(admitted.projectReturnStatus, 'AWAITING_RECEIPT');
+
+    assert.equal((await change('reopen', workspaceAdmin, 1)).status, 403);
+    assert.equal((await guardReceipt(manager)).canReopen, true);
+    assert.equal((await change('reopen', manager, 1)).status, 200);
+    assert.deepEqual(await accountingOutcome(), [false, false]);
+    assert.equal((await change('return', guard, 0)).status, 409);
+    const newAdmission = await read('', guard);
+    assert.equal(newAdmission.body.data.find((turn: any) => turn.id === admitted.id).projectReturnStatus, 'AWAITING_RECEIPT');
+    const outcomeEvents = await read(`/${recordedTurn.id}/events`, manager);
+    assert.deepEqual(outcomeEvents.body.data.map((event: any) =>
+      [event.eventType, event.actorId, event.payload.outcomeVersion]), [
+      ['DELIVERY_RECEIPT_RETURNED', 'guard-read-editor', 1],
+      ['DELIVERY_RECEIPT_REOPENED', 'delivery-return-manager', 2],
+    ]);
+
+    // Establish a subsequent confirmation to exercise a stale Guard return request.
+    // Code issuance/verification is covered by the separate delivery-code lane.
+    await prisma.dispatchDeliveryReceipt.update({ where: { id: pending.receiptId },
+      data: { status: 'CONFIRMED', outcomeVersion: { increment: 1 } } });
+    assert.equal((await change('return', guard, 2)).status, 409);
+    assert.deepEqual(await accountingOutcome(), [true, false]);
+    await prisma.guardDriverQueueTurn.update({ where: { id: 'history-exit' }, data: { status: 'LOADING_FINALIZED' } });
+    const withActualExit = await read('?history=true', guard);
+    assert.deepEqual(withActualExit.body.data.find((turn: any) => turn.id === 'history-exit').sepidarInvoiceNumbers,
+      ['008765', '98765']);
+
   } finally {
     if (server) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));
     await prisma.$disconnect();

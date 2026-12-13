@@ -1734,6 +1734,8 @@ export const createSecurityAPI = (api: RequestClient) => ({
     api.get('/security/canonical-driver-queue', { params: { history: true, page }, signal }),
   getCanonicalDriverQueueEvents: (id: string, signal?: AbortSignal) =>
     api.get(`/security/canonical-driver-queue/${encodeURIComponent(id)}/events`, { signal }),
+  changeDeliveryReceiptReturn: (receiptId: string, action: 'return' | 'reopen', outcomeVersion: number) =>
+    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion }),
   getCanonicalQueueAdmissionOptions: () => api.get('/security/canonical-driver-queue/admission-options'),
   admitCanonicalQueueTurn: (data: { purpose?: 'PROJECT_RETURN' } & (
     { source: 'INTERNAL' | 'EXTERNAL'; driverId: string; vehicleId?: string } |

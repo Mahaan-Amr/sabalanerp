@@ -17,6 +17,7 @@ import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { createSecurityAPI } from "@/lib/api";
 import GuardSepidarInvoiceNumbers from "./GuardSepidarInvoiceNumbers";
 import GuardDriverPhone from "./GuardDriverPhone";
+import GuardDeliveryReceipts, { type GuardDeliveryReceipt } from "./GuardDeliveryReceipts";
 
 export const canonicalQueueStatusLabel: Record<string, string> = {
   WAITING_AT_GATE: "در انتظار گیت",
@@ -35,6 +36,8 @@ const eventLabel: Record<string, string> = {
   RESERVATION_RELEASED: "آزادسازی رزرو",
   LOADING_FINALIZED: "نهایی‌سازی بارگیری",
   PHYSICAL_EXIT_RECORDED: "ثبت خروج فیزیکی",
+  DELIVERY_RECEIPT_RETURNED: "ثبت برگشت کامل بار",
+  DELIVERY_RECEIPT_REOPENED: "اصلاح ثبت برگشت بار",
   MANUAL_OUTAGE_EXIT_REGISTERED: "ثبت خروج دستی هنگام قطعی",
   MANAGER_RECORDED_PAST_EXIT: "ثبت خروج انجام‌شده توسط مدیر",
   RETURNED_TO_GATE_WAITING: "بازگشت به انتظار",
@@ -56,6 +59,7 @@ type HistoryTurn = {
   driverSource: string;
   driverPhone?: string | null;
   sepidarInvoiceNumbers?: string[];
+  deliveryReceipts?: GuardDeliveryReceipt[];
   projectReturnStatus?: "CANCELLED_WITHOUT_DELIVERY" | "RECEIVED" | "AWAITING_RECEIPT" | null;
   projectReturnReleasedAt?: string | null;
   admissionSnapshot: {
@@ -91,7 +95,7 @@ const turnLabel = (turn: HistoryTurn) => {
 
 export default function CanonicalQueueHistory({ refresh, securityAPI }: {
   refresh: number;
-  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents">;
+  securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents" | "changeDeliveryReceiptReturn">;
 }) {
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
@@ -163,6 +167,10 @@ export default function CanonicalQueueHistory({ refresh, securityAPI }: {
                   </ErpBadge>
                 </div>
               </div>
+              {turn.deliveryReceipts?.length ? (
+                <GuardDeliveryReceipts receipts={turn.deliveryReceipts} securityAPI={securityAPI}
+                  onChanged={() => setRetry(value => value + 1)} />
+              ) : null}
               <ErpButton
                 className="mt-2"
                 label="رویدادهای نوبت"

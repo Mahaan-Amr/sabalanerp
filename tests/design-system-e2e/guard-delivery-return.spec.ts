@@ -33,7 +33,7 @@ test('Guard history confirms full return and reopens its exact departure at mobi
       return route.fulfill({ json: { data: { status: 'PENDING' } } });
     }
     if (action === 'verify') {
-      expect(route.request().postDataJSON()).toEqual({ code: '۱۲۳۴۵۶۷۸' });
+      expect(route.request().postDataJSON()).toEqual({ code: '12345678' });
       status = 'CONFIRMED';
       return route.fulfill({ json: { success: true } });
     }

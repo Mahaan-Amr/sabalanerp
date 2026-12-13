@@ -2615,7 +2615,7 @@ model CrmFollowUpReport {
   potentialProjectId String?
   sellerId           String
   communicationType  String
-  workType           String
+  workType           String?
   happenedAt         DateTime
   summary            String
   outcome            String
@@ -2630,6 +2630,7 @@ model CrmFollowUpReport {
   reviewState        CrmFollowUpReviewState?
   corrections        CrmFollowUpCorrection[]
   reviews            CrmFollowUpReview[]
+  attachments        CrmFollowUpAttachment[]
 
   @@index([customerId])
   @@index([potentialProjectId])
@@ -2673,6 +2674,25 @@ model CrmFollowUpReview {
 
   @@unique([reportId, revision])
   @@map("crm_follow_up_reviews")
+}
+
+model CrmFollowUpAttachment {
+  id               String            @id @default(cuid())
+  reportId         String
+  storageName      String            @unique
+  name             String
+  mimeType         String
+  size             Int
+  kind             String
+  sha256           String
+  createdAt        DateTime          @default(now())
+  withdrawnAt      DateTime?
+  withdrawnById    String?
+  withdrawalReason String?
+  report           CrmFollowUpReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, createdAt])
+  @@map("crm_follow_up_attachments")
 }
 
 model CrmNextAction {

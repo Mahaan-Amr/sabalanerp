@@ -63,6 +63,16 @@ assert.deepEqual(
   [path.join(applicationRoot, 'storage', 'support-tickets', 'evidence.pdf')],
 );
 
+assert.deepEqual(
+  recoveryEngineInternals.liveStoredFileReferenceCandidates(
+    'crm_follow_up_attachments',
+    'staged-crm-attachment',
+    applicationRoot,
+    recoveryRoot,
+  ),
+  [path.join(applicationRoot, 'storage', 'support-tickets', 'staged-crm-attachment')],
+);
+
 const referencedStagedAttachments = new Set(['staged-referenced-evidence.jpg']);
 assert.equal(
   recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(

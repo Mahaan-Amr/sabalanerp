@@ -1043,7 +1043,7 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCrmStats: () => api.get('/crm/dashboard'),
 
   // Potential Projects
-  getPotentialProjects: (params?: any) => api.get('/crm/potential-projects', { params }),
+  getPotentialProjects: (params?: any, signal?: AbortSignal) => api.get('/crm/potential-projects', { params, signal }),
   getPotentialProject: (id: string) => api.get(`/crm/potential-projects/${id}`),
   createPotentialProject: (data: any) => api.post('/crm/potential-projects', data),
   updatePotentialProject: (id: string, data: any) => api.put(`/crm/potential-projects/${id}`, data),
@@ -1060,6 +1060,14 @@ export const createCrmAPI = (api: RequestClient) => ({
   correctFollowUp: (id: string, input: { revision: number; text: string }) =>
     api.post(`/crm/follow-ups/${encodeURIComponent(id)}/corrections`, input),
   createFollowUp: (data: any) => api.post('/crm/follow-ups', data),
+  stageFollowUpAttachment: (file: File) => {
+    const data = new FormData();
+    data.append('file', file);
+    return api.post('/crm/follow-ups/attachments/stage', data, { headers: { 'Content-Type': 'multipart/form-data' } });
+  },
+  discardFollowUpAttachment: (token: string) => api.post('/crm/follow-ups/attachments/discard', { token }),
+  withdrawFollowUpAttachment: (reportId: string, attachmentId: string, reason: string) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(reportId)}/attachments/${encodeURIComponent(attachmentId)}/withdraw`, { reason }),
   getNextActions: (params?: any) => api.get('/crm/next-actions', { params }),
   completeNextAction: (id: string) => api.put(`/crm/next-actions/${id}/complete`),
 });

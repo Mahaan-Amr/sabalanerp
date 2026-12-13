@@ -28,6 +28,8 @@ import { canApplyFollowUpAssessment, followUpCorrectionInput, followUpReviewHist
   followUpReviewStateSelect, lockFollowUpReviewContext, ordinaryFollowUpScope,
   visibleFollowUpReviewState } from '../services/crm/followUpReviews';
 import type { Result } from '@sabalanerp/partner-sales-contracts';
+import { registerFollowUpMediaRoutes } from './crmFollowUpMedia';
+import { bindFollowUpMedia, FollowUpMediaInputError, followUpAttachmentInclude, prepareFollowUpMedia } from '../services/crm/followUpMedia';
 
 const router = express.Router();
 const DEBUG_LOGS = process.env.NODE_ENV !== 'production';
@@ -260,6 +262,7 @@ const projectInclude = {
 } as const;
 
 const followUpInclude = {
+  attachments: followUpAttachmentInclude,
   customer: {
     select: {
       id: true,
@@ -2814,6 +2817,7 @@ router.get('/potential-projects', protect, requireWorkspaceAccess(WORKSPACES.CRM
     const canManage = await canManageCrmPipeline(req);
 
     const where: any = { isActive: true, partnerRevision: null };
+    if (typeof req.query.customerId === 'string' && req.query.customerId) where.customerId = req.query.customerId;
     if (status) where.status = status;
     if (scope === 'pipeline') where.status = { notIn: ['برنده شده', 'از دست رفته'], ...(status ? { equals: status } : {}) };
     if (workType) where.workType = workType;
@@ -2850,11 +2854,13 @@ router.get('/potential-projects/:id', protect, requireWorkspaceAccess(WORKSPACES
   try {
     const project = await ensureProjectAccessOrDeny(req, res, req.params.id);
     if (!project) return;
+    const showEvidence = await hasFeaturePermission(req.user, [FEATURES.CRM_FOLLOW_UPS_VIEW], 'view') &&
+      !await prisma.partnerProfile.findUnique({ where: { userId: req.user.id }, select: { id: true } });
 
     const [followUps, nextActions, timeline] = await Promise.all([
       prisma.crmFollowUpReport.findMany({
         where: { potentialProjectId: project.id },
-        include: followUpInclude,
+        include: { ...followUpInclude, attachments: showEvidence ? followUpAttachmentInclude : false },
         orderBy: { happenedAt: 'desc' },
         take: 25
       }),
@@ -3064,6 +3070,12 @@ const followUpHistoryResponse = <T extends { reviewState: { revision: number; pe
   { reviewState, ...report }: T,
 ) => ({ ...ordinaryCrmResponse(report), ...visibleFollowUpReviewState(reviewState) });
 
+const ordinaryFollowUpActor = registerFollowUpMediaRoutes(router, {
+  canManage: canManageCrmPipeline,
+  readScope: ordinaryFollowUpScope,
+  lockReviewer: async (tx, actorId) => Boolean((await lockFollowUpReviewActor(tx, actorId, 'review'))?.canManage),
+});
+
 router.get('/follow-ups', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
   try {
     if (await hasPartnerProfile(prisma, req.user.id)) {
@@ -3121,7 +3133,7 @@ router.get('/follow-ups/:id', ...followUpReadAccess, async (req: any, res: Respo
     }
     const report = followUpHistoryResponse(record);
     res.json({ success: true, data: { ...report, canReview: canManage && report.reviewStatus !== 'REVIEWED',
-      canCorrect: record.sellerId === req.user.id, canWithdraw: req.user.role === 'ADMIN',
+      canCorrect: record.sellerId === req.user.id, canWithdraw: canManage,
       canApplyAssessment: canApplyFollowUpAssessment(record.customer) } });
   } catch (error) {
     console.error('Get CRM follow-up error:', error);
@@ -3225,13 +3237,14 @@ router.post('/follow-ups/:id/corrections', ...followUpReadAccess, ...followUpEdi
   }
 });
 
-router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.EDIT), requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURE_PERMISSIONS.EDIT), [
+router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSPACE_PERMISSIONS.EDIT), requireFeatureAccess(FEATURES.CRM_FOLLOW_UPS_CREATE, FEATURE_PERMISSIONS.EDIT), ordinaryFollowUpActor, [
+  body('mode').optional().equals('quick'),
   body('customerId').notEmpty().withMessage('انتخاب مخاطب/مشتری الزامی است'),
-  body('communicationType').notEmpty().withMessage('نوع ارتباط الزامی است'),
-  body('workType').notEmpty().withMessage('نوع کار/معامله الزامی است'),
-  body('happenedAt').notEmpty().withMessage('زمان پیگیری الزامی است'),
-  body('summary').notEmpty().withMessage('خلاصه اتفاقات الزامی است'),
-  body('outcome').notEmpty().withMessage('نتیجه پیگیری الزامی است')
+  body('communicationType').isString().bail().trim().notEmpty().withMessage('نوع ارتباط الزامی است'),
+  body('workType').if((_value, { req }) => req.body.mode !== 'quick').notEmpty().withMessage('نوع کار/معامله الزامی است'),
+  body('happenedAt').if((_value, { req }) => req.body.mode !== 'quick').notEmpty().withMessage('زمان پیگیری الزامی است'),
+  body('summary').if((_value, { req }) => req.body.mode !== 'quick').isString().bail().trim().notEmpty().withMessage('خلاصه اتفاقات الزامی است'),
+  body('outcome').if((_value, { req }) => req.body.mode !== 'quick').isString().bail().trim().notEmpty().withMessage('نتیجه پیگیری الزامی است')
 ], async (req: any, res: Response): Promise<void> => {
   try {
     const errors = validationResult(req);
@@ -3240,9 +3253,24 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
       return;
     }
 
+    const quick = req.body.mode === 'quick';
     const hasNextAction = req.body.hasNextAction !== false;
-    if (hasNextAction && (!req.body.nextAction?.title || !req.body.nextAction?.dueAt || !req.body.nextAction?.communicationType || !req.body.nextAction?.instructions)) {
+    const next = req.body.nextAction;
+    const happenedAt = parseOptionalDate(req.body.happenedAt);
+    const dueAt = parseOptionalDate(next?.dueAt);
+    const summary = normalizeNullableText(req.body.summary) ?? '';
+    const outcome = normalizeNullableText(req.body.outcome) ?? '';
+    const instructions = typeof next?.instructions === 'string' ? next.instructions.trim() : '';
+    const nextTitle = quick ? instructions.slice(0, 180) : normalizeNullableText(next?.title);
+    const nextCommunication = quick ? normalizeNullableText(next?.communicationType) ?? req.body.communicationType : next?.communicationType;
+    if (hasNextAction && (!nextTitle || !dueAt || !nextCommunication || !instructions)) {
       res.status(400).json({ success: false, error: 'اقدام بعدی برای پیگیری فعال الزامی است.' });
+      return;
+    }
+    if (quick && ((req.body.happenedAt && !happenedAt) || (req.body.summary != null && typeof req.body.summary !== 'string')
+      || (req.body.workType != null && typeof req.body.workType !== 'string')
+      || summary.length > 10_000 || instructions.length > 10_000)) {
+      res.status(400).json({ success: false, error: 'زمان و متن گزارش پیگیری را بررسی کنید.' });
       return;
     }
 
@@ -3255,13 +3283,35 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
         return;
       }
     }
-    const contactScope = project || req.user.role === 'ADMIN' || await canManageCrmPipeline(req) ? {} : customerScopeForActor({
-      userId: req.user.id, role: req.user.role, canAssignOwner: false,
-    });
+    const stagedMedia = await prepareFollowUpMedia(req.body.attachmentTokens, req.user.id);
+    if (!summary && !stagedMedia.some(media => media.file.kind === 'AUDIO')) {
+      res.status(400).json({ success: false, error: 'یادداشت یا خلاصه صوتی پیگیری را وارد کنید.' });
+      return;
+    }
     const report = await prisma.$transaction(async (tx) => {
+      const customerId = String(req.body.customerId);
+      await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${customerId} FOR UPDATE`;
+      if (project) await tx.$queryRaw`SELECT id FROM crm_potential_projects WHERE id = ${project.id} FOR UPDATE`;
+      await assertOrdinaryCustomerCreator(tx, req.user.id);
+      const actor = await tx.user.findUnique({ where: { id: req.user.id }, select: { id: true, role: true, isActive: true } });
+      if (!actor?.isActive) return null;
+      const canManage = actor.role === 'ADMIN' ||
+        await hasFeaturePermission(actor, [FEATURES.CRM_POTENTIAL_PROJECTS_REASSIGN], 'edit', tx);
+      if (project) {
+        project = await tx.crmPotentialProject.findFirst({
+          where: { id: project.id, partnerRevision: null, customerId,
+            ...(canManage ? {} : { responsibleSellerId: actor.id }) },
+          select: { id: true, customerId: true, workType: true, responsibleSellerId: true },
+        });
+        if (!project) return null;
+      }
+      const workType = quick && project ? project.workType : normalizeNullableText(req.body.workType);
+      const contactScope = canManage ? {} : customerScopeForActor({
+        userId: actor.id, role: actor.role, canAssignOwner: false,
+      });
       const customer = project ? { id: project.customerId } : await tx.crmCustomer.findFirst({
         where: {
-          ...contactScope, id: String(req.body.customerId), partnerOwnerProfileId: null,
+          ...contactScope, id: customerId, partnerOwnerProfileId: null,
           activeCard: { isNot: null },
         },
         select: { id: true },
@@ -3274,15 +3324,16 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
           sellerId: req.user.id,
           reviewState: { create: { revision: 1, pendingAt: new Date() } },
           communicationType: String(req.body.communicationType),
-          workType: String(req.body.workType),
-          happenedAt: parseOptionalDate(req.body.happenedAt) || new Date(),
-          summary: String(req.body.summary).trim(),
-          outcome: String(req.body.outcome).trim(),
+          workType,
+          happenedAt: happenedAt ?? new Date(),
+          summary,
+          outcome,
           hasNextAction,
           noNextActionReason: hasNextAction ? null : normalizeNullableText(req.body.noNextActionReason)
         },
-        include: followUpInclude
+        select: { id: true }
       });
+      await bindFollowUpMedia(tx, created.id, stagedMedia);
 
       if (hasNextAction) {
         await tx.crmNextAction.create({
@@ -3291,11 +3342,11 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
             potentialProjectId: project?.id || null,
             followUpReportId: created.id,
             assignedToId: project?.responsibleSellerId || req.user.id,
-            title: String(req.body.nextAction.title).trim(),
-            communicationType: String(req.body.nextAction.communicationType),
-            workType: normalizeNullableText(req.body.nextAction.workType || req.body.workType),
-            dueAt: parseOptionalDate(req.body.nextAction.dueAt) || new Date(),
-            instructions: String(req.body.nextAction.instructions).trim()
+            title: nextTitle!,
+            communicationType: String(nextCommunication),
+            workType: quick ? workType : normalizeNullableText(next.workType || req.body.workType),
+            dueAt: dueAt!,
+            instructions
           }
         });
       }
@@ -3307,7 +3358,7 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
           actorId: req.user.id,
           eventType: 'follow_up',
           title: 'ثبت گزارش پیگیری',
-          description: created.outcome
+          description: outcome || summary || null
         }
       });
 
@@ -3325,6 +3376,10 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
 
     res.status(201).json({ success: true, data: fullReport ? ordinaryCrmResponse(fullReport) : null });
   } catch (error) {
+    if (error instanceof FollowUpMediaInputError || error instanceof PartnerCustomerRouteRequiredError) {
+      res.status(error instanceof FollowUpMediaInputError ? 400 : 403).json({ success: false, error: error.message });
+      return;
+    }
     console.error('Create CRM follow-up error:', error);
     res.status(500).json({ success: false, error: 'خطا در ثبت گزارش پیگیری' });
   }

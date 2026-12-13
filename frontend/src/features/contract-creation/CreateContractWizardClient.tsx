@@ -879,7 +879,7 @@ export default function CreateContractWizard({
   useEffect(() => {
     if (currentStep <= 2 || isContractEditMode || !customerKey || customerSelectionAuthorized || !capabilities.canLoadCustomers) return;
     const controller = new AbortController();
-    crmAPI.getCustomerOptions({ id: customerId, limit: 1, customerType }, controller.signal).then(response => {
+    crmAPI.getCustomerOptions({ id: customerId, limit: 1, customerType, purpose: 'contract' }, controller.signal).then(response => {
       assertSuccessfulSalesResponse(response);
       if (!controller.signal.aborted && response.data.data.some(row => row.id === customerId)) {
         setAuthorizedCustomerKey(customerKey);

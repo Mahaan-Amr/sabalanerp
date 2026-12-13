@@ -892,7 +892,7 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCustomers: (params?: { page?: number; limit?: number; search?: string; status?: string; customerType?: string; trustCategory?: string; ownership?: string; isBlacklisted?: boolean; isLocked?: boolean; view?: 'directory' }, signal?: AbortSignal) =>
     api.get('/crm/customers', { params, signal }),
 
-  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string }, signal?: AbortSignal) =>
+  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' }, signal?: AbortSignal) =>
     api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', { params, signal }),
 
   getCustomerOwners: () => api.get('/crm/customer-owners'),

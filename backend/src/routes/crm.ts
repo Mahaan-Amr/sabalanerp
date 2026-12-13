@@ -11,7 +11,7 @@ import express, { Response, type NextFunction } from 'express';
 import { body, validationResult } from 'express-validator';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { protect } from '../middleware/auth';
-import { ordinaryCustomerCreationGuard } from '../middleware/ordinaryCustomerCreation';
+import { assertOrdinaryCustomerCreator, ordinaryCustomerCreationGuard, PartnerCustomerRouteRequiredError } from '../middleware/ordinaryCustomerCreation';
 import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
 import { requireFeatureAccess, requireAnyFeatureAccess, FEATURE_PERMISSIONS, FEATURES, FEATURE_WORKSPACE_MAP,
   type Feature } from '../middleware/feature';
@@ -573,25 +573,29 @@ const ensureOwnershipOrDeny = async (
   return true;
 };
 
+const normalizedCustomerPhones = (phones?: Array<{ number?: unknown }>): string[] => Array.from(new Set(
+  (Array.isArray(phones) ? phones : []).map(phone => normalizePhoneNumber(phone?.number)).filter(Boolean),
+)).sort();
+
+const lockCustomerPhones = async (tx: Prisma.TransactionClient, phones?: Array<{ number?: unknown }>) => {
+  for (const phone of normalizedCustomerPhones(phones)) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-customer-phone:' + phone}, 0))`;
+  }
+};
+
 const findDuplicateCustomers = async (params: {
   nationalCode?: unknown;
   phoneNumbers?: Array<{ number?: unknown }>;
-  scope?: Record<string, unknown>;
-}) => {
+  scope?: Prisma.CrmCustomerWhereInput;
+}, database: Pick<Prisma.TransactionClient, 'crmCustomer'> = prisma) => {
   const normalizedNationalCode = normalizeNationalCode(params.nationalCode);
-  const normalizedPhones = Array.from(
-    new Set(
-      (Array.isArray(params.phoneNumbers) ? params.phoneNumbers : [])
-        .map((phone) => normalizePhoneNumber(phone?.number))
-        .filter(Boolean)
-    )
-  );
+  const normalizedPhones = normalizedCustomerPhones(params.phoneNumbers);
 
   if (!normalizedNationalCode && normalizedPhones.length === 0) {
     return [];
   }
 
-  const candidates = await prisma.crmCustomer.findMany({
+  const candidates = await database.crmCustomer.findMany({
     where: { AND: [
       params.scope || {},
       { isActive: true },
@@ -600,7 +604,7 @@ const findDuplicateCustomers = async (params: {
           normalizedPhones.length > 0 ? { phoneNumbers: { some: { isActive: true } } } : undefined
         ].filter(Boolean) as any },
     ] },
-    select: customerSuggestionSelect
+    select: { ...customerSuggestionSelect, relationshipStage: true },
   });
 
   return candidates.filter((customer) => {
@@ -610,6 +614,40 @@ const findDuplicateCustomers = async (params: {
       normalizedPhones.includes(normalizePhoneNumber(phone.number))
     );
     return nationalCodeMatches || phoneMatches;
+  });
+};
+
+type DuplicateCustomerMatches = Awaited<ReturnType<typeof findDuplicateCustomers>>;
+type DuplicateCustomerSummary = Pick<DuplicateCustomerMatches[number], 'id' | 'firstName' | 'lastName' | 'companyName'>;
+
+const duplicateCustomerSummary = ({ id, firstName, lastName, companyName }: DuplicateCustomerSummary): DuplicateCustomerSummary =>
+  ({ id, firstName, lastName, companyName });
+
+const visibleDuplicateIds = async (
+  database: Pick<Prisma.TransactionClient, 'crmCustomer'>,
+  scope: Prisma.CrmCustomerWhereInput,
+  duplicates: DuplicateCustomerMatches,
+) => {
+  const rows = await database.crmCustomer.findMany({
+    where: { AND: [scope, { id: { in: duplicates.map(match => match.id) } }] },
+    select: { id: true },
+  });
+  return new Set(rows.map(match => match.id));
+};
+
+const duplicateCheckMatch = ({ relationshipStage, ...match }: DuplicateCustomerMatches[number]) =>
+  relationshipStage === null ? match : duplicateCustomerSummary(match);
+
+class DuplicateCustomerError extends Error {
+  constructor(readonly matches: DuplicateCustomerMatches) {
+    super('Customer already exists with this phone number or national code');
+  }
+}
+
+const sendDuplicateCustomer = (res: Response, error: DuplicateCustomerError): void => {
+  res.status(409).json({
+    success: false, code: 'DUPLICATE_CUSTOMER', error: error.message,
+    data: { matches: error.matches.map(duplicateCheckMatch) },
   });
 };
 
@@ -629,7 +667,7 @@ router.post(
         success: true,
         data: {
           hasDuplicate: duplicateCustomers.length > 0,
-          matches: duplicateCustomers
+          matches: duplicateCustomers.map(duplicateCheckMatch)
         }
       });
     } catch (error) {
@@ -952,8 +990,14 @@ router.get('/customer-options', protect, customerDirectoryAccess, async (req: an
     const scope = await buildCustomerScope(req, true);
     const id = typeof req.query.id === 'string' ? req.query.id : undefined;
     const customerType = typeof req.query.customerType === 'string' ? req.query.customerType : undefined;
+    const contractCustomerProfile: Prisma.CrmCustomerWhereInput = req.query.purpose === 'contract' ? {
+      OR: [
+        { relationshipStage: null },
+        { activityCategory: { not: null }, firstName: { not: '' }, lastName: { not: '' } },
+      ],
+    } : {};
     const where: Prisma.CrmCustomerWhereInput = {
-      AND: [scope, id === undefined ? customerSearchFilter(req.query.search) : { id }, { customerType }],
+      AND: [scope, id === undefined ? customerSearchFilter(req.query.search) : { id }, { customerType }, contractCustomerProfile],
     };
     const customers = await prisma.crmCustomer.findMany({
       where, select: customerOptionSelect, orderBy: customerDirectoryOrder,
@@ -1252,6 +1296,67 @@ router.get('/customers/:id', protect, requireAnyFeatureAccess([FEATURES.CRM_CUST
   }
 });
 
+router.post('/prospective-contacts', protect, ordinaryCustomerCreationGuard(prisma), requireAnyFeatureAccess([
+  FEATURES.CRM_CUSTOMERS_CREATE, FEATURES.SALES_CUSTOMERS_CREATE,
+], FEATURE_PERMISSIONS.EDIT), async (req: any, res: Response): Promise<void> => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  if (!name) {
+    res.status(400).json({ success: false, error: 'نام مخاطب را وارد کنید.' });
+    return;
+  }
+  const suppliedPhone = typeof req.body?.phone === 'string' ? req.body.phone : '';
+  if (validateRequiredIranianMobileNumber(suppliedPhone)) {
+    res.status(400).json({ success: false, error: 'شماره موبایل باید ۱۱ رقم باشد و با ۰۹ شروع شود.' });
+    return;
+  }
+  const phone = normalizePhoneNumber(suppliedPhone);
+
+  try {
+    const userId = req.user.id;
+    const visibleScope = await buildCustomerScope(req);
+    const phoneNumbers = [{ number: phone }];
+    const customer = await prisma.$transaction(async tx => {
+      await assertOrdinaryCustomerCreator(tx, userId);
+      await lockCustomerPhones(tx, phoneNumbers);
+      const duplicates = await findDuplicateCustomers({
+        phoneNumbers, scope: { partnerOwnerProfileId: null, activeCard: { isNot: null } },
+      }, tx);
+      if (duplicates.length > 0) {
+        const visibleIds = await visibleDuplicateIds(tx, visibleScope, duplicates);
+        throw new DuplicateCustomerError(duplicates.filter(match => visibleIds.has(match.id)));
+      }
+      return tx.crmCustomer.create({
+        data: {
+          // Keep the supplied display name without guessing family-name boundaries.
+          firstName: name,
+          lastName: '',
+          relationshipStage: 'IDENTIFIED',
+          ownerUserId: userId,
+          createdBy: userId,
+          updatedBy: userId,
+          phoneNumbers: { create: { number: phone, type: 'mobile', isPrimary: true } },
+        },
+        select: { id: true, relationshipStage: true },
+      });
+    });
+    res.status(201).json({ success: true, data: { ...customer, name, phone } });
+  } catch (error) {
+    if (error instanceof DuplicateCustomerError) {
+      res.status(409).json({
+        success: false, code: 'DUPLICATE_CUSTOMER', error: 'این شماره موبایل قبلاً در CRM ثبت شده است.',
+        data: { matches: error.matches.map(duplicateCustomerSummary) },
+      });
+      return;
+    }
+    if (error instanceof PartnerCustomerRouteRequiredError) {
+      res.status(409).json({ success: false, code: error.code, error: error.message });
+      return;
+    }
+    console.error('Create CRM prospective contact error:', error);
+    res.status(500).json({ success: false, error: 'Server error' });
+  }
+});
+
 // @desc    Create new CRM customer
 // @route   POST /api/crm/customers
 // @access  Private/CRM Workspace
@@ -1353,19 +1458,6 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
       return;
     }
 
-    const duplicateCustomers = await findDuplicateCustomers({ nationalCode, phoneNumbers });
-    if (duplicateCustomers.length > 0) {
-      res.status(409).json({
-        success: false,
-        code: 'DUPLICATE_CUSTOMER',
-        error: 'Customer already exists with this phone number or national code',
-        data: {
-          matches: duplicateCustomers
-        }
-      });
-      return;
-    }
-
     const normalizedNationalCode = normalizeNationalCode(nationalCode) || null;
 
     // Create customer with all related data
@@ -1399,13 +1491,10 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
     let customer;
     try {
       customer = await prisma.$transaction(async tx => {
-        // Partner activation locks this same User. Recheck after taking the
-        // lock so an already-open ordinary form cannot race conversion.
-        await tx.$queryRaw`SELECT id FROM users WHERE id = ${req.user.id} FOR UPDATE`;
-        if (await tx.partnerProfile.findUnique({ where: { userId: req.user.id }, select: { id: true } })) {
-          throw Object.assign(new Error('این حساب فروشنده همکار است؛ مشتری را از مسیر مشتریان همکار ثبت کنید.'),
-            { code: 'PARTNER_CUSTOMER_ROUTE_REQUIRED' });
-        }
+        await assertOrdinaryCustomerCreator(tx, req.user.id);
+        await lockCustomerPhones(tx, phoneNumbers);
+        const duplicates = await findDuplicateCustomers({ nationalCode, phoneNumbers }, tx);
+        if (duplicates.length > 0) throw new DuplicateCustomerError(duplicates);
         const created = await tx.crmCustomer.create({
             data: {
             // Basic Information
@@ -1513,7 +1602,18 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
         return created;
       });
     } catch (prismaError: any) {
-      if (prismaError.code === 'PARTNER_CUSTOMER_ROUTE_REQUIRED') {
+      if (prismaError instanceof DuplicateCustomerError) {
+        const prospectiveMatches = prismaError.matches.filter(match => match.relationshipStage !== null);
+        if (prospectiveMatches.length === 0) {
+          sendDuplicateCustomer(res, prismaError);
+          return;
+        }
+        const visibleIds = await visibleDuplicateIds(prisma, await buildCustomerScope(req), prospectiveMatches);
+        sendDuplicateCustomer(res, new DuplicateCustomerError(prismaError.matches.filter(match =>
+          match.relationshipStage === null || visibleIds.has(match.id))));
+        return;
+      }
+      if (prismaError instanceof PartnerCustomerRouteRequiredError) {
         res.status(409).json({ success: false, code: prismaError.code, error: prismaError.message });
         return;
       }

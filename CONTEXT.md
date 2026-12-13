@@ -1618,8 +1618,8 @@ The reasoned action of an authorized CRM reviewer to remove access to a submitte
 _Avoid_: leaving a withdrawn attachment playable, or deleting a submitted report to correct one attachment.
 
 **فیلدهای گزارش پیگیری CRM**:
-A CRM follow-up report requires the related customer/person, seller/reporter, communication type, work/deal type, follow-up date/time, summary of what happened, and outcome. A related potential project is optional when the follow-up is a general customer-level follow-up rather than project-specific.
-_Avoid_: recording follow-up reports without a clear event summary, outcome, author, date/time, communication type, or business context.
+A CRM follow-up identifies its contact, author, interaction type, and event time. The quick ordinary workflow captures written or recorded evidence, and a linked Potential Project supplies the work type. The full report workflow retains its explicit work type, written summary and outcome fields, and a general follow-up may omit its project.
+_Avoid_: requiring the full report fields for a quick ordinary follow-up, or recording evidence without its author, time, interaction, and subject.
 
 **نوع ارتباط پیگیری CRM**:
 The Persian-first communication type recorded on a CRM follow-up report or next action. V1 types are تماس تلفنی, پیامک / پیام‌رسان, مراجعه حضوری به دفتر سبلان, بازدید از پروژه, جلسه حضوری, ارسال پیش‌فاکتور / پیشنهاد, پیگیری مالی, and سایر.
@@ -1634,8 +1634,8 @@ The next required action created from a CRM follow-up report, including a due da
 _Avoid_: recording follow-up history without an actionable next step when the pursuit is still active, or leaving the next step as vague free text without date and action type.
 
 **فیلدهای اقدام بعدی پیگیری CRM**:
-When a CRM follow-up report needs a next action, the next action requires title or action type, due date, next communication type, and clear Persian instructions.
-_Avoid_: creating vague reminders that only say follow up without explaining what the seller should do next.
+A next action records what should happen and when. A quick ordinary follow-up can carry forward the interaction and work context when recording the action, while the full report workflow can supply the next interaction and instructions explicitly.
+_Avoid_: creating vague reminders that omit the next step or its due time.
 
 **نمای پیگیری‌های سررسیدشده CRM**:
 Sellers see their own overdue and upcoming CRM next actions, while CRM managers and admins see team-level overdue and upcoming follow-ups for oversight.

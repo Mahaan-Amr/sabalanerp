@@ -990,7 +990,10 @@ const customerDirectoryOrder: Prisma.CrmCustomerOrderByWithRelationInput[] = [{ 
 
 router.get('/customer-options', protect, customerDirectoryAccess, async (req: any, res: Response): Promise<void> => {
   try {
-    const scope = await buildCustomerScope(req, true);
+    const directoryScope = await buildCustomerScope(req, true);
+    const scope = req.query.purpose === 'follow-up'
+      ? { ...directoryScope, partnerOwnerProfileId: null }
+      : directoryScope;
     const id = typeof req.query.id === 'string' ? req.query.id : undefined;
     const customerType = typeof req.query.customerType === 'string' ? req.query.customerType : undefined;
     const contractCustomerProfile: Prisma.CrmCustomerWhereInput = req.query.purpose === 'contract' ? {

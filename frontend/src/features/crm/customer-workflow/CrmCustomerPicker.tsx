@@ -7,10 +7,11 @@ import { crmPersonName } from '@/lib/crmPipeline';
 
 type SearchResult = { query: string; rows: CrmCustomerOption[]; failed?: boolean };
 
-export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM' }: {
+export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM', purpose }: {
   value: string;
   onChange: (id: string) => void;
   label?: string;
+  purpose?: 'follow-up';
 }) {
   const [search, setSearch] = useState('');
   const [result, setResult] = useState<SearchResult>();
@@ -23,7 +24,7 @@ export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM' }:
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const { data } = await crmAPI.getCustomerOptions({ search: query || undefined }, controller.signal);
+        const { data } = await crmAPI.getCustomerOptions({ search: query || undefined, purpose }, controller.signal);
         if (controller.signal.aborted) return;
         setResult({ query, rows: data.data ?? [], failed: !data.success });
       } catch (error) {
@@ -38,7 +39,7 @@ export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM' }:
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, retry]);
+  }, [query, retry, purpose]);
 
   const latest = result?.query === query ? result : undefined;
   const matches = latest?.rows ?? [];
@@ -54,13 +55,13 @@ export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM' }:
     if (selected) return;
 
     const controller = new AbortController();
-    crmAPI.getCustomerOptions({ id: value }, controller.signal).then(({ data }) => {
+    crmAPI.getCustomerOptions({ id: value, purpose }, controller.signal).then(({ data }) => {
       if (!controller.signal.aborted) setSelection({ id: value, row: data.data?.find(row => row.id === value) });
     }).catch(() => {
       if (!controller.signal.aborted) setSelection({ id: value });
     });
     return () => controller.abort();
-  }, [value, selected, selectedMatch]);
+  }, [value, selected, selectedMatch, purpose]);
 
   const restoreOption = Boolean(value && !selectedMatch);
   return (

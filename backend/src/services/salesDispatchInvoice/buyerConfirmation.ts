@@ -8,6 +8,7 @@ import { auditSalesInvoice } from './lifecycle';
 import { presentOrdinaryBuyerInvoice, presentPartnerBuyerInvoice } from './buyerInvoicePresentation';
 import { readPartnerCustomerInvoicePresentationPdf, type PartnerCustomerInvoiceSnapshot } from './partnerCustomerInvoice';
 import { invoiceSourceHash } from './source';
+import { dispatchDeliveryReceiptsAreActive } from '../dispatchDeliveryReceipts';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from '../shipmentQuantityProjection';
 
 const DAY_MS = 86_400_000;
@@ -47,7 +48,7 @@ export async function registerBuyerConfirmationAtExit(
   tx: Prisma.TransactionClient,
   input: { invoiceId: string; smsIntentId: string; phoneNumber: string | null; at: Date; pastExitAt?: Date },
 ) {
-  if (!input.phoneNumber || !secret() || !smsService.hasSalesInvoiceBuyerTemplate()) return;
+  if (await dispatchDeliveryReceiptsAreActive(tx, input.at) || !input.phoneNumber || !secret() || !smsService.hasSalesInvoiceBuyerTemplate()) return;
   const invoice = await tx.salesDispatchInvoice.findUnique({
     where: { id: input.invoiceId },
     select: { snapshot: true, issuedAt: true, voidedAt: true, loading: { select: { partnerCaseId: true, sourceKind: true } },
@@ -78,7 +79,9 @@ export async function registerBuyerConfirmationAtExit(
 }
 
 type ConfirmationDelivery = Pick<SalesInvoiceBuyerConfirmation, 'id' | 'codeGeneration' | 'phoneNumber' | 'codeExpiresAt'>;
-export function sendBuyerInvoiceConfirmation(row: ConfirmationDelivery, invoiceNumber: string) {
+export async function sendBuyerInvoiceConfirmation(row: ConfirmationDelivery, invoiceNumber: string, db = prisma):
+  ReturnType<typeof smsService.sendSalesInvoiceBuyerConfirmation> {
+  if (await dispatchDeliveryReceiptsAreActive(db)) return { success: false, failureKind: 'PROVIDER_REJECTION', error: 'Buyer invoice links are retired.' };
   return smsService.sendSalesInvoiceBuyerConfirmation({
     phoneNumber: row.phoneNumber, invoiceNumber, token: linkToken(row.id), code: currentCode(row), expiresAt: row.codeExpiresAt,
   });
@@ -92,6 +95,7 @@ const activeLink = { ...receiptInvoiceScope, decidedAt: null } as const;
 const canConfirmReceipt = (row: { invoice: { voidedAt: Date | null }; initialSmsIntent: { physicalExit: { method: string } | null } }) =>
   !row.invoice.voidedAt || row.initialSmsIntent.physicalExit?.method === MANAGER_RECORDED_PAST_EXIT_SOURCE;
 export async function getBuyerInvoiceConfirmation(token: string, at = new Date(), db = prisma) {
+  if (await dispatchDeliveryReceiptsAreActive(db, at)) return null;
   const row = await db.salesInvoiceBuyerConfirmation.findFirst({
     where: { ...receiptInvoiceScope, tokenHash: digest(token), linkExpiresAt: { gt: at } },
     select: { phoneNumber: true, decidedAt: true, discrepancy: true, lastRequestedAt: true,
@@ -107,6 +111,7 @@ export async function getBuyerInvoiceConfirmation(token: string, at = new Date()
 }
 
 export async function verifyBuyerInvoiceCode(token: string, code: string, at = new Date(), db = prisma) {
+  if (await dispatchDeliveryReceiptsAreActive(db, at)) return null;
   return db.$transaction(async tx => {
     const row = await lockBuyerConfirmation(tx, token);
     if (!row || !canConfirmReceipt(row) || row.decidedAt || row.verifiedAt || row.attempts >= MAX_ATTEMPTS ||
@@ -142,6 +147,7 @@ function reviewIsAuthorized(row: SalesInvoiceBuyerConfirmation, ticket: string, 
 }
 
 export async function readBuyerInvoicePresentation(token: string, ticket: string, at = new Date(), db = prisma) {
+  if (await dispatchDeliveryReceiptsAreActive(db, at)) return null;
   const row = await db.salesInvoiceBuyerConfirmation.findFirst({
     where: { ...activeLink, tokenHash: digest(token), linkExpiresAt: { gt: at } },
     include: { invoice: { select: {
@@ -172,6 +178,7 @@ export async function readBuyerInvoicePresentation(token: string, ticket: string
 }
 
 export async function readBuyerInvoicePdf(token: string, ticket: string, at = new Date(), db = prisma) {
+  if (await dispatchDeliveryReceiptsAreActive(db, at)) return null;
   const row = await db.salesInvoiceBuyerConfirmation.findFirst({
     where: { invoice: { voidedAt: null }, tokenHash: digest(token), linkExpiresAt: { gt: at } },
   });
@@ -189,6 +196,7 @@ export async function readBuyerInvoicePdf(token: string, ticket: string, at = ne
 }
 
 export async function decideBuyerInvoice(token: string, ticket: string, discrepancy: string | null, at = new Date(), db = prisma) {
+  if (await dispatchDeliveryReceiptsAreActive(db, at)) return false;
   return db.$transaction(async tx => {
     const row = await lockBuyerConfirmation(tx, token);
     if (!row || !canConfirmReceipt(row) || !reviewIsAuthorized(row, ticket, at)) return false;
@@ -201,6 +209,7 @@ export async function decideBuyerInvoice(token: string, ticket: string, discrepa
 }
 
 export async function resendBuyerInvoiceCode(token: string, at = new Date(), db = prisma) {
+  if (await dispatchDeliveryReceiptsAreActive(db, at)) return false;
   return db.$transaction(async tx => {
     const row = await lockBuyerConfirmation(tx, token);
     return row && canConfirmReceipt(row) ? queueBuyerInvoiceCode(tx, row, at) : false;
@@ -221,6 +230,7 @@ export async function resendBuyerInvoiceCodeByInvoice(
 }
 
 async function queueBuyerInvoiceCode(tx: Prisma.TransactionClient, row: SalesInvoiceBuyerConfirmation, at: Date) {
+  if (await dispatchDeliveryReceiptsAreActive(tx, at)) return false;
   const availableAt = buyerInvoiceResendAvailableAt(row, at);
   if (!availableAt || availableAt > at) return false;
   const reset = await tx.dispatchBuyerSmsIntent.updateMany({

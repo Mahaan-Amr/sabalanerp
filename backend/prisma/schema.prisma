@@ -4220,9 +4220,100 @@ model GuardPhysicalExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([occurredAt])
   @@map("guard_physical_exits")
+}
+
+enum DispatchDeliveryReceiptStatus {
+  PENDING
+  CONFIRMED
+  RETURNED
+}
+
+model DispatchDeliveryAdmissionFence {
+  driverKey String @id
+  revision  BigInt @default(0)
+
+  @@map("dispatch_delivery_admission_fences")
+}
+
+model DispatchDeliveryReceiptActivation {
+  id          Int      @id
+  effectiveAt DateTime
+
+  @@map("dispatch_delivery_receipt_activation")
+}
+
+model DispatchDeliveryReceipt {
+  id                    String                        @id @default(cuid())
+  physicalExitId        String?                       @unique
+  manualOutageExitId    String?                       @unique
+  status                DispatchDeliveryReceiptStatus @default(PENDING)
+  outcomeVersion        Int                           @default(0)
+  confirmationPhone     String?
+  deliveryGeneration    Int                           @default(0)
+  confirmedAt           DateTime?
+  confirmedBy           String?
+  admissionOverrideAt   DateTime?
+  admissionOverrideBy   String?
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+  physicalExit          GuardPhysicalExit?            @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
+  manualOutageExit      ManualOutageExit?              @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
+
+  codeDeliveries        DispatchDeliveryCodeDelivery[]
+
+  @@map("dispatch_delivery_receipts")
+}
+
+model DispatchDeliveryCodeDelivery {
+  receiptId           String
+  generation          Int
+  outcomeVersion      Int
+  phoneNumber         String?
+  codeSeed            String?
+  codeDigest          String?                    @unique
+  expiresAt           DateTime
+  status              DispatchBuyerSmsStatus
+  attemptCount        Int                        @default(0)
+  availableAt         DateTime
+  lastAttemptAt       DateTime?
+  sentAt              DateTime?
+  providerMessageId   String?
+  lastError           String?
+  createdAt           DateTime
+  receipt             DispatchDeliveryReceipt    @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  recovery           DispatchDeliveryCodeRecovery?
+
+  @@id([receiptId, generation])
+  @@index([status, availableAt])
+  @@map("dispatch_delivery_code_deliveries")
+}
+
+model DispatchDeliveryCodeRecovery {
+  receiptId           String
+  generation          Int
+  actorId             String
+  action              String
+  previousPhone       String?
+  phoneNumber         String?
+  createdAt           DateTime @default(now())
+  delivery            DispatchDeliveryCodeDelivery @relation(fields: [receiptId, generation], references: [receiptId, generation], onDelete: Restrict, map: "dispatch_delivery_code_recoveries_delivery_fkey")
+
+  @@id([receiptId, generation])
+  @@map("dispatch_delivery_code_recoveries")
+}
+
+model DispatchDeliveryCodeAttemptLimit {
+  key          String   @id
+  bucketStart  DateTime
+  attempts     Int
+
+  @@index([bucketStart])
+  @@map("dispatch_delivery_code_attempt_limits")
 }
 
 model DispatchBuyerSmsIntent {
@@ -4371,8 +4462,10 @@ model ManualOutageExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([outageId, status])
+  @@index([status, actualOccurredAt])
   @@map("manual_outage_exits")
 }
 

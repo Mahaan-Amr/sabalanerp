@@ -65,6 +65,7 @@ import layerTypesRoutes from "./routes/layer-types";
 import stoneFinishingRoutes from "./routes/stone-finishings";
 import catalogExcelRoutes from "./routes/catalog-excel";
 import publicContractsRoutes from "./routes/public-contracts";
+import { createDispatchDeliveryReceiptRouter } from "./routes/public-delivery-receipts";
 import publicSalesInvoiceRoutes from "./routes/public-sales-invoices";
 import uploadsRoutes from "./routes/uploads";
 import testHrHiringSmsRoutes from "./routes/test-hr-hiring-sms";
@@ -263,6 +264,7 @@ app.use("/api/security", securityRoutes);
   app.use("/api/uploads", uploadsRoutes);
   app.use("/api/public", publicContractsRoutes);
   app.use("/api/public", publicSalesInvoiceRoutes);
+  app.use("/api/public", createDispatchDeliveryReceiptRouter(prisma));
   if (process.env.NODE_ENV === "test" && process.env.HR_HIRING_E2E === "true") {
     app.use("/api/test/hr-hiring-sms", testHrHiringSmsRoutes);
   }

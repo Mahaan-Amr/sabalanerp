@@ -1,0 +1,80 @@
+import type { PrismaClient } from '@prisma/client';
+import { appendQueueEvent, GuardQueueConflictError } from './guardDriverQueue';
+import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
+import { randomUUID } from 'node:crypto';
+import { readReceiptDeparture } from './dispatchActualDeparture';
+import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
+import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
+
+export class DeliveryReceiptOutcomeError extends Error {
+  constructor(public readonly status: 403 | 404, message: string) { super(message); }
+}
+
+export async function changeGuardDeliveryReceipt(database: PrismaClient, input: {
+  receiptId: string; outcomeVersion: number; actorId: string; action: 'return' | 'reopen' | 'override-admission';
+}) {
+  const reopening = input.action === 'reopen';
+  const overriding = input.action === 'override-admission';
+  const from = reopening ? 'RETURNED' : 'PENDING';
+  const status = reopening ? 'PENDING' : 'RETURNED';
+  return readPartnerSnapshot(database, async tx => {
+    const departure = await readReceiptDeparture(tx, input.receiptId);
+    if (!departure || !await canAccessGuardReceipt(tx, {
+      actorId: input.actorId, correlationId: randomUUID(), reason: 'ثبت نتیجه یا رفع قفل رسید تحویل',
+    }, departure.allocationRevision, reopening || overriding ? 'MANAGER_GUARD_WRITE' : 'GUARD_RECEIPT_WRITE')) return null;
+    const turn = departure.queueTurn;
+    if (reopening || overriding) {
+      const [actor] = await tx.$queryRaw<{ role: string; isActive: boolean }[]>`
+        SELECT role, "isActive" FROM users WHERE id = ${input.actorId} FOR SHARE
+      `;
+      if (!actor?.isActive || !hasManagerialLoadingAuthority(actor.role)) {
+        throw new DeliveryReceiptOutcomeError(403, overriding
+          ? 'رفع قفل پذیرش در اختیار مدیر یا ادمین است.'
+          : 'اصلاح برگشت بار در اختیار مدیر یا ادمین است.');
+      }
+    }
+    const evidence = {
+      loadingId: departure.allocationRevision.loadingId, exitId: departure.id,
+      source: departure.source, receiptId: input.receiptId,
+      ...(departure.allocationRevision.partnerCaseId && { receiptCaseId: departure.allocationRevision.partnerCaseId }),
+    };
+    if (overriding) {
+      const admissionOverrideAt = new Date();
+      const changed = await tx.dispatchDeliveryReceipt.updateMany({
+        where: { id: input.receiptId, status: 'PENDING', outcomeVersion: input.outcomeVersion, admissionOverrideAt: null },
+        data: { admissionOverrideAt, admissionOverrideBy: input.actorId },
+      });
+      if (changed.count !== 1) {
+        throw new GuardQueueConflictError('مانع پذیرش این خروج تغییر کرده است. سوابق تردد را دوباره بررسی کنید.');
+      }
+      await appendQueueEvent(tx, {
+        turnId: turn.id, actorId: input.actorId, fromStatus: turn.status, toStatus: turn.status,
+        eventType: 'DELIVERY_RECEIPT_ADMISSION_OVERRIDDEN',
+        payload: { ...evidence, outcomeVersion: input.outcomeVersion, admissionOverrideAt },
+      });
+      return { receiptId: input.receiptId, status: 'PENDING', outcomeVersion: input.outcomeVersion, admissionOverrideAt };
+    }
+
+    // Both code verification and outcome changes use the same receipt row and version.
+    const changed = await tx.dispatchDeliveryReceipt.updateMany({
+      where: { id: input.receiptId, status: from, outcomeVersion: input.outcomeVersion },
+      data: { status, outcomeVersion: { increment: 1 } },
+    });
+    if (changed.count !== 1) {
+      throw new GuardQueueConflictError('نتیجهٔ این خروج تغییر کرده است. سوابق تردد را دوباره بررسی کنید.');
+    }
+
+    const outcomeVersion = input.outcomeVersion + 1;
+    await appendQueueEvent(tx, {
+      turnId: turn.id, actorId: input.actorId, fromStatus: turn.status, toStatus: turn.status,
+      eventType: reopening ? 'DELIVERY_RECEIPT_REOPENED' : 'DELIVERY_RECEIPT_RETURNED',
+      payload: {
+        ...evidence, previousOutcome: from, outcome: status, outcomeVersion,
+      },
+    });
+    return { receiptId: input.receiptId, status, outcomeVersion };
+  }).then(result => {
+    if (!result) throw new DeliveryReceiptOutcomeError(404, 'رسید خروج یافت نشد.');
+    return result;
+  });
+}

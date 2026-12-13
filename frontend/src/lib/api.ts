@@ -24,6 +24,8 @@ const isPublicBrowserPath = (pathname: string) => (
   || pathname.startsWith('/apply/')
   || pathname === '/contracts/confirm'
   || pathname.startsWith('/contracts/confirm/')
+  || pathname === '/delivery-receipt'
+  || pathname === '/delivery-receipt/'
   || pathname.startsWith('/f/')
 );
 
@@ -1520,6 +1522,10 @@ const publicApi = axios.create({
 });
 publicApi.interceptors.request.use(config => {bindBrowserBuildRequestIdentity(config.headers); return config;});
 
+export const publicDeliveryReceiptsAPI = {
+  verifyCode: (code: string) => publicApi.post<{ confirmed: boolean }>('/delivery-receipts/verify', { code }),
+};
+
 export interface BuyerInvoiceConfirmationView {
   invoiceNumber: string;
   maskedPhone: string;
@@ -1654,6 +1660,24 @@ export const contractsAPI = {
   delete: (id: string) => api.delete(`/contracts/${id}`),
 };
 
+export type GuardAdmissionBlockingExit = {
+  exitId: string;
+  source: 'PHYSICAL' | 'MANUAL_OUTAGE';
+  occurredAt: string;
+};
+
+export type GuardAdmissionOptions = {
+  internalAssignments: {
+    assignmentId: string; driverId: string; driverName: string; fleetCode: string; plate: string;
+    blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;
+  }[];
+  externalDrivers: {
+    id: string; firstName: string; lastName: string; vehicleId: string;
+    blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;
+  }[];
+  externalVehicles: { id: string; vehicleType: string; plate: string }[];
+};
+
 export const createSecurityAPI = (api: RequestClient) => ({
   // Shift management
   getShifts: () => api.get('/security/shifts'),
@@ -1730,11 +1754,19 @@ export const createSecurityAPI = (api: RequestClient) => ({
   getVehiclePairPhoto: (photoId: string) => api.get(`/security/vehicle-pairs/photos/${photoId}`, { responseType: 'blob' }),
   getDriverQueue: (history = false) => api.get('/security/driver-queue', { params: { history } }),
   getCanonicalDriverQueue: () => api.get('/security/canonical-driver-queue'),
-  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal) =>
-    api.get('/security/canonical-driver-queue', { params: { history: true, page }, signal }),
+  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal, receiptManagement?: boolean) =>
+    api.get('/security/canonical-driver-queue', { params: { history: true, page, receiptManagement }, signal }),
   getCanonicalDriverQueueEvents: (id: string, signal?: AbortSignal) =>
     api.get(`/security/canonical-driver-queue/${encodeURIComponent(id)}/events`, { signal }),
-  getCanonicalQueueAdmissionOptions: () => api.get('/security/canonical-driver-queue/admission-options'),
+  verifyDeliveryReceipt: (receiptId: string, code: string) =>
+    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/verify`, { code }),
+  resendDeliveryReceiptCode: (receiptId: string) =>
+    api.post<{ data: { status: "PENDING" | "NEEDS_ATTENTION" } }>(
+      `/security/delivery-receipts/${encodeURIComponent(receiptId)}/resend`, {}),
+  changeDeliveryReceipt: (receiptId: string, action: 'return' | 'reopen' | 'override-admission', outcomeVersion: number) =>
+    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion }),
+  getCanonicalQueueAdmissionOptions: () =>
+    api.get<{ success: boolean; data: GuardAdmissionOptions }>('/security/canonical-driver-queue/admission-options'),
   admitCanonicalQueueTurn: (data: { purpose?: 'PROJECT_RETURN' } & (
     { source: 'INTERNAL' | 'EXTERNAL'; driverId: string; vehicleId?: string } |
     { source: 'CUSTOMER_PICKUP'; vehicleType: string; plate: string; phone: string } |

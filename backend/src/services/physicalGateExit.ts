@@ -19,6 +19,12 @@ import { shipmentSourceForAllocationLine } from './allocationSource';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { readPartnerShipmentQuantityProjection } from './partnerSales/fulfillment/quantityStore';
 import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
+import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt,
+  isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
+
+const exitDeliverySelect = { smsIntent: true, deliveryReceipt: { select: {
+  id: true, codeDeliveries: { select: { status: true }, orderBy: { generation: 'desc' }, take: 1 },
+} } } satisfies Prisma.GuardPhysicalExitInclude;
 
 type Tx = Prisma.TransactionClient;
 export class PhysicalGateExitValidationError extends Error {}
@@ -86,11 +92,14 @@ export class PhysicalGateExitService {
         loading: { status: { in: ['FINALIZED', 'CANCELLED'] } },
       } } },
       select: { id: true, number: true, issuedAt: true, voidedAt: true, candidate: { select: {
-        allocationRevision: { select: { snapshot: true, queueTurnId: true } },
+        allocationRevision: { select: { snapshot: true, queueTurn: { select: { driverSource: true } } } },
       } } },
       orderBy: [{ issuedAt: 'desc' }, { id: 'asc' }],
     });
+    const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(this.prisma, this.now());
     return records.map(({ candidate, number, ...record }) => ({ ...record, number: String(number),
+      deliveryReceiptsEffectiveAt: effectiveAt?.toISOString() ?? null,
+      pickup: isDispatchDeliveryReceiptExempt(candidate.allocationRevision.queueTurn.driverSource),
       driverName: projectAccountingDispatchCandidateSummary(candidate.allocationRevision.snapshot).driverName }));
   }
 
@@ -265,17 +274,24 @@ export class PhysicalGateExitService {
       await appendAudit(tx, { aggregateType: 'GUARD_PHYSICAL_EXIT', aggregateId: exitId, eventType: method,
         payload: { ...snapshot, integrityHash: exit.integrityHash }, actorId: input.actorId, at });
       await registerDispatchFinancialFollowup(tx, revision.id, loading.id, input.occurredAt);
-      if (input.notifyBuyer) {
-        const phoneNumber = String(asRecord(asRecord(revision.snapshot).notification).confirmationPhone || '').trim() || null;
+      const phoneNumber = String(asRecord(asRecord(revision.snapshot).notification).confirmationPhone || '').trim() || null;
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+      const buyerLinksRetired = effectiveAt !== null && at >= effectiveAt;
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, input.occurredAt, effectiveAt)) {
+        await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber,
+          now: at, sendCode: input.notifyBuyer });
+      } else if (input.notifyBuyer && (!buyerLinksRetired || isDispatchDeliveryReceiptExempt(turn.driverSource))) {
         const vehiclePlate = turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate;
         const intent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId,
           idempotencyKey: `BUYER_EXIT:${exitId}`, phoneNumber, dispatchNumber: String(waybill.number), vehiclePlate,
           payload: { dispatchNumber: String(waybill.number), vehiclePlate }, status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
-        const confirmation = invoiceId && await registerBuyerConfirmationAtExit(tx, {
-          invoiceId, smsIntentId: intent.id, phoneNumber, at, pastExitAt: input.occurredAt,
-        });
-        if (!confirmation) await tx.dispatchBuyerSmsIntent.update({ where: { id: intent.id },
-          data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
+        if (!buyerLinksRetired) {
+          const confirmation = invoiceId && await registerBuyerConfirmationAtExit(tx, {
+            invoiceId, smsIntentId: intent.id, phoneNumber, at, pastExitAt: input.occurredAt,
+          });
+          if (!confirmation) await tx.dispatchBuyerSmsIntent.update({ where: { id: intent.id },
+            data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
+        }
       }
       return exit;
     });
@@ -311,7 +327,7 @@ export class PhysicalGateExitService {
     const idempotencyKey = required(input.idempotencyKey, 'idempotencyKey'); const correlationId = required(input.correlationId, 'correlationId');
     const authorizationId = required(input.authorizationId, 'authorizationId');
     const actorId = required(input.actorId, 'actorId');
-    const initial = await this.prisma.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: { physicalExit: { include: { smsIntent: true } }, waybill: { include: { candidate: { include: { allocationRevision: true } } } } } });
+    const initial = await this.prisma.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: { physicalExit: { include: exitDeliverySelect }, waybill: { include: { candidate: { include: { allocationRevision: true } } } } } });
     if (!initial) throw new PhysicalGateExitValidationError('Exit authorization was not found.');
     if (initial.physicalExit) return initial.physicalExit;
     const revisionId = initial.waybill.candidate.allocationRevisionId;
@@ -322,7 +338,7 @@ export class PhysicalGateExitService {
         await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', key);
       }
       const authorization = await tx.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: {
-        physicalExit: { include: { smsIntent: true } },
+        physicalExit: { include: exitDeliverySelect },
         waybill: { include: { candidate: { include: { allocationRevision: { include: { lines: true, queueTurn: true } } } } } },
       } });
       if (!authorization) throw new PhysicalGateExitValidationError('Exit authorization was not found.');
@@ -398,15 +414,20 @@ export class PhysicalGateExitService {
       if (closed.count !== 1) throw new PhysicalGateExitConflictError('The queue turn changed during physical exit.');
       await appendQueueEvent(tx, { turnId: turn.id, eventType: 'PHYSICAL_EXIT_RECORDED', fromStatus: GuardDriverQueueTurnStatus.LOADING_FINALIZED,
         toStatus: GuardDriverQueueTurnStatus.EXIT_RECORDED, actorId, payload: { physicalExitId: exitId, authorizationId: authorization.id, waybillId: waybill.id } });
-      const smsIntent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId, idempotencyKey: `BUYER_EXIT:${exitId}`,
-        sessionId: authorization.sessionId,
-        phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate,
-        payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate }), status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, at, effectiveAt)) {
+        await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber, now: at, sendCode: true });
+      } else {
+        const smsIntent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId, idempotencyKey: `BUYER_EXIT:${exitId}`,
+          sessionId: authorization.sessionId,
+          phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate,
+          payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate }), status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+        await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: smsIntent.id, phoneNumber, at });
+        if (!phoneNumber) await tx.dispatchConfirmationAlert.create({ data: { sessionId: authorization.sessionId,
+          alertType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION', payload: json({ physicalExitId: exitId, smsIntentId: smsIntent.id,
+            dispatchNumber: waybill.number.toString(), status: 'NEEDS_ATTENTION', detail: 'No confirmed buyer notification phone was snapshotted.' }) } });
+      }
       await registerDispatchFinancialFollowup(tx, revisionId, revision.loadingId, at);
-      await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: smsIntent.id, phoneNumber, at });
-      if (!phoneNumber) await tx.dispatchConfirmationAlert.create({ data: { sessionId: authorization.sessionId,
-        alertType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION', payload: json({ physicalExitId: exitId, smsIntentId: smsIntent.id,
-          dispatchNumber: waybill.number.toString(), status: 'NEEDS_ATTENTION', detail: 'No confirmed buyer notification phone was snapshotted.' }) } });
       await appendAudit(tx, { aggregateType: 'GUARD_PHYSICAL_EXIT', aggregateId: exitId, eventType: 'PHYSICAL_EXIT_RECORDED',
         payload: { workspace: 'security', effectiveAuthority: input.effectiveAuthority,
           ...guardPhysicalExitReasonEvidence(input.reasonDetail),
@@ -423,7 +444,7 @@ export class PhysicalGateExitService {
           authorizationIntegrityHash: authorization.integrityHash, correlationId: exitId }, actorId, at });
       await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
-        return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: { smsIntent: true } });
+        return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: exitDeliverySelect });
       });
       if ('expired' in result) throw new PhysicalGateExitConflictError('The exit authorization expired before physical exit.');
       return result;

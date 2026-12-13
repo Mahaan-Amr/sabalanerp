@@ -9,7 +9,8 @@ import { normalizeDigits } from "@/lib/numberFormat";
 
 type CurrentExitAuthorization = { id: string; dispatchNumber: string };
 
-type Waybill = { id: string; number: string; issuedAt: string; voidedAt: string | null; driverName: string };
+type Waybill = { id: string; number: string; issuedAt: string; voidedAt: string | null; driverName: string;
+  pickup?: boolean; deliveryReceiptsEffectiveAt?: string | null };
 const displayTime = (time: string) => new Intl.DateTimeFormat("fa-IR", {
   timeZone: "Asia/Tehran", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
 }).format(new Date(time));
@@ -42,9 +43,18 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
       .catch(() => { if (!controller.signal.aborted) setCurrent([]); });
     return () => controller.abort();
   }, [api, finalized, loadingPath]);
-  const occurredAt = new Date(`${time}:${(seconds || "0").padStart(2, "0")}+03:30`);
+  const [wholeSeconds, fraction] = seconds.split(".");
+  const timestampSeconds = `${wholeSeconds.padStart(2, "0")}.${(fraction ?? "").padEnd(3, "0")}`;
+  const occurredAt = new Date(`${time}:${timestampSeconds}+03:30`);
   const options = time ? waybills.filter(waybill =>
     occurredAt.getTime() >= Date.parse(waybill.issuedAt) && (!waybill.voidedAt || occurredAt.getTime() < Date.parse(waybill.voidedAt))) : [];
+
+  const selectedWaybill = options.find(waybill => waybill.id === waybillId);
+  const effectiveAt = waybills[0]?.deliveryReceiptsEffectiveAt;
+  const cutoff = effectiveAt ? Date.parse(effectiveAt) : Infinity;
+  const buyerLinksRetired = Date.now() >= cutoff;
+  const sendDeliveryCode = !selectedWaybill?.pickup && occurredAt.getTime() >= cutoff;
+  const canNotify = !buyerLinksRetired || Boolean(selectedWaybill && (selectedWaybill.pickup || sendDeliveryCode));
 
   async function begin() {
     setOpen(true);
@@ -67,12 +77,12 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
   }
 
   async function submit() {
-    if (requestInProgress.current || !options.some(waybill => waybill.id === waybillId)) return;
+    if (requestInProgress.current || !selectedWaybill) return;
     requestInProgress.current = true;
     setSaving(true);
     setError("");
     try {
-      await api.post(path, { waybillId, occurredAt: occurredAt.toISOString(), explanation, notifyBuyer });
+      await api.post(path, { waybillId, occurredAt: occurredAt.toISOString(), explanation, notifyBuyer: canNotify && notifyBuyer });
       setOpen(false);
       onRecorded();
     } catch (error) {
@@ -127,10 +137,10 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
           {pending ? <ErpLoading /> : waybills.length ? <>
             <ErpPersianDateField label="تاریخ و ساعت واقعی خروج (تهران)" valueFormat="local-datetime" value={time} required
               disableFutureDates onChange={value => { setTime(value); setWaybillId(""); }} />
-            {time && <ErpField label="ثانیه (اختیاری)">
-              <ErpInput inputMode="numeric" value={seconds} onChange={(event) => {
-                const next = normalizeDigits(event.target.value);
-                if (/^\d{0,2}$/.test(next) && Number(next) < 60) { setSeconds(next); setWaybillId(""); }
+            {time && <ErpField label="ثانیه (اختیاری)" hint="می‌توانید تا سه رقم اعشار وارد کنید.">
+              <ErpInput inputMode="decimal" value={seconds} onChange={(event) => {
+                const next = normalizeDigits(event.target.value).replace("٫", ".");
+                if (/^(?:\d{0,2}|\d{1,2}\.\d{0,3})$/.test(next) && Number(next) < 60) { setSeconds(next); setWaybillId(""); }
               }} />
             </ErpField>}
             {time && (options.length ? <ErpField label="بارنامهٔ معتبر در زمان خروج" required>
@@ -144,8 +154,9 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
             <ErpField label="توضیح (اختیاری)">
               <ErpTextarea rows={2} maxLength={2000} value={explanation} onChange={event => setExplanation(event.target.value)} />
             </ErpField>
-            <ErpCheckbox label="ارسال پیامک تأیید دریافت به خریدار" checked={notifyBuyer}
-              onChange={event => setNotifyBuyer(event.target.checked)} />
+            {canNotify && <ErpCheckbox label={sendDeliveryCode ? "ارسال کد تحویل به خریدار"
+              : buyerLinksRetired ? "ارسال پیامک خروج به خریدار" : "ارسال پیامک تأیید دریافت به خریدار"}
+              checked={notifyBuyer} onChange={event => setNotifyBuyer(event.target.checked)} />}
           </> : !error && <ErpInlineState kind="stale" title="بارنامه‌ای برای ثبت خروج انجام‌شده پیدا نشد." />}
         </div>
       </ErpGlassDropdowns>

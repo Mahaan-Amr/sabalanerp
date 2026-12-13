@@ -125,6 +125,7 @@ class SmsService {
   private dispatchExitTemplateId: number;
   private dispatchExitManualRetryTemplateId: number;
   private salesInvoiceBuyerTemplateId: number;
+  private dispatchDeliveryReceiptTemplateId: number;
   private environment: string;
   private requestTimeoutMs: number;
   private dnsServers: string[];
@@ -164,6 +165,7 @@ class SmsService {
       10
     );
     this.salesInvoiceBuyerTemplateId = Number(process.env.SMS_IR_SALES_INVOICE_BUYER_TEMPLATE_ID || '0');
+    this.dispatchDeliveryReceiptTemplateId = Number(process.env.SMS_IR_DISPATCH_DELIVERY_RECEIPT_TEMPLATE_ID || '0');
     this.environment = process.env.SMS_IR_ENVIRONMENT || 'sandbox';
     this.requestTimeoutMs = parseInt(process.env.SMS_IR_TIMEOUT_MS || '30000', 10);
     this.dnsServers = (process.env.SMS_IR_DNS_SERVERS || '')
@@ -524,6 +526,20 @@ class SmsService {
       this.dispatchExitTemplateId,
       buildDispatchExitTemplateParameters(params.dispatchNumber, params.vehiclePlate)
     );
+  }
+
+  async sendDispatchDeliveryReceipt(params: {
+    phoneNumber: string; reference: string; code: string; expiresAt: Date;
+  }): Promise<SmsSendResult> {
+    if (!/^\d{8}$/.test(params.code)) return { success: false, error: 'Invalid dispatch delivery code.' };
+    if (captureLocalDispatchSms({ ...params, kind: 'DELIVERY_RECEIPT' })) return { success: true };
+    if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
+    if (!Number.isSafeInteger(this.dispatchDeliveryReceiptTemplateId) || this.dispatchDeliveryReceiptTemplateId <= 0) {
+      return { success: false, error: 'Dispatch delivery receipt SMS template is not configured.' };
+    }
+    return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.dispatchDeliveryReceiptTemplateId, [
+      { name: 'CODE', value: params.code },
+    ]);
   }
 
   hasSalesInvoiceBuyerTemplate(): boolean {

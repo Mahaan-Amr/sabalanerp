@@ -76,7 +76,8 @@ export async function buildInventory() {
       const workspace = app === 'inquiry' ? 'inquiry' : route.startsWith('/dashboard')
         ? (responsibilities[segment] ? segment : 'core') : 'public';
       const prototype = route.includes('prototype');
-      routes.push({ app, route, kind, workspace, owner: `${workspace} acceptance owner (#335)`, roles: responsibilities[workspace],
+      const roles = route === '/dashboard/delivery-receipt-management' ? ['MANAGER', 'ADMIN'] : responsibilities[workspace];
+      routes.push({ app, route, kind, workspace, owner: `${workspace} acceptance owner (#335)`, roles,
         actions: ['navigate', 'permission/deep-link', 'primary workflow', 'keyboard/RTL/responsive'],
         status: prototype ? 'not-applicable' : 'blocked',
         reason: prototype ? 'Prototype route; not a production acceptance surface.' : 'Inventoried only; role-specific runtime acceptance not executed by #314.' });

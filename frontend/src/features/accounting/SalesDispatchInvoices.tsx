@@ -29,6 +29,7 @@ type Invoice = {
     decidedAt: string | null;
     discrepancy: string | null;
     linkExpiresAt: string;
+    linkRetired?: boolean;
     smsStatus: string;
   };
 };
@@ -349,7 +350,7 @@ export default function SalesDispatchInvoices({
               onClick={() => void file(invoice, true)}
             />
             {canManage && workspace === "accounting" && invoice.status === "ISSUED" && invoice.buyerConfirmation &&
-              !invoice.buyerConfirmation.decidedAt && Date.parse(invoice.buyerConfirmation.linkExpiresAt) > Date.now() && (
+              !invoice.buyerConfirmation.decidedAt && !invoice.buyerConfirmation.linkRetired && Date.parse(invoice.buyerConfirmation.linkExpiresAt) > Date.now() && (
                 <ErpButton label="ارسال دوبارهٔ کد خریدار" variant="outline" disabled={pending}
                   onClick={() => void run(async () => { await api.post(`${base}/${invoice.id}/buyer-code/resend`); })} />
               )}

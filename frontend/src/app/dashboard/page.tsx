@@ -9,6 +9,7 @@ import {
   FaChartLine,
   FaCheck,
   FaClock,
+  FaClipboardList,
   FaCog,
   FaDatabase,
   FaEdit,
@@ -306,6 +307,10 @@ export default function DashboardPage() {
         <h2 id="workspaces-title" className="text-lg font-black text-[var(--sds-text-primary)]">فضاهای کاری</h2>
         <WorkspaceSwitcher variant="grid" compact />
       </section>
+
+      {(currentUser?.role === 'MANAGER' || currentUser?.role === 'ADMIN') && (
+        <ErpButton href="/dashboard/delivery-receipt-management" label="پیگیری مدیریتی رسیدهای تحویل" icon={FaClipboardList} />
+      )}
 
       {currentUser?.role === 'ADMIN' && (
         <ErpNeumorphicActionGrid

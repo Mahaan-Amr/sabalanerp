@@ -2,6 +2,7 @@ import { DispatchCommercialPricingError } from '../services/dispatchCommercialPr
 import { listDispatchFinancialFollowups } from '../services/dispatchFinancialFollowup';
 import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispatchDuty, readSellerDispatchDuty, sellerDispatchLoadingContext, sellerDispatchLoadingParts, sellerDispatchSource } from '../services/sellerDispatchWork';
 import { readSellerDispatchInvoicePdf } from '../services/salesDispatchInvoice/sellerAccess';
+import { dispatchDeliveryReceiptsAreActive } from '../services/dispatchDeliveryReceipts';
 import { buyerInvoiceResendAvailableAt, resendBuyerInvoiceCodeByInvoice } from '../services/salesDispatchInvoice/buyerConfirmation';
 import { DispatchPickupVerificationError, processPickupVerification, requirePickupVerification } from '../services/dispatchPickupVerification';
 import smsService from '../services/smsService';
@@ -118,6 +119,8 @@ import { projectAccountingDispatchCandidateSummary, projectAccountingDispatchLin
 import { parseSepidarInvoices, presentSepidarInvoices, readSepidarLoadingTotal,
   sepidarInvoiceFields, sepidarInvoiceTotalsMatch } from '../services/sepidarDispatchInvoices';
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from '../services/partnerSales/accounting/capabilities';
+import { DispatchDeliveryRecoveryError, manageAccountingDeliveryCode } from '../services/dispatchDeliveryRecovery';
+import { parseDriverDistributionCursor, readDriverDistribution } from '../services/driverDistribution';
 import accountingLedgerRouter from './accountingLedger';
 import accountingPeriodEndRouter from './accountingPeriodEnd';
 import accountingSupplyChainRouter from './accountingSupplyChain';
@@ -543,14 +546,15 @@ router.get('/seller-loadings/:loadingId', protect, async (req: AuthRequest, res:
           buyerConfirmation: { select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, codeGeneration: true, lastRequestedAt: true,
             initialSmsIntent: { select: { status: true } } } } } });
       const confirmation = invoice?.buyerConfirmation;
-      return { loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
+      const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
+      return { buyerLinksRetired, loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
         invoice: invoice && (!allowed.partnerCaseId || invoice.partnerCustomerInvoice)
           ? { id: invoice.id, number: (invoice.partnerCustomerInvoice?.number ?? invoice.number).toString(),
             buyer: confirmation ? {
               status: confirmation.decidedAt ? (confirmation.discrepancy ? 'DISCREPANCY' : 'CONFIRMED')
-                : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
+                : buyerLinksRetired ? 'RETIRED' : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
               smsStatus: confirmation.initialSmsIntent.status,
-              resendAvailableAt: buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
+              resendAvailableAt: buyerLinksRetired ? null : buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
             } : null } : null,
         context: sellerDispatchLoadingContext(allowed),
         parts: sellerDispatchLoadingParts(allowed),
@@ -761,6 +765,36 @@ router.get('/dispatch-financial-followups', accountingDispatchView, async (req: 
   } catch (error) { return dispatchError(res, error); }
 });
 
+router.get('/driver-distribution', accountingDispatchView, async (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const before = parseDriverDistributionCursor(req.query.before);
+  if (req.query.before !== undefined && !before) return res.sendStatus(400);
+  try {
+    const data = await readDriverDistribution(prisma, { actorId: req.user!.id, before: before ?? undefined,
+      correlationId: randomUUID() });
+    return res.json({ data });
+  } catch (error) { return dispatchError(res, error); }
+});
+
+for (const action of ['detail', 'resend', 'correct-phone'] as const) {
+  const path = '/driver-distribution/:receiptId';
+  const handler = async (req: AuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const binding = { receiptId: req.params.receiptId, actorId: req.user!.id, correlationId: randomUUID() };
+    try {
+      const data = await manageAccountingDeliveryCode(prisma, action === 'correct-phone'
+        ? { ...binding, action, phoneNumber: req.body?.phoneNumber } : { ...binding, action });
+      return data ? res.json({ data }) : res.status(404).json({ error: 'رسید خروج یافت نشد.' });
+    } catch (error) {
+      if (error instanceof DispatchDeliveryRecoveryError) return res.status(error.status).json({ error: error.message });
+      console.error('Accounting delivery recovery failed', { errorName: error instanceof Error ? error.name : 'Unknown' });
+      return res.status(500).json({ error: 'پیگیری کد تحویل انجام نشد.' });
+    }
+  };
+  if (action === 'detail') router.get(path, accountingDispatchEdit, handler);
+  else router.post(`${path}/${action}`, accountingDispatchEdit, handler);
+}
+
 router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthRequest, res: Response) => {
   const loadingId = typeof req.query.loadingId === 'string' ? req.query.loadingId.trim() : undefined;
   if (req.query.loadingId !== undefined && !loadingId) return res.sendStatus(400);
@@ -866,15 +900,17 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId);
         if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId);
       }
+      const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
       const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, buyerConfirmation }) => [
         loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
           buyerConfirmation: buyerConfirmation ? {
             decidedAt: buyerConfirmation.decidedAt,
             hasDiscrepancy: Boolean(buyerConfirmation.discrepancy),
+            linkRetired: buyerLinksRetired,
             linkExpiresAt: buyerConfirmation.linkExpiresAt,
             smsStatus: buyerConfirmation.initialSmsIntent.status,
           } : null,
-          buyerLinkMissingAfterExit: !buyerConfirmation && exitedLoadingIds.has(loadingId) && !pendingExitLoadingIds.has(loadingId),
+          buyerLinkMissingAfterExit: !buyerLinksRetired && !buyerConfirmation && exitedLoadingIds.has(loadingId) && !pendingExitLoadingIds.has(loadingId),
         }) },
       ]));
       const invoiceActivity = await tx.salesDispatchInvoice.groupBy({

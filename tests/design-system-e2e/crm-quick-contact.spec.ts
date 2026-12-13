@@ -57,7 +57,9 @@ test('an occupied phone warns the operator and preserves the intake fields for c
   await phone.fill('09123456789');
   await dialog.getByRole('button', { name: 'ثبت مخاطب', exact: true }).click();
 
-  await expect(dialog.getByRole('status')).toContainText('این شماره تلفن قبلاً ثبت شده است');
+  await expect(dialog.getByRole('alert')).toContainText('این شماره تلفن قبلاً ثبت شده است');
+  await expect(phone).toHaveAttribute('aria-invalid', 'true');
+  await expect(phone).toHaveAccessibleDescription('این شماره تلفن قبلاً ثبت شده است.');
   await expect(dialog.getByRole('button', { name: /^پیگیری / })).toHaveCount(0);
   await expect(dialog.getByRole('textbox', { name: 'نام', exact: true })).toHaveValue('سارا آزمون');
   await expect(phone).toHaveValue('09123456789');

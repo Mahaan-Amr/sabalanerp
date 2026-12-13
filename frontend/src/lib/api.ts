@@ -900,6 +900,11 @@ export const createCrmAPI = (api: RequestClient) => ({
   
   getCustomer: (id: string, signal?: AbortSignal) => api.get(`/crm/customers/${id}`, { signal }),
 
+  createProspectiveContact: (payload: { name: string; phone: string }) =>
+    api.post<{ success: true; data: { id: string; name: string; phone: string; relationshipStage: 'IDENTIFIED' } }>(
+      '/crm/prospective-contacts', payload,
+    ),
+
   checkDuplicateCustomer: (payload: { nationalCode?: string | null; phoneNumbers?: Array<{ number?: string | null }> }) =>
     api.post('/crm/customers/duplicate-check', payload),
   
@@ -1020,7 +1025,8 @@ export const createCrmAPI = (api: RequestClient) => ({
     api.put(`/crm/potential-projects/${id}/reassign`, data),
 
   // Follow-up reports and next actions
-  getFollowUps: (params?: any) => api.get('/crm/follow-ups', { params }),
+  getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string }, signal?: AbortSignal) =>
+    api.get('/crm/follow-ups', { params, signal }),
   createFollowUp: (data: any) => api.post('/crm/follow-ups', data),
   getNextActions: (params?: any) => api.get('/crm/next-actions', { params }),
   completeNextAction: (id: string) => api.put(`/crm/next-actions/${id}/complete`),

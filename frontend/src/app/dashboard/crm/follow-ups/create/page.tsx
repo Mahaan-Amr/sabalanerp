@@ -20,10 +20,14 @@ import {
 
 const inputClass = 'min-h-12 w-full rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] px-4 py-3 text-sm text-[var(--sds-text-primary)] outline-none transition focus:border-[var(--sds-accent)] focus:bg-[var(--sds-surface-raised)] focus:ring-2 focus:ring-[var(--sds-accent)]/15 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)] dark:focus:border-[var(--sds-border-strong)] dark:focus:bg-[var(--sds-surface-raised)]';
 const labelClass = 'block text-sm font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]';
+const followUpsHref = (id: string | null) => `/dashboard/crm/follow-ups${id ? `?customerId=${encodeURIComponent(id)}` : ''}`;
 
 export default function CreateFollowUpPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const contactId = searchParams.get('customerId');
+  const projectId = searchParams.get('projectId');
+  const contactHistoryId = projectId ? null : contactId;
   const presentationScope = useErpPresentationScope();
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,8 +36,8 @@ export default function CreateFollowUpPage() {
   const [submissionUncertain,setSubmissionUncertain]=useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<ReturnType<typeof parseFollowUpDraft>>({
-    customerId: searchParams.get('customerId') || '',
-    potentialProjectId: searchParams.get('projectId') || '',
+    customerId: contactId || '',
+    potentialProjectId: projectId || '',
     communicationType: CRM_COMMUNICATION_TYPES[0],
     workType: CRM_WORK_TYPES[0],
     happenedAt: persianNowDateTime(),
@@ -50,7 +54,7 @@ export default function CreateFollowUpPage() {
   const initialDraft=useRef(JSON.stringify(form));
   const draftEmpty=JSON.stringify(form)===initialDraft.current;
   const draftRecovery=useModelDraftRecovery({workflow:'crm-follow-up-create',route:'/dashboard/crm/follow-ups/create',
-    baseVersion:'new',record:JSON.stringify([searchParams.get('customerId')||'',searchParams.get('projectId')||'']),
+    baseVersion:'new',record:JSON.stringify([contactId||'',projectId||'']),
     model:form,empty:draftEmpty,active:true,busy:saving,submissionUncertain,parse:parseFollowUpDraft,restore:setForm});
   useEffect(() => {
     loadOptions();
@@ -63,6 +67,7 @@ export default function CreateFollowUpPage() {
       const response = await crmAPI.getPotentialProjects({ limit: 100 });
       if (response.data.success) setProjects(response.data.data);
     } catch (err: any) {
+      if (contactHistoryId && err.response?.status === 403) return;
       setOptionsError(err.response?.data?.error || 'بارگذاری گزینه‌های فرم ناموفق بود.');
     } finally {
       setLoading(false);
@@ -96,8 +101,9 @@ export default function CreateFollowUpPage() {
         } : null,
       });
       if (response.data.success) {
-        const projectId = response.data.data?.potentialProjectId;
-        router.push(projectId ? `/dashboard/crm/potential-projects/${projectId}` : '/dashboard/crm/follow-ups');
+        const savedProjectId = response.data.data?.potentialProjectId;
+        if (contactHistoryId) router.push(followUpsHref(form.customerId));
+        else router.push(savedProjectId ? `/dashboard/crm/potential-projects/${savedProjectId}` : followUpsHref(null));
       }
     } catch (err: any) {
       if(!err?.response||err.response.status>=500)setSubmissionUncertain(true);
@@ -117,7 +123,7 @@ export default function CreateFollowUpPage() {
       title="ثبت گزارش پیگیری"
       eyebrow="ارتباط با مشتری"
       description="گزارش اتفاق فعلی و اقدام بعدی لازم برای ادامه پیگیری."
-      backHref="/dashboard/crm/follow-ups"
+      backHref={followUpsHref(contactHistoryId)}
       actions={presentationScope === 'workspace' ? [] : [{ label: saving ? 'در حال ذخیره...' : 'ذخیره', icon: FaSave, tone: 'primary', variant: 'solid', disabled: saving||submissionUncertain, onClick: () => document.getElementById('followup-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }]}
     >
 
@@ -194,7 +200,7 @@ export default function CreateFollowUpPage() {
         </ErpSection>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <ErpButton label="انصراف" href="/dashboard/crm/follow-ups" variant="ghost" disabled={saving} />
+          <ErpButton label="انصراف" href={followUpsHref(contactHistoryId)} variant="ghost" disabled={saving} />
           <ErpButton label={saving ? 'در حال ذخیره...' : 'ذخیره گزارش'} icon={FaSave} tone="primary" variant="solid" disabled={saving||submissionUncertain} onClick={() => document.getElementById('followup-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))} />
         </div>
       </form>

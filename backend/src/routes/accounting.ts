@@ -2,6 +2,7 @@ import { DispatchCommercialPricingError } from '../services/dispatchCommercialPr
 import { listDispatchFinancialFollowups } from '../services/dispatchFinancialFollowup';
 import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispatchDuty, readSellerDispatchDuty, sellerDispatchLoadingContext, sellerDispatchLoadingParts, sellerDispatchSource } from '../services/sellerDispatchWork';
 import { readSellerDispatchInvoicePdf } from '../services/salesDispatchInvoice/sellerAccess';
+import { dispatchDeliveryReceiptsAreActive } from '../services/dispatchDeliveryReceipts';
 import { buyerInvoiceResendAvailableAt, resendBuyerInvoiceCodeByInvoice } from '../services/salesDispatchInvoice/buyerConfirmation';
 import { DispatchPickupVerificationError, processPickupVerification, requirePickupVerification } from '../services/dispatchPickupVerification';
 import smsService from '../services/smsService';
@@ -545,12 +546,13 @@ router.get('/seller-loadings/:loadingId', protect, async (req: AuthRequest, res:
           buyerConfirmation: { select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, codeGeneration: true, lastRequestedAt: true,
             initialSmsIntent: { select: { status: true } } } } } });
       const confirmation = invoice?.buyerConfirmation;
-      return { loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
+      const buyerLinksRetired = dispatchDeliveryReceiptsAreActive();
+      return { buyerLinksRetired, loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
         invoice: invoice && (!allowed.partnerCaseId || invoice.partnerCustomerInvoice)
           ? { id: invoice.id, number: (invoice.partnerCustomerInvoice?.number ?? invoice.number).toString(),
             buyer: confirmation ? {
               status: confirmation.decidedAt ? (confirmation.discrepancy ? 'DISCREPANCY' : 'CONFIRMED')
-                : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
+                : buyerLinksRetired ? 'RETIRED' : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
               smsStatus: confirmation.initialSmsIntent.status,
               resendAvailableAt: buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
             } : null } : null,
@@ -898,15 +900,17 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId);
         if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId);
       }
+      const buyerLinksRetired = dispatchDeliveryReceiptsAreActive();
       const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, buyerConfirmation }) => [
         loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
           buyerConfirmation: buyerConfirmation ? {
             decidedAt: buyerConfirmation.decidedAt,
             hasDiscrepancy: Boolean(buyerConfirmation.discrepancy),
+            linkRetired: buyerLinksRetired,
             linkExpiresAt: buyerConfirmation.linkExpiresAt,
             smsStatus: buyerConfirmation.initialSmsIntent.status,
           } : null,
-          buyerLinkMissingAfterExit: !buyerConfirmation && exitedLoadingIds.has(loadingId) && !pendingExitLoadingIds.has(loadingId),
+          buyerLinkMissingAfterExit: !buyerLinksRetired && !buyerConfirmation && exitedLoadingIds.has(loadingId) && !pendingExitLoadingIds.has(loadingId),
         }) },
       ]));
       const invoiceActivity = await tx.salesDispatchInvoice.groupBy({

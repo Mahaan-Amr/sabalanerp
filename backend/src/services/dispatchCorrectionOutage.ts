@@ -2,6 +2,8 @@ import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection'
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
 import { exactQuantityText } from './exactQuantity';
 import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
+import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsAreActive,
+  isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
 import { freezeSalesInvoiceCorrection } from './salesDispatchInvoice/correction';
@@ -620,14 +622,21 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
       actorId: input.actorId, payload: { manualOutageExitId: record.id, paperNumber: record.paperNumber, waybillId: waybill.id } });
     const registered = await tx.manualOutageExit.update({ where: { id: record.id }, data: { status: 'REGISTERED',
       recordedAt: at, recordedBy: input.actorId, snapshot: json(snapshot), integrityHash } });
-    const intent = await tx.dispatchBuyerSmsIntent.create({ data: { manualOutageExitId: record.id, idempotencyKey: `BUYER_OUTAGE_EXIT:${record.id}`,
-      phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate, payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate }),
-      status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+    const driverSource = revision.queueTurn.driverSource;
+    if (isDispatchDeliveryReceiptEligible(driverSource, record.actualOccurredAt)) {
+      await createDispatchDeliveryReceipt(tx, { manualOutageExitId: record.id, confirmationPhone: phoneNumber,
+        now: at, sendCode: false });
+    } else if (!dispatchDeliveryReceiptsAreActive(at) || isDispatchDeliveryReceiptExempt(driverSource)) {
+      const intent = await tx.dispatchBuyerSmsIntent.create({ data: { manualOutageExitId: record.id,
+        idempotencyKey: `BUYER_OUTAGE_EXIT:${record.id}`, phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate,
+        payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate }),
+        status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+      await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: intent.id, phoneNumber, at });
+      if (!phoneNumber) await tx.dispatchEvidenceException.create({ data: { exceptionType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION',
+        aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id, createdBy: input.actorId,
+        detail: json({ paperNumber: record.paperNumber, reason: 'No confirmed buyer notification phone was snapshotted.' }) } });
+    }
     await registerDispatchFinancialFollowup(tx, revision.id, revision.loadingId, at);
-    await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: intent.id, phoneNumber, at });
-    if (!phoneNumber) await tx.dispatchEvidenceException.create({ data: { exceptionType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION',
-      aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id, createdBy: input.actorId,
-      detail: json({ paperNumber: record.paperNumber, reason: 'No confirmed buyer notification phone was snapshotted.' }) } });
     await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
       .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
     await appendAudit(tx, { aggregateType: 'MANUAL_OUTAGE_EXIT', aggregateId: record.id, eventType: 'MANUAL_OUTAGE_EXIT_REGISTERED',

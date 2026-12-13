@@ -17,9 +17,17 @@ export function dispatchDeliveryReceiptsEffectiveAt() {
   return Number.isNaN(instant.getTime()) ? null : instant;
 }
 
-export function isDispatchDeliveryReceiptEligible(driverSource: GuardDriverSource, actualOccurredAt: Date) {
+export function dispatchDeliveryReceiptsAreActive(at = new Date()) {
   const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
-  return Boolean(effectiveAt && actualOccurredAt >= effectiveAt && (driverSource === 'INTERNAL' || driverSource === 'EXTERNAL'));
+  return effectiveAt !== null && at >= effectiveAt;
+}
+
+export function isDispatchDeliveryReceiptExempt(driverSource: GuardDriverSource) {
+  return driverSource === 'PERSONAL_PICKUP' || driverSource === 'CUSTOMER_PICKUP';
+}
+
+export function isDispatchDeliveryReceiptEligible(driverSource: GuardDriverSource, actualOccurredAt: Date) {
+  return (driverSource === 'INTERNAL' || driverSource === 'EXTERNAL') && dispatchDeliveryReceiptsAreActive(actualOccurredAt);
 }
 
 const fingerprint = (secret: string, purpose: string, value: string) => createHmac('sha256', secret)

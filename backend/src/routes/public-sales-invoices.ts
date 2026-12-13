@@ -3,11 +3,16 @@ import {
   decideBuyerInvoice, getBuyerInvoiceConfirmation, readBuyerInvoicePdf, readBuyerInvoicePresentation,
   resendBuyerInvoiceCode, verifyBuyerInvoiceCode,
 } from '../services/salesDispatchInvoice/buyerConfirmation';
+import { dispatchDeliveryReceiptsAreActive } from '../services/dispatchDeliveryReceipts';
 
 const router = express.Router();
 const invoiceRoute = '/sales-invoices/confirm/:token';
 const handle = (run: RequestHandler): RequestHandler => async (req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' });
+  if (dispatchDeliveryReceiptsAreActive()) {
+    res.status(404).json({ error: 'لینک تأیید فاکتور در دسترس نیست.' });
+    return;
+  }
   if (typeof req.params.token !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(req.params.token)) {
     res.status(404).json({ error: 'لینک تأیید فاکتور معتبر نیست.' });
     return;

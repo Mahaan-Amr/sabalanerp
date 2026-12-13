@@ -1,9 +1,10 @@
 import { startBackgroundJob } from './backgroundJobLifecycle';
-import { DispatchBuyerSmsStatus, PrismaClient } from '@prisma/client';
+import { DispatchBuyerSmsStatus, GuardDriverSource, PrismaClient } from '@prisma/client';
 import smsService from './smsService';
 import { PhysicalGateExitService } from './physicalGateExit';
 import { getRecoveryRuntimeState } from './recoveryRuntime';
 import { sendBuyerInvoiceConfirmation } from './salesDispatchInvoice/buyerConfirmation';
+import { dispatchDeliveryReceiptsAreActive } from './dispatchDeliveryReceipts';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 
 const POLL_INTERVAL_MS = 15_000;
@@ -27,8 +28,14 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
         } } });
     });
   }
+  const buyerLinksRetired = dispatchDeliveryReceiptsAreActive(now);
+  const exemptTurn = { driverSource: { in: [GuardDriverSource.PERSONAL_PICKUP, GuardDriverSource.CUSTOMER_PICKUP] } };
   const ready = await prisma.dispatchBuyerSmsIntent.findMany({ where: { status: { in: [DispatchBuyerSmsStatus.PENDING, DispatchBuyerSmsStatus.RETRY] },
-    availableAt: { lte: now }, OR: [{ phoneNumber: { not: null } },
+    availableAt: { lte: now },
+    ...(buyerLinksRetired ? { AND: { invoiceConfirmation: null, OR: [
+      { physicalExit: { queueTurn: exemptTurn } }, { manualOutageExit: { queueTurn: exemptTurn } },
+    ] } } : {}),
+    OR: [{ phoneNumber: { not: null } },
       { invoiceConfirmation: { is: { codeExpiresAt: { gt: now }, decidedAt: null, invoice: { voidedAt: null } } } }] }, orderBy: [{ availableAt: 'asc' }, { createdAt: 'asc' }], take: 50 });
   const service = new PhysicalGateExitService(prisma, { now: () => now, sendBuyerSms: async (message) => {
     const confirmation = await prisma.salesInvoiceBuyerConfirmation.findUnique({
@@ -37,6 +44,9 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
         partnerCustomerInvoice: { select: { number: true } } } },
         initialSmsIntent: { select: { physicalExit: { select: { method: true } } } } },
     });
+    if (!buyerLinksRetired && dispatchDeliveryReceiptsAreActive()) {
+      return { outcome: 'FAILED', retryable: true, detail: 'Dispatch delivery workflow changed before provider submission.' };
+    }
     const historical = confirmation?.initialSmsIntent.physicalExit?.method === MANAGER_RECORDED_PAST_EXIT_SOURCE;
     if (historical && (confirmation.decidedAt || confirmation.codeExpiresAt <= now)) {
       return { outcome: 'FAILED', retryable: false, detail: 'The buyer confirmation is no longer active.' };

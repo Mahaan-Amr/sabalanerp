@@ -19,7 +19,8 @@ import { shipmentSourceForAllocationLine } from './allocationSource';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { readPartnerShipmentQuantityProjection } from './partnerSales/fulfillment/quantityStore';
 import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
-import { createDispatchDeliveryReceipt, isDispatchDeliveryReceiptEligible } from './dispatchDeliveryReceipts';
+import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsAreActive, dispatchDeliveryReceiptsEffectiveAt,
+  isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 
 const exitDeliverySelect = { smsIntent: true, deliveryReceipt: { select: {
   id: true, codeDeliveries: { select: { status: true }, orderBy: { generation: 'desc' }, take: 1 },
@@ -91,11 +92,14 @@ export class PhysicalGateExitService {
         loading: { status: { in: ['FINALIZED', 'CANCELLED'] } },
       } } },
       select: { id: true, number: true, issuedAt: true, voidedAt: true, candidate: { select: {
-        allocationRevision: { select: { snapshot: true, queueTurnId: true } },
+        allocationRevision: { select: { snapshot: true, queueTurn: { select: { driverSource: true } } } },
       } } },
       orderBy: [{ issuedAt: 'desc' }, { id: 'asc' }],
     });
+    const effectiveAt = dispatchDeliveryReceiptsEffectiveAt();
     return records.map(({ candidate, number, ...record }) => ({ ...record, number: String(number),
+      deliveryReceiptsEffectiveAt: effectiveAt?.toISOString() ?? null,
+      pickup: isDispatchDeliveryReceiptExempt(candidate.allocationRevision.queueTurn.driverSource),
       driverName: projectAccountingDispatchCandidateSummary(candidate.allocationRevision.snapshot).driverName }));
   }
 
@@ -270,17 +274,23 @@ export class PhysicalGateExitService {
       await appendAudit(tx, { aggregateType: 'GUARD_PHYSICAL_EXIT', aggregateId: exitId, eventType: method,
         payload: { ...snapshot, integrityHash: exit.integrityHash }, actorId: input.actorId, at });
       await registerDispatchFinancialFollowup(tx, revision.id, loading.id, input.occurredAt);
-      if (input.notifyBuyer) {
-        const phoneNumber = String(asRecord(asRecord(revision.snapshot).notification).confirmationPhone || '').trim() || null;
+      const phoneNumber = String(asRecord(asRecord(revision.snapshot).notification).confirmationPhone || '').trim() || null;
+      const buyerLinksRetired = dispatchDeliveryReceiptsAreActive(at);
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, input.occurredAt)) {
+        await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber,
+          now: at, sendCode: input.notifyBuyer });
+      } else if (input.notifyBuyer && (!buyerLinksRetired || isDispatchDeliveryReceiptExempt(turn.driverSource))) {
         const vehiclePlate = turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate;
         const intent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId,
           idempotencyKey: `BUYER_EXIT:${exitId}`, phoneNumber, dispatchNumber: String(waybill.number), vehiclePlate,
           payload: { dispatchNumber: String(waybill.number), vehiclePlate }, status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
-        const confirmation = invoiceId && await registerBuyerConfirmationAtExit(tx, {
-          invoiceId, smsIntentId: intent.id, phoneNumber, at, pastExitAt: input.occurredAt,
-        });
-        if (!confirmation) await tx.dispatchBuyerSmsIntent.update({ where: { id: intent.id },
-          data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
+        if (!buyerLinksRetired) {
+          const confirmation = invoiceId && await registerBuyerConfirmationAtExit(tx, {
+            invoiceId, smsIntentId: intent.id, phoneNumber, at, pastExitAt: input.occurredAt,
+          });
+          if (!confirmation) await tx.dispatchBuyerSmsIntent.update({ where: { id: intent.id },
+            data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
+        }
       }
       return exit;
     });

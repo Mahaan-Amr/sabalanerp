@@ -1,7 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { loginAsAdmin } from './support/design-system';
 
-test('a cancelled loading shows its canonical driver and offers managerial past-exit registration', async ({ page }) => {
+for (const scenario of [
+  { title: 'offers managerial past-exit registration before delivery receipts activate', effectiveAt: null, notifyBuyer: false },
+  { title: 'lets the manager opt in to a delivery code for an eligible past exit', effectiveAt: '2026-12-09T05:30:07Z', notifyBuyer: true },
+]) test(`a cancelled loading shows its canonical driver and ${scenario.title}`, async ({ page }) => {
   await loginAsAdmin(page);
   await page.clock.setFixedTime(new Date('2026-12-09T06:00:00Z'));
   const loading = {
@@ -19,7 +22,8 @@ test('a cancelled loading shows its canonical driver and offers managerial past-
   const pastExitRoute = `**/api/logistics/loadings/${loading.id}/past-exit`;
   await page.route(pastExitRoute, route => route.fulfill({
     json: route.request().method() === 'POST' ? { success: true, data: { id: 'managerial-exit' } } : { success: true, data: [
-      { id: 'original-waybill', number: '144', issuedAt: '2026-12-08T13:29:40Z', voidedAt: '2026-12-09T05:55:12Z', driverName: 'شهرام قاسمی' },
+      { id: 'original-waybill', number: '144', issuedAt: '2026-12-08T13:29:40Z', voidedAt: '2026-12-09T05:55:12Z', driverName: 'شهرام قاسمی',
+        pickup: false, deliveryReceiptsEffectiveAt: scenario.effectiveAt },
     ] },
   }));
   await page.goto('/dashboard/logistics/loadings');
@@ -30,7 +34,9 @@ test('a cancelled loading shows its canonical driver and offers managerial past-
 
   const dialog = page.getByRole('dialog', { name: 'ثبت خروج انجام‌شده' });
   await expect(dialog.getByText('تاریخ و ساعت واقعی خروج (تهران)')).toBeVisible();
-  await expect(dialog.getByRole('checkbox', { name: 'ارسال پیامک تأیید دریافت به خریدار' })).not.toBeChecked();
+  if (!scenario.effectiveAt) {
+    await expect(dialog.getByRole('checkbox', { name: 'ارسال پیامک تأیید دریافت به خریدار' })).not.toBeChecked();
+  }
   const explanation = dialog.getByRole('textbox', { name: 'توضیح (اختیاری)' });
   await expect(explanation).toBeVisible();
   await expect(explanation).not.toHaveAttribute('required', /.*/);
@@ -46,10 +52,15 @@ test('a cancelled loading shows its canonical driver and offers managerial past-
   await dialog.getByRole('textbox', { name: 'ثانیه (اختیاری)' }).fill('۰۷');
   await dialog.getByRole('combobox', { name: 'بارنامهٔ معتبر در زمان خروج' }).click();
   await page.getByRole('option', { name: /144.*شهرام قاسمی/ }).click();
+  if (scenario.effectiveAt) {
+    const deliveryCode = dialog.getByRole('checkbox', { name: 'ارسال کد تحویل به خریدار' });
+    await expect(deliveryCode).not.toBeChecked();
+    await deliveryCode.check();
+  }
   const submitted = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/past-exit'));
   await dialog.getByRole('button', { name: 'ثبت خروج', exact: true }).click();
   expect((await submitted).postDataJSON()).toEqual({
-    waybillId: 'original-waybill', occurredAt: '2026-12-09T05:30:07.000Z', explanation: '', notifyBuyer: false,
+    waybillId: 'original-waybill', occurredAt: '2026-12-09T05:30:07.000Z', explanation: '', notifyBuyer: scenario.notifyBuyer,
   });
   await expect(page.getByText('خروج ثبت شد.', { exact: true })).toBeVisible();
 });

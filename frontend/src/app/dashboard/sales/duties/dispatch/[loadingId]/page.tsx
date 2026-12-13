@@ -12,9 +12,10 @@ import api from '@/lib/api';
 type DispatchTask = {
   loadingNumber: string;
   canAct: boolean;
+  buyerLinksRetired?: boolean;
   contractId: string;
   context: { title: string; customerName: string | null; projectName: string | null; projectAddress: string | null; contractNumbers: string[] };
-  invoice: { id: string; number: string; buyer?: { status: 'PENDING' | 'CONFIRMED' | 'DISCREPANCY' | 'EXPIRED'; smsStatus: string;
+  invoice: { id: string; number: string; buyer?: { status: 'PENDING' | 'CONFIRMED' | 'DISCREPANCY' | 'EXPIRED' | 'RETIRED'; smsStatus: string;
     resendAvailableAt: string | null } | null } | null;
   parts: Array<{ id: string; source: string; pickupVerified: boolean;
     driverName: string | null; plate: string | null; vehicleType: string | null;
@@ -27,7 +28,7 @@ const unitLabels: Record<string, string> = {
   count: 'عدد', piece: 'عدد', kg: 'کیلوگرم', ton: 'تن',
 };
 const digitsFa = (value: string) => value.replace(/[0-9]/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
-const buyerStatus = { PENDING: 'در انتظار تأیید', CONFIRMED: 'تأیید شده', DISCREPANCY: 'مغایرت ثبت شده', EXPIRED: 'مهلت لینک تمام شده' };
+const buyerStatus = { PENDING: 'در انتظار تأیید', CONFIRMED: 'تأیید شده', DISCREPANCY: 'مغایرت ثبت شده', EXPIRED: 'مهلت لینک تمام شده', RETIRED: 'لینک تأیید بسته شده است' };
 
 export default function SellerDispatchTaskPage() {
   const { loadingId } = useParams<{ loadingId: string }>();
@@ -124,7 +125,7 @@ export default function SellerDispatchTaskPage() {
     {!loading && !task && !success && !error && <ErpInlineState kind="empty" title="وظیفهٔ فعال برای این بارگیری در دسترس نیست." />}
     {invoice && invoiceUrl && (
       <ErpSection title={`فاکتور فروش ${digitsFa(invoice.number)}`}
-        description={invoice.buyer ? 'وضعیت تأیید خریدار' : 'لینک تأیید خریدار پس از ثبت خروج آماده می‌شود.'}>
+        description={invoice.buyer ? 'وضعیت تأیید خریدار' : task?.buyerLinksRetired ? undefined : 'لینک تأیید خریدار پس از ثبت خروج آماده می‌شود.'}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           {invoice.buyer && <ErpBadge tone={invoice.buyer.status === 'CONFIRMED' ? 'success' : 'neutral'}>
             {buyerStatus[invoice.buyer.status]}

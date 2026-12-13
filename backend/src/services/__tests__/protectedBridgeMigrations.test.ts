@@ -119,6 +119,18 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261202114000_project_return_invoice_serial_runtime_permission',
     '20261206100000_customer_cheque_runtime_admission',
     '20261207120000_configurable_seller_goals',
+    '20261209110000_manager_recorded_past_exit',
+    '20261210130000_sales_team_goals',
+    '20261213100000_dispatch_delivery_receipts',
+    '20261213101000_dispatch_delivery_codes',
+    '20261213102000_dispatch_delivery_code_recovery',
+    '20261213103000_dispatch_delivery_admission_fence',
+    '20261213104000_dispatch_delivery_receipt_activation',
+    '20261213105000_crm_prospective_contacts',
+    '20261213106000_crm_follow_up_media',
+    '20261213107000_crm_follow_up_reviews',
+    '20261213108000_crm_first_sale_profile',
+    '20261213109000_dispatch_and_team_goal_runtime_permissions',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
@@ -126,7 +138,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
   assert.deepEqual(release.slice(54).map(row => row.statements.length),
-    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23]);
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1]);
   assert.deepEqual(release[91].tables, [
     'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
   ]);

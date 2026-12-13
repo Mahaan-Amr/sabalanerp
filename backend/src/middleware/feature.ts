@@ -201,6 +201,80 @@ export const requireAnyFeatureAccess = (
 
 type FeaturePermissionClient = Pick<PrismaClient, 'featurePermission' | 'roleFeaturePermission' | 'workspacePermission' | 'roleWorkspacePermission'>;
 
+export const resolveAnyFeaturePermission = async (
+  permissionClient: FeaturePermissionClient,
+  user: NonNullable<FeatureRequest['user']>,
+  features: Feature[],
+  requiredPermission: FeaturePermission,
+  globallyEligibleRoles: readonly string[] = ['ADMIN'],
+): Promise<FeaturePermission | null> => {
+  for (const feature of features) {
+    const workspace = FEATURE_WORKSPACE_MAP[feature];
+
+    const userFeaturePermission = await permissionClient.featurePermission.findUnique({
+      where: {
+        userId_workspace_feature: {
+          userId: user.id,
+          workspace,
+          feature
+        }
+      }
+    });
+
+    if (isPermissionActiveAndNotExpired(userFeaturePermission) && userFeaturePermission!.permissionLevel === 'none') continue;
+    if (globallyEligibleRoles.includes(user.role)) return FEATURE_PERMISSIONS.ADMIN;
+
+    const roleFeaturePermission = await permissionClient.roleFeaturePermission.findUnique({
+      where: {
+        role_workspace_feature: {
+          role: user.role,
+          workspace,
+          feature
+        }
+      }
+    });
+
+    const userWorkspacePermission = await permissionClient.workspacePermission.findUnique({
+      where: {
+        userId_workspace: {
+          userId: user.id,
+          workspace
+        }
+      }
+    });
+
+    const roleWorkspacePermission = await permissionClient.roleWorkspacePermission.findUnique({
+      where: {
+        role_workspace: {
+          role: user.role,
+          workspace
+        }
+      }
+    });
+
+    let effectivePermission: FeaturePermission | null = null;
+
+    if (feature === FEATURES.CRM_PARTNER_CUSTOMER_TRANSFERS_MANAGE) {
+      effectivePermission = isPermissionActiveAndNotExpired(userFeaturePermission) ? userFeaturePermission!.permissionLevel as FeaturePermission
+        : isPermissionActiveAndNotExpired(roleFeaturePermission) ? roleFeaturePermission!.permissionLevel as FeaturePermission : null;
+    } else if (isPermissionActiveAndNotExpired(userFeaturePermission)) {
+      effectivePermission = userFeaturePermission!.permissionLevel as FeaturePermission;
+    } else if (isPermissionActiveAndNotExpired(userWorkspacePermission)) {
+      effectivePermission = userWorkspacePermission!.permissionLevel as FeaturePermission;
+    } else if (isPermissionActiveAndNotExpired(roleFeaturePermission)) {
+      effectivePermission = roleFeaturePermission!.permissionLevel as FeaturePermission;
+    } else if (isPermissionActiveAndNotExpired(roleWorkspacePermission)) {
+      effectivePermission = roleWorkspacePermission!.permissionLevel as FeaturePermission;
+    }
+
+    if (effectivePermission && hasRequiredPermissionLevel(effectivePermission, requiredPermission)) {
+      return effectivePermission;
+    }
+  }
+
+  return null;
+};
+
 export const requireAnyFeatureAccessWithClient = (
   permissionClient: FeaturePermissionClient,
   features: Feature[],
@@ -217,69 +291,10 @@ export const requireAnyFeatureAccessWithClient = (
       }
 
 
-      for (const feature of features) {
-        const workspace = FEATURE_WORKSPACE_MAP[feature];
-
-        const userFeaturePermission = await permissionClient.featurePermission.findUnique({
-          where: {
-            userId_workspace_feature: {
-              userId: req.user.id,
-              workspace,
-              feature
-            }
-          }
-        });
-
-        if (isPermissionActiveAndNotExpired(userFeaturePermission) && userFeaturePermission!.permissionLevel === 'none') continue;
-        if (globallyEligibleRoles.includes(req.user.role)) { req.featurePermission = FEATURE_PERMISSIONS.ADMIN; return next(); }
-
-        const roleFeaturePermission = await permissionClient.roleFeaturePermission.findUnique({
-          where: {
-            role_workspace_feature: {
-              role: req.user.role,
-              workspace,
-              feature
-            }
-          }
-        });
-
-        const userWorkspacePermission = await permissionClient.workspacePermission.findUnique({
-          where: {
-            userId_workspace: {
-              userId: req.user.id,
-              workspace
-            }
-          }
-        });
-
-        const roleWorkspacePermission = await permissionClient.roleWorkspacePermission.findUnique({
-          where: {
-            role_workspace: {
-              role: req.user.role,
-              workspace
-            }
-          }
-        });
-
-        let effectivePermission: FeaturePermission | null = null;
-
-        if (feature === FEATURES.CRM_PARTNER_CUSTOMER_TRANSFERS_MANAGE) {
-          effectivePermission = isPermissionActiveAndNotExpired(userFeaturePermission) ? userFeaturePermission!.permissionLevel as FeaturePermission
-            : isPermissionActiveAndNotExpired(roleFeaturePermission) ? roleFeaturePermission!.permissionLevel as FeaturePermission : null;
-        } else if (isPermissionActiveAndNotExpired(userFeaturePermission)) {
-          effectivePermission = userFeaturePermission!.permissionLevel as FeaturePermission;
-        } else if (isPermissionActiveAndNotExpired(userWorkspacePermission)) {
-          effectivePermission = userWorkspacePermission!.permissionLevel as FeaturePermission;
-        } else if (isPermissionActiveAndNotExpired(roleFeaturePermission)) {
-          effectivePermission = roleFeaturePermission!.permissionLevel as FeaturePermission;
-        } else if (isPermissionActiveAndNotExpired(roleWorkspacePermission)) {
-          effectivePermission = roleWorkspacePermission!.permissionLevel as FeaturePermission;
-        }
-
-        if (effectivePermission && hasRequiredPermissionLevel(effectivePermission, requiredPermission)) {
-          req.featurePermission = effectivePermission;
-          return next();
-        }
+      const permission = await resolveAnyFeaturePermission(permissionClient, req.user, features, requiredPermission, globallyEligibleRoles);
+      if (permission !== null) {
+        req.featurePermission = permission;
+        return next();
       }
 
       return res.status(403).json({

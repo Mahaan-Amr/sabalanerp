@@ -11,7 +11,7 @@ assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname) && url.port === '554
   'Existing local Docker database required');
 process.env.DATABASE_URL = url.toString();
 
-test('ordinary CRM prospective contact intake', async t => {
+test('ordinary CRM contact intake and follow-up access', async t => {
   const { default: router } = await import('../crm');
   const { disconnectDatabase } = await import('../../lib/prisma');
   const fixture = new PrismaClient({ datasources: { db: { url: url.toString() } } });
@@ -23,6 +23,7 @@ test('ordinary CRM prospective contact intake', async t => {
   assert.ok(address && typeof address === 'object');
   const actorId = randomUUID();
   const secondActorId = randomUUID();
+  let id: string | undefined;
 
   try {
     await fixture.user.createMany({ data: [actorId, secondActorId].map(id => ({
@@ -45,7 +46,6 @@ test('ordinary CRM prospective contact intake', async t => {
       headers: { ...headers, cookie: `${SESSION_COOKIE}=${sessionToken}` },
       body: JSON.stringify({ name, phone }),
     });
-    let id: string | undefined;
     await t.test('a seller can register a prospective contact with only a name and mobile', async () => {
       const created = await create(name, phone);
       assert.equal(created.status, 201);
@@ -81,12 +81,74 @@ test('ordinary CRM prospective contact intake', async t => {
       assert.equal(result.code, 'DUPLICATE_CUSTOMER');
       assert.deepEqual(result.data.matches, []);
     });
+    await t.test('a seller with create-only access receives a warning without a customer link', async () => {
+      await fixture.featurePermission.createMany({ data: [
+        { userId: secondActorId, workspace: 'crm', feature: 'crm_customers_view', permissionLevel: 'none' },
+        { userId: secondActorId, workspace: 'crm', feature: 'crm_customers_view_all', permissionLevel: 'none' },
+        { userId: secondActorId, workspace: 'sales', feature: 'sales_customers_view', permissionLevel: 'none' },
+      ] });
+      const { token: secondToken } = await createAuthoritativeSession(fixture, secondActorId, {});
+      const mobile = `09${String(randomInt(0, 1_000_000_000)).padStart(9, '0')}`;
+      assert.equal((await create('علی کریمی', mobile, secondToken)).status, 201);
+      const conflict = await create('علی کریمی', mobile, secondToken);
+      assert.equal(conflict.status, 409);
+      const result = await conflict.json() as { code: string; data: { matches: unknown[] } };
+      assert.equal(result.code, 'DUPLICATE_CUSTOMER');
+      assert.deepEqual(result.data.matches, []);
+    });
+    await t.test('general reports require contact authority and project history follows the assigned seller', async () => {
+      assert.ok(id);
+      const actorIds = [actorId, secondActorId];
+      await fixture.workspacePermission.createMany({ data: actorIds.map(userId => ({ userId, workspace: 'crm', permissionLevel: 'edit' })) });
+      await fixture.featurePermission.createMany({ data: actorIds.flatMap(userId => [
+        { userId, workspace: 'crm', feature: 'crm_follow_ups_view', permissionLevel: 'view' },
+        { userId, workspace: 'crm', feature: 'crm_follow_ups_create', permissionLevel: 'edit' },
+      ]) });
+      await fixture.featurePermission.create({ data: {
+        userId: secondActorId, workspace: 'crm', feature: 'crm_customers_assign_owner', permissionLevel: 'edit',
+      } });
+      const { token: secondToken } = await createAuthoritativeSession(fixture, secondActorId, {});
+      const secondHeaders = { ...headers, cookie: `${SESSION_COOKIE}=${secondToken}` };
+      const report = {
+        customerId: id, communicationType: 'تماس', workType: 'فروش', happenedAt: new Date().toISOString(),
+        summary: 'گفت‌وگو با مشتری', outcome: 'پاسخ داده شد', hasNextAction: false,
+      };
+      const postReport = (headers: Record<string, string>, potentialProjectId?: string) => fetch(`${base}/follow-ups`, {
+        method: 'POST', headers, body: JSON.stringify({ ...report, potentialProjectId }),
+      });
+      assert.equal((await postReport(secondHeaders)).status, 404);
+      assert.equal((await postReport(headers)).status, 201);
+      const project = await fixture.crmPotentialProject.create({ data: {
+        customerId: id, responsibleSellerId: actorId, title: 'پروژه آزمایشی', workType: 'فروش',
+      } });
+      const created = await postReport(headers, project.id);
+      assert.equal(created.status, 201);
+      const { data: projectReport } = await created.json() as { data: { id: string } };
+      await fixture.crmPotentialProject.update({ where: { id: project.id }, data: { responsibleSellerId: secondActorId } });
+
+      const list = async (headers: Record<string, string>) => {
+        const response = await fetch(`${base}/follow-ups?customerId=${id}`, { headers });
+        assert.equal(response.status, 200);
+        return (await response.json() as { data: Array<{ id: string }> }).data;
+      };
+      const previousSellerReports = await list(headers);
+      assert.equal(previousSellerReports.length, 1);
+      assert.notEqual(previousSellerReports[0].id, projectReport.id);
+      assert.deepEqual((await list(secondHeaders)).map(report => report.id), [projectReport.id]);
+    });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     try {
       const actorIds = [actorId, secondActorId];
-      await fixture.crmCustomer.deleteMany({ where: { ownerUserId: { in: actorIds } } });
-      await fixture.user.deleteMany({ where: { id: { in: actorIds } } });
+      await fixture.$transaction(async tx => {
+        if (id) {
+          await tx.crmTimelineEvent.deleteMany({ where: { customerId: id } });
+          await tx.crmFollowUpReport.deleteMany({ where: { customerId: id } });
+          await tx.crmPotentialProject.deleteMany({ where: { customerId: id } });
+        }
+        await tx.crmCustomer.deleteMany({ where: { ownerUserId: { in: actorIds } } });
+        await tx.user.deleteMany({ where: { id: { in: actorIds } } });
+      });
     } finally {
       await Promise.all([fixture.$disconnect(), disconnectDatabase()]);
     }

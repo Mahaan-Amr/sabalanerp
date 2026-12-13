@@ -13,7 +13,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { protect } from '../middleware/auth';
 import { assertOrdinaryCustomerCreator, ordinaryCustomerCreationGuard, PartnerCustomerRouteRequiredError } from '../middleware/ordinaryCustomerCreation';
 import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
-import { requireFeatureAccess, requireAnyFeatureAccess, FEATURE_PERMISSIONS, FEATURES, FEATURE_WORKSPACE_MAP,
+import { requireFeatureAccess, requireAnyFeatureAccess, resolveAnyFeaturePermission, FEATURE_PERMISSIONS, FEATURES, FEATURE_WORKSPACE_MAP,
   type Feature } from '../middleware/feature';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
 import { resolveEffectiveNarrowAuthority, resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
@@ -929,10 +929,13 @@ router.post('/partner/customer-transfers/:id/decision', protect, partnerCrmEndpo
     transferId: req.params.id, correlationId }));
 }));
 
-const customerDirectoryAccess = requireAnyFeatureAccess(
-  [FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL, FEATURES.SALES_CUSTOMERS_VIEW],
-  FEATURE_PERMISSIONS.VIEW,
-);
+const customerDirectoryFeatures = [FEATURES.CRM_CUSTOMERS_VIEW, FEATURES.CRM_CUSTOMERS_VIEW_ALL, FEATURES.SALES_CUSTOMERS_VIEW];
+const customerDirectoryAccess = requireAnyFeatureAccess(customerDirectoryFeatures, FEATURE_PERMISSIONS.VIEW);
+const ordinaryCustomerDirectoryReadScope = async (req: any): Promise<Prisma.CrmCustomerWhereInput | null> => {
+  const permission = await resolveAnyFeaturePermission(prisma, req.user, customerDirectoryFeatures, FEATURE_PERMISSIONS.VIEW);
+  if (permission === null) return null;
+  return { ...await buildCustomerScope(req, true), partnerOwnerProfileId: null };
+};
 const customerPageSize = (value: unknown, fallback: number, maximum: number) =>
   Math.max(1, Math.min(maximum, Number.parseInt(String(value), 10) || fallback));
 
@@ -1313,15 +1316,14 @@ router.post('/prospective-contacts', protect, ordinaryCustomerCreationGuard(pris
 
   try {
     const userId = req.user.id;
-    const visibleScope = await buildCustomerScope(req);
+    const visibleScope = await ordinaryCustomerDirectoryReadScope(req);
     const phoneNumbers = [{ number: phone }];
     const customer = await prisma.$transaction(async tx => {
       await assertOrdinaryCustomerCreator(tx, userId);
       await lockCustomerPhones(tx, phoneNumbers);
-      const duplicates = await findDuplicateCustomers({
-        phoneNumbers, scope: { partnerOwnerProfileId: null, activeCard: { isNot: null } },
-      }, tx);
+      const duplicates = await findDuplicateCustomers({ phoneNumbers }, tx);
       if (duplicates.length > 0) {
+        if (!visibleScope) throw new DuplicateCustomerError([]);
         const visibleIds = await visibleDuplicateIds(tx, visibleScope, duplicates);
         throw new DuplicateCustomerError(duplicates.filter(match => visibleIds.has(match.id)));
       }
@@ -1608,7 +1610,8 @@ router.post('/customers', protect, ordinaryCustomerCreationGuard(prisma), requir
           sendDuplicateCustomer(res, prismaError);
           return;
         }
-        const visibleIds = await visibleDuplicateIds(prisma, await buildCustomerScope(req), prospectiveMatches);
+        const scope = await ordinaryCustomerDirectoryReadScope(req);
+        const visibleIds = scope ? await visibleDuplicateIds(prisma, scope, prospectiveMatches) : new Set<string>();
         sendDuplicateCustomer(res, new DuplicateCustomerError(prismaError.matches.filter(match =>
           match.relationshipStage === null || visibleIds.has(match.id))));
         return;
@@ -2953,10 +2956,15 @@ router.get('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKSP
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 20, 1), 100);
     const skip = (page - 1) * limit;
     const canManage = await canManageCrmPipeline(req);
-    const where: any = { ...ordinaryCrmRelatedVisibility };
+    const where: Prisma.CrmFollowUpReportWhereInput = { ...ordinaryCrmRelatedVisibility };
     if (req.query.customerId) where.customerId = String(req.query.customerId);
     if (req.query.potentialProjectId) where.potentialProjectId = String(req.query.potentialProjectId);
-    if (!canManage && req.user?.role !== 'ADMIN') where.sellerId = req.user.id;
+    if (!canManage && req.user.role !== 'ADMIN') {
+      where.AND = [{ OR: [
+        { potentialProjectId: null, sellerId: req.user.id },
+        { potentialProject: { responsibleSellerId: req.user.id, partnerRevision: null } },
+      ] }];
+    }
 
     const [followUps, total] = await Promise.all([
       prisma.crmFollowUpReport.findMany({
@@ -3007,14 +3015,18 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
         return;
       }
     }
-    const customer = project ? { id: project.customerId } : await prisma.crmCustomer.findFirst({ where: {
-      id: req.body.customerId, partnerOwnerProfileId: null }, select: { id: true } });
-    if (!customer) {
-      res.status(404).json({ success: false, error: 'مخاطب/مشتری پیدا نشد.' });
-      return;
-    }
-
+    const contactScope = project || req.user.role === 'ADMIN' || await canManageCrmPipeline(req) ? {} : customerScopeForActor({
+      userId: req.user.id, role: req.user.role, canAssignOwner: false,
+    });
     const report = await prisma.$transaction(async (tx) => {
+      const customer = project ? { id: project.customerId } : await tx.crmCustomer.findFirst({
+        where: {
+          ...contactScope, id: String(req.body.customerId), partnerOwnerProfileId: null,
+          activeCard: { isNot: null },
+        },
+        select: { id: true },
+      });
+      if (!customer) return null;
       const created = await tx.crmFollowUpReport.create({
         data: {
           customerId: customer.id,
@@ -3061,6 +3073,10 @@ router.post('/follow-ups', protect, requireWorkspaceAccess(WORKSPACES.CRM, WORKS
       return created;
     });
 
+    if (!report) {
+      res.status(404).json({ success: false, error: 'مخاطب/مشتری پیدا نشد.' });
+      return;
+    }
     const fullReport = await prisma.crmFollowUpReport.findUnique({
       where: { id: report.id },
       include: followUpInclude

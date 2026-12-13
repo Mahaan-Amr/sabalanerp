@@ -872,7 +872,7 @@ export async function createContract(
         }, {
           findCustomer: id => tx.crmCustomer.findUnique({
             where: { id },
-            select: { id: true, firstName: true, lastName: true, companyName: true }
+            select: { id: true, firstName: true, lastName: true, companyName: true, relationshipStage: true, activityCategory: true }
           }),
           findProject: id => tx.projectAddress.findUnique({ where: { id }, select: { id: true, customerId: true } })
         });
@@ -1231,7 +1231,7 @@ export async function updateContract(
     }, {
       findCustomer: id => tx.crmCustomer.findUnique({
         where: { id },
-        select: { id: true, firstName: true, lastName: true, companyName: true }
+        select: { id: true, firstName: true, lastName: true, companyName: true, relationshipStage: true, activityCategory: true }
       }),
       findProject: id => tx.projectAddress.findUnique({ where: { id }, select: { id: true, customerId: true } })
     });

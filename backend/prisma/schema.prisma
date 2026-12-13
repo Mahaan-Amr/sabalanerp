@@ -2416,6 +2416,7 @@ model CrmCustomer {
   industry                 String?
   status                   String                          @default("Active")
   relationshipStage        CrmRelationshipStage?
+  relationshipStageVersion Int                             @default(0)
   isProspectiveContact     Boolean                         @default(false)
   primaryContactId         String?                         @unique
   address                  String?
@@ -2626,12 +2627,52 @@ model CrmFollowUpReport {
   potentialProject   CrmPotentialProject? @relation(fields: [potentialProjectId], references: [id], onDelete: SetNull)
   seller             User                 @relation("CrmFollowUpSeller", fields: [sellerId], references: [id], onDelete: Cascade)
   nextAction         CrmNextAction?
+  reviewState        CrmFollowUpReviewState?
+  corrections        CrmFollowUpCorrection[]
+  reviews            CrmFollowUpReview[]
 
   @@index([customerId])
   @@index([potentialProjectId])
   @@index([sellerId])
   @@index([happenedAt])
   @@map("crm_follow_up_reports")
+}
+
+model CrmFollowUpReviewState {
+  reportId  String              @id
+  revision  Int
+  pendingAt DateTime?
+  report    CrmFollowUpReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([pendingAt, reportId])
+  @@map("crm_follow_up_review_states")
+}
+
+model CrmFollowUpCorrection {
+  id        String              @id @default(cuid())
+  reportId  String
+  revision  Int
+  author    Json
+  text      String
+  createdAt DateTime            @default(now())
+  report    CrmFollowUpReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, revision])
+  @@map("crm_follow_up_corrections")
+}
+
+model CrmFollowUpReview {
+  id                    String               @id @default(cuid())
+  reportId              String
+  revision              Int
+  reviewer              Json
+  assessedStage         CrmRelationshipStage?
+  appliedToRelationship Boolean
+  createdAt             DateTime             @default(now())
+  report                CrmFollowUpReport     @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, revision])
+  @@map("crm_follow_up_reviews")
 }
 
 model CrmNextAction {

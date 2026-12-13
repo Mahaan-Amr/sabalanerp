@@ -912,7 +912,7 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCustomers: (params?: { page?: number; limit?: number; search?: string; status?: string; customerType?: string; trustCategory?: string; ownership?: string; isBlacklisted?: boolean; isLocked?: boolean; view?: 'directory' }, signal?: AbortSignal) =>
     api.get('/crm/customers', { params, signal }),
 
-  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' | 'first-sale' }, signal?: AbortSignal) =>
+  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' | 'first-sale' | 'follow-up' }, signal?: AbortSignal) =>
     api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', { params, signal }),
 
   getFirstSaleCustomer: (id: string, signal?: AbortSignal) =>
@@ -1051,8 +1051,14 @@ export const createCrmAPI = (api: RequestClient) => ({
     api.put(`/crm/potential-projects/${id}/reassign`, data),
 
   // Follow-up reports and next actions
-  getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string }, signal?: AbortSignal) =>
+  getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string; review?: 'pending' }, signal?: AbortSignal) =>
     api.get('/crm/follow-ups', { params, signal }),
+  getFollowUp: (id: string, signal?: AbortSignal) => api.get(`/crm/follow-ups/${encodeURIComponent(id)}`, { signal }),
+  reviewFollowUp: (id: string, input: { revision: number; assessedStage?: import('@/lib/crmPipeline').CrmPreSaleRelationshipStage;
+    applyToRelationship?: boolean; relationshipStageVersion?: number }) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(id)}/reviews`, input),
+  correctFollowUp: (id: string, input: { revision: number; text: string }) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(id)}/corrections`, input),
   createFollowUp: (data: any) => api.post('/crm/follow-ups', data),
   getNextActions: (params?: any) => api.get('/crm/next-actions', { params }),
   completeNextAction: (id: string) => api.put(`/crm/next-actions/${id}/complete`),

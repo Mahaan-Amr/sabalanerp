@@ -22,6 +22,9 @@ test('a contact can be registered from Follow-ups with a name and phone and rece
   await page.route('**/api/crm/customer-options**', route => route.fulfill({ json: {
     success: true, data: [{ id: contact.id, firstName: 'سارا', lastName: 'آزمون', phone: contact.phone }],
   } }));
+  await page.route(`**/api/crm/follow-up-contacts/${contact.id}`, route => route.fulfill({ json: {
+    success: true, data: { id: contact.id, firstName: 'سارا', lastName: 'آزمون', relationshipStage: 'IDENTIFIED' },
+  } }));
   await page.route('**/api/crm/potential-projects?*', route => route.fulfill({ json: { success: true, data: [] } }));
 
   await page.goto(followUps);
@@ -77,6 +80,9 @@ test('a visible duplicate can be opened from the warning', async ({ page }) => {
     success: false, code: 'DUPLICATE_CUSTOMER', data: { matches: [existing] },
   } }));
   await page.route('**/api/crm/customer-options**', route => route.fulfill({ json: { success: true, data: [existing] } }));
+  await page.route(`**/api/crm/follow-up-contacts/${existing.id}`, route => route.fulfill({
+    json: { success: true, data: { ...existing, relationshipStage: null } },
+  }));
 
   await page.goto(followUps);
   await page.getByRole('button', { name: 'مخاطب جدید', exact: true }).click();
@@ -87,5 +93,29 @@ test('a visible duplicate can be opened from the warning', async ({ page }) => {
   await dialog.getByRole('button', { name: 'پیگیری سارا آزمون', exact: true }).click();
 
   await expect(page).toHaveURL(new RegExp(`${followUps}\\?customerId=${existing.id}$`));
+  await expect(page.getByRole('heading', { name: 'سارا آزمون', exact: true })).toBeVisible();
+});
+
+test('a contact without reports can be found again by phone from Follow-ups', async ({ page }) => {
+  await loginAsAdmin(page);
+  const contact = { id: 'zero-reports', firstName: 'سارا', lastName: 'آزمون', phone: '09123456789', relationshipStage: 'IDENTIFIED' };
+  await page.route('**/api/crm/customer-options**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('purpose')).toBe('follow-up');
+    const rows = params.get('search') === contact.phone ? [contact] : [];
+    return route.fulfill({ json: { success: true, data: rows } });
+  });
+  await page.route(`**/api/crm/follow-up-contacts/${contact.id}`, route => route.fulfill({
+    json: { success: true, data: contact },
+  }));
+  await page.route('**/api/crm/follow-ups?*', route => route.fulfill({
+    json: { success: true, data: [], permissions: { canReview: true }, pagination: { page: 1, total: 0, pages: 0 } },
+  }));
+  await page.goto(followUps);
+  await page.getByRole('button', { name: 'یافتن مخاطب', exact: true }).click();
+  await page.getByRole('combobox', { name: 'نام یا شماره تلفن' }).click();
+  await page.getByRole('textbox', { name: 'جستجوی گزینه‌ها' }).fill(contact.phone);
+  await page.getByRole('option', { name: /سارا آزمون/ }).click();
+  await expect(page).toHaveURL(new RegExp(`${followUps}\\?customerId=${contact.id}$`));
   await expect(page.getByRole('heading', { name: 'سارا آزمون', exact: true })).toBeVisible();
 });

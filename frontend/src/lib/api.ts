@@ -906,6 +906,8 @@ export type FirstSaleCustomerProfile = {
   activityCategory: NonNullable<FirstSaleCustomer['activityCategory']>;
 };
 
+type CrmFollowUpContact = Pick<CrmCustomerOption, 'id' | 'firstName' | 'lastName' | 'companyName'>;
+
 // CRM Workspace API
 export const createCrmAPI = (api: RequestClient) => ({
   // Customers
@@ -1051,6 +1053,16 @@ export const createCrmAPI = (api: RequestClient) => ({
     api.put(`/crm/potential-projects/${id}/reassign`, data),
 
   // Follow-up reports and next actions
+  getFollowUpContact: (id: string, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: CrmFollowUpContact & Pick<FirstSaleCustomer, 'relationshipStage'> }>(
+      `/crm/follow-up-contacts/${encodeURIComponent(id)}`, { signal }),
+  getCancelledSaleRelationshipReviews: (params: { customerId?: string; page: number; limit: number }, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: Array<CrmFollowUpContact & { relationshipStageVersion: number }>; pagination: { total: number } }>(
+      '/crm/cancelled-sale-relationship-reviews', { params, signal }),
+  applyCancelledSaleRelationshipReview: (customerId: string, data: {
+    assessedStage: Exclude<FirstSaleCustomer['relationshipStage'], 'ACTUAL_CUSTOMER' | null>;
+    relationshipStageVersion: number;
+  }) => api.post<{ success: boolean }>(`/crm/cancelled-sale-relationship-reviews/${encodeURIComponent(customerId)}`, data),
   getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string; review?: 'pending' }, signal?: AbortSignal) =>
     api.get('/crm/follow-ups', { params, signal }),
   getFollowUp: (id: string, signal?: AbortSignal) => api.get(`/crm/follow-ups/${encodeURIComponent(id)}`, { signal }),

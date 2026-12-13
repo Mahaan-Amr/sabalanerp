@@ -267,6 +267,22 @@ const sanitizeDatabase = async (databaseUrl: string) => {
     UPDATE "phone_numbers" SET "number" = '000' || substr(md5("id"), 1, 8);
     UPDATE "crm_contacts" SET "firstName" = 'Contact', "lastName" = substr(md5("id"), 1, 8), "email" = NULL, "phone" = NULL, "mobile" = NULL, "communicationHistory" = NULL;
     UPDATE "crm_leads" SET "companyName" = 'Company ' || substr(md5("id"), 1, 8), "contactName" = 'Contact ' || substr(md5("id"), 1, 8), "email" = NULL, "phone" = NULL, "notes" = NULL;
+    UPDATE "crm_follow_up_reports" SET
+      "summary" = CASE WHEN "summary" = '' THEN '' ELSE 'Sanitized follow-up' END,
+      "outcome" = CASE WHEN "outcome" = '' THEN '' ELSE 'Sanitized outcome' END,
+      "noNextActionReason" = NULL;
+    UPDATE "crm_next_actions" SET "title" = 'Sanitized action', "instructions" = 'Sanitized instructions';
+    UPDATE "crm_follow_up_attachments" SET
+      "name" = 'Sanitized CRM media',
+      "size" = ${sanitizedText.length}, "sha256" = '${sanitizedExportHash}',
+      "withdrawalReason" = CASE WHEN "withdrawalReason" IS NULL THEN NULL ELSE 'Sanitized withdrawal reason' END;
+    UPDATE "crm_timeline_events" SET "description" = NULL
+      WHERE "eventType" IN ('follow_up', 'follow_up_attachment_withdrawn');
+    -- This database is the sanitized clone. Complete packages retain the
+    -- immutable evidence, including both contact and reviewer snapshots.
+    DELETE FROM "crm_follow_up_reviews";
+    DELETE FROM "crm_follow_up_corrections";
+    DELETE FROM "crm_follow_up_review_states";
     UPDATE "hr_candidates" SET "firstName" = 'Candidate', "lastName" = substr(md5("id"), 1, 8), "mobile" = '000' || substr(md5("id"), 1, 8), "nationalCode" = NULL, "foreignIdentityNumber" = NULL, "postalCode" = NULL, "profileJson" = NULL;
     DELETE FROM "hr_candidate_invitations";
     UPDATE "hr_application_form_revisions" SET

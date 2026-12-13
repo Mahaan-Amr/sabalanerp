@@ -6,6 +6,7 @@ import {
   ErpInlineState, ErpLoading, ErpSection, ErpSheet, ErpTextarea,
 } from '@/components/erp';
 import { crmAPI } from '@/lib/api';
+import { ReviewFollowUpEvidence, type FollowUpAttachment } from '@/features/crm/FollowUpEvidence';
 import {
   CRM_PRE_SALE_RELATIONSHIP_STAGES, crmPersonName, crmRelationshipStageLabel, crmUserName,
   type CrmPreSaleRelationshipStage, type CrmRelationshipStage,
@@ -36,6 +37,8 @@ type Report = Omit<FollowUpReportRow, 'customer'> & {
   canReview: boolean;
   canCorrect: boolean;
   canApplyAssessment: boolean;
+  canWithdraw?: boolean;
+  attachments?: FollowUpAttachment[];
   corrections: { id: string; revision: number; author: Actor; text: string; createdAt: string }[];
   reviews: { id: string; revision: number; reviewer: Actor; createdAt: string; assessedStage: CrmPreSaleRelationshipStage | null;
     appliedToRelationship: boolean }[];
@@ -137,6 +140,8 @@ export function FollowUpReportDetails({ reportId, canCorrect, onClose, onSaved }
           </div>
           {detail.summary && <p className="whitespace-pre-wrap break-words">{detail.summary}</p>}
           {detail.outcome && <ErpFieldView label="نتیجه" value={detail.outcome} />}
+          {detail.attachments && <ReviewFollowUpEvidence reportId={detail.id} attachments={detail.attachments}
+            canWithdraw={detail.canWithdraw} />}
           {detail.nextAction && <ErpFieldView label="اقدام بعدی"
             value={`${detail.nextAction.title}، ${PersianCalendar.formatForDisplay(detail.nextAction.dueAt, true)}`} />}
         </div>

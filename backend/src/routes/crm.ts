@@ -2,6 +2,7 @@ import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { customerActivityCategorySchema, recordCustomerActivityCategory } from '../services/customerActivityCategory';
 import { contractCustomerProfileReadyWhere, contractCustomerProfileSelect, isContractCustomerProfileReady } from '../services/crmContractCustomerProfile';
 import { crmRelationshipSelect, effectiveCrmRelationshipStage } from '../services/crmFirstSale';
+import { createCrmCancelledSaleRelationshipReviews } from './crmCancelledSaleRelationshipReviews';
 import { readPartnerCustomerCrm, mutatePartnerCustomerCrm, readPartnerCustomerContractFinance, authorizePartnerCrmContractsRead } from '../services/partnerCustomerCrm';
 import { readCustomerBuyerItems } from '../services/customerBuyerItems';
 import { getEffectiveUserAccess } from '../services/effectiveAccessService';
@@ -3070,6 +3071,43 @@ const followUpHistoryResponse = <T extends { reviewState: { revision: number; pe
   { reviewState, ...report }: T,
 ) => ({ ...ordinaryCrmResponse(report), ...visibleFollowUpReviewState(reviewState) });
 
+router.use('/cancelled-sale-relationship-reviews', createCrmCancelledSaleRelationshipReviews({
+  canReadQueue: async req => Boolean(req.user && !await hasPartnerProfile(prisma, req.user.id) && await canManageCrmPipeline(req)),
+  lockReviewActor: (tx, actorId) => lockFollowUpReviewActor(tx, actorId, 'review'),
+}));
+
+router.get('/follow-up-contacts/:id', ...followUpReadAccess, async (req: any, res: Response): Promise<void> => {
+  try {
+    if (await hasPartnerProfile(prisma, req.user.id)) {
+      res.status(403).json({ success: false, error: 'گزارش پیگیری در بخش فروش همکاری در دسترس است.' });
+      return;
+    }
+    const canManage = await canManageCrmPipeline(req);
+    const readScope = canManage ? null : await ordinaryCustomerDirectoryReadScope(req);
+    const contact = await prisma.crmCustomer.findFirst({
+      where: {
+        id: req.params.id, partnerOwnerProfileId: null, activeCard: { isNot: null },
+        ...(!canManage && { OR: [
+          ...(readScope ? [readScope] : []),
+          { ownerUserId: req.user.id },
+          { ownerUserId: null, createdBy: req.user.id },
+          { potentialProjects: { some: { responsibleSellerId: req.user.id, partnerRevision: null } } },
+        ] }),
+      },
+      select: { id: true, firstName: true, lastName: true, companyName: true, ...crmRelationshipSelect(prisma) },
+    });
+    if (!contact) {
+      res.status(404).json({ success: false, error: 'مخاطب در دسترس نیست.' });
+      return;
+    }
+    const { salesContracts, relationshipStage, ...identity } = contact;
+    res.json({ success: true, data: { ...identity, relationshipStage: effectiveCrmRelationshipStage({ relationshipStage, salesContracts }) } });
+  } catch (error) {
+    console.error('Get CRM follow-up contact failed:', error);
+    res.status(500).json({ success: false, error: 'دریافت اطلاعات مخاطب انجام نشد.' });
+  }
+});
+
 const ordinaryFollowUpActor = registerFollowUpMediaRoutes(router, {
   canManage: canManageCrmPipeline,
   readScope: ordinaryFollowUpScope,
@@ -3124,17 +3162,19 @@ router.get('/follow-ups/:id', ...followUpReadAccess, async (req: any, res: Respo
     const canManage = await canManageCrmPipeline(req);
     const record = await prisma.crmFollowUpReport.findFirst({
       where: { id: req.params.id, ...ordinaryFollowUpScope(req.user.id, canManage) },
-      include: { ...followUpInclude, reviewState: followUpReviewStateSelect, ...followUpReviewHistory,
-        customer: { select: { ...followUpInclude.customer.select, relationshipStage: true, relationshipStageVersion: true } } },
+      include: { ...followUpInclude, attachments: followUpAttachmentInclude, reviewState: followUpReviewStateSelect, ...followUpReviewHistory,
+        customer: { select: { ...followUpInclude.customer.select, ...crmRelationshipSelect(prisma), relationshipStageVersion: true } } },
     });
     if (!record) {
       res.status(404).json({ success: false, error: 'گزارش پیگیری پیدا نشد.' });
       return;
     }
-    const report = followUpHistoryResponse(record);
+    const { salesContracts, ...contact } = record.customer;
+    const effectiveContact = { ...contact, relationshipStage: effectiveCrmRelationshipStage({ ...contact, salesContracts }) };
+    const report = followUpHistoryResponse({ ...record, customer: effectiveContact });
     res.json({ success: true, data: { ...report, canReview: canManage && report.reviewStatus !== 'REVIEWED',
       canCorrect: record.sellerId === req.user.id, canWithdraw: canManage,
-      canApplyAssessment: canApplyFollowUpAssessment(record.customer) } });
+      canApplyAssessment: canApplyFollowUpAssessment(effectiveContact) } });
   } catch (error) {
     console.error('Get CRM follow-up error:', error);
     res.status(500).json({ success: false, error: 'خطا در دریافت گزارش پیگیری' });
@@ -3163,7 +3203,7 @@ const mutateFollowUpHistory = (actorId: string, reportId: string, input:
   const record = await tx.crmFollowUpReport.findFirst({
     where: { id: reportId, ...ordinaryFollowUpScope(actorId, access.canManage) },
     select: { sellerId: true, reviewState: followUpReviewStateSelect,
-      customer: { select: { id: true, partnerOwnerProfileId: true, relationshipStage: true, relationshipStageVersion: true } } },
+      customer: { select: { id: true, partnerOwnerProfileId: true, ...crmRelationshipSelect(tx), relationshipStageVersion: true } } },
   });
   if (!record) return followUpNotFound;
   const { actor } = access;
@@ -3188,7 +3228,9 @@ const mutateFollowUpHistory = (actorId: string, reportId: string, input:
   const { assessedStage, applyToRelationship, relationshipStageVersion } = input.data;
   if (applyToRelationship) {
     if (record.customer.relationshipStageVersion !== relationshipStageVersion ||
-      !canApplyFollowUpAssessment(record.customer)) return followUpStageConflict;
+      !canApplyFollowUpAssessment({
+        ...record.customer, relationshipStage: effectiveCrmRelationshipStage(record.customer),
+      })) return followUpStageConflict;
     await tx.crmCustomer.update({
       where: { id: record.customer.id },
       data: { relationshipStage: assessedStage, relationshipStageVersion: { increment: 1 } },

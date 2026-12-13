@@ -74,6 +74,26 @@ assert.deepEqual(
 );
 
 const referencedStagedAttachments = new Set(['staged-referenced-evidence.jpg']);
+const crmMediaStorageName = 'staged-crm-8a61703a-ab93-444a-b95d-71d77cf8e5fb';
+assert.deepEqual(
+  recoveryEngineInternals.liveStoredFileReferenceCandidates(
+    'crm_follow_up_attachments',
+    crmMediaStorageName,
+    applicationRoot,
+    recoveryRoot,
+  ),
+  [path.join(applicationRoot, 'storage', 'support-tickets', crmMediaStorageName)],
+);
+assert.equal(
+  recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(crmMediaStorageName, new Set([crmMediaStorageName])),
+  false,
+  'referenced CRM evidence stays in a complete checkpoint, even after access is withdrawn',
+);
+assert.equal(
+  recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(crmMediaStorageName, new Set()),
+  true,
+  'an unsubmitted CRM upload is not a checkpoint dependency',
+);
 assert.equal(
   recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(
     'staged-referenced-evidence.jpg',

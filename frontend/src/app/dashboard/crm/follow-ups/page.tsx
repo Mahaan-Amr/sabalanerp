@@ -1,15 +1,17 @@
 'use client';
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FaEye, FaPlus, FaTasks, FaUserPlus } from 'react-icons/fa';
+import { FaEye, FaFileContract, FaPlus, FaSearch, FaTasks, FaUserPlus } from 'react-icons/fa';
 import { ErpBadge, ErpEmptyState, ErpListPage, ErpLoading, ErpPagination, ErpSegmentedControl, type ErpAction, type ErpColumn } from '@/components/erp';
 import { useWorkspace, WORKSPACES, WORKSPACE_PERMISSIONS } from '@/contexts/WorkspaceContext';
 import { QuickContactForm } from '@/features/crm/QuickContactForm';
+import { FollowUpContactSearch } from '@/features/crm/FollowUpContactSearch';
+import { CancelledSaleReviewQueue } from '@/features/crm/CancelledSaleReviewQueue';
 import { FollowUpReportDetails, FollowUpReviewBadge, type FollowUpReportRow } from '@/features/crm/FollowUpReportDetails';
 import { crmAPI, dashboardAPI } from '@/lib/api';
-import { crmPersonName, crmUserName } from '@/lib/crmPipeline';
+import { crmPersonName, crmRelationshipStageLabel, crmUserName } from '@/lib/crmPipeline';
 import PersianCalendar from '@/lib/persian-calendar';
-import { getCrmPermissions } from '@/lib/permissions';
+import { canCreateContracts, getCrmPermissions, hasFeatureAccess } from '@/lib/permissions';
 
 const followUpsPath = '/dashboard/crm/follow-ups';
 const reportsTitle = 'گزارش‌های پیگیری';
@@ -25,15 +27,21 @@ export default function FollowUpsPage() {
 
 function FollowUpsRoute() {
   const customerId = useSearchParams().get('customerId') || undefined;
-  const [permissions, setPermissions] = useState<ReturnType<typeof getCrmPermissions>>();
+  const [permissions, setPermissions] = useState<ReturnType<typeof getCrmPermissions> & { canFind: boolean; canStartSale: boolean }>();
   const { getWorkspacePermission } = useWorkspace();
   const crmAccess = getWorkspacePermission(WORKSPACES.CRM);
   const canEditWorkspace = crmAccess === WORKSPACE_PERMISSIONS.EDIT || crmAccess === WORKSPACE_PERMISSIONS.ADMIN;
+  const salesAccess = getWorkspacePermission(WORKSPACES.SALES);
+  const canEditSales = salesAccess === WORKSPACE_PERMISSIONS.EDIT || salesAccess === WORKSPACE_PERMISSIONS.ADMIN;
 
   useEffect(() => {
     let active = true;
     dashboardAPI.getProfile().then(({ data }) => {
-      if (active && data.success) setPermissions(getCrmPermissions(data.data));
+      if (active && data.success) {
+        const crm = getCrmPermissions(data.data);
+        const canFind = crm.canViewCustomers || hasFeatureAccess(data.data, 'sales_customers_view', 'view');
+        setPermissions({ ...crm, canFind, canStartSale: canFind && canCreateContracts(data.data) });
+      }
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
@@ -41,18 +49,22 @@ function FollowUpsRoute() {
   return (
     <FollowUpsList key={customerId ?? ''} customerId={customerId}
       canCreateContact={Boolean(permissions?.canCreateCustomers)}
-      canCreateReport={Boolean(permissions?.canCreateFollowUps && canEditWorkspace)} />
+      canCreateReport={Boolean(permissions?.canCreateFollowUps && canEditWorkspace)}
+      canFind={Boolean(permissions?.canFind)} canStartSale={Boolean(permissions?.canStartSale && canEditSales)} />
   );
 }
 
-function FollowUpsList({ customerId, canCreateContact, canCreateReport }: {
+function FollowUpsList({ customerId, canCreateContact, canCreateReport, canFind, canStartSale }: {
   customerId?: string;
   canCreateContact: boolean;
   canCreateReport: boolean;
+  canFind: boolean;
+  canStartSale: boolean;
 }) {
   const router = useRouter();
-  const [contactName, setContactName] = useState('');
+  const [contact, setContact] = useState<Awaited<ReturnType<typeof crmAPI.getFollowUpContact>>['data']['data']>();
   const [contactSheetOpen, setContactSheetOpen] = useState(false);
+  const [contactSearchOpen, setContactSearchOpen] = useState(false);
   const [rows, setRows] = useState<FollowUpReportRow[]>([]);
   const [canReview, setCanReview] = useState(false);
   const [view, setView] = useState<'history' | 'pending'>('history');
@@ -66,13 +78,12 @@ function FollowUpsList({ customerId, canCreateContact, canCreateReport }: {
   useEffect(() => {
     if (!customerId) return;
     const controller = new AbortController();
-    crmAPI.getCustomerOptions({ id: customerId }, controller.signal).then(({ data }) => {
+    crmAPI.getFollowUpContact(customerId, controller.signal).then(({ data }) => {
       if (controller.signal.aborted || !data.success) return;
-      const customer = data.data.find(option => option.id === customerId);
-      if (customer) setContactName(crmPersonName(customer));
+      setContact(data.data);
     }).catch(() => undefined);
     return () => controller.abort();
-  }, [customerId]);
+  }, [customerId, retry]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,15 +128,25 @@ function FollowUpsList({ customerId, canCreateContact, canCreateReport }: {
   const createReport: ErpAction = { label: 'ثبت گزارش', href: `${followUpsPath}/create${customerQuery}`, icon: FaPlus, tone: 'primary', variant: 'solid' };
   const actions: ErpAction[] = [];
   if (customerId) actions.push({ label: 'همه گزارش‌ها', href: followUpsPath, variant: 'ghost' });
-  if (canCreateReport) actions.push(createReport);
+  if (canCreateReport && (!customerId || contact)) actions.push(createReport);
+  if (customerId && contact && canStartSale) actions.push({
+    label: 'شروع قرارداد', icon: FaFileContract, tone: 'success', variant: 'outline',
+    href: `/dashboard/sales/contracts/create${customerQuery}`,
+  });
+  if (canFind && !customerId) actions.push({
+    label: 'یافتن مخاطب', icon: FaSearch, variant: 'ghost', onClick: () => setContactSearchOpen(true),
+  });
   if (canCreateContact && !customerId) actions.push({
     label: 'مخاطب جدید', icon: FaUserPlus, tone: 'primary', variant: 'outline', onClick: () => setContactSheetOpen(true),
   });
 
   return (
     <ErpListPage
-      title={customerId ? contactName || 'گزارش‌های پیگیری مخاطب' : reportsTitle}
+      title={customerId && contact ? crmPersonName(contact) : customerId ? 'گزارش‌های پیگیری مخاطب' : reportsTitle}
       eyebrow={customerId ? reportsTitle : 'ارتباط با مشتری'}
+      headerDetails={contact && <ErpBadge tone={contact.relationshipStage === 'ACTUAL_CUSTOMER' ? 'success' : 'neutral'}>
+        {crmRelationshipStageLabel(contact.relationshipStage)}
+      </ErpBadge>}
       actions={actions}
       sectionNavigation={canReview && <ErpSegmentedControl
         options={[...reviewViews]} value={view} mobileColumns={2}
@@ -145,9 +166,16 @@ function FollowUpsList({ customerId, canCreateContact, canCreateReport }: {
       emptyState={loadError
         ? <ErpEmptyState title="دریافت گزارش‌های پیگیری ناموفق بود" action={{ label: 'تلاش دوباره', onClick: () => setRetry(attempt => attempt + 1) }} />
         : view === 'pending' ? <ErpEmptyState icon={FaTasks} title="گزارشی در انتظار بررسی نیست" />
-          : <ErpEmptyState icon={FaTasks} title="گزارش پیگیری ثبت نشده است" action={canCreateReport ? createReport : undefined} />}
+          : <ErpEmptyState icon={FaTasks} title="گزارش پیگیری ثبت نشده است"
+            action={canCreateReport && (!customerId || contact) ? createReport : undefined} />}
       footer={!loadError && <ErpPagination currentPage={page} totalPages={pagination.pages} totalItems={pagination.total} itemsPerPage={limit} onPageChange={(page) => setPagination((prev) => ({ ...prev, page }))} itemLabel="گزارش" />}
     >
+      {canReview && view === 'pending' && <CancelledSaleReviewQueue customerId={customerId}
+        onAssessed={() => setRetry(attempt => attempt + 1)} />}
+      {contactSearchOpen && <FollowUpContactSearch onClose={() => setContactSearchOpen(false)} onOpenContact={id => {
+        setContactSearchOpen(false);
+        router.push(`${followUpsPath}?customerId=${encodeURIComponent(id)}`);
+      }} />}
       {contactSheetOpen && <QuickContactForm onClose={() => setContactSheetOpen(false)} onOpenContact={(id) => {
         setContactSheetOpen(false);
         router.push(`${followUpsPath}?customerId=${encodeURIComponent(id)}`);

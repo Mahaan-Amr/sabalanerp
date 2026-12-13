@@ -1529,6 +1529,26 @@ _Avoid_: limiting CRM to customer CRUD only, or moving pre-contract sales pipeli
 A person or organization recorded in CRM because Sabalan sellers are pursuing possible work with them, even when they have not made a final purchase or signed a sales contract.
 _Avoid_: treating every CRM person as a finalized buyer, or requiring a sales contract before seller follow-up can be recorded.
 
+**ثبت سریع مخاطب**:
+The initial capture of a CRM contact by name and phone number, subject to the CRM duplicate-warning policy.
+_Avoid_: collecting the full Customer profile before the seller can record a follow-up.
+
+**سطح رابطه با مخاطب**:
+The current CRM assessment of purchase readiness: شناسایی‌شده for a recorded contact with no confirmed need, بالقوه for a confirmed possible need, در حال مذاکره for an active commercial discussion, آماده خرید for stated intent to proceed, and مشتری بالفعل after the first qualifying sale and completion of Customer conversion.
+_Avoid_: using project outcomes as relationship levels, treating a verbal commitment as a completed sale, or treating the level as a credit or account-status decision.
+
+**ارزیابی‌نشده در CRM**:
+The review state of an existing contact with no linked qualifying finalized sale and no recorded relationship assessment.
+_Avoid_: treating this review state as a sixth relationship level or guessing a level from legacy Customer or project status.
+
+**تبدیل مخاطب به مشتری**:
+The first-sale transition on the same CRM identity, supported by Sales approval and Customer acceptance for the current ordinary Sales Contract revision. Sales completes missing required Customer information when starting the first Contract; project details and follow-up history stay with their existing identities.
+_Avoid_: opening a duplicate Customer record, promoting a contact on the strength of a review alone, or treating an incomplete Customer profile as a completed conversion.
+
+**بازبینی سطح پس از لغو فروش**:
+When cancellation leaves an ordinary Customer with no qualifying finalized sale, CRM restores the last valid pre-sale relationship level or marks the relationship for review when none exists. The Customer identity and all sales and cancellation history remain available.
+_Avoid_: deleting Customer history, revoking the level while another qualifying sale remains, or inventing a prior level.
+
 **هشدار تکراری CRM**:
 When a seller tries to create a CRM person/customer that matches an existing record, the system warns them and shows a limited summary such as name, matched phone, active potential-project count, and responsible seller or managed-by-CRM-team indicator. Creating a duplicate despite the match requires CRM manager or admin approval.
 _Avoid_: silently creating duplicate CRM people, or exposing detailed follow-up history during duplicate checking.
@@ -1577,6 +1597,26 @@ _Avoid_: hiding prior project context from the new seller, rewriting authorship,
 A dated record of a seller's follow-up activity for a CRM contact, customer, or possible project, such as a call, office visit, message, meeting, or other communication attempt and its outcome.
 _Avoid_: storing follow-up history only as free-text customer fields, or mixing pre-contract follow-up reports with approved sales contract events.
 
+**ثبت سریع پیگیری CRM**:
+A dated follow-up evidenced by a short written note or the seller's recorded voice summary, with an interaction type and optional photo or video. The follow-up takes its work type from its Potential Project when linked; a general follow-up may omit it. An active pursuit records what should happen next and when. A completed interaction with no next step can be recorded as اقدام بعدی ندارد.
+_Avoid_: requiring the seller to repeat a voice summary in writing, or treating audio uploaded as evidence as a recording of the original conversation by default.
+
+**ارزیابی گزارش پیگیری CRM**:
+An authorized CRM manager's or Admin's dated assessment of the contact's relationship level based on the report and its written, audio, photo, or video evidence. Applying that assessment to the contact's current level is a deliberate action, and access to the supporting media follows access to the report.
+_Avoid_: rewriting the seller's report, automatically overwriting the current level while reviewing past evidence, or allowing an assessment to stand in for proof of a first sale.
+
+**صف بررسی پیگیری‌های CRM**:
+The authorized CRM review queue for new ordinary follow-ups and submitted corrections. A reviewer can complete review without changing the relationship level. Scheduled next actions can proceed during review, and historical follow-ups remain available for review from the contact's history.
+_Avoid_: treating review as approval required before the seller can follow up.
+
+**اصلاحیه گزارش پیگیری CRM**:
+An author-attributed correction appended to an ordinary follow-up report and submitted for renewed review. The original report and previous assessments remain part of the history.
+_Avoid_: silently changing a submitted report or losing the evidence behind an earlier assessment.
+
+**قطع دسترسی به پیوست پیگیری CRM**:
+The reasoned action of an authorized CRM reviewer to remove access to a submitted follow-up attachment while keeping the report and the action's audit history. Before submission, the author can discard attachments from their own draft.
+_Avoid_: leaving a withdrawn attachment playable, or deleting a submitted report to correct one attachment.
+
 **فیلدهای گزارش پیگیری CRM**:
 A CRM follow-up report requires the related customer/person, seller/reporter, communication type, work/deal type, follow-up date/time, summary of what happened, and outcome. A related potential project is optional when the follow-up is a general customer-level follow-up rather than project-specific.
 _Avoid_: recording follow-up reports without a clear event summary, outcome, author, date/time, communication type, or business context.
@@ -1614,7 +1654,7 @@ The CRM manager/admin dashboard shows team overdue follow-ups, follow-ups due to
 _Avoid_: giving managers only individual task lists without team-level pipeline and follow-up oversight.
 
 **دسترسی گزارش پیگیری CRM**:
-Project-level CRM follow-up reports are visible by default to the responsible seller, CRM manager, and admins. Other sellers can see enough customer and potential-project summary to avoid duplicate pursuit, but not detailed follow-up reports unless assigned to that project or explicitly granted access.
+Ordinary project follow-ups and their media are visible to the responsible seller and authorized CRM reviewers. General follow-ups and their media are visible to the seller who recorded them and authorized CRM reviewers; other participating sellers may see the permitted shared contact summary and current relationship level.
 _Avoid_: making all seller follow-up details globally visible, or hiding potential project existence so completely that sellers unknowingly pursue the same work twice.
 
 **راهنمای بخش CRM**:

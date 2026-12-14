@@ -257,4 +257,3 @@ test('ERP-only cutover publishes the qualified UI and rollback selects its immed
     assert.equal((await store.readPublication()).generation, 3);
   });
 });
-

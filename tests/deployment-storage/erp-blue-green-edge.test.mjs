@@ -14,7 +14,7 @@ import {BrowserOperationJournal} from '../../deploy/scripts/browser-operation-jo
 import {apiRoutingSnapshot} from '../../deploy/scripts/api-release-routing.mjs';
 import {createCommonReleaseEdge} from '../../deploy/scripts/common-release-edge.mjs';
 
-test('private edge routes both UI slots through one write owner before and after durable rollback', {skip: process.platform !== 'linux'}, async () => {
+async function exerciseCutover(backendHandler, exerciseBackend) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-cutover-'));
   const directory = path.join(temp, 'routes');
   await fs.mkdir(directory,{mode:0o700});
@@ -55,14 +55,11 @@ test('private edge routes both UI slots through one write owner before and after
     const blue = await slot('blue','1');
     const green = await slot('green','2');
     const backend = {slotId:'backend_single',image:'sha256:' + '3'.repeat(64),manifestSha256};
-    const writes = [];
-    const port = await listen(http.createServer(async (req,res) => {
-      if (req.method === 'POST') {
-        const chunks = [];
-        for await (const chunk of req) chunks.push(chunk);
-        writes.push(Buffer.concat(chunks).toString());
-      }
-      res.end(JSON.stringify(writes));
+    const port = await listen(http.createServer((req,res) => {
+      backendHandler(req,res).catch(error => {
+        res.statusCode = 500;
+        res.end(error.message);
+      });
     }));
     const first = await store.bootstrapErpFrontend(blue.build,backend);
     const edge = createCommonReleaseEdge({
@@ -90,10 +87,11 @@ test('private edge routes both UI slots through one write owner before and after
     const second = await store.promoteErpFrontend(green.build,backend,first.publicationSha256);
     assert.equal(await request('/'), 'green');
     assert.equal(await request('/',blue.build.id), 'blue');
-    await request('/api/test-records',green.build.id,'saved-during-green');
-    await store.rollbackErpFrontend(second.publicationSha256);
-    assert.equal(await request('/'), 'blue');
-    assert.deepEqual(JSON.parse(await request('/api/test-records',blue.build.id)),['saved-during-green']);
+    const undo = async () => {
+      await store.rollbackErpFrontend(second.publicationSha256);
+      assert.equal(await request('/'), 'blue');
+    };
+    await exerciseBackend(request, undo, blue.build.id, green.build.id);
     assert.equal(await request('/',green.build.id), 'green');
     edge.beginDrain();
     const end = Date.now() + 5000;
@@ -110,5 +108,40 @@ test('private edge routes both UI slots through one write owner before and after
     closeSync(fd);
     await fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:30});
   }
+}
+
+test('private edge routes both UI slots through one write owner before and after durable rollback', {skip: process.platform !== 'linux'}, async () => {
+  const writes = [];
+  await exerciseCutover(async (req,res) => {
+    if (req.method === 'POST') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      writes.push(Buffer.concat(chunks).toString());
+    }
+    res.end(JSON.stringify(writes));
+  }, async (request,rollback,blue,green) => {
+    await request('/api/test-records',green,'saved-during-green');
+    await rollback();
+    assert.deepEqual(JSON.parse(await request('/api/test-records',blue)),['saved-during-green']);
+  });
 });
 
+test('PostgreSQL retains the green contract and one SMS attempt across a durable rollback', {
+  skip: process.platform !== 'linux' || !process.env.ERP_CUTOVER_QA_DATABASE,
+}, async () => {
+  const modulePath = process.env.ERP_CUTOVER_QA_BUNDLE || '../../backend/src/services/__tests__/erpCutoverWitness.ts';
+  const {createWitness} = await import(modulePath);
+  const witness = await createWitness();
+  try {
+    await exerciseCutover(witness.handle, async (request,rollback,blue,green) => {
+      const saved = JSON.parse(await request('/api/cutover-contract',green,'create'));
+      assert.ok(saved.number);
+      assert.equal(saved.amount, '23071875');
+      assert.equal(saved.sent, 1);
+      await rollback();
+      const after = JSON.parse(await request('/api/cutover-contract',blue,'retry'));
+      assert.deepEqual(after,saved);
+      assert.equal(witness.submissions(),1);
+    });
+  } finally { await witness.close(); }
+});

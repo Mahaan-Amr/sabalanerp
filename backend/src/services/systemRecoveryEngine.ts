@@ -1372,6 +1372,20 @@ export const stageAndPromoteRecovery = async (input: {
             database: { ...staged, name: config.database }, source: catalogSource,
           });
         }
+        if (input.protectedCatalogDrill) {
+          const drill = input.protectedCatalogDrill;
+          const expected = { ...staged, name: config.database };
+          verifyPromotedProtectedCatalog = async () => {
+            await drill.assertBoundary(true);
+            const environment = catalogProjectionEnvironment(process.env.DATABASE_URL || '', drill, input.protectedDatabaseRoles);
+            const actual = await withSystemRecoveryDatabaseClient(config.database, database =>
+              verifyProtectedCatalogCheckpointDatabase(database, catalogSource, environment, { independentDrill: true }));
+            if (!sameCatalogDatabase(actual, expected)) {
+              throw new Error('Independent protected catalog restore did not promote the verified stage database.');
+            }
+            return actual;
+          };
+        }
       }
       await input.applicationRecoveryRoles?.prepareStage?.(stagedClient);
       if (input.prepareProtectedStage && (input.protectedDatabaseRoles || (catalogSource && input.protectedCatalogRollback))) {
@@ -1396,15 +1410,6 @@ export const stageAndPromoteRecovery = async (input: {
     } else if (dormantRoles && catalogSource) {
       verifyPromotedRoles = () => verifyPromotedProtectedDatabaseRoles(
         process.env.DATABASE_URL || '', protectedDormantRoles, dormantRoles, catalogSource.database.name, 'dormant');
-    }
-    if (catalogSource && input.protectedCatalogDrill) {
-      const drill = input.protectedCatalogDrill;
-      verifyPromotedProtectedCatalog = async () => {
-        await drill.assertBoundary(true);
-        const environment = catalogProjectionEnvironment(process.env.DATABASE_URL || '', drill, input.protectedDatabaseRoles);
-        return withSystemRecoveryDatabaseClient(config.database, database =>
-          verifyProtectedCatalogCheckpointDatabase(database, catalogSource, environment, { independentDrill: true }));
-      };
     }
     if (input.applyMigrations !== false && sourceInquiryMode === 'legacy-inquiry' && destinationInquiryMode === 'legacy-inquiry') {
       // Source/component verification precedes the owned transformation of a

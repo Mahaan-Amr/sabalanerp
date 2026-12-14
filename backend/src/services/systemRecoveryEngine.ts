@@ -13,15 +13,16 @@ import { RECOVERY_COORDINATION_DIR, RECOVERY_ROOT } from './recoveryRuntime';
 import { publishNotificationEvent } from './notificationService';
 import { decryptPerformanceExportArtifact, encryptPerformanceExportArtifact, performanceExportKeyFromEnvironment, performanceExportStorageDirectory } from './personnelPerformanceDisclosureStore';
 import { verifyRestoredFiles } from './deploymentRestoreEvidence';
+import { PROTECTED_CATALOG_COMPONENT, PROTECTED_DATABASE_ROLE_COMPONENT, PROTECTED_DORMANT_ACL_COMPONENT } from './deploymentCheckpointPolicy';
 import { verifyProtectedCatalogCheckpointDatabase } from './protectedBridgeMigrations';
 import { assertRuntimeControlOwnership } from './runtimeControlOwnership';
 import {
-  type CatalogDatabaseIdentity, type ProtectedCatalogRestore, type ProtectedCatalogSource, PROTECTED_CATALOG_COMPONENT,
-  PROTECTED_DORMANT_ACL_COMPONENT, maxCatalogCertificateBytes, maxDormantAclBytes, parseProtectedCatalogRestore,
+  type CatalogDatabaseIdentity, type ProtectedCatalogRestore, type ProtectedCatalogSource,
+  maxCatalogCertificateBytes, maxDormantAclBytes, parseProtectedCatalogRestore,
   parseProtectedCatalogSource, protectedDormantRoles, publishProtectedCatalogRestore, readProtectedCatalogRestore, sameCatalogDatabase,
 } from './protectedCatalogPortability';
 import { verifyRecoveredApplicationPayloads } from './deploymentDrillApplicationKeys';
-import { PROTECTED_DATABASE_ROLE_COMPONENT, applyProtectedDatabaseRoles, captureProtectedDatabaseRoles, promoteProtectedDatabaseStage, verifyPromotedProtectedDatabaseRoles,
+import { applyProtectedDatabaseRoles, captureProtectedDatabaseRoles, promoteProtectedDatabaseStage, verifyPromotedProtectedDatabaseRoles,
   type ProtectedDatabaseRoleRecovery, type RoleSnapshot } from './protectedDatabaseRoleRecovery';
 import { captureRecoveryBusinessProof, type RecoveryBusinessTableProof } from './deploymentRecoveryDataProof';
 import { adoptRecoveryStagedInquiry, captureInquiryBusinessProof, verifyInquiryTransformation,

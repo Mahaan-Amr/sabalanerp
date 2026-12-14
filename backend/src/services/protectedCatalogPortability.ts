@@ -4,8 +4,6 @@ import path from 'node:path';
 
 export const LEGACY_CATALOG_RECEIPT = 'sabalan-protected-current-release/v1';
 export const LOGICAL_CATALOG_RECEIPT = 'sabalan-protected-current-release/v2';
-export const PROTECTED_CATALOG_COMPONENT = 'recovery-coordination/deployment-protected-catalog-source.json';
-export const PROTECTED_DORMANT_ACL_COMPONENT = 'recovery-coordination/deployment-protected-dormant-acl.json';
 export const protectedDormantRoles = { runtime: 'sabalan_application_runtime', controller: 'sabalan_allocation_controller' };
 const restoreFilename = 'deployment-protected-catalog-restore.json';
 export const maxCatalogCertificateBytes = 1024 * 1024;

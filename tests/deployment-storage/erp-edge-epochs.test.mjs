@@ -35,7 +35,7 @@ if (!process.argv[2]) {
     assert.throws(() => combineErpEpochHistory([epoch], history()), /DUPLICATE/);
   });
 
-  test('protected fallback permits re-adoption and a new frontend promotion while retaining the old epoch', {
+  test('a second ordinary direct release archives the fallback epoch before Nginx replacement and fresh adoption', {
     skip: process.platform !== 'linux' || process.getuid() !== 0,
   }, () => {
     const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'erp-edge-epochs-'));
@@ -172,6 +172,11 @@ async function drive(repository) {
   const archive = () => archiveDetachedErpEpoch(repository, sessionFile, {
     observeIngress: () => ingress, runDocker: docker, readProcess: () => [...containers.keys()].join('\n'),
   });
+  const detachedIngress = ingress;
+  const nextDirectIngress = { ...ingress, id: digest('9') };
+  ingress = nextDirectIngress;
+  await assert.rejects(archive(), /DIRECT_INGRESS_CHANGED/);
+  ingress = detachedIngress;
   const activeHold = path.join(state, 'system-recovery-backup-active.json');
   fs.writeFileSync(activeHold, 'hold');
   await assert.rejects(archive(), /PROTECTED_OPERATION_ACTIVE/);
@@ -191,6 +196,8 @@ async function drive(repository) {
   await assert.rejects(archive(), /interruption after stop/);
   assert.ok(fs.existsSync(path.join(root, 'protected-detach.json')));
   assert.equal(await archive(), true);
+  // The next ordinary protected release has now replaced the direct ingress.
+  ingress = nextDirectIngress;
   assert.equal(await archive(), false);
   assert.deepEqual(mutations, [['stop', oldEdgeId], ['rm', oldEdgeId], ['rm', oldEdgeId], ['stop', greenId], ['rm', greenId]]);
   assert.ok(fs.existsSync(path.join(state, 'erp-edge-history', terminal, 'journals/socket')));

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { BrowserOperationJournal } from './browser-operation-journal.mjs';
 import { BROWSER_SUPPORT_MS } from './browser-release-routing.mjs';
 import { BrowserRoutingStore } from './browser-routing-store.mjs';
@@ -9,6 +10,7 @@ import { completion, nativeIngress } from './erp-edge-transition.mjs';
 import { erpFrontendService } from './erp-frontend-slots.mjs';
 import { assertProtectedLock } from './erp-protected-routing-owner.mjs';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
+import { protectedQaSelectorEnvironment, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { syncDirectory } from './qualified-erp-artifacts.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
@@ -263,4 +265,14 @@ export async function archiveDetachedErpEpoch(repository, sessionFile, {
   syncDirectory(history);
   syncDirectory(path.dirname(root));
   return true;
+}
+
+if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  const [repository, envFile, sessionFile] = process.argv.slice(2);
+  async function archiveBeforeRelease() {
+    assert.equal(process.argv.length, 5);
+    verifyProtectedErpTarget(repository, envFile, protectedQaSelectorEnvironment(process.env));
+    await archiveDetachedErpEpoch(repository, sessionFile);
+  }
+  archiveBeforeRelease().catch(error => { console.error(error.message.split('\n')[0]); process.exitCode = 1; });
 }

@@ -2393,6 +2393,15 @@ fi
 # Interrupted releases above retain their existing recovery path.
 node "${OPERATIONS_ROOT}/deploy/scripts/backup-retention-host.mjs" --inspect "${ENV_FILE}"
 
+# Keep the authenticated detach receipt usable before another ordinary release replaces Nginx.
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${ERP_EDGE_ADOPTION}" -eq 0 ] \
+  && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ] && [ "${OFFLINE_CLAMAV_INCIDENT}" -eq 0 ] \
+  && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ] \
+  && { [ -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ] \
+    || [ -L "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ]; }; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-epochs.mjs" "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" "${SESSION_HOST_PATH}" || exit 1
+fi
+
 if [ "${DEPLOYMENT_MODE}" = "release" ] && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${PREBUILT_RELEASE}" -eq 0 ] \
   && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ]; then
 if [ "${OFFLINE_CLAMAV_INCIDENT}" -eq 1 ]; then

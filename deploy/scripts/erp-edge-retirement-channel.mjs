@@ -74,6 +74,7 @@ async function* frames(socket) {
 }
 
 const write = (socket,value) => socket.write(JSON.stringify(value)+'\n');
+const end = (socket,value) => new Promise(resolve=>socket.end(JSON.stringify(value)+'\n',resolve));
 async function receive(reader) {
   const frame = await reader.next();
   if (frame.done || !frame.value || typeof frame.value !== 'object') fail('ERP_EDGE_RETIREMENT_CHANNEL_CLOSED');
@@ -96,6 +97,7 @@ export async function withErpRetirementProof(authority, input, publish) {
   try {
     channel.assertPeer();
     socket = net.createConnection(`/proc/self/fd/${directory}/${name}`);
+    socket.on('error',()=>{});
     socket.setTimeout(timeout,()=>socket.destroy());
     await once(socket,'connect');
     const reader = frames(socket);
@@ -126,6 +128,7 @@ export async function listenForErpRetirementProof({edge,journalDirectory}) {
   ownedJournal(journalDirectory);
   const file = path.join(journalDirectory,name);
   const server = net.createServer({pauseOnConnect:true},socket=>{
+    socket.on('error',()=>{});
     socket.setTimeout(timeout,()=>socket.destroy());
     void serve(socket).finally(()=>socket.destroy());
   });
@@ -142,14 +145,26 @@ export async function listenForErpRetirementProof({edge,journalDirectory}) {
       write(socket,{nonce,proof:await readOriginalBuildQuiescence(proof)});
       const next = await receive(reader);
       if (next.operation!=='recheck' || next.nonce!==nonce) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
-      socket.end(JSON.stringify({nonce,proof:await readOriginalBuildQuiescence(proof)})+'\n');
+      await end(socket,{nonce,proof:await readOriginalBuildQuiescence(proof)});
     } catch (error) {
-      if (error.code==='COMMON_EDGE_BUILD_PENDING') socket.end(JSON.stringify({nonce,code:error.code,counts:error.counts})+'\n');
+      if (error.code==='COMMON_EDGE_BUILD_PENDING') await end(socket,{nonce,code:error.code,counts:error.counts});
       else socket.destroy();
     }
   }
-  server.listen(file);
-  await once(server,'listening');
+  async function listen() {server.listen(file);await once(server,'listening');}
+  try {await listen();}
+  catch(error) {
+    if (error.code !== 'EADDRINUSE') throw error;
+    const stale = fs.lstatSync(file);
+    const probe = net.createConnection(file);
+    try {await once(probe,'connect');fail('ERP_EDGE_RETIREMENT_LISTENER_BUSY');}
+    catch(failure) {
+      if (failure.code !== 'ECONNREFUSED' || !stale.isSocket() || stale.nlink !== 1 || stale.uid !== process.getuid()
+        || !same(stale,fs.lstatSync(file))) throw failure;
+    } finally {probe.destroy();}
+    fs.unlinkSync(file);
+    await listen();
+  }
   fs.chmodSync(file,0o600);
   return Object.freeze({close:()=>new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()))});
 }

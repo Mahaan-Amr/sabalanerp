@@ -24,7 +24,7 @@ export function createApiReleaseProxy({loadSnapshot,...options}) {
   return createReleaseProxy({...options,loadRegistry:loadSnapshot},true);
 }
 
-function createReleaseProxy({loadRegistry,slotEndpoints=[],endpointCatalog,ingressTrust,applicationsByHost,admission,
+function createReleaseProxy({loadRegistry,slotEndpoints=[],resolveEndpoint,endpointCatalog,ingressTrust,applicationsByHost,admission,
   operationJournal,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024,timeoutMs=90000},api) {
   if(typeof loadRegistry!=='function' || !Number.isSafeInteger(bodyLimit) || bodyLimit<1
     || !Number.isSafeInteger(totalBodyLimit) || totalBodyLimit<bodyLimit
@@ -124,7 +124,8 @@ function createReleaseProxy({loadRegistry,slotEndpoints=[],endpointCatalog,ingre
         isRsc:request.headers.rsc==='1',actionIds,...native});
       if(selection.requiresDraftHandoff)throw error(selection.manualSaveRequired?'API_LEGACY_MANUAL_SAVE_REQUIRED':'API_BUILD_REFRESH_REQUIRED',409);
       admission?.select(ticket,selection.buildId);
-      const endpoint=endpointCatalog?readReleaseEndpoint(endpointCatalog,api?'backend':'ui',selection.slotId):endpoints.get(selection.slotId);
+      const endpoint=resolveEndpoint ? resolveEndpoint(selection) : endpointCatalog
+        ? readReleaseEndpoint(endpointCatalog,api?'backend':'ui',selection.slotId) : endpoints.get(selection.slotId);
       if(!endpoint || endpoint.image!==selection.image
         || (api ? endpoint.manifestSha256!==selection.manifestSha256 || !endpoint.host.startsWith('backend')
           : !endpoint.host.startsWith(application==='erp' ? 'frontend':'inquiry')))throw error('BROWSER_PROXY_SLOT_IDENTITY_UNAVAILABLE');

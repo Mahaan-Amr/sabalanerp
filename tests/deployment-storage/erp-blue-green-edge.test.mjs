@@ -18,6 +18,7 @@ import {BROWSER_SUPPORT_MS} from '../../deploy/scripts/browser-release-routing.m
 import {readBrowserServingImages} from '../../deploy/scripts/storage-preflight.mjs';
 import {planStorageCleanup} from '../../scripts/deployment-storage.mjs';
 import {openNativeErpRetirementChannel, listenForErpRetirementProof} from '../../deploy/scripts/erp-edge-retirement-channel.mjs';
+import {erpFrontendRotationPlan,erpFrontendService,erpFrontendSlotId} from '../../deploy/scripts/erp-frontend-slots.mjs';
 
 async function exerciseCutover(backendHandler, exerciseBackend) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-cutover-'));
@@ -27,7 +28,7 @@ async function exerciseCutover(backendHandler, exerciseBackend) {
   const fd = openSync(lockFile, 'wx+', 0o600);
   const servers = [];
   const previousAgent = http.globalAgent;
-  const hosts = new Set(['frontend-blue','frontend-green','frontend-staging','backend']);
+  const hosts = new Set(['frontend','frontend-green','frontend-staging','backend']);
   const transport = new http.Agent({lookup:(host, options, done) =>
     dns.lookup(hosts.has(host) ? '127.0.0.1' : host, options, done)});
   http.globalAgent = transport;
@@ -53,13 +54,15 @@ async function exerciseCutover(backendHandler, exerciseBackend) {
     const manifestSha256 = 'f'.repeat(64);
     const catalog = createReleaseEndpointCatalog();
     const physicalSlots = new Map();
-    async function slot(color, digit, physical = color) {
+    async function slot(color, digit, physical = color==='blue'?'frontend':'frontend-'+color) {
       assert.ok(!physicalSlots.get(physical)?.running, 'physical slot still holds a running producer');
-      const build = {id:'erp_slot_' + color, application:'erp', slotId:'frontend_' + color,
+      const id = 'erp_slot_' + color;
+      const slotId = color==='blue' ? 'frontend_blue' : erpFrontendSlotId(physical,id);
+      const build = {id,application:'erp',slotId,
         image:'sha256:' + digit.repeat(64),manifestSha256,actionIds:[],assets:[],retiredAt:null,supportUntil:null};
       const server = http.createServer((_,response) => response.end(color));
       const port = await listen(server,physicalSlots.get(physical)?.port);
-      const endpoint = {host:'frontend-' + physical,port,slotId:build.slotId,image:build.image};
+      const endpoint = {host:erpFrontendService(slotId,id),port,slotId:build.slotId,image:build.image};
       physicalSlots.set(physical,{port,running:true});
       catalog.append({ui:[endpoint]});
       return {build,close:async()=>{
@@ -162,13 +165,18 @@ test('three physical slots rotate repeatedly after native expiry while preservin
         edgeSocketPath:path.join(temp,'retirement.sock')});
       const retire = (ids,publication) => store.retireExpiredErpFrontends(ids,publication.publicationSha256,grants);
       await assert.rejects(retire([blueId],second),/ROLLBACK_BUILD_PROTECTED/);
+      assert.deepEqual(erpFrontendRotationPlan(await reader.readPublication()),{service:'frontend-staging',retire:null});
       const stagingActor = await slot('staging','4');
       const staging = stagingActor.build;
       const third = await store.promoteErpFrontend(staging,backend,second.publicationSha256);
+      assert.equal(erpFrontendRotationPlan(await reader.readPublication()),null);
       await assert.rejects(retire([blueId],third),/BUILD_NOT_EXPIRED/);
       assert.equal(await request('/',blueId),'blue');
       assert.equal(await request('/',undefined,undefined,200,{rsc:'1'}),'blue');
       now += BROWSER_SUPPORT_MS + 61000;
+      const eligible = erpFrontendRotationPlan(await reader.readPublication());
+      assert.equal(eligible.service,'frontend');
+      assert.equal(eligible.retire.id,blueId);
       await assert.rejects(retire([blueId],first),/PREDECESSOR_CHANGED/);
       await assert.rejects(retire([greenId],third),/ROLLBACK_BUILD_PROTECTED/);
       await assert.rejects(retire([staging.id],third),/CURRENT_BUILD_PROTECTED/);
@@ -202,7 +210,7 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       await assert.rejects(readBrowserServingImages({repository:temp,project:'sabalanerp',containers:[edgeReference]}),/STORAGE_BROWSER_PUBLICATION_PENDING/);
       await fs.unlink(incomplete);
       await blueActor.close();
-      const {build:blueNext} = await slot('blue_next','5','blue');
+      const {build:blueNext} = await slot('blue_next','5','frontend');
       await assert.rejects(store.promoteErpFrontend(blue,backend,withoutBlue.publicationSha256),/BUILD_ALREADY_REGISTERED/);
       await assert.rejects(store.promoteErpFrontend({...blueNext,slotId:blue.slotId},backend,withoutBlue.publicationSha256),/SLOT_ID_REUSED/);
       const rollback = await store.rollbackErpFrontend(withoutBlue.publicationSha256);
@@ -214,7 +222,7 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       const withoutStaging = await retire([staging.id],fourth);
       assert.equal(JSON.parse(await request('/api/write',staging.id,'draft',409)).error,'API_BUILD_REFRESH_REQUIRED');
       await stagingActor.close();
-      const {build:stagingNext} = await slot('staging_next','6','staging');
+      const {build:stagingNext} = await slot('staging_next','6','frontend-staging');
       const fifth = await store.promoteErpFrontend(stagingNext,backend,withoutStaging.publicationSha256);
       const withoutGreen = await retire([green.id],fifth);
       await greenActor.close();

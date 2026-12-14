@@ -171,6 +171,27 @@ function stageCompose(repository, docker, network, image, slotService) {
   docker([...base, 'up', '--detach', '--no-deps', '--no-build', '--no-recreate', '--pull', 'never', '--wait', '--wait-timeout', '75', slotService], compose);
 }
 
+export function canonicalPreviewMounts(mounts) {
+  assert.ok(Array.isArray(mounts), 'ERP_PREVIEW_MOUNT_IDENTITY_UNPROVEN');
+  const destinations = new Set();
+  for (const mount of mounts) {
+    assert.ok(typeof mount?.Type === 'string' && mount.Type.length > 0
+      && typeof mount.Destination === 'string' && path.posix.isAbsolute(mount.Destination)
+      && typeof mount.RW === 'boolean' && !destinations.has(mount.Destination),
+      'ERP_PREVIEW_MOUNT_IDENTITY_UNPROVEN');
+    destinations.add(mount.Destination);
+  }
+  // Docker's mount array comes from a map; compare the complete records by destination.
+  return [...mounts].sort((left,right) => {
+    if (left.Destination === right.Destination) return 0;
+    return left.Destination < right.Destination ? -1 : 1;
+  });
+}
+
+export function previewIncarnationEvidence({mounts, ...identity}) {
+  return {...identity, mounts:mounts.map(mount => ({type:mount.Type, name:mount.Name, destination:mount.Destination}))};
+}
+
 function inspectIncarnation(container) {
   const state = container.State;
   assert.match(container.Id, containerId);
@@ -182,7 +203,7 @@ function inspectIncarnation(container) {
   const pidNamespace = fs.readlinkSync(proc + '/ns/pid');
   assert.notEqual(pidNamespace, fs.readlinkSync('/proc/self/ns/pid'), 'ERP_PREVIEW_PRIVATE_PID_NAMESPACE_REQUIRED');
   return {id:container.Id, image:container.Image, pid:state.Pid, pidNamespace, startedAt:state.StartedAt,
-    restartCount:container.RestartCount, mounts:container.Mounts.map(mount => ({type:mount.Type, name:mount.Name, destination:mount.Destination}))};
+    restartCount:container.RestartCount, mounts:canonicalPreviewMounts(container.Mounts)};
 }
 
 function capacity(docker, root, database, withCandidate) {
@@ -272,8 +293,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 
     const preserved = ['backend','postgres','nginx',...(publication?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'])];
     const preservedIdentities = Object.fromEntries(preserved.map(role=>[role,inspectIncarnation(current[role])]));
-    const baseline = {backend:preservedIdentities.backend,postgres:preservedIdentities.postgres,
-      frontend:preservedIdentities[servingService],nginx:preservedIdentities.nginx};
+    const baseline = {backend:previewIncarnationEvidence(preservedIdentities.backend),postgres:previewIncarnationEvidence(preservedIdentities.postgres),
+      frontend:previewIncarnationEvidence(preservedIdentities[servingService]),nginx:previewIncarnationEvidence(preservedIdentities.nginx)};
     const ready = () => {
       const rendered = docker(['exec', current.nginx.Id, 'nginx','-T']);
       assertRetiredLegacyIngress(current.backend, rendered, retained);
@@ -320,7 +341,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       && !Object.keys(row.HostConfig.PortBindings ?? {}).length && !row.HostConfig.Privileged
       && row.HostConfig.Memory === memoryLimit && row.HostConfig.ReadonlyRootfs
       && row.State.Health?.Status === 'healthy'
-      && incarnation.mounts.every(mount => mount.type === 'tmpfs' && ['/tmp','/app/.next-build/cache'].includes(mount.destination)), 'ERP_PREVIEW_SLOT_NOT_PRIVATE');
+      && incarnation.mounts.every(mount => mount.Type === 'tmpfs' && ['/tmp','/app/.next-build/cache'].includes(mount.Destination)), 'ERP_PREVIEW_SLOT_NOT_PRIVATE');
     const observed = observe(row.Id);
     assert.equal(observed.id, candidate.browser.id, 'ERP_PREVIEW_BROWSER_ID_CHANGED');
     assert.equal(observed.narrowManifestSha256, candidate.browser.manifestSha256, 'ERP_PREVIEW_BROWSER_MANIFEST_CHANGED');
@@ -351,7 +372,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     return {format:'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
       manifestSha256:pin, backendCommit:baselineCommit,edgeImage:current['erp-release-edge']?.Image ?? running.Image,
       publicationSha256:publication?.publicationSha256 ?? null,
-      slot:{...incarnation, service:slotService,slotId, buildId:observed.id, browserManifestSha256:observed.manifestSha256,
+      slot:{...previewIncarnationEvidence(incarnation), service:slotService,slotId, buildId:observed.id, browserManifestSha256:observed.manifestSha256,
         assets:observed.assets.length}, baseline, before, after, releaseAdmission:false};
   });
 }

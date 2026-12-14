@@ -1,0 +1,30 @@
+# ERP deployment rehearsal, December 14, 2026
+
+The native Linux QA host ran the protected deployment controller against synthetic ERP data. Checkpoints and retired Inquiry archives went to its dedicated directory on the independent backup host. Release commits and artifact manifests were published to private QA origins. Production rollout remains a separate operator action.
+
+## Protected ERP-only release
+
+The ordinary external build produced a 628,940,800-byte backend archive and a 272,240,640-byte frontend archive from commit `44c338130117ecc62cb4a28c01e104037a605592`. The two-host storage check passed before the build. The qualified manifest SHA-256 was `d333f3713fd80b6f6a66a6d8bd19c5e6baccb76df34ff3c74d42e89421574b2c`. Both release attempts used these same bytes.
+
+| Native operation | Observed result |
+| --- | --- |
+| `deploy-20261214T133327Z-dabb34e271dc090b-release` | With the deliberate QA health fault configured, the candidate backend started, became unhealthy, and triggered automatic rollback after migration. All 16 rollback gates passed. Both original HTTPS origins returned 200. |
+| `deploy-20261214T174019Z-9b7938a2a5a5a97f-release` | The ordinary SSH update rechecked both hosts, transferred the archives, applied 13 migrations to the restored database and passed all 19 release gates. The journal reached `COMPLETED` with zero active deployments. ERP returned 200 and standalone Inquiry returned 410. |
+
+Contract 100001 was created through the ERP before either attempt. After rollback and again after the successful update, authenticated reads through the ERP returned the original amount of 23,071,875 toman and the same complete product graph. The graph's canonical JSON SHA-256 was `57c30afd40161f88cc05d58a2ab745919d2bc8d2e18bb80d67059de5ef03efd2`.
+
+The fault probe expected exit 51. The observer filtered on the OCI config digest while the QA Engine selected the OCI index. The raw exit code is unconfirmed. The protected controller independently recorded the actual unhealthy backend, the automatic rollback, and the reopening.
+
+### Independent recovery evidence
+
+| SHA-256 | Fault and rollback | Successful update |
+| --- | --- | --- |
+| Encrypted checkpoint | `807f5b0c75ed4d4bd2c1e6a46635d561dacc5ef11509903f7328587c4d999696` | `c3dd7e6bebabb2840138b2ce323d2f1a595c68778a7f0e6726314069b7196d64` |
+| Encrypted standalone Inquiry archive | `be3f48bca92168ac8094c0cb3dabdc3619b135247dc031dad47203615fee08a4` | `ac5270d82a27820903bef3c774acf43d84cc8907140f19ab94d9c30512d6328e` |
+| Terminal verification report | `d57e30e276d2c55075955993484d6edf6f81d7df68d27a5e0356c1bbe610aefb` | `14b0d201d542804335acdc139c0b01776e162c5335ff246740400f84d3b0e2dd` |
+
+The independent SFTP account supplied checkpoint and Inquiry archive evidence. The successful update's terminal journal SHA-256 is `8ef63dd3ad41f5f1dd2ff291affe2a62fa7ff257d9899e4f8d771c3df10ac231`. The gate report SHA-256 is `d93a91f0012c654759261fcfb8dcf81fc3b8b1e6772567a8e93b09d80424a135`.
+
+### Earlier probe incident
+
+During an earlier QA probe, argument splitting across Windows and Linux caused unintended external DNS lookups and credential-free GET requests. The observed responses were redirects. The requests carried no cookies, credentials or body. The recorded evidence does not establish ownership of every destination. The sessions were stopped and subsequent business probes used fixed Linux arguments and loopback TLS. The redacted incident receipt SHA-256 is `c254ac40d4bab9abd2e0f50d1d993f0cd87880731a771ce652b46970880a9bbe`.

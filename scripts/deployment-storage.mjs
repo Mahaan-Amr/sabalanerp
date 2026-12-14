@@ -57,10 +57,12 @@ export async function executeStorageCleanup(adapter, { qualifiedOnly = false } =
     qualified.held.push(...result.held);
   }
   if (inventory.qualified) qualified.held.push(...(await adapter.snapshot()).qualified.held);
+  const legacyScanner = await adapter.collectLegacyScanner?.();
   const availableBytes = await adapter.availableBytes();
   return { removed, availableBeforeBytes, availableBytes, observedReclaimedBytes: availableBytes - availableBeforeBytes,
     ...(inventory.qualified ? { qualified } : {}),
     ...(inventory.scannerResidues ? { scannerResidues: inventory.scannerResidues } : {}),
+    ...(legacyScanner ? { legacyScanner } : {}),
   };
 }
 
@@ -262,7 +264,7 @@ export async function readTerminalDeployments(roots) {
   return terminalDeployments(await readDeploymentJournals(roots));
 }
 
-export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock, qualifiedRepository }) {
+export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock, qualifiedRepository, scannerCoordination }) {
   const docker = async args => {
     await assertLock();
     const result = await exec('docker', args, { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
@@ -288,8 +290,8 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       const scannerResidues = retention?.scannerResidues(project, containers, images, held);
       const scannerImages = new Set(scannerResidues?.images.map(image => image.id));
       return {
-        project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified, nativeImages: images,
-        scannerResidues,
+        project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified,
+        nativeImages: images, nativeContainers: containers, journals, scannerResidues,
         containers: containers.map(container => ({
           id: container.Id, image: container.Image, state: container.State.Status,
           project: container.Config.Labels?.['com.docker.compose.project'],
@@ -308,6 +310,29 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
         })),
       };
     },
+    ...(scannerCoordination ? {
+      async collectLegacyScanner() {
+        const { collectLegacyScanner } = await import('../deploy/scripts/legacy-scanner-retention.mjs');
+        const [coordinationVolume] = JSON.parse(await docker(['volume', 'inspect', 'sabalanerp_recovery_coordination']));
+        if (coordinationVolume?.Name !== 'sabalanerp_recovery_coordination' || coordinationVolume?.Mountpoint !== scannerCoordination) {
+          throw new Error('STORAGE_SCANNER_COORDINATION_IDENTITY_CHANGED');
+        }
+        const name = 'sabalanerp_clamav_database';
+        return collectLegacyScanner({
+          repository: qualifiedRepository, coordination: scannerCoordination, storageRoot, checkpointRoots, assertLock,
+          snapshot: () => adapter.snapshot(),
+          async readBank() {
+            const names = (await docker(['volume', 'ls', '-q', '--filter', 'name=^' + name + '$'])).trim().split(/\s+/).filter(Boolean);
+            if (!names.length) return null;
+            if (names.length !== 1 || names[0] !== name) throw new Error('STORAGE_SCANNER_VOLUME_IDENTITY_CHANGED');
+            const rows = JSON.parse(await docker(['volume', 'inspect', name]));
+            if (rows.length !== 1 || rows[0].Name !== name) throw new Error('STORAGE_SCANNER_VOLUME_IDENTITY_CHANGED');
+            return rows[0];
+          },
+          remove: (kind, id) => docker(kind === 'image' ? ['image', 'rm', '--no-prune', id] : [kind, 'rm', id]),
+        });
+      },
+    } : {}),
     removeContainer: id => docker(['container', 'rm', id]),
     removeImage: id => docker(['image', 'rm', id]),
     async retireQualifiedRole(task) {

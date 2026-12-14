@@ -91,7 +91,7 @@ postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.M
 set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "$postgres_root" \
   --recovery-root "$recovery_root" --report-root "$report_root"
 if [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ]; then
-  set -- "$@" --qualified-retention production
+  set -- "$@" --qualified-retention production --scanner-coordination-root "$coordination_root"
 fi
 for volume in backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads recovery_coordination; do
   source_root="$(docker volume inspect "${project}_$volume" --format '{{.Mountpoint}}')"

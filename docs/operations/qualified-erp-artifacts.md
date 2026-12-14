@@ -8,6 +8,8 @@ Configure the dedicated external OCI worker with [the ERP BuildKit policy](../..
 
 Build and update log stage durations in milliseconds on standard error. Compare the external build, transfer preflight and each archive transfer with the protected journal's checkpoint, migration and gate timestamps when investigating a slow update.
 
+On a builder with restricted upstream connectivity, set `SABALAN_BUILD_DEBIAN_MIRROR` and `SABALAN_BUILD_DEBIAN_SECURITY_MIRROR` to reachable Debian mirrors approved for that builder. Use credential-free URLs. APT verifies the signed repository metadata with the existing Debian archive keyring.
+
 Record the running PostgreSQL image ID and one immutable repository reference from its native image inspection. The build pins the PostgreSQL recovery payload to that reference and checks both identities against the healthy production PostgreSQL container before it starts. Keep the candidate output directory outside the checkout.
 
 ```sh
@@ -36,3 +38,5 @@ Canonical storage preflight and the successful protected deployment path reconci
 Retirement only removes an eligible image's exact qualified tag without forcing or pruning related layers, and the matching verified production archive under `.deploy-state/qualified-erp-<manifest-sha256>/`. The directory retains the manifest, pinned plan, and per-artifact intent and completion receipts. Retry reconciles interruptions from those receipts. Reconciliation preserves ambiguous artifacts and reports the reason.
 
 A transfer retry reclaims only its private incomplete files before sizing. The transfer reservation includes the exact remaining archive, installation, and metadata bytes even when both candidate images are already installed. Operator and builder artifacts follow the operator's own retention policy.
+
+Legacy ClamAV collection additionally requires proof of a scanner-free serving release and scanner-free rollback predecessor. A verified retained checkpoint or a journal-bound preserved-scanner record establishes the old scanner's origin. The collector records the exact exited Compose container and its canonical local bank volume before removing any resource. It rechecks image aliases, stopped and running container references, bank birth and filesystem identity, recovery and browser holds, and unresolved incident evidence. Orphaned banks, foreign aliases, and scanner assets with incomplete custody evidence remain held and appear in the storage report.

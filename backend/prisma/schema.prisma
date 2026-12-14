@@ -3119,6 +3119,7 @@ model SecurityVehicleMovement {
   project                ProjectAddress?                  @relation(fields: [projectId], references: [id], onDelete: SetNull)
   attachments            SecurityVehicleAttachment[]
   shipmentReturnEvidence ShipmentQuantityEvidence[]
+  historicalBuyerConfirmation HistoricalMovementBuyerConfirmation?
 
   @@index([direction])
   @@index([purpose])
@@ -3129,6 +3130,16 @@ model SecurityVehicleMovement {
   @@index([projectId])
   @@index([occurredAt])
   @@map("security_vehicle_movements")
+}
+
+model HistoricalMovementBuyerConfirmation {
+  movementId  String                  @id
+  cutoffAt    DateTime
+  recordedAt  DateTime                @default(now())
+  recordedBy  String
+  movement    SecurityVehicleMovement @relation(fields: [movementId], references: [id], onDelete: Restrict)
+
+  @@map("historical_movement_buyer_confirmations")
 }
 
 model SecurityVehicleAttachment {
@@ -4328,6 +4339,7 @@ model DispatchDeliveryReceipt {
   deliveryGeneration    Int                           @default(0)
   confirmedAt           DateTime?
   confirmedBy           String?
+  historicalConfirmationCutoff DateTime?
   admissionOverrideAt   DateTime?
   admissionOverrideBy   String?
   createdAt             DateTime                      @default(now())

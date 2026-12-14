@@ -12,7 +12,7 @@ import {
   ErpInput,
   ErpInlineState,
   ErpLoading,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpTextarea,
   ErpWorkspacePage,
@@ -304,9 +304,9 @@ export default function NotificationPoliciesPage() {
 
             <label className="block">
               <span className="mb-2 block text-sm font-semibold">اهمیت</span>
-              <ErpSelect value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value as Priority })}>
+              <ErpSearchableSelect aria-label="اولویت اعلان" value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value as Priority })}>
                 {Object.entries(priorityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </label>
 
             <div>
@@ -341,10 +341,10 @@ export default function NotificationPoliciesPage() {
 
             <label className="block">
               <span className="mb-2 block text-sm font-semibold">زمان تحویل</span>
-              <ErpSelect value={form.batching} onChange={(event) => setForm({ ...form, batching: event.target.value as FormState['batching'] })}>
+              <ErpSearchableSelect aria-label="شیوه تجمیع" value={form.batching} onChange={(event) => setForm({ ...form, batching: event.target.value as FormState['batching'] })}>
                 <option value="IMMEDIATE">فوری</option>
                 <option value="DAILY">خلاصه روزانه</option>
-              </ErpSelect>
+              </ErpSearchableSelect>
             </label>
             <label className="block">
               <span className="mb-2 block text-sm font-semibold">دلیل تغییر</span>

@@ -28,9 +28,15 @@ test('admin can filter logistics reports and download both PDF views', async ({ 
   };
   await verifyReportLayout('report-register');
   await setTheme(page, 'dark');
-  await page.getByRole('textbox', { name: 'جست‌وجو', exact: true }).fill('logistics-no-matching-product');
-  await page.getByRole('button', { name: 'اعمال فیلتر' }).click();
+  await page.getByRole('button', { name: 'فیلترها', exact: true }).click();
+  const panel = page.getByRole('dialog', { name: 'فیلترهای گزارش' });
+  await expect(panel).toBeVisible();
+  await panel.getByRole('textbox', { name: 'معدن', exact: true }).fill('logistics-no-matching-mine');
+  await panel.getByRole('button', { name: 'اعمال فیلترها', exact: true }).click();
+  await expect(panel).toHaveCount(0);
   await expect(page.getByText('قلم منطبق پیدا نشد.')).toBeVisible();
+  await page.getByRole('button', { name: /حذف معدن/ }).click();
+  await expect(page.getByText('قلم منطبق پیدا نشد.')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 
   const shipped = await page.request.get('/api/logistics/reports?sort=shipped');
@@ -38,7 +44,8 @@ test('admin can filter logistics reports and download both PDF views', async ({ 
   const shippedRows = (await shipped.json()).data.rows;
   const row = shippedRows.find((candidate: { shipped: string | null }) => Number(candidate.shipped) > 0) || data.rows[0];
   await page.getByRole('textbox', { name: 'جست‌وجو', exact: true }).fill(row.contract.number);
-  await page.getByRole('button', { name: 'اعمال فیلتر' }).click();
+  await page.getByRole('button', { name: 'جست‌وجو', exact: true }).click();
+  await page.getByText('قراردادها', { exact: true }).filter({ visible: true }).click();
   const contract = page.getByRole('button', { name: row.contract.number, exact: true }).first();
   await expect(contract).toBeVisible();
   const download = page.waitForEvent('download');
@@ -48,7 +55,9 @@ test('admin can filter logistics reports and download both PDF views', async ({ 
   await summaryPdf.saveAs(testInfo.outputPath('logistics-report.pdf'));
 
   await contract.click();
-  await expect(page.getByRole('heading', { name: 'سوابق خروج و اصلاحات' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'اقلام قرارداد', exact: true })).toBeVisible();
+  await page.getByText('سوابق خروج و اصلاحات', { exact: true }).filter({ visible: true }).click();
+  await expect(page.getByRole('heading', { name: 'سوابق خروج و اصلاحات', exact: true })).toBeVisible();
   await verifyReportLayout('report-contract');
   const detailDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'PDF قرارداد' }).click();

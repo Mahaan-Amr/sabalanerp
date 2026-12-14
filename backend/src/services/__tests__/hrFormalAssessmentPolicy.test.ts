@@ -6,6 +6,7 @@ import {
   GUIDED_HR_INTERVIEW_CRITERION_IDS,
   normalizeFormalAssessmentPlanCommand,
   projectFormalAssessmentEvidenceGate,
+  reviseGuidedInterviewAnswer,
 } from "../hrFormalAssessmentPolicy";
 
 assert.deepEqual(normalizeFormalAssessmentPlanCommand({
@@ -313,6 +314,33 @@ assert.throws(() => assertGuidedHrInterviewEvidence({
 }), (error: any) => error?.code === "HR_INTERVIEW_EVIDENCE_INVALID"
   && error?.target === "custom-criterion"
   && error?.criterionId === undefined);
+
+const completedInterview = {
+  schemaVersion: 2,
+  criteriaTemplateVersion: 1,
+  criteriaSnapshot: schemaTwoCriteria,
+  state: { answers: schemaTwoAnswers, decision: "POSITIVE", decisionReason: "ثبت‌شده" },
+  customCriteria: [],
+};
+const correctedSummary = { discResult: "Di", discNotProvided: false, bigFiveResult: "خلاصه اصلاح‌شده", eqResult: "" };
+assert.deepEqual(reviseGuidedInterviewAnswer(completedInterview, "personalityTestSummary", {
+  personalityTestSummary: correctedSummary,
+  legacyNote: "This value cannot be overwritten by an answer correction.",
+}, 1), {
+  ...completedInterview,
+  state: {
+    ...completedInterview.state,
+    answers: {
+      ...schemaTwoAnswers,
+      personalityTestSummary: { ...schemaTwoAnswers.personalityTestSummary, personalityTestSummary: correctedSummary },
+    },
+  },
+});
+assert.equal(schemaTwoAnswers.personalityTestSummary.personalityTestSummary?.bigFiveResult, "");
+assert.throws(() => reviseGuidedInterviewAnswer(completedInterview, "missing", { text: "اصلاح" }, 1));
+assert.throws(() => reviseGuidedInterviewAnswer(completedInterview, "personalityTestSummary", {
+  personalityTestSummary: { ...correctedSummary, discResult: "" },
+}, 1), (error: any) => error?.target === "criterion" && error?.criterionId === "personalityTestSummary");
 
 for (const invalidPersonalityTestSummary of [
   { discResult: "", discNotProvided: false, bigFiveResult: "", eqResult: "" },

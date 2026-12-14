@@ -751,6 +751,7 @@ const readShipmentQuantityFacts = async (
     cutoff,
     lastVerifiedRows,
   });
+  if (report) return { evidence, approvedContracts: new Set(approvedAt.keys()), projection: result };
   const presentation = new Map<string, { contractNumber: string; productName: string | null }>();
   for (const contract of contracts) contract.items.forEach((item) => {
     const snapshot = item.retiredAt

@@ -405,6 +405,7 @@ function ScopedSalesReportingDashboard({ mode, actorId }: { mode: Mode; actorId:
       title={salesView ? 'گزارش جامع فروش' : 'هوش تجاری فروش'}
       description={report ? `${report.scope?.label || ''} · آخرین به‌روزرسانی ${report.generatedAtLabel || '—'}` : undefined}
       actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: load, disabled: loading, variant: 'outline' }]}
+      secondaryActions={salesView ? [{ label: 'تحلیل بارگیری فروشندگان', href: '/dashboard/sales/reports/seller-loadings' }] : []}
       backHref={salesView ? '/dashboard/sales' : undefined}>
       <ErpSection>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">

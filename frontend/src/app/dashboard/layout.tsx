@@ -230,7 +230,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const isLogisticsWorkspace = pathname === "/dashboard/logistics" || pathname.startsWith("/dashboard/logistics/");
   const isInventoryWorkspace = pathname === "/dashboard/inventory" || pathname.startsWith("/dashboard/inventory/");
   const isMainDashboard = pathname === "/dashboard";
-  const glassWorkspace = isMainDashboard || isInventoryWorkspace || isLogisticsWorkspace || isCrmWorkspace || isHrWorkspace || isGuardWorkspace || isAccountingWorkspace || isPurchasingWorkspace || isSalesWorkspace || isSalesCustomerScreen
+  const isGlassUtilityPage = /^\/dashboard\/(?:admin|users|departments|bi|personal|support|contracts|contract-templates|delivery-receipt-management)(?:\/|$)/.test(pathname);
+  const glassWorkspace = isMainDashboard || isInventoryWorkspace || isLogisticsWorkspace || isCrmWorkspace || isHrWorkspace || isGuardWorkspace || isAccountingWorkspace || isPurchasingWorkspace || isSalesWorkspace || isSalesCustomerScreen || isGlassUtilityPage
     || (pathname.startsWith('/dashboard/crm/customers/') && searchParams.get('returnTo') === 'contract');
   const salesCustomerWorkspace = isSalesCustomerScreen
     ? accessibleWorkspaces.find(workspace => workspace.id === WORKSPACES.SALES)

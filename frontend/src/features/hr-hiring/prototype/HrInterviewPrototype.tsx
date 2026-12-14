@@ -14,10 +14,11 @@ import {
   ErpSelect,
   ErpSection,
   ErpSegmentedControl,
+  ErpSheet,
   ErpTextarea,
 } from "@/components/erp";
 import { useTheme } from "@/contexts/ThemeContext";
-import { hiringAPI } from "@/lib/hiringApi";
+import { hiringAPI, hiringError } from "@/lib/hiringApi";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -26,6 +27,7 @@ import {
   FaCheck,
   FaHistory,
   FaMoon,
+  FaPen,
   FaPlus,
   FaSun,
   FaTrash,
@@ -1663,14 +1665,32 @@ export function ProductionInterviewReport({
   outcome,
   explanation,
   history = [],
+  onReviseAnswer,
 }: {
   payload: InterviewEvidencePayload;
   version: number;
   outcome?: string;
   explanation?: string | null;
   history?: Array<{ version: number; outcome?: string; explanation?: string | null; evidenceJson?: InterviewEvidencePayload }>;
+  onReviseAnswer?: (criterionId: string, answer: CriterionAnswer, expectedVersion: number) => Promise<void>;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [revision, setRevision] = useState<{ criterion: InterviewCriterion; answer: CriterionAnswer; version: number } | null>(null);
+  const [revisionPending, setRevisionPending] = useState(false);
+  const [revisionError, setRevisionError] = useState("");
+  const saveRevision = async () => {
+    if (!revision || !onReviseAnswer || revisionPending) return;
+    setRevisionPending(true);
+    setRevisionError("");
+    try {
+      await onReviseAnswer(revision.criterion.id, revision.answer, revision.version);
+      setRevision(null);
+    } catch (error) {
+      setRevisionError(hiringError(error));
+    } finally {
+      setRevisionPending(false);
+    }
+  };
   const scoreSummary = initialInterviewScoreSummary(payload);
   const scoreSummaryCard = (
     <ErpCard className="p-4">
@@ -1735,7 +1755,14 @@ export function ProductionInterviewReport({
       {criteria.map((criterion) => {
         const answer = state.answers[criterion.id];
         return <ErpCard key={criterion.id} className="space-y-2 p-4">
-          <b>{criterion.order.toLocaleString("fa-IR")}. {criterion.title}</b>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <b className="min-w-0 break-words">{criterion.order.toLocaleString("fa-IR")}. {criterion.title}</b>
+            {onReviseAnswer && <ErpButton label="ویرایش پاسخ" opensDialog
+              icon={FaPen} variant="ghost" onClick={() => {
+                setRevisionError("");
+                setRevision({ criterion, answer, version });
+              }} />}
+          </div>
           {criterion.prompt && <p className="text-sm text-[var(--sds-text-secondary)]">{criterion.prompt}</p>}
           {criterion.kind === "score" && <p>{answer.score === "UNASSESSED" ? "ارزیابی نشد" : `امتیاز ${answer.score?.toLocaleString("fa-IR")}`}</p>}
           {criterion.kind === "text" && <p className="whitespace-pre-wrap">{answer.text}</p>}
@@ -1764,6 +1791,24 @@ export function ProductionInterviewReport({
         </ErpCard>;
       })}
     </div>
+    <ErpSheet open={revision !== null} onClose={() => setRevision(null)} title="ویرایش پاسخ مصاحبه"
+      presentation="modal" pending={revisionPending}
+      footer={<div className="flex flex-wrap gap-2">
+        <ErpButton label="ذخیره اصلاح" disabled={revisionPending || !revision || !onReviseAnswer
+          || revision.version !== version
+          || !criterionIsComplete(revision.criterion, revision.answer)
+          || JSON.stringify(revision.answer) === JSON.stringify(state.answers[revision.criterion.id])}
+          onClick={() => void saveRevision()} />
+        <ErpButton label="انصراف" variant="ghost" disabled={revisionPending} onClick={() => setRevision(null)} />
+      </div>}
+    >
+      {revision && <div className="min-w-0 space-y-3">
+        <h3 className="break-words font-bold">{revision.criterion.title}</h3>
+        {revisionError && <ErpInlineState kind="error" title={revisionError} />}
+        <CriterionEditor compact criterion={revision.criterion} answer={revision.answer}
+          onChange={(answer) => setRevision({ ...revision, answer })} />
+      </div>}
+    </ErpSheet>
     <ErpSection title="جمع‌بندی مصاحبه"><p className="whitespace-pre-wrap">{state.decisionReason}</p></ErpSection>
     {history.length > 0 && <ErpSection title="تاریخچه نسخه‌ها">
       <ErpButton label={historyOpen ? "بستن تاریخچه" : "نمایش نسخه‌های قبلی"} variant="ghost" onClick={() => setHistoryOpen((open) => !open)} />

@@ -1,3 +1,4 @@
+import { sellerLoadingAnalysisHandler } from './sellerLoadingAnalysis';
 import express, { Response } from 'express';
 import path from 'path';
 import { Prisma } from '@prisma/client';
@@ -132,6 +133,9 @@ const renderReport = (report: any, config: ReturnType<typeof safeConfig>) => {
     *{box-sizing:border-box}body{margin:0;color:#172033;font-family:'Yekan Bakh',Tahoma,Arial,sans-serif;direction:rtl}.sheet{padding:3mm 6mm}.title{border-bottom:2px solid #0f766e;padding-bottom:10px}.title h1{margin:0;color:#075252;font-size:22px}.title p{margin:5px 0 0;color:#64748b}.note{margin:10px 0;padding:8px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:7px;white-space:pre-wrap}section{break-inside:avoid;margin-top:16px}h2{font-size:15px;color:#075252;margin:0 0 8px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}.card{border:1px solid #d7e1e7;border-radius:8px;padding:8px;background:#fbfefe}.card span{display:block;font-size:9px;color:#64748b}.card strong{display:block;margin-top:4px;font-size:13px;color:#0f3f3f}table{width:100%;border-collapse:collapse;margin-top:6px;page-break-inside:auto}tr{page-break-inside:avoid}th,td{border:1px solid #d7dee5;padding:6px;text-align:right;font-size:8.5px;vertical-align:top}th{background:#eef7f6;color:#075252}.empty{text-align:center;color:#64748b}.coverage{font-size:9px;background:#fff7dd;border:1px solid #f5d87a;padding:7px;border-radius:6px}.chart{direction:rtl;margin-top:8px;border:1px solid #e2e8f0;border-radius:8px;padding:5px}.chart svg{width:100%;height:190px}.legend{display:flex;gap:16px;justify-content:center;font-size:9px}.legend i{display:inline-block;width:12px;height:3px;margin-left:4px}.teal{background:#0f766e}.amber{background:#f59e0b}
   </style><div class="sheet"><div class="title"><h1>${escape(config.title)}</h1>${config.subtitle ? `<p>${escape(config.subtitle)}</p>` : ''}<p>${escape(report.period.label)} · ${escape(report.scope.label)} · آخرین به‌روزرسانی ${escape(report.generatedAtLabel)}</p></div>${config.note ? `<div class="note">${escape(config.note)}</div>` : ''}${config.sections.map((key) => sections[key] || '').join('')}</div>`;
 };
+
+router.get('/seller-loadings', ...reportAccess, sellerLoadingAnalysisHandler('sales'));
+router.get('/seller-loadings/export.pdf', ...reportAccess, sellerLoadingAnalysisHandler('sales', true));
 
 router.get('/overview', ...reportAccess, async (req: WorkspaceRequest, res: Response) => {
   try { res.json({ success: true, data: await buildSalesReport(accessFor(req), req.query) }); }

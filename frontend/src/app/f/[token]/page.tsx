@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { FaDownload } from 'react-icons/fa';
 import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpInput, ErpLoading, ErpTextarea } from '@/components/erp';
-import { ThemeToggle } from '@/components/ThemeToggle';
+import { ErpPublicPage } from '@/components/erp/ErpPublicPage';
 import { publicSalesInvoicesAPI, type BuyerInvoiceConfirmationView, type BuyerInvoicePresentation } from '@/lib/api';
 import BuyerInvoiceDetails from './BuyerInvoiceDetails';
 import { downloadBlobResponse } from '@/lib/downloadFile';
@@ -96,17 +96,15 @@ function BuyerInvoiceConfirmation({ token }: { token: string }) {
     setError('');
   };
   const pending = confirmation?.status === 'PENDING';
+  const title = confirmation
+    ? `فاکتور فروش ${confirmation.invoiceNumber.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)])}`
+    : 'تأیید فاکتور فروش';
+  const showSummary = !invoice || !pending || Boolean(notice);
 
   return (
-    <main dir="rtl" className="min-h-screen px-4 py-8 sm:py-10">
+    <ErpPublicPage title={title} compact={!invoice}>
       <div className="mx-auto max-w-6xl space-y-5">
-        <ErpCard className="space-y-4 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="sds-text-primary text-xl font-bold sm:text-2xl">
-              {confirmation ? `فاکتور فروش ${confirmation.invoiceNumber.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)])}` : 'تأیید فاکتور فروش'}
-            </h1>
-            <ThemeToggle />
-          </div>
+        {showSummary && <ErpCard className="space-y-4 p-5">
           {loading && <div role="status" aria-label="در حال دریافت فاکتور"><ErpLoading /></div>}
           {error && (!invoice || !pending) && <ErpInlineState kind="error" title={error} />}
           {notice && <p role="status" className="sds-text-primary">{notice}</p>}
@@ -131,7 +129,7 @@ function BuyerInvoiceConfirmation({ token }: { token: string }) {
               <ErpButton label="بازگشت به دریافت کد" variant="ghost" onClick={returnToCode} />
             </div>
           ))}
-        </ErpCard>
+        </ErpCard>}
         {invoice && confirmation && <BuyerInvoiceDetails invoice={invoice} status={confirmation.status} download={ticket && !invoice.historicalNotice ? {
           label: 'دانلود PDF فاکتور', variant: 'outline', disabled: working, icon: FaDownload,
           onClick: () => void perform(async () => {
@@ -159,6 +157,6 @@ function BuyerInvoiceConfirmation({ token }: { token: string }) {
           </ErpCard>
         )}
       </div>
-    </main>
+    </ErpPublicPage>
   );
 }

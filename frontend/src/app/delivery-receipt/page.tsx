@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpInput } from '@/components/erp';
+import { ErpPublicPage } from '@/components/erp/ErpPublicPage';
 import { publicDeliveryReceiptsAPI } from '@/lib/api';
 
 const normalizeDigits = (value: string) => value
@@ -33,9 +34,8 @@ export default function DeliveryReceiptPage() {
   }
 
   return (
-    <main dir="rtl" className="min-h-screen px-4 py-8 sm:py-12">
-      <ErpCard className="mx-auto max-w-md space-y-5 p-5 sm:p-6">
-        <h1 className="sds-text-primary text-xl font-bold">رسید تحویل محموله</h1>
+    <ErpPublicPage title="رسید تحویل محموله" compact>
+      <ErpCard className="space-y-5 p-5 sm:p-6">
         {confirmed ? (
           <ErpInlineState kind="success" title="رسید تحویل ثبت شد." />
         ) : (
@@ -51,6 +51,6 @@ export default function DeliveryReceiptPage() {
           </form>
         )}
       </ErpCard>
-    </main>
+    </ErpPublicPage>
   );
 }

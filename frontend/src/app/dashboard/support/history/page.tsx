@@ -12,7 +12,7 @@ import {
   ErpInlineState,
   ErpInput,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSkeleton,
   ErpWorkspacePage,
 } from '@/components/erp';
@@ -98,8 +98,8 @@ export default function SupportHistoryPage() {
       <ErpCard className="p-3 sm:p-4">
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_12rem_12rem]">
           <div className="relative"><FaSearch className="pointer-events-none absolute right-3 top-3.5 h-4 w-4 sds-text-muted" /><ErpInput className="pr-10" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جست‌وجوی عنوان یا شناسه" /></div>
-          <ErpSelect value={status} onChange={(event) => setStatus(event.target.value)} aria-label="وضعیت"><option value="">همه وضعیت‌ها</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSelect>
-          <ErpSelect value={priority} onChange={(event) => setPriority(event.target.value)} aria-label="اولویت"><option value="">همه اولویت‌ها</option>{Object.entries(priorityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSelect>
+          <ErpSearchableSelect value={status} onChange={(event) => setStatus(event.target.value)} aria-label="وضعیت"><option value="">همه وضعیت‌ها</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSearchableSelect>
+          <ErpSearchableSelect value={priority} onChange={(event) => setPriority(event.target.value)} aria-label="اولویت"><option value="">همه اولویت‌ها</option>{Object.entries(priorityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSearchableSelect>
         </div>
         <div className="mt-3 overflow-x-auto">
           <ErpSegmentedControl value={view} onChange={(value) => setView(value as View)} options={[{ value: 'reported', label: 'درخواست‌های من' }, { value: 'handling', label: 'در حال رسیدگی' }, ...(canManage ? [{ value: 'managed', label: 'محدوده مدیریتی' }] : [])]} />

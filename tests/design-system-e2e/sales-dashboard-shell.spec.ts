@@ -625,3 +625,66 @@ test('Sales settings use glass fields, actions and a draggable capsule in both t
   await expect(credit).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('the glass capsule follows a touch drag from the selected label without losing capture', async ({ browser, baseURL, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Native touch dispatch uses the Chromium input protocol.');
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await login(page);
+    await page.goto('/dashboard/sales/settings');
+    const control = page.locator('.sds-glass-choice');
+    const from = control.getByRole('button', { name: 'مهلت قراردادها' });
+    const to = control.getByRole('button', { name: 'اعتبار فروشندگان' });
+    const lens = control.locator('.sds-glass-choice-lens');
+    const touch = await context.newCDPSession(page);
+    await expect(from).toHaveAttribute('aria-pressed', 'true');
+    const start = (await from.boundingBox())!;
+    const end = (await to.boundingBox())!;
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    const delta = end.x + end.width / 2 - x;
+    const original = (await lens.boundingBox())!.x;
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (const fraction of [0.2, 0.4, 0.65, 1]) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + delta * fraction, y }] });
+    }
+    await expect(control).toHaveAttribute('data-dragging', '', { timeout: 2000 });
+    await expect.poll(async () => Math.abs((await lens.boundingBox())!.x - original)).toBeGreaterThan(20);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(to).toHaveAttribute('aria-pressed', 'true');
+    await expect(control).not.toHaveAttribute('data-dragging', '');
+  } finally {
+    await context.close();
+  }
+});
+
+test('the glass switch can be dragged from the thumb and released with touch', async ({ browser, baseURL, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Native touch dispatch uses the Chromium input protocol.');
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await login(page);
+    await page.goto('/dashboard/security/settings/report-structure');
+    await page.getByRole('button', { name: 'دسته‌بندی جدید' }).tap();
+    const sheet = page.getByRole('dialog', { name: 'دسته‌بندی جدید' });
+    const control = sheet.getByRole('switch', { name: 'استفاده از نوع گزارش' });
+    const thumb = control.locator('[data-switch-thumb]');
+    await expect(control).toHaveAttribute('aria-checked', 'true');
+    const start = (await thumb.boundingBox())!;
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    const touch = await context.newCDPSession(page);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (const distance of [7, 14, 21, 28]) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - distance, y }] });
+    }
+    await expect(control).toHaveAttribute('data-dragging', '', { timeout: 2000 });
+    await expect.poll(async () => (await thumb.boundingBox())!.x).toBeLessThan(start.x - 10);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(control).toHaveAttribute('aria-checked', 'false');
+    await expect(control).not.toHaveAttribute('data-dragging', '');
+  } finally {
+    await context.close();
+  }
+});

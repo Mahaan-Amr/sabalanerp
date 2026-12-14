@@ -1021,6 +1021,13 @@
     }
   }
 
+  @media (pointer: coarse) and (prefers-reduced-transparency: no-preference) {
+    .sds-dashboard-drawer-backdrop {
+      -webkit-backdrop-filter: blur(8px) saturate(.85);
+      backdrop-filter: blur(8px) saturate(.85);
+    }
+  }
+
   @media (prefers-reduced-transparency: reduce) {
     .sds-dashboard-drawer-backdrop {
       background: var(--sds-surface-canvas);
@@ -1798,7 +1805,10 @@
   border-radius: var(--sds-radius-card);
   background: var(--sds-glass-field);
   border-color: var(--sds-glass-rim);
-  touch-action: pan-y;
+}
+
+.sds-glass-choice > button:is([aria-checked=true], [aria-pressed=true], [aria-selected=true]):enabled {
+  touch-action: pan-y pinch-zoom;
 }
 
 /* Transformed glass layers must never expand a horizontally scrollable RTL rail. */
@@ -1820,7 +1830,7 @@
   inset-inline-start: 0;
   width: var(--lens-width, 0px);
   height: var(--lens-height, 0px);
-  transform: translate(var(--lens-left, 0px), var(--lens-top, 0px));
+  transform: translate3d(var(--lens-left, 0px), var(--lens-top, 0px), 0);
   border-radius: 999px;
   pointer-events: none;
   background: var(--sds-glass-action-light), var(--sds-glass-lens-fill);
@@ -1900,13 +1910,15 @@
   inset-inline-start: 0;
   width: var(--lens-width, 0px);
   height: var(--lens-height, 0px);
-  transform: translate(var(--lens-left, 0px), var(--lens-top, 0px));
+  transform: translate3d(var(--lens-left, 0px), var(--lens-top, 0px), 0);
   transition: transform 340ms var(--sds-glass-ease), width 340ms var(--sds-glass-ease),
     height 340ms var(--sds-glass-ease), opacity 120ms var(--sds-glass-ease), scale 180ms var(--sds-glass-ease);
   border-radius: 999px;
   pointer-events: none;
   opacity: 0;
-  backdrop-filter: var(--erp-dropdown-refraction, none);
+  background: linear-gradient(90deg, var(--sds-glass-sheen), transparent 12px, transparent calc(100% - 12px), var(--sds-glass-sheen));
+  -webkit-backdrop-filter: var(--erp-dropdown-refraction, blur(1px));
+  backdrop-filter: var(--erp-dropdown-refraction, blur(1px));
   mask: linear-gradient(90deg, black, transparent 10px, transparent calc(100% - 10px), black);
 }
 
@@ -1921,7 +1933,7 @@
   .sds-glass-choice > .sds-glass-choice-layer > .sds-glass-choice-optics { display: none; }
 }
 
-[data-erp-material="glass"] [role=switch] { touch-action: pan-y; }
+[data-erp-material="glass"] [role=switch] { touch-action: pan-y pinch-zoom; }
 [data-erp-material="glass"] [role=switch][data-dragging] [data-switch-thumb] {
   --tw-translate-x: 0px;
   translate: var(--switch-position) 0;

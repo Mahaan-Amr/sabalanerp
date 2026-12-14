@@ -43,7 +43,7 @@ const commonSelect = {
   id: true, waybillId: true, recordedAt: true, snapshot: true,
   allocationRevision: { select: revisionSelect },
   queueTurn: { select: { id: true, driverSource: true, admissionSnapshot: true } },
-  deliveryReceipt: { select: { id: true, status: true } },
+  deliveryReceipt: { select: { id: true, status: true, historicalConfirmationCutoff: true } },
 } as const;
 const pickupAuthorizationSelect = {
   status: true, driverSource: true, driverId: true, waybillId: true, waybillIntegrityHash: true,
@@ -118,8 +118,9 @@ function projectDeparture(exit: Departure, canRecover: boolean, effectiveAt: Dat
     customerName: summary.customerName,
     projectName: summary.projectName || (revision.sourceKind === 'PARTNER_CASE' ? summary.projectAddress : null),
     salesInvoiceNumber: invoice?.number.toString() ?? null,
-    buyerConfirmed: trackedDriver ? status === 'CONFIRMED' :
-      exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit),
+    buyerConfirmed: (status === 'CONFIRMED' && Boolean(exit.deliveryReceipt?.historicalConfirmationCutoff)) || (trackedDriver ? status === 'CONFIRMED' :
+      exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit)),
+    buyerConfirmationSource: exit.deliveryReceipt?.historicalConfirmationCutoff ? 'HISTORICAL_MANAGEMENT' as const : null,
     receiptId: canRecover && isDispatchDeliveryReceiptEligible(exit.queueTurn.driverSource, exit.occurredAt, effectiveAt) ? exit.deliveryReceipt?.id ?? null : null,
     returned: trackedDriver && status === 'RETURNED',
   };

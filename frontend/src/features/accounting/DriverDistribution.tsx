@@ -15,6 +15,7 @@ type Departure = {
   occurredAt: string;
   salesInvoiceNumber: string | null;
   buyerConfirmed: boolean;
+  buyerConfirmationSource?: "HISTORICAL_MANAGEMENT" | null;
   returned: boolean;
   receiptId: string | null;
 };
@@ -39,7 +40,8 @@ const columns: ErpColumn<Departure>[] = [
     <time dateTime={row.occurredAt}>{exitTime.format(new Date(row.occurredAt))}</time> },
   { id: "invoice", header: "شماره فاکتور فروش", cell: row => row.salesInvoiceNumber ?? placeholder },
   { id: "confirmed", header: "تأیید خریدار", align: "center", cell: row =>
-    <ResultMark marked={row.buyerConfirmed} label="تأیید خریدار" /> },
+    row.buyerConfirmationSource === "HISTORICAL_MANAGEMENT" ? <span>تأیید تاریخی به اعلام مدیریت</span> :
+      <ResultMark marked={row.buyerConfirmed} label="تأیید خریدار" /> },
   { id: "returned", header: "برگشت خورده", align: "center", cell: row =>
     <ResultMark marked={row.returned} label="برگشت خورده" /> },
 ];

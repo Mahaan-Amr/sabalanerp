@@ -18,7 +18,7 @@ import {
   ErpInput,
   ErpWorkspacePage,
   ErpPressable,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpTextarea,
   erpFieldLabelClassName,
 } from '@/components/erp';
@@ -366,15 +366,15 @@ export default function NewSupportTicketPage() {
             </label>
             <label>
               <span className={erpFieldLabelClassName}>نوع مشکل</span>
-              <ErpSelect value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>
+              <ErpSearchableSelect aria-label="نوع مشکل" value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>
                 {typeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </label>
             <label>
               <span className={erpFieldLabelClassName}>اثر مشکل</span>
-              <ErpSelect value={form.impact} onChange={(event) => setForm({ ...form, impact: event.target.value })}>
+              <ErpSearchableSelect aria-label="اثر مشکل" value={form.impact} onChange={(event) => setForm({ ...form, impact: event.target.value })}>
                 {impactOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </label>
             <label className="lg:col-span-2">
               <span className={erpFieldLabelClassName}>شرح مشکل</span>
@@ -382,17 +382,17 @@ export default function NewSupportTicketPage() {
             </label>
             <label>
               <span className={erpFieldLabelClassName}>فضای کاری مرتبط</span>
-              <ErpSelect value={form.reportedWorkspace} onChange={(event) => setForm({ ...form, reportedWorkspace: event.target.value, reportedFeature: '' })}>
+              <ErpSearchableSelect aria-label="فضای کاری مرتبط" value={form.reportedWorkspace} onChange={(event) => setForm({ ...form, reportedWorkspace: event.target.value, reportedFeature: '' })}>
                 <option value="">عمومی / نامشخص</option>
                 {context.workspaces.map((workspace) => <option key={workspace} value={workspace}>{workspaceLabelFa(workspace)}</option>)}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </label>
             <label>
               <span className={erpFieldLabelClassName}>قابلیت مرتبط</span>
-              <ErpSelect value={form.reportedFeature} onChange={(event) => setForm({ ...form, reportedFeature: event.target.value })} disabled={!form.reportedWorkspace}>
+              <ErpSearchableSelect aria-label="قابلیت مرتبط" value={form.reportedFeature} onChange={(event) => setForm({ ...form, reportedFeature: event.target.value })} disabled={!form.reportedWorkspace}>
                 <option value="">عمومی / نامشخص</option>
                 {features.map((feature) => <option key={feature.feature} value={feature.feature}>{featureLabelFa(feature.feature, feature.label)}</option>)}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </label>
             <div className="lg:col-span-2">
               <ErpButton label="جزئیات بیشتر" icon={FaChevronDown} tone="neutral" variant="ghost" onClick={() => setDetailsOpen((open) => !open)} />

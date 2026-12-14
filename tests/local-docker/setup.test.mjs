@@ -15,7 +15,7 @@ test('documented root setup and compatibility aliases use the guarded local life
     }
     return calls;
   }
-  assert.deepEqual(record('setup'), ['git submodule update --init --recursive', 'npm run docker:local:up']);
+  assert.deepEqual(record('setup'), ['npm run docker:local:up']);
   assert.deepEqual(record('docker:up'), ['npm run docker:local:up']);
   assert.deepEqual(record('docker:down'), ['npm run docker:local:down']);
 });

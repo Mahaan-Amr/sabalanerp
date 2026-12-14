@@ -103,8 +103,10 @@ load, and the total uncompressed layers that still need installation to the same
 artifacts. The host checks concurrent allocations on each filesystem and uses that filesystem's largest phase. This
 covers the staging directory, Docker import workspace and native image store, checkpoint work and package directories,
 PostgreSQL staging and WAL, and rollback file copies. The independent backup owner checks the filesystem for the actual
-checkpoint directory. Owned cleanup remeasures both demand and free space. Retention and checkpoint verification keep
-their existing gates.
+checkpoint directory. Preflight confirms the two newest retained local checkpoints against their encrypted archives and
+independent backup sidecars before transfer and again before maintenance. It checks paths, sizes and checkpoint
+identities without rereading entire archives. Owned cleanup remeasures both demand and free space. The new checkpoint
+still requires full local restore validation and independent read-back before mutation.
 
 After a successful release, the controller reports the next release estimate from current image and data sizes. A
 shortfall reports the phase, paths, required bytes, available bytes and missing bytes. It is an advisory result for the

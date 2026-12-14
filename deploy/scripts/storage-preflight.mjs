@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
-import { dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
+import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
 
 export async function storagePreflight(args) {
   const values = new Map();
@@ -71,6 +71,10 @@ export async function storagePreflight(args) {
   const stage = values.has('--stage') ? one('--stage') : null;
   if (stage && !['maintenance', 'transfer', 'forecast'].includes(stage)) throw new Error('STORAGE_STAGE_INVALID');
   if (stage && (mode === 'forecast') !== (stage === 'forecast')) throw new Error('STORAGE_STAGE_INVALID');
+  if (stage && mode !== 'forecast') {
+    if (checkpointRoots.length !== 2) throw new Error('STORAGE_CHECKPOINT_ROOT_REQUIRED');
+    await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1]);
+  }
 
   let requirements = async () => ({ local: [{ phase: 'checkpoint', root: storageRoot, bytes: requiredBytes, purpose: 'checkpoint' }] });
   if (stage) {

@@ -32,7 +32,7 @@ test('the inherited transfer plan refuses a shortfall before staging and forecas
 }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sabalan-storage-transfer-'));
   try {
-    for (const dir of ['.deploy-state', 'postgres', 'uploads', 'recovery', 'checkpoints', 'bin']) fs.mkdirSync(path.join(root, dir));
+    for (const dir of ['.deploy-state', 'postgres', 'uploads', 'recovery', 'checkpoints', 'independent', 'bin']) fs.mkdirSync(path.join(root, dir));
     const lock = path.join(root, '.deploy-state', 'deployment.lock');
     const audit = path.join(root, 'audit.jsonl');
     const candidate = path.join(root, '.deploy-state', 'candidate');
@@ -48,7 +48,7 @@ test('the inherited transfer plan refuses a shortfall before staging and forecas
       '-c', 'exec 8<"$TEST_PLAN"; exec 9>"$TEST_LOCK"; flock -n 9; exec node "$@"',
       'storage-test', cli, '--mode', mode, '--stage', stage, '--project', 'sabalanerp', '--lock-file', lock,
       '--lock-fd', '9', '--storage-root', root, '--required-bytes', '0', '--checkpoint-root', path.join(root, 'checkpoints'),
-      '--audit', audit, '--repository-root', root, '--report-root', root, '--recovery-root', path.join(root, 'recovery'),
+      '--checkpoint-root', path.join(root, 'independent'), '--audit', audit, '--repository-root', root, '--report-root', root, '--recovery-root', path.join(root, 'recovery'),
       '--postgres-root', path.join(root, 'postgres'), '--source-root', path.join(root, 'uploads'), ...planArgs,
     ], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_PLAN: planFile, TEST_LOCK: lock } });
     const refused = run('apply', 'transfer', ['--transfer-plan', '/proc/self/fd/8']);
@@ -67,5 +67,17 @@ test('the inherited transfer plan refuses a shortfall before staging and forecas
     assert.equal(JSON.parse(warning.stdout).warning, 'STORAGE_NEXT_RELEASE_CAPACITY');
     assert.equal(fs.readFileSync(audit, 'utf8'), originalAudit);
     assert.equal(fs.existsSync(candidate), false);
+
+    const archivePath = '/app/storage/recovery/packages/deploy-v1.sabrec';
+    fs.writeFileSync(path.join(root, 'checkpoints', 'deploy-v1.sabrec.json'), JSON.stringify({
+      id: 'deploy-v1', releaseId: 'v1', createdAt: '2026-12-01T10:00:00Z',
+      checksum: 'a'.repeat(64), size: 10, archivePath, metadataPath: archivePath + '.json',
+    }));
+    for (const [phase, args] of [['transfer', ['--transfer-plan', '/proc/self/fd/8']], ['maintenance', []]]) {
+      const missing = run('apply', phase, args);
+      assert.equal(missing.status, 1, missing.stderr);
+      assert.equal(JSON.parse(missing.stderr).code, 'STORAGE_RETAINED_CHECKPOINT_ARCHIVE_MISSING');
+      assert.equal(fs.readFileSync(audit, 'utf8'), originalAudit);
+    }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

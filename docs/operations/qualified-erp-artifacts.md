@@ -8,6 +8,8 @@ Configure the dedicated external OCI worker with [the ERP BuildKit policy](../..
 
 Build and update log stage durations in milliseconds on standard error. Compare the external build, transfer preflight and each archive transfer with the protected journal's checkpoint, migration and gate timestamps when investigating a slow update.
 
+On a builder with restricted upstream connectivity, set `SABALAN_BUILD_DEBIAN_MIRROR` and `SABALAN_BUILD_DEBIAN_SECURITY_MIRROR` to reachable Debian mirrors approved for that builder. Use credential-free URLs. APT verifies the signed repository metadata with the existing Debian archive keyring.
+
 Record the running PostgreSQL image ID and one immutable repository reference from its native image inspection. The build pins the PostgreSQL recovery payload to that reference and checks both identities against the healthy production PostgreSQL container before it starts. Keep the candidate output directory outside the checkout.
 
 ```sh

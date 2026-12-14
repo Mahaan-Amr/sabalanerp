@@ -14,11 +14,16 @@ sys.dont_write_bytecode = True
 def browser_from_layers(archive, graph, role):
     if role == 'backend':
         return None
+    prefix = 'app/.next-build/' if role == 'frontend' else 'app/.next/'
+    wanted = {prefix + 'BUILD_ID', prefix + ('browser-build-identity.json' if role == 'frontend' else 'required-server-files.json')}
+    files = read_final_files(archive, graph, wanted)
+    return browser_identity(files, prefix, role)
+
+
+def read_final_files(archive, graph, wanted):
     files = {}
     with tarfile.open(archive, 'r:') as outer:
         manifest = json.load(outer.extractfile('blobs/sha256/' + graph['platform'][7:]))
-        prefix = 'app/.next-build/' if role == 'frontend' else 'app/.next/'
-        wanted = {prefix + 'BUILD_ID', prefix + ('browser-build-identity.json' if role == 'frontend' else 'required-server-files.json')}
         for layer in manifest['layers']:
             raw = outer.extractfile('blobs/sha256/' + layer['digest'][7:])
             mode = 'r|gz' if layer['mediaType'].endswith('+gzip') else 'r|'
@@ -51,6 +56,10 @@ def browser_from_layers(archive, graph, role):
                         del files[selected]
             files.update(additions)
     assert set(files) == wanted, 'COMPILED_BROWSER_FILES_REQUIRED'
+    return files
+
+
+def browser_identity(files, prefix, role):
     native = files[prefix + 'BUILD_ID'].decode().strip()
     assert re.fullmatch(r'[A-Za-z0-9_-]{1,128}', native)
     if role == 'frontend':
@@ -73,14 +82,14 @@ def browser_from_layers(archive, graph, role):
     return {'id': build_id, 'nativeBuildId': native, 'manifestSha256': hashlib.sha256(json.dumps(manifest, separators=(',', ':')).encode()).hexdigest()}
 
 
-def observe(archive, image, role):
+def observe(archive, image, role, measure_expanded=False):
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('maintenance_oci_proof', root / 'scripts/qa/export-current-production-images-439.py')
     exporter = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = exporter
     spec.loader.exec_module(exporter)
     before = Path(archive).stat()
-    graph = exporter.oci_proof(Path(archive), image, allow_config_identity=True)
+    graph = exporter.oci_proof(Path(archive), image, allow_config_identity=True, measure_expanded=measure_expanded)
     graph.pop('blobs', None)
     browser = browser_from_layers(archive, graph, role)
     after = Path(archive).stat()

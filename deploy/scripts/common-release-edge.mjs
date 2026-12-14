@@ -21,7 +21,7 @@ export async function readOriginalBuildQuiescence(token){
  * The controller alone provisions stores, supplies real immutable slot proofs
  * and owns release admission. This factory never opens a public listener. */
 export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost,
-  journals,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
+  journals,allowIngress=()=>true,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
   if(typeof loadSnapshot!=='function')throw Error('COMMON_EDGE_SNAPSHOT_INVALID');
   const loadPairedSnapshot=async()=>{
     const snapshot=await loadSnapshot();
@@ -83,8 +83,12 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
       return /^\/(?:api|files)(?:\/|$)/i.test(path)?api:ui;
     } catch{return ui;}
   };
-  const server=http.createServer((request,response)=>classify(request).server.emit('request',request,response));
+  const server=http.createServer((request,response)=>{
+    if(!allowIngress(request)){response.writeHead(403,{'Connection':'close'});response.end();return;}
+    classify(request).server.emit('request',request,response);
+  });
   server.on('upgrade',(request,stream,head)=>{
+    if(!allowIngress(request)){stream.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
     if(classify(request)!==socket){stream.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
     socket.server.emit('upgrade',request,stream,head);
   });

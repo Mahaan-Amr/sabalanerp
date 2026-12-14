@@ -40,11 +40,15 @@ const qaEnvironment = {
   TAXPAYER_BROKER_URL: '',
 };
 
-function renderedConfig(overrides = {}, compose = 'docker-compose.rehearsal.yml') {
-  const output = execFileSync('docker', ['compose', '--profile', 'deployment', '-p', 'sabalanerp', '-f', compose, 'config', '--format', 'json'], {
+function renderedConfig(overrides = {}, compose = 'docker-compose.rehearsal.yml', inquiryRetained = false) {
+  const inquiryFiles = inquiryRetained ? ['--profile', 'legacy-inquiry', '-f', 'docker-compose.inquiry-legacy.yml',
+    '-f', 'docker-compose.inquiry-control.yml'] : [];
+  const output = execFileSync('docker', ['compose', '--profile', 'deployment', '-p', 'sabalanerp', '-f', compose,
+    ...inquiryFiles, 'config', '--format', 'json'], {
     cwd: repositoryRoot,
     env: { ...process.env, ...qaEnvironment, QA_REHEARSAL_FAIL_BACKEND_COMMIT: '',
-      QA_REHEARSAL_FAIL_BACKEND_SOURCE_HASH: '', ...overrides, DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:'a'.repeat(64) },
+      QA_REHEARSAL_FAIL_BACKEND_SOURCE_HASH: '', DEPLOYMENT_APPLICATION_TOPOLOGY: inquiryRetained ? 'legacy-inquiry' : 'erp-only',
+      ...overrides, DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:'a'.repeat(64) },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -72,6 +76,19 @@ test('scanner-free rehearsal has no scanner on the graph and still isolates appl
   assert.throws(() => validateQaRenderedConfig(config));
   config.services.backend.networks.qa_ingress = null;
   assert.throws(() => validateQaRenderedConfig(config, undefined, options));
+});
+
+test('QA validates an explicit legacy rollback graph while rejecting a live Inquiry service in the ERP graph', () => {
+  const compose = 'docker-compose.rehearsal-scanner-free.yml';
+  const legacy = renderedConfig({}, compose, true);
+  const erp = renderedConfig({}, compose);
+  const legacyOptions = { scannerRetained: false, inquiryRetained: true };
+  assert.doesNotThrow(() => validateQaRenderedConfig(legacy, undefined, legacyOptions));
+  assert.throws(() => validateQaRenderedConfig(erp, undefined, legacyOptions));
+  assert.throws(() => validateQaRenderedConfig(legacy, undefined, { scannerRetained: false }));
+  assert.equal(erp.services.inquiry, undefined);
+  assert.equal(legacy.services.nginx.depends_on.inquiry.condition, 'service_healthy');
+  assert.equal(legacy.services.inquiry.build, undefined);
 });
 
 test('the protected controller selects QA runtime Compose through activation and rollback', {
@@ -170,10 +187,10 @@ test('real rehearsal graphs bind each deployment recovery volume to the QA proje
     };
     const environment = { ...qaEnvironment, DEPLOYMENT_SECRET_DIR: secretDir,
       DEPLOYMENT_REMOTE_MOUNT_HOST: remoteDir, DEPLOYMENT_REPORT_DIR_HOST: reportDir };
-    for (const [compose, scannerRetained] of [
-      ['docker-compose.rehearsal.yml', true], ['docker-compose.rehearsal-scanner-free.yml', false],
+    for (const [compose, scannerRetained, inquiryRetained] of [
+      ['docker-compose.rehearsal.yml', true, true], ['docker-compose.rehearsal-scanner-free.yml', false, false],
     ]) {
-      const config = renderedConfig({}, compose);
+      const config = renderedConfig({}, compose, inquiryRetained);
       for (const service of Object.values(config.services)) {
         for (const volume of service.volumes ?? []) {
           if (Object.hasOwn(sources, volume.target)) volume.source = sources[volume.target];
@@ -181,10 +198,10 @@ test('real rehearsal graphs bind each deployment recovery volume to the QA proje
       }
       withQaOwnerKeyUid(ownerPublic, 0, () => {
         assert.doesNotThrow(() => validateQaRenderedMounts(config, {
-          qaRoot, repositoryRoot, environment, scannerRetained,
+          qaRoot, repositoryRoot, environment, scannerRetained, inquiryRetained,
         }));
         assert.throws(() => validateQaRenderedMounts(config, {
-          qaRoot, repositoryRoot, environment, scannerRetained: !scannerRetained,
+          qaRoot, repositoryRoot, environment, scannerRetained: !scannerRetained, inquiryRetained,
         }));
       });
     }

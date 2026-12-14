@@ -6,7 +6,7 @@ import test from 'node:test';
 import { validateQaRenderedMounts } from '../../deploy/scripts/qa-rehearsal-target.mjs';
 import { withQaOwnerKeyUid } from './qa-fixtures.mjs';
 
-function fixture() {
+function fixture(inquiryRetained = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-recovery-mount-'));
   const qaRoot = path.join(root, 'qa');
   const repositoryRoot = path.join(root, 'repository');
@@ -22,27 +22,29 @@ function fixture() {
     '/app/storage/accounting-contracts': 'backend_storage_accounting_contracts', '/app/storage/dispatch-documents': 'backend_storage_dispatch_documents',
     '/app/storage/support-tickets': 'backend_storage_support_tickets', '/app/storage/performance-exports': 'backend_storage_performance_exports',
     '/app/uploads': 'backend_uploads', '/app/storage/recovery': 'backend_recovery', '/app/recovery-coordination': 'recovery_coordination',
-    '/app/recovery-sources/inquiry': 'inquiry_data',
   };
+  if (inquiryRetained) names['/app/recovery-sources/inquiry'] = 'inquiry_data';
   const volumes = Object.entries(names).map(([target, source]) => ({ type: 'volume', target, source }));
   volumes.push({ type: 'bind', target: '/run/deployment-secrets/partner-release-trust-public.der', source: trust, read_only: true });
   const recovery = { type: 'bind', target: '/run/deployment-secrets/system-recovery-owner-public.pem', source: publicKey, read_only: true };
   volumes.push(recovery);
   return { root, config: { services: { backend: { volumes } } }, recovery, publicKey,
-    options: { qaRoot, repositoryRoot, environment: { DEPLOYMENT_SECRET_DIR: secret } } };
+    options: { qaRoot, repositoryRoot, inquiryRetained, environment: { DEPLOYMENT_SECRET_DIR: secret } } };
 }
 
 test('both QA graphs permit exactly the read-only public owner key beneath QA custody', () => {
-  const value = fixture();
-  try {
-    withQaOwnerKeyUid(value.publicKey, 0, () => {
-      for (const scannerRetained of [true, false]) {
-        assert.doesNotThrow(() => validateQaRenderedMounts(value.config, { ...value.options, scannerRetained }));
-      }
-      value.recovery.read_only = false;
-      assert.throws(() => validateQaRenderedMounts(value.config, value.options));
-    });
-  } finally { fs.rmSync(value.root, { recursive: true, force: true }); }
+  for (const inquiryRetained of [true, false]) {
+    const value = fixture(inquiryRetained);
+    try {
+      withQaOwnerKeyUid(value.publicKey, 0, () => {
+        for (const scannerRetained of [true, false]) {
+          assert.doesNotThrow(() => validateQaRenderedMounts(value.config, { ...value.options, scannerRetained }));
+        }
+        value.recovery.read_only = false;
+        assert.throws(() => validateQaRenderedMounts(value.config, value.options));
+      });
+    } finally { fs.rmSync(value.root, { recursive: true, force: true }); }
+  }
 });
 
 test('QA custody refuses a read-only public owner key owned by an unprivileged user', () => {

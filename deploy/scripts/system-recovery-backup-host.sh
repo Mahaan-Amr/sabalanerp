@@ -169,7 +169,11 @@ run_system_recovery_backup() {
 
   # Snapshot the immutable running set and keep the original topology,
   # including a legacy scanner when the existing release uses it.
-  previous_backend_id="$(compose ps -q backend)"
+  previous_backend_id="$(compose ps -q backend)" || return 1
+  DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="$(observe_running_application_topology "${previous_backend_id}")" || return 1
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}"
+  export DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY
+  select_application_topology "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" || return 1
   case "$(docker inspect --format '{{index .Config.Labels "io.sabalan.release.upload-policy"}}' "${previous_backend_id}")" in
     no-malware-scan) ;;
     ''|'<no value>') LEGACY_RELEASE_GRAPH=1 ;;
@@ -180,7 +184,7 @@ run_system_recovery_backup() {
   DEPLOYMENT_TARGET_BACKEND_IMAGE="${DEPLOYMENT_BACKEND_IMAGE}"
   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="${DEPLOYMENT_BACKEND_IMAGE}"
   DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="${DEPLOYMENT_FRONTEND_IMAGE}"
-  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="${DEPLOYMENT_INQUIRY_IMAGE}"
+  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="${DEPLOYMENT_INQUIRY_IMAGE:-}"
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="${DEPLOYMENT_NGINX_IMAGE}"
   DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="${DEPLOYMENT_POSTGRES_IMAGE}"
   DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE="${DEPLOYMENT_CLAMAV_IMAGE:-}"

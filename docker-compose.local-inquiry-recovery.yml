@@ -4,6 +4,10 @@ x-inquiry-data-subpath: &inquiry-data-subpath ${LOCAL_INQUIRY_DATA_SUBPATH:?Set 
 services:
   backend:
     restart: "${LOCAL_BACKEND_RESTART_POLICY:-no}"
+    environment:
+      INQUIRY_RECOVERY_MODE: legacy-inquiry
+      INQUIRY_RECOVERY_SOURCE_DIR: /app/recovery-sources/inquiry
+      INQUIRY_RECOVERY_COORDINATED: "true"
     volumes:
       - type: volume
         source: inquiry_data
@@ -12,11 +16,19 @@ services:
           subpath: *inquiry-data-subpath
 
   inquiry:
+    image: ${LOCAL_INQUIRY_RECOVERY_IMAGE:?Set the verified retained Inquiry image SHA256}
     command: ["node", "/app/run-inquiry-local-restored.cjs"]
     environment:
       NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: file:/data/inquiry.db
+      SESSION_SECRET: local-inquiry-session-secret-at-least-32-characters
+      RECOVERY_COORDINATION_DIR: /app/recovery-coordination
       INQUIRY_LOCAL_RESTORED: "1"
       INQUIRY_LOCAL_DATA_SUBPATH: *inquiry-data-subpath
+    ports:
+      - "127.0.0.1:${LOCAL_INQUIRY_HOST_PORT:-3001}:3001"
+    stop_grace_period: 30s
     volumes:
       - type: volume
         source: inquiry_data

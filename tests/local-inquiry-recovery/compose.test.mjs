@@ -124,7 +124,7 @@ test('the check-only command needs no Docker Engine and blocks a legacy recovery
 test('recovery overlay selects one data subpath and preserves coordination mount type and source', { skip: composeSkip }, () => {
   withDirectory((dir) => {
     const envFile = path.join(dir, 'test.env');
-    writeFileSync(envFile, 'LOCAL_INQUIRY_DATA_SUBPATH=local-recovered-fixture\n');
+    writeFileSync(envFile, 'LOCAL_INQUIRY_DATA_SUBPATH=local-recovered-fixture\nLOCAL_INQUIRY_RECOVERY_IMAGE=sha256:' + 'f'.repeat(64) + '\n');
     const config = (overlays, source) => {
       const args = ['compose', '--env-file', envFile, '-f', baseFile, ...overlays,
         'config', '--no-env-resolution', '--format', 'json'];
@@ -157,4 +157,47 @@ test('recovery overlay selects one data subpath and preserves coordination mount
       }
     }
   });
+});
+
+test('ordinary local Compose starts ERP without building or mounting the former Inquiry app', { skip: composeSkip }, () => {
+  const result = spawnSync('docker', [...localCompose, 'config', '--no-env-resolution', '--format', 'json'], {
+    cwd: root, encoding: 'utf8', env: cleanEnvironment,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { services } = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(services).sort(), ['backend', 'frontend', 'postgres', 'redis']);
+  assert.equal(services.backend.environment.INQUIRY_RECOVERY_MODE, 'erp-only');
+  assert.equal(services.backend.volumes.some(volume => volume.source === 'inquiry_data'), false);
+});
+
+test('production config selects the ERP graph and an explicit immutable rollback graph', { skip: composeSkip }, () => {
+  const priorImage = 'sha256:' + 'b'.repeat(64);
+  function config(topology, args = []) {
+    const result = spawnSync('docker', ['compose', '-f', 'docker-compose.prod.yml', ...args,
+      'config', '--no-env-resolution', '--format', 'json'], {
+      cwd: root, encoding: 'utf8', env: { ...cleanEnvironment,
+        DEPLOYMENT_APPLICATION_TOPOLOGY: topology, DEPLOYMENT_INQUIRY_IMAGE: priorImage },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).services;
+  }
+
+  const erp = config('erp-only');
+  assert.deepEqual(Object.keys(erp).sort(), ['backend', 'frontend', 'nginx', 'postgres']);
+  assert.match(erp.nginx.command.join(' '), /erp-only\.conf\.template/);
+  const inquiryMount = service => service.volumes.some(volume => volume.source === 'inquiry_data');
+  assert.equal(inquiryMount(erp.backend), false);
+  const control = config('erp-only', ['--profile', 'deployment']);
+  assert.equal(inquiryMount(control.deployment), false);
+  const checkpoint = config('erp-only', ['--profile', 'deployment', '-f', 'docker-compose.inquiry-control.yml']);
+  assert.equal(inquiryMount(checkpoint.backend), false);
+  assert.equal(inquiryMount(checkpoint.deployment), true);
+  const legacy = config('legacy-inquiry', ['--profile', 'legacy-inquiry', '--profile', 'deployment',
+    '-f', 'docker-compose.inquiry-legacy.yml', '-f', 'docker-compose.inquiry-control.yml']);
+  assert.equal(inquiryMount(legacy.backend), true);
+  assert.equal(inquiryMount(legacy.deployment), true);
+  assert.equal(legacy.nginx.depends_on.inquiry.condition, 'service_healthy');
+  assert.equal(legacy.inquiry.image, priorImage);
+  assert.equal(legacy.inquiry.build, undefined);
+  assert.match(legacy.nginx.command.join(' '), /legacy-inquiry\.conf\.template/);
 });

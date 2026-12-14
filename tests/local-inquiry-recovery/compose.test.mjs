@@ -124,7 +124,7 @@ test('the check-only command needs no Docker Engine and blocks a legacy recovery
 test('recovery overlay selects one data subpath and preserves coordination mount type and source', { skip: composeSkip }, () => {
   withDirectory((dir) => {
     const envFile = path.join(dir, 'test.env');
-    writeFileSync(envFile, 'LOCAL_INQUIRY_DATA_SUBPATH=local-recovered-fixture\n');
+    writeFileSync(envFile, 'LOCAL_INQUIRY_DATA_SUBPATH=local-recovered-fixture\nLOCAL_INQUIRY_RECOVERY_IMAGE=sha256:' + 'f'.repeat(64) + '\n');
     const config = (overlays, source) => {
       const args = ['compose', '--env-file', envFile, '-f', baseFile, ...overlays,
         'config', '--no-env-resolution', '--format', 'json'];
@@ -157,4 +157,15 @@ test('recovery overlay selects one data subpath and preserves coordination mount
       }
     }
   });
+});
+
+test('ordinary local Compose starts ERP without building or mounting the former Inquiry app', { skip: composeSkip }, () => {
+  const result = spawnSync('docker', [...localCompose, 'config', '--no-env-resolution', '--format', 'json'], {
+    cwd: root, encoding: 'utf8', env: cleanEnvironment,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { services } = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(services).sort(), ['backend', 'frontend', 'postgres', 'redis']);
+  assert.equal(services.backend.environment.INQUIRY_RECOVERY_MODE, 'erp-only');
+  assert.equal(services.backend.volumes.some(volume => volume.source === 'inquiry_data'), false);
 });

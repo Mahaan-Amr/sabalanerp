@@ -61,6 +61,12 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   };
   const reportDirectory = path.resolve(repository,value('DEPLOYMENT_REPORT_DIR_HOST'));
   const remoteRoot = path.resolve(repository,value('DEPLOYMENT_REMOTE_MOUNT_HOST'));
+  const backupHost = value('DEPLOYMENT_BACKUP_HOST');
+  assert.match(backupHost,/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/);
+  const assertRemote = () => {
+    const observed = native(repository,'findmnt',['--noheadings','--output','SOURCE,FSTYPE','--target',remoteRoot]).trim().split(/\s+/);
+    assert.deepEqual(observed,['sabalan-backup@'+backupHost+':/checkpoints','fuse.sshfs'],'ERP_ROUTING_REMOTE_MOUNT_CHANGED');
+  };
   const domain = value('DOMAIN');
   const retiredDomain = value('INQUIRY_DOMAIN');
   assert.match(domain,/^(?:[a-z0-9-]+\.)+[a-z0-9]+$/);
@@ -108,19 +114,19 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const {deploymentId,releaseId,targetCommit,leaseToken} = initialSession;
   async function assertOperationalAuthority() {
     assertProtectedLock(repository);
+    assertRemote();
     const currentSession = readSession();
     for (const key of ['phase','deploymentId','releaseId','targetCommit','leaseToken']) assert.equal(currentSession[key],initialSession[key], 'ERP_ROUTING_SESSION_CHANGED');
     assert.deepEqual(nativeIdentity(Object.fromEntries(Object.keys(baseline).map(role => [role,service(role)]))),baselineIdentity,'ERP_ROUTING_BINDING_CHANGED');
     const sql = `SELECT json_build_object('checksum', d."checkpointJson"->>'checksum', 'size', d."checkpointJson"->>'size')
-      FROM deployment_operations d WHERE d.id = :'deployment' AND d."releaseId" = :'release' AND d."targetCommit" = :'commit'
-      AND d."leaseToken" = :'token' AND d."phase" = 'GATES_PASSED' AND d."activeKey" IS NOT NULL AND d."leaseExpiresAt" > CURRENT_TIMESTAMP
+      FROM deployment_operations d WHERE d.id = '${deploymentId}' AND d."releaseId" = '${releaseId}' AND d."targetCommit" = '${targetCommit}'
+      AND d."leaseToken" = '${leaseToken}' AND d."phase" = 'GATES_PASSED' AND d."activeKey" IS NOT NULL AND d."leaseExpiresAt" > CURRENT_TIMESTAMP
       AND d."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
       AND EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON l.pid = a.pid WHERE l.locktype = 'advisory'
         AND l.granted AND l.mode = 'ExclusiveLock' AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1
         AND a.application_name = 'sabalan-lock-' || d.id AND a.datname = 'postgres');`;
     const observed = docker(['exec','-i','-e','PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000',baseline.postgres.Id,
-      'sh','-ec','exec psql -XAtq -v ON_ERROR_STOP=1 -v "deployment=$1" -v "release=$2" -v "commit=$3" -v "token=$4" -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
-      'erp-routing',deploymentId,releaseId,targetCommit,leaseToken],sql).trim();
+      'sh','-ec','exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],sql).trim();
     const checkpoint = JSON.parse(observed);
     assert.match(checkpoint.checksum,hash);
     assert.ok(Number.isSafeInteger(Number(checkpoint.size)) && Number(checkpoint.size) > 0);
@@ -146,9 +152,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const archives = [path.join(localMount.Source,'packages',archiveName),path.join(remoteRoot,releaseId,archiveName)];
   assert.notEqual(fs.statSync(archives[0]).dev,fs.statSync(archives[1]).dev,'ERP_ROUTING_INDEPENDENT_CHECKPOINT_REQUIRED');
   await Promise.all(archives.map(async file => {
-    const stat = fs.lstatSync(file);
-    assert.ok(stat.isFile() && stat.nlink === 1 && stat.size === Number(checkpoint.size) && fs.realpathSync(file) === file);
+    const stat = fs.lstatSync(file,{bigint:true});
+    assert.ok(stat.isFile() && stat.nlink === 1n && stat.size === BigInt(checkpoint.size) && fs.realpathSync(file) === file);
     assert.equal(await checksum(file),checkpoint.checksum,'ERP_ROUTING_CHECKPOINT_BYTES_CHANGED');
+    const current = fs.lstatSync(file,{bigint:true});
+    for (const key of ['dev','ino','size','mtimeNs','ctimeNs']) assert.equal(current[key],stat[key],'ERP_ROUTING_CHECKPOINT_BYTES_CHANGED');
   }));
 
   const observeCode = fs.readFileSync(path.join(here,'erp-frontend-observation.cjs'),'utf8')

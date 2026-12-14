@@ -15,6 +15,39 @@ if find "$bundle" -xdev \( -type l -o ! -user root -o -perm /022 \) -print | gre
   echo 'BACKUP_BUNDLE_OWNERSHIP_INVALID' >&2
   exit 1
 fi
+install_owner() {
+  source="$1"
+  destination="$2"
+  temporary="$(mktemp "$(dirname "$destination")/.sabalan-backup-owner.XXXXXX")"
+  if ! install -o root -g root -m 0755 "$source" "$temporary" || ! mv -fT "$temporary" "$destination"; then
+    rm -f "$temporary"
+    return 1
+  fi
+}
+install_owners() {
+  install_owner "$bundle/deploy/scripts/backup-preflight-client.sh" /usr/local/bin/sabalan-backup-preflight-client
+  install_owner "$bundle/deploy/scripts/backup-preflight-root.sh" /usr/local/sbin/sabalan-backup-preflight
+  install_owner "$bundle/deploy/scripts/backup-retention-root.sh" /usr/local/sbin/sabalan-backup-retention
+}
+if [ "$1" = --refresh-owners ]; then
+  manifest=production-backup-host-pack.sha256
+  case "$2" in ''|*[!0-9a-f]*) exit 64 ;; esac
+  [ "${#2}" -eq 64 ] || exit 64
+  cd "$bundle"
+  printf '%s  %s\n' "$2" "$manifest" | sha256sum --check --status
+  sha256sum --check --strict --status "$manifest"
+  lock=/run/lock/sabalan-backup-storage.lock
+  [ ! -L "$lock" ] || exit 1
+  umask 077
+  exec 9>>"$lock"
+  [ "$(stat -Lc '%d:%i:%u:%h' "$lock")" = "$(stat -Lc '%d:%i:%u:%h' /proc/self/fd/9)" ] || exit 1
+  [ "$(stat -c %u "$lock")" -eq 0 ] && [ "$(stat -c %h "$lock")" -eq 1 ] || exit 1
+  [ -z "$(find "$lock" -prune -perm /022 -print)" ] || exit 1
+  flock -n 9 || exit 75
+  env -i PATH="$PATH" /usr/bin/node "$bundle/deploy/scripts/backup-checkpoint-retention.cjs" --compatibility
+  install_owners
+  exit 0
+fi
 # Fixed public verification authority only. Existing mismatched trust is never overwritten.
 node - "$bundle" <<'NODE'
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
@@ -43,9 +76,7 @@ done
 install -d -o root -g root -m 0755 /srv/sabalanerp-recovery /etc/ssh/authorized_keys
 install -d -o sabalan-backup -g sabalan-backup -m 0700 /srv/sabalanerp-recovery/checkpoints
 install -d -o root -g root -m 0700 /var/log/sabalanerp-backup
-install -o root -g root -m 0755 "$bundle/deploy/scripts/backup-preflight-client.sh" /usr/local/bin/sabalan-backup-preflight-client
-install -o root -g root -m 0755 "$bundle/deploy/scripts/backup-preflight-root.sh" /usr/local/sbin/sabalan-backup-preflight
-install -o root -g root -m 0755 "$bundle/deploy/scripts/backup-retention-root.sh" /usr/local/sbin/sabalan-backup-retention
+install_owners
 printf 'restrict %s\n' "$transfer_key" > /etc/ssh/authorized_keys/sabalan-backup
 printf 'restrict %s\n' "$operations_key" > /etc/ssh/authorized_keys/sabalan-backup-ops
 chmod 0644 /etc/ssh/authorized_keys/sabalan-backup /etc/ssh/authorized_keys/sabalan-backup-ops

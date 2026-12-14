@@ -12,7 +12,7 @@ import { sha256File } from '../services/recoveryCrypto';
 import { validateLiveStoredFileReferences } from '../services/systemRecoveryEngine';
 import { verifyShipmentStatementDeploymentState } from '../services/shipmentStatementOperations';
 import { recoveryApplicationTopology } from '../services/systemRecoveryPolicy';
-import { verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
+import { prepareInquiryRetirementRestore, readInquiryRetirementReceipt, verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
 import { verifyInquiryBaseline, inspectInquiryBaseline } from '../services/inquiryMigrationPlan';
 import { verifyCustomerAllocationDatabaseProtections, verifyCustomerAllocationDeploymentState } from '../services/accountingCustomerAllocationDeployment';
 import { assertRecoveryAllocationContinuity, readRecoveryAllocationAuthority, readRecoveryOwnerReceipt,
@@ -149,8 +149,12 @@ const main = async () => {
         const transitioning = releaseMode && !applicationRecoveryMode
           && process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY === 'legacy-inquiry';
         const checkpoint = transitioning ? JSON.parse(await fs.promises.readFile(checkpointPath, 'utf8')) : undefined;
-        const receipt = await verifyArchivedInquiry(RECOVERY_COORDINATION_DIR, remoteRoot,
-          checkpoint ? { deploymentId, rollbackCheckpointSha256: checkpoint.checksum } : undefined);
+        const receipt = applicationRecoveryMode
+          ? await prepareInquiryRetirementRestore(RECOVERY_COORDINATION_DIR, remoteRoot,
+            await readInquiryRetirementReceipt(RECOVERY_COORDINATION_DIR))
+          : await verifyArchivedInquiry(RECOVERY_COORDINATION_DIR, remoteRoot,
+            checkpoint ? { deploymentId, rollbackCheckpointSha256: checkpoint.checksum } : undefined);
+        if (!receipt) throw new Error('The restored Inquiry retirement receipt is missing.');
         return { archiveSha256: receipt.archiveSha256, retirementDeploymentId: receipt.deploymentId };
       },
     }] : [{

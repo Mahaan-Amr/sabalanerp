@@ -48,8 +48,21 @@ function provesSuccess(entries) {
   const gates = entries.findIndex(entry => entry.phase === 'GATES_PASSED' && entry.event === 'phase-transition');
   const opening = entries.findIndex(entry => entry.phase === 'TRAFFIC_OPENED' && entry.event === 'phase-transition');
   return finalPhase.has(final?.phase) && final.event === 'deployment-finished'
+    && (final.details?.originalResult === undefined || final.details.originalResult === 'COMPLETED')
     && Number.isFinite(Date.parse(final.at)) && gates > 0 && opening > gates
     && !entries.some(entry => blockingPhase.has(entry.phase));
+}
+
+function provesAbort(entries) {
+  const final = entries.at(-1);
+  const aborted = final.phase === 'ABORTED'
+    || (final.phase === 'COMPLETED_WITH_NOTIFICATION_FAILURE' && final.details?.originalResult === 'ABORTED');
+  if (!aborted) return false;
+  if (final.event === 'preflight-cancelled-before-database-lease') {
+    return final.phase === 'ABORTED' && entries.slice(0, -1).every(entry => entry.phase === 'PREFLIGHT');
+  }
+  return final.event === 'deployment-finished' && entries.slice(0, -1).every(entry =>
+    !blockingPhase.has(entry.phase) && !['MUTATION_STARTED', 'TRAFFIC_OPENED'].includes(entry.phase));
 }
 
 function bundle(directory, pin, recordsByPlan) {
@@ -79,19 +92,25 @@ function bundle(directory, pin, recordsByPlan) {
   const records = recordsByPlan.get(planPin);
   assert.ok(records?.length, 'journal-unavailable');
   const successes = [];
+  const aborts = [];
   for (const { root, entries } of records) {
     const [first] = entries;
     const final = entries.at(-1);
     assert.deepEqual(first.details.maintenanceImages, binding);
     assert.equal(first.event, 'deployment-prepared');
     assert.equal(first.phase, 'PREFLIGHT');
-    assert.ok(provesSuccess(entries), 'journal-does-not-prove-success');
-    assert.ok(Number.isFinite(Date.parse(final.at)));
+    const finished = Date.parse(final.at);
+    assert.ok(Number.isFinite(finished));
     const saved = readMaintenanceRecord(path.join(root, 'maintenance-images-' + final.deploymentId + '.json'), binding);
     assert.ok(Buffer.from(saved.planRawBase64, 'base64').equals(planRaw), 'record-bytes-disagree');
-    successes.push({ deploymentId: final.deploymentId, finished: Date.parse(final.at), journalSha256: final.hash });
+    if (provesSuccess(entries)) successes.push({ deploymentId: final.deploymentId, finished, journalSha256: final.hash });
+    else {
+      assert.ok(provesAbort(entries), 'journal-does-not-prove-success');
+      aborts.push(finished);
+    }
   }
   successes.sort((a, b) => b.finished - a.finished || a.deploymentId.localeCompare(b.deploymentId));
+  assert.ok(successes.length && aborts.every(finished => finished < successes[0].finished), 'journal-does-not-prove-success');
   return { directory, pin, planPin, plan, manifest, ...successes[0] };
 }
 

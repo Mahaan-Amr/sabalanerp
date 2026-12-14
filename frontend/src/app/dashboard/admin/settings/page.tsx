@@ -1,8 +1,7 @@
 'use client';
-import { ErpInput, ErpSelect } from '@/components/erp';
 import { useState } from 'react';
 import { FaCog, FaInfoCircle, FaSave, FaUndo } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpPage, ErpSection } from '@/components/erp';
+import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPage, ErpSearchableSelect, ErpSection } from '@/components/erp';
 
 interface SystemSettings {
   companyName: string;
@@ -32,8 +31,6 @@ const defaultSettings: SystemSettings = {
   sessionTimeout: 30,
 };
 
-const inputClassName = 'min-h-11 w-full rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] px-4 py-2 text-sm text-[var(--sds-text-primary)] outline-none transition focus:border-[var(--sds-accent)] focus:bg-[var(--sds-surface-raised)] focus:ring-2 focus:ring-[var(--sds-accent)]/15 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)] dark:focus:border-[var(--sds-border-strong)] dark:focus:bg-[var(--sds-surface-raised)]';
-const labelClassName = 'mb-2 block text-sm font-medium text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]';
 
 export default function AdminSettingsPage() {
   const [settings, setSettings] = useState<SystemSettings>(defaultSettings);
@@ -66,64 +63,50 @@ export default function AdminSettingsPage() {
         { label: 'بازنشانی', onClick: handleReset, icon: FaUndo, tone: 'neutral', variant: 'outline' },
       ]}
     >
-      {saved && (
-        <ErpSection className="border-[var(--sds-success-border)] bg-[var(--sds-success-surface)] dark:border-[var(--sds-success-border)] dark:bg-[var(--sds-success-surface)]">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--sds-success)] dark:text-[var(--sds-success)]">
-            <FaSave className="h-4 w-4" />
-            تنظیمات با موفقیت ذخیره شد
-          </div>
-        </ErpSection>
-      )}
+      {saved && <ErpInlineState kind="success" title="تنظیمات با موفقیت ذخیره شد" />}
 
       <ErpSection title="اطلاعات شرکت" actions={[]}>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div>
-            <label className={labelClassName}>نام شرکت (انگلیسی)</label>
-            <ErpInput type="text" value={settings.companyName} onChange={(event) => setSettings({ ...settings, companyName: event.target.value })} className={inputClassName} />
-          </div>
-          <div>
-            <label className={labelClassName}>نام شرکت (فارسی)</label>
-            <ErpInput type="text" value={settings.companyNamePersian} onChange={(event) => setSettings({ ...settings, companyNamePersian: event.target.value })} className={inputClassName} />
-          </div>
-          <div>
-            <label className={labelClassName}>پیشوند شماره قرارداد</label>
-            <ErpInput type="text" value={settings.contractNumberPrefix} onChange={(event) => setSettings({ ...settings, contractNumberPrefix: event.target.value })} className={inputClassName} />
-          </div>
+          <ErpField label="نام شرکت (انگلیسی)">
+            <ErpInput type="text" value={settings.companyName} onChange={(event) => setSettings({ ...settings, companyName: event.target.value })} />
+          </ErpField>
+          <ErpField label="نام شرکت (فارسی)">
+            <ErpInput type="text" value={settings.companyNamePersian} onChange={(event) => setSettings({ ...settings, companyNamePersian: event.target.value })} />
+          </ErpField>
+          <ErpField label="پیشوند شماره قرارداد">
+            <ErpInput type="text" value={settings.contractNumberPrefix} onChange={(event) => setSettings({ ...settings, contractNumberPrefix: event.target.value })} />
+          </ErpField>
         </div>
       </ErpSection>
 
       <ErpSection title="تنظیمات سیستم">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div>
-            <label className={labelClassName}>واحد پول</label>
-            <ErpSelect value={settings.defaultCurrency} onChange={(event) => setSettings({ ...settings, defaultCurrency: event.target.value })} className={inputClassName}>
+          <ErpField label="واحد پول">
+            <ErpSearchableSelect aria-label="واحد پول" searchable={false} value={settings.defaultCurrency} onChange={(event) => setSettings({ ...settings, defaultCurrency: event.target.value })}>
               <option value="IRR">ریال (IRR)</option>
               <option value="USD">دلار (USD)</option>
               <option value="EUR">یورو (EUR)</option>
-            </ErpSelect>
-          </div>
-          <div>
-            <label className={labelClassName}>زبان پیش‌فرض</label>
-            <ErpSelect value={settings.defaultLanguage} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })} className={inputClassName}>
+            </ErpSearchableSelect>
+          </ErpField>
+          <ErpField label="زبان پیش‌فرض">
+            <ErpSearchableSelect aria-label="زبان پیش‌فرض" searchable={false} value={settings.defaultLanguage} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })}>
               <option value="fa">فارسی</option>
               <option value="en">انگلیسی</option>
-            </ErpSelect>
-          </div>
-          <div>
-            <label className={labelClassName}>منطقه زمانی</label>
-            <ErpSelect value={settings.timezone} onChange={(event) => setSettings({ ...settings, timezone: event.target.value })} className={inputClassName}>
+            </ErpSearchableSelect>
+          </ErpField>
+          <ErpField label="منطقه زمانی">
+            <ErpSearchableSelect aria-label="منطقه زمانی" searchable={false} value={settings.timezone} onChange={(event) => setSettings({ ...settings, timezone: event.target.value })}>
               <option value="Asia/Tehran">تهران (UTC+3:30)</option>
               <option value="UTC">UTC</option>
               <option value="America/New_York">نیویورک (UTC-5)</option>
-            </ErpSelect>
-          </div>
-          <div>
-            <label className={labelClassName}>قالب تاریخ</label>
-            <ErpSelect value={settings.dateFormat} onChange={(event) => setSettings({ ...settings, dateFormat: event.target.value })} className={inputClassName}>
+            </ErpSearchableSelect>
+          </ErpField>
+          <ErpField label="قالب تاریخ">
+            <ErpSearchableSelect aria-label="قالب تاریخ" searchable={false} value={settings.dateFormat} onChange={(event) => setSettings({ ...settings, dateFormat: event.target.value })}>
               <option value="jalali">شمسی (جلالی)</option>
               <option value="gregorian">میلادی</option>
-            </ErpSelect>
-          </div>
+            </ErpSearchableSelect>
+          </ErpField>
         </div>
       </ErpSection>
 
@@ -135,33 +118,27 @@ export default function AdminSettingsPage() {
               ['smsNotifications', 'اعلان پیامکی'],
               ['autoBackup', 'پشتیبان‌گیری خودکار'],
             ].map(([key, label]) => (
-              <label key={key} className="flex min-h-12 items-center justify-between rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] px-4 py-3 text-sm font-semibold text-[var(--sds-text-primary)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]">
-                <span>{label}</span>
-                <ErpInput
-                  type="checkbox"
-                  checked={Boolean(settings[key as keyof SystemSettings])}
-                  onChange={(event) => setSettings({ ...settings, [key]: event.target.checked })}
-                  className="h-4 w-4 rounded border-[var(--sds-border-default)] text-[var(--sds-accent)] focus:ring-[var(--sds-accent)]"
-                />
-              </label>
+              <ErpCheckbox
+                key={key}
+                label={label}
+                checked={Boolean(settings[key as keyof SystemSettings])}
+                onChange={(event) => setSettings({ ...settings, [key]: event.target.checked })}
+              />
             ))}
           </div>
-          <div>
-            <label className={labelClassName}>مهلت نشست کاربر (دقیقه)</label>
+          <ErpField label="مهلت نشست کاربر (دقیقه)">
             <ErpInput
               type="number"
               min="5"
               max="480"
               value={settings.sessionTimeout}
               onChange={(event) => setSettings({ ...settings, sessionTimeout: parseInt(event.target.value, 10) })}
-              className={inputClassName}
             />
-          </div>
+          </ErpField>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2 text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
           <FaInfoCircle className="h-4 w-4" />
           <span>این صفحه هنوز از داده شبیه‌سازی‌شده استفاده می‌کند؛ فقط پوسته و خوانایی آن به الگوی ERP منتقل شده است.</span>
-          <ErpBadge tone="warning">فرم متوسط</ErpBadge>
         </div>
       </ErpSection>
 

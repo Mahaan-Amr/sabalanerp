@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { FaCheck } from "react-icons/fa";
-import { ErpButton, ErpEmptyState, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpListContent, ErpLoading, ErpSheet,
+import { ErpButton, ErpEmptyState, ErpField, ErpFieldView, ErpFilters, ErpInlineState, ErpInput, ErpListContent, ErpLoading, ErpSheet,
   type ErpColumn } from "@/components/erp";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { useActorScopedHttp } from "@/hooks/useActorScopedHttp";
@@ -15,6 +15,7 @@ type Departure = {
   occurredAt: string;
   salesInvoiceNumber: string | null;
   buyerConfirmed: boolean;
+  buyerConfirmationSource?: "HISTORICAL_MANAGEMENT" | null;
   returned: boolean;
   receiptId: string | null;
 };
@@ -39,7 +40,8 @@ const columns: ErpColumn<Departure>[] = [
     <time dateTime={row.occurredAt}>{exitTime.format(new Date(row.occurredAt))}</time> },
   { id: "invoice", header: "شماره فاکتور فروش", cell: row => row.salesInvoiceNumber ?? placeholder },
   { id: "confirmed", header: "تأیید خریدار", align: "center", cell: row =>
-    <ResultMark marked={row.buyerConfirmed} label="تأیید خریدار" /> },
+    row.buyerConfirmationSource === "HISTORICAL_MANAGEMENT" ? <span>تأیید تاریخی به اعلام مدیریت</span> :
+      <ResultMark marked={row.buyerConfirmed} label="تأیید خریدار" /> },
   { id: "returned", header: "برگشت خورده", align: "center", cell: row =>
     <ResultMark marked={row.returned} label="برگشت خورده" /> },
 ];
@@ -152,16 +154,33 @@ function DeliveryRecovery({ api, receiptId, departure, onClose }: {
   </ErpSheet>;
 }
 
-export default function DriverDistribution({ api }: { api: ReturnType<typeof useActorScopedHttp> }) {
+export default function DriverDistribution({ api, refreshKey }: {
+  api: ReturnType<typeof useActorScopedHttp>;
+  refreshKey: number;
+}) {
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
   const [cursors, setCursors] = useState<string[]>([]);
   const [read, setRead] = useState<ReadState>();
   const [selected, setSelected] = useState<Departure | null>(null);
   const before = cursors[cursors.length - 1];
+  const searchPending = search.trim() !== query;
+
+  useEffect(() => {
+    if (!searchPending) return;
+    const timer = setTimeout(() => {
+      setQuery(search.trim());
+      setCursors([]);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search, searchPending]);
+
   useEffect(() => {
     const request = new AbortController();
     setRead(undefined);
     api.get<{ data: DistributionPage }>("/accounting/driver-distribution", {
-      params: before ? { before } : undefined,
+      params: { before, q: query || undefined, status: status || undefined },
       signal: request.signal,
     }).then(({ data }) => {
       if (!request.signal.aborted) setRead({ data: data.data });
@@ -173,14 +192,24 @@ export default function DriverDistribution({ api }: { api: ReturnType<typeof use
         : "فهرست توزیع رانندگان دریافت نشد." });
     });
     return () => request.abort();
-  }, [api, before]);
+  }, [api, before, query, refreshKey, status]);
 
-  if (read?.error) return <ErpInlineState kind="error" title={read.error} />;
-
-  const data = read?.data;
+  const data = searchPending ? undefined : read?.data;
   const next = data?.nextCursor;
   return <>
-  <ErpListContent
+  <ErpFilters layout="compact" showLabels filters={[
+    { id: "departure-search", type: "search", label: "جست‌وجو در توزیع رانندگان", value: search,
+      placeholder: "راننده، مشتری، پروژه یا شماره فاکتور", onChange: value => setSearch(value.slice(0, 120)) },
+    { id: "departure-status", type: "select", label: "وضعیت تحویل", value: status,
+      onChange: value => { setStatus(value); setCursors([]); },
+      options: [
+        { value: "", label: "همه وضعیت‌ها" },
+        { value: "CONFIRMED", label: "تأیید شده" },
+        { value: "UNCONFIRMED", label: "تأیید نشده" },
+        { value: "RETURNED", label: "برگشت خورده" },
+      ] },
+  ]} />
+  {!searchPending && read?.error ? <ErpInlineState kind="error" title={read.error} /> : <ErpListContent
     columns={columns}
     rowActionMode="menu"
     rowActions={data?.rows.some(row => row.receiptId) ? row => row.receiptId
@@ -189,14 +218,14 @@ export default function DriverDistribution({ api }: { api: ReturnType<typeof use
     rows={data?.rows ?? []}
     isLoading={!data}
     density="compact"
-    emptyState={<ErpEmptyState title="خروجی برای نمایش وجود ندارد." />}
+    emptyState={<ErpEmptyState title={query || status ? "خروجی مطابق جست‌وجو یا فیلتر پیدا نشد." : "خروجی برای نمایش وجود ندارد."} />}
     footer={data && (cursors.length > 0 || next) ? <div className="flex flex-wrap gap-2">
       <ErpButton label="صفحهٔ قبل" variant="outline" disabled={!before}
         onClick={() => setCursors(current => current.slice(0, -1))} />
       <ErpButton label="صفحهٔ بعد" variant="outline" disabled={!next}
         onClick={() => { if (next) setCursors(current => [...current, next]); }} />
     </div> : undefined}
-  />
+  />}
   {selected?.receiptId && <DeliveryRecovery key={selected.receiptId} api={api} receiptId={selected.receiptId}
     departure={selected} onClose={() => setSelected(null)} />}
   </>;

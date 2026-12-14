@@ -1,5 +1,5 @@
 "use client";
-import { ErpEmptyState, ErpListContent, ErpCheckbox, ErpInput, ErpPressable, ErpSegmentedControl, ErpSearchableSelect } from "@/components/erp";
+import { ErpEmptyState, ErpListContent, ErpCheckbox, ErpField, ErpInput, ErpPressable, ErpSegmentedControl, ErpSearchableSelect } from "@/components/erp";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -98,6 +98,7 @@ export default function HiringCasesPage() {
   const [positions, setPositions] = useState<any[]>([]);
   const [form, setForm] = useState<HiringCreateForm>(blank);
   const [filters, setFilters] = useState<HiringQueueFilters>(initialContext.filters);
+  const [filterDraft, setFilterDraft] = useState<HiringQueueFilters | null>(null);
   const [searchDraft, setSearchDraft] = useState(initialContext.filters.search || "");
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -245,6 +246,15 @@ export default function HiringCasesPage() {
     // Only text entry owns this debounce; the remaining filters keep their explicit apply action.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchDraft]);
+
+  const hasQueueFilters = Boolean(filters.positionId || filters.disposition || filters.attention
+    || filters.phase || filters.outcome || filters.sortBy !== blankFilters.sortBy
+    || filters.sortDirection !== blankFilters.sortDirection);
+  const applyQueueFilters = (nextFilters: HiringQueueFilters | null) => {
+    if (!nextFilters) return;
+    commitContext({ ...nextFilters, search: searchDraft.trim(), page: 1 });
+    setFilterDraft(null);
+  };
 
   const queueHref = buildHiringQueueHref(filters, archiveView, representedView);
   const rememberQueuePosition = () => sessionStorage.setItem("hrHiringQueueScroll", String(window.scrollY));
@@ -528,17 +538,15 @@ export default function HiringCasesPage() {
         <ErpInlineState kind="stale" title="اطلاعات این فرم هنوز ذخیره نشده است." />
       </ErpSheet>
 
-      <ErpSection
-        title="صف جذب"
-        description="فیلترها از همان وضعیت محاسبه‌شده در پرونده استفاده می‌کنند."
-      >
-        <ErpCard className="mb-4 grid gap-3 p-4 md:grid-cols-4">
-          <div className="relative">
+      <ErpSection title="صف جذب" className="min-w-0">
+        <div className="mb-4 flex min-w-0 items-center gap-2">
+          <div className="relative min-w-0 flex-1">
             <FaSearch className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--sds-text-muted)]" />
             <ErpInput
               type="search"
               aria-label="جست‌وجوی پرونده‌های متقاضیان"
-              className="pr-10"
+              placeholder="جست‌وجوی متقاضی"
+              className="w-full min-w-0 pr-10"
               value={searchDraft}
               onChange={(event) => setSearchDraft(event.target.value)}
               onKeyDown={(event) => {
@@ -546,136 +554,80 @@ export default function HiringCasesPage() {
               }}
             />
           </div>
-          <ErpSearchableSelect aria-label="همه شغل‌ها و جایگاه‌ها"
-            value={filters.positionId || ""}
-            onChange={(event) =>
-              setFilters({
-                ...filters,
-                positionId: event.target.value,
-                page: 1,
-              })
-            }
-          >
-            <option value="">همه شغل‌ها و جایگاه‌ها</option>
-            {positions.map((position: any) => (
-              <option key={position.id} value={position.id}>
-                {position.title}
-              </option>
-            ))}
-          </ErpSearchableSelect>
-          <ErpSearchableSelect searchable={false} aria-label="برچسب پرونده"
+          <ErpButton className="shrink-0" label="فیلترها" icon={FaFilter} opensDialog
+            variant={hasQueueFilters ? "soft" : "outline"} onClick={() => setFilterDraft(filters)} />
+        </div>
 
-            value={filters.disposition || ""}
-            onChange={(event) =>
-              setFilters({
-                ...filters,
-                disposition: event.target.value,
-                page: 1,
-              })
-            }
-          >
-            <option value="">همه برچسب‌ها</option>
-            <option value="INITIAL_REJECTED">رد اولیه</option>
-            <option value="RESERVE">رد/ذخیره</option>
-          </ErpSearchableSelect>
-          <div className="flex gap-2">
-            <ErpSearchableSelect searchable={false} aria-label="مرتب‌سازی"
-
-              value={filters.sortBy || "priority"}
-              onChange={(event) =>
-                setFilters({
-                  ...filters,
-                  sortBy: event.target.value as HiringQueueFilters["sortBy"],
-                  page: 1,
-                })
-              }
-            >
-              <option value="priority">
-                اقدام‌های من، مسدود و آخرین تغییر
-              </option>
-              <option value="updatedAt">آخرین تغییر</option>
-              <option value="candidateName">نام متقاضی</option>
-              <option value="position">شغل و جایگاه</option>
-              <option value="status">وضعیت پرونده</option>
-            </ErpSearchableSelect>
-            <ErpSearchableSelect searchable={false} aria-label="جهت مرتب‌سازی"
-
-              value={filters.sortDirection || "desc"}
-              onChange={(event) =>
-                setFilters({
-                  ...filters,
-                  sortDirection: event.target.value as "asc" | "desc",
-                  page: 1,
-                })
-              }
-            >
-              <option value="desc">نزولی</option>
-              <option value="asc">صعودی</option>
-            </ErpSearchableSelect>
-          </div>
-          <ErpSearchableSelect searchable={false} aria-label="نیاز به اقدام"
-
-            value={filters.attention}
-            onChange={(event) =>
-              setFilters({
-                ...filters,
-                attention: event.target
-                  .value as HiringQueueFilters["attention"],
-              })
-            }
-          >
-            <option value="">همه وضعیت‌ها</option>
-            <option value="MY_ACTIONS">اقدام‌های من</option>
-            <option value="BLOCKED">مسدود</option>
-            <option value="WAITING">در انتظار</option>
-            <option value="PAUSED">متوقف</option>
-          </ErpSearchableSelect>
-          <ErpSearchableSelect searchable={false} aria-label="مرحلهٔ پرونده"
-
-            value={filters.phase}
-            onChange={(event) =>
-              setFilters({ ...filters, phase: event.target.value })
-            }
-          >
-            <option value="">همه مراحل</option>
-            {hiringLifecyclePhaseOptions.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </ErpSearchableSelect>
-          <ErpSearchableSelect searchable={false} aria-label="نتیجهٔ پرونده"
-
-            value={filters.outcome}
-            onChange={(event) =>
-              setFilters({ ...filters, outcome: event.target.value })
-            }
-          >
-            <option value="">فعال، متوقف و بسته (بدون استخدام‌شده)</option>
-            <option value="ALL">همه پرونده‌ها با استخدام‌شده‌ها</option>
-            <option value="HIRED">استخدام‌شده</option>
-            <option value="REJECTED">رد شده</option>
-            <option value="WITHDRAWN">انصراف متقاضی</option>
-            <option value="REQUEST_CANCELLED">لغو درخواست</option>
-          </ErpSearchableSelect>
-          <div className="flex gap-2">
-            <ErpButton
-              label="اعمال فیلتر"
-              icon={FaFilter}
-              onClick={() => commitContext({ ...filters, search: searchDraft.trim(), page: 1 })}
-              disabled={loading}
-            />
-            <ErpPressable
-              type="button"
-              className="rounded-xl border border-[var(--sds-border-default)] px-3 py-2 text-xs font-bold dark:border-[var(--sds-border-strong)]"
-              onClick={() => {
-                commitContext(blankFilters);
-              }}
-            >
-              پاک‌کردن
-            </ErpPressable>
-          </div>
-        </ErpCard>
+        <ErpSheet open={filterDraft !== null} onClose={() => setFilterDraft(null)}
+          title="فیلترهای صف جذب" presentation="modal"
+          footer={<div className="flex flex-wrap gap-2">
+            <ErpButton label="اعمال فیلتر" onClick={() => applyQueueFilters(filterDraft)} />
+            <ErpButton label="پاک‌کردن فیلترها" variant="ghost" onClick={() => applyQueueFilters(blankFilters)} />
+          </div>}
+        >
+          {filterDraft && <div className="grid min-w-0 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
+            <ErpField label="شغل و جایگاه">
+              <ErpSearchableSelect aria-label="شغل و جایگاه" value={filterDraft.positionId || ""}
+                onChange={(event) => setFilterDraft({ ...filterDraft, positionId: event.target.value })}>
+                <option value="">همه جایگاه‌ها</option>
+                {positions.map((position: any) => <option key={position.id} value={position.id}>{position.title}</option>)}
+              </ErpSearchableSelect>
+            </ErpField>
+            <ErpField label="برچسب پرونده">
+              <ErpSearchableSelect searchable={false} aria-label="برچسب پرونده" value={filterDraft.disposition || ""}
+                onChange={(event) => setFilterDraft({ ...filterDraft, disposition: event.target.value })}>
+                <option value="">همه برچسب‌ها</option>
+                <option value="INITIAL_REJECTED">رد اولیه</option>
+                <option value="RESERVE">رد/ذخیره</option>
+              </ErpSearchableSelect>
+            </ErpField>
+            <ErpField label="نیاز به اقدام">
+              <ErpSearchableSelect searchable={false} aria-label="نیاز به اقدام" value={filterDraft.attention}
+                onChange={(event) => setFilterDraft({ ...filterDraft, attention: event.target.value as HiringQueueFilters["attention"] })}>
+                <option value="">همه وضعیت‌ها</option>
+                <option value="MY_ACTIONS">اقدام‌های من</option>
+                <option value="BLOCKED">مسدود</option>
+                <option value="WAITING">در انتظار</option>
+                <option value="PAUSED">متوقف</option>
+              </ErpSearchableSelect>
+            </ErpField>
+            <ErpField label="مرحلهٔ پرونده">
+              <ErpSearchableSelect searchable={false} aria-label="مرحلهٔ پرونده" value={filterDraft.phase}
+                onChange={(event) => setFilterDraft({ ...filterDraft, phase: event.target.value })}>
+                <option value="">همه مراحل</option>
+                {hiringLifecyclePhaseOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </ErpSearchableSelect>
+            </ErpField>
+            <ErpField label="نتیجهٔ پرونده" className="sm:col-span-2">
+              <ErpSearchableSelect searchable={false} aria-label="نتیجهٔ پرونده" value={filterDraft.outcome}
+                onChange={(event) => setFilterDraft({ ...filterDraft, outcome: event.target.value })}>
+                <option value="">بدون پرونده‌های استخدام‌شده</option>
+                <option value="ALL">همه با پرونده‌های استخدام‌شده</option>
+                <option value="HIRED">استخدام‌شده</option>
+                <option value="REJECTED">رد شده</option>
+                <option value="WITHDRAWN">انصراف متقاضی</option>
+                <option value="REQUEST_CANCELLED">لغو درخواست</option>
+              </ErpSearchableSelect>
+            </ErpField>
+            <ErpField label="مرتب‌سازی">
+              <ErpSearchableSelect searchable={false} aria-label="مرتب‌سازی" value={filterDraft.sortBy || "priority"}
+                onChange={(event) => setFilterDraft({ ...filterDraft, sortBy: event.target.value as HiringQueueFilters["sortBy"] })}>
+                <option value="priority">اولویت رسیدگی</option>
+                <option value="updatedAt">آخرین تغییر</option>
+                <option value="candidateName">نام متقاضی</option>
+                <option value="position">شغل و جایگاه</option>
+                <option value="status">وضعیت پرونده</option>
+              </ErpSearchableSelect>
+            </ErpField>
+            <ErpField label="جهت مرتب‌سازی">
+              <ErpSearchableSelect searchable={false} aria-label="جهت مرتب‌سازی" value={filterDraft.sortDirection || "asc"}
+                onChange={(event) => setFilterDraft({ ...filterDraft, sortDirection: event.target.value as HiringQueueFilters["sortDirection"] })}>
+                <option value="desc">نزولی</option>
+                <option value="asc">صعودی</option>
+              </ErpSearchableSelect>
+            </ErpField>
+          </div>}
+        </ErpSheet>
 
         <div aria-busy={loading}>
           <ErpListContent rows={rows} rowKey={row => row.id} density="compact"

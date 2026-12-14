@@ -226,7 +226,7 @@ test(`a delayed manager exit applies the durable cutoff and optional issuance: $
     assert.equal(sms.kind, 'DELIVERY_RECEIPT');
     assert.equal(sms.recipient, '0912••••00');
     assert.equal(sms.buyerPath, undefined);
-    assert.match(sms.code, /^\d{8}$/);
+    assert.match(sms.code, /^\d{6}$/);
     if (scenario.notifyBuyer) {
       const [verification, fullReturn] = await Promise.allSettled([
         publicVerify(sms.code),

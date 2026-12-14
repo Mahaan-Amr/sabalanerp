@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { FaBuilding, FaCheck, FaDownload, FaEdit, FaEye, FaPlus, FaTimes, FaTrash, FaUsers } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpEmptyState, ErpListPage, ErpLoading, ErpSection, type ErpColumn, type ErpMetric } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpEmptyState, ErpListPage, ErpLoading, ErpInlineState, ErpSheet, type ErpColumn, type ErpMetric } from '@/components/erp';
 import { departmentsAPI } from '@/lib/api';
 
 interface Department {
@@ -25,6 +25,9 @@ export default function DepartmentsManagementPage() {
   const [selectedStatus, setSelectedStatus] = useState('');
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [departmentToDelete, setDepartmentToDelete] = useState<Department | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteNotice, setDeleteNotice] = useState('');
 
   useEffect(() => {
     fetchDepartments();
@@ -48,23 +51,27 @@ export default function DepartmentsManagementPage() {
   };
 
   const handleDeleteDepartment = (department: Department) => {
+    setDeleteError('');
+    setDeleteNotice('');
     setDepartmentToDelete(department);
     setShowDeleteModal(true);
   };
 
   const confirmDeleteDepartment = async () => {
-    if (!departmentToDelete) return;
+    if (!departmentToDelete || deleting || (departmentToDelete._count?.users ?? 0) > 0) return;
+    setDeleting(true);
+    setDeleteError('');
 
     try {
       await departmentsAPI.deleteDepartment(departmentToDelete.id);
-      alert('دپارتمان با موفقیت حذف شد');
-      fetchDepartments();
-    } catch (error: any) {
-      console.error('Error deleting department:', error);
-      alert(error.response?.data?.error || 'خطا در حذف دپارتمان');
-    } finally {
       setShowDeleteModal(false);
       setDepartmentToDelete(null);
+      setDeleteNotice('دپارتمان با موفقیت حذف شد.');
+      void fetchDepartments();
+    } catch (error: any) {
+      setDeleteError(error.response?.data?.error || 'خطا در حذف دپارتمان');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -156,6 +163,7 @@ export default function DepartmentsManagementPage() {
 
   return (
     <>
+      {deleteNotice && <ErpInlineState kind="success" title={deleteNotice} />}
       <ErpListPage
         eyebrow="مدیریت سازمان"
         title="مدیریت دپارتمان‌ها"
@@ -198,35 +206,23 @@ export default function DepartmentsManagementPage() {
         emptyState={<ErpEmptyState icon={FaBuilding} title="دپارتمانی یافت نشد" description="عبارت جستجو یا فیلتر وضعیت را تغییر دهید." />}
       />
 
-      {showDeleteModal && departmentToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--sds-surface-raised)] p-4 backdrop-blur-sm">
-          <ErpSection className="w-full max-w-md">
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="text-lg font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">حذف دپارتمان</h2>
-              <ErpButton label="بستن" onClick={() => setShowDeleteModal(false)} icon={FaTimes} variant="ghost" tone="neutral" />
-            </div>
-            <p className="text-sm leading-6 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
-              آیا از حذف دپارتمان <span className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{departmentToDelete.namePersian}</span> مطمئن هستید؟
-              این عملیات قابل بازگشت نیست.
-            </p>
-            {departmentToDelete._count?.users && departmentToDelete._count.users > 0 && (
-              <div className="mt-4 rounded-lg border border-[var(--sds-warning-border)] bg-[var(--sds-warning-surface)] p-4 text-sm leading-6 text-[var(--sds-warning)] dark:border-[var(--sds-warning-border)] dark:bg-[var(--sds-warning-surface)] dark:text-[var(--sds-warning)]">
-                این دپارتمان دارای {departmentToDelete._count.users.toLocaleString('fa-IR')} کاربر است. برای حذف، ابتدا کاربران را به دپارتمان دیگری منتقل کنید.
-              </div>
-            )}
-            <div className="mt-6 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <ErpButton
-                label="حذف"
-                onClick={confirmDeleteDepartment}
-                disabled={!!(departmentToDelete._count?.users && departmentToDelete._count.users > 0)}
-                tone="danger"
-                variant="solid"
-              />
-              <ErpButton label="انصراف" onClick={() => setShowDeleteModal(false)} tone="neutral" variant="outline" />
-            </div>
-          </ErpSection>
-        </div>
-      )}
+      <ErpSheet open={showDeleteModal && Boolean(departmentToDelete)} onClose={() => setShowDeleteModal(false)}
+        title="حذف دپارتمان" presentation="modal" pending={deleting}>
+        {departmentToDelete && <div className="space-y-4">
+          <p className="sds-text-secondary text-sm leading-6">
+            دپارتمان <strong>{departmentToDelete.namePersian}</strong> حذف می‌شود. این عملیات قابل بازگشت نیست.
+          </p>
+          {(departmentToDelete._count?.users ?? 0) > 0 && (
+            <ErpInlineState kind="stale" title="پیش از حذف، کاربران این دپارتمان را منتقل کنید." />
+          )}
+          {deleteError && <ErpInlineState kind="error" title={deleteError} />}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <ErpButton label="حذف" onClick={confirmDeleteDepartment}
+              disabled={deleting || (departmentToDelete._count?.users ?? 0) > 0} tone="danger" />
+            <ErpButton label="انصراف" onClick={() => setShowDeleteModal(false)} variant="outline" disabled={deleting} />
+          </div>
+        </div>}
+      </ErpSheet>
     </>
   );
 }

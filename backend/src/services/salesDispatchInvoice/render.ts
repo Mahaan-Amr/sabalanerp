@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import {
   escapePrint, loadedProductMeasurements, parsePrintNumber, printDigits, printSection, shipmentHeader, shipmentHtml, shipmentItemTable,
-  shipmentParties, shipmentSignature, shipmentTable, shipmentTerms, shipmentUnitLabel, type ShipmentPrintRow,
+  shipmentParties, shipmentSignature, shipmentTable, shipmentTerms, shipmentUnitLabel,
+  type BuyerDeliveryPrintStatus, type ShipmentPrintRow,
 } from '../../documents/dispatch/dispatchPrintLayout';
 import type { DispatchProductPrintRow } from '../../utils/printTemplate';
 import { pricingCurrencyKind } from '../approvedPricing/domain';
@@ -19,8 +20,9 @@ export type IssuedInvoiceSnapshot = InvoiceSource & {
 };
 export const salesInvoicePdfLayoutVersion = 4;
 
-export const renderSalesInvoicePdf = (snapshot: IssuedInvoiceSnapshot, reason?: string, sepidarInvoiceNumbers?: readonly string[]) =>
-  renderSalesInvoiceHtmlPdf(renderSalesInvoice(snapshot, reason, sepidarInvoiceNumbers));
+export const renderSalesInvoicePdf = (snapshot: IssuedInvoiceSnapshot, reason?: string,
+  sepidarInvoiceNumbers?: readonly string[], buyerDelivery?: BuyerDeliveryPrintStatus) =>
+  renderSalesInvoiceHtmlPdf(renderSalesInvoice(snapshot, reason, sepidarInvoiceNumbers, buyerDelivery));
 
 export const renderSalesInvoiceHtmlPdf = (htmlContent: string) =>
   generatePdfBufferFromHtml({
@@ -128,13 +130,14 @@ export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
   };
 }
 
-export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?: string, sepidarInvoiceNumbers?: readonly string[]) {
+export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?: string,
+  sepidarInvoiceNumbers?: readonly string[], buyerDelivery?: BuyerDeliveryPrintStatus) {
   return renderSalesInvoiceDocument(snapshot, salesInvoiceDisplayData(snapshot), {
     parties: shipmentParties(snapshot.customerName, snapshot.print?.contacts || [], true, snapshot.counterparty),
     terms: shipmentTerms(snapshot.print?.contacts.map(contact => contact.contractNumber)
       ?? snapshot.lines.map(line => line.contractNumber)),
     historicalNotice: !snapshot.print,
-    sepidarInvoiceNumbers,
+    sepidarInvoiceNumbers, buyerDelivery,
   }, voidReason);
 }
 
@@ -142,12 +145,12 @@ export function renderSalesInvoiceDocument(
   snapshot: Pick<IssuedInvoiceSnapshot, 'number' | 'loadingNumber' | 'replacesNumber' | 'documentStatus'>,
   { date, groups, transport, totals, amountInWords }: ReturnType<typeof salesInvoiceDisplayData>,
   options: { parties: string; terms: string; sellerBrand?: string; historicalNotice?: boolean;
-    sepidarInvoiceNumbers?: readonly string[] }, voidReason?: string,
+    sepidarInvoiceNumbers?: readonly string[]; buyerDelivery?: BuyerDeliveryPrintStatus }, voidReason?: string,
 ) {
   const title = 'صورتحساب فروش کالا و خدمات';
   return shipmentHtml(title,
     shipmentHeader({ title, number: snapshot.number, numberLabel: 'شماره فاکتور', loadingNumber: snapshot.loadingNumber, date,
-      sellerBrand: options.sellerBrand, sepidarInvoiceNumbers: options.sepidarInvoiceNumbers })
+      sellerBrand: options.sellerBrand, sepidarInvoiceNumbers: options.sepidarInvoiceNumbers, buyerDelivery: options.buyerDelivery })
     + (voidReason || snapshot.replacesNumber ? printSection('وضعیت فاکتور',
       `<p class="note">${voidReason ? `${snapshot.documentStatus === "INVALIDATED" ? "نامعتبر" : "باطل‌شده"} · ${escapePrint(voidReason)}` : ''}${snapshot.replacesNumber ? ` · جایگزین فاکتور ${escapePrint(invoiceNumber(snapshot.replacesNumber))}` : ''}</p>`) : '')
     + options.parties

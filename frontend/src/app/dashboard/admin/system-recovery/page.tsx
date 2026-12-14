@@ -21,7 +21,7 @@ import {
   ErpLoading,
   ErpPage,
   ErpSection,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpTextarea,
   ErpTone,
@@ -275,10 +275,10 @@ export default function SystemRecoveryPage() {
             <div className="space-y-4">
               <label className="block">
                 <span className={erpFieldLabelClassName}>نوع بسته</span>
-                <ErpSelect value={packageType} onChange={(event) => setPackageType(event.target.value as 'COMPLETE' | 'SANITIZED_TEST')}>
+                <ErpSearchableSelect aria-label="نوع بسته" value={packageType} onChange={(event) => setPackageType(event.target.value as 'COMPLETE' | 'SANITIZED_TEST')}>
                   <option value="COMPLETE">بازیابی کامل — داده دقیق عملیاتی</option>
                   <option value="SANITIZED_TEST">آزمایشی پاک‌سازی‌شده — فقط Docker غیرتولیدی</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </label>
               <label className="block">
                 <span className={`${erpFieldLabelClassName} inline-flex items-center gap-2`}><FaKey aria-hidden="true" />رمز فعلی مدیر</span>

@@ -74,6 +74,7 @@ const byText = (left: string, right: string) => left < right ? -1 : left > right
 const sellerGoalColumns = new Map([
   ['seller_goal_indicators', ['archivedAt', 'archivedById', 'version']],
   ['seller_goals', ['archivedAt', 'version']],
+  ['sales_team_goals', ['archivedAt', 'version']],
 ]);
 const protectedColumnValues = [...sellerGoalColumns].flatMap(([table, columns]) =>
   columns.map(column => `('${table}', '${column}')`)).join(', ');
@@ -305,6 +306,7 @@ const firstSplitRoles = { runtime: 'sabalan_application_runtime', controller: 's
 const firstSplitForbiddenTables = new Set(['_prisma_migrations', 'deployment_operations',
   'customer_allocation_release_control', 'customer_allocation_release_audit',
   'shipment_statement_migration_evidence', 'shipment_statement_migration_manifests', 'shipment_statement_migration_runs',
+  'historical_movement_buyer_confirmations',
   'sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions', 'sepidar_cheque_batch_admissions']);
 
 function firstSplitPrivilege(object: Pick<ObjectAcl, 'kind' | 'name'>, privilege: string) {

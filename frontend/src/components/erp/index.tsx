@@ -457,6 +457,7 @@ export function ErpField({
   label,
   hint,
   error,
+  action,
   required = false,
   className,
   children,
@@ -464,6 +465,7 @@ export function ErpField({
   label: React.ReactNode;
   hint?: React.ReactNode;
   error?: React.ReactNode;
+  action?: React.ReactNode;
   required?: boolean;
   className?: string;
   children: React.ReactElement<{
@@ -479,6 +481,11 @@ export function ErpField({
   const describedBy = [children.props['aria-describedby'], hintId, errorId]
     .filter(Boolean)
     .join(' ') || undefined;
+  const control = React.cloneElement(children, {
+    id: fieldId,
+    'aria-describedby': describedBy,
+    'aria-invalid': error ? true : children.props['aria-invalid'],
+  });
 
   return (
     <div className={cx('space-y-2', className)}>
@@ -486,11 +493,7 @@ export function ErpField({
         {label}
         {required ? <span aria-hidden="true"> *</span> : null}
       </label>
-      {React.cloneElement(children, {
-        id: fieldId,
-        'aria-describedby': describedBy,
-        'aria-invalid': error ? true : children.props['aria-invalid'],
-      })}
+      {action ? <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">{control}{action}</div> : control}
       {hint ? <p id={hintId} className="sds-text-secondary text-xs leading-5">{hint}</p> : null}
       {error ? <p id={errorId} className="text-sm text-[var(--sds-danger)]" role="alert">{error}</p> : null}
     </div>
@@ -818,7 +821,7 @@ export function CompactSwitch({
 }) {
   const glass = useErpGlassMaterial();
   const reduceMotion = usePrefersReducedMotion();
-  const drag = React.useRef<{ pointerId: number; x: number; start: number; active: boolean } | null>(null);
+  const drag = React.useRef<{ pointerId: number; x: number; start: number; scale: number; active: boolean } | null>(null);
   const skipClick = React.useRef(false);
   const thumb = React.useRef<HTMLSpanElement>(null);
   const previous = React.useRef(checked);
@@ -862,7 +865,9 @@ export function CompactSwitch({
       onPointerDown={glass ? event => {
         if (!event.isPrimary || event.button !== 0 || disabled) return;
         skipClick.current = false;
-        drag.current = { pointerId: event.pointerId, x: event.clientX, start: checked ? 20 : 0, active: false };
+        const button = event.currentTarget;
+        const scale = button.getBoundingClientRect().width / button.offsetWidth || 1;
+        drag.current = { pointerId: event.pointerId, x: event.clientX, start: checked ? 20 : 0, scale, active: false };
       } : undefined}
       onPointerMove={glass ? event => {
         const start = drag.current;
@@ -875,13 +880,14 @@ export function CompactSwitch({
           button.dataset.dragging = '';
           button.setPointerCapture(event.pointerId);
         }
-        const scale = button.getBoundingClientRect().width / button.offsetWidth || 1;
-        const position = Math.max(0, Math.min(20, start.start + distance / scale));
+        const position = Math.max(0, Math.min(20, start.start + distance / start.scale));
         button.style.setProperty('--switch-position', `${position}px`);
       } : undefined}
       onPointerUp={glass ? event => finish(event, false) : undefined}
       onPointerCancel={glass ? event => finish(event, true) : undefined}
-      onLostPointerCapture={glass ? event => finish(event, true) : undefined}
+      onLostPointerCapture={glass ? event => {
+        if (event.target === event.currentTarget) finish(event, true);
+      } : undefined}
       onPointerLeave={glass ? event => { if (!drag.current?.active) finish(event, true); } : undefined}
       onClick={event => {
         if (event.detail && skipClick.current) {
@@ -1219,7 +1225,7 @@ function ErpListRowActions({ actions, mode }: { actions: ErpAction[]; mode: 'ico
   </>;
 }
 
-export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayout = 'default', showFilterLabels = false, sectionNavigation, rowActions, rowActionMode = 'icons', rowClassName, focusedRowKey, preserveFocusedRowPosition, suspendRowActions, emptyState, isLoading, footer, children, mobileLayout = 'cards', density, ...pageProps }: {
+export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayout = 'default', showFilterLabels = false, sectionNavigation, rowActions, rowActionMode = 'icons', rowClassName, focusedRowKey, preserveFocusedRowPosition, suspendRowActions, emptyState, isLoading, footer, children, mobileLayout = 'cards', density, sortHeaderAppearance, ...pageProps }: {
   filters?: ErpFilter[];
   filterLayout?: React.ComponentProps<typeof ErpFilters>['layout'];
   showFilterLabels?: boolean;
@@ -1247,14 +1253,14 @@ export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayo
       {children}
       <ErpListContent rows={rows} rowKey={rowKey} columns={columns} rowActions={rowActions}
         rowActionMode={rowActionMode} suspendRowActions={suspendRowActions} rowClassName={rowClassName} focusedRowKey={focusedRowKey}
-        emptyState={emptyState} isLoading={isLoading} footer={footer} mobileLayout={mobileLayout} density={density} />
+        emptyState={emptyState} isLoading={isLoading} footer={footer} mobileLayout={mobileLayout} density={density} sortHeaderAppearance={sortHeaderAppearance} />
     </ErpPage>
   );
 }
 
 export function ErpListContent<T>({
   rows, rowKey, columns, rowActions, rowActionMode = 'icons', suspendRowActions = false, rowClassName,
-  focusedRowKey, emptyState, isLoading, footer, mobileLayout = 'cards', density = 'default',
+  focusedRowKey, emptyState, isLoading, footer, mobileLayout = 'cards', density = 'default', sortHeaderAppearance,
 }: {
   rows: T[];
   rowKey: (row: T) => string;
@@ -1269,6 +1275,7 @@ export function ErpListContent<T>({
   footer?: React.ReactNode;
   mobileLayout?: 'cards' | 'table';
   density?: 'default' | 'compact';
+  sortHeaderAppearance?: 'plain';
 }) {
   const actionsFor = (row: T) => (rowActions?.(row) ?? []).map(action =>
     suspendRowActions && !action.href ? { ...action, ariaDisabled: true } : action);
@@ -1332,7 +1339,9 @@ export function ErpListContent<T>({
                     const Icon = direction === 'ascending' ? FaSortUp : direction === 'descending' ? FaSortDown : FaSort;
                     return <th key={column.id} scope="col" aria-sort={direction} className={cx('px-3 py-3 text-right text-xs font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]', column.align === 'end' && 'text-left', column.align === 'center' && 'text-center')}>
                       {column.sortValue && label ? <ErpPressable variant="ghost" tone="neutral"
-                        className="inline-flex min-h-11 min-w-11 items-center gap-1.5 px-1 text-start"
+                        className={cx("inline-flex min-h-11 min-w-11 items-center gap-1.5 px-1 text-start",
+                          sortHeaderAppearance === 'plain' && 'sds-record-sort-plain')}
+                        data-sort-active={direction ? 'true' : undefined}
                         aria-label={`مرتب‌سازی ${label} به‌صورت ${direction === 'ascending' ? 'نزولی' : 'صعودی'}`}
                         onClick={() => setSort({ id: column.id, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
                         {column.header}<Icon className="h-3 w-3 shrink-0" aria-hidden="true" />

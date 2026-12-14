@@ -13,7 +13,7 @@ const records = (value: unknown) => Array.isArray(value) ? value.map(object) : [
 const text = (...values: unknown[]): string => values.find(value => typeof value === 'string' && value.trim()) as string || '';
 const person = (value: { firstName: string; lastName: string; companyName?: string | null }) =>
   value.companyName || [value.firstName, value.lastName].filter(Boolean).join(' ');
-const productSelect = { code: true, namePersian: true, stoneTypeCode: true, stoneTypeNamePersian: true } as const;
+const productSelect = { code: true, namePersian: true, stoneTypeCode: true, stoneTypeNamePersian: true, mineCode: true, mineNamePersian: true } as const;
 type CatalogProduct = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 const personSelect = { firstName: true, lastName: true } as const;
 const customerSelect = { ...personSelect, companyName: true } as const;
@@ -26,7 +26,7 @@ const contractSelect = {
 } satisfies Prisma.SalesContractSelect;
 
 export type LogisticsReportFilters = {
-  q?: string; stone?: string; product?: string; contract?: string; customer?: string; project?: string; unit?: string;
+  q?: string; stone?: string; stoneKey?: string; mine?: string; mineKey?: string; product?: string; contract?: string; customer?: string; project?: string; unit?: string;
   status?: 'remaining' | 'none' | 'partial' | 'complete' | 'review' | 'closed';
   sort?: 'remaining' | 'shipped' | 'date' | 'contract'; direction?: 'asc' | 'desc'; from?: string; to?: string;
 };
@@ -34,12 +34,12 @@ type MovementFact = Pick<ShipmentQuantityEvidence, 'id' | 'kind' | 'quantity' | 
 type Quantities = Pick<ShipmentProjectionRow, 'health' | 'quantities' | 'lastVerifiedAt'>;
 type Contract = { key: string; number: string; customer: string; project: string; partner: string; date: string;
   active: boolean; financialPending: boolean };
-type Product = { productCode: string; productName: string; stoneCode: string; stoneName: string };
+type Product = { productCode: string; productName: string; stoneCode: string; stoneName: string; mineCode: string; mineName: string };
 type RowSource = Product & { id: string; unit: string; contract: Contract; projection?: Quantities; evidence: MovementFact[] };
 type Movement = { id: string; kind: string; date: string; quantity: string; loading: string; waybill: string; driver: string };
 export type LogisticsReportRow = Omit<RowSource, 'projection' | 'evidence'> & {
   health: 'current' | 'review'; verifiedAt: string | null; contracted: string | null; shipped: string | null; remaining: string | null;
-  reserved: string | null; unallocated: string | null; excess: string | null; periodShipped: string | null;
+  reserved: string | null; unallocated: string | null; excess: string | null; periodShipped: string | null; movements?: Movement[];
 };
 type Total = Product & { key: string; unit: string; contracted: string | null; shipped: string | null; remaining: string | null;
   excess: string | null; reviewCount: number };
@@ -78,7 +78,7 @@ function reportRow({ projection, evidence, ...row }: RowSource, filters: Logisti
   const q = projection?.health === 'CURRENT' || projection?.lastVerifiedAt ? projection.quantities : null;
   const balance = q && row.contract.active ? atoms(q.contracted) - atoms(q.physicallyDispatched) : null;
   const reserved = q && balance !== null ? atoms(q.finalizedReserved) : null;
-  const period = evidence.filter(event => exitKinds.has(event.kind) && inPeriod(event, filters));
+  const period = filters.from || filters.to ? evidence.filter(event => exitKinds.has(event.kind) && inPeriod(event, filters)) : [];
   return { ...row, unit: canonicalUnit(row.unit), health: projection?.health === 'CURRENT' && q ? 'current' : 'review',
     verifiedAt: projection?.lastVerifiedAt ?? null, contracted: row.contract.active ? q?.contracted ?? null : null,
     shipped: q?.physicallyDispatched ?? null, remaining: balance === null ? null : format(positive(balance)),
@@ -89,12 +89,22 @@ function reportRow({ projection, evidence, ...row }: RowSource, filters: Logisti
   };
 }
 
+const stoneIdentity = (row: Product) => row.stoneCode || row.stoneName;
+const mineIdentity = (row: Product) => row.mineCode ? 'code:' + row.mineCode : 'name:' + row.mineName;
+
+function identityMatches(row: Product & { contract: Contract }, f: LogisticsReportFilters) {
+  const { contract } = row;
+  return matches(f.q, row.stoneName, row.stoneCode, row.mineName, row.mineCode, row.productName,
+      row.productCode, contract.number, contract.customer, contract.project, contract.partner)
+    && matches(f.stone, row.stoneName, row.stoneCode) && (!f.stoneKey || f.stoneKey === stoneIdentity(row))
+    && matches(f.mine, row.mineName, row.mineCode) && (!f.mineKey || f.mineKey === mineIdentity(row))
+    && (!f.product || normalized(f.product) === normalized(row.productCode))
+    && matches(f.contract, contract.number) && matches(f.customer, contract.customer, contract.partner) && matches(f.project, contract.project);
+}
+
 function rowMatches(row: LogisticsReportRow, f: LogisticsReportFilters) {
   const { contract } = row;
-  if (!matches(f.q, row.stoneName, row.stoneCode, row.productName, row.productCode, contract.number, contract.customer, contract.project, contract.partner)
-    || !matches(f.stone, row.stoneName, row.stoneCode) || (f.product && normalized(f.product) !== normalized(row.productCode))
-    || (f.unit && f.unit !== row.unit)
-    || !matches(f.contract, contract.number) || !matches(f.customer, contract.customer, contract.partner) || !matches(f.project, contract.project)) return false;
+  if (!identityMatches(row, f) || (f.unit && f.unit !== row.unit)) return false;
   if (!f.status) return true;
   if (f.status === 'closed') return !contract.active;
   if (f.status === 'review') return row.health === 'review';
@@ -108,16 +118,16 @@ function rowMatches(row: LogisticsReportRow, f: LogisticsReportFilters) {
 
 function totals(rows: LogisticsReportRow[], byProduct: boolean): Total[] {
   const groups = evidenceFor(rows.filter(row => row.contract.active), row =>
-    JSON.stringify([row.stoneCode || row.stoneName, byProduct ? row.productCode || row.productName : '', row.unit]));
+    JSON.stringify([stoneIdentity(row), mineIdentity(row), byProduct ? row.productCode || row.productName : '', row.unit]));
   return [...groups].map(([key, group]) => {
     const known = group.filter(row => row.health === 'current');
-    const { stoneCode, stoneName, unit, productCode, productName } = group[0];
+    const { stoneCode, stoneName, mineCode, mineName, unit, productCode, productName } = group[0];
     const sum = (field: 'contracted' | 'shipped' | 'remaining' | 'excess') =>
       known.length ? format(known.reduce((value, row) => value + zero(row[field]), 0n)) : null;
-    return { key, stoneCode, stoneName, unit, productCode: byProduct ? productCode : '',
+    return { key, stoneCode, stoneName, mineCode, mineName, unit, productCode: byProduct ? productCode : '',
       productName: byProduct ? productName : '', contracted: sum('contracted'), shipped: sum('shipped'),
       remaining: sum('remaining'), excess: sum('excess'), reviewCount: group.length - known.length };
-  }).sort((a, b) => a.stoneName.localeCompare(b.stoneName, 'fa') || a.productCode.localeCompare(b.productCode, 'fa', { numeric: true }));
+  }).sort((a, b) => a.stoneName.localeCompare(b.stoneName, 'fa') || a.mineName.localeCompare(b.mineName, 'fa') || a.productCode.localeCompare(b.productCode, 'fa', { numeric: true }));
 }
 
 const productIdentity = (snapshot: Record<string, unknown>, product?: CatalogProduct): Product => ({
@@ -125,9 +135,11 @@ const productIdentity = (snapshot: Record<string, unknown>, product?: CatalogPro
   productName: text(snapshot.namePersian, snapshot.name, snapshot.stoneName, snapshot.productName, snapshot.description, product?.namePersian),
   stoneCode: text(snapshot.stoneTypeCode, product?.stoneTypeCode),
   stoneName: text(snapshot.stoneTypeNamePersian, product?.stoneTypeNamePersian, snapshot.stoneTypeName, 'نوع سنگ ثبت نشده'),
+  mineCode: text(snapshot.mineCode, product?.mineCode),
+  mineName: text(snapshot.mineNamePersian, product?.mineNamePersian, snapshot.mineName),
 });
 
-async function sources(db: Prisma.TransactionClient, at: string, key?: string): Promise<RowSource[]> {
+async function sources(db: Prisma.TransactionClient, at: string, filters: LogisticsReportFilters, key?: string): Promise<RowSource[]> {
   const direct = key?.startsWith('sale:') ? key.slice(5) : undefined;
   const partner = key?.startsWith('partner:') ? key.slice(8) : undefined;
   const [sales, cases] = await Promise.all([
@@ -139,28 +151,36 @@ async function sources(db: Prisma.TransactionClient, at: string, key?: string): 
       select: { id: true, caseNumber: true, state: true, committedAt: true, internalRecordId: true, customer: { select: customerSelect },
         customerContract: { select: { contractNumber: true } }, profile: { select: { user: { select: personSelect } } } } }),
   ]);
-  const liveSales = sales.filter(sale => isCommerciallyFinal(sale) || sale.isInactive || ['CANCELLED', 'EXPIRED'].includes(sale.status));
+  const salesWithItems = sales.flatMap(sale => {
+    const active = isCommerciallyFinal(sale);
+    if (!active && !sale.isInactive && !['CANCELLED', 'EXPIRED'].includes(sale.status)) return [];
+    const project = object(object(sale.contractData).project);
+    const contract: Contract = { key: 'sale:' + sale.id, number: sale.contractNumber, customer: person(sale.customer), partner: '',
+      project: text(sale.wonCrmPotentialProject?.title, project.title, project.name, project.address),
+      date: (sale.signedAt || sale.createdAt).toISOString(), active, financialPending: false };
+    const items = sale.items.flatMap(item => {
+      if (item.retiredAt && !key) return [];
+      const snapshot = item.retiredAt ? object(object(item.retirementEvidence).productSnapshot)
+        : object(resolveContractProductSnapshot(sale.contractData, item).snapshot);
+      if (text(item.productType, snapshot.productType).toLowerCase() === 'service') return [];
+      const product = productIdentity(snapshot, item.product);
+      return key || identityMatches({ ...product, contract }, filters) ? [{ item, snapshot, product }] : [];
+    });
+    return items.length ? [{ id: sale.id, contract, items }] : [];
+  });
   const output: RowSource[] = [];
-  for (let start = 0; start < liveSales.length; start += 100) {
-    const batch = liveSales.slice(start, start + 100);
-    const ids = batch.map(item => item.id);
-    const facts = await readLogisticsReportContractQuantities(db, ids, at);
+  const batchSize = 250;
+  for (let start = 0; start < salesWithItems.length; start += batchSize) {
+    const batch = salesWithItems.slice(start, start + batchSize);
+    const facts = await readLogisticsReportContractQuantities(db, batch.map(sale => sale.id), at);
     const projected = evidenceFor(facts.projection.rows, row => row.contractItemId);
     const movements = evidenceFor(facts.evidence.filter(event => eventLabels[event.kind]), event => event.contractItemId);
     for (const sale of batch) {
-      const active = isCommerciallyFinal(sale);
-      const project = object(object(sale.contractData).project);
-      const contract = { key: 'sale:' + sale.id, number: sale.contractNumber, customer: person(sale.customer), partner: '',
-        project: text(sale.wonCrmPotentialProject?.title, project.title, project.name, project.address),
-        date: (sale.signedAt || sale.createdAt).toISOString(), active, financialPending: active && !facts.approvedContracts.has(sale.id) };
-      for (const item of sale.items) {
-        const snapshot = item.retiredAt ? object(object(item.retirementEvidence).productSnapshot)
-          : object(resolveContractProductSnapshot(sale.contractData, item).snapshot);
+      const contract = { ...sale.contract, financialPending: sale.contract.active && !facts.approvedContracts.has(sale.id) };
+      for (const { item, snapshot, product } of sale.items) {
         const evidence = movements.get(item.id) ?? [];
         if (item.retiredAt && (!key || !evidence.length)) continue;
-        if (!active && !key && !evidence.length && !projected.has(item.id)) continue;
-        if (text(item.productType, snapshot.productType).toLowerCase() === 'service') continue;
-        const product = productIdentity(snapshot, item.product);
+        if (!contract.active && !key && !evidence.length && !projected.has(item.id)) continue;
         const rows = projected.get(item.id) ?? [];
         const units = new Set([...rows.map(row => row.unit), ...evidence.map(event => event.unit)]);
         if (!units.size) units.add(text(snapshot.unit, snapshot.measurementUnit));
@@ -243,14 +263,55 @@ async function history(db: Prisma.TransactionClient, rows: RowSource[], filters:
     })]));
 }
 
-export async function readLogisticsReport(db: Prisma.TransactionClient, filters: LogisticsReportFilters, key?: string) {
+function sortTotals(items: Total[], filters: LogisticsReportFilters) {
+  const field = filters.sort;
+  if (field !== 'remaining' && field !== 'shipped') return items;
+  const direction = filters.direction === 'asc' ? 1 : -1;
+  return items.sort((a, b) => {
+    const byUnit = a.unit.localeCompare(b.unit);
+    if (byUnit) return byUnit;
+    if (a[field] === null || b[field] === null) return Number(a[field] === null) - Number(b[field] === null);
+    const difference = zero(a[field]) - zero(b[field]);
+    return difference === 0n ? 0 : (difference > 0n ? 1 : -1) * direction;
+  });
+}
+
+export type LogisticsReportView = 'stone' | 'product' | 'contracts' | 'items' | 'history';
+
+export function groupLogisticsReportContracts(rows: LogisticsReportRow[], filters: LogisticsReportFilters) {
+  const contracts = [...evidenceFor(rows, row => row.contract.key).values()].map(group => {
+    const amounts = [...evidenceFor(group, row => row.unit)].map(([unit, entries]) => {
+      const sum = (field: 'contracted' | 'shipped' | 'remaining' | 'periodShipped') =>
+        entries.every(row => row.health === 'current' && row[field] !== null)
+          ? format(entries.reduce((value, row) => value + zero(row[field]), 0n)) : null;
+      return { unit, contracted: sum('contracted'), shipped: sum('shipped'), remaining: sum('remaining'), periodShipped: sum('periodShipped') };
+    }).sort((a, b) => a.unit.localeCompare(b.unit));
+    return { contract: group[0].contract, amounts };
+  });
+  const sort = filters.sort;
+  if (sort === 'remaining' || sort === 'shipped') {
+    const direction = filters.direction === 'asc' ? 1 : -1;
+    contracts.sort((a, b) => {
+      // Only compare compatible quantities. The first unit is stable and explicit.
+      const left = a.amounts[0], right = b.amounts[0];
+      const byUnit = left.unit.localeCompare(right.unit);
+      if (byUnit) return byUnit;
+      if (left[sort] === null || right[sort] === null) return Number(left[sort] === null) - Number(right[sort] === null);
+      const delta = zero(left[sort]) - zero(right[sort]);
+      return delta === 0n ? 0 : (delta > 0n ? 1 : -1) * direction;
+    });
+  }
+  return contracts;
+}
+
+export async function readLogisticsReport(db: Prisma.TransactionClient, filters: LogisticsReportFilters, key?: string, view?: LogisticsReportView) {
   const at = new Date().toISOString();
-  const source = await sources(db, at, key);
+  const source = await sources(db, at, filters, key);
   const rows = source.map(item => reportRow(item, filters)).filter(row => key || rowMatches(row, filters));
   const collator = new Intl.Collator('fa', { numeric: true });
   const sort = filters.sort ?? 'date';
   const multiplier = filters.direction === 'asc' ? 1 : -1;
-  rows.sort((a, b) => {
+  if (!view || view === 'contracts') rows.sort((a, b) => {
     if (sort === 'remaining' || sort === 'shipped') {
       const byUnit = collator.compare(a.unit, b.unit);
       if (byUnit) return byUnit;
@@ -263,9 +324,10 @@ export async function readLogisticsReport(db: Prisma.TransactionClient, filters:
       : collator.compare(a.contract.number, b.contract.number);
     return value * multiplier || collator.compare(a.id, b.id);
   });
-  const movements = key ? await history(db, source, filters) : new Map<string, Movement[]>();
-  return { at, filters, rows: rows.map(row => ({ ...row, movements: movements.get(row.id) })),
-    byStone: totals(rows, false), byProduct: totals(rows, true), contractCount: new Set(rows.map(row => row.contract.key)).size,
+  const movements = key && (!view || view === 'history') ? await history(db, source, filters) : null;
+  return { at, filters, rows: movements ? rows.map(row => ({ ...row, movements: movements.get(row.id) })) : rows,
+    byStone: !view ? totals(rows, false) : view === 'stone' ? sortTotals(totals(rows, false), filters) : [],
+    byProduct: !view ? totals(rows, true) : view === 'product' ? sortTotals(totals(rows, true), filters) : [], contractCount: new Set(rows.map(row => row.contract.key)).size,
     reviewCount: rows.filter(row => row.health === 'review').length };
 }
 

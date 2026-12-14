@@ -531,7 +531,7 @@ class SmsService {
   async sendDispatchDeliveryReceipt(params: {
     phoneNumber: string; reference: string; code: string; expiresAt: Date;
   }): Promise<SmsSendResult> {
-    if (!/^\d{8}$/.test(params.code)) return { success: false, error: 'Invalid dispatch delivery code.' };
+    if (!/^\d{6}(?:\d{2})?$/.test(params.code)) return { success: false, error: 'Invalid dispatch delivery code.' };
     if (captureLocalDispatchSms({ ...params, kind: 'DELIVERY_RECEIPT' })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
     if (!Number.isSafeInteger(this.dispatchDeliveryReceiptTemplateId) || this.dispatchDeliveryReceiptTemplateId <= 0) {

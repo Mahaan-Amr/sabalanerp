@@ -1,0 +1,1 @@
+GRANT SELECT ON TABLE public.historical_movement_buyer_confirmations TO sabalan_application_runtime;

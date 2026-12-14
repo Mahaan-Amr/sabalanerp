@@ -44,7 +44,7 @@ npm run deploy:update -- /secure/artifacts/candidate <manifest-sha256> sabalan-q
   /opt/sabalanerp /srv/sabalanerp-qa/release.env --qa /srv/sabalanerp-qa/target.json <qa-plan-sha256>
 ```
 
-The plan binds the checkout observed by the receiving controller. Keep it pinned to the serving checkout for an eligible frontend-only update, or to the candidate checkout for an ordinary maintenance release. A retry of an interrupted release must use the original QA plan and its hash. The target selects the scanner-free rehearsal graph for the qualified images and QA-only physical backup custody. Direct protected edge adoption and rollback take the same plan from the QA rehearsal environment described in the host runbook.
+The plan binds the checkout observed by the receiving controller. Keep it pinned to the serving checkout for a frontend-only candidate, or to the candidate checkout for an ordinary maintenance release. To allow a frontend-only candidate to enter protected maintenance when it is ineligible for online publication, add `--qa-fallback "$candidate_qa_plan" "$candidate_qa_plan_sha256"` after the serving `--qa` arguments. The separately pinned candidate plan must match the serving plan's host, environment, Compose graph and backup custody. The receiver preflights storage before transfer and verifies the clean candidate checkout and plan before opening maintenance. Keep both plan pins for an interrupted retry. The target selects the scanner-free rehearsal graph for the qualified images and QA-only physical backup custody. Direct protected edge adoption and rollback take the same plan from the QA rehearsal environment described in the host runbook.
 
 ## Production artifact retention
 

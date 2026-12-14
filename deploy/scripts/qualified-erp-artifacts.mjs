@@ -95,6 +95,44 @@ function checkout(repository) {
   return identity;
 }
 
+export async function withQualifiedFallbackCheckout(repository, servingCommit, candidateCommit, verify) {
+  const git = (...args) => command('git', ['--no-replace-objects', ...args], {cwd: repository}).trim();
+  assert.equal(checkout(repository).head, servingCommit, 'QUALIFIED_SERVING_CHECKOUT_CHANGED');
+  const symbolic = spawnSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], {cwd: repository, encoding: 'utf8'});
+  assert.ifError(symbolic.error);
+  assert.ok([0,1].includes(symbolic.status), 'QUALIFIED_SERVING_REF_UNAVAILABLE');
+  git('checkout', '--no-overwrite-ignore', '--detach', candidateCommit);
+  try {
+    await verify();
+  } catch (error) {
+    if (checkout(repository).head === candidateCommit) {
+      git('checkout', '--no-overwrite-ignore', ...(symbolic.status === 0 ? [symbolic.stdout.trim()] : ['--detach', servingCommit]));
+    }
+    throw error;
+  }
+}
+
+function qaFallbackEnvironment(repository, value) {
+  const [servingFile, servingPin, candidateFile, candidatePin] = [
+    process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE, process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256,
+    process.env.QUALIFIED_QA_FALLBACK_PLAN_FILE, process.env.QUALIFIED_QA_FALLBACK_PLAN_SHA256,
+  ];
+  if (!candidateFile && !candidatePin) return null;
+  assert.ok(servingFile && servingPin && candidateFile && candidatePin, 'QUALIFIED_QA_FALLBACK_PLAN_REQUIRED');
+  const readPlan = (file, pin) => JSON.parse(readPinnedContent(file, pin, {privatePlan:true,maximum:64 * 1024}));
+  const {applicationCommit, applicationTree, ...serving} = readPlan(servingFile, servingPin);
+  const {applicationCommit: candidateCommit, applicationTree: candidateTree, ...candidate} = readPlan(candidateFile, candidatePin);
+  assert.equal(candidateCommit, value.commit, 'QUALIFIED_QA_FALLBACK_COMMIT_CHANGED');
+  assert.equal(candidateTree, value.tree, 'QUALIFIED_QA_FALLBACK_TREE_CHANGED');
+  assert.deepEqual(candidate, serving, 'QUALIFIED_QA_FALLBACK_CUSTODY_CHANGED');
+  const actual = checkout(repository);
+  if (actual.head !== value.commit) {
+    assert.equal(actual.head, applicationCommit, 'QUALIFIED_QA_SERVING_COMMIT_CHANGED');
+    assert.equal(actual.tree, applicationTree, 'QUALIFIED_QA_SERVING_TREE_CHANGED');
+  }
+  return {...process.env, DEPLOYMENT_QA_REHEARSAL_PLAN_FILE: candidateFile, DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256: candidatePin};
+}
+
 function remoteCommand(host, repository, envFile, lane, ...args) {
   assert.match(host, /^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/);
   for (const value of [repository, envFile]) assert.match(value, /^\/[a-zA-Z0-9_./-]+$/);
@@ -315,7 +353,7 @@ async function receiveArchives(directory, value, requested, stream) {
   assert.ok(!chunk.length && (await iterator.next()).done, 'QUALIFIED_TRANSFER_EXCESS_BYTES');
 }
 
-function validateHost(repository, envFile) {
+function validateHost(repository, envFile, environment = process.env) {
   assert.equal(process.platform, 'linux');
   assert.equal(process.getuid(), 0);
   assert.equal(fs.realpathSync(repository), repository);
@@ -327,7 +365,7 @@ function validateHost(repository, envFile) {
     assert.ok(!process.env[key], 'QUALIFIED_HOST_ENVIRONMENT_MIXED');
   }
   assert.equal(process.env.DEPLOYMENT_MODE ?? 'release', 'release');
-  const target = verifyProtectedErpTarget(repository, envFile);
+  const target = verifyProtectedErpTarget(repository, envFile, environment);
   const runtimeComposeFile = command('sh', [path.join(here, 'release-compose-file.sh'), target.composeFile, '0', 'no-malware-scan']).trim();
   const project = JSON.parse(command('docker', [...composeArgs(envFile, runtimeComposeFile), 'config', '--format', 'json']));
   assert.equal(project.name, 'sabalanerp');
@@ -480,10 +518,10 @@ function privateDirectory(directory) {
   assert.ok(stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o077), 'QUALIFIED_STAGING_PATH_UNSAFE');
 }
 
-function runProtectedUpdate(repository, target, args) {
+function runProtectedUpdate(repository, target, args, environment = process.env) {
   fs.closeSync(9);
   command('sh', [path.join(here, 'deploy.sh'), ...args], {
-    cwd: repository, log: true, env: { ...process.env, DEPLOYMENT_REPO_ROOT: repository,
+    cwd: repository, log: true, env: { ...environment, DEPLOYMENT_REPO_ROOT: repository,
       ...(target.qaPlanSha256 ? {} : { COMPOSE_PROJECT_NAME: 'sabalanerp' }) },
   });
 }
@@ -507,9 +545,13 @@ export function qualifiedRecoveryDeployment(session, value, target = productionE
 }
 
 async function receive([repository, envFile, pin, encoded]) {
-  const { target, runtimeComposeFile } = validateHost(repository, envFile);
   const raw = Buffer.from(encoded, 'base64url');
   const value = manifestFrom(raw, pin);
+  assertLock(repository);
+  const fallbackEnvironment = qaFallbackEnvironment(repository, value);
+  const checkedOutCandidate = checkout(repository).head === value.commit;
+  const environment = checkedOutCandidate && fallbackEnvironment ? fallbackEnvironment : process.env;
+  const { target, runtimeComposeFile } = validateHost(repository, envFile, environment);
   const state = path.join(repository, '.deploy-state');
   const stateStat = fs.lstatSync(state);
   assert.equal(fs.realpathSync(state), state);
@@ -525,7 +567,7 @@ async function receive([repository, envFile, pin, encoded]) {
     const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(JSON.parse(readPinnedContent(sessionFile)), value, target);
     console.log('QUALIFIED_ARCHIVES []');
     await receiveArchives(directory, value, [], process.stdin);
-    runProtectedUpdate(repository, target, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
+    runProtectedUpdate(repository, target, ['--resume-maintenance-images', envFile, deploymentId, planSha256], environment);
     return;
   }
   const online = await eligibleFrontendRelease(repository,value,pin);
@@ -540,7 +582,10 @@ async function receive([repository, envFile, pin, encoded]) {
     return;
   }
   const actual = checkout(repository);
-  const operationIdentity = operations(repository);
+  let operationIdentity = operations(repository);
+  let protectedTarget = target;
+  let protectedEnvironment = environment;
+  let switchCheckout = false;
   if (online) {
     assert.equal(actual.head,online.backendCommit,'QUALIFIED_SERVING_CHECKOUT_CHANGED');
     assert.equal(command('git',['--no-replace-objects','rev-parse',value.commit+'^{tree}']).trim(),value.tree,'QUALIFIED_TARGET_TREE_CHANGED');
@@ -549,10 +594,25 @@ async function receive([repository, envFile, pin, encoded]) {
       const {inspectProtectedErpFallback} = await import('./erp-edge-fallback.mjs');
       await inspectProtectedErpFallback(repository);
     }
-    assert.equal(actual.head, value.commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
-    assert.equal(actual.tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
+    if (actual.head !== value.commit) {
+      const {inspectBlueGreenCandidate} = await import('./erp-blue-green-candidate.mjs');
+      assert.equal(inspectBlueGreenCandidate(repository, actual.head, value.commit).route, 'blue-green-qualification',
+        'QUALIFIED_TARGET_CHECKOUT_CHANGED');
+      assert.equal(command('git',['--no-replace-objects','rev-parse',value.commit+'^{tree}']).trim(),value.tree,'QUALIFIED_TARGET_TREE_CHANGED');
+      // The exact source comparison established that only frontend application
+      // paths changed. Recompute the full operations identity after checkout.
+      operationIdentity = {...operationIdentity,commit:value.commit,tree:value.tree};
+      if (target.qaPlanSha256) {
+        assert.ok(fallbackEnvironment, 'QUALIFIED_QA_FALLBACK_PLAN_REQUIRED');
+        protectedEnvironment = fallbackEnvironment;
+        protectedTarget = {...target,qaPlanSha256:fallbackEnvironment.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256};
+      }
+      switchCheckout = true;
+    } else {
+      assert.equal(actual.tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
+      assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
+    }
     assert.equal(sha(JSON.stringify(operationIdentity)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
-    assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
   }
   verifyPostgres(envFile, runtimeComposeFile, value.recoveryPostgres, value.postgresRef);
   reportCandidateStrategy(envFile, runtimeComposeFile, value.commit);
@@ -593,7 +653,7 @@ async function receive([repository, envFile, pin, encoded]) {
   const plan = online ? null : Buffer.from(JSON.stringify({
     format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit, applicationTree: value.tree,
     applicationSourceHash: value.sourceHash, inquirySourceCommit: null, imageStore: store,
-    target, operations: operationIdentity,
+    target: protectedTarget, operations: operationIdentity,
     uploadPolicy: 'no-malware-scan', images: selections,
   }) + '\n');
   const planPin = plan ? sha(plan) : null;
@@ -644,12 +704,20 @@ async function receive([repository, envFile, pin, encoded]) {
   }
   installPrivate(planFile, plan, planPin);
   syncDirectory(directory);
-  const selected = command('node', [path.join(here, 'maintenance-image-selection.mjs'),
-    'verify', planFile, planPin, repository, repository, target.composeFile, target.qaPlanSha256 ?? 'production'], {
-    stdio: lockStdio, env: { ...process.env, DEPLOYMENT_PREBUILT_ENV_FILE: envFile },
-  });
-  assert.ok(selected.includes("export DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'"));
-  runProtectedUpdate(repository, target, ['--maintenance-images', envFile, planFile, planPin]);
+  const verify = async () => {
+    assert.equal(checkout(repository).tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
+    assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
+    assert.deepEqual(operations(repository), operationIdentity, 'QUALIFIED_OPERATIONS_CHANGED');
+    assert.deepEqual(verifyProtectedErpTarget(repository,envFile,protectedEnvironment),protectedTarget);
+    const selected = command('node', [path.join(here, 'maintenance-image-selection.mjs'),
+      'verify', planFile, planPin, repository, repository, protectedTarget.composeFile, protectedTarget.qaPlanSha256 ?? 'production'], {
+      stdio: lockStdio, env: { ...protectedEnvironment, DEPLOYMENT_PREBUILT_ENV_FILE: envFile },
+    });
+    assert.ok(selected.includes("export DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'"));
+  };
+  if (switchCheckout) await withQualifiedFallbackCheckout(repository, actual.head, value.commit, verify);
+  else await verify();
+  runProtectedUpdate(repository, protectedTarget, ['--maintenance-images', envFile, planFile, planPin], protectedEnvironment);
 }
 
 async function eligibleFrontendRelease(repository,value,pin) {
@@ -659,22 +727,25 @@ async function eligibleFrontendRelease(repository,value,pin) {
   const qualificationFile = path.join(state,'qualifications',value.commit+'.json');
   const pinFile = qualificationFile+'.sha256';
   if (!fs.lstatSync(pinFile,{throwIfNoEntry:false})) return null;
-  const qualificationSha256 = readPinnedContent(pinFile,undefined,{privatePlan:true,maximum:128}).toString().trim();
   const [{BrowserRoutingStore},{inspectBlueGreenCandidate},{verifyErpNativeQualification},{erpFrontendRotationPlan}] = await Promise.all([
     import('./browser-routing-store.mjs'),import('./erp-blue-green-candidate.mjs'),import('./erp-edge-native-qualification.mjs'),
     import('./erp-frontend-slots.mjs'),
   ]);
-  const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha256,repository,operation:'promote'});
+  let qualificationSha256, decision;
+  try {
+    qualificationSha256 = readPinnedContent(pinFile,undefined,{privatePlan:true,maximum:128}).toString().trim();
+    decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha256,repository,operation:'promote'});
+  } catch {
+    return null;
+  }
+  if (value.commit !== decision.candidateCommit || pin !== decision.artifactManifestSha256) return null;
   const publication = await new BrowserRoutingStore({directory:path.join(state,'publications')}).readPublication();
   const serving = publication.registry.builds.find(build => build.id === publication.registry.current.erp);
-  assert.equal(value.commit,decision.candidateCommit,'QUALIFIED_ERP_CANDIDATE_COMMIT_CHANGED');
-  assert.equal(pin,decision.artifactManifestSha256,'QUALIFIED_ERP_CANDIDATE_HANDOFF_CHANGED');
   if (inspectBlueGreenCandidate(repository,decision.servingCommit,value.commit).route !== 'blue-green-qualification') return null;
   const alreadyServing = serving.image === decision.greenImage;
   let reclaimSlot = false;
   if (!alreadyServing) {
-    assert.equal(serving.image,decision.blueImage,'QUALIFIED_ERP_SERVING_IMAGE_CHANGED');
-    assert.ok(!publication.registry.builds.some(build => build.image === decision.greenImage),'QUALIFIED_ERP_PREVIOUSLY_ROLLED_BACK');
+    if (serving.image !== decision.blueImage || publication.registry.builds.some(build => build.image === decision.greenImage)) return null;
     const plan = erpFrontendRotationPlan(publication);
     if (!plan || plan.service!==decision.slotService) return null;
     const container = command('docker',['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp',
@@ -684,6 +755,11 @@ async function eligibleFrontendRelease(repository,value,pin) {
     const candidateRunning = occupied?.Image===decision.greenImage && occupied.State.Running;
     const memory = /^MemAvailable:\s+(\d+) kB$/m.exec(fs.readFileSync('/proc/meminfo','utf8'));
     if (Number(memory?.[1] ?? 0)<(candidateRunning?512:1280)*1024) return null;
+    const dockerInfo = JSON.parse(command('docker',['info','--format','{{json .}}']));
+    const selection = value.images.frontend;
+    const remaining = inspect(decision.greenImage) ? 0 : selection.uncompressedBytes + selection.archiveGraph.archiveBytes;
+    const disk = fs.statfsSync(dockerInfo.DockerRootDir,{bigint:true});
+    if (disk.bavail * disk.bsize < 2n * 1024n ** 3n + BigInt(remaining)) return null;
     reclaimSlot = Boolean(plan.retire || occupied && !candidateRunning);
   }
   return {qualificationFile,qualificationSha256,servingCommit:decision.servingCommit,backendCommit:decision.backendCommit,
@@ -695,12 +771,20 @@ async function main() {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === 'build' || mode === 'update') {
     const required = mode === 'build' ? 8 : 5;
-    if (args.length === required + 3) {
+    if (args.length === required + 3 || mode === 'update' && args.length === required + 6) {
       const [selector, planFile, pin] = args.slice(required);
       assert.equal(selector, '--qa', 'QUALIFIED_QA_ARGUMENT_INVALID');
       assert.match(planFile, /^\/srv\/sabalanerp-qa\/[a-zA-Z0-9._/-]+$/, 'QUALIFIED_QA_ARGUMENT_INVALID');
       assert.equal(path.posix.normalize(planFile), planFile, 'QUALIFIED_QA_ARGUMENT_INVALID');
       assert.match(pin, digest, 'QUALIFIED_QA_ARGUMENT_INVALID');
+    }
+    if (mode === 'update' && args.length === required + 6) {
+      const [selector, planFile, pin] = args.slice(required + 3);
+      assert.equal(selector, '--qa-fallback', 'QUALIFIED_QA_ARGUMENT_INVALID');
+      assert.match(planFile, /^\/srv\/sabalanerp-qa\/[a-zA-Z0-9._/-]+$/, 'QUALIFIED_QA_ARGUMENT_INVALID');
+      assert.equal(path.posix.normalize(planFile), planFile, 'QUALIFIED_QA_ARGUMENT_INVALID');
+      assert.match(pin, digest, 'QUALIFIED_QA_ARGUMENT_INVALID');
+      return update(args);
     }
     if (args.length === required || args.length === required + 3) return mode === 'build' ? build(args) : update(args);
   }

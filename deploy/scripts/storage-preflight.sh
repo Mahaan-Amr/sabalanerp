@@ -38,6 +38,7 @@ operations_key="$(env_value DEPLOYMENT_BACKUP_OPERATIONS_SSH_KEY_FILE)"
 backup_known_hosts="$(env_value DEPLOYMENT_BACKUP_KNOWN_HOSTS_FILE)"
 remote_root="$(env_value DEPLOYMENT_REMOTE_MOUNT_HOST)"
 report_root="$(env_value DEPLOYMENT_REPORT_DIR_HOST)"
+case "$report_root" in /*) ;; *) report_root="$repo_root/${report_root#./}" ;; esac
 project="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" config --format json | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>console.log(JSON.parse(s).name))')"
 case "$project" in ''|*[!a-z0-9_-]*) echo 'STORAGE_PROJECT_INVALID' >&2; exit 1;; esac
 for value in "$backup_host" "$backup_user" "$operations_user"; do
@@ -63,12 +64,16 @@ mount_source="$(findmnt --noheadings --output SOURCE --target "$remote_root")"
 storage_stage="${DEPLOYMENT_STORAGE_STAGE:-maintenance}"
 case "$storage_stage" in
   maintenance|transfer) storage_mode=apply ;;
+  retire) [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ] || exit 1; storage_mode=apply ;;
   forecast) storage_mode=forecast ;;
   *) echo 'STORAGE_STAGE_INVALID' >&2; exit 1 ;;
 esac
 postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"
 set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "$postgres_root" \
   --recovery-root "$recovery_root" --report-root "$report_root"
+if [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ]; then
+  set -- "$@" --qualified-retention production
+fi
 for volume in backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads recovery_coordination; do
   source_root="$(docker volume inspect "${project}_$volume" --format '{{.Mountpoint}}')"
   set -- "$@" --source-root "$source_root"
@@ -146,6 +151,7 @@ local_result="$(node "$operations_root/deploy/scripts/storage-preflight.mjs" \
   --document "$report_root/active-deployment-session.json" \
   --audit "$report_root/storage-cleanup-local.jsonl" "$@")"
 printf '%s\n' "$local_result"
+[ "$storage_stage" != retire ] || exit 0
 remote_measured="$(printf '%s\n' "$local_result" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const n=JSON.parse(s).remoteRequiredBytes;if(!Number.isSafeInteger(n)||n<0)process.exit(1);console.log(n);});')"
 if [ "$remote_measured" -gt "$required_remote" ]; then required_remote="$remote_measured"; fi
 backup_command=preflight

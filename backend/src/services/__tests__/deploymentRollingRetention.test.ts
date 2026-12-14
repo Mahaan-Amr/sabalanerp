@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { withHealthyDrill } from './deploymentCheckpointDrill.fixture';
 import { test } from 'node:test';
-import { hasHealthyIndependentCheckpointDrill, planRemoteCheckpointRetention, PROTECTED_DATABASE_ROLE_COMPONENT } from '../deploymentCheckpointPolicy';
+import { hasHealthyIndependentCheckpointDrill, planRemoteCheckpointRetention, PROTECTED_CATALOG_COMPONENT,
+  PROTECTED_DATABASE_ROLE_COMPONENT, PROTECTED_DORMANT_ACL_COMPONENT } from '../deploymentCheckpointPolicy';
+import { hasCurrentDrillEvidence } from '../deploymentDrillMetadata';
 import { assertRoleDrillDatabase, replaceRoleDrillSidecar, type RoleDrillTarget } from '../deploymentDrillRoleTarget';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -43,6 +45,39 @@ test('role-aware COMPLETE checkpoints require the exact role snapshot readback b
   assert.equal(hasHealthyIndependentCheckpointDrill({
     ...point, lastDrill: { ...point.lastDrill, verifiedDatabaseRoles: roleEvidence },
   }), true);
+});
+
+test('portable COMPLETE checkpoints require both catalog and ACL readback for either topology', () => {
+  const catalog = { path: PROTECTED_CATALOG_COMPONENT, sha256: '6'.repeat(64), size: 96 };
+  const snapshot = { path: PROTECTED_DATABASE_ROLE_COMPONENT, sha256: '8'.repeat(64), size: 64 };
+  const dormant = { ...snapshot, path: PROTECTED_DORMANT_ACL_COMPONENT };
+  const roleEvidence = { snapshotSha256: snapshot.sha256, targetSealSha256: '9'.repeat(64), owner: 'isolated_owner' };
+  const catalogEvidence = { sourceComponentSha256: catalog.sha256 };
+  const legacy = { formatVersion: 1 };
+  const retired = { archiveSha256: 'a'.repeat(64), plaintextSqliteSha256: 'b'.repeat(64) };
+  const erpOnly = { formatVersion: 2, applicationTopology: 'erp-only', inquiryRetirementArchive: retired };
+  for (const topology of [legacy, erpOnly]) {
+    for (const acl of [snapshot, dormant]) {
+      const fixture = withHealthyDrill({ id: 'portable-point', releaseId: 'release', size: 100 });
+      const lastDrill = { ...fixture.lastDrill, ...(topology === erpOnly ? {
+        stagedSqliteIntegrity: undefined, retiredInquiryExcluded: true, verifiedRetiredInquiry: retired,
+      } : {}), verifiedDatabaseRoles: roleEvidence, verifiedProtectedCatalog: catalogEvidence };
+      const point = { ...fixture, deploymentId: fixture.id, createdAt: new Date().toISOString(), remoteVerified: true,
+        manifest: { packageType: 'COMPLETE', ...topology, components: [acl, catalog] }, lastDrill };
+      assert.equal(hasHealthyIndependentCheckpointDrill(point), true);
+      assert.equal(hasCurrentDrillEvidence(point), true);
+      for (const invalid of [
+        { ...point, lastDrill: { ...lastDrill, verifiedProtectedCatalog: undefined } },
+        { ...point, lastDrill: { ...lastDrill, verifiedProtectedCatalog: { sourceComponentSha256: '0'.repeat(64) } } },
+        { ...point, lastDrill: { ...lastDrill, verifiedDatabaseRoles: undefined } },
+        ...[[catalog], [acl], [acl, catalog, catalog], [snapshot, dormant, catalog], [acl, { ...catalog, size: 0 }]]
+          .map(components => ({ ...point, manifest: { ...point.manifest, components } })),
+      ]) {
+        assert.equal(hasHealthyIndependentCheckpointDrill(invalid), false);
+        assert.equal(hasCurrentDrillEvidence(invalid), false);
+      }
+    }
+  }
 });
 
 test('role-aware drill refuses a target that differs from the sealed PostgreSQL identity', () => {

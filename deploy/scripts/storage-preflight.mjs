@@ -6,7 +6,7 @@ import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageClea
 
 export async function storagePreflight(args) {
   const values = new Map();
-  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes']);
+  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root']);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index];
     if (!allowed.has(key) || args[index + 1] === undefined) throw new Error('STORAGE_ARGUMENT_INVALID');
@@ -91,7 +91,7 @@ export async function storagePreflight(args) {
         uncompressedBytes: Number(one('--forecast-image-bytes')),
       } : undefined;
     requirements = async () => deploymentCapacityRequirements({
-      ...await measureDeploymentSources(postgresRoot, sourceRoots),
+      ...await measureDeploymentSources(postgresRoot, sourceRoots, values.has('--retiring-inquiry-root') ? one('--retiring-inquiry-root') : undefined),
       postgresRoot, recoveryRoot, dockerRoot: storageRoot, reportRoot: one('--report-root'), imageRoot, contentRoot,
       dockerTempRoot: path.join(storageRoot, 'tmp'),
       workRoot: path.join(recoveryRoot, 'work'), packageRoot: path.join(recoveryRoot, 'packages'),

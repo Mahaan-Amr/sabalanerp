@@ -20,12 +20,13 @@ async function measureTree(file) {
 }
 
 export function deploymentCapacityRequirements({
-  sourceBytes, postgresBytes, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
+  sourceBytes, postgresBytes, retiringInquiryBytes = 0, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
   contentRoot = imageRoot, dockerTempRoot = dockerRoot, workRoot = recoveryRoot, packageRoot = recoveryRoot, safetyRoot = recoveryRoot, walRoot = postgresRoot,
   reportRoot = dockerRoot, buildBytes = 0, transfer,
 }) {
   checkedBytes(sourceBytes);
   checkedBytes(postgresBytes);
+  checkedBytes(retiringInquiryBytes);
   const businessFileBytes = checkedBytes(sourceBytes - postgresBytes);
   const checkpoint = checkedBytes(Math.ceil(sourceBytes * 1.15));
   const local = [];
@@ -49,9 +50,23 @@ export function deploymentCapacityRequirements({
   allocation('capture', reportRoot, 'reports', 0);
   allocation('capture', dockerRoot, 'controlContainers', 0);
 
+  const retirementPhases = [];
+  let remoteRetirementBytes = 0;
+  if (retiringInquiryBytes > 0) {
+    // The final retained rollback checkpoint and remote SQLite archive overlap.
+    // The local integrity check keeps the extracted, encrypted and reopened DB.
+    const encryptedSqlite = sumBytes([retiringInquiryBytes, 64 * 1024]);
+    remoteRetirementBytes = sumBytes([encryptedSqlite, 64 * 1024]);
+    retirementPhases.push('retire-inquiry-extract', 'retire-inquiry-verify');
+    for (const phase of retirementPhases) allocation(phase, packageRoot, 'retainedCheckpoint', checkpoint);
+    allocation('retire-inquiry-extract', workRoot, 'decryptedCheckpointAndSqlite', sumBytes([checkpoint, retiringInquiryBytes]));
+    allocation('retire-inquiry-verify', workRoot, 'sqliteEncryptionAndReadback',
+      sumBytes([retiringInquiryBytes, encryptedSqlite, retiringInquiryBytes]));
+  }
+
   if (transfer) {
     const { directory, archiveBytes, installArchiveBytes, uncompressedBytes } = transfer;
-    for (const phase of ['install', 'capture', 'validate-extract', 'validate', 'rollback']) {
+    for (const phase of ['install', 'capture', 'validate-extract', 'validate', 'rollback', ...retirementPhases]) {
       allocation(phase, directory, 'candidateArchivesAndSidecars', archiveBytes);
       allocation(phase, contentRoot, 'candidateContent', installArchiveBytes);
       allocation(phase, imageRoot, 'candidateUnpackedLayers', uncompressedBytes);
@@ -63,7 +78,7 @@ export function deploymentCapacityRequirements({
       allocation(phase, dockerRoot, 'installedBuildReserve', buildBytes);
     }
   }
-  return { local, remoteBytes: sumBytes([checkpoint, Math.ceil(checkpoint * 0.05)]) };
+  return { local, remoteBytes: sumBytes([checkpoint, Math.ceil(checkpoint * 0.05), remoteRetirementBytes]) };
 }
 
 async function existingDirectory(root) {
@@ -142,8 +157,10 @@ export async function readTransferCapacityPlan(file, repository) {
   }
 }
 
-export async function measureDeploymentSources(postgresRoot, sourceRoots) {
+export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot) {
   if (!sourceRoots.length) throw new Error('STORAGE_SOURCE_INVALID');
-  const bytes = await Promise.all([...new Set([postgresRoot, ...sourceRoots])].map(root => measureTree(root)));
-  return { postgresBytes: bytes[0], sourceBytes: sumBytes(bytes) };
+  const roots = [...new Set([postgresRoot, ...sourceRoots, ...(retiringInquiryRoot ? [retiringInquiryRoot] : [])])];
+  const bytes = await Promise.all(roots.map(root => measureTree(root)));
+  return { postgresBytes: bytes[0], sourceBytes: sumBytes(bytes),
+    retiringInquiryBytes: retiringInquiryRoot ? bytes[roots.indexOf(retiringInquiryRoot)] : 0 };
 }

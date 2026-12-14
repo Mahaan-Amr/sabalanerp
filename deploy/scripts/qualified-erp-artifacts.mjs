@@ -397,7 +397,27 @@ async function preflight(repository, envFile, commit, postgresId, postgresRef) {
   validateHost(repository, envFile);
   assert.ok(!fs.lstatSync(activeSessionFile(repository, envFile), { throwIfNoEntry: false }),
     'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
-  assert.equal(checkout(repository).head, commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
+  const {head} = checkout(repository);
+  if (head !== commit) {
+    const [{inspectBlueGreenCandidate}, {servingApplicationTopology}] = await Promise.all([
+      import('./erp-blue-green-candidate.mjs'), import('./serving-application-topology.mjs'),
+    ]);
+    assert.equal(inspectBlueGreenCandidate(repository, head, commit).route, 'blue-green-qualification',
+      'QUALIFIED_TARGET_CHECKOUT_CHANGED');
+    const compose = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
+    for (const role of roles) {
+      const id = command('docker', [...compose, 'ps', '-q', role]).trim();
+      assert.match(id, digest, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+      const rows = JSON.parse(command('docker', ['inspect', id]));
+      assert.equal(rows.length, 1, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+      const [container] = rows;
+      const labels = container.Config.Labels;
+      assert.ok(container.Id === id && container.State.Running && container.State.Health?.Status === 'healthy'
+        && labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.service'] === role
+        && labels['io.sabalan.performance.source-commit'] === head, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+      if (role === 'backend') assert.equal(servingApplicationTopology(rows, id), 'erp-only', 'QUALIFIED_SERVING_TOPOLOGY_CHANGED');
+    }
+  }
   verifyPostgres(envFile, postgresId, postgresRef);
   capacity(repository, envFile, null);
 }

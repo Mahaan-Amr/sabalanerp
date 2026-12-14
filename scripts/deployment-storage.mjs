@@ -134,6 +134,34 @@ async function retiredLocalCheckpoint(root, point) {
   }
 }
 
+async function checkIndependentInventory(remote, localPoints) {
+  const localIds = new Set(localPoints.map(point => point.id));
+  const independentOnly = [];
+  for (const release of await fs.readdir(remote, { withFileTypes: true })) {
+    if (!release.isDirectory() || !checkpointId.test(release.name)) continue;
+    const directory = path.join(remote, release.name);
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      const archive = entry.name.slice(0, -5);
+      if (!entry.name.endsWith('.json') || !deployedArchive.test(archive)) continue;
+      const id = archive.slice(0, -7);
+      if (localIds.has(id)) continue;
+      const report = await retainedSidecar(path.join(directory, entry.name));
+      if (report.id !== id || report.releaseId !== release.name || !Number.isFinite(Date.parse(report.createdAt))) {
+        throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_INVALID');
+      }
+      independentOnly.push(report);
+    }
+  }
+  const combined = [...localPoints, ...independentOnly].sort(newestCheckpointFirst);
+  if (combined.some((point, index) => !localIds.has(point.id) && (index < 2 || point.active || point.incidentOpen))) {
+    throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_MISSING');
+  }
+}
+
+function newestCheckpointFirst(left, right) {
+  return Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id);
+}
+
 export async function assertRetainedCheckpointPairs(packageRoot, backupRoot) {
   const local = await fs.realpath(packageRoot);
   const remote = await fs.realpath(backupRoot);
@@ -161,7 +189,8 @@ export async function assertRetainedCheckpointPairs(packageRoot, backupRoot) {
   }
 
   // This is the same newest-two ordering as enforceTwoNewestLocalCheckpoints.
-  points.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id));
+  await checkIndependentInventory(remote, points);
+  points.sort(newestCheckpointFirst);
   for (const [index, point] of points.entries()) {
     const required = index < 2 || point.active === true || point.incidentOpen === true;
     if (!required && !entries.has(path.basename(point.localArchive)) && await retiredLocalCheckpoint(local, point)) continue;
@@ -258,9 +287,11 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       const qualified = retention ? retention.inspectQualifiedRetention({
         repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held,
       }) : undefined;
+      const scannerResidues = retention?.scannerResidues(project, containers, images, held);
+      const scannerImages = new Set(scannerResidues?.images.map(image => image.id));
       return {
-        project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified, nativeImages: images, nativeContainers: containers, journals,
-        scannerResidues: retention?.scannerResidues(project, containers, images, held),
+        project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified,
+        nativeImages: images, nativeContainers: containers, journals, scannerResidues,
         containers: containers.map(container => ({
           id: container.Id, image: container.Image, state: container.State.Status,
           project: container.Config.Labels?.['com.docker.compose.project'],
@@ -274,7 +305,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
           project: image.Config.Labels?.['com.docker.compose.project'],
           service: image.Config.Labels?.['com.docker.compose.service'],
           createdAt: image.Created,
-          foreignReference: qualified?.managedImages.has(image.Id) || [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
+          foreignReference: scannerImages.has(image.Id) || qualified?.managedImages.has(image.Id) || [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
             .some(reference => retention?.qualifiedReference(reference) || !reference.startsWith(project + '-')),
         })),
       };

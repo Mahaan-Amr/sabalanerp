@@ -101,6 +101,9 @@ test('canonical preflight retires only journal-proved qualified artifacts and co
   }));
   put(file('containers.json'), JSON.stringify(containers));
   images.find(row => row.Id === old.plan.images.frontend.image).RepoTags.push('foreign/app:hold');
+  const scanner = { Id: 'sha256:' + sha('partially labelled legacy scanner'), RepoTags: ['sabalanerp-clamav:retained'],
+    Config: { Labels: { 'com.docker.compose.project': 'sabalanerp' } }, Created: '2026-01-01T00:00:00Z' };
+  images.push(scanner);
   put(file('images.json'), JSON.stringify(images), 0o600);
   put(file('hold.json'), JSON.stringify({ image: held.plan.images.backend.image }));
   put(file('bin/docker'), '#!/bin/sh\nexec "$TEST_NODE" "$TEST_ROOT/fake-docker.mjs" "$@"\n', 0o700);
@@ -121,7 +124,7 @@ else if (args[1] === 'rm' && args[2] === '--no-prune' && args.length === 4) {
   images.splice(index, 1);
   fs.writeFileSync(file('images.json'), JSON.stringify(images));
   console.log('Untagged: ' + args[3]);
-  if (process.env.TEST_INTERRUPT === 'yes') process.exit(88);
+  if (process.env.TEST_INTERRUPT === args[3]) process.exit(88);
 } else process.exit(99);
 `);
   const run = (interrupt, stage = []) => spawnSync('/bin/sh', [
@@ -132,7 +135,7 @@ else if (args[1] === 'rm' && args[2] === '--no-prune' && args.length === 4) {
     '--repository-root', root, '--journal-root', file('report'), '--document', file('hold.json'),
     '--qualified-retention', 'production', ...stage,
   ], { encoding: 'utf8', env: { ...process.env, PATH: file('bin') + ':' + process.env.PATH,
-    TEST_ROOT: root, TEST_NODE: process.execPath, TEST_INTERRUPT: interrupt ? 'yes' : '' } });
+    TEST_ROOT: root, TEST_NODE: process.execPath, TEST_INTERRUPT: interrupt ? 'sabalanerp-backend:qualified-erp_' + 'a'.repeat(32) : '' } });
   const interrupted = run(true, ['--stage', 'retire', '--checkpoint-root', file('independent')]);
   assert.equal(interrupted.status, 1, interrupted.stdout + interrupted.stderr);
   const retry = run(false);
@@ -148,6 +151,8 @@ else if (args[1] === 'rm' && args[2] === '--no-prune' && args.length === 4) {
   assert.ok(!remaining.includes(old.plan.images.backend.image));
   assert.ok(remaining.includes(old.plan.images.frontend.image));
   assert.ok(remaining.includes(held.plan.images.backend.image));
+  assert.ok(remaining.includes(scanner.Id));
+  assert.ok(JSON.parse(retry.stdout).scannerResidues.images.some(row => row.id === scanner.Id));
   const evidence = fs.readdirSync(old.directory).filter(name => name.includes('retirement'));
   const completion = evidence.find(name => name.includes('backend-image') && name.endsWith('-complete.json'));
   assert.ok(completion);

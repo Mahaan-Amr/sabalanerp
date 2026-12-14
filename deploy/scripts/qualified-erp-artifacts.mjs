@@ -22,11 +22,21 @@ const lockStdio = ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', 'ignore', 'i
 const archiveFile = (directory, role) => path.join(directory, role + '.tar');
 const fields = (value, names) => assert.deepEqual(Object.keys(value).sort(), [...names].sort());
 
+function recordDuration(stage, started) {
+  console.error(JSON.stringify({ event: 'QUALIFIED_STAGE_DURATION', stage, elapsedMs: Math.round(performance.now() - started) }));
+}
+
 export async function sendQualifiedArchives(transport) {
+  const started = performance.now();
   const requested = await transport.admit();
+  recordDuration('transfer-preflight', started);
   assert.ok(Array.isArray(requested) && requested.every(role => roles.includes(role)));
   assert.deepEqual(requested, roles.filter(role => requested.includes(role)));
-  for (const role of requested) await transport.send(role);
+  for (const role of requested) {
+    const started = performance.now();
+    try { await transport.send(role); }
+    finally { recordDuration('transfer-' + role, started); }
+  }
 }
 
 function command(binary, args, { cwd = root, log = false, ...options } = {}) {
@@ -130,6 +140,7 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
   assert.ok(!directory.includes(','), 'ARTIFACT_DIRECTORY_MUST_NOT_CONTAIN_COMMAS');
   fs.mkdirSync(directory, { mode: 0o700 });
   for (const role of roles) {
+    const started = performance.now();
     const raw = path.join(directory, role + '.buildx.tar');
     const context = spawn('git', ['archive', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
     const contextDone = completion(context);
@@ -152,6 +163,7 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
       raw, file, role, value.browserId]).trim();
     value.images[role] = await observeArtifact(file, role, value, index);
     fs.unlinkSync(raw);
+    recordDuration('build-and-verify-' + role, started);
   }
   assert.deepEqual(checkout(root), identity, 'QUALIFIED_SOURCE_CHANGED_DURING_BUILD');
   assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_CHANGED_DURING_BUILD');

@@ -180,8 +180,6 @@ LEGACY_SCANNER_COMPOSE="docker-compose.rollback-legacy.yml"
 LEGACY_RELEASE_GRAPH=0
 unset DEPLOYMENT_RESTORE_INQUIRY_MODE DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY
 DEPLOYMENT_APPLICATION_TOPOLOGY=legacy-inquiry
-COMPOSE_PROFILES=legacy-inquiry
-export DEPLOYMENT_APPLICATION_TOPOLOGY COMPOSE_PROFILES
 DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=legacy-inquiry
 DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
 DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=""
@@ -310,7 +308,7 @@ select_application_topology() {
     *) echo 'Unknown protected application topology.' >&2; return 1 ;;
   esac
   DEPLOYMENT_APPLICATION_TOPOLOGY="$1"
-  export DEPLOYMENT_APPLICATION_TOPOLOGY COMPOSE_PROFILES
+  export DEPLOYMENT_APPLICATION_TOPOLOGY
 }
 
 observe_running_application_topology() {
@@ -376,7 +374,7 @@ run_compose() {
   if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
     set -- -f "${LEGACY_SCANNER_COMPOSE}" "$@"
   fi
-  docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+  COMPOSE_PROFILES="${COMPOSE_PROFILES}" docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
 }
 
 run_control_compose() {
@@ -389,7 +387,7 @@ run_control_compose() {
   fi
   set -- docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} "$@"
   if [ -n "${control_timeout}" ]; then set -- timeout "${control_timeout}" "$@"; fi
-  "$@"
+  COMPOSE_PROFILES="${COMPOSE_PROFILES}" "$@"
 }
 
 verify_prebuilt_release() {
@@ -2044,6 +2042,8 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
     "${REPO_ROOT}" "${ENV_FILE}")" || exit 1
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
+unset COMPOSE_PROFILES
+select_application_topology legacy-inquiry || exit 1
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   export COMPOSE_PROJECT_NAME=sabalanerp
 fi
@@ -2260,8 +2260,9 @@ if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   # No selected runtime, source fetch, storage cleanup or build has begun.
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
-  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
-  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
+  qualified_application_topology="${DEPLOYMENT_APPLICATION_TOPOLOGY}"
+  # Resolve the currently running graph before using the candidate topology.
+  select_application_topology legacy-inquiry || exit 1
   preserved_clamav_guard health || exit 1
 fi
 
@@ -2313,6 +2314,10 @@ else
   target_gitlink="$(git ls-tree "${DEPLOYMENT_TARGET_COMMIT}" -- apps/sabalan-inquiry)" || exit 1
   DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=erp-only
   [ -z "${target_gitlink}" ] || DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
+fi
+if [ "${PREBUILT_RELEASE}" -eq 1 ] && [ "${qualified_application_topology}" != "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ]; then
+  echo 'The qualified images do not match the selected source topology.' >&2
+  exit 1
 fi
 if [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
   echo 'The retired application may only be restarted by the original rollback journal.' >&2

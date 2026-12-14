@@ -25,6 +25,12 @@ The fault probe expected exit 51. The observer filtered on the OCI config digest
 
 The independent SFTP account supplied checkpoint and Inquiry archive evidence. The successful update's terminal journal SHA-256 is `8ef63dd3ad41f5f1dd2ff291affe2a62fa7ff257d9899e4f8d771c3df10ac231`. The gate report SHA-256 is `d93a91f0012c654759261fcfb8dcf81fc3b8b1e6772567a8e93b09d80424a135`.
 
-### Earlier probe incident
+## Reconciliation with current upstream
+
+After that run, both remote `main` and `ferpheri` pointed at `0861cf2f73ace4f061bec0647ada3e8c8a40c971`. Seven commits had arrived, including the historical buyer confirmation migration. The local ERP-only candidate `de376718d91ae5c6931d99bc621569aaa8cf39a8` incorporates them. It preserves the first 105 protected migration identities and verifies the new schema and its restricted read permission. Checkpoint recovery also preserves the two existing column-level UPDATE grants on `sales_team_goals`. The bulk historical confirmation operation remains opt-in.
+
+The reconciled source passed 16 focused tests, three PostgreSQL recovery integration cases, backend and frontend typechecks, and the repository architecture and design-system checks. On the existing local PostgreSQL service, isolated databases verified legacy NULL values, both check constraints, foreign-key actions, runtime read access, denied writes, and data and privilege readback after restore. The test-owned databases and roles were removed. The 19-gate native ERP-only release above identifies its original SHA so operators can distinguish the evidence for each revision.
+
+## Earlier probe incident
 
 During an earlier QA probe, argument splitting across Windows and Linux caused unintended external DNS lookups and credential-free GET requests. The observed responses were redirects. The requests carried no cookies, credentials or body. The recorded evidence does not establish ownership of every destination. The sessions were stopped and subsequent business probes used fixed Linux arguments and loopback TLS. The redacted incident receipt SHA-256 is `c254ac40d4bab9abd2e0f50d1d993f0cd87880731a771ce652b46970880a9bbe`.

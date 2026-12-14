@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {withQualifiedFallbackCheckout} from '../../deploy/scripts/qualified-erp-artifacts.mjs';
+
+test('fallback preserves the named serving checkout and ignored files if candidate verification fails', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-fallback-'));
+  t.after(() => fs.rm(directory, {recursive:true,force:true}));
+  const git = (...args) => execFileSync('git', args, {cwd:directory,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+  git('init','-b','serving');
+  await fs.writeFile(path.join(directory,'.gitignore'),'private-data\n');
+  await fs.writeFile(path.join(directory,'version'),'blue');
+  git('add','.');
+  git('-c','user.name=Test','-c','user.email=test@example.test','commit','-m','blue');
+  const serving = git('rev-parse','HEAD');
+  git('switch','-c','candidate');
+  await fs.writeFile(path.join(directory,'version'),'green');
+  await fs.writeFile(path.join(directory,'private-data'),'new tracked input');
+  git('add','version');
+  git('add','-f','private-data');
+  git('-c','user.name=Test','-c','user.email=test@example.test','commit','-m','green');
+  const candidate = git('rev-parse','HEAD');
+  git('switch','serving');
+  await fs.writeFile(path.join(directory,'private-data'),'local owner data');
+  await assert.rejects(withQualifiedFallbackCheckout(directory, serving, candidate, () => assert.fail('would overwrite local data')));
+  assert.equal(await fs.readFile(path.join(directory,'private-data'),'utf8'),'local owner data');
+  assert.equal(git('branch','--show-current'),'serving');
+  await fs.unlink(path.join(directory,'private-data'));
+  await assert.rejects(withQualifiedFallbackCheckout(directory, serving, candidate, () => {
+    assert.equal(git('rev-parse','HEAD'),candidate);
+    throw new Error('REMOTE_CHECKPOINT_RESERVE');
+  }), /REMOTE_CHECKPOINT_RESERVE/);
+  assert.equal(git('rev-parse','HEAD'),serving);
+  assert.equal(git('branch','--show-current'),'serving');
+  await withQualifiedFallbackCheckout(directory, serving, candidate, () => {});
+  assert.equal(git('rev-parse','HEAD'),candidate);
+  assert.equal(git('rev-parse','serving'),serving);
+});

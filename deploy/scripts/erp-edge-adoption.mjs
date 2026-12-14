@@ -73,7 +73,7 @@ async function main() {
   if (mode === 'verify') {
     verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
     const sessionFile = path.resolve(repository,value('DEPLOYMENT_REPORT_DIR_HOST'),'active-deployment-session.json');
-    await archiveDetachedErpEpoch(repository,sessionFile);
+    await archiveDetachedErpEpoch(repository,sessionFile,{envFile});
     return;
   }
   const domain = value('DOMAIN');

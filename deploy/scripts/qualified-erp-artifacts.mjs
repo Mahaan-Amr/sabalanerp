@@ -754,7 +754,8 @@ async function eligibleFrontendRelease(repository,value,pin) {
     return null;
   }
   if (value.commit !== decision.candidateCommit || pin !== decision.artifactManifestSha256) return null;
-  const publication = await new BrowserRoutingStore({directory:path.join(state,'publications')}).readPublication();
+  const store = new BrowserRoutingStore({directory:path.join(state,'publications')});
+  const publication = await store.readPublication();
   const serving = publication.registry.builds.find(build => build.id === publication.registry.current.erp);
   if (inspectBlueGreenCandidate(repository,decision.servingCommit,value.commit).route !== 'blue-green-qualification') return null;
   const alreadyServing = serving.image === decision.greenImage;
@@ -775,7 +776,9 @@ async function eligibleFrontendRelease(repository,value,pin) {
     const remaining = inspect(decision.greenImage) ? 0 : selection.uncompressedBytes + selection.archiveGraph.archiveBytes;
     const disk = fs.statfsSync(dockerInfo.DockerRootDir,{bigint:true});
     if (disk.bavail * disk.bsize < 2n * 1024n ** 3n + BigInt(remaining)) return null;
-    reclaimSlot = Boolean(plan.retire || occupied && !candidateRunning);
+    const previewOwned = occupied?.Config?.Labels?.['io.sabalan.erp-preview.owner'];
+    const retired = previewOwned && await store.readRetiredErpFrontend(occupied.Config.Labels['io.sabalan.browser.build-id']);
+    reclaimSlot = Boolean(plan.retire || occupied && !candidateRunning && (!previewOwned || retired));
   }
   return {qualificationFile,qualificationSha256,servingCommit:decision.servingCommit,backendCommit:decision.backendCommit,
     backendImage:decision.backendImage,alreadyServing,slotService:decision.slotService,reclaimSlot,

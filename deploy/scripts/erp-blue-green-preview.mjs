@@ -14,8 +14,9 @@ import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
 
+import {assertPrivatePreviewIngress,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
+
 const project = 'sabalanerp';
-const memoryLimit = 768 * 1024 ** 2;
 const hostMemoryReserve = 512 * 1024 ** 2;
 const diskReserve = 2 * 1024 ** 3;
 const connectionsReserve = 10;
@@ -146,14 +147,15 @@ function ensureNoRecovery(repository, envFile) {
   return sessionFile;
 }
 
-function stageCompose(repository, docker, network, image, slotService) {
+function stageCompose(repository, docker, network, image, slotService, nonce) {
   const compose = JSON.stringify({
     name:project,
     services:{[slotService]:{
       image, pull_policy:'never', restart:'unless-stopped', mem_limit:memoryLimit,
+      labels:{[previewOwnerLabel]:nonce},
       environment:{NODE_ENV:'production', PORT:'3000', NEXT_PUBLIC_API_URL:'/api'},
       read_only:true, cap_drop:['ALL'], security_opt:['no-new-privileges:true'],
-      tmpfs:['/tmp:rw,noexec,nosuid,nodev,size=64m', '/app/.next-build/cache:rw,noexec,nosuid,nodev,size=64m'],
+      tmpfs:previewTmpfs.map(destination=>destination+':rw,noexec,nosuid,nodev,size=64m'),
       networks:['app_network'],
       healthcheck:{
         test:['CMD','node','-e',"fetch('http://127.0.0.1:3000/login',{signal:AbortSignal.timeout(2000),redirect:'error'}).then(r=>process.exit(r.ok?0:1))"],
@@ -312,7 +314,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     };
     ready();
     if (detached) {
-      await archiveDetachedErpEpoch(repository, sessionFile, {assertLock});
+      await archiveDetachedErpEpoch(repository, sessionFile, {assertLock,envFile});
       const observed = inspectProject();
       assert.equal(observed.network.Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
       ({active:current, retained} = observed);
@@ -320,17 +322,27 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       for (const role of preserved) assert.deepEqual(inspectIncarnation(current[role]), preservedIdentities[role],
         'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
     }
-    const before = capacity(docker, info.DockerRootDir, current.postgres.Id, Boolean(current[slotService]));
     const observe = id => JSON.parse(docker(['exec','-i',id,'node','-'],observeCode));
     const blue = observe(running.Id);
     if (serving) assert.ok(blue.id===serving.id && blue.manifestSha256===serving.manifestSha256,'ERP_PREVIEW_SERVING_BROWSER_CHANGED');
-    if (!current[slotService]) {
-      assert.equal(mode, 'prepare', 'ERP_PREVIEW_SLOT_NOT_STAGED');
-      assertLock();
-      stageCompose(repository, docker, network, image,slotService);
+    let before;
+    if (mode === 'prepare') {
+      const artifact = readPinnedContent(manifestFile,pin,{privatePlan:true,maximum:64*1024});
+      const desired = previewCarrierSpec(manifest,pin,image,slotService,network.Id,publication?.publicationSha256 ?? null);
+      const assertIdle = () => {
+        assertLock();
+        ensureNoRecovery(repository,envFile);
+        assertPrivatePreviewIngress(docker,current.nginx.Id,publication ? 'edge' : 'direct');
+      };
+      await reconcilePreviewCarrier({repository,envFile,sessionFile,docker,assertIdle},slotService,{
+        desired,artifact,create:nonce => {
+          before = capacity(docker,info.DockerRootDir,current.postgres.Id,false);
+          stageCompose(repository,docker,network,image,slotService,nonce);
+        },
+      });
     }
-
     const row = inspectProject().active[slotService];
+    before ??= capacity(docker,info.DockerRootDir,current.postgres.Id,Boolean(row));
     assert.ok(row, 'ERP_PREVIEW_SLOT_NOT_STAGED');
     const incarnation = inspectIncarnation(row);
     const hosts = Object.keys(row.NetworkSettings.Networks);

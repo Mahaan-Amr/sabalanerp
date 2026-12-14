@@ -7,8 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {BrowserRoutingPublicationLock, BrowserRoutingStore} from './browser-routing-store.mjs';
 import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
-import {protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
-import {assertQaRemoteMountAtRuntime} from './qa-remote-mount-guard.mjs';
+import {assertProtectedErpRemoteMount,protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
 import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
 import {loseErpQaPromotionAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
@@ -113,15 +112,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const reportDirectory = path.resolve(repository,value('DEPLOYMENT_REPORT_DIR_HOST'));
   const remoteRoot = path.resolve(repository,value('DEPLOYMENT_REMOTE_MOUNT_HOST'));
   const backupHost = value('DEPLOYMENT_BACKUP_HOST');
-  assert.match(backupHost,/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/);
-  const assertRemote = () => {
-    if (qa) {
-      assertQaRemoteMountAtRuntime(remoteRoot,backupHost);
-      return;
-    }
-    const observed = native(repository,'findmnt',['--noheadings','--output','SOURCE,FSTYPE','--target',remoteRoot]).trim().split(/\s+/);
-    assert.deepEqual(observed,['sabalan-backup@'+backupHost+':/checkpoints','fuse.sshfs'],'ERP_ROUTING_REMOTE_MOUNT_CHANGED');
-  };
+  const assertRemote = () => assertProtectedErpRemoteMount(remoteRoot,backupHost,qa);
   const domain = value('DOMAIN');
   const retiredDomain = value('INQUIRY_DOMAIN');
   const publicCurl = qa ? ['--disable','--resolve',domain+':443:127.0.0.1','--resolve',retiredDomain+':443:127.0.0.1'] : [];
@@ -228,7 +219,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const {deploymentId,releaseId,targetCommit,leaseToken} = initialSession ?? {};
   async function assertOperationalAuthority() {
     assertProtectedLock(repository);
-    assertRemote();
+    await assertRemote();
     if (online) assertNoActiveSession();
     else {
       const currentSession = readSession();

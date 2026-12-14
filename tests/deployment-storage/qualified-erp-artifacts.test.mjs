@@ -76,3 +76,12 @@ test('a pinned external bundle refuses missing and changed archive or manifest f
   await fs.appendFile(file('release.json'), '\n');
   await assert.rejects(readQualifiedBundle(directory, pin), /QUALIFIED_MANIFEST_CHANGED/);
 });
+
+test('external backend builder accepts credential-free Debian mirror locations', async () => {
+  const {debianBuildMirrorArgs} = await import('../../deploy/scripts/qualified-erp-artifacts.mjs');
+  assert.deepEqual(debianBuildMirrorArgs({}), []);
+  assert.deepEqual(debianBuildMirrorArgs({SABALAN_BUILD_DEBIAN_MIRROR:'https://mirror.example/debian'}), [
+    '--build-arg','DEBIAN_MIRROR=https://mirror.example/debian',
+  ]);
+  assert.throws(() => debianBuildMirrorArgs({SABALAN_BUILD_DEBIAN_MIRROR:'https://user:secret@example/debian'}));
+});

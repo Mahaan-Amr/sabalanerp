@@ -6,6 +6,12 @@ const repositoryRoot = path.resolve(process.cwd(), '..');
 const deployScript = fs.readFileSync(path.join(repositoryRoot, 'deploy', 'scripts', 'deploy.sh'), 'utf8');
 const checkpointScript = fs.readFileSync(path.join(process.cwd(), 'src', 'scripts', 'deployment-checkpoint.ts'), 'utf8');
 
+function deployFunction(name: string): string {
+  const match = deployScript.match(new RegExp(`^${name}\\(\\) \\{([\\s\\S]*?)^\\}`, 'm'));
+  assert.ok(match, `missing deployment function ${name}`);
+  return match[1];
+}
+
 assert.match(
   deployScript,
   /run_backend_timed_with_heartbeat\(\)[\s\S]*run_backend_timed "\$\{duration\}" "\$@" <\/dev\/null &[\s\S]*if ! control heartbeat[\s\S]*kill -TERM "\$\{timed_pid\}"[\s\S]*wait "\$\{timed_pid\}"/,
@@ -27,14 +33,19 @@ assert.match(
   'release promotion must fail closed on the read-only onboarding retirement audit',
 );
 assert.match(
-  deployScript,
-  /run_backend\(\)[\s\S]*docker compose[^\n]* run -T --rm --no-deps/,
+  deployFunction('run_backend'),
+  /run_control_compose '' run -T --rm --no-deps\b/,
   'deployment control jobs must disable Compose TTY allocation',
 );
 assert.match(
-  deployScript,
-  /run_backend_timed\(\)[\s\S]*docker compose[^\n]* run -T --rm --no-deps/,
+  deployFunction('run_backend_timed'),
+  /run_control_compose "\$\{duration\}" run -T --rm --no-deps\b/,
   'timed deployment jobs must disable Compose TTY allocation so background timeout jobs cannot be stopped by SIGTTIN',
+);
+assert.match(
+  deployFunction('run_control_compose'),
+  /set -- docker compose[^\n]* -f "\$\(runtime_compose_file\)"[^\n]* "\$@"\r?\n[^]*COMPOSE_PROFILES="\$\{COMPOSE_PROFILES\}" "\$@"/,
+  'the shared control launcher must forward job arguments to the runtime Compose configuration',
 );
 assert.doesNotMatch(
   checkpointScript,

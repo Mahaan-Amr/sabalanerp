@@ -418,7 +418,8 @@ adopt_erp_edge_under_maintenance() {
   edge_remaining="$(remaining_mutation_seconds)" || return 1
   ERP_EDGE_ADOPTION_STARTED=1
   timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
-    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never erp-release-edge || return 1
+    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+    --wait --wait-timeout "${edge_remaining}" erp-release-edge || return 1
   edge_remaining="$(remaining_mutation_seconds)" || return 1
   timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
     -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \

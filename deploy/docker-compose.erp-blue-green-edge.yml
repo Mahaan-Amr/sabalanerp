@@ -12,6 +12,11 @@ services:
     restart: unless-stopped
     stop_grace_period: 2m
     mem_limit: 512m
+    healthcheck:
+      test: [CMD, node, -e, "const sock=require('node:net').connect(3199,require('/run/sabalan-erp-edge/ingress.json').listenAddress); sock.once('connect',()=>{sock.destroy();process.exit(0)});sock.once('error',()=>process.exit(1));sock.setTimeout(1500,()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
     volumes:
       - type: bind
         source: ${DEPLOYMENT_ERP_EDGE_SCRIPTS_DIR:?pinned operations scripts directory required}

@@ -292,7 +292,16 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assertReleaseOwnership:async () => {assert.deepEqual(await assertOperationalAuthority(),checkpoint);assertCandidate();}});
     if (operation === 'bootstrap') {
       assert.equal(baseline.frontend.Config.Labels['io.sabalan.performance.source-commit'],targetCommit);
-      const record = await store.bootstrapErpFrontend(blue,backend);
+      let record;
+      try {record = await store.readPublication();}
+      catch(error) {if (error.code !== 'BROWSER_ROUTING_NOT_PUBLISHED') throw error;}
+      if (record) {
+        assert.equal(record.generation,1,'ERP_ROUTING_EXISTING_ADOPTION_CHANGED');
+        const [published] = record.registry.builds;
+        const [binding] = record.registry.apiBindings;
+        assert.deepEqual(published,blue,'ERP_ROUTING_EXISTING_ADOPTION_CHANGED');
+        assert.deepEqual(binding,{...backend,buildId:blue.id,browserManifestSha256:blue.manifestSha256},'ERP_ROUTING_EXISTING_ADOPTION_CHANGED');
+      } else record = await store.bootstrapErpFrontend(blue,backend);
       await readBack(blue);
       return record;
     }

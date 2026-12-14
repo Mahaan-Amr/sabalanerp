@@ -43,7 +43,14 @@ function rewriteIngress(template) {
   const bytes = template.replace(/proxy_pass\s+http:\/\/(?:frontend:3000\/?|backend:5000(?:\/[^;]*)?);/g,() => {
     upstreams++;
     return 'proxy_pass http://erp-routing-ingress:3199;';
-  }).replaceAll('proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;', 'proxy_set_header X-Forwarded-For $remote_addr;');
+  }).replaceAll('proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;', 'proxy_set_header X-Forwarded-For $remote_addr;')
+    .replace('proxy_set_header Upgrade $http_upgrade;',[
+      'proxy_set_header Host $host;',
+      '    proxy_set_header X-Real-IP $remote_addr;',
+      '    proxy_set_header X-Forwarded-For $remote_addr;',
+      '    proxy_set_header X-Forwarded-Proto $scheme;',
+      '    proxy_set_header Upgrade $http_upgrade;',
+    ].join('\n'));
   assert.equal(upstreams,7,'ERP_EDGE_ERP_ONLY_INGRESS_TEMPLATE_CHANGED');
   assert.ok(bytes.includes('location = /api/crm/follow-ups/attachments/stage') && bytes.includes('client_max_body_size 51m;')
     && bytes.includes('return 410') && bytes.includes('include /etc/nginx/maintenance-check.conf;'),'ERP_EDGE_PROTECTED_INGRESS_TEMPLATE_REQUIRED');

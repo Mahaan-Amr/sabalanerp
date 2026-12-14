@@ -4,6 +4,10 @@ Freeze one clean, published application and operations commit through the [devel
 
 Use an existing, trusted Linux Buildx builder outside production. It must support the OCI exporter and have access to the Docker base images, Debian and npm dependencies. Install Node.js, Python 3, Git, the Docker CLI with Buildx, and OpenSSH on the operator or builder machine. Use the existing trusted SSH host key and a production SSH identity authorized to run the root-owned protected controller. The production checkout must already have the canonical deployment lock from the serving release.
 
+Configure the dedicated external OCI worker with [the ERP BuildKit policy](../../deploy/buildkitd.erp.toml) via its Buildx `--buildkitd-config` at provisioning. It targets short-lived cache older than 48 hours and unshared cache older than seven days under pressure. The final sweep targets 12 GB of cache and 20% free space. These thresholds apply to reclaimable builder cache. Active builds and exported release archives also need room. [Docker BuildKit garbage collection](https://docs.docker.com/build/cache/garbage-collection/)
+
+Build and update log stage durations in milliseconds on standard error. Compare the external build, transfer preflight and each archive transfer with the protected journal's checkpoint, migration and gate timestamps when investigating a slow update.
+
 Record the running PostgreSQL image ID and one immutable repository reference from its native image inspection. The build pins the PostgreSQL recovery payload to that reference and checks both identities against the healthy production PostgreSQL container before it starts. Keep the candidate output directory outside the checkout.
 
 ```sh

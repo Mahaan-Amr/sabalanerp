@@ -7,7 +7,10 @@ import {fileURLToPath} from 'node:url';
 import {BrowserRoutingPublicationLock, BrowserRoutingStore} from './browser-routing-store.mjs';
 import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
+import {protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
+import {assertQaRemoteMountAtRuntime} from './qa-remote-mount-guard.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
+import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
 import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 
 const project = 'sabalanerp';
@@ -96,6 +99,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   assert.ok(['bootstrap','promote','rollback','observe'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
   const online = operation !== 'bootstrap';
   assertProtectedLock(repository);
+  const target = verifyProtectedErpTarget(repository,envFile,online ? process.env : protectedQaSelectorEnvironment(process.env));
+  const qa = target.qaPlanSha256 !== null;
   const environment = readPinnedContent(envFile,undefined,{maximum:1024 ** 2}).toString();
   const value = key => {
     const entries = [...environment.matchAll(new RegExp('^'+ key +'=([a-zA-Z0-9._/-]+)\\r?$', 'gm'))];
@@ -107,11 +112,16 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const backupHost = value('DEPLOYMENT_BACKUP_HOST');
   assert.match(backupHost,/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/);
   const assertRemote = () => {
+    if (qa) {
+      assertQaRemoteMountAtRuntime(remoteRoot,backupHost);
+      return;
+    }
     const observed = native(repository,'findmnt',['--noheadings','--output','SOURCE,FSTYPE','--target',remoteRoot]).trim().split(/\s+/);
     assert.deepEqual(observed,['sabalan-backup@'+backupHost+':/checkpoints','fuse.sshfs'],'ERP_ROUTING_REMOTE_MOUNT_CHANGED');
   };
   const domain = value('DOMAIN');
   const retiredDomain = value('INQUIRY_DOMAIN');
+  const publicCurl = qa ? ['--disable','--resolve',domain+':443:127.0.0.1','--resolve',retiredDomain+':443:127.0.0.1'] : [];
   assert.match(domain,/^(?:[a-z0-9-]+\.)+[a-z0-9]+$/);
   assert.match(retiredDomain,/^(?:[a-z0-9-]+\.)+[a-z0-9]+$/);
   const sessionFile = path.join(reportDirectory,'active-deployment-session.json');
@@ -126,6 +136,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.match(initialSession.leaseToken,fields);
     assert.equal(initialSession.phase,'GATES_PASSED','ERP_ROUTING_CANONICAL_GATES_REQUIRED');
     assert.ok(initialSession.bootstrap === false, 'ERP_ROUTING_ESTABLISHED_PROTECTED_STATE_REQUIRED');
+    if (qa) assert.deepEqual(validateMaintenanceBinding(initialSession.maintenanceImages).content.target,target,
+      'ERP_ROUTING_QA_SESSION_TARGET_CHANGED');
   }
   const docker = (args,input) => native(repository,'docker',['--host','unix:///var/run/docker.sock',...args],input);
   function service(service) {
@@ -142,6 +154,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const baseline = Object.fromEntries(['backend','postgres','frontend','nginx','erp-release-edge'].map(role => [role,service(role)]));
   const root = path.join(repository,directoryName);
   const edge = baseline['erp-release-edge'];
+  if (qa) {
+    assert.deepEqual(baseline.nginx.HostConfig.PortBindings, {
+      '80/tcp': [{HostIp:'127.0.0.1',HostPort:'80'}], '443/tcp': [{HostIp:'127.0.0.1',HostPort:'443'}],
+    }, 'ERP_ROUTING_QA_LOOPBACK_INGRESS_REQUIRED');
+  }
   assert.equal(edge.Image,decision.edgeImage,'ERP_ROUTING_QUALIFIED_EDGE_CHANGED');
   assert.equal(baseline.backend.Image,decision.backendImage,'ERP_ROUTING_QUALIFIED_BACKEND_CHANGED');
   assert.equal(baseline.frontend.Image,decision.blueImage,'ERP_ROUTING_QUALIFIED_BLUE_CHANGED');
@@ -235,7 +252,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.equal(marker.deploymentId,deploymentId);
       assert.equal(marker.releaseId,releaseId);
       for (const [host,resource] of [[domain,'/api/ready'],[domain,'/login'],[domain,'/socket.io/?EIO=4&transport=polling'],[retiredDomain,'/']]) {
-        const status = native(repository,'curl',['--noproxy','*','--max-time','10','--silent','--show-error','--output','/dev/null',
+        const status = native(repository,'curl',[...publicCurl,'--noproxy','*','--max-time','10','--silent','--show-error','--output','/dev/null',
           '--write-out','%{http_code}','https://'+host+resource]).trim();
         assert.equal(status,'503','ERP_ROUTING_PUBLIC_MAINTENANCE_REQUIRED');
       }
@@ -267,7 +284,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   }
   const blue = observe(baseline.frontend,'frontend_blue').browser;
   function publicGet(host,resource) {
-    return native(repository,'curl',['--noproxy','*','--fail','--max-time','10','--silent','--show-error','https://'+host+resource]);
+    return native(repository,'curl',[...publicCurl,'--noproxy','*','--fail','--max-time','10','--silent','--show-error','https://'+host+resource]);
   }
   const readBack = async build => {
     const probe = (resource,buildId) => docker(['exec',baseline.nginx.Id,'wget','-q','-O','-',

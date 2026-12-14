@@ -195,11 +195,11 @@ export function validateQaRuntimeEnvironment(environment, inherited) {
     'BIOMETRIC_CONNECTOR_MODE', 'BIOMETRIC_WORKSTATIONS_JSON',
   ]) assert.ok(Object.hasOwn(environment, name));
   for (const name of keys(inherited)) {
-    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT');
+    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT' && name !== 'DOCKER_CONFIG');
     if (Object.hasOwn(environment, name)) assert.equal(inherited[name], environment[name]);
   }
   for (const name of keys(environment)) {
-    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT');
+    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT' && name !== 'DOCKER_CONFIG');
   }
 }
 
@@ -324,6 +324,7 @@ async function main() {
   const environment = environmentValues(envRaw);
   validateQaRuntimeEnvironment(environment, process.env);
   const composePath = path.join(repositoryRoot, COMPOSE_FILE);
+  assert.equal(execFileSync('docker', ['context', 'show'], { encoding: 'utf8' }).trim(), 'default');
   const dockerInfo = JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { encoding: 'utf8' }));
   const observed = {
     platform: process.platform, uid: process.getuid(), repositoryRoot: fs.realpathSync(repositoryRoot),

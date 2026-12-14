@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {BROWSER_SUPPORT_MS, ERP_ROUTING_FORMAT, compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
 import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
+import {verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 
@@ -148,6 +149,7 @@ async function preview(mode, repository, envFile, manifestFile, pin) {
   const git = (...args) => nativeCommand(repository, 'git', ['--no-replace-objects', ...args]).trim();
 
   return withHostReleaseLock(repository, assertLock => {
+    verifyProtectedErpTarget(repository, envFile);
     ensureNoRecovery(repository, envFile);
     const info = parse(['info','--format','{{json .}}']);
     assert.equal(info.OSType, 'linux');

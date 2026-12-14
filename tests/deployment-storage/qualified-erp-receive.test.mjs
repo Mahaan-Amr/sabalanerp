@@ -21,6 +21,7 @@ test('the qualified receiver reclaims its interrupted private transfer before re
   fs.mkdirSync(root);
   fs.mkdirSync(bin);
   for (const name of [
+    'deploy/scripts/protected-erp-target.mjs', 'deploy/scripts/release-compose-file.sh',
     'deploy/scripts/qualified-erp-artifacts.mjs', 'deploy/scripts/qualified-erp-artifact-host.sh',
     'deploy/scripts/maintenance-image-selection.mjs', 'deploy/scripts/prebuilt-release-plan.mjs',
     'deploy/scripts/preserved-clamav.mjs', 'deploy/scripts/production-image-execution-binding.mjs',

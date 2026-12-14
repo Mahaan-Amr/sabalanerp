@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { performanceSourceHash } from '../../scripts/performance-source-identity.mjs';
 import { assertLock, operations, source } from './maintenance-image-selection.mjs';
 import { validateInstalledApplicationGraph, readPinnedContent } from './prebuilt-release-plan.mjs';
+import { productionErpTarget, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { productionImageStore } from './production-image-execution-binding.mjs';
 import { validateMaintenanceBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
 
@@ -94,14 +95,14 @@ function checkout(repository) {
   return identity;
 }
 
-function remoteCommand(host, repository, envFile, ...args) {
+function remoteCommand(host, repository, envFile, lane, ...args) {
   assert.match(host, /^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/);
   for (const value of [repository, envFile]) assert.match(value, /^\/[a-zA-Z0-9_./-]+$/);
   for (const value of args) assert.match(value, /^[a-zA-Z0-9_./:@-]+$/);
   return [
     '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
-    host, 'sh ' + repository + '/deploy/scripts/qualified-erp-artifact-host.sh ' + [repository, envFile, ...args].join(' '),
+    host, 'sh ' + repository + '/deploy/scripts/qualified-erp-artifact-host.sh ' + [repository, envFile, ...lane, ...args].join(' '),
   ];
 }
 
@@ -131,7 +132,7 @@ export function debianBuildMirrorArgs(environment) {
   return args;
 }
 
-async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile]) {
+async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile, ...lane]) {
   assert.match(ref, /^refs\/(heads|tags)\/[a-zA-Z0-9_./-]+$/);
   assert.match(builder, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/);
   assert.match(postgresRef, postgresReference);
@@ -145,7 +146,7 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
     operations: sha(JSON.stringify(operations(root))), browserId: 'erp_' + randomBytes(16).toString('hex'),
     recoveryPostgres: postgresId, postgresRef, images: {},
   };
-  command('ssh', remoteCommand(host, repository, envFile, 'preflight', value.commit, postgresId, postgresRef), { log: true });
+  command('ssh', remoteCommand(host, repository, envFile, lane, 'preflight', value.commit, postgresId, postgresRef), { log: true });
   directory = path.resolve(directory);
   assert.ok(!directory.startsWith(root + path.sep) && directory !== root, 'ARTIFACT_DIRECTORY_MUST_BE_OUTSIDE_SOURCE');
   assert.ok(!directory.includes(','), 'ARTIFACT_DIRECTORY_MUST_NOT_CONTAIN_COMMAS');
@@ -252,9 +253,9 @@ export async function readQualifiedBundle(directory, pin) {
   return { directory, raw };
 }
 
-async function update([input, pin, host, repository, envFile]) {
+async function update([input, pin, host, repository, envFile, ...lane]) {
   const { directory, raw } = await readQualifiedBundle(input, pin);
-  const ssh = spawn('ssh', remoteCommand(host, repository, envFile, 'receive', pin, raw.toString('base64url')), {
+  const ssh = spawn('ssh', remoteCommand(host, repository, envFile, lane, 'receive', pin, raw.toString('base64url')), {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const done = completion(ssh);
@@ -321,16 +322,21 @@ function validateHost(repository, envFile) {
   assert.equal(repository, root);
   assert.equal(fs.realpathSync(envFile), envFile);
   assertLock(repository);
-  for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DEPLOYMENT_QA_REHEARSAL_PLAN_FILE',
-    'DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256', 'DEPLOYMENT_ONLINE_BOOTSTRAP_REQUEST_FD',
+  for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DEPLOYMENT_ONLINE_BOOTSTRAP_REQUEST_FD',
     'DEPLOYMENT_ONLINE_BOOTSTRAP_RESPONSE_FD', 'DEPLOYMENT_CLAMAV_TARGET_IMAGE']) {
     assert.ok(!process.env[key], 'QUALIFIED_HOST_ENVIRONMENT_MIXED');
   }
   assert.equal(process.env.DEPLOYMENT_MODE ?? 'release', 'release');
-  const project = JSON.parse(command('docker', ['compose', '--env-file', envFile,
-    '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp', 'config', '--format', 'json']));
+  const target = verifyProtectedErpTarget(repository, envFile);
+  const runtimeComposeFile = command('sh', [path.join(here, 'release-compose-file.sh'), target.composeFile, '0', 'no-malware-scan']).trim();
+  const project = JSON.parse(command('docker', [...composeArgs(envFile, runtimeComposeFile), 'config', '--format', 'json']));
   assert.equal(project.name, 'sabalanerp');
   assert.ok(project.services.backend && project.services.frontend && !project.services.inquiry && !project.services.clamav);
+  return { target, runtimeComposeFile };
+}
+
+function composeArgs(envFile, composeFile) {
+  return ['compose', '--env-file', envFile, '-f', composeFile, '-p', 'sabalanerp'];
 }
 
 function inspect(imageId) {
@@ -346,10 +352,10 @@ function inspect(imageId) {
   return rows[0];
 }
 
-function verifyPostgres(envFile, postgresId, postgresRef) {
+function verifyPostgres(envFile, runtimeComposeFile, postgresId, postgresRef) {
   assert.match(postgresId, image);
   assert.match(postgresRef, postgresReference);
-  const args = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
+  const args = composeArgs(envFile, runtimeComposeFile);
   const [container] = JSON.parse(command('docker', ['inspect', command('docker', [...args, 'ps', '-q', 'postgres']).trim()]));
   assert.equal(container.Config.Labels['com.docker.compose.project'], 'sabalanerp');
   assert.equal(container.Config.Labels['com.docker.compose.service'], 'postgres');
@@ -364,11 +370,12 @@ function activeSessionFile(repository, envFile) {
   return path.resolve(repository, report, 'active-deployment-session.json');
 }
 
-function capacity(repository, envFile, plan, selections = {}) {
-  const args = [path.join(here, 'storage-preflight.sh'), envFile, repository, repository, '0', '0', 'docker-compose.prod.yml'];
+function capacity(repository, envFile, target, plan, selections = {}) {
+  const args = [path.join(here, 'storage-preflight.sh'), envFile, repository, repository, '0', '0', target.composeFile];
   if (selections.backend) args.push(selections.backend.image, selections.frontend.image, '');
   const env = {
-    ...process.env, COMPOSE_PROJECT_NAME: 'sabalanerp',
+    ...process.env,
+    ...(target.qaPlanSha256 ? {} : { COMPOSE_PROJECT_NAME: 'sabalanerp' }),
     DEPLOYMENT_APPLICATION_TOPOLOGY: 'erp-only',
     DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE: selections.backend?.image ?? '',
     DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE: selections.frontend?.image ?? '',
@@ -394,7 +401,7 @@ function capacity(repository, envFile, plan, selections = {}) {
 }
 
 async function preflight(repository, envFile, commit, postgresId, postgresRef) {
-  validateHost(repository, envFile);
+  const { target, runtimeComposeFile } = validateHost(repository, envFile);
   assert.ok(!fs.lstatSync(activeSessionFile(repository, envFile), { throwIfNoEntry: false }),
     'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
   const {head} = checkout(repository);
@@ -404,7 +411,7 @@ async function preflight(repository, envFile, commit, postgresId, postgresRef) {
     ]);
     assert.equal(inspectBlueGreenCandidate(repository, head, commit).route, 'blue-green-qualification',
       'QUALIFIED_TARGET_CHECKOUT_CHANGED');
-    const compose = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
+    const compose = composeArgs(envFile, runtimeComposeFile);
     for (const role of roles) {
       const id = command('docker', [...compose, 'ps', '-q', role]).trim();
       assert.match(id, digest, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
@@ -418,12 +425,12 @@ async function preflight(repository, envFile, commit, postgresId, postgresRef) {
       if (role === 'backend') assert.equal(servingApplicationTopology(rows, id), 'erp-only', 'QUALIFIED_SERVING_TOPOLOGY_CHANGED');
     }
   }
-  verifyPostgres(envFile, postgresId, postgresRef);
-  capacity(repository, envFile, null);
+  verifyPostgres(envFile, runtimeComposeFile, postgresId, postgresRef);
+  capacity(repository, envFile, target, null);
 }
 
-function reportCandidateStrategy(envFile, targetCommit) {
-  const project = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
+function reportCandidateStrategy(envFile, runtimeComposeFile, targetCommit) {
+  const project = composeArgs(envFile, runtimeComposeFile);
   const containerId = command('docker', [...project, 'ps', '-q', 'backend']).trim();
   const [container] = JSON.parse(command('docker', ['inspect', containerId]));
   const servingCommit = container?.Config?.Env?.find(entry => entry.startsWith('APP_COMMIT='))?.slice(11);
@@ -443,18 +450,19 @@ function privateDirectory(directory) {
   assert.ok(stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o077), 'QUALIFIED_STAGING_PATH_UNSAFE');
 }
 
-function runProtectedUpdate(repository, args) {
+function runProtectedUpdate(repository, target, args) {
   fs.closeSync(9);
   command('sh', [path.join(here, 'deploy.sh'), ...args], {
-    cwd: repository, log: true, env: { ...process.env, DEPLOYMENT_REPO_ROOT: repository, COMPOSE_PROJECT_NAME: 'sabalanerp' },
+    cwd: repository, log: true, env: { ...process.env, DEPLOYMENT_REPO_ROOT: repository,
+      ...(target.qaPlanSha256 ? {} : { COMPOSE_PROJECT_NAME: 'sabalanerp' }) },
   });
 }
 
-export function qualifiedRecoveryDeployment(session, value) {
+export function qualifiedRecoveryDeployment(session, value, target = productionErpTarget) {
   assert.match(session.deploymentId, /^deploy-[A-Za-z0-9_-]{1,160}$/);
   const { content, format, planSha256 } = validateMaintenanceBinding(session.maintenanceImages);
   assert.equal(format, 'sabalan-maintenance-image-binding/v2', 'QUALIFIED_RECOVERY_TOPOLOGY_CHANGED');
-  assert.equal(content.target.composeFile, 'docker-compose.prod.yml', 'QUALIFIED_RECOVERY_TARGET_CHANGED');
+  assert.deepEqual(content.target, target, 'QUALIFIED_RECOVERY_TARGET_CHANGED');
   assert.equal(content.uploadPolicy, 'no-malware-scan', 'QUALIFIED_RECOVERY_SCANNER_POLICY_CHANGED');
   assert.equal(session.targetCommit, value.commit, 'QUALIFIED_RECOVERY_COMMIT_CHANGED');
   assert.equal(content.applicationCommit, value.commit, 'QUALIFIED_RECOVERY_COMMIT_CHANGED');
@@ -469,7 +477,7 @@ export function qualifiedRecoveryDeployment(session, value) {
 }
 
 async function receive([repository, envFile, pin, encoded]) {
-  validateHost(repository, envFile);
+  const { target, runtimeComposeFile } = validateHost(repository, envFile);
   const raw = Buffer.from(encoded, 'base64url');
   const value = manifestFrom(raw, pin);
   const state = path.join(repository, '.deploy-state');
@@ -484,10 +492,10 @@ async function receive([repository, envFile, pin, encoded]) {
   if (fs.lstatSync(sessionFile, { throwIfNoEntry: false })) {
     privateDirectory(directory);
     readPinnedContent(path.join(directory, 'release.json'), pin, { privatePlan: true });
-    const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(JSON.parse(readPinnedContent(sessionFile)), value);
+    const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(JSON.parse(readPinnedContent(sessionFile)), value, target);
     console.log('QUALIFIED_ARCHIVES []');
     await receiveArchives(directory, value, [], process.stdin);
-    runProtectedUpdate(repository, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
+    runProtectedUpdate(repository, target, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
     return;
   }
   const online = await eligibleFrontendRelease(repository,value,pin);
@@ -516,8 +524,8 @@ async function receive([repository, envFile, pin, encoded]) {
     assert.equal(sha(JSON.stringify(operationIdentity)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
     assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
   }
-  verifyPostgres(envFile, value.recoveryPostgres, value.postgresRef);
-  reportCandidateStrategy(envFile, value.commit);
+  verifyPostgres(envFile, runtimeComposeFile, value.recoveryPostgres, value.postgresRef);
+  reportCandidateStrategy(envFile, runtimeComposeFile, value.commit);
   const store = productionImageStore(JSON.parse(command('docker', ['info', '--format', '{{json .}}'])));
   const savedManifest = path.join(directory, 'release.json');
   const present = file => Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
@@ -555,7 +563,7 @@ async function receive([repository, envFile, pin, encoded]) {
   const plan = online ? null : Buffer.from(JSON.stringify({
     format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit, applicationTree: value.tree,
     applicationSourceHash: value.sourceHash, inquirySourceCommit: null, imageStore: store,
-    target: { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null }, operations: operationIdentity,
+    target, operations: operationIdentity,
     uploadPolicy: 'no-malware-scan', images: selections,
   }) + '\n');
   const planPin = plan ? sha(plan) : null;
@@ -572,7 +580,7 @@ async function receive([repository, envFile, pin, encoded]) {
     (total, role) => total + value.images[role].archiveGraph.archiveBytes, 0,
   );
   const archiveBytes = requested.reduce((total, role) => total + value.images[role].archiveGraph.archiveBytes, 0);
-  capacity(repository, envFile, archiveBytes || metadataBytes || uncompressedBytes
+  capacity(repository, envFile, target, archiveBytes || metadataBytes || uncompressedBytes
     ? { format: 'sabalan-storage-transfer/v1', directory, archiveBytes: archiveBytes + metadataBytes, uncompressedBytes, installArchiveBytes }
     : null, selections);
   if (!staged) fs.mkdirSync(directory, { mode: 0o700 });
@@ -602,11 +610,11 @@ async function receive([repository, envFile, pin, encoded]) {
   installPrivate(planFile, plan, planPin);
   syncDirectory(directory);
   const selected = command('node', [path.join(here, 'maintenance-image-selection.mjs'),
-    'verify', planFile, planPin, repository, repository, 'docker-compose.prod.yml', 'production'], {
+    'verify', planFile, planPin, repository, repository, target.composeFile, target.qaPlanSha256 ?? 'production'], {
     stdio: lockStdio, env: { ...process.env, DEPLOYMENT_PREBUILT_ENV_FILE: envFile },
   });
   assert.ok(selected.includes("export DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'"));
-  runProtectedUpdate(repository, ['--maintenance-images', envFile, planFile, planPin]);
+  runProtectedUpdate(repository, target, ['--maintenance-images', envFile, planFile, planPin]);
 }
 
 async function eligibleFrontendRelease(repository,value,pin) {
@@ -637,11 +645,20 @@ async function eligibleFrontendRelease(repository,value,pin) {
 
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
-  if (mode === 'build' && args.length === 8) return build(args);
-  if (mode === 'update' && args.length === 5) return update(args);
+  if (mode === 'build' || mode === 'update') {
+    const required = mode === 'build' ? 8 : 5;
+    if (args.length === required + 3) {
+      const [selector, planFile, pin] = args.slice(required);
+      assert.equal(selector, '--qa', 'QUALIFIED_QA_ARGUMENT_INVALID');
+      assert.match(planFile, /^\/srv\/sabalanerp-qa\/[a-zA-Z0-9._/-]+$/, 'QUALIFIED_QA_ARGUMENT_INVALID');
+      assert.equal(path.posix.normalize(planFile), planFile, 'QUALIFIED_QA_ARGUMENT_INVALID');
+      assert.match(pin, digest, 'QUALIFIED_QA_ARGUMENT_INVALID');
+    }
+    if (args.length === required || args.length === required + 3) return mode === 'build' ? build(args) : update(args);
+  }
   if (mode === 'receive' && args.length === 4) return receive(args);
   if (mode === 'preflight' && args.length === 5) return preflight(...args);
-  throw new Error('Usage: qualified-erp-artifacts.mjs build <new-dir> <published-ref> <builder> <postgres-ref@sha256> <postgres-id> <ssh-host> <repo> <env> | update <dir> <manifest-sha256> <ssh-host> <repo> <env>');
+  throw new Error('Usage: qualified-erp-artifacts.mjs build <new-dir> <published-ref> <builder> <postgres-ref@sha256> <postgres-id> <ssh-host> <repo> <env> | update <dir> <manifest-sha256> <ssh-host> <repo> <env> [--qa <remote-plan-file> <sha256>] (both build and update)');
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {

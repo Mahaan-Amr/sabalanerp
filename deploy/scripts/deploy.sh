@@ -809,6 +809,7 @@ run_backend() {
     && [ "$#" -eq 3 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-control.js ] && [ "$3" = restore-first-role-grants ]; then
     control_execution_image="${FIRST_ROLE_CATALOG_REPAIR_IMAGE}"
   fi
+  # Return after the one-off environment unwinds, before the parent EXIT trap can run.
   DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
     run_control_compose '' run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
@@ -863,7 +864,7 @@ run_backend() {
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256:-}" \
       -e "INQUIRY_ALREADY_DRAINED=true" \
       -e "SYSTEM_RECOVERY_MUTATION_STARTED_NS=${SYSTEM_RECOVERY_MUTATION_STARTED_NS:-}" \
-      deployment "$@"
+      deployment "$@" || return "$?"
 }
 
 dispatch_volume_transition() {
@@ -954,7 +955,7 @@ run_backend_timed() {
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT:-}" \
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256:-}" \
       -e "INQUIRY_ALREADY_DRAINED=true" \
-      deployment "$@"
+      deployment "$@" || return "$?"
 }
 
 run_backend_timed_with_heartbeat() {

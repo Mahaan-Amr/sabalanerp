@@ -51,3 +51,19 @@ test('new or unclassified build artifacts are retained for the browser compatibi
   });
   assert.deepEqual(plan.images, []);
 });
+
+test('cleanup retains legacy scanner dependencies and externally tagged aliases', () => {
+  const image = value => `sha256:${value.repeat(64)}`;
+  const plan = planStorageCleanup({
+    project: 'sabalanerp', now: Date.parse('2026-10-14T00:00:00Z'),
+    images: [
+      { id: image('a'), project: 'sabalanerp', service: 'clamav', createdAt: '2026-10-01' },
+      { id: image('b'), project: 'sabalanerp', foreignReference: true, createdAt: '2026-10-01' },
+      { id: image('c'), project: 'sabalanerp', createdAt: '2026-10-01' },
+    ],
+    containers: [{ id: 'legacy-scanner', project: 'sabalanerp', service: 'clamav', image: image('a'), state: 'exited', operationTerminal: true }],
+    protectedImages: [], protectedContainers: [], evidenceComplete: true,
+  });
+  assert.deepEqual(plan.containers, []);
+  assert.deepEqual(plan.images, [image('c')]);
+});

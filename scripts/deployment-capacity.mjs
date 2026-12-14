@@ -1,30 +1,149 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-export async function measureDeploymentCapacity(roots, imageWorkingBytes) {
-  if (!Number.isSafeInteger(imageWorkingBytes) || imageWorkingBytes < 0 || !roots.length) throw new Error('STORAGE_CAPACITY_INVALID');
-  const measure = async file => {
-    const stat = await fs.lstat(file);
-    if (stat.isSymbolicLink()) throw new Error('STORAGE_SOURCE_SYMLINK');
-    if (stat.isFile()) return stat.size;
-    if (!stat.isDirectory()) throw new Error('STORAGE_SOURCE_INVALID');
-    let size = 0;
-    for (const entry of await fs.readdir(file)) size += await measure(path.join(file, entry));
-    return size;
-  };
-  let sourceBytes = 0;
-  for (const root of new Set(roots)) sourceBytes += await measure(root);
-  const checkpointBytes = Math.ceil(sourceBytes * 1.15);
-  return {
-    sourceBytes,
-    localBytes: checkpointBytes + Math.ceil(sourceBytes * 1.25) + imageWorkingBytes + 1024 ** 3,
-    remoteBytes: checkpointBytes + Math.ceil(checkpointBytes * 0.05),
-  };
+const gib = 1024 ** 3;
+const checkedBytes = bytes => {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error('STORAGE_CAPACITY_INVALID');
+  return bytes;
+};
+const sumBytes = sizes => checkedBytes(sizes.reduce((total, size) => total + checkedBytes(size), 0));
+
+async function measureTree(file) {
+  const stat = await fs.lstat(file);
+  if (stat.isSymbolicLink()) throw new Error('STORAGE_SOURCE_SYMLINK');
+  if (stat.isFile()) return Math.max(stat.size, stat.blocks * 512, 4096);
+  if (!stat.isDirectory()) throw new Error('STORAGE_SOURCE_INVALID');
+  let size = Math.max(stat.size, stat.blocks * 512, 4096);
+  for (const entry of await fs.readdir(file)) size = sumBytes([size, await measureTree(path.join(file, entry))]);
+  return size;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  measureDeploymentCapacity(process.argv.slice(3), Number(process.argv[2])).then(result => {
-    console.log(`${result.localBytes} ${result.remoteBytes}`);
-  }).catch(() => { console.error('STORAGE_CAPACITY_MEASUREMENT_FAILED'); process.exitCode = 1; });
+export function deploymentCapacityRequirements({
+  sourceBytes, postgresBytes, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
+  contentRoot = imageRoot, dockerTempRoot = dockerRoot, workRoot = recoveryRoot, packageRoot = recoveryRoot, safetyRoot = recoveryRoot, walRoot = postgresRoot,
+  reportRoot = dockerRoot, buildBytes = 0, transfer,
+}) {
+  checkedBytes(sourceBytes);
+  checkedBytes(postgresBytes);
+  const businessFileBytes = checkedBytes(sourceBytes - postgresBytes);
+  const checkpoint = checkedBytes(Math.ceil(sourceBytes * 1.15));
+  const local = [];
+  const allocation = (phase, root, purpose, bytes) => local.push({ phase, root, purpose, bytes: checkedBytes(bytes) });
+
+  // createRecoveryPackage holds the payload, compressed tar and encrypted
+  // package concurrently. Validation deletes the decrypted tar before creating
+  // its temporary PostgreSQL database. The rollback retains a file safety copy.
+  for (const phase of ['capture', 'validate', 'rollback']) {
+    allocation(phase, packageRoot, 'encryptedCheckpoint', checkpoint);
+    allocation(phase, workRoot, 'checkpointPayload', checkpoint);
+    if (phase === 'capture') allocation(phase, workRoot, 'checkpointTar', checkpoint);
+    else {
+      allocation(phase, postgresRoot, 'stagedDatabase', postgresBytes);
+      allocation(phase, walRoot, 'postgresWorkingReserve', Math.ceil(postgresBytes * 0.25));
+    }
+    if (phase === 'rollback') allocation(phase, safetyRoot, 'rollbackFileCopies', Math.ceil(businessFileBytes * 1.25));
+  }
+  allocation('validate-extract', packageRoot, 'encryptedCheckpoint', checkpoint);
+  allocation('validate-extract', workRoot, 'decryptedTarAndPayload', checkpoint * 2);
+  allocation('capture', reportRoot, 'reports', 0);
+  allocation('capture', dockerRoot, 'controlContainers', 0);
+
+  if (transfer) {
+    const { directory, archiveBytes, installArchiveBytes, uncompressedBytes } = transfer;
+    for (const phase of ['install', 'capture', 'validate-extract', 'validate', 'rollback']) {
+      allocation(phase, directory, 'candidateArchivesAndSidecars', archiveBytes);
+      allocation(phase, contentRoot, 'candidateContent', installArchiveBytes);
+      allocation(phase, imageRoot, 'candidateUnpackedLayers', uncompressedBytes);
+    }
+    allocation('install', dockerTempRoot, 'dockerLoadWorkspace', installArchiveBytes);
+  } else if (buildBytes) {
+    allocation('build', dockerRoot, 'imageBuildWorkspace', buildBytes);
+    for (const phase of ['capture', 'validate-extract', 'validate', 'rollback']) {
+      allocation(phase, dockerRoot, 'installedBuildReserve', buildBytes);
+    }
+  }
+  return { local, remoteBytes: sumBytes([checkpoint, Math.ceil(checkpoint * 0.05)]) };
+}
+
+async function existingDirectory(root) {
+  if (!path.isAbsolute(root) || path.normalize(root) !== root) throw new Error('STORAGE_ROOT_INVALID');
+  let directory = root;
+  for (;;) {
+    let stat;
+    try { stat = await fs.lstat(directory); }
+    catch (error) {
+      if (error.code !== 'ENOENT' || directory === path.dirname(directory)) throw error;
+      directory = path.dirname(directory);
+      continue;
+    }
+    if (!stat.isDirectory() || await fs.realpath(directory) !== directory) throw new Error('STORAGE_ROOT_INVALID');
+    return { directory, device: stat.dev };
+  }
+}
+
+export async function filesystemCapacities(requirements, { reserveBytes = gib } = {}) {
+  const roots = await Promise.all([...new Set(requirements.map(entry => entry.root))].map(async root => [root, await existingDirectory(root)]));
+  const locations = new Map(roots);
+  const mounts = new Map();
+  for (const { phase, root, purpose, bytes } of requirements) {
+    const { device, directory } = locations.get(root);
+    if (!mounts.has(device)) mounts.set(device, { directory, roots: new Set(), phases: new Map() });
+    const mount = mounts.get(device);
+    mount.roots.add(root);
+    if (!mount.phases.has(phase)) mount.phases.set(phase, []);
+    mount.phases.get(phase).push({ purpose, bytes });
+  }
+  return await Promise.all([...mounts.values()].map(async ({ directory, roots, phases }) => {
+    const observed = await fs.statfs(directory);
+    const availableBytes = checkedBytes(observed.bavail * observed.bsize);
+    const peaks = [...phases].map(([phase, allocations]) => ({
+      phase, allocations,
+      requiredBytes: sumBytes([reserveBytes, ...allocations.map(entry => entry.bytes)]),
+    }));
+    const peak = peaks.reduce((largest, current) => current.requiredBytes > largest.requiredBytes ? current : largest);
+    return {
+      roots: [...roots], phase: peak.phase, allocations: peak.allocations, reserveBytes,
+      requiredBytes: peak.requiredBytes, availableBytes, shortfallBytes: Math.max(0, peak.requiredBytes - availableBytes),
+    };
+  }));
+}
+
+export async function readTransferCapacityPlan(file, repository) {
+  const fromDescriptor = file === '/proc/self/fd/8';
+  const source = fromDescriptor ? 8 : fsSync.openSync(file, fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW | fsSync.constants.O_NONBLOCK);
+  try {
+    const stat = fsSync.fstatSync(source);
+    if (stat.uid !== 0 || !stat.isFile() || (stat.mode & 0o777) !== 0o400 || stat.nlink > 1 || stat.size < 1 || stat.size > 4096) {
+      throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
+    }
+    if (!fromDescriptor && (!path.isAbsolute(file) || await fs.realpath(file) !== file || stat.nlink !== 1)) throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
+    const raw = Buffer.alloc(stat.size);
+    if (fsSync.readSync(source, raw, 0, raw.length, 0) !== raw.length) throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
+    const result = JSON.parse(raw);
+    if (Object.keys(result).sort().join(',') !== 'archiveBytes,directory,format,installArchiveBytes,uncompressedBytes'
+      || result.format !== 'sabalan-storage-transfer/v1') throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
+    const state = path.join(repository, '.deploy-state');
+    const directory = result.directory;
+    if (typeof directory !== 'string' || path.normalize(directory) !== directory
+      || !directory.startsWith(state + path.sep)) throw new Error('STORAGE_TRANSFER_DIRECTORY_INVALID');
+    const existing = await existingDirectory(directory);
+    if (existing.directory !== state && !existing.directory.startsWith(state + path.sep)) {
+      throw new Error('STORAGE_TRANSFER_DIRECTORY_INVALID');
+    }
+    if (existing.directory === directory) {
+      const owned = await fs.lstat(directory);
+      if (owned.uid !== 0 || (owned.mode & 0o777) !== 0o700) throw new Error('STORAGE_TRANSFER_DIRECTORY_INVALID');
+    }
+    for (const key of ['archiveBytes', 'installArchiveBytes', 'uncompressedBytes']) checkedBytes(result[key]);
+    return result;
+  } finally {
+    if (!fromDescriptor) fsSync.closeSync(source);
+  }
+}
+
+export async function measureDeploymentSources(postgresRoot, sourceRoots) {
+  if (!sourceRoots.length) throw new Error('STORAGE_SOURCE_INVALID');
+  const bytes = await Promise.all([...new Set([postgresRoot, ...sourceRoots])].map(root => measureTree(root)));
+  return { postgresBytes: bytes[0], sourceBytes: sumBytes(bytes) };
 }

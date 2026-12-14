@@ -5,6 +5,7 @@ import path from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {protectedQaSelectorEnvironment} from './protected-erp-target.mjs';
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const bytes=value=>Buffer.from(JSON.stringify(canonical(value)));
 const sha=value=>createHash('sha256').update(value).digest('hex');
@@ -59,7 +60,7 @@ async function main(){
   assert.ok(typeof planFile==='string'&&path.isAbsolute(planFile));
   assert.match(qaPlanSha256??'',/^[a-f0-9]{64}$/);
   assert.equal(execFileSync(process.execPath,[fileURLToPath(new URL('./qa-rehearsal-target.mjs',import.meta.url)),planFile,qaPlanSha256,process.cwd(),path.resolve(envFile)],
-   {encoding:'utf8',timeout:60_000,stdio:['ignore','pipe','ignore']}).trim(),'docker-compose.rehearsal.yml');
+   {env:protectedQaSelectorEnvironment(process.env),encoding:'utf8',timeout:60_000,stdio:['ignore','pipe','ignore']}).trim(),'docker-compose.rehearsal.yml');
  }
  const keySha=sha(privateFile(key,65536)),transferKeySha=sha(privateFile(transferKey,65536)),knownSha=sha(privateFile(knownHosts,1024*1024,undefined,0o022));
  assert.notEqual(keySha,transferKeySha,'BACKUP_OPERATION_AND_TRANSFER_KEYS_MUST_DIFFER');

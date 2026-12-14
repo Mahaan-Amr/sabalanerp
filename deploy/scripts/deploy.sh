@@ -2097,8 +2097,8 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
-if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && { [ ! -f "${SESSION_HOST_PATH}" ] || [ "${COMPOSE_FILE}" != docker-compose.prod.yml ]; }; then
-  echo 'The requested production maintenance recovery session is unavailable.' >&2
+if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && [ ! -f "${SESSION_HOST_PATH}" ]; then
+  echo 'The requested maintenance recovery session is unavailable.' >&2
   exit 1
 fi
 retire_sepidar_opening_credential || exit 1

@@ -39,6 +39,7 @@ export const planLocalCheckpointCleanup = (input: {
 export const PROTECTED_DATABASE_ROLE_COMPONENT = 'database/protected-role-acls.json';
 export const PROTECTED_DORMANT_ACL_COMPONENT = 'recovery-coordination/deployment-protected-dormant-acl.json';
 export const PROTECTED_CATALOG_COMPONENT = 'recovery-coordination/deployment-protected-catalog-source.json';
+export const PROTECTED_CATALOG_RETENTION_PROTOCOL = 'sabalan-protected-catalog-retention/v1';
 type CheckpointManifestEvidence = { packageType?: string; formatVersion?: number; applicationTopology?: string;
   inquiryRetirementArchive?: { archiveSha256: string; plaintextSqliteSha256: string };
   components?: Array<{ path: string; sha256: string; size: number }> };

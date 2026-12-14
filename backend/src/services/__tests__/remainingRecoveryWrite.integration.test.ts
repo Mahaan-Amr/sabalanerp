@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { makeRecoveryContractDraft } from './recoveryContractDraft';
 import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { createContract, updateContract, ContractProductGraphValidationError } from '../contractService';
@@ -9,7 +9,6 @@ import { parseCanonicalProductGraph, projectCanonicalProductGraph } from '@sabal
 const databaseUrl = new URL(process.env.DATABASE_URL ?? 'missing://configuration');
 assert.ok((['localhost', '127.0.0.1'].includes(databaseUrl.hostname) && databaseUrl.port === '55432') ||
   (databaseUrl.hostname === 'postgres' && databaseUrl.port === '5432'), 'Use only the existing sabalanerp-local database');
-const fixture = JSON.parse(readFileSync(`${__dirname}/../../../../packages/contract-product-graph/src/__tests__/fixtures/remaining-child-chain.json`, 'utf8'));
 const database = new PrismaClient();
 const rollback = Symbol('remaining recovery integration rollback');
 
@@ -21,28 +20,11 @@ const run = async () => {
       const user = await tx.user.create({ data: { username: key, email: `${key}@example.invalid`, password: 'disabled-qa-account',
         firstName: 'آزمون', lastName: 'باقی‌مانده', role: 'USER', departmentId: department.id } });
       const customer = await tx.crmCustomer.create({ data: { firstName: 'آزمون', lastName: 'بازسازی' } });
-      const project = await tx.projectAddress.create({ data: { customerId: customer.id, address: 'نشانی آزمون' } });
-      let serialized = JSON.stringify(fixture);
-      for (const [index, catalogId] of [...new Set<string>(fixture.map((p: any) => p.productId))].entries()) {
-        const product = await tx.product.create({ data: { code: `${key}-${index}`, name: key, namePersian: key,
-          cuttingDimensionCode: 'qa', cuttingDimensionName: 'qa', cuttingDimensionNamePersian: 'آزمون',
-          stoneTypeCode: 'qa', stoneTypeName: 'qa', stoneTypeNamePersian: 'آزمون', widthCode: 'qa', widthValue: 40, widthName: 'qa',
-          thicknessCode: 'qa', thicknessValue: 2, thicknessName: 'qa', mineCode: 'qa', mineName: 'qa', mineNamePersian: 'آزمون',
-          finishCode: 'qa', finishName: 'qa', finishNamePersian: 'آزمون', colorCode: 'qa', colorName: 'qa', colorNamePersian: 'آزمون',
-          qualityCode: 'qa', qualityName: 'qa', qualityNamePersian: 'آزمون', images: [] } });
-        serialized = serialized.split(catalogId).join(product.id);
-      }
-      const products = JSON.parse(serialized);
       const client = new Proxy(tx, { get(target, property) {
         if (property === '$transaction') return (work: (transaction: Prisma.TransactionClient) => Promise<unknown>) => work(tx);
         return Reflect.get(target, property);
       } }) as unknown as PrismaClient;
-      const contractData = { customerId: customer.id, customer, projectId: project.id, project, products, discount: null };
-      const relations = { items: products.map((p: any) => ({ productId: p.productId, productRowId: p.rowId,
-        productType: p.productType, quantity: p.quantity, unitPrice: p.pricePerSquareMeter ?? 0, totalPrice: p.totalPrice,
-        originalTotalPrice: p.originalTotalPrice, isMandatory: p.isMandatory, mandatoryPercentage: p.mandatoryPercentage })) };
-      const data = { title: key, titlePersian: key, content: 'آزمون بازسازی', customerId: customer.id, departmentId: department.id,
-        totalAmount: 23071875, currency: 'تومان', contractData, _relations: relations };
+      const data = await makeRecoveryContractDraft(tx,customer,department.id,key);
       const inputBefore = JSON.stringify(data);
       const created = await createContract(data, user.id, undefined, client);
       assert.equal(JSON.stringify(data), inputBefore, 'Caller draft is retained intact');
@@ -80,7 +62,7 @@ const run = async () => {
       delete broken.products[1].cuttingBreakdown[0].rate;
       const beforeFailure = JSON.stringify(await state());
       const auditCount = await tx.salesContractProductGraphAudit.count({ where: { contractId: created.id } });
-      await assert.rejects(updateContract(created.id, { contractData: broken, _relations: relations }, user.id, client), ContractProductGraphValidationError);
+      await assert.rejects(updateContract(created.id, { contractData: broken, _relations: data._relations }, user.id, client), ContractProductGraphValidationError);
       assert.equal(JSON.stringify(await state()), beforeFailure, 'Failed edit changes no products, graph, amounts, payments or deliveries');
       assert.equal(await tx.salesContractProductGraphAudit.count({ where: { contractId: created.id } }), auditCount);
       const countBefore = await tx.salesContract.count();

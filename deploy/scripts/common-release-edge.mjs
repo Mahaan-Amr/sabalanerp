@@ -20,7 +20,7 @@ export async function readOriginalBuildQuiescence(token){
  * from the same atomically published v2 snapshot. No Next rewrite is assumed.
  * The controller alone provisions stores, supplies real immutable slot proofs
  * and owns release admission. This factory never opens a public listener. */
-export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost,
+export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoints,resolveUiEndpoint,endpointCatalog,ingressTrust,applicationsByHost,
   journals,allowIngress=()=>true,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
   if(typeof loadSnapshot!=='function')throw Error('COMMON_EDGE_SNAPSHOT_INVALID');
   const loadPairedSnapshot=async()=>{
@@ -43,7 +43,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
     finish(ticket){ticket.finished=true;if(!ticket.holds)tickets.delete(ticket);},
   });
   const ui=createBrowserReleaseProxy({loadRegistry:async()=>(await loadPairedSnapshot()).browser,
-    slotEndpoints:uiEndpoints,endpointCatalog,ingressTrust,applicationsByHost,operationJournal:journals.ui,timeoutMs,admission});
+    slotEndpoints:uiEndpoints,resolveEndpoint:resolveUiEndpoint,endpointCatalog,ingressTrust,applicationsByHost,operationJournal:journals.ui,timeoutMs,admission});
   const api=createApiReleaseProxy({loadSnapshot:loadPairedSnapshot,slotEndpoints:backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost:erpHosts,
     operationJournal:journals.api,timeoutMs,bodyLimit,totalBodyLimit,admission});
   const socket=createSocketReleaseProxy({loadSnapshot:loadPairedSnapshot,slotEndpoints:backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost:erpHosts,

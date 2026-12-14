@@ -7,6 +7,7 @@ import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
+import {erpFrontendService} from './erp-frontend-slots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -33,6 +34,33 @@ export async function inspectProtectedErpFallback(repository) {
 
 async function main() {
   const [mode,repository,nginxId] = process.argv.slice(2);
+  if (mode === 'frontend-image') {
+    assertProtectedLock(repository);
+    const root = path.join(repository,'.deploy-state/erp-blue-green');
+    const adoption = JSON.parse(readPinnedContent(path.join(root,'adopted.json'),undefined,{privatePlan:true,maximum:4096}));
+    assert.equal(adoption.format,'sabalan-erp-edge-adoption/v1');
+    assert.equal(fs.lstatSync(path.join(root,'protected-detach.json'),{throwIfNoEntry:false}),undefined,'ERP_EDGE_ALREADY_DETACHED');
+    const directory = path.join(root,'publications');
+    assert.ok(!fs.readdirSync(directory).some(entry=>entry.startsWith('.prepared-')),'ERP_EDGE_PREPARED_PUBLICATION_REQUIRES_INSPECTION');
+    const {registry} = await new BrowserRoutingStore({directory}).readPublication();
+    const current = registry.builds.find(build=>build.id===registry.current.erp);
+    // Keep an enrolled canonical slot available for protected rollback. When
+    // native retirement has vacated it, the active routed producer supplies
+    // the immutable frontend image for the canonical release plan.
+    const build = registry.builds.find(item=>erpFrontendService(item.slotId,item.id)==='frontend') ?? current;
+    const role = erpFrontendService(build.slotId,build.id);
+    const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock',...args],
+      {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
+    const id = docker(['ps','-q','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp',
+      '--filter','label=com.docker.compose.service='+role]).trim();
+    assert.match(id,/^[a-f0-9]{64}$/,'ERP_EDGE_FRONTEND_CARRIER_REQUIRED');
+    const [carrier] = JSON.parse(docker(['inspect',id]));
+    assert.equal(carrier.Image,build.image,'ERP_EDGE_FRONTEND_IMAGE_CHANGED');
+    assert.equal(carrier.Config.Labels['io.sabalan.browser.build-id'],build.id,'ERP_EDGE_FRONTEND_BUILD_CHANGED');
+    assert.ok(carrier.State.Running && fs.readFileSync(`/proc/${carrier.State.Pid}/cgroup`,'utf8').includes(id),'ERP_EDGE_FRONTEND_CARRIER_CHANGED');
+    console.log(build.image);
+    return;
+  }
   const state = await inspectProtectedErpFallback(repository);
   if (!state) return;
   if (mode === 'environment') {

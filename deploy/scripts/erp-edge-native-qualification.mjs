@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
+import {erpFrontendService} from './erp-frontend-slots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here,'../..');
@@ -21,6 +22,7 @@ const witnessTests = [
   'private edge routes both UI slots through one write owner before and after durable rollback',
   'PostgreSQL retains the green contract and one SMS attempt across a durable rollback',
 ];
+const rotationWitness = 'three physical slots rotate repeatedly after native expiry while preserving rollback and legacy attribution';
 
 function assertPassed(raw, names) {
   const tap = raw.toString();
@@ -54,9 +56,19 @@ export function verifyErpNativeQualification({file,sha256,repository,operation})
   assert.equal(preview.baseline.frontend.image,decision.blueImage);
   assert.equal(preview.baseline.backend.image,decision.backendImage);
   assert.equal(preview.manifestSha256,decision.artifactManifestSha256);
+  const slotId = decision.slotId ?? 'frontend_green';
+  const slotService = erpFrontendService(slotId,preview.slot.buildId);
+  assert.equal(preview.slot.slotId ?? 'frontend_green',slotId,'ERP_EDGE_QUALIFIED_SLOT_CHANGED');
+  assert.equal(preview.slot.service,slotService,'ERP_EDGE_QUALIFIED_SLOT_CHANGED');
+  const backendCommit = decision.backendCommit ?? decision.servingCommit;
+  assert.match(backendCommit,commit);
+  assert.equal(preview.backendCommit ?? preview.servingCommit,backendCommit,'ERP_EDGE_QUALIFIED_BACKEND_SOURCE_CHANGED');
+  assert.equal(preview.edgeImage ?? preview.baseline.frontend.image,decision.edgeImage,'ERP_EDGE_QUALIFIED_EDGE_CHANGED');
+  if (operation==='bootstrap') assert.ok(!preview.publicationSha256 && decision.servingCommit===backendCommit,'ERP_EDGE_BOOTSTRAP_BASELINE_CHANGED');
   assertPassed(readEvidence('durability.tap',decision.interruptedPublicationEvidenceSha256),nativeTests);
-  assertPassed(readEvidence('witness.tap',decision.currentDataRollbackEvidenceSha256),witnessTests);
-  return decision;
+  assertPassed(readEvidence('witness.tap',decision.currentDataRollbackEvidenceSha256),
+    preview.publicationSha256 ? [...witnessTests,rotationWitness] : witnessTests);
+  return {...decision,slotId,slotService,backendCommit};
 }
 
 function persist(file,bytes) {
@@ -89,11 +101,12 @@ function qualify(args) {
   assertPassed(durability,nativeTests);
   const decision = {format:'sabalan-erp-native-edge-qualification/v1',repository:target,servingCommit:preview.servingCommit,
     candidateCommit:preview.candidateCommit,backendImage:preview.baseline.backend.image,blueImage:preview.baseline.frontend.image,
-    greenImage:preview.slot.image,edgeImage:preview.baseline.frontend.image,artifactManifestSha256:artifactPin,
+    greenImage:preview.slot.image,edgeImage:preview.edgeImage,artifactManifestSha256:artifactPin,
+    backendCommit:preview.backendCommit,slotId:preview.slot.slotId,
     edgeAddress,nginxAddress,ingressSubnet,nativeHostEvidenceSha256:sha(previewRaw),currentDataRollbackEvidenceSha256:sha(witnessBytes),
     interruptedPublicationEvidenceSha256:sha(durability)};
   fs.mkdirSync(output,{mode:0o700});
-  for (const operation of ['bootstrap','promote']) {
+  for (const operation of preview.publicationSha256 ? ['promote'] : ['bootstrap','promote']) {
     const file = path.join(output,operation === 'bootstrap' ? 'bootstrap.json' : decision.candidateCommit+'.json');
     const bytes = Buffer.from(JSON.stringify({...decision,operation})+'\n');
     persist(file+'.preview',previewRaw);

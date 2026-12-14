@@ -504,7 +504,7 @@ async function receive([repository, envFile, pin, encoded]) {
   const actual = checkout(repository);
   const operationIdentity = operations(repository);
   if (online) {
-    assert.equal(actual.head,online.servingCommit,'QUALIFIED_SERVING_CHECKOUT_CHANGED');
+    assert.equal(actual.head,online.backendCommit,'QUALIFIED_SERVING_CHECKOUT_CHANGED');
     assert.equal(command('git',['--no-replace-objects','rev-parse',value.commit+'^{tree}']).trim(),value.tree,'QUALIFIED_TARGET_TREE_CHANGED');
   } else {
     if (fs.lstatSync(path.join(state,'erp-blue-green','adopted.json'),{throwIfNoEntry:false})) {
@@ -591,11 +591,16 @@ async function receive([repository, envFile, pin, encoded]) {
   installPrivate(savedManifest, raw, pin);
   if (online) {
     const {publishProtectedErpRouting} = await import('./erp-protected-routing-owner.mjs');
-    command('node',[path.join(here,'erp-blue-green-preview.mjs'),'prepare',repository,envFile,savedManifest,pin],
+    const qualification = {repository,envFile,qualificationFile:online.qualificationFile,qualificationSha256:online.qualificationSha256,
+      expectedPublicationSha256:online.expectedPublicationSha256};
+    if (online.reclaimSlot) {
+      const retirement = await publishProtectedErpRouting({...qualification,operation:'retire-slot',retirementService:online.slotService});
+      qualification.expectedPublicationSha256 = retirement.publicationSha256;
+    }
+    command('node',[path.join(here,'erp-blue-green-preview.mjs'),'prepare',repository,envFile,savedManifest,pin,online.slotService],
       {stdio:lockStdio});
-    const publication = await publishProtectedErpRouting({repository,envFile,operation:'promote',
-      qualificationFile:online.qualificationFile,qualificationSha256:online.qualificationSha256,
-      expectedPublicationSha256:online.expectedPublicationSha256,artifactManifestFile:savedManifest,artifactManifestSha256:pin});
+    const publication = await publishProtectedErpRouting({...qualification,operation:'promote',
+      artifactManifestFile:savedManifest,artifactManifestSha256:pin});
     console.log(JSON.stringify({publicationSha256:publication.publicationSha256,generation:publication.generation}));
     return;
   }
@@ -617,8 +622,9 @@ async function eligibleFrontendRelease(repository,value,pin) {
   const pinFile = qualificationFile+'.sha256';
   if (!fs.lstatSync(pinFile,{throwIfNoEntry:false})) return null;
   const qualificationSha256 = readPinnedContent(pinFile,undefined,{privatePlan:true,maximum:128}).toString().trim();
-  const [{BrowserRoutingStore},{inspectBlueGreenCandidate},{verifyErpNativeQualification}] = await Promise.all([
+  const [{BrowserRoutingStore},{inspectBlueGreenCandidate},{verifyErpNativeQualification},{erpFrontendRotationPlan}] = await Promise.all([
     import('./browser-routing-store.mjs'),import('./erp-blue-green-candidate.mjs'),import('./erp-edge-native-qualification.mjs'),
+    import('./erp-frontend-slots.mjs'),
   ]);
   const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha256,repository,operation:'promote'});
   const publication = await new BrowserRoutingStore({directory:path.join(state,'publications')}).readPublication();
@@ -627,11 +633,23 @@ async function eligibleFrontendRelease(repository,value,pin) {
   assert.equal(pin,decision.artifactManifestSha256,'QUALIFIED_ERP_CANDIDATE_HANDOFF_CHANGED');
   if (inspectBlueGreenCandidate(repository,decision.servingCommit,value.commit).route !== 'blue-green-qualification') return null;
   const alreadyServing = serving.image === decision.greenImage;
+  let reclaimSlot = false;
   if (!alreadyServing) {
     assert.equal(serving.image,decision.blueImage,'QUALIFIED_ERP_SERVING_IMAGE_CHANGED');
     assert.ok(!publication.registry.builds.some(build => build.image === decision.greenImage),'QUALIFIED_ERP_PREVIOUSLY_ROLLED_BACK');
+    const plan = erpFrontendRotationPlan(publication);
+    if (!plan || plan.service!==decision.slotService) return null;
+    const container = command('docker',['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp',
+      '--filter','label=com.docker.compose.service='+plan.service]).trim();
+    if (container) assert.match(container,/^[a-f0-9]{64}$/,'QUALIFIED_ERP_CANDIDATE_SLOT_AMBIGUOUS');
+    const occupied = container ? JSON.parse(command('docker',['inspect',container]))[0] : null;
+    const candidateRunning = occupied?.Image===decision.greenImage && occupied.State.Running;
+    const memory = /^MemAvailable:\s+(\d+) kB$/m.exec(fs.readFileSync('/proc/meminfo','utf8'));
+    if (Number(memory?.[1] ?? 0)<(candidateRunning?512:1280)*1024) return null;
+    reclaimSlot = Boolean(plan.retire || occupied && !candidateRunning);
   }
-  return {qualificationFile,qualificationSha256,servingCommit:decision.servingCommit,backendImage:decision.backendImage,alreadyServing,
+  return {qualificationFile,qualificationSha256,servingCommit:decision.servingCommit,backendCommit:decision.backendCommit,
+    backendImage:decision.backendImage,alreadyServing,slotService:decision.slotService,reclaimSlot,
     expectedPublicationSha256:publication.publicationSha256};
 }
 

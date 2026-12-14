@@ -42,9 +42,9 @@ Enroll the generated `<candidate-commit>.json` and its four companions in `.depl
 npm run deploy:update -- "$bundle" "$manifest_sha256" "$ssh_host" "$repository" "$env_file"
 ```
 
-The receiver decides the lane from the immutable Git comparison, enrolled evidence and the actual durable head. It checks both hosts before sending data and transfers only the qualified frontend archive for the compatible lane. It preserves Blue's backend and worker, stages Green without a host port, and rereads the live Docker state, capacity, database advisory owner, recovery bytes, readiness and public ingress before the route change. An exact completed promotion can be retried without transferring archives again. The retry verifies the durable head against the running edge and public browser identity.
+The receiver decides the lane from the immutable Git comparison, enrolled evidence and the actual durable head. It checks both hosts before sending data and transfers only the qualified frontend archive for the compatible lane. It preserves the original backend and worker and stages each candidate without a host port. Before publishing, the owner rereads the live Docker state, capacity, database advisory owner, recovery bytes, readiness and public ingress. An exact completed promotion can be retried without transferring archives again. The retry verifies the durable head against the running edge and public browser identity.
 
-For code rollback, use the same Green qualification and the currently observed publication SHA-256. The native owner appends a new publication selecting Blue, reads back both route paths and keeps each promised browser build available on the same backend.
+For code rollback, use the current frontend's qualification and the observed publication SHA-256. The native owner appends a publication selecting the previous serving build, reads back both route paths and keeps each promised browser build available on the same backend.
 
 ```sh
 sh deploy/scripts/deploy.sh --erp-frontend rollback "$env_file" \
@@ -53,4 +53,17 @@ sh deploy/scripts/deploy.sh --erp-frontend rollback "$env_file" \
 
 An interrupted prepared intent keeps its original evidence and leaves the previous durable head readable. Use the protected owner to inspect that intent before proceeding. After a durable rename, reread the actual head and use the exact qualification to reconcile a lost command result. Never replay an operation based solely on a client error.
 
-Unqualified changes use the ordinary protected image-selection path. Once the common edge has been adopted, a fallback waits for any retired-build support promises to end and verifies the edge journals after the backend drain. Direct ingress can resume after the full protected release passes its own gates. A protected rollback restores the retained common ingress and reads its original durable head before reopening. The two-slot release does not overwrite Green after rollback or recycle a supported slot. A further frontend rotation needs another qualified slot or the protected fallback.
+Unqualified changes and compatible updates without an eligible slot or enough capacity use the ordinary protected image-selection path. Once the common edge has been adopted, a fallback waits for any retired-build support promises to end and verifies the edge journals after the backend drain. Direct ingress can resume after the full protected release passes its own gates. A protected rollback restores the retained common ingress and reads its original durable head before reopening.
+
+## Slot rotation
+
+The edge uses a third private frontend slot when the qualified candidate needs it. The current build and its rollback predecessor retain their runtimes through candidate startup. Other retired builds keep their original support deadlines. If all three slots still have protected owners, the next frontend-only update waits. The same qualification and update commands apply when a slot is available.
+
+The protected owner can free a dormant slot after its browser deadline. The live edge fences the exact retired build and checks its UI, API and socket journals. The owner appends a retirement to routing history before stopping the matching container. Interrupted cleanup uses the same durable publication and original carrier identity. Uninstrumented tabs continue to identify the original build and receive manual-save guidance after it retires. Image cleanup remains with the canonical storage preflight, which still checks running and foreign containers, rollback and recovery references, and incident holds.
+
+To free the next eligible slot separately, including before staging on the rehearsal host, use the serving frontend's qualification and the observed publication SHA-256. The command refuses while the selected build has live or uncertain work.
+
+```sh
+sh deploy/scripts/deploy.sh --erp-frontend retire-slot "$env_file" \
+  "$serving_qualification" "$serving_qualification_sha256" "$current_publication_sha256"
+```

@@ -52,7 +52,9 @@ export function compileBrowserRoutingRegistry(input) {
     const current = builds.get(input.current?.[application]);
     if (!current || current.application !== application || current.retiredAt !== null) fail('BROWSER_CURRENT_BUILD_INVALID');
     const legacy = input.legacy?.[application];
-    if (legacy !== null && (!builds.has(legacy) || builds.get(legacy).application !== application)) fail('BROWSER_LEGACY_BUILD_INVALID');
+    if (legacy !== null && (!identity.test(legacy) || (builds.has(legacy) ? builds.get(legacy).application !== application : !erpOnly))) {
+      fail('BROWSER_LEGACY_BUILD_INVALID');
+    }
   }
   const assets = new Map();
   for (const build of builds.values()) for (const asset of build.assets) {
@@ -73,7 +75,7 @@ export function compileBrowserRoutingRegistry(input) {
       || input.builds.some(build => build.id !== input.current.erp && build.retiredAt === null)) fail('BROWSER_ERP_SLOT_INVALID');
   }
   if(input.format==='sabalan-browser-routing/v1' && Object.hasOwn(input,'apiBindings'))fail('BROWSER_API_PAIRED_FORMAT_REQUIRED');
-  return Object.freeze({ generation:input.generation, builds:Object.freeze(Object.fromEntries(builds)),
+  return Object.freeze({ generation:input.generation, erpOnly, builds:Object.freeze(Object.fromEntries(builds)),
     current:Object.freeze({...input.current}), legacy:Object.freeze({...input.legacy}),
     ...(apiBindings?{apiBindings}:{}) });
 }
@@ -152,12 +154,20 @@ export function selectBrowserRelease(registry, request, now=Date.now()) {
       && candidate.assets.some(asset=>asset.path===request.assetPath));
     build=candidates.find(candidate=>candidate.id===registry.current[application]) ?? candidates[0];
   } else build = registry.builds[registry.current[application]];
+  if (!build && registry.erpOnly && application==='erp') {
+    const legacy = registry.legacy.erp;
+    if (legacy && (explicit===legacy || (!explicit && request.isRsc))) {
+      throw Object.assign(new Error('API_LEGACY_MANUAL_SAVE_REQUIRED'),{code:'API_LEGACY_MANUAL_SAVE_REQUIRED',status:409});
+    }
+    if (explicit) throw Object.assign(new Error('API_BUILD_REFRESH_REQUIRED'),{code:'API_BUILD_REFRESH_REQUIRED',status:409});
+  }
   if (!build || build.application!==application) fail('BROWSER_BUILD_UNAVAILABLE');
   if (actionIds.some(id=>!build.actionIds.includes(id))) fail('BROWSER_ACTION_BUILD_MISMATCH');
   if (request.assetPath && !build.assets.some(asset=>asset.path===request.assetPath)) fail('BROWSER_ASSET_UNAVAILABLE');
   return Object.freeze({ buildId:build.id, slotId:build.slotId, image:build.image,
     requiresDraftHandoff:build.supportUntil!==null && now>=build.supportUntil,
-    ...(build.handoffPolicy==='MANUAL_SAVE_REQUIRED'?{manualSaveRequired:build.supportUntil!==null && now>=build.supportUntil}:{}),
+    ...(build.handoffPolicy==='MANUAL_SAVE_REQUIRED'||registry.erpOnly&&!explicit&&request.isRsc
+      ?{manualSaveRequired:build.supportUntil!==null && now>=build.supportUntil}:{}),
     supportUntil:build.supportUntil===null ? null : new Date(build.supportUntil).toISOString() });
 }
 

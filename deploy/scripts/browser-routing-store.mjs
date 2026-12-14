@@ -3,6 +3,7 @@ import {constants, fstatSync, lstatSync, readFileSync, realpathSync} from 'node:
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {browserRoutingIdentity, compileBrowserRoutingRegistry, hasPairedRoutes, ERP_ROUTING_FORMAT, BROWSER_SUPPORT_MS} from './browser-release-routing.mjs';
+import {withErpRetirementProof} from './erp-edge-retirement-channel.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), {code}); };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -14,6 +15,9 @@ const exact = (value, keys) => value && !Array.isArray(value) && Object.keys(val
 const MAXIMUM_RECORD_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_HISTORY_BYTES = 64 * 1024 * 1024;
 const filename = generation => `published-${String(generation).padStart(8, '0')}.json`;
+const same = (left, right) => encode(left).equals(encode(right));
+const digest = /^[a-f0-9]{64}$/;
+const buildId = /^[a-z][a-z0-9_-]{7,95}$/;
 
 /** The writer retains the same already-locked native open file description.
  * Merely opening the named file, a live PID, or a lease timestamp is insufficient.
@@ -53,9 +57,8 @@ export class BrowserRoutingPublicationLock {
  *
  * Readers derive the head from contiguous immutable publications, rather than
  * a mutable current pointer that could silently regress after proxy restart.
- * A retirement cannot remove a build or shorten its browser support window.
- * Retention of stopped/expired builds needs a separate proven retirement path;
- * this store deliberately does not delete history, images or old browser work.
+ * An ERP retirement records original edge quiescence beside the immutable
+ * predecessor and preserves the current and previous serving identities.
  */
 export class BrowserRoutingStore {
   #directory;
@@ -122,22 +125,35 @@ export class BrowserRoutingStore {
       && !/^\.prepared-[a-f0-9-]{36}\.json$/.test(name))) fail('BROWSER_ROUTING_INVENTORY_UNPROVEN');
     const published = entries.filter(name => name.startsWith('published-')).sort();
     if (published.length < this.#maximumObserved) fail('BROWSER_ROUTING_HISTORY_REGRESSED');
-    let prior = null, total = 0;
+    let prior = null, total = 0, rollbackBuildId = null;
     const supportPromises = new Map();
+    const seenBuildIds = new Set(), seenSlotIds = new Set();
+    const retiredFrontends = new Map();
     for (let index = 0; index < published.length; index++) {
       if (published[index] !== filename(index + 1)) fail('BROWSER_ROUTING_HISTORY_GAP');
       const current = await this.#read(published[index]); total += current.bytes.length;
       if (total > MAXIMUM_HISTORY_BYTES) fail('BROWSER_ROUTING_HISTORY_CAPACITY');
       const {record} = current;
-      if (!exact(record, ['format', 'generation', 'previousPublicationSha256', 'registryIdentity', 'registry'])
-        || record.format !== 'sabalan-browser-publication/v1' || record.generation !== index + 1
+      const retirement = record?.format === 'sabalan-browser-publication/erp-retirement-v1';
+      const keys = ['format', 'generation', 'previousPublicationSha256', 'registryIdentity', 'registry'];
+      if (!exact(record, retirement ? [...keys, 'retirement'] : keys)
+        || (!retirement && record.format !== 'sabalan-browser-publication/v1') || record.generation !== index + 1
         || record.registry?.generation !== index + 1 || record.previousPublicationSha256 !== (prior?.sha256 ?? null)
         || record.registryIdentity !== browserRoutingIdentity(record.registry)) fail('BROWSER_ROUTING_HISTORY_INVALID');
-      assertTransition(prior?.record.registry, record.registry, supportPromises);
+      const previous = prior?.record.registry;
+      const removed = new Set(retirement ? assertRetirement(previous, record.registry, rollbackBuildId,
+        prior?.sha256, record.retirement) : []);
+      for (const id of removed) retiredFrontends.set(id,{predecessor:prior.sha256,
+        build:previous.builds.find(build=>build.id===id)});
+      assertTransition(previous, record.registry, supportPromises, seenBuildIds, seenSlotIds, removed);
+      if (previous?.format === ERP_ROUTING_FORMAT && previous.current.erp !== record.registry.current.erp) {
+        rollbackBuildId = previous.current.erp;
+      }
       prior = current;
     }
     this.#maximumObserved = Math.max(this.#maximumObserved, published.length);
-    return {head: prior, total, supportPromises, prepared: entries.filter(name => name.startsWith('.prepared-'))};
+    return {head: prior, total, supportPromises, seenBuildIds, seenSlotIds, rollbackBuildId,retiredFrontends,
+      prepared: entries.filter(name => name.startsWith('.prepared-'))};
   }
 
   async read() {
@@ -145,10 +161,17 @@ export class BrowserRoutingStore {
   }
 
   async readPublication() {
-    const {head} = await this.#head();
+    const {head, rollbackBuildId} = await this.#head();
     if (!head) fail('BROWSER_ROUTING_NOT_PUBLISHED');
     return {generation: head.record.generation, publicationSha256: head.sha256,
-      registryIdentity: head.record.registryIdentity, registry: structuredClone(head.record.registry)};
+      registryIdentity: head.record.registryIdentity, registry: structuredClone(head.record.registry),
+      ...(head.record.registry.format === ERP_ROUTING_FORMAT ? {rollbackBuildId} : {})};
+  }
+
+  async readRetiredErpFrontend(id) {
+    const {retiredFrontends} = await this.#head();
+    const retired = retiredFrontends.get(id);
+    return retired && structuredClone(retired);
   }
 
   async bootstrapErpFrontend(build, backend) {
@@ -169,21 +192,36 @@ export class BrowserRoutingStore {
   }
 
   async promoteErpFrontend(build, backend, expected) {
-    const {head, supportPromises} = await this.#erpPredecessor(expected);
+    const {head, supportPromises, seenBuildIds} = await this.#erpPredecessor(expected);
     const next = structuredClone(head.record.registry);
-    if (next.builds.some(existing => existing.id === build.id)) fail('BROWSER_ERP_BUILD_ALREADY_REGISTERED');
+    if (seenBuildIds.has(build.id)) fail('BROWSER_ERP_BUILD_ALREADY_REGISTERED');
     next.builds.push(structuredClone(build));
     next.apiBindings.push({...backend, buildId: build.id, browserManifestSha256: build.manifestSha256});
     return this.#switchErpFrontend(next, build.id, expected, supportPromises);
   }
 
   async rollbackErpFrontend(expected) {
-    const {head, supportPromises} = await this.#erpPredecessor(expected);
+    const {head, supportPromises, rollbackBuildId} = await this.#erpPredecessor(expected);
     const next = structuredClone(head.record.registry);
-    if (next.generation < 2) fail('BROWSER_ERP_NO_PREDECESSOR');
-    const prior = await this.#read(filename(next.generation - 1));
-    if (prior.sha256 !== head.record.previousPublicationSha256) fail('BROWSER_ROUTING_PREDECESSOR_CHANGED');
-    return this.#switchErpFrontend(next, prior.record.registry.current.erp, expected, supportPromises);
+    if (!rollbackBuildId) fail('BROWSER_ERP_NO_PREDECESSOR');
+    return this.#switchErpFrontend(next, rollbackBuildId, expected, supportPromises);
+  }
+
+  async retireExpiredErpFrontends(buildIds, expected, edge) {
+    if (!Array.isArray(buildIds) || !buildIds.length || buildIds.length > 256
+      || new Set(buildIds).size !== buildIds.length || buildIds.some(id => typeof id !== 'string' || !buildId.test(id))) {
+      fail('BROWSER_ERP_RETIREMENT_BUILDS_INVALID');
+    }
+    const ids = [...buildIds].sort();
+    const {head, rollbackBuildId, prepared} = await this.#erpPredecessor(expected);
+    if (prepared.length) fail('BROWSER_ROUTING_PREPARED_OPERATION_REQUIRES_INSPECTION');
+    const previous = head.record.registry;
+    const next = structuredClone(previous);
+    next.generation++;
+    next.builds = next.builds.filter(build => !ids.includes(build.id));
+    next.apiBindings = next.apiBindings.filter(binding => !ids.includes(binding.buildId));
+    retirementDeadlines(previous, ids, rollbackBuildId, Date.now());
+    return withErpRetirementProof(edge,{buildIds:ids,publicationSha256:expected},readProof=>this.#publish(next,expected,readProof));
   }
 
   async #switchErpFrontend(next, target, expected, supportPromises) {
@@ -204,6 +242,10 @@ export class BrowserRoutingStore {
   }
 
   async publish(registry, expectedPublicationSha256) {
+    return this.#publish(registry, expectedPublicationSha256);
+  }
+
+  async #publish(registry, expectedPublicationSha256, readRetirement) {
     if (this.#busy) fail('BROWSER_ROUTING_PUBLICATION_BUSY');
     this.#busy = true;
     try {
@@ -211,16 +253,20 @@ export class BrowserRoutingStore {
       registry = structuredClone(registry);
       await this.#assertOwner();
       compileBrowserRoutingRegistry(registry);
-      const {head, total, prepared, supportPromises} = await this.#head();
+      const {head, total, prepared, supportPromises, seenBuildIds, seenSlotIds, rollbackBuildId} = await this.#head();
       if (prepared.length) fail('BROWSER_ROUTING_PREPARED_OPERATION_REQUIRES_INSPECTION');
       // A temporary intent consumes one entry before its atomic rename. Refuse
       // before creating it so exhausted publication capacity leaves reads live.
       if ((head?.record.generation ?? 0) >= 8192) fail('BROWSER_ROUTING_INVENTORY_CAPACITY');
       if ((head?.sha256 ?? null) !== expectedPublicationSha256) fail('BROWSER_ROUTING_PREDECESSOR_CHANGED');
       if (registry.generation !== (head?.record.generation ?? 0) + 1) fail('BROWSER_ROUTING_GENERATION_INVALID');
-      assertTransition(head?.record.registry, registry, supportPromises);
-      const record = {format: 'sabalan-browser-publication/v1', generation: registry.generation,
+      const retirement = readRetirement ? {proof: await readRetirement(), observedAt: new Date(Date.now()).toISOString()} : undefined;
+      const removed = new Set(retirement ? assertRetirement(head?.record.registry, registry, rollbackBuildId,
+        expectedPublicationSha256, retirement) : []);
+      assertTransition(head?.record.registry, registry, supportPromises, seenBuildIds, seenSlotIds, removed);
+      const record = {format: retirement ? 'sabalan-browser-publication/erp-retirement-v1' : 'sabalan-browser-publication/v1', generation: registry.generation,
         previousPublicationSha256: expectedPublicationSha256, registryIdentity: browserRoutingIdentity(registry), registry};
+      if (retirement) record.retirement = retirement;
       const bytes = encode(record);
       if (bytes.length > MAXIMUM_RECORD_BYTES || total + bytes.length > MAXIMUM_HISTORY_BYTES) fail('BROWSER_ROUTING_HISTORY_CAPACITY');
       await this.#assertOwner();
@@ -249,6 +295,11 @@ export class BrowserRoutingStore {
           fail('BROWSER_ROUTING_SUPPORT_WINDOW_SHORTENED');
         }
       }
+      if (retirement) {
+        if (!same(retirement.proof,await readRetirement())) fail('BROWSER_ERP_RETIREMENT_PROOF_CHANGED');
+        await this.#assertOwner();
+        retirementDeadlines(head.record.registry,[...removed],rollbackBuildId,Date.now());
+      }
       await fs.rename(path.join(this.#directory, temporary), target);
       await this.#syncDirectory(); await this.#assertRoot(); await this.#assertOwner();
       const published = await this.#head();
@@ -258,7 +309,40 @@ export class BrowserRoutingStore {
   }
 }
 
-function assertTransition(previous, next, supportPromises) {
+function retirementDeadlines(previous, ids, rollbackBuildId, now) {
+  return ids.map(id => {
+    if (previous.current.erp === id) fail('BROWSER_ERP_CURRENT_BUILD_PROTECTED');
+    if (rollbackBuildId === id) fail('BROWSER_ERP_ROLLBACK_BUILD_PROTECTED');
+    const build = previous.builds.find(item => item.id === id);
+    if (!build || build.retiredAt === null || build.supportUntil === null || now < Date.parse(build.supportUntil)) {
+      fail('BROWSER_ERP_BUILD_NOT_EXPIRED');
+    }
+    return {buildId:id, retiredAt:Date.parse(build.retiredAt), supportUntil:Date.parse(build.supportUntil),
+      slotId:build.slotId, image:build.image, manifestSha256:build.manifestSha256};
+  });
+}
+
+function assertRetirement(previous, next, rollbackBuildId, publicationSha256, retirement) {
+  if (previous?.format !== ERP_ROUTING_FORMAT || next.format !== ERP_ROUTING_FORMAT
+    || previous.current.erp !== next.current.erp || !exact(retirement, ['observedAt','proof'])) fail('BROWSER_ERP_RETIREMENT_INVALID');
+  const {observedAt, proof} = retirement;
+  const now = Date.parse(observedAt);
+  const retained = new Set(next.builds.map(build => build.id));
+  const removed = previous.builds.filter(build => !retained.has(build.id)).map(build => build.id).sort();
+  if (!removed.length || !Number.isFinite(now) || new Date(now).toISOString() !== observedAt
+    || !exact(proof, ['edgeInstanceId','fenceId','buildIds','publicationSha256','deadlines','counts'])
+    || !digest.test(proof.edgeInstanceId) || !digest.test(proof.fenceId) || proof.publicationSha256 !== publicationSha256
+    || !same(proof.buildIds, removed) || !exact(proof.counts, ['active','unselected','unknown','ui','api','socket'])
+    || Object.values(proof.counts).some(count => count !== 0)
+    || !same(proof.deadlines, retirementDeadlines(previous, removed, rollbackBuildId, now))
+    || !same(next.builds, previous.builds.filter(build => !removed.includes(build.id)))
+    || !same(next.apiBindings, previous.apiBindings.filter(binding => !removed.includes(binding.buildId)))) {
+    fail('BROWSER_ERP_RETIREMENT_PROOF_CHANGED');
+  }
+  return removed;
+}
+
+function assertTransition(previous, next, supportPromises, seenBuildIds, seenSlotIds, removed) {
   compileBrowserRoutingRegistry(next);
   if (previous && (previous.format === ERP_ROUTING_FORMAT || next.format === ERP_ROUTING_FORMAT)
     && next.format !== previous.format) fail('BROWSER_ROUTING_GRAPH_CHANGED');
@@ -266,15 +350,22 @@ function assertTransition(previous, next, supportPromises) {
     if(!hasPairedRoutes(next.format))fail('BROWSER_ROUTING_API_REMOVED');
     const bindings=new Map(next.apiBindings.map(binding=>[binding.buildId,binding]));
     for(const binding of previous.apiBindings) {
-      if(!bindings.has(binding.buildId) || !encode(bindings.get(binding.buildId)).equals(encode(binding)))fail('BROWSER_ROUTING_API_IDENTITY_CHANGED');
+      if(!removed.has(binding.buildId) && (!bindings.has(binding.buildId) || !same(bindings.get(binding.buildId), binding)))fail('BROWSER_ROUTING_API_IDENTITY_CHANGED');
     }
   }
   for (const build of next.builds) {
     if (build.supportUntil !== null && Date.parse(build.supportUntil) < (supportPromises.get(build.id) ?? -Infinity)) {
       fail('BROWSER_ROUTING_HISTORICAL_SUPPORT_SHORTENED');
     }
+    if (next.format === ERP_ROUTING_FORMAT && !previous?.builds.some(old => old.id === build.id)) {
+      if (seenBuildIds.has(build.id)) fail('BROWSER_ERP_BUILD_ALREADY_REGISTERED');
+      if (seenSlotIds.has(build.slotId)) fail('BROWSER_ERP_SLOT_ID_REUSED');
+      seenBuildIds.add(build.id);
+      seenSlotIds.add(build.slotId);
+    }
   }
   if (!previous) {
+    if (next.format === ERP_ROUTING_FORMAT && !next.builds.some(build => build.id === next.legacy.erp)) fail('BROWSER_ROUTING_LEGACY_OWNER_CHANGED');
     for (const build of next.builds) if (build.supportUntil !== null) supportPromises.set(build.id, Date.parse(build.supportUntil));
     return;
   }
@@ -282,6 +373,7 @@ function assertTransition(previous, next, supportPromises) {
   const after = new Map(next.builds.map(build => [build.id, build]));
   for (const [id, old] of before) {
     const current = after.get(id);
+    if (removed.has(id)) continue;
     if (!current) fail('BROWSER_ROUTING_SUPPORTED_BUILD_REMOVED');
     const fixed = ({retiredAt, supportUntil, ...immutable}) => immutable;
     if (!encode(fixed(current)).equals(encode(fixed(old)))) fail('BROWSER_ROUTING_BUILD_IDENTITY_CHANGED');

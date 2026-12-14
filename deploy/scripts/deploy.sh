@@ -31,7 +31,8 @@ if [ "${1:-}" = "--adopt-erp-edge" ]; then
 fi
 case "${1:-}" in
   --erp-frontend)
-    [ "$#" -eq 6 ] && [ "$2" = rollback ] || exit 1
+    [ "$#" -eq 6 ] || exit 1
+    case "$2" in rollback|retire-slot) ;; *) exit 1;; esac
     [ "$(id -u)" = 0 ] && [ -f "${REPO_ROOT}/.deploy-state/deployment.lock" ] || exit 1
     edge_operation="$2"
     edge_environment="$(realpath -- "$3")"
@@ -1185,6 +1186,11 @@ remaining_mutation_seconds() {
 }
 
 image_of_service() {
+  if [ "$1" = frontend ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-green/adopted.json" ] \
+    && [ ! -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ]; then
+    node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" frontend-image "${REPO_ROOT}"
+    return $?
+  fi
   container_id="$(compose ps -q "$1")"
   [ -n "${container_id}" ] || { echo "The current $1 container is unavailable; a rollback release cannot be proven." >&2; return 1; }
   docker inspect --format '{{.Image}}' "${container_id}"

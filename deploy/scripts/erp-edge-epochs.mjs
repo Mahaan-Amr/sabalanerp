@@ -196,7 +196,7 @@ async function assertJournalsIdle(root) {
 /** Retire only old private carriers. The detached publication and all of its
  * write evidence change location atomically, before a fresh store can exist. */
 export async function archiveDetachedErpEpoch(repository, sessionFile, {
-  assertLock = () => assertProtectedLock(repository), observeIngress = nativeIngress, runDocker = docker, readProcess,
+  assertLock = () => assertProtectedLock(repository), observeIngress = nativeIngress, runDocker = docker, readProcess, envFile,
 } = {}) {
   const root = epochRoot(repository);
   const history = historyRoot(repository);
@@ -233,6 +233,21 @@ export async function archiveDetachedErpEpoch(repository, sessionFile, {
   const archived = path.join(history, epoch.journalSha256);
   assert.ok(!present(archived), 'ERP_EDGE_EPOCH_ARCHIVE_COLLISION');
 
+  if (envFile) {
+    const attributed = [...epoch.builds,...Array.from(epoch.history.retiredFrontends.values(),entry=>entry.build)];
+    for (const service of services.slice(1)) {
+      const row = inspectCarrier(service,runDocker);
+      if (row && !attributed.some(build=>build.image === row.Image && erpFrontendService(build.slotId,build.id) === service
+        && build.id === row.Config.Labels['io.sabalan.browser.build-id'])) {
+        const {assertPrivatePreviewIngress,reconcilePreviewCarrier} = await import('./erp-preview-carriers.mjs');
+        await reconcilePreviewCarrier({repository,sessionFile,envFile,docker:runDocker,readProcess,
+          assertIdle:()=>{
+            assert.equal(assertIdle(),nginxId,'ERP_EDGE_EPOCH_DIRECT_INGRESS_CHANGED');
+            assertPrivatePreviewIngress(runDocker,nginxId,'direct');
+          }},service,{removeOnly:true});
+      }
+    }
+  }
   const carriers = services.map(service => [service, inspectCarrier(service, runDocker)]);
   const validate = (service, row) => assertPrivateCarrier(row, service, root, epoch, runDocker, readProcess);
   for (const [service, row] of carriers) if (row) validate(service, row);
@@ -272,7 +287,7 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   async function archiveBeforeRelease() {
     assert.equal(process.argv.length, 5);
     verifyProtectedErpTarget(repository, envFile, protectedQaSelectorEnvironment(process.env));
-    await archiveDetachedErpEpoch(repository, sessionFile);
+    await archiveDetachedErpEpoch(repository, sessionFile, {envFile});
   }
   archiveBeforeRelease().catch(error => { console.error(error.message.split('\n')[0]); process.exitCode = 1; });
 }

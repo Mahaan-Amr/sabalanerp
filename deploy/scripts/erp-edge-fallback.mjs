@@ -7,7 +7,7 @@ import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
-import {erpFrontendService} from './erp-frontend-slots.mjs';
+import {erpFrontendService,erpFrontendServices} from './erp-frontend-slots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -32,8 +32,51 @@ export async function inspectProtectedErpFallback(repository) {
   return {root,adoption,publication};
 }
 
+/** Normalize only unpublished preview-owned carriers before protected fallback. */
+async function prepareFallbackCarriers(repository,envFile,sessionFile) {
+  assertProtectedLock(repository);
+  const {assertPrivatePreviewIngress,inspectPreviewCarrier,reconcilePreviewCarrier} = await import('./erp-preview-carriers.mjs');
+  const {nativeIngress} = await import('./erp-edge-transition.mjs');
+  const {protectedQaSelectorEnvironment,verifyProtectedErpTarget} = await import('./protected-erp-target.mjs');
+  verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
+  const state = await inspectProtectedErpFallback(repository);
+  assert.ok(state,'ERP_PREVIEW_FALLBACK_REQUIRED');
+  const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock',...args],{
+    encoding:'utf8',timeout:45000,stdio:['ignore','pipe','pipe'],
+    env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',LC_ALL:'C'},
+  });
+  const rawEnv = readPinnedContent(envFile,undefined,{maximum:1024**2}).toString();
+  const reports = [...rawEnv.matchAll(/^DEPLOYMENT_REPORT_DIR_HOST=([a-zA-Z0-9._/-]+)\r?$/gm)];
+  assert.ok(reports.length===1 && path.resolve(repository,reports[0][1],'active-deployment-session.json')===sessionFile,
+    'ERP_PREVIEW_FALLBACK_SESSION_UNPROVEN');
+  const nginx = nativeIngress();
+  const assertIdle = () => {
+    assertProtectedLock(repository);
+    for (const file of [sessionFile,path.join(path.dirname(sessionFile),'active-deployment.jsonl'),
+      path.join(state.root,'ingress-transition.json'),path.join(state.root,'protected-detach.json'),
+      path.join(repository,'.deploy-state/system-recovery-backup-active.json')]) {
+      assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined,'ERP_PREVIEW_FALLBACK_ACTIVE_OPERATION');
+    }
+    assert.ok(nginx.route === 'edge' && nginx.owner === null,'ERP_PREVIEW_FALLBACK_INGRESS_CHANGED');
+    assert.deepEqual(nativeIngress(),nginx,'ERP_PREVIEW_FALLBACK_INGRESS_CHANGED');
+    assertPrivatePreviewIngress(docker,nginx.id,'edge');
+  };
+  assertIdle();
+  const history = await new BrowserRoutingStore({directory:path.join(state.root,'publications')}).readErpFrontendHistory();
+  const attributed = [...state.publication.registry.builds,...Array.from(history.retiredFrontends.values(),entry=>entry.build)];
+  const context = {repository,envFile,sessionFile,docker,assertIdle};
+  for (const service of erpFrontendServices) {
+    const row = inspectPreviewCarrier(docker,service);
+    if (!row || attributed.some(build=>build.image === row.Image && erpFrontendService(build.slotId,build.id) === service
+      && build.id === row.Config.Labels['io.sabalan.browser.build-id'])) continue;
+    await reconcilePreviewCarrier(context,service,{removeOnly:true});
+    assert.equal(inspectPreviewCarrier(docker,service),null,'ERP_PREVIEW_CARRIER_NOT_OWNED');
+  }
+}
+
 async function main() {
-  const [mode,repository,nginxId] = process.argv.slice(2);
+  const [mode,repository,nginxId,sessionFile] = process.argv.slice(2);
+  if (mode === 'prepare-carriers') return prepareFallbackCarriers(repository,nginxId,sessionFile);
   if (mode === 'frontend-image') {
     assertProtectedLock(repository);
     const root = path.join(repository,'.deploy-state/erp-blue-green');

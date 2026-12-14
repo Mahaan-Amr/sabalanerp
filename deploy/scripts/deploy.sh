@@ -2826,6 +2826,11 @@ fi
 if [ "${protected_backend_role}" = RESTRICTED ]; then
   run_backend node -e 'const fs=require("node:fs"),expected=process.env.SYSTEM_RECOVERY_POSTGRES_IMAGE_ID;const actual=JSON.parse(fs.readFileSync("/opt/recovery-postgres-root/identity.json","utf8"));if(!/^sha256:[a-f0-9]{64}$/.test(expected||"")||actual.imageId!==expected)process.exit(1)'
 fi
+if [ "${ERP_EDGE_FALLBACK:-0}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" prepare-carriers "${REPO_ROOT}" \
+    "$(realpath -- "${ENV_FILE}")" "${SESSION_HOST_PATH}" || exit 1
+fi
+
 python3 "${OPERATIONS_ROOT}/deploy/scripts/legacy-backend-signal.py" --preflight \
   "${REPO_ROOT}/${COMPOSE_FILE}" "${ENV_FILE}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
   "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json"

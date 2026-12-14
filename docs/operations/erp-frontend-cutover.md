@@ -76,3 +76,5 @@ To free the next eligible slot separately, including before staging on the rehea
 sh deploy/scripts/deploy.sh --erp-frontend retire-slot "$env_file" \
   "$serving_qualification" "$serving_qualification_sha256" "$current_publication_sha256"
 ```
+
+If private staging is interrupted, retry the same preview or submit the next qualified candidate. Before creating a carrier, the controller seals its original manifest and assigns an ownership label. A retry can reuse the same healthy carrier or remove an abandoned, still-unpublished carrier after proving its original identity and checking routing history, pending intents, and recovery holds. Protected fallback uses the same checks before replacing the serving graph. An unowned carrier requires cause-specific operator inspection. The controller preserves images and all published browser carriers under their existing retention rules.

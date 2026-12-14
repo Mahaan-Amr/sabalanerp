@@ -3,8 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
 import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
-import { BrowserRoutingStore } from './browser-routing-store.mjs';
-import { readArchivedErpEpochs } from './erp-edge-epochs.mjs';
 
 export async function readBrowserServingImages({repository, project, containers, journalRoots = []}) {
   const legacy = path.join(repository, '.deploy-state/online-publications');
@@ -33,14 +31,18 @@ export async function readBrowserServingImages({repository, project, containers,
       continue;
     }
     if (entries.some(name => name.startsWith('.prepared-'))) throw Error('STORAGE_BROWSER_PUBLICATION_PENDING');
+    const {BrowserRoutingStore} = await import('./browser-routing-store.mjs');
     const registry = await new BrowserRoutingStore({directory:root}).read();
     for (const build of registry.builds) images.add(build.image);
     for (const binding of registry.apiBindings ?? []) images.add(binding.image);
   }
-  for (const epoch of await readArchivedErpEpochs(repository, journalRoots)) {
-    if (Date.now() >= epoch.supportUntil) continue;
-    for (const build of epoch.builds) images.add(build.image);
-    for (const binding of epoch.publication.registry.apiBindings) images.add(binding.image);
+  if (fs.lstatSync(path.join(repository,'.deploy-state/erp-edge-history'),{throwIfNoEntry:false})) {
+    const {readArchivedErpEpochs} = await import('./erp-edge-epochs.mjs');
+    for (const epoch of await readArchivedErpEpochs(repository, journalRoots)) {
+      if (Date.now() >= epoch.supportUntil) continue;
+      for (const build of epoch.builds) images.add(build.image);
+      for (const binding of epoch.publication.registry.apiBindings) images.add(binding.image);
+    }
   }
   return [...images];
 }

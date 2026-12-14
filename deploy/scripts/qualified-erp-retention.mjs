@@ -117,7 +117,7 @@ function hasReceipt(file) {
 export function inspectQualifiedRetention({ repository, project, journalRoots, journals, documents, containers, images, protectedImages }) {
   const state = path.join(repository, '.deploy-state');
   safeDirectory(state);
-  const result = { eligible: [], held: [], managedImages: new Set() };
+  const result = { eligible: [], held: [], managedImages: new Set(), scannerFreeBoundary: false };
   const directories = fs.readdirSync(state).filter(name => bundleName.test(name));
   const operationActive = journalRoots.some(root => ['active-deployment-session.json', 'active-deployment.jsonl']
     .some(name => fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })))
@@ -165,6 +165,7 @@ export function inspectQualifiedRetention({ repository, project, journalRoots, j
     try { for (const role of roles) matchingImage(imageById.get(active.plan.images[role].image), active, role); }
     catch { activeHealthy = false; }
   }
+  result.scannerFreeBoundary = Boolean(activeHealthy && previous && !operationActive && !unboundSuccess);
   const provisional = new Set(known.filter(release => !previous || release.finished >= previous.finished)
     .flatMap(release => roles.map(role => release.plan.images[role].image)));
   for (const release of known) {

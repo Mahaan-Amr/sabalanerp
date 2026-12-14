@@ -120,6 +120,17 @@ async function observeArtifact(file, role, value, index) {
   return result;
 }
 
+export function debianBuildMirrorArgs(environment) {
+  const args = [];
+  for (const name of ['DEBIAN_MIRROR','DEBIAN_SECURITY_MIRROR']) {
+    const value = environment['SABALAN_BUILD_' + name];
+    if (value === undefined) continue;
+    assert.match(value, /^https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9._/-]+$/, 'QUALIFIED_BUILD_MIRROR_INVALID');
+    args.push('--build-arg',name + '=' + value);
+  }
+  return args;
+}
+
 async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile]) {
   assert.match(ref, /^refs\/(heads|tags)\/[a-zA-Z0-9_./-]+$/);
   assert.match(builder, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/);
@@ -150,7 +161,7 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
       '--build-arg', 'PERFORMANCE_SOURCE_COMMIT=' + value.commit,
       '--build-arg', 'PERFORMANCE_SOURCE_HASH=' + value.sourceHash,
     ];
-    if (role === 'backend') args.push('--build-arg', 'RECOVERY_POSTGRES_IMAGE=' + postgresRef,
+    if (role === 'backend') args.push(...debianBuildMirrorArgs(process.env), '--build-arg', 'RECOVERY_POSTGRES_IMAGE=' + postgresRef,
       '--build-arg', 'RECOVERY_POSTGRES_IMAGE_ID=' + postgresId);
     else args.push('--build-arg', 'SABALAN_BROWSER_BUILD_ID=' + value.browserId, '--build-arg', 'NEXT_PUBLIC_API_URL=/api');
     const build = spawn('docker', [...args, '-'], { cwd: root, stdio: ['pipe', 'inherit', 'inherit'] });

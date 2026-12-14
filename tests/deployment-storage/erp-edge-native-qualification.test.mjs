@@ -95,7 +95,8 @@ function rehearsal() {
       graph:api(greenBuild,contractURL+'/product-graph',{rows:['child']}),cancel:api(greenBuild,contractURL+'/cancel',null,'POST'),
       before,after,provider},
     blue:{readback:api(blueBuild,contractURL,contract),graph:api(blueBuild,contractURL+'/product-graph',{rows:['child']}),
-      notice:api(blueBuild,contractURL+'/cancellation-notice',notice),after,provider}},
+      notice:api(blueBuild,contractURL+'/cancellation-notice',notice),after,provider,
+      observedAt:'2026-12-14T10:01:05.000Z',completedAt:'2026-12-14T10:01:21.000Z'}},
   };
   return {decision,run,artifact};
 }

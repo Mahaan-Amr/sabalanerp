@@ -77,15 +77,23 @@ function archive(repository,operationsRoot,file,selectedImage,role){
 async function main(){
  assert.equal(process.platform,'linux');assert.equal(process.getuid(),0);
  if(process.argv[2]==='resume'){
-  assert.equal(process.argv.length,4);
+  assert.ok([4,6].includes(process.argv.length));
   const sessionFile=process.argv[3],session=JSON.parse(readPinnedContent(sessionFile)),directory=path.dirname(sessionFile);
   assert.match(session.deploymentId,/^[a-zA-Z0-9_-]{1,160}$/);
+  const expectedDeploymentId=process.argv[4];
+  const expectedPlanPin=process.argv[5];
+  assert.equal(Boolean(expectedDeploymentId),Boolean(expectedPlanPin));
+  if(expectedDeploymentId)assert.equal(session.deploymentId,expectedDeploymentId,'MAINTENANCE_RECOVERY_SESSION_CHANGED');
   const journalRaw=readPinnedContent(path.join(directory,'active-deployment.jsonl'));
   const first=validatePreservationJournal(journalRaw.toString('utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)));
   const recordFile=path.join(directory,'maintenance-images-'+session.deploymentId+'.json');
   const inherited=process.env.DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX?validateMaintenanceBinding(JSON.parse(Buffer.from(process.env.DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX,'hex'))):null;
   const record=fs.existsSync(recordFile)?readMaintenanceRecord(recordFile,session.maintenanceImages):null;
   const binding=validateMaintenanceResume(session,first,record,inherited);
+  if(expectedDeploymentId){
+   assert.equal(binding?.format,'sabalan-maintenance-image-binding/v2','MAINTENANCE_RECOVERY_BINDING_CHANGED');
+   assert.equal(binding.planSha256,expectedPlanPin,'MAINTENANCE_RECOVERY_PLAN_CHANGED');
+  }
   if(binding){
    const savedPlan=JSON.parse(Buffer.from(record.planRawBase64,'base64'));
    const current=source(process.cwd());assert.equal(current.head,savedPlan.applicationCommit);assert.equal(current.tree,savedPlan.applicationTree);assert.equal(current.status,'');assert.equal(current.inquiryStatus,'');assert.equal(current.inquiryHead,savedPlan.inquirySourceCommit);assert.equal(current.inquiryGitlink,savedPlan.inquirySourceCommit);

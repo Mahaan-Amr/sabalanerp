@@ -63,6 +63,8 @@
     "sync:opc-products:dry": "cd backend && npm run sync:opc-products:dry",
     "sync:opc-products:apply": "cd backend && npm run sync:opc-products:apply",
     "setup": "npm run docker:local:up",
+    "deploy:build": "node deploy/scripts/qualified-erp-artifacts.mjs build",
+    "deploy:update": "node deploy/scripts/qualified-erp-artifacts.mjs update",
     "prepare": "node scripts/setup-git-hooks.mjs",
     "setup:git-hooks": "node scripts/setup-git-hooks.mjs",
     "text:scan": "node scripts/text-corruption-inventory.mjs",

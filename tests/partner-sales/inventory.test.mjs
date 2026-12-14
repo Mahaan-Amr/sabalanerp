@@ -21,9 +21,8 @@ test('every discovered route and permission has an owner and explicit untested o
   const inventory = await buildInventory();
   assert.ok(inventory.routes.some((row) => row.route === '/dashboard/sales/contracts/create'));
   assert.equal(inventory.routes.find((row) => row.route === '/dashboard/purchasing')?.workspace, 'purchasing');
-  assert.ok(inventory.routes.some((row) => row.app === 'inquiry'));
-  assert.ok(inventory.routes.some((row) => row.route === '/admin/import/export/xlsx' && row.kind === 'http-handler'));
-  assert.ok(inventory.actions.some((row) => row.action === 'inquiry:admin/actions.ts#createUserAction'));
+  assert.ok(inventory.routes.every((row) => row.app === 'erp'));
+  assert.ok(inventory.routes.some((row) => row.route === '/dashboard/sales/partner-inquiries'));
   assert.ok(inventory.actions.some((row) => row.action === 'sales_contracts_create'));
   assert.equal(inventory.actions.find((row) => row.action === 'sales_contracts_create')?.workspace, 'sales');
   assert.equal(inventory.actions.find((row) => row.action === 'accounting_records_approve_void')?.workspace, 'accounting');

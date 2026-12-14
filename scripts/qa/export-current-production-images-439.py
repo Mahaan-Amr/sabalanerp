@@ -318,7 +318,7 @@ def public_inquiry_env_example(entry, expanded):
         '7559e1a51bd57102d70c79faddc066576518c8ef8f8db0f14a448cc1427a8bf2'
 
 
-def oci_proof(path, image, allow_config_identity=False):
+def oci_proof(path, image, allow_config_identity=False, measure_expanded=False):
     code = ("import {inspectPrivateDockerArchive} from './scripts/lib/private-docker-image-archive.mjs';"
             "console.log(JSON.stringify(inspectPrivateDockerArchive(process.argv[1],process.argv[2],"
             "{allowConfigIdentity:process.argv[3]==='config-or-index'})));")
@@ -341,6 +341,7 @@ def oci_proof(path, image, allow_config_identity=False):
                         for row in config.get('history', [])), 'EMBEDDED_HISTORY_KEY')
         require(len(manifest['layers']) == len(proof['rootfsDiffIds']), 'ROOTFS_LAYER_COUNT_MISMATCH')
         blocked_paths = []
+        expanded_bytes = 0
         for layer, expected in zip(manifest['layers'], proof['rootfsDiffIds']):
             raw = blob(layer['digest'])
             if layer['mediaType'].endswith('+gzip'):
@@ -350,6 +351,9 @@ def oci_proof(path, image, allow_config_identity=False):
             digest = hashlib.sha256()
             for chunk in iter(lambda: raw.read(1024 * 1024), b''):
                 digest.update(chunk)
+                if measure_expanded:
+                    expanded_bytes += len(chunk)
+                    require(expanded_bytes < 32 * 1024 ** 3, 'OCI_EXPANDED_SIZE_OUT_OF_RANGE')
             require('sha256:' + digest.hexdigest() == expected, 'ROOTFS_DIFF_ID_MISMATCH')
             raw = blob(layer['digest'])
             mode = 'r|gz' if layer['mediaType'].endswith('+gzip') else 'r|'
@@ -363,6 +367,8 @@ def oci_proof(path, image, allow_config_identity=False):
                             blocked_paths.append({'path': name, 'type': entry.type.decode('ascii', errors='replace'),
                                                   'target': entry.linkname if entry.issym() else None})
         require(not blocked_paths, 'EMBEDDED_SECRET_PATH:' + json.dumps(blocked_paths))
+    if measure_expanded:
+        proof['uncompressedBytes'] = expanded_bytes
     return proof
 
 

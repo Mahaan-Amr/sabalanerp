@@ -5,7 +5,12 @@ import { validateReleaseEnvironment } from './performance-deployment-environment
 export function releaseServices(backend) {
   const policy = backend?.Config?.Labels?.['io.sabalan.release.upload-policy'];
   if (policy !== undefined && policy !== 'no-malware-scan') throw new Error('Unknown upload policy in backend release identity.');
-  const services = ['backend', 'frontend', 'inquiry', 'nginx', 'postgres'];
+  const label = backend?.Config?.Labels?.['io.sabalan.release.application-topology'];
+  const topology = backend?.Config?.Env?.find(entry => entry.startsWith('DEPLOYMENT_APPLICATION_TOPOLOGY='))?.split('=')[1];
+  if (label !== undefined && label !== 'erp-only') throw new Error('Unknown application topology in backend release identity.');
+  if ((topology === 'erp-only') !== (label === 'erp-only')) throw new Error('Application topology does not match the backend image.');
+  if (label === 'erp-only' && policy !== 'no-malware-scan') throw new Error('Unknown ERP release upload policy.');
+  const services = ['backend', 'frontend', ...(label === 'erp-only' ? [] : ['inquiry']), 'nginx', 'postgres'];
   return policy === 'no-malware-scan' ? services : [...services, 'clamav'];
 }
 export function existingRelease(containers) {
@@ -26,11 +31,16 @@ export function existingRelease(containers) {
       const environment = Object.fromEntries(container.Config.Env.map(entry => {
         const split = entry.indexOf('='); return [entry.slice(0, split), entry.slice(split + 1)];
       }));
-      identity = validateReleaseEnvironment(Object.fromEntries(Object.entries(environment).filter(([key]) => key.startsWith('PERFORMANCE_RELEASE_') || key === 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH')));
-      if (Object.values(identity).some(value => !value)) throw new Error('Existing release identity is incomplete.');
+      identity = validateReleaseEnvironment(Object.fromEntries(Object.entries(environment).filter(([key]) =>
+        key.startsWith('PERFORMANCE_RELEASE_') || key === 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH' ||
+        key === 'DEPLOYMENT_APPLICATION_TOPOLOGY')));
+      if (Object.entries(identity).some(([key, value]) => !value &&
+        !(key === 'PERFORMANCE_RELEASE_INQUIRY_IMAGE' && identity.DEPLOYMENT_APPLICATION_TOPOLOGY === 'erp-only'))) {
+        throw new Error('Existing release identity is incomplete.');
+      }
     }
   }
-  for (const service of ['backend', 'frontend', 'inquiry']) {
+  for (const service of services.filter(service => ['backend', 'frontend', 'inquiry'].includes(service))) {
     if (identity[`PERFORMANCE_RELEASE_${service.toUpperCase()}_IMAGE`] !== images[service]) {
       throw new Error(`Existing ${service} image disagrees with recorded release identity.`);
     }
@@ -42,6 +52,7 @@ export function releaseExports(release) {
   const environment = {
     ...release.identity,
     DEPLOYMENT_TARGET_COMMIT: release.identity.PERFORMANCE_RELEASE_COMMIT,
+    ...(release.identity.DEPLOYMENT_APPLICATION_TOPOLOGY === 'erp-only' && { DEPLOYMENT_INQUIRY_IMAGE: '' }),
     ...Object.fromEntries(Object.entries(release.images).map(([service, image]) => [`DEPLOYMENT_${service.toUpperCase()}_IMAGE`, image])),
   };
   // Every value has been validated as a commit, digest or hash; no secrets or shell syntax.

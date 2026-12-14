@@ -48,7 +48,8 @@ export const validateProductionEnvironment = (environment: NodeJS.ProcessEnv = p
     "PERSONNEL_PERFORMANCE_EXPORT_ENCRYPTION_KEY_ID",
     "PERSONNEL_PERFORMANCE_EXPORT_ENCRYPTION_KEY_BASE64",
   ];
-  const missingVars = requiredVars.filter((key) => !environment[key]);
+  const missingVars = requiredVars.filter((key) => !environment[key] &&
+    !(environment.DEPLOYMENT_APPLICATION_TOPOLOGY === 'erp-only' && key.endsWith('_INQUIRY_IMAGE')));
   const hiringTemplateId =
     environment.SMS_IR_HIRING_INVITATION_TEMPLATE_ID || "";
   const hasInvalidHiringTemplate =

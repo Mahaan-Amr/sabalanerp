@@ -3,15 +3,53 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { measureDeploymentCapacity } from '../../scripts/deployment-capacity.mjs';
+import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources } from '../../scripts/deployment-capacity.mjs';
 
-test('preflight budgets checkpoint, restore staging, image working space and headroom', async () => {
+test('storage reserves use the peak of overlapping phases on each filesystem', async () => {
+  const GiB = 1024 ** 3;
+  const requirements = deploymentCapacityRequirements({
+    sourceBytes: 4 * GiB,
+    postgresBytes: 3 * GiB,
+    recoveryRoot: '/recovery',
+    postgresRoot: '/postgres',
+    dockerRoot: '/docker',
+    imageRoot: '/image-store',
+    transfer: { directory: '/staging', archiveBytes: 2 * GiB, installArchiveBytes: 2 * GiB, uncompressedBytes: 5 * GiB },
+  });
+  assert.equal(requirements.remoteBytes, 5186173011);
+  const filesystem = new Map([
+    ['/staging', 'release'], ['/docker', 'release'], ['/image-store', 'release'],
+    ['/recovery', 'checkpoint'], ['/postgres', 'checkpoint'],
+  ]);
+  const peaks = new Map([...new Set(filesystem.values())].map(mount => [mount, requirements.local.filter(entry => filesystem.get(entry.root) === mount)]));
+  const phaseTotal = (mount, phase) => peaks.get(mount).filter(entry => entry.phase === phase)
+    .reduce((sum, entry) => sum + entry.bytes, 0);
+  assert.equal(phaseTotal('release', 'install'), 11 * GiB);
+  assert.equal(phaseTotal('release', 'capture'), 9 * GiB);
+  assert.equal(phaseTotal('checkpoint', 'capture'), 14817637173);
+  assert.equal(phaseTotal('checkpoint', 'rollback'), 15247133902);
+});
+
+test('live capacity groups same-device paths and reports the phase with the largest combined allocation', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sabalan-capacity-'));
   try {
-    await fs.writeFile(path.join(root, 'source'), Buffer.alloc(1000));
-    const result = await measureDeploymentCapacity([root], 2000);
-    assert.equal(result.sourceBytes, 1000);
-    assert.equal(result.localBytes, 1073746224);
-    assert.equal(result.remoteBytes, 1208);
+    const postgres = await fs.mkdtemp(path.join(root, 'pg-'));
+    const files = await fs.mkdtemp(path.join(root, 'data-'));
+    await fs.writeFile(path.join(postgres, 'pg_control'), Buffer.alloc(1000));
+    await fs.writeFile(path.join(files, 'attachment'), Buffer.alloc(5000));
+    const measured = await measureDeploymentSources(postgres, [files, files]);
+    assert.ok(measured.postgresBytes >= 4096);
+    assert.ok(measured.sourceBytes - measured.postgresBytes >= 5000);
+    const future = path.join(root, 'stage-next');
+    const veryLarge = 10 ** 15;
+    const capacity = await filesystemCapacities([
+      { phase: 'install', root, purpose: 'archive', bytes: veryLarge },
+      { phase: 'install', root: future, purpose: 'layers', bytes: 7000 },
+      { phase: 'capture', root, purpose: 'checkpoint', bytes: veryLarge + 3000 },
+    ], { reserveBytes: 500 });
+    assert.equal(capacity.length, 1);
+    assert.equal(capacity[0].phase, 'install');
+    assert.equal(capacity[0].requiredBytes, 1000000000007500);
+    assert.equal(capacity[0].shortfallBytes, capacity[0].requiredBytes - capacity[0].availableBytes);
   } finally { await fs.rm(root, { force: true, recursive: true }); }
 });

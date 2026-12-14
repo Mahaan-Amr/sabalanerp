@@ -768,8 +768,40 @@ function currentCatalogScope(files: CurrentFile[], through: number) {
     partnerReadinessProjection: applied.some(file => file.name === partnerReadinessProjectionName) };
 }
 
-type CatalogReceipt = { format: string; catalogSha256: string; catalogDatabase?: CatalogDatabaseIdentity };
+type ReceiptOwner = Pick<Owner, 'deploymentId' | 'releaseId'>;
+type CatalogReceipt = ReceiptOwner & { catalogSha256: string } & (
+  { format: typeof LEGACY_CATALOG_RECEIPT; catalogDatabase?: undefined } |
+  { format: typeof LOGICAL_CATALOG_RECEIPT; catalogDatabase: CatalogDatabaseIdentity }
+);
+type CatalogReceiptRow = { checksum: string; finished: boolean | Date | null; logs: string | null };
 type LatestCatalogReceipt = { migrationName: string; logs: string; receipt: CatalogReceipt; index: number; files: CurrentFile[] };
+
+function hasReceiptOwner(value: Partial<ReceiptOwner> | null | undefined): value is ReceiptOwner {
+  return typeof value?.deploymentId === 'string' && value.deploymentId.length > 0
+    && typeof value.releaseId === 'string' && value.releaseId.length > 0;
+}
+
+export function parseProtectedCurrentReleaseReceipt(row: CatalogReceiptRow | undefined, files: CurrentFile[], index: number) {
+  const file = files[index];
+  if (!file || !row?.finished || row.checksum !== file.sha256 || !row.logs) {
+    failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  }
+  const logs = row.logs;
+  let receipt: any;
+  try { receipt = JSON.parse(logs); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
+  if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format)
+    || receipt.sqlSha256 !== file.sha256 || receipt.order !== index || receipt.releaseSetSha256 !== releaseSetSha256(files, index)
+    || typeof receipt.catalogSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.catalogSha256)
+    || (receipt.format === LOGICAL_CATALOG_RECEIPT && !isCatalogDatabaseIdentity(receipt.catalogDatabase))
+    || (file.name === sepidarInvoiceName && (typeof receipt.sepidarSeedSha256 !== 'string'
+      || !/^[a-f0-9]{64}$/.test(receipt.sepidarSeedSha256)))
+    || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
+      || !/^\d+:\d+$/.test(receipt.pickupDispatchRows)))
+    || (file.name === personalPickupDispatchName && (typeof receipt.personalPickupDispatchRows !== 'string'
+      || !/^\d+:\d+$/.test(receipt.personalPickupDispatchRows)))
+    || !hasReceiptOwner(receipt)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  return { logs, receipt: receipt as CatalogReceipt & Partial<RetryProof> };
+}
 
 async function catalogDatabaseIdentity(tx: Prisma.TransactionClient) {
   const rows = await tx.$queryRaw<CatalogDatabaseIdentity[]>`SELECT current_database() AS name,
@@ -780,7 +812,7 @@ async function catalogDatabaseIdentity(tx: Prisma.TransactionClient) {
 }
 
 async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promise<LatestCatalogReceipt | undefined> {
-  const rows = await tx.$queryRaw<Array<{ migrationName: string; checksum: string; finished: boolean; logs: string | null }>>(Prisma.sql`
+  const rows = await tx.$queryRaw<Array<CatalogReceiptRow & { migrationName: string }>>(Prisma.sql`
     SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL
       AND migration_name IN (${Prisma.join(protectedCurrentReleaseNames)})`);
@@ -793,18 +825,8 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
   if (readback.size !== rows.length || !files[index]) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
   let latest: LatestCatalogReceipt | undefined;
   for (const [position, file] of files.slice(0, rows.length).entries()) {
-    const row = readback.get(file.name);
-    if (!row?.finished || row.checksum !== file.sha256 || !row.logs) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-    let receipt: any;
-    try { receipt = JSON.parse(row.logs); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
-    if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format)
-      || receipt.sqlSha256 !== file.sha256 || receipt.order !== position
-      || receipt.releaseSetSha256 !== releaseSetSha256(files, position)
-      || typeof receipt.deploymentId !== 'string' || !receipt.deploymentId
-      || typeof receipt.releaseId !== 'string' || !receipt.releaseId
-      || (receipt.format === LOGICAL_CATALOG_RECEIPT && !isCatalogDatabaseIdentity(receipt.catalogDatabase))
-      || !/^[a-f0-9]{64}$/.test(receipt.catalogSha256)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-    if (position === index) latest = { migrationName: file.name, logs: row.logs, receipt, index, files };
+    const parsed = parseProtectedCurrentReleaseReceipt(readback.get(file.name), files, position);
+    if (position === index) latest = { migrationName: file.name, ...parsed, index, files };
   }
   return latest;
 }
@@ -1153,9 +1175,9 @@ async function sequenceProof(tx: Prisma.TransactionClient, after: boolean) {
 
 type RetryProof = { quantityProofSha256: string | null; dutyRows: string | null; sequenceProofSha256: string | null;
   pickupDispatchRows?: string; personalPickupDispatchRows?: string; sepidarSeedSha256?: string };
-export function assertProtectedCurrentReleaseRetryEvidence(receipt: any, owner: Owner | null, observed: RetryProof) {
-  if (typeof receipt?.deploymentId !== 'string' || !receipt.deploymentId
-    || typeof receipt.releaseId !== 'string' || !receipt.releaseId) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+export function assertProtectedCurrentReleaseRetryEvidence(receipt: Partial<ReceiptOwner & RetryProof> | null | undefined,
+  owner: Owner | null, observed: RetryProof) {
+  if (!hasReceiptOwner(receipt)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
   if (!owner || receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId) return;
   for (const key of ['quantityProofSha256', 'dutyRows', 'sequenceProofSha256', 'pickupDispatchRows', 'personalPickupDispatchRows', 'sepidarSeedSha256'] as const) {
     if (receipt[key] !== observed[key]) failure('PROTECTED_CURRENT_RELEASE_RETRY_DATA_DRIFT');
@@ -1173,23 +1195,12 @@ function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<strin
 }
 
 async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number, owner: Owner | null) {
-  for (const file of files.slice(0, completed)) {
-    const history = await tx.$queryRaw<Array<{ checksum: string; finished: Date | null; logs: string | null }>>`
+  for (const [index, file] of files.slice(0, completed).entries()) {
+    const history = await tx.$queryRaw<CatalogReceiptRow[]>`
       SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
       WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
-    if (history.length !== 1 || !history[0].finished || history[0].checksum !== file.sha256 || !history[0].logs) {
-      failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-    }
-    let receipt: any; try { receipt = JSON.parse(history[0].logs!); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
-    if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format) || receipt.sqlSha256 !== file.sha256
-      || receipt.order !== files.indexOf(file) || receipt.releaseSetSha256 !== releaseSetSha256(files, files.indexOf(file))
-      || (file.name === sepidarInvoiceName && !/^[0-9a-f]{64}$/.test(receipt.sepidarSeedSha256 ?? ''))
-      || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
-        || !/^\d+:\d+$/.test(receipt.pickupDispatchRows)))
-      || (file.name === personalPickupDispatchName && (typeof receipt.personalPickupDispatchRows !== 'string'
-        || !/^\d+:\d+$/.test(receipt.personalPickupDispatchRows)))) {
-      failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-    }
+    if (history.length !== 1) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    const { logs, receipt } = parseProtectedCurrentReleaseReceipt(history[0], files, index);
     const sameOperation = owner !== null && receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
     const observed: RetryProof = {
       ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
@@ -1205,8 +1216,7 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
       observed.personalPickupDispatchRows = await pickupDispatchRows(tx);
     }
     assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
-    if (file === files[completed - 1]) await verifyCatalogReceipt(tx, currentCatalogScope(files, completed - 1),
-      receipt, file.name, history[0].logs!);
+    if (index === completed - 1) await verifyCatalogReceipt(tx, currentCatalogScope(files, index), receipt, file.name, logs);
   }
 }
 

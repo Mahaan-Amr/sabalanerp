@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { Prisma } from '@prisma/client';
-import { compileProtectedBridgeMigration, compileProtectedCurrentRelease,
+import { compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
   assertProtectedCurrentReleaseRetryEvidence, protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
 
 test('same-operation retry rejects changed quantity, duty, waybill, or pickup evidence', () => {
@@ -22,6 +22,25 @@ test('same-operation retry rejects changed quantity, duty, waybill, or pickup ev
     /HISTORY_UNPROVEN/);
   assert.doesNotThrow(() => assertProtectedCurrentReleaseRetryEvidence(receipt,
     { ...owner, deploymentId: 'later-operation' }, observed));
+});
+
+test('the protected plan covers the repository migration delta from the December 8 release', () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
+  const applied = new Set([...files.keys()].filter(name => name < '20261209'));
+  const { pending, release } = planProtectedCurrentRelease(files, applied);
+  const migration = '20261214090000_performance_erp_release_identity';
+  assert.equal(pending.at(-1), migration);
+  assert.equal(release.at(-1)?.name, migration);
+  assert.deepEqual(release.at(-1)?.tables, ['performance_promotion_evidence']);
+  assert.deepEqual(release.at(-1)?.functions, []);
+  assert.equal(createHash('sha256').update(release.slice(0, 104).map(row => row.sha256).join('\n')).digest('hex'),
+    'de7f1bf981e8c7caa2ec041ba1440645c2cf4e60ffb74cd055510e1c7c0c72c1');
+
+  files.set('20991231000000_unreviewed_migration', Buffer.from('SELECT 1;'));
+  assert.throws(() => planProtectedCurrentRelease(files, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
 });
 
 test('the complete current release is admitted only with its reviewed ordered SQL bytes', () => {
@@ -131,6 +150,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261213107000_crm_follow_up_reviews',
     '20261213108000_crm_first_sale_profile',
     '20261213109000_dispatch_and_team_goal_runtime_permissions',
+    '20261214090000_performance_erp_release_identity',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
@@ -138,7 +158,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
   assert.deepEqual(release.slice(54).map(row => row.statements.length),
-    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1]);
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1]);
   assert.deepEqual(release[91].tables, [
     'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
   ]);

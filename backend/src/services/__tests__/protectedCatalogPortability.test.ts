@@ -4,6 +4,7 @@ import {
   type CatalogProjection, catalogHash, legacyRestoredCatalogHash, logicalCatalogHash, physicalColumnMap,
   parseProtectedCatalogRestore,
 } from '../protectedCatalogPortability';
+import { verifiedDormantPrincipals } from '../protectedDatabaseRoleRecovery';
 
 function sourceProjection(): CatalogProjection {
   return {
@@ -72,4 +73,21 @@ test('restore evidence binds a real database replacement and the original deploy
     { ...certificate.database, systemIdentifier: '999' }]) {
     assert.throws(() => parseProtectedCatalogRestore({ ...certificate, database }), /invalid/i);
   }
+});
+
+test('a proved early managed prefix can predate canonical roles, while promised roles and exact SQL remain mandatory', () => {
+  const early = { name: '20261021120000_attendance_effective_rest_windows',
+    checksum: '5f01ad2761a2464e85ad1f4827e7613dda22db8a8f3d9112492aea4914fb4700', finished: true };
+  const firstRole = { name: '20261116133000_customer_allocation_controller_transition',
+    checksum: '8f8389793094eb9ea72abb292a419e0ac547412c44559c6a2c03e00b06bc5cdc', finished: true };
+  const controller = { name: 'sabalan_allocation_controller', login: false };
+  assert.deepEqual([...verifiedDormantPrincipals([], [early], false)], []);
+  assert.deepEqual([...verifiedDormantPrincipals([controller], [early, firstRole], false)], [controller.name]);
+  assert.throws(() => verifiedDormantPrincipals([], [], false), /requires a missing dormant role/);
+  assert.throws(() => verifiedDormantPrincipals([], [early, firstRole], false), /requires a missing dormant role/);
+  assert.throws(() => verifiedDormantPrincipals([], [early], true), /requires a missing dormant role/);
+  assert.throws(() => verifiedDormantPrincipals([controller], [early, { ...firstRole, checksum: '0'.repeat(64) }], false),
+    /migration history requires inspection/);
+  assert.throws(() => verifiedDormantPrincipals([{ ...controller, login: true }], [early, firstRole], false), /passwordless canonical/);
+  assert.throws(() => verifiedDormantPrincipals([{ name: 'foreign_role', login: false }], [early], false), /passwordless canonical/);
 });

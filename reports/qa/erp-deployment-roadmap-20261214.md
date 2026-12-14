@@ -59,6 +59,19 @@ The failed preview left a healthy private frontend that had never served traffic
 
 Commit `022d17533411c1941102df1bb19d73612a8d9e8f` records ownership before creating a preview carrier so the controller can recover an interrupted attempt on retry or protected fallback. The prior fixture's manual teardown predates this protocol. In the new frozen source, 128 Linux tests passed across the deployment-storage and preview suites. The opt-in database witness was skipped in that invocation. All ten Python archive and dispatch tests passed. The two Linux suite receipts have SHA-256 `1f7e5a64f96b6ffb3646a5f1868226766f2db3745a3b4c22d144d31cab1db430` and `c058c03538345414c7e6b51271091efd1f33eec2cdd440672814649a30a739d9`. Separate tests exercised both copied backup-host packs through their forecast and plan entry points under a real Linux lock with an empty Docker census.
 
+### Corrected Blue build and QA host capacity
+
+The external build of `022d17533411c1941102df1bb19d73612a8d9e8f` completed after moving the build worker to a native C-backed WSL VHD. The first worker had a corrupt compressed PostgreSQL layer. The replacement verified all 11 pinned PostgreSQL layers and exercised the recovery binary before building. The release manifest SHA-256 is `801d1e8e09a17e1c0e4accf84ad86ee86a7573254c9bea0e6948ebccaae6c202`. Independent Linux readback verified all 61 compressed layers and their uncompressed identities. Windows readback verified the lengths and SHA-256 of both archives.
+
+| Archive | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Backend | 628,981,760 | `5ffbb2ba8c9f15bc9c1f3d7928303eb4116b1e0d0b95586d12994621edc90631` |
+| Frontend | 272,302,080 | `cd820201048d9b8e123bd268d1c00d5d7bbe3a66543c2a3a8748f0b5462be76d` |
+
+The two archives occupy 901,283,840 bytes on C. The native QA Engine had five of the backend's 48 layers and four of the frontend's 13 layers with their exact committed parents. Installing the pair on D was estimated to add 772,936,699 bytes of compressed data and 2,350,978,560 bytes of unpacked layers. Including a filesystem allocation allowance and temporary ingest space raised the model to 3,720,987,739 bytes before checkpoint or VHD overhead. Windows reported 2,578,698,240 bytes free on D, leaving 431,214,592 bytes above the 2 GiB floor. The operator held the QA transfer before it wrote either archive. These figures describe the Windows-hosted rehearsal. Production requires its own live two-host measurement.
+
+The Linux and Windows readback receipt digests are `e4fb6c4009f2b2c6d0b1ee6d26ccd8f52b986dc36861d7cd95d0237a6c5027d1` and `6e0e370d6802c76c47d975a3b2664cadbbe032b4b1970c5feece0bbbb9b06c3a`. The two-role physical capacity model digest is `86df3224a97ad48e4b65051129963cc6f8db19e21e72f4aaf98ffb494d3a1bd9`.
+
 ## Earlier probe incident
 
 During an earlier QA probe, argument splitting across Windows and Linux caused unintended external DNS lookups and credential-free GET requests. The observed responses were redirects. The requests carried no cookies, credentials or body. The recorded evidence does not establish ownership of every destination. The sessions were stopped and subsequent business probes used fixed Linux arguments and loopback TLS. The redacted incident receipt SHA-256 is `c254ac40d4bab9abd2e0f50d1d993f0cd87880731a771ce652b46970880a9bbe`.

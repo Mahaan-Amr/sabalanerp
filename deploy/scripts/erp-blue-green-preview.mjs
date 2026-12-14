@@ -11,6 +11,7 @@ import {verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
+import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
 
 const project = 'sabalanerp';
@@ -68,10 +69,12 @@ function ensureNoRecovery(repository, envFile) {
   assert.ok(fs.lstatSync(envFile).uid === 0 && !(fs.lstatSync(envFile).mode & 0o022), 'ERP_PREVIEW_PROTECTED_ENV_REQUIRED');
   const reports = [...bytes.toString().matchAll(/^DEPLOYMENT_REPORT_DIR_HOST=([a-zA-Z0-9._/-]+)\r?$/gm)];
   assert.equal(reports.length, 1, 'ERP_PREVIEW_REPORT_DIRECTORY_REQUIRED');
-  for (const file of [path.resolve(repository, reports[0][1], 'active-deployment-session.json'),
+  const sessionFile = path.resolve(repository, reports[0][1], 'active-deployment-session.json');
+  for (const file of [sessionFile,
     path.join(repository, '.deploy-state/system-recovery-backup-active.json')]) {
     assert.equal(fs.lstatSync(file, {throwIfNoEntry:false}), undefined, 'ERP_PREVIEW_PROTECTED_OPERATION_ACTIVE');
   }
+  return sessionFile;
 }
 
 function stageCompose(repository, docker, network, image, slotService) {
@@ -151,7 +154,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 
   return withHostReleaseLock(repository, async assertLock => {
     verifyProtectedErpTarget(repository, envFile);
-    ensureNoRecovery(repository, envFile);
+    const sessionFile = ensureNoRecovery(repository, envFile);
     const info = parse(['info','--format','{{json .}}']);
     assert.equal(info.OSType, 'linux');
     assert.doesNotMatch(info.OperatingSystem, /Docker Desktop/i, 'ERP_PREVIEW_NATIVE_ENGINE_REQUIRED');
@@ -183,8 +186,10 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       return active;
     }
 
-    const current = inspectProject();
-    const publication = current['erp-release-edge'] ? await new BrowserRoutingStore({
+    let current = inspectProject();
+    const detached = Boolean(fs.lstatSync(path.join(repository, '.deploy-state/erp-blue-green/protected-detach.json'), {throwIfNoEntry:false}));
+    if (detached) assert.equal(mode, 'prepare', 'ERP_PREVIEW_DETACHED_EPOCH_REQUIRES_PREPARE');
+    const publication = !detached && current['erp-release-edge'] ? await new BrowserRoutingStore({
       directory:path.join(repository,'.deploy-state/erp-blue-green/publications'),
     }).readPublication() : null;
     const serving = publication?.registry.builds.find(build=>build.id===publication.registry.current.erp);
@@ -221,7 +226,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       frontend:preservedIdentities[servingService],nginx:preservedIdentities.nginx};
     const ready = () => {
       const rendered = docker(['exec', current.nginx.Id, 'nginx','-T']);
-      if (current['erp-release-edge']) {
+      if (publication) {
         assert.match(rendered, /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/, 'ERP_PREVIEW_ADOPTED_INGRESS_REQUIRED');
         assert.doesNotMatch(rendered, /proxy_pass\s+http:\/\/(?:frontend(?:-green|-staging)?|backend)(?=[:/;])/, 'ERP_PREVIEW_ALTERNATE_INGRESS_PRESENT');
       } else {
@@ -234,6 +239,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.deepEqual(result, {ready:true,runtimeRole:'standalone'}, 'ERP_PREVIEW_BACKEND_READY_UNPROVEN');
     };
     ready();
+    if (detached) {
+      await archiveDetachedErpEpoch(repository, sessionFile, {assertLock});
+      current = inspectProject();
+      assert.equal(inspectNetwork(current).Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+      for (const role of preserved) assert.deepEqual(inspectIncarnation(current[role]), preservedIdentities[role],
+        'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
+    }
     const before = capacity(docker, info.DockerRootDir, current.postgres.Id, Boolean(current[slotService]));
     const observe = id => JSON.parse(docker(['exec','-i',id,'node','-'],observeCode));
     const blue = observe(running.Id);

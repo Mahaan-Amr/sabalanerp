@@ -55,6 +55,12 @@ An interrupted prepared intent keeps its original evidence and leaves the previo
 
 Unqualified changes and compatible updates without an eligible slot or enough capacity use the ordinary protected image-selection path. Once the common edge has been adopted, a fallback waits for any retired-build support promises to end and verifies the edge journals after the backend drain. Direct ingress can resume after the full protected release passes its own gates. A protected rollback restores the retained common ingress and reads its original durable head before reopening.
 
+## Re-enrollment after protected fallback
+
+Start qualification again from the exact backend and Blue frontend of the completed protected fallback. On the rehearsal host, `prepare` verifies that the original fallback journal reached terminal success, the corresponding Nginx instance serves directly, and the previous edge journals have no unresolved operations. Under the deployment lock it removes the proven private carriers and archives the entire old routing directory in `.deploy-state/erp-edge-history/<terminal-journal-sha256>` before staging the next candidate. If the protected host has retained the detached epoch, the same verification and archive run when the operator starts qualified adoption.
+
+Use the existing adoption command with the new `bootstrap.json` and the protected image plan for the new baseline. Adoption publishes a new generation 1 under the ordinary maintenance gates. Enroll the new candidate's qualification only after that adoption completes. The next eligible frontend can then publish online. Storage preflight keeps the previous epoch's browser image dependencies for 24 hours after authenticated fallback completion and continues to apply ordinary checkpoint, rollback, incident and container-reference holds. Neither re-enrollment nor private carrier retirement removes image tags or recovery points.
+
 ## Slot rotation
 
 The edge uses a third private frontend slot when the qualified candidate needs it. The current build and its rollback predecessor retain their runtimes through candidate startup. Other retired builds keep their original support deadlines. If all three slots still have protected owners, the next frontend-only update waits. The same qualification and update commands apply when a slot is available.

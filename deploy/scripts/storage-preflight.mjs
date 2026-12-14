@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
 import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
 import { BrowserRoutingStore } from './browser-routing-store.mjs';
+import { readArchivedErpEpochs } from './erp-edge-epochs.mjs';
 
-export async function readBrowserServingImages({repository, project, containers}) {
+export async function readBrowserServingImages({repository, project, containers, journalRoots = []}) {
   const legacy = path.join(repository, '.deploy-state/online-publications');
   const erpDirectory = path.join(repository, '.deploy-state/erp-blue-green');
   const erp = path.join(erpDirectory, 'publications');
@@ -35,6 +36,11 @@ export async function readBrowserServingImages({repository, project, containers}
     const registry = await new BrowserRoutingStore({directory:root}).read();
     for (const build of registry.builds) images.add(build.image);
     for (const binding of registry.apiBindings ?? []) images.add(binding.image);
+  }
+  for (const epoch of await readArchivedErpEpochs(repository, journalRoots)) {
+    if (Date.now() >= epoch.supportUntil) continue;
+    for (const build of epoch.builds) images.add(build.image);
+    for (const binding of epoch.publication.registry.apiBindings) images.add(binding.image);
   }
   return [...images];
 }
@@ -72,7 +78,7 @@ export async function storagePreflight(args) {
   if (!Number.isSafeInteger(requiredBytes) || requiredBytes < 0) throw new Error('STORAGE_CAPACITY_INVALID');
   const readBrowserImages = async containers => {
     if (!values.has('--repository-root')) return [];
-    return readBrowserServingImages({repository:one('--repository-root'),project,containers});
+    return readBrowserServingImages({repository:one('--repository-root'),project,containers,journalRoots:values.get('--journal-root')});
   };
   let qualifiedRepository;
   if (values.has('--qualified-retention')) {

@@ -6,6 +6,8 @@ import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import {assertProtectedLock,publishProtectedErpRouting} from './erp-protected-routing-owner.mjs';
+import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
+import {protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const operationsRoot = path.resolve(here,'../..');
@@ -68,7 +70,12 @@ async function main() {
     return entries[0][1];
   };
   const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha,repository,operation:'bootstrap'});
-  if (mode === 'verify') return;
+  if (mode === 'verify') {
+    verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
+    const sessionFile = path.resolve(repository,value('DEPLOYMENT_REPORT_DIR_HOST'),'active-deployment-session.json');
+    await archiveDetachedErpEpoch(repository,sessionFile);
+    return;
+  }
   const domain = value('DOMAIN');
   const [backend,blue] = [nativeImage(backendId),nativeImage(frontendId)];
   assert.ok(backend.State.Health?.Status === 'healthy' && blue.State.Health?.Status === 'healthy');

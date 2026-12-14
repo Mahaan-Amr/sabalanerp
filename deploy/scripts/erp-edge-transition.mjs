@@ -21,7 +21,8 @@ function save(file, value) {
 }
 
 const docker = args => execFileSync('docker', ['--host', 'unix:///var/run/docker.sock', ...args],
-  { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'] });
+  { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } });
 
 export function nativeIngress() {
   const id = docker(['ps', '-q', '--no-trunc', '--filter', 'label=com.docker.compose.project=sabalanerp',
@@ -31,7 +32,10 @@ export function nativeIngress() {
   assert.equal(container.Id, id);
   assert.equal(container.Config.Labels['com.docker.compose.project'], 'sabalanerp');
   assert.equal(container.Config.Labels['com.docker.compose.service'], 'nginx');
-  assert.ok(container.State.Running);
+  assert.equal(container.Config.Labels['com.docker.compose.oneoff'], 'False');
+  assert.ok(container.State.Running && container.State.Pid > 1
+    && fs.readFileSync('/proc/' + container.State.Pid + '/cgroup', 'utf8').includes(id),
+    'ERP_EDGE_PROTECTED_INGRESS_INCARNATION_UNPROVEN');
   const exec = args => docker(['exec', id, ...args]);
   const rendered = exec(['nginx', '-T']);
   const edge = /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/.test(rendered);
@@ -70,7 +74,7 @@ export function completion(sessionFile, transition) {
   assert.equal(terminal.event, 'deployment-finished');
   assert.ok(terminal.phase === 'COMPLETED' || terminal.phase === 'COMPLETED_WITH_NOTIFICATION_FAILURE'
     && terminal.details?.originalResult === 'COMPLETED', 'ERP_EDGE_PROTECTED_COMPLETION_UNPROVEN');
-  return terminal.hash;
+  return terminal;
 }
 
 function retireAbandonedEdge(root) {
@@ -173,7 +177,7 @@ export async function transitionIngress(mode, repository, sessionFile, observeIn
   assert.equal(ingress.route, after);
   assert.equal(receipt.nginxId, ingress.id);
   assert.equal(receipt.publicationSha256, (await store.readPublication()).publicationSha256);
-  const journalSha256 = completion(sessionFile, transition);
+  const { hash: journalSha256 } = completion(sessionFile, transition);
   const proof = { deploymentId: transition.deploymentId, publicationSha256: receipt.publicationSha256, journalSha256 };
   if (adopting) {
     const candidate = read(path.join(root, 'adoption-candidate-' + transition.deploymentId + '.json'));

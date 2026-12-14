@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readPinnedContent, validateInstalledApplicationGraph } from './prebuilt-release-plan.mjs';
 import { manifestFrom, verifyArchiveBytes, syncDirectory, installPrivate, sha } from './qualified-erp-artifacts.mjs';
-import { BrowserRoutingStore } from './browser-routing-store.mjs';
+import { readErpFrontendHistory } from './erp-edge-epochs.mjs';
 import { maintenanceImageBinding, readMaintenanceRecord } from '../../backend/scripts/maintenance-image-binding.mjs';
 
 const roles = ['backend', 'frontend'];
@@ -136,7 +136,7 @@ function onlineBundle(directory, pin, history, managedImages) {
   assert.ok(retirement, 'online-browser-still-enrolled');
   assert.equal(retirement.build.image, image);
   assert.equal(retirement.build.slotId, promotion.build.slotId);
-  assert.ok(Date.parse(retirement.build.supportUntil) <= Date.now());
+  assert.ok(Date.parse(retirement.build.supportUntil) <= Date.now(), 'online-browser-still-enrolled');
   return { directory, pin, manifest, online: true, publicationSha256: promotion.publicationSha256,
     retirementSha256: retirement.publicationSha256, plan: { imageStore: intent.imageStore,
       images: { frontend: { image, archiveGraph, browser, archiveFile: path.join(directory, 'frontend.tar') } } } };
@@ -184,13 +184,7 @@ export async function inspectQualifiedRetention({ repository, project, journalRo
   if (!directories.length) return result;
   const known = [];
   const online = [];
-  const edgeRoot = path.join(state, 'erp-blue-green');
-  const routing = path.join(edgeRoot, 'publications');
-  let history;
-  if (hasReceipt(path.join(edgeRoot, 'adopted.json')) && fs.readdirSync(routing).length
-    && !fs.readdirSync(routing).some(name => name.startsWith('.prepared-'))) {
-    history = await new BrowserRoutingStore({directory: routing}).readErpFrontendHistory();
-  }
+  const history = await readErpFrontendHistory(repository, journalRoots);
   for (const name of directories) {
     const pin = bundleName.exec(name)[1];
     const directory = path.join(state, name);

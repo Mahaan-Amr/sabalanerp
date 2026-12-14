@@ -28,6 +28,7 @@ try {
   const review = JSON.parse(reviewBytes.toString('utf8'));
   const source = report.identity;
   const releaseMatches = identity.commit === source?.commit && identity.sourceHash === source?.sourceHash
+    && identity.applicationTopology === source?.applicationTopology
     && canonical(identity.images) === canonical(source?.images)
     && identity.schemaHash === source?.appliedMigrationHash
     && identity.policyHash === source?.policyMetadataHash

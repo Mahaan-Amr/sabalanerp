@@ -9,7 +9,8 @@ export type PerformanceRuntimeReleaseIdentity = {
   schemaHash: string;
   policyHash: string;
   infrastructureHash: string;
-  images: { backend: string; frontend: string; inquiry: string };
+  applicationTopology?: 'erp-only';
+  images: { backend: string; frontend: string; inquiry?: string };
 };
 export type PerformancePromotionEvidenceReport = {
   schemaVersion: 1;
@@ -70,7 +71,10 @@ export const performancePromotionAttestationMessage = (
 const validRelease = (release: PerformanceRuntimeReleaseIdentity) => Boolean(release)
   && /^[a-f0-9]{40}$/.test(release.commit)
   && digest(release.sourceHash) && digest(release.schemaHash) && digest(release.policyHash) && digest(release.infrastructureHash)
-  && imageDigest(release.images?.backend) && imageDigest(release.images?.frontend) && imageDigest(release.images?.inquiry);
+  && imageDigest(release.images?.backend) && imageDigest(release.images?.frontend)
+  && (release.applicationTopology === 'erp-only'
+    ? !Object.prototype.hasOwnProperty.call(release.images, 'inquiry')
+    : release.applicationTopology === undefined && imageDigest(release.images?.inquiry));
 
 export const verifyPerformancePromotionEvidence = (report: PerformancePromotionEvidenceReport, expected: {
   now: Date;
@@ -133,26 +137,35 @@ export const performancePromotionAttestationKeyFromEnvironment = (environment: N
 };
 
 export const performanceRuntimeReleaseIdentityFromEnvironment = (environment: NodeJS.ProcessEnv = process.env): PerformanceRuntimeReleaseIdentity => {
-  const release = {
+  const topology = environment.DEPLOYMENT_APPLICATION_TOPOLOGY;
+  const erpOnly = topology === 'erp-only';
+  if (topology && !erpOnly && topology !== 'legacy-inquiry') {
+    throw evidenceError('PERFORMANCE_RELEASE_IDENTITY_UNAVAILABLE');
+  }
+  const recordedInquiry = environment.PERFORMANCE_RELEASE_INQUIRY_IMAGE?.trim() ?? '';
+  const deployedInquiry = environment.DEPLOYMENT_INQUIRY_IMAGE?.trim() ?? '';
+  if (erpOnly && (recordedInquiry || deployedInquiry)) throw evidenceError('PERFORMANCE_RELEASE_RUNTIME_IDENTITY_MISMATCH');
+  const release: PerformanceRuntimeReleaseIdentity = {
     commit: environment.PERFORMANCE_RELEASE_COMMIT?.trim() ?? '',
     sourceHash: environment.PERFORMANCE_RELEASE_SOURCE_HASH?.trim() ?? '',
     schemaHash: environment.PERFORMANCE_RELEASE_SCHEMA_HASH?.trim() ?? '',
     policyHash: environment.PERFORMANCE_RELEASE_POLICY_HASH?.trim() ?? '',
     infrastructureHash: environment.PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH?.trim() ?? '',
+    ...(erpOnly && { applicationTopology: 'erp-only' }),
     images: {
       backend: environment.PERFORMANCE_RELEASE_BACKEND_IMAGE?.trim() ?? '',
       frontend: environment.PERFORMANCE_RELEASE_FRONTEND_IMAGE?.trim() ?? '',
-      inquiry: environment.PERFORMANCE_RELEASE_INQUIRY_IMAGE?.trim() ?? '',
+      ...(!erpOnly && { inquiry: recordedInquiry }),
     },
   };
   if (!validRelease(release)) throw evidenceError('PERFORMANCE_RELEASE_IDENTITY_UNAVAILABLE');
   const deployed = {
     backend: exactDeploymentDigest(environment.DEPLOYMENT_BACKEND_IMAGE?.trim() ?? ''),
     frontend: exactDeploymentDigest(environment.DEPLOYMENT_FRONTEND_IMAGE?.trim() ?? ''),
-    inquiry: exactDeploymentDigest(environment.DEPLOYMENT_INQUIRY_IMAGE?.trim() ?? ''),
+    ...(!erpOnly && { inquiry: exactDeploymentDigest(deployedInquiry) }),
   };
   const runtimeInfrastructureHash = environment.PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH?.trim() ?? '';
-  if (!imageDigest(deployed.backend) || !imageDigest(deployed.frontend) || !imageDigest(deployed.inquiry)
+  if (!imageDigest(deployed.backend) || !imageDigest(deployed.frontend) || (!erpOnly && !imageDigest(deployed.inquiry))
     || deployed.backend !== release.images.backend || deployed.frontend !== release.images.frontend
     || deployed.inquiry !== release.images.inquiry || !digest(runtimeInfrastructureHash)
     || runtimeInfrastructureHash !== release.infrastructureHash) {

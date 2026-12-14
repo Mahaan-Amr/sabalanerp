@@ -59,6 +59,18 @@ const sellerCommitmentBulkRequestsName = '20261201100000_seller_commitment_bulk_
 const sellerCommitmentPermissionsName = '20261201101000_seller_commitment_runtime_permissions';
 const customerChequeAdmissionName = '20261206100000_customer_cheque_runtime_admission';
 const configurableSellerGoalsName = '20261207120000_configurable_seller_goals';
+const managerPastExitName = '20261209110000_manager_recorded_past_exit';
+const salesTeamGoalsName = '20261210130000_sales_team_goals';
+const deliveryReceiptsName = '20261213100000_dispatch_delivery_receipts';
+const deliveryCodesName = '20261213101000_dispatch_delivery_codes';
+const deliveryCodeRecoveryName = '20261213102000_dispatch_delivery_code_recovery';
+const deliveryFenceName = '20261213103000_dispatch_delivery_admission_fence';
+const deliveryActivationName = '20261213104000_dispatch_delivery_receipt_activation';
+const crmProspectiveContactsName = '20261213105000_crm_prospective_contacts';
+const crmFollowUpMediaName = '20261213106000_crm_follow_up_media';
+const crmFollowUpReviewsName = '20261213107000_crm_follow_up_reviews';
+const crmFirstSaleName = '20261213108000_crm_first_sale_profile';
+const deliveryAndTeamRuntimeName = '20261213109000_dispatch_and_team_goal_runtime_permissions';
 const sellerCommitmentTables = ['seller_commitment_revisions', 'seller_commitment_bulk_requests'];
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
@@ -67,6 +79,12 @@ const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission',
 const sepidarChequeBatchTables = ['sepidar_cheque_batch_admissions'];
 const sepidarChequeBatchFunctions = ['sepidar_cheque_batch_register', 'sepidar_opening_cheques_runtime_admitted'];
 const nextReleaseCatalog = {
+  [crmProspectiveContactsName]: {
+    tables: ['crm_customers', 'sales_contracts'], functions: ['require_completed_prospective_contract_customer'],
+  },
+  [deliveryFenceName]: {
+    tables: ['dispatch_delivery_admission_fences', 'dispatch_delivery_receipts'], functions: ['mark_dispatch_delivery_admission_block'],
+  },
   [configurableSellerGoalsName]: {
     tables: ['seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions'],
     functions: [],
@@ -306,14 +324,28 @@ const currentRelease = {
   '20261202114000_project_return_invoice_serial_runtime_permission': ['6bb2e2adf8df730ec9a6d5c23da91b4df3f88efdc480c2911f2bbe2f6c122447', 1],
   [customerChequeAdmissionName]: ['a18e34e5ac17025d5708d10e20a640d68ec605681126be4a196d23c88c196fb5', 9],
   [configurableSellerGoalsName]: ['9c3b900514c7a7c13d216f030889f81da7c4a2a6968f2de67cea536a8b6175d4', 23],
+  [managerPastExitName]: ['62b47cd9de9706d08ba52bcd831f328b3ce669731adeb24939a40cfe4abf707a', 1],
+  [salesTeamGoalsName]: ['b28dcc2070f5a00d6fd48078f126715c058dd4cd1b9116f44db1143388354b91', 15],
+  [deliveryReceiptsName]: ['a9937398745029f9d7fac340be27e4ac264c96e58996b76bb89e42292d90a95b', 5],
+  [deliveryCodesName]: ['9b7d509d0f9620346832df6e756f9b92875bc424c50a372d9e023cb715365c97', 6],
+  [deliveryCodeRecoveryName]: ['712106baad31483b41a944c395912a3fdc55f4f4f149ae7d07a85e4e1ad88203', 2],
+  [deliveryFenceName]: ['262e6d2ee7e002e025d01777c088705c52f0a0d2353f5127a6b87752167f05b4', 3],
+  [deliveryActivationName]: ['38be4dddb1229004d68530271ab1530a8f5f493f72ef33487c4d54efb3748c77', 1],
+  [crmProspectiveContactsName]: ['f474a463ff47214fc6a0a5b98ee390989494bbe11873a5c83114476e156b31d4', 4],
+  [crmFollowUpMediaName]: ['23d7eae7ee6b2e87e962779e69888cf6e0f4f7d138e006179d98b221336ecd2f', 7],
+  [crmFollowUpReviewsName]: ['b22fb943372445ee12d6aa8aa48522d2fb44c5ba965fb01d18f5c9474adce0c3', 12],
+  [crmFirstSaleName]: ['85a44f5f4a43cc882cdec044429e7a9a6957ec85cba44f2b8849801b85459c6b', 4],
+  [deliveryAndTeamRuntimeName]: ['1d5b386a0c973386d04b59aeab0ea66cb4f965524a4d85977a14b82fd4823ac4', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,
   projectReturnGuardReleaseName, projectReturnVersionImmutabilityName,
+  deliveryReceiptsName, deliveryCodesName, deliveryFenceName, crmProspectiveContactsName,
+  crmFollowUpReviewsName, crmFirstSaleName,
 ]);
 const releaseSetSha256 = (files: CurrentFile[], index: number) => sha(files.slice(0,
   protectedReleaseEpochEnds.find(end => index < end)!).map(file => file.sha256).join('\n'));
@@ -502,6 +534,13 @@ async function catalog(tx: Prisma.TransactionClient, input: {
   const shipmentEvidence = input.appliedNames?.has(excessShipmentName)
     ? { shipmentEvidenceKinds: await shipmentEvidenceKinds(tx) } : {};
   const newEnums = {
+    ...(input.appliedNames?.has(deliveryReceiptsName) && {
+      deliveryReceiptStatus: await proveReleaseEnum(tx, 'DispatchDeliveryReceiptStatus', ['PENDING', 'CONFIRMED', 'RETURNED']),
+    }),
+    ...(input.appliedNames?.has(crmProspectiveContactsName) && {
+      crmRelationshipStage: await proveReleaseEnum(tx, 'CrmRelationshipStage',
+        ['IDENTIFIED', 'POTENTIAL', 'NEGOTIATING', 'READY_TO_BUY', 'ACTUAL_CUSTOMER']),
+    }),
     ...(input.appliedNames?.has(neutralNormalSideName) && {
       normalSide: await proveReleaseEnum(tx, 'AccountingNormalSide', ['DEBIT', 'CREDIT', 'NEUTRAL']),
     }),

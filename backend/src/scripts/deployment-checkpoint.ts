@@ -105,7 +105,7 @@ const main = async () => {
   const assertRoleCheckpointBoundary = () => assertProtectedRoleCheckpointBoundary({
     prisma, coordinationDir: RECOVERY_COORDINATION_DIR, id: deploymentId, phase: 'SERVICES_DRAINED',
   });
-  if (protectedDatabaseRoles) await assertRoleCheckpointBoundary();
+  await assertRoleCheckpointBoundary();
   const result = await createRecoveryPackage({
     operationId: deploymentId,
     packageType: 'COMPLETE',
@@ -115,6 +115,7 @@ const main = async () => {
     ],
     prisma,
     protectedDatabaseRoles,
+    allowPendingCrmFollowUpMedia: true,
     onProgress: async (progress) => console.log(JSON.stringify({ event: 'checkpoint-progress', progress })),
   });
   const localValidation = await validateRecoveryPackage({ sourcePath: result.destination, passphrase: localKey, prisma, verifyRestore: true, protectedDatabaseRoles });

@@ -18,7 +18,7 @@ const previousGates = [
   'uploads-storage', 'database-file-references', 'database-connection-capacity',
 ];
 
-export function verifyHandoff(plan, session, marker, entries, gateReport, observedImages, database) {
+export function verifyHandoff(plan, session, marker, entries, gateReport, observedImages, database, reconcile = false) {
   assert.equal(plan.format, 'sabalan-premutation-maintenance-handoff/v1');
   assert.match(plan.previousOperation, id);
   assert.match(session.deploymentId, id);
@@ -27,7 +27,7 @@ export function verifyHandoff(plan, session, marker, entries, gateReport, observ
   assert.match(plan.targetCommit, commit);
   assert.equal(session.targetCommit, plan.targetCommit);
   assert.equal(session.releaseId, session.deploymentId.slice('deploy-'.length));
-  assert.equal(session.phase, 'MAINTENANCE_REQUESTED');
+  assert.equal(session.phase, reconcile ? 'PREFLIGHT' : 'MAINTENANCE_REQUESTED');
   assert.equal(session.bootstrap, false);
   assert.equal(session.purpose, undefined);
   assert.equal(marker.deploymentId, plan.previousOperation);
@@ -61,7 +61,13 @@ export function verifyHandoff(plan, session, marker, entries, gateReport, observ
   for (const service of ['backend', 'frontend', 'inquiry']) {
     assert.equal(observedImages[service].sourceCommit, plan.baselineCommit);
   }
-  assert.deepEqual(database, { priorTerminal: true, newLease: true, advisoryOwned: true });
+  if (reconcile) {
+    assert.equal(first.details?.rollbackRuntimeCommit, plan.baselineCommit);
+    assert.equal(first.details?.rollbackRuntimeBackendImage, plan.images.backend);
+    assert.deepEqual(database, { priorTerminal: true, newLease: false, advisoryOwned: true });
+  } else {
+    assert.deepEqual(database, { priorTerminal: true, newLease: true, advisoryOwned: true });
+  }
 }
 
 function assertHostLock(file) {
@@ -74,15 +80,18 @@ function assertHostLock(file) {
   assert.match(locks, new RegExp(`^lock:.*FLOCK\\s+ADVISORY\\s+WRITE.*:${named.ino}\\s+0\\s+EOF$`, 'm'));
 }
 
-function readDatabase(session, previousOperation, postgres) {
+function readDatabase(session, previousOperation, postgres, pin) {
   assert.match(session.deploymentId, id);
   assert.match(previousOperation, id);
   assert.match(session.targetCommit, commit);
   assert.match(session.leaseToken, /^[a-f0-9]{32,128}$/);
   assert.match(postgres, /^[a-f0-9]{64}$/);
+  assert.match(pin, digest);
   const query = `SELECT json_build_object(
     'priorTerminal', EXISTS (SELECT 1 FROM deployment_operations WHERE id = '${previousOperation}'
-      AND phase = 'RECOVERY_REQUIRED' AND "activeKey" IS NULL AND "completedAt" IS NOT NULL AND "checkpointJson" IS NULL),
+      AND (phase = 'RECOVERY_REQUIRED' OR (phase = 'ABORTED'
+        AND "reportJson"->'premutationReconciliation'->>'planSha256' = '${pin}'))
+      AND "activeKey" IS NULL AND "completedAt" IS NOT NULL AND "checkpointJson" IS NULL),
     'newLease', EXISTS (SELECT 1 FROM deployment_operations WHERE id = '${session.deploymentId}'
       AND phase = 'MAINTENANCE_REQUESTED' AND "activeKey" = 'production' AND "leaseToken" = '${session.leaseToken}'
       AND "targetCommit" = '${session.targetCommit}'
@@ -97,7 +106,35 @@ function readDatabase(session, previousOperation, postgres) {
   ], { input: query, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 15_000 }));
 }
 
-function main(pin) {
+function reconcilePreviousOperation(session, previousOperation, postgres, pin) {
+  // The host owner already proved the previous journal and live baseline under FD9.
+  // Release the incident blocker without changing its journal, lease token, or maintenance marker.
+  const query = `WITH old AS (
+    SELECT id, phase FROM deployment_operations WHERE id = '${previousOperation}'
+      AND (phase = 'RECOVERY_REQUIRED' OR (phase = 'ABORTED'
+        AND "reportJson"->'premutationReconciliation'->>'planSha256' = '${pin}'))
+      AND "activeKey" IS NULL AND "completedAt" IS NOT NULL AND "checkpointJson" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM deployment_operations WHERE "activeKey" IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+        WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+        AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1
+        AND a.datname = 'postgres' AND a.application_name = 'sabalan-lock-${session.deploymentId}')
+      FOR UPDATE
+    ), closed AS (
+      UPDATE deployment_operations d SET phase = 'ABORTED', "updatedAt" = clock_timestamp(),
+        "reportJson" = COALESCE(d."reportJson", '{}'::jsonb) ||
+          jsonb_build_object('premutationReconciliation', jsonb_build_object('planSha256', '${pin}',
+            'operation', '${session.deploymentId}', 'maintenanceRetained', true))
+      FROM old WHERE d.id = old.id AND old.phase = 'RECOVERY_REQUIRED' RETURNING d.id
+    ) SELECT EXISTS (SELECT 1 FROM closed UNION ALL SELECT 1 FROM old WHERE phase = 'ABORTED');`;
+  const result = execFileSync('docker', [
+    'exec', '-i', postgres, 'sh', '-c', 'exec psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
+  ], { input: query, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 15_000 }).trim();
+  assert.equal(result, 't');
+  console.log(JSON.stringify({ reconciled: true, previousOperation, planSha256: pin, maintenanceRetained: true }));
+}
+
+function main(pin, reconcile) {
   assert.equal(process.platform, 'linux');
   assert.equal(process.getuid(), 0);
   assert.match(pin, digest);
@@ -124,7 +161,15 @@ function main(pin) {
     assert.equal(project, 'sabalanerp');
     return [service, { container, image, health, startedAt, restarts: Number(restarts), ...(sourceCommit ? { sourceCommit } : {}) }];
   }));
-  verifyHandoff(plan, session, marker, entries, gateReport, observed, readDatabase(session, plan.previousOperation, observed.postgres.container));
+  const postgres = observed.postgres.container;
+  verifyHandoff(plan, session, marker, entries, gateReport, observed,
+    readDatabase(session, plan.previousOperation, postgres, pin), reconcile);
+  if (reconcile) {
+    assertHostLock(lock);
+    readPinnedContent(markerPath, plan.maintenanceSha256);
+    reconcilePreviousOperation(session, plan.previousOperation, postgres, pin);
+    return;
+  }
   const intent = path.join(reports, `premutation-handoff-${session.deploymentId}.intent.json`);
   const keep = (file, value) => {
     const fd = fs.openSync(file, 'wx', 0o600);
@@ -139,7 +184,7 @@ function main(pin) {
   keep(candidate, next);
   assertHostLock(lock);
   readPinnedContent(markerPath, plan.maintenanceSha256);
-  assert.deepEqual(readDatabase(session, plan.previousOperation, observed.postgres.container), { priorTerminal: true, newLease: true, advisoryOwned: true });
+  assert.deepEqual(readDatabase(session, plan.previousOperation, postgres, pin), { priorTerminal: true, newLease: true, advisoryOwned: true });
   fs.renameSync(candidate, markerPath);
   const markerDirectory = fs.openSync(coordination, 'r');
   try { fs.fsyncSync(markerDirectory); } finally { fs.closeSync(markerDirectory); }
@@ -148,8 +193,9 @@ function main(pin) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    assert.equal(process.argv.length, 3);
-    main(process.argv[2]);
+    const reconcile = process.argv[3] === '--reconcile-before-lease';
+    assert.equal(process.argv.length, reconcile ? 4 : 3);
+    main(process.argv[2], reconcile);
   } catch {
     console.error('PREMUTATION_MAINTENANCE_HANDOFF_REFUSED');
     process.exitCode = 1;

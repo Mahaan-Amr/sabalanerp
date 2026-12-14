@@ -26,6 +26,9 @@ function fixture(interveningPhase = 'SERVICES_DRAINED') {
     const unsigned = {
       sequence: entries.length + 1, at: '2026-12-01T06:39:19Z', deploymentId: previous,
       phase, event, previousHash: entries.at(-1)?.hash ?? null,
+      ...(event === 'deployment-prepared' && { details: {
+        rollbackRuntimeCommit: baseline, rollbackRuntimeBackendImage: images.backend,
+      } }),
     };
     entries.push({ ...unsigned, hash: createHash('sha256').update(JSON.stringify(unsigned)).digest('hex') });
   }
@@ -65,4 +68,16 @@ test('changed owner, incomplete health and missing leases fail closed', () => {
     mutate(args);
     assert.throws(() => verifyHandoff(...args));
   }
+});
+
+test('terminal reconciliation requires the prior runtime and the advisory owner before the new lease', () => {
+  const args = fixture();
+  args[1].phase = 'PREFLIGHT';
+  args[6].newLease = false;
+  assert.doesNotThrow(() => verifyHandoff(...args, true));
+  args[6].advisoryOwned = false;
+  assert.throws(() => verifyHandoff(...args, true));
+  args[6].advisoryOwned = true;
+  args[6].newLease = true;
+  assert.throws(() => verifyHandoff(...args, true));
 });

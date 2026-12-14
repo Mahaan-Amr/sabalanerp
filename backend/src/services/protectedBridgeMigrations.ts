@@ -1039,67 +1039,83 @@ async function sequenceProof(tx: Prisma.TransactionClient, after: boolean) {
 
 type RetryProof = { quantityProofSha256: string | null; dutyRows: string | null; sequenceProofSha256: string | null;
   pickupDispatchRows?: string; personalPickupDispatchRows?: string; sepidarSeedSha256?: string };
-export function assertProtectedCurrentReleaseRetryEvidence(receipt: any, owner: Owner, observed: RetryProof) {
+export function assertProtectedCurrentReleaseRetryEvidence(receipt: any, owner: Owner | null, observed: RetryProof) {
   if (typeof receipt?.deploymentId !== 'string' || !receipt.deploymentId
     || typeof receipt.releaseId !== 'string' || !receipt.releaseId) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-  if (receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId) return;
+  if (!owner || receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId) return;
   for (const key of ['quantityProofSha256', 'dutyRows', 'sequenceProofSha256', 'pickupDispatchRows', 'personalPickupDispatchRows', 'sepidarSeedSha256'] as const) {
     if (receipt[key] !== observed[key]) failure('PROTECTED_CURRENT_RELEASE_RETRY_DATA_DRIFT');
   }
+}
+
+function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<string>) {
+  if (files.length !== protectedCurrentReleaseNames.length || files.some((file, index) => file.name !== protectedCurrentReleaseNames[index])) {
+    failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
+  }
+  const firstPending = files.findIndex(file => !applied.has(file.name));
+  const completed = firstPending < 0 ? files.length : firstPending;
+  if (files.slice(completed).some(file => applied.has(file.name))) failure('PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY');
+  return completed;
+}
+
+async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number, owner: Owner | null) {
+  for (const file of files.slice(0, completed)) {
+    const history = await tx.$queryRaw<Array<{ checksum: string; finished: Date | null; logs: string | null }>>`
+      SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
+      WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
+    if (history.length !== 1 || !history[0].finished || history[0].checksum !== file.sha256 || !history[0].logs) {
+      failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    }
+    let receipt: any; try { receipt = JSON.parse(history[0].logs!); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
+    if (receipt?.format !== 'sabalan-protected-current-release/v1' || receipt.sqlSha256 !== file.sha256
+      || receipt.order !== files.indexOf(file) || receipt.releaseSetSha256 !== releaseSetSha256(files, files.indexOf(file))
+      || (file.name === sepidarInvoiceName && !/^[0-9a-f]{64}$/.test(receipt.sepidarSeedSha256 ?? ''))
+      || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
+        || !/^\d+:\d+$/.test(receipt.pickupDispatchRows)))
+      || (file.name === personalPickupDispatchName && (typeof receipt.personalPickupDispatchRows !== 'string'
+        || !/^\d+:\d+$/.test(receipt.personalPickupDispatchRows)))) {
+      failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    }
+    const sameOperation = owner !== null && receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
+    const observed: RetryProof = {
+      ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
+      quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
+      dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
+      sequenceProofSha256: sameOperation && file.name === waybillName ? await sequenceProof(tx, true) : null,
+    };
+    if (sameOperation && file.name === pickupDispatchName) {
+      observed.pickupDispatchRows = await pickupDispatchRows(tx);
+      await assertPickupDispatchSchema(tx);
+    }
+    if (sameOperation && file.name === personalPickupDispatchName) {
+      observed.personalPickupDispatchRows = await pickupDispatchRows(tx);
+    }
+    assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
+    if (file === files[completed - 1] && receipt.catalogSha256 !== await catalog(tx, currentCatalogScope(files, completed - 1))) {
+      failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+    }
+  }
+}
+
+/** Observe the same committed prefix while the serving application is still online. */
+export async function preflightProtectedCurrentRelease(database: PrismaClient, files: CurrentFile[], applied: ReadonlySet<string>) {
+  const completed = completedReleasePrefix(files, applied);
+  if (completed) await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await verifyReleasePrefix(tx, files, completed, null);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 30000 });
 }
 
 /** Each file's DDL and native history commit together. The last committed
  * receipt covers the complete cumulative catalog, including later changes to
  * an earlier table, so an interrupted retry cannot adopt partial schema. */
 export async function applyProtectedCurrentRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>) {
-  if (files.length !== protectedCurrentReleaseNames.length || files.some((file, index) => file.name !== protectedCurrentReleaseNames[index])) {
-    failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
-  }
+  const completed = completedReleasePrefix(files, applied);
   const owner = Object.freeze({ ...inputOwner }), assertBoundary = protectedBoundary(owner);
-  const firstPending = files.findIndex(file => !applied.has(file.name));
-  const completed = firstPending < 0 ? files.length : firstPending;
-  if (files.slice(completed).some(file => applied.has(file.name))) failure('PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY');
   assertBoundary();
-  // A retry must prove every owned receipt, and the latest receipt's complete
-  // schema. Earlier snapshots are superseded by later reviewed DDL.
   if (completed) await database.$transaction(async tx => {
     await assertLease(tx, owner, false); assertBoundary();
-    for (const file of files.slice(0, completed)) {
-      const history = await tx.$queryRaw<Array<{ checksum: string; finished: Date | null; logs: string | null }>>`
-        SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
-        WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
-      if (history.length !== 1 || !history[0].finished || history[0].checksum !== file.sha256 || !history[0].logs) {
-        failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-      }
-      let receipt: any; try { receipt = JSON.parse(history[0].logs!); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
-      if (receipt?.format !== 'sabalan-protected-current-release/v1' || receipt.sqlSha256 !== file.sha256
-        || receipt.order !== files.indexOf(file) || receipt.releaseSetSha256 !== releaseSetSha256(files, files.indexOf(file))
-        || (file.name === sepidarInvoiceName && !/^[0-9a-f]{64}$/.test(receipt.sepidarSeedSha256 ?? ''))
-        || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
-          || !/^\d+:\d+$/.test(receipt.pickupDispatchRows)))
-        || (file.name === personalPickupDispatchName && (typeof receipt.personalPickupDispatchRows !== 'string'
-          || !/^\d+:\d+$/.test(receipt.personalPickupDispatchRows)))) {
-        failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-      }
-      const sameOperation = receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
-      const observed: RetryProof = {
-        ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
-        quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
-        dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
-        sequenceProofSha256: sameOperation && file.name === waybillName ? await sequenceProof(tx, true) : null,
-      };
-      if (sameOperation && file.name === pickupDispatchName) {
-        observed.pickupDispatchRows = await pickupDispatchRows(tx);
-        await assertPickupDispatchSchema(tx);
-      }
-      if (sameOperation && file.name === personalPickupDispatchName) {
-        observed.personalPickupDispatchRows = await pickupDispatchRows(tx);
-      }
-      assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
-      if (file === files[completed - 1] && receipt.catalogSha256 !== await catalog(tx, currentCatalogScope(files, completed - 1))) {
-        failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
-      }
-    }
+    await verifyReleasePrefix(tx, files, completed, owner);
     await assertLease(tx, owner, false); assertBoundary();
   }, { maxWait: 1000, timeout: 30000 });
   for (let index = completed; index < files.length; index++) {

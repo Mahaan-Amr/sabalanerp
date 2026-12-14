@@ -33,4 +33,3 @@ test('publication requires an independently read-back Inquiry archive tied to th
     await fs.rm(work, { recursive: true, force: true });
   }
 });
-

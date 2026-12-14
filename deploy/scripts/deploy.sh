@@ -302,17 +302,7 @@ select_application_topology() {
 }
 
 observe_running_application_topology() {
-  docker inspect "$1" | node -e '
-  const rows = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-  const [backend] = rows;
-  if (rows.length !== 1 || backend?.Config?.Labels?.["com.docker.compose.project"] !== "sabalanerp"
-      || backend?.Config?.Labels?.["com.docker.compose.service"] !== "backend"
-      || !backend.State?.Running) process.exit(1);
-  const marker = backend.Config.Env.filter(value => value.startsWith("DEPLOYMENT_APPLICATION_TOPOLOGY="));
-  if (marker.length > 1 || marker.some(value => !/^DEPLOYMENT_APPLICATION_TOPOLOGY=(legacy-inquiry|erp-only)$/.test(value))) process.exit(1);
-  if (marker[0]?.endsWith("=erp-only") && backend.Config.Labels["io.sabalan.release.application-topology"] !== "erp-only") process.exit(1);
-  process.stdout.write(marker[0]?.split("=")[1] || "legacy-inquiry");
-'
+  docker inspect "$1" | node "${OPERATIONS_ROOT}/deploy/scripts/serving-application-topology.mjs" "$1"
 }
 
 load_previous_application_topology() {

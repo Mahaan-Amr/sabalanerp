@@ -52,6 +52,8 @@ env_value() { printf 'sabalan_application_runtime\n'; }
 sh() { case "$*" in *storage-preflight.sh*) echo 'storage-preflight';; *) command sh "$@";; esac; }
 compose() { case "$*" in *system-recovery-runtime-proof.js*) printf '{"role":"sabalan_application_runtime","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","releaseId":"release-current","admitted":false}\n';; *) printf 'container-id\n';; esac; }
 docker() { case "$*" in *--format*) printf 'no-malware-scan\n';; *) printf '[]\n';; esac; }
+observe_running_application_topology() { printf 'legacy-inquiry\n'; }
+select_application_topology() { DEPLOYMENT_APPLICATION_TOPOLOGY="$1"; }
 database_role_pin_path() { printf '/fake/pin\n'; }
 protected_compose_config() { printf '{}\n'; }
 capture_only_services() { printf '[]\n'; }

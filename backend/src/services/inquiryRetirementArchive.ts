@@ -135,4 +135,3 @@ export async function publishInquiryRetirementArchive(input: {
   try { await directory.sync(); } finally { await directory.close(); }
   return verifyArchivedInquiry(input.coordination, input.remoteRoot, input);
 }
-

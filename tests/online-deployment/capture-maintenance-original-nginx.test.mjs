@@ -16,10 +16,14 @@ const shell = process.platform === 'win32'
   ? path.resolve(spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(), '../../../usr/bin/sh.exe')
   : '/bin/sh';
 
-function run({ capture, incident = false, secondStatus = 503 }) {
+function run({ capture, incident = false, secondStatus = 503, retiring = false }) {
   const script = [
     'set -eu',
     `CAPTURE_ONLY=${capture}; DEPLOYMENT_CLAMAV_OPERATION=${incident ? 'incident-recovery' : 'repair'}; MAINTENANCE_ACTIVE=0`,
+    "FIRST_ROLE_FORWARD=0; DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=legacy-inquiry; DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=" + (retiring ? "erp-only" : "legacy-inquiry"),
+    "DEPLOYMENT_CLAMAV_READY_FILE=/private/incident; incident_runway_seconds=600",
+    "verify_database_role_pin(){ :; }",
+    "require_bound_incident_target(){ :; }",
     'env_value(){ case "$1" in DOMAIN) echo erp.example;; INQUIRY_DOMAIN) echo inquiry.example;; esac; }',
     `curl(){ printf 'PROBE:%s\n' "$*" >&2; case "$*" in *inquiry.example*) echo ${secondStatus};; *erp.example*) echo 503;; *) return 91;; esac; }`,
     'control(){ echo CONTROL:$1; }',
@@ -66,6 +70,9 @@ test('unproven capture maintenance keeps the marker and refuses recovery reopeni
     'MUTATION_STARTED=0; DB_LEASE_ACQUIRED=1; DEPLOYMENT_CLAMAV_OPERATION=repair',
     'control(){ echo CONTROL:$1; }',
     'cleanup_locks(){ echo LOCKS; }',
+    'retire_sepidar_opening_credential(){ :; }',
+    'session_value(){ return 2; }',
+    'customer_cheque_interrupted_publication(){ echo UNPUBLISHED; }',
     source.slice(recoveryStart, recoveryEnd) + '\n}',
     'recover_failure 71',
     'echo UNSAFE_REOPEN',
@@ -83,4 +90,11 @@ test('ordinary and incident maintenance keep their existing Nginx transition', (
   assert.match(ordinary, /COMPOSE:up -d --no-deps --force-recreate nginx\nCONTROL:maintenance-on/);
   const incident = run({ capture: 0, incident: true });
   assert.match(incident, /CONTROL:maintenance-on\nCOMPOSE:up -d --no-deps --force-recreate nginx/);
+});
+
+test('Inquiry cutover blocks both origins without applying candidate routing', () => {
+  const output = run({ capture: 0, retiring: true });
+  assert.match(output, /CONTROL:maintenance-on/);
+  assert.doesNotMatch(output, /COMPOSE:/);
+  assert.match(output, /DRAIN_ALLOWED/);
 });

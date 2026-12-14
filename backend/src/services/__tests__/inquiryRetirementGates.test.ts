@@ -15,4 +15,3 @@ test('protected publication requires the archived SQLite and retired ingress gat
   assert.equal(completeReleaseDeploymentGateReport({ ...erp, gates: erpGates.filter(g => g.name !== 'retired-inquiry-archive') }), false);
   assert.equal(completeReleaseDeploymentGateReport({ ...erp, version: 1 }), false);
 });
-

@@ -1,9 +1,8 @@
-import fs from 'fs';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { PrismaClient } from '@prisma/client';
 import {
   finalizePromotedRecovery,
-  INQUIRY_RESTART_MARKER,
+  resumeInquiryAfterRecovery,
   readRestoreJournal,
   removeRecoveryPackage,
   rollbackInterruptedRecovery,
@@ -37,7 +36,7 @@ type RecoveryInitializationOptions = {
 const recoverInterruptedRestore = async (prisma: PrismaClient, options: RecoveryInitializationOptions) => {
   const journal = await readRestoreJournal();
   if (!journal) {
-    await fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+    await resumeInquiryAfterRecovery();
     setRecoveryRuntimeState('NORMAL');
     await prisma.recoveryOperation.updateMany({
       where: { status: { in: ['CREATING', 'VALIDATING', 'RESTORING'] }, NOT: pendingOwnerRequest },
@@ -61,7 +60,7 @@ const recoverInterruptedRestore = async (prisma: PrismaClient, options: Recovery
     await finalizePromotedRecovery(prisma, journal);
   }
   else await rollbackInterruptedRecovery(journal);
-  await fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+  await resumeInquiryAfterRecovery();
   setRecoveryRuntimeState('NORMAL');
 };
 

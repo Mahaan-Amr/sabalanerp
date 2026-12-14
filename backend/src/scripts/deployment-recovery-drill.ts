@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { disconnectDatabase, prisma } from '../lib/prisma';
 import { readConfiguredFile } from '../services/deploymentCheckpointStorage';
 import { assertIsolatedRecoveryDrill } from '../services/deploymentDrillPolicy';
@@ -12,6 +12,8 @@ import { initializeSystemRecovery } from '../services/systemRecoveryLifecycle';
 import { getRecoveryRuntimeState } from '../services/recoveryRuntime';
 import { assertIndependentRecoveryApplicationKeys, verifyRecoveredApplicationPayloads } from '../services/deploymentDrillApplicationKeys';
 import { assertRecoveryBusinessProof } from '../services/deploymentRecoveryDataProof';
+import { INQUIRY_RECOVERY_COMPONENT, recoveryPackageInquiryScope } from '../services/systemRecoveryPolicy';
+import { verifyIndependentInquiryArchive, type InquiryRetirementReceipt } from '../services/inquiryRetirementArchive';
 import { readRecoveryHostIdentity } from '../services/deploymentRecoveryHostIdentity';
 import { hasHealthyIndependentCheckpointDrill, protectedCheckpointRoleComponent, type RemoteCheckpointArtifact } from '../services/deploymentCheckpointPolicy';
 import { assertRoleDrillDatabase, loadRoleDrillTarget, replaceRoleDrillSidecar, type RoleDrillTarget } from '../services/deploymentDrillRoleTarget';
@@ -28,6 +30,7 @@ type RemoteMetadata = {
   remoteVerified: boolean;
   lastDrill?: Record<string, unknown>;
   manifest?: RemoteCheckpointArtifact['manifest'];
+  inquiryRetirementArchive?: InquiryRetirementReceipt;
   sourceDatabase?: RoleDrillTarget['sourceDatabase'];
 };
 
@@ -127,6 +130,17 @@ const main = async () => {
   if (validation.manifest.packageType !== 'COMPLETE' || !validation.compatibility.compatible) {
     throw Object.assign(new Error('The independent recovery target is incompatible.'), { code: 'DEPLOYMENT_DRILL_INCOMPATIBLE' });
   }
+  const inquiryTopology = recoveryPackageInquiryScope(validation.manifest);
+  const retirementArchive = metadata.inquiryRetirementArchive;
+  if (inquiryTopology === 'erp-only' && (!retirementArchive || !isDeepStrictEqual(retirementArchive, validation.manifest.inquiryRetirementArchive))) {
+    throw new Error('The ERP checkpoint lost its archived Inquiry recovery reference.');
+  }
+  if (inquiryTopology === 'legacy-inquiry' && retirementArchive && (retirementArchive.rollbackCheckpointSha256 !== metadata.checksum
+    || retirementArchive.plaintextSqliteSha256 !== validation.manifest.components.find(component => component.path === INQUIRY_RECOVERY_COMPONENT)?.sha256)) {
+    throw new Error('The retirement archive disagrees with the historical checkpoint.');
+  }
+  const verifiedRetiredInquiry = retirementArchive ? await verifyIndependentInquiryArchive(process.env.DEPLOYMENT_REMOTE_MOUNT || '', retirementArchive, remoteKey) : undefined;
+  process.env.INQUIRY_RECOVERY_MODE = inquiryTopology;
   // This standalone owner is about to replace its isolated target database.
   // Do not carry pre-promotion pooled sessions across the database rename.
   await disconnectDatabase();
@@ -196,7 +210,8 @@ const main = async () => {
     businessData,
     ...(inquiryTransformation?{inquiryTransformation}:{}),
     stagedPostgresRestore: true,
-    stagedSqliteIntegrity: true,
+    ...(inquiryTopology === 'legacy-inquiry' ? { stagedSqliteIntegrity: true } : { retiredInquiryExcluded: true }),
+    ...(verifiedRetiredInquiry ? { verifiedRetiredInquiry } : {}),
     verifiedFiles: true,
     verifiedApplicationPayloads: true,
     verifiedBusinessData: true,

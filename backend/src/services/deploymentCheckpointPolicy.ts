@@ -37,7 +37,9 @@ export const planLocalCheckpointCleanup = (input: {
 };
 
 export const PROTECTED_DATABASE_ROLE_COMPONENT = 'database/protected-role-acls.json';
-type CheckpointManifestEvidence = { packageType?: string; components?: Array<{ path: string; sha256: string; size: number }> };
+type CheckpointManifestEvidence = { packageType?: string; formatVersion?: number; applicationTopology?: string;
+  inquiryRetirementArchive?: { archiveSha256: string; plaintextSqliteSha256: string };
+  components?: Array<{ path: string; sha256: string; size: number }> };
 
 export function protectedCheckpointRoleComponent(manifest: CheckpointManifestEvidence | undefined) {
   const matches = manifest?.components?.filter(component => component.path === PROTECTED_DATABASE_ROLE_COMPONENT) ?? [];
@@ -55,7 +57,9 @@ export type IndependentCheckpointDrill = {
   operationId: string; checkpointId: string; releaseId: string; checksum: string; size: number;
   packageType: 'COMPLETE'; sourceMachineUuidSha256: string; recoveryMachineUuidSha256: string;
   sourceKernelBootIdSha256: string; recoveryKernelBootIdSha256: string;
-  startedAt: string; completedAt: string; stagedPostgresRestore: true; stagedSqliteIntegrity: true;
+  startedAt: string; completedAt: string; stagedPostgresRestore: true; stagedSqliteIntegrity?: true;
+  retiredInquiryExcluded?: true;
+  verifiedRetiredInquiry?: { archiveSha256: string; plaintextSqliteSha256: string };
   verifiedFiles: true; verifiedApplicationPayloads: true; verifiedBusinessData: true;
   verifiedDatabaseRoles?: { snapshotSha256: string; targetSealSha256: string; owner: string };
 };
@@ -91,7 +95,15 @@ export const hasHealthyIndependentCheckpointDrill = (artifact: Pick<RemoteCheckp
   } catch {
     return false;
   }
-  return drill.stagedPostgresRestore === true && drill.stagedSqliteIntegrity === true
+  const erpOnly = artifact.manifest?.formatVersion === 2 && artifact.manifest.applicationTopology === 'erp-only';
+  const archive = artifact.manifest?.inquiryRetirementArchive;
+  const sqliteProven = erpOnly ? !!archive && digest(archive.archiveSha256) && digest(archive.plaintextSqliteSha256)
+    && drill.retiredInquiryExcluded === true && drill.stagedSqliteIntegrity !== true
+    && drill.verifiedRetiredInquiry?.archiveSha256 === archive.archiveSha256
+    && drill.verifiedRetiredInquiry?.plaintextSqliteSha256 === archive.plaintextSqliteSha256
+    && !!artifact.manifest?.components && !artifact.manifest.components.some(component => component.path.startsWith('inquiry/'))
+    : drill.stagedSqliteIntegrity === true && drill.retiredInquiryExcluded !== true;
+  return drill.stagedPostgresRestore === true && sqliteProven
     && drill.verifiedFiles === true && drill.verifiedApplicationPayloads === true && drill.verifiedBusinessData === true;
 };
 

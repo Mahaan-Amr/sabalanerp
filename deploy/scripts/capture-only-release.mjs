@@ -29,7 +29,7 @@ export async function startOriginalCaptureServices(snapshot,io,waitSeconds){
  assert.ok(snapshot.originalContainerIdentities,'CAPTURE_ORIGINAL_IDENTITIES_REQUIRED');assert.ok(Number.isFinite(io.overallDeadlineMs),'CAPTURE_ORIGINAL_GLOBAL_BUDGET_REQUIRED');const deadline=Math.min(io.now()+waitSeconds*1000,io.overallDeadlineMs);
  const inspect=async()=>{const rows=await io.inspect();verifyOriginalCaptureContainers(snapshot,rows,await io.bindings(rows));return rows;};
  const healthy=async roles=>{for(;;){const rows=await inspect();assert.ok(io.now()<deadline,'CAPTURE_ORIGINAL_HEALTH_BUDGET_EXCEEDED');if(rows.filter(row=>roles.includes(row.Config.Labels['com.docker.compose.service'])).every(row=>row.State.Running===true&&row.State.Health?.Status==='healthy'))return;await io.sleep(1000);}};
- const first=['postgres',...(snapshot.services.clamav?['clamav']:[]),'backend','frontend','inquiry'];await inspect();
+ const first=['postgres',...(snapshot.services.clamav?['clamav']:[]),'backend','frontend',...(snapshot.services.inquiry?['inquiry']:[])];await inspect();
  assert.ok(io.now()<deadline,'CAPTURE_ORIGINAL_HEALTH_BUDGET_EXCEEDED');await io.start(first.map(role=>snapshot.originalContainerIdentities[role].id));await healthy(first);
  await inspect();assert.ok(io.now()<deadline,'CAPTURE_ORIGINAL_HEALTH_BUDGET_EXCEEDED');
  // Re-resolve current application addresses without changing nginx Config,
@@ -135,7 +135,7 @@ async function startPinned(file,environmentFile,composeFile,waitSeconds,startedN
   const result=await observeOriginalCaptureChild(child,{now,deadline:Math.min(deadline,now()+45000),isInterrupted:()=>interrupted,onHeld:row=>hold({...row,nativeCompletionUnknown:true}),onClosed:row=>{receipts.push({...row,mutating});activeChild=null;}});
   lock();assert.ok(!interrupted&&!auditFailed);return result;
  };
- const roles=['backend','frontend','inquiry','nginx','postgres',...(snapshot.services.clamav?['clamav']:[])],ids=roles.map(role=>snapshot.originalContainerIdentities?.[role]?.id);for(const id of ids)assert.match(id,/^[a-f0-9]{64}$/);assert.equal(new Set(ids).size,roles.length);
+ const roles=['backend','frontend',...(snapshot.services.inquiry?['inquiry']:[]),'nginx','postgres',...(snapshot.services.clamav?['clamav']:[])],ids=roles.map(role=>snapshot.originalContainerIdentities?.[role]?.id);for(const id of ids)assert.match(id,/^[a-f0-9]{64}$/);assert.equal(new Set(ids).size,roles.length);
  const legacyFiles=snapshot.services.clamav&&path.basename(composeFile)==='docker-compose.prod.yml'?['-f',fs.realpathSync(path.join(path.dirname(composeFile),'docker-compose.rollback-legacy.yml'))]:[];
  const base=['compose','--env-file',environmentFile,'-f',composeFile,...legacyFiles,'-p','sabalanerp'];
  const guard=async()=>{const actual=(await execute([...base,'ps','--all','--quiet',...roles])).toString().trim().split(/\s+/);assert.deepEqual(actual.sort(),[...ids].sort(),'CAPTURE_COMPOSE_CONTAINER_REPLACED');assert.ok(read(file).equals(snapshotRaw));};

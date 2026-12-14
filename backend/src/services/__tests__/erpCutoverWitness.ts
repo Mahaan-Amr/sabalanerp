@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { prisma, disconnectDatabase } from '../../lib/prisma';
 import { ContractConfirmationService } from '../contractConfirmationService';
+import { createContract } from '../contractService';
+import { makeRecoveryContractDraft } from './recoveryContractDraft';
 import { deliverContractCancellationNotice } from '../contractCancellationNotice';
 
 // The runner owns a newly created schema-only database on sabalanerp-local.
@@ -23,7 +25,7 @@ export async function createWitness() {
   const customer = await prisma.crmCustomer.create({ data: { firstName: 'QA', lastName: key,
     phoneNumbers: { create: { number: '09120000002', type: 'mobile', isPrimary: true } } } });
   const service = new ContractConfirmationService();
-  const number = 'CUTOVER-' + key;
+  let number: string | undefined;
   let submissions = 0;
   const gateway = { sendContractCancellationMessage: async () => {
     submissions++;
@@ -39,15 +41,14 @@ export async function createWitness() {
       for await (const chunk of req) chunks.push(chunk);
       const command = Buffer.concat(chunks).toString();
       if (command === 'create') {
-        await prisma.salesContract.create({ data: { contractNumber: number, title: 'Cutover QA', titlePersian: 'آزمون',
-          content: 'QA', createdBy: actor.id, responsibleSellerId: actor.id, departmentId: department.id,
-          customerId: customer.id, totalAmount: 23071875, status: 'DRAFT', commercialFlowVersion: 1, commercialRevision: 2,
-        } });
-        const contract = await prisma.salesContract.findUniqueOrThrow({ where: { contractNumber: number } });
+        const draft = await makeRecoveryContractDraft(prisma,customer,department.id,key);
+        const contract = await createContract(draft,actor.id);
+        number = contract.contractNumber;
         await prisma.contractPublicConfirmation.create({ data: { contractId: contract.id, tokenHash: randomUUID(),
           phoneNumber: '09120000002', otpCodeHash: 'qa', otpExpiresAt: new Date(), linkExpiresAt: new Date(),
           status: 'VERIFIED', verifiedAt: new Date(), commercialRevision: 1, lastSentAt: new Date() } });
       } else assert.equal(command, 'retry');
+      assert.ok(number);
       const contract = await prisma.salesContract.findUniqueOrThrow({ where: { contractNumber: number } });
       await service.cancelContract({ contractId: contract.id, requestedBy: actor.id, canCancelApproved: true });
       const notices = await prisma.contractCancellationNotice.findMany({ where: { contractId: contract.id } });

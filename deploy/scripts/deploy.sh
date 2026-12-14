@@ -13,7 +13,33 @@ FIRST_ROLE_FORWARD=0
 FIRST_ROLE_FORWARD_RESUME=0
 FIRST_ROLE_RUNTIME_RESTRICTED=0
 FIRST_ROLE_CATALOG_REPAIR_IMAGE=""
+ERP_EDGE_ADOPTION=0
+ERP_EDGE_ADOPTION_STARTED=0
+ERP_EDGE_FALLBACK=0
+ERP_EDGE_QUALIFICATION=""
+ERP_EDGE_QUALIFICATION_SHA=""
+if [ "${1:-}" = "--adopt-erp-edge" ]; then
+  [ "$#" -eq 7 ] && [ "$4" = '--maintenance-images' ] || {
+    echo 'Usage: deploy.sh --adopt-erp-edge <native-qualification> <sha256> --maintenance-images <env> <plan> <sha256>' >&2
+    exit 1
+  }
+  case "$2" in /*) ;; *) exit 1;; esac
+  ERP_EDGE_ADOPTION=1
+  ERP_EDGE_QUALIFICATION="$2"
+  ERP_EDGE_QUALIFICATION_SHA="$3"
+  shift 3
+fi
 case "${1:-}" in
+  --erp-frontend)
+    [ "$#" -eq 6 ] && [ "$2" = rollback ] || exit 1
+    [ "$(id -u)" = 0 ] && [ -f "${REPO_ROOT}/.deploy-state/deployment.lock" ] || exit 1
+    edge_operation="$2"
+    edge_environment="$(realpath -- "$3")"
+    shift 3
+    exec 9<>"${REPO_ROOT}/.deploy-state/deployment.lock"
+    flock -n 9 || { echo 'Another protected release or recovery owns the host.' >&2; exit 1; }
+    exec node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-switch.mjs" "${edge_operation}" "${REPO_ROOT}" "${edge_environment}" "$@"
+    ;;
   --first-database-role-cutover)
     [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --first-database-role-cutover <absolute-env> <absolute-private-plan> <sha256>' >&2; exit 1; }
     case "$2:$3" in /*:/*) ;; *) exit 1;; esac
@@ -90,6 +116,18 @@ unset DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
 unset DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID
 PREBUILT_RELEASE_PLAN=""
 PREBUILT_RELEASE_SHA256=""
+MAINTENANCE_RECOVERY_ID=""
+MAINTENANCE_RECOVERY_PLAN_SHA256=""
+if [ "${1:-}" = "--resume-maintenance-images" ]; then
+  [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --resume-maintenance-images <env> <deployment-id> <plan-sha256>' >&2; exit 1; }
+  MAINTENANCE_IMAGE_SELECTION=1
+  MAINTENANCE_RECOVERY_ID="$3"
+  MAINTENANCE_RECOVERY_PLAN_SHA256="$4"
+  case "${MAINTENANCE_RECOVERY_ID}" in deploy-?*) ;; *) exit 1 ;; esac
+  case "${MAINTENANCE_RECOVERY_PLAN_SHA256}" in ''|*[!0-9a-f]*) exit 1 ;; esac
+  [ "${#MAINTENANCE_RECOVERY_PLAN_SHA256}" -eq 64 ] || exit 1
+  shift
+fi
 if [ "${1:-}" = "--maintenance-images" ]; then
   MAINTENANCE_IMAGE_SELECTION=1
   PREBUILT_RELEASE=1; shift
@@ -166,6 +204,10 @@ DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 COMPOSE_FILE="docker-compose.prod.yml"
 LEGACY_SCANNER_COMPOSE="docker-compose.rollback-legacy.yml"
 LEGACY_RELEASE_GRAPH=0
+unset DEPLOYMENT_RESTORE_INQUIRY_MODE DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY
+DEPLOYMENT_APPLICATION_TOPOLOGY=legacy-inquiry
+DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=legacy-inquiry
+DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
 DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=""
 ADVISORY_LOCK_KEY="741936425"
 LOCK_FILE="${REPO_ROOT}/.deploy-state/deployment.lock"
@@ -285,6 +327,58 @@ preserved_clamav_guard() {
   fi
 }
 
+select_application_topology() {
+  case "$1" in
+    legacy-inquiry) COMPOSE_PROFILES=legacy-inquiry ;;
+    erp-only) COMPOSE_PROFILES= ;;
+    *) echo 'Unknown protected application topology.' >&2; return 1 ;;
+  esac
+  DEPLOYMENT_APPLICATION_TOPOLOGY="$1"
+  export DEPLOYMENT_APPLICATION_TOPOLOGY
+}
+
+observe_running_application_topology() {
+  docker inspect "$1" | node "${OPERATIONS_ROOT}/deploy/scripts/serving-application-topology.mjs" "$1"
+}
+
+load_previous_application_topology() {
+  DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="$(session_value previousApplicationTopology || [ "$?" -eq 2 ])" || return 1
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="$(session_value targetApplicationTopology || [ "$?" -eq 2 ])" || return 1
+  DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY:-legacy-inquiry}"
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY:-legacy-inquiry}"
+  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(session_value rollbackReleaseSet.inquiry || [ "$?" -eq 2 ])" || return 1
+  case "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" in
+    legacy-inquiry) printf '%s\n' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1 ;;
+    erp-only) [ -z "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  export DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}"
+}
+
+application_services() {
+  case "$1" in
+    legacy-inquiry) printf '%s\n' 'backend frontend inquiry' ;;
+    erp-only) printf '%s\n' 'backend frontend' ;;
+    *) return 1 ;;
+  esac
+}
+
+verify_retired_inquiry_runtime() {
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] || return 0
+  backend_id="$(compose ps -q backend)" || return 1
+  protected_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${backend_id}")" || return 1
+  [ "${protected_project}" = sabalanerp ] || return 1
+  inquiry_mount="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/recovery-sources/inquiry"}}{{print .Destination}}{{end}}{{end}}' "${backend_id}")" || return 1
+  if [ -n "${inquiry_mount}" ]; then
+    echo 'The ERP-only backend still mounts the live Inquiry store.' >&2
+    return 1
+  fi
+  live_inquiry="$(docker ps -q --filter label=com.docker.compose.project=sabalanerp --filter label=com.docker.compose.service=inquiry)" || return 1
+  [ -z "${live_inquiry}" ] || { echo 'A live Inquiry container prevents ERP-only publication.' >&2; return 1; }
+  verify_public_maintenance
+}
+
 runtime_compose_file() {
   runtime_policy="${DEPLOYMENT_MAINTENANCE_UPLOAD_POLICY:-}"
   if [ -n "${ALLOCATION_EVIDENCE_DIR}" ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then runtime_policy=no-malware-scan; fi
@@ -299,11 +393,53 @@ compose() {
 }
 
 run_compose() {
-  if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" -f "${LEGACY_SCANNER_COMPOSE}" "$@"
-  else
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+    set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-legacy.yml" \
+      -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
   fi
+  if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
+    set -- -f "${LEGACY_SCANNER_COMPOSE}" "$@"
+  fi
+  COMPOSE_PROFILES="${COMPOSE_PROFILES}" docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+}
+
+adopt_erp_edge_under_maintenance() {
+  [ "${ERP_EDGE_ADOPTION}" -eq 1 ] || return 0
+  [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ "${MUTATION_STARTED}" -eq 1 ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
+    && [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] \
+    && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] || return 1
+  prove_first_role_advisory && verify_public_maintenance && control heartbeat || return 1
+  edge_backend="$(compose ps -q backend)" && edge_frontend="$(compose ps -q frontend)" || return 1
+  edge_env="$(realpath -- "${ENV_FILE}")" || return 1
+  edge_input="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" prepare "${REPO_ROOT}" "${edge_env}" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}")" || return 1
+  eval "${edge_input}"
+  edge_remaining="$(remaining_mutation_seconds)" || return 1
+  ERP_EDGE_ADOPTION_STARTED=1
+  timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
+    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+    --wait --wait-timeout "${edge_remaining}" erp-release-edge || return 1
+  edge_remaining="$(remaining_mutation_seconds)" || return 1
+  timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
+    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+    --force-recreate --wait --wait-timeout "${edge_remaining}" nginx || return 1
+  prove_first_role_advisory && verify_public_maintenance || return 1
+  run_original_owned_with_heartbeat node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" publish "${REPO_ROOT}" "${edge_env}" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}" || return 1
+  remaining_mutation_seconds >/dev/null && verify_public_maintenance
+}
+
+run_control_compose() {
+  control_timeout="$1"
+  shift
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ] ||
+    [ "${DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY:-}" = legacy-inquiry ] ||
+    [ "${DEPLOYMENT_RESTORE_INQUIRY_MODE:-}" = legacy-inquiry ]; then
+    set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
+  fi
+  set -- docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} "$@"
+  if [ -n "${control_timeout}" ]; then set -- timeout "${control_timeout}" "$@"; fi
+  COMPOSE_PROFILES="${COMPOSE_PROFILES}" "$@"
 }
 
 verify_prebuilt_release() {
@@ -583,24 +719,25 @@ start_release_services() {
     fi
     return $?
   fi
+  active_apps="$(application_services "${DEPLOYMENT_APPLICATION_TOPOLOGY}")" || return 1
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ] && [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; then
     echo 'Original incident state was restored; its known-unhealthy scanner cannot authorize reopening. Maintenance is retained.' >&2
     return 1
   fi
   if [ -n "${DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX:-}" ]; then
     preserved_clamav_guard health || return 1
-    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
   elif [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     # PostgreSQL stays on its existing container for this scanner operation.
-    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" clamav backend frontend inquiry nginx || return 1
+    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" clamav ${active_apps} || return 1
   elif [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] && [ "${MUTATION_STARTED}" -eq 0 ]; then
     # A failed preflight/checkpoint must restart the exact old container, never apply target config.
     compose start clamav || return 1
-    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
   elif [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; then
     printf '%s\n' "${DEPLOYMENT_CLAMAV_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1
     if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
-      compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres clamav backend frontend inquiry nginx || return 1
+      compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres clamav ${active_apps} || return 1
     else
       # The scanner used by the retained release is never recreated here.
       legacy_scanner_id="$(compose ps -a -q clamav)" || return 1
@@ -610,16 +747,24 @@ start_release_services() {
         [ "$(docker inspect --format '{{.Id}}' "${legacy_scanner_id}")" = "${CUSTOMER_ALLOCATION_RETAINED_SCANNER}" ] || return 1
       fi
       compose start --wait --wait-timeout "${wait_seconds}" clamav || return 1
-      compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+      compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
     fi
   else
-    compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+    compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
   fi
   # Nginx resolves Compose service names when its workers start. Recreate it
   # after application containers have their final addresses so rollout and
   # rollback cannot reopen traffic through stale upstream IPs.
-  compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
+  if [ "${ERP_EDGE_FALLBACK}" -eq 1 ] && { [ "${MUTATION_STARTED}" -eq 0 ] || [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; }; then
+    docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
+      -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+      --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
+    node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" restore "${REPO_ROOT}" "$(compose ps -q nginx)" || return 1
+  else
+    compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
+  fi
   verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
+  verify_retired_inquiry_runtime || return 1
 }
 
 run_backend() {
@@ -654,7 +799,7 @@ run_backend() {
     control_execution_image="${FIRST_ROLE_CATALOG_REPAIR_IMAGE}"
   fi
   DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
+    run_control_compose '' run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -697,6 +842,9 @@ run_backend() {
       -e "DEPLOYMENT_PREVIOUS_BACKEND_IMAGE=${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE=${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE=${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" \
+      -e "DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+      -e "DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" \
+      -e "INQUIRY_RECOVERY_MODE=${DEPLOYMENT_RESTORE_INQUIRY_MODE:-${DEPLOYMENT_APPLICATION_TOPOLOGY}}" \
       -e "DEPLOYMENT_PREVIOUS_NGINX_IMAGE=${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE=${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}" \
@@ -755,11 +903,10 @@ run_backend_timed() {
       { [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] && [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; }; }; then
     legacy_control_files="-f ${LEGACY_SCANNER_COMPOSE}"
   fi
-  timeout "${duration}" env \
-    DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
+  DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
     BACKEND_DB_CONNECTION_LIMIT=2 \
     DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps ${backend_pull_policy} \
+    run_control_compose "${duration}" run -T --rm --no-deps ${backend_pull_policy} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -787,6 +934,9 @@ run_backend_timed() {
       -e "DEPLOYMENT_PREVIOUS_BACKEND_IMAGE=${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE=${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE=${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" \
+      -e "DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+      -e "DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" \
+      -e "INQUIRY_RECOVERY_MODE=${DEPLOYMENT_RESTORE_INQUIRY_MODE:-${DEPLOYMENT_APPLICATION_TOPOLOGY}}" \
       -e "DEPLOYMENT_PREVIOUS_NGINX_IMAGE=${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE=${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}" \
@@ -871,7 +1021,11 @@ wait_for_cutover_approval() {
 
 protected_compose_config() {
   # The credential-bearing rendering goes only to private helper stdin.
-  COMPOSE_PROFILES=deployment run_compose config --format json
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+    COMPOSE_PROFILES=deployment,legacy-inquiry run_compose config --format json
+  else
+    COMPOSE_PROFILES=deployment run_compose config --format json
+  fi
 }
 
 protected_runtime_role() {
@@ -982,9 +1136,10 @@ enter_maintenance() {
   if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
     control maintenance-on || return 1
     MAINTENANCE_ACTIVE=1
-  elif [ "${CAPTURE_ONLY}" -eq 1 ]; then
-    # Capture must restart the exact original Nginx container after the
-    # checkpoint. Its mounted marker check takes effect without recreation.
+  elif [ "${ERP_EDGE_FALLBACK}" -eq 1 ] || [ "${CAPTURE_ONLY}" -eq 1 ] || { [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ] &&
+    [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ]; }; then
+    # The predecessor continues routing both origins until its mounted marker
+    # is proven. Candidate routing may only start after the retirement archive.
     MAINTENANCE_ACTIVE=1
     control maintenance-on
   elif [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
@@ -1219,7 +1374,7 @@ load_first_role_session() {
   ' "${OPERATIONS_ROOT}" "${REPO_ROOT}" "${SESSION_HOST_PATH}")" || return 1
   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(session_value rollbackReleaseSet.backend)" || return 1
   DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(session_value rollbackReleaseSet.frontend)" || return 1
-  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(session_value rollbackReleaseSet.inquiry)" || return 1
+  load_previous_application_topology || return 1
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(session_value rollbackReleaseSet.nginx)" || return 1
   DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(session_value rollbackReleaseSet.postgres)" || return 1
   export DEPLOYMENT_MODE DEPLOYMENT_ID DEPLOYMENT_RELEASE_ID DEPLOYMENT_OWNER DEPLOYMENT_TARGET_COMMIT APP_COMMIT
@@ -1394,7 +1549,8 @@ drain_current_services() {
       "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json" "${SESSION_HOST_PATH}" || return 1
     assert_original_legacy_still_stopped || return 1
   fi
-  compose stop -t 300 frontend backend inquiry || return 1
+  drained_apps="$(application_services "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}")" || return 1
+  COMPOSE_PROFILES=legacy-inquiry compose stop -t 300 ${drained_apps} || return 1
   assert_native_runtime_closed || return 1
   if [ "${DB_LEASE_ACQUIRED}" -eq 1 ]; then assert_original_legacy_still_stopped || return 1; fi
   remaining_old_sessions="$(compose exec -T postgres sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT count(*) FROM pg_stat_activity WHERE client_addr = '${old_backend_ip}'::inet\"")"
@@ -1410,7 +1566,8 @@ drain_release_for_rollback() {
     rollback_backend_ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${rollback_backend_container}")" || return 1
   fi
   NATIVE_RUNTIME_CLOSURE_REQUIRED=1
-  compose stop -t 300 frontend backend inquiry || return 1
+  rollback_apps="$(application_services "${DEPLOYMENT_APPLICATION_TOPOLOGY}")" || return 1
+  compose stop -t 300 ${rollback_apps} || return 1
   assert_native_runtime_closed || return 1
   if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
     rollback_clamav_container="$(compose ps -aq clamav)" || return 1
@@ -1500,6 +1657,7 @@ switch_to_previous_images() {
   fi
   DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}"
   DEPLOYMENT_FRONTEND_IMAGE="${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}"
+  select_application_topology "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" || return 1
   DEPLOYMENT_INQUIRY_IMAGE="${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}"
   DEPLOYMENT_NGINX_IMAGE="${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}"
   DEPLOYMENT_POSTGRES_IMAGE="${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}"
@@ -1623,7 +1781,8 @@ bind_host_backup_retention_receipt() {
 
 capture_only_services() {
   ids=""
-  set -- backend frontend inquiry nginx postgres
+  retained_apps="$(application_services "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}")" || return 1
+  set -- ${retained_apps} nginx postgres
   if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; then set -- "$@" clamav; fi
   for service in "$@"; do
     id="$(compose ps -a -q "${service}")"; [ -n "${id}" ] || return 1
@@ -1666,6 +1825,17 @@ recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
+  if [ "${ERP_EDGE_ADOPTION_STARTED}" -eq 1 ] && [ "${PUBLIC_TRAFFIC_OPEN}" -eq 0 ]; then
+    # Restore the original direct ingress under its existing marker before
+    # allowing the protected controller to run its ordinary release rollback.
+    if ! control maintenance-on || ! verify_public_maintenance \
+      || ! compose up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 60 nginx \
+      || ! verify_public_maintenance; then
+      echo 'ERP edge adoption could not prove the protected rollback ingress. Maintenance remains active.' >&2
+      cleanup_locks
+      exit "${exit_code}"
+    fi
+  fi
   if [ "${SESSION_PREPARED}" -eq 1 ] && ! retire_sepidar_opening_credential; then
     echo 'The original Sepidar controller login has not been proven retired. Protected recovery is retained.' >&2
     cleanup_locks
@@ -1872,8 +2042,8 @@ recover_failure() {
       if [ "${BOOTSTRAP}" -eq 1 ]; then control local-transition; else control transition; fi
     } \
     && verify_database_role_pin \
-    && run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-rollback.js \
-    && run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-finalize-recovery.js \
+    && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-rollback.js \
+    && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-finalize-recovery.js \
     && switch_to_previous_images; then
     restore_clamav_configuration || exit 1
     if start_release_services 300 \
@@ -1942,6 +2112,8 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
     "${REPO_ROOT}" "${ENV_FILE}")" || exit 1
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
+unset COMPOSE_PROFILES
+select_application_topology legacy-inquiry || exit 1
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   export COMPOSE_PROJECT_NAME=sabalanerp
 fi
@@ -1990,10 +2162,27 @@ if ! flock -n 9; then
   echo "Another host deployment owns ${LOCK_FILE}; no state was changed." >&2
   exit 1
 fi
+if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" verify "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" '-' '-'
+fi
+if [ "${CAPTURE_ONLY}" -eq 0 ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-green/adopted.json" ] \
+  && [ ! -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ]; then
+  [ "${ERP_EDGE_ADOPTION}" -eq 0 ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] || {
+    echo 'The serving ERP edge needs its ordinary protected image-selection fallback.' >&2
+    exit 1
+  }
+  edge_fallback_env="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" environment "${REPO_ROOT}")"
+  eval "${edge_fallback_env}"
+fi
 case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
+if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && { [ ! -f "${SESSION_HOST_PATH}" ] || [ "${COMPOSE_FILE}" != docker-compose.prod.yml ]; }; then
+  echo 'The requested production maintenance recovery session is unavailable.' >&2
+  exit 1
+fi
 retire_sepidar_opening_credential || exit 1
 if [ -e "${SYSTEM_RECOVERY_BACKUP_INTENT}" ] || [ -L "${SYSTEM_RECOVERY_BACKUP_INTENT}" ]; then
   echo 'An unresolved System Recovery backup owns the protected boundary. Preserve its intent and journal for controlled recovery.' >&2
@@ -2029,7 +2218,8 @@ fi
 
 if [ -f "${SESSION_HOST_PATH}" ]; then
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'An earlier protected operation owns the deployment session.' >&2; exit 1; }
-  maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}")" || exit 1
+  maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}" \
+    "${MAINTENANCE_RECOVERY_ID}" "${MAINTENANCE_RECOVERY_PLAN_SHA256}")" || exit 1
   eval "${maintenance_resume}"
   preservation_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/preserved-clamav.mjs" resume "${SESSION_HOST_PATH}")" || exit 1
   eval "${preservation_resume}"
@@ -2054,7 +2244,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
   fi
   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(session_value rollbackReleaseSet.backend)"
   DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(session_value rollbackReleaseSet.frontend)"
-  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(session_value rollbackReleaseSet.inquiry)"
+  load_previous_application_topology || exit 1
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(session_value rollbackReleaseSet.nginx)"
   DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(session_value rollbackReleaseSet.postgres)"
   DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE="$(session_value rollbackReleaseSet.clamav || [ "$?" -eq 2 ])"
@@ -2153,6 +2343,9 @@ if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   # No selected runtime, source fetch, storage cleanup or build has begun.
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  qualified_application_topology="${DEPLOYMENT_APPLICATION_TOPOLOGY}"
+  # Resolve the currently running graph before using the candidate topology.
+  select_application_topology legacy-inquiry || exit 1
   preserved_clamav_guard health || exit 1
 fi
 
@@ -2177,19 +2370,63 @@ else
   git fetch --prune "${DEPLOY_REMOTE}"
   git checkout "${DEPLOY_BRANCH}"
   git pull --ff-only "${DEPLOY_REMOTE}" "${DEPLOY_BRANCH}"
-  git submodule update --init --recursive
+  if [ -n "$(git ls-tree HEAD -- apps/sabalan-inquiry)" ]; then git submodule update --init --recursive; fi
 fi
 fi
 fi
 
 DEPLOYMENT_TARGET_COMMIT="$(git rev-parse HEAD)"
+previous_backend_id="$(compose ps -q backend)" || exit 1
+[ -n "${previous_backend_id}" ] || exit 1
+DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="$(observe_running_application_topology "${previous_backend_id}")" || exit 1
+
+running_inquiry="$(docker ps -q --filter label=com.docker.compose.project=sabalanerp --filter label=com.docker.compose.service=inquiry)" || exit 1
+DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE=""
+if [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  printf '%s\n' "${running_inquiry}" | grep -Eq '^[a-f0-9]{12,64}$' || exit 1
+  [ "$(docker inspect --format '{{.State.Health.Status}}' "${running_inquiry}")" = healthy ] || exit 1
+  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(docker inspect --format '{{.Image}}' "${running_inquiry}")" || exit 1
+  printf '%s\n' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || exit 1
+else
+  [ -z "${running_inquiry}" ] || { echo 'The ERP-only predecessor has an unexpected live Inquiry container.' >&2; exit 1; }
+fi
+
+if [ "${DEPLOYMENT_MODE}" = configuration ] || [ "${CAPTURE_ONLY}" -eq 1 ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}"
+else
+  target_gitlink="$(git ls-tree "${DEPLOYMENT_TARGET_COMMIT}" -- apps/sabalan-inquiry)" || exit 1
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=erp-only
+  [ -z "${target_gitlink}" ] || DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
+fi
+if [ "${PREBUILT_RELEASE}" -eq 1 ] && [ "${qualified_application_topology}" != "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ]; then
+  echo 'The qualified images do not match the selected source topology.' >&2
+  exit 1
+fi
+if [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  echo 'The retired application may only be restarted by the original rollback journal.' >&2
+  exit 1
+fi
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ] &&
+  { [ -n "${ALLOCATION_EVIDENCE_DIR}" ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] || [ "${FIRST_ROLE_FORWARD}" -eq 1 ] || [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; }; then
+  echo 'The dedicated legacy activation path cannot change the Inquiry topology.' >&2
+  exit 1
+fi
+export DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY
+select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_MODE}" = release ] \
+  && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 0 ] \
+  && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ]; then
+  echo "ERP-only deployment requires the protected immutable image selection." >&2
+  exit 1
+fi
 
 if [ "${DEPLOYMENT_MODE}" = "release" ] && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${PREBUILT_RELEASE}" -eq 0 ] \
   && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ]; then
 backend_repository="$(env_value DEPLOYMENT_BACKEND_IMAGE_REPOSITORY)"
 frontend_repository="$(env_value DEPLOYMENT_FRONTEND_IMAGE_REPOSITORY)"
 inquiry_repository="$(env_value DEPLOYMENT_INQUIRY_IMAGE_REPOSITORY)"
-[ -n "${backend_repository}" ] && [ -n "${frontend_repository}" ] && [ -n "${inquiry_repository}" ] || {
+[ -n "${backend_repository}" ] && [ -n "${frontend_repository}" ] \
+  && { [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ] || [ -n "${inquiry_repository}" ]; } || {
   echo "Immutable image repositories are mandatory." >&2
   exit 1
 }
@@ -2197,7 +2434,6 @@ fi
 
 DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(image_of_service backend)"
 DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(image_of_service frontend)"
-DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(image_of_service inquiry)"
 DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(image_of_service nginx)"
 DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(image_of_service postgres)"
 previous_backend_id="$(compose ps -q backend)"
@@ -2332,7 +2568,10 @@ if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
 elif [ "${PREBUILT_RELEASE}" -eq 0 ]; then
 backend_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}")"
 frontend_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}")"
-inquiry_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}")"
+inquiry_image_size=0
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  inquiry_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}")" || exit 1
+fi
 docker_required_bytes=$((backend_image_size + frontend_image_size + inquiry_image_size + 1073741824))
 
 # A failed cleanup or capacity proof leaves the current release serving users.
@@ -2349,7 +2588,10 @@ docker_available_bytes=$((docker_available_kb * 1024))
 
 DEPLOYMENT_BACKEND_IMAGE="${backend_repository}:${DEPLOYMENT_TARGET_COMMIT}"
 DEPLOYMENT_FRONTEND_IMAGE="${frontend_repository}:${DEPLOYMENT_TARGET_COMMIT}"
-DEPLOYMENT_INQUIRY_IMAGE="${inquiry_repository}:${DEPLOYMENT_TARGET_COMMIT}"
+DEPLOYMENT_INQUIRY_IMAGE=""
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  DEPLOYMENT_INQUIRY_IMAGE="${inquiry_repository}:${DEPLOYMENT_TARGET_COMMIT}"
+fi
 # Each built browser image owns its compiled Next/RSC/asset identity. It must
 # survive later environment changes and never use a cross-tab version cookie.
 DEPLOYMENT_BROWSER_BUILD_ID="erp_$(printf '%s' "${DEPLOYMENT_RELEASE_ID}" | tr '[:upper:]' '[:lower:]')"
@@ -2377,15 +2619,20 @@ echo "Building immutable release ${DEPLOYMENT_RELEASE_ID} before maintenance..."
 # Keep compiler heaps from competing with the live release on the production host.
 # Unknown builder cache can belong to other projects or pending candidates.
 # Only the owned storage preflight may retire artifacts; never globally prune.
-for release_service in backend frontend inquiry; do
+target_apps="$(application_services "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}")" || exit 1
+for release_service in ${target_apps}; do
   compose build "${release_service}"
 done
 DEPLOYMENT_BACKEND_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_BACKEND_IMAGE}")"
 DEPLOYMENT_FRONTEND_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_FRONTEND_IMAGE}")"
-DEPLOYMENT_INQUIRY_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_INQUIRY_IMAGE}")"
+if [ -n "${DEPLOYMENT_INQUIRY_IMAGE}" ]; then
+  DEPLOYMENT_INQUIRY_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_INQUIRY_IMAGE}")" || exit 1
+fi
 DEPLOYMENT_NGINX_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_NGINX_IMAGE}")"
 export DEPLOYMENT_BACKEND_IMAGE DEPLOYMENT_FRONTEND_IMAGE DEPLOYMENT_INQUIRY_IMAGE DEPLOYMENT_NGINX_IMAGE
-for release_image in "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}" "${DEPLOYMENT_INQUIRY_IMAGE}"; do
+set -- "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}"
+[ -z "${DEPLOYMENT_INQUIRY_IMAGE}" ] || set -- "$@" "${DEPLOYMENT_INQUIRY_IMAGE}"
+for release_image do
   [ "$(docker image inspect --format '{{ index .Config.Labels "io.sabalan.performance.source-commit" }}' "${release_image}")" = "${PERFORMANCE_SOURCE_COMMIT}" ] || exit 1
   [ "$(docker image inspect --format '{{ index .Config.Labels "io.sabalan.performance.source-hash" }}' "${release_image}")" = "${PERFORMANCE_SOURCE_HASH}" ] || exit 1
 done
@@ -2419,6 +2666,8 @@ else
   # No fetch, tag, build or derived browser BUILD_ID can replace qualified bytes.
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
   DEPLOYMENT_NGINX_IMAGE="${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}"
   DEPLOYMENT_POSTGRES_IMAGE="${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}"
   DEPLOYMENT_CLAMAV_IMAGE="${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}"
@@ -2574,6 +2823,8 @@ fi
 if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
 fi
 if [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ]; then
   # Fsynced content identity survives interruption; journal/leases retain authority.
@@ -2646,6 +2897,9 @@ fi
 phase TRAFFIC_BLOCKED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"
+fi
 if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ]; then
   verify_public_maintenance || exit 1
   control heartbeat || exit 1
@@ -2681,7 +2935,8 @@ if [ "${CAPTURE_ONLY}" -eq 1 ]; then
 else
   LEGACY_BACKEND_SIGNAL_PENDING=1
   assert_original_legacy_still_stopped
-  run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js
+  DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+    run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js
 fi
 assert_original_legacy_still_stopped
 LEGACY_BACKEND_SIGNAL_PENDING=0
@@ -2702,6 +2957,8 @@ fi
 if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
 fi
 preserved_clamav_guard identity || exit 1
 LEGACY_BACKEND_SIGNAL_PENDING=1
@@ -2783,10 +3040,9 @@ else
   run_backend_timed "${remaining}" sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-owned-migrations.js
 fi
 phase MIGRATIONS_APPLIED
-# Inquiry's existing SQLite shape is adopted under the same checkpoint,
-# maintenance boundary, database lease and inherited single-control-owner lock.
-# Normal Inquiry restarts only verify; they never push schema or reset passwords.
-if [ "${DEPLOYMENT_MODE}" = "release" ]; then
+# Only a legacy target adopts SQLite while protected by this checkpoint.
+# The retirement checkpoint archives existing bytes before ERP mutation.
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
   remaining="$(remaining_mutation_seconds)" || exit 1
   run_backend_timed "${remaining}" sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-inquiry.js
 fi
@@ -3009,6 +3265,10 @@ if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
     "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_RELEASE_ID}" || exit 1
 fi
 phase GATES_PASSED
+adopt_erp_edge_under_maintenance
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" verify-detach "${REPO_ROOT}" "$(compose ps -q nginx)"
+fi
 if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
   verify_cheque_admission_readback || exit 1
   remaining_mutation_seconds >/dev/null || exit 1
@@ -3021,6 +3281,9 @@ PUBLIC_TRAFFIC_OPEN=1
 control maintenance-off
 MAINTENANCE_ACTIVE=0
 finish_with_notification_result COMPLETED
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" finish-detach "${REPO_ROOT}" "$(compose ps -q nginx)"
+fi
 cleanup_configuration_snapshot
 
 FINISHED=1
@@ -3030,6 +3293,12 @@ if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
     "${allocation_reference}" "${CUSTOMER_ALLOCATION_CLOSE_MANIFEST_SHA256}" || \
     echo 'Closed allocation images remain protected pending reconciliation of their retention receipt.' >&2
 fi
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] \
+  && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
+  DEPLOYMENT_STORAGE_STAGE=retire sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" \
+    "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo "STORAGE_RETIREMENT_UNAVAILABLE" >&2
+fi
+DEPLOYMENT_STORAGE_STAGE=forecast sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo 'STORAGE_FORECAST_UNAVAILABLE' >&2
 cleanup_locks
 trap - EXIT INT TERM
 echo "Deployment ${DEPLOYMENT_ID} completed with verified local/remote checkpoints and all mandatory gates passed."

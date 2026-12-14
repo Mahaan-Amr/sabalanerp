@@ -66,6 +66,13 @@ test('retained checkpoints require both copies and sidecars before deployment', 
     await assert.rejects(assertRetainedCheckpointPairs(local, remote), /STORAGE_RETAINED_CHECKPOINT_ARCHIVE_MISSING/);
     await fs.writeFile(latest.archive, 'latest');
 
+    // Losing both local files cannot turn a required independent point invisible.
+    await fs.unlink(latest.archive);
+    await fs.unlink(latest.archive + '.json');
+    await assert.rejects(assertRetainedCheckpointPairs(local, remote), /STORAGE_RETAINED_CHECKPOINT_SIDECAR_MISSING/);
+    await fs.writeFile(latest.archive, 'latest');
+    await fs.writeFile(latest.archive + '.json', JSON.stringify(latest.metadata));
+
     await fs.unlink(earlier.remoteFile + '.json');
     await assert.rejects(assertRetainedCheckpointPairs(local, remote), /STORAGE_RETAINED_CHECKPOINT_SIDECAR_MISSING/);
     await fs.writeFile(earlier.remoteFile + '.json', JSON.stringify({ ...earlier.metadata, size: 1 }));

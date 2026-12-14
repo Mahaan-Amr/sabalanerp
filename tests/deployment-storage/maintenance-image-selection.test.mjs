@@ -93,3 +93,22 @@ test('readonly maintenance verification needs no session path while binding requ
   const result=spawnSync(shell,['-c',code],{encoding:'utf8'});if(status===0)assert.equal(result.status,0,result.stderr);else assert.notEqual(result.status,0);assert.equal(result.stdout,expected);
  }
 });
+
+test('ERP-only selection contains two qualified images and requires a retired Inquiry source',()=>{
+ const {plan,actual}=fixture();
+ plan.format='sabalan-maintenance-image-selection/v2';
+ plan.inquirySourceCommit=null;
+ delete plan.images.inquiry;
+ delete actual.images.inquiry;
+ delete actual.archiveReceipts.inquiry;
+ delete actual.browsers.inquiry;
+ actual.inquiryHead=actual.inquiryGitlink=null;
+ actual.applicationSourceHash=plan.applicationSourceHash;
+ actual.inquiryRetained=false;
+ actual.images.backend.Config.Labels['io.sabalan.release.application-topology']='erp-only';
+ const selected=validateMaintenanceSelection(plan,actual);
+ assert.deepEqual(selected.images,{backend:id('5'),frontend:id('6')});
+ assert.equal(selected.releaseAdmission,false);
+ actual.inquiryGitlink='d'.repeat(40);
+ assert.throws(()=>validateMaintenanceSelection(plan,actual));
+});

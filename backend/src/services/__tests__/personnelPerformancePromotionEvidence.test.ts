@@ -73,6 +73,24 @@ const releaseEnvironment = {
   DEPLOYMENT_INQUIRY_IMAGE: release.images.inquiry,
 };
 assert.deepEqual(performanceRuntimeReleaseIdentityFromEnvironment(releaseEnvironment), release);
+const erpEnvironment = {
+  ...releaseEnvironment, DEPLOYMENT_APPLICATION_TOPOLOGY: 'erp-only',
+  PERFORMANCE_RELEASE_INQUIRY_IMAGE: '', DEPLOYMENT_INQUIRY_IMAGE: '',
+};
+const erpRelease = performanceRuntimeReleaseIdentityFromEnvironment(erpEnvironment);
+assert.equal(erpRelease.applicationTopology, 'erp-only');
+assert.deepEqual(erpRelease.images, { backend: release.images.backend, frontend: release.images.frontend });
+assert.throws(() => performanceRuntimeReleaseIdentityFromEnvironment({
+  ...erpEnvironment, DEPLOYMENT_INQUIRY_IMAGE: release.images.inquiry,
+}), (error: { code?: string }) => error.code === 'PERFORMANCE_RELEASE_RUNTIME_IDENTITY_MISMATCH');
+assert.throws(() => performanceRuntimeReleaseIdentityFromEnvironment({
+  ...erpEnvironment, DEPLOYMENT_APPLICATION_TOPOLOGY: undefined,
+}), (error: { code?: string }) => error.code === 'PERFORMANCE_RELEASE_IDENTITY_UNAVAILABLE');
+const erpUnsigned = { ...unsigned(), release: erpRelease, releaseIdentityHash: canonicalPerformanceHash(erpRelease) };
+assert.doesNotThrow(() => verifyPerformancePromotionEvidence(signed(erpUnsigned), {
+  now, release: erpRelease, phase: 'SUPERVISOR_HR_PILOT', cohortVersionId: 'cohort-1', cohortStage: 'PILOT',
+  membershipHash: '4'.repeat(64), readyPopulation: 1, memberCount: 1, keyId: 'promotion-test-v1', key,
+}));
 assert.throws(() => performanceRuntimeReleaseIdentityFromEnvironment({
   ...releaseEnvironment, DEPLOYMENT_BACKEND_IMAGE: `sha256:${'9'.repeat(64)}`,
 }), (error: { code?: string }) => error.code === 'PERFORMANCE_RELEASE_RUNTIME_IDENTITY_MISMATCH');

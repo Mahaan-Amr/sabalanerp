@@ -38,6 +38,7 @@ services:
       DEPLOYMENT_DRILL_ISOLATED: 'true'
       DEPLOYMENT_DRILL_DATABASE_MARKER: ${DRILL_DATABASE_MARKER:?Independent server marker required}
       DEPLOYMENT_DRILL_METADATA_PATH: /drill/checkpoint.json
+      DEPLOYMENT_REMOTE_MOUNT: /checkpoints
       DEPLOYMENT_REMOTE_RECOVERY_PRIVATE_KEY_FILE: /run/secrets/recovery-private.pem
       DEPLOYMENT_REPORT_DIR: /drill/reports
       RECOVERY_STORAGE_DIR: /app/storage/recovery

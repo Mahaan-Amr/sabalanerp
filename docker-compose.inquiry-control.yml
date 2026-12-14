@@ -1,0 +1,8 @@
+# Give a one-off protected control owner access to a legacy checkpoint source/target.
+services:
+  deployment:
+    environment:
+      INQUIRY_RECOVERY_SOURCE_DIR: /app/recovery-sources/inquiry
+      INQUIRY_RECOVERY_COORDINATED: "true"
+    volumes:
+      - inquiry_data:/app/recovery-sources/inquiry

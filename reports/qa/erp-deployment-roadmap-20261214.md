@@ -31,6 +31,18 @@ After that run, both remote `main` and `ferpheri` pointed at `0861cf2f73ace4f061
 
 The reconciled source passed 16 focused tests, three PostgreSQL recovery integration cases, backend and frontend typechecks, and the repository architecture and design-system checks. On the existing local PostgreSQL service, isolated databases verified legacy NULL values, both check constraints, foreign-key actions, runtime read access, denied writes, and data and privilege readback after restore. The test-owned databases and roles were removed. The 19-gate native ERP-only release above identifies its original SHA so operators can distinguish the evidence for each revision.
 
+## Native deployment with the reconciled source
+
+The combined Blue candidate `fa20504ad5f8f41475118cf56ab475471ce67433` used manifest `b2eb0314ed07db4a8acc9b141bbda05293515b26f207b0ca65f9bcf1404fe6cd`. The ordinary protected update `deploy-20261214T193641Z-ebcf57375127ec8d-release` applied both new migrations and passed all 19 gates. The independent checkpoint digest was `5008adf3e6612106b6a2239dae45cbb7d58d775723a863d9cf6d20db0a7352b8`. The ERP and the retired Inquiry origin returned 200 and 410 respectively, and the original contract and product graph survived.
+
+| Blue operation | Native QA observation |
+| --- | --- |
+| Initial edge adoption, `deploy-20261214T195138Z-ec11b2b961ea9e91-release` | Both origins served maintenance responses during the protected change. All 19 gates passed, and the edge served Blue from generation 1. An earlier invocation had timed out before maintenance. The successful SSH invocation closed stdin and used no terminal. |
+| Protected fallback, `deploy-20261214T200249Z-4200a5864db3157c-release` | After maintenance, the ordinary Nginx route served the ERP directly. The controller recorded the edge detach. |
+| Edge re-adoption, `deploy-20261214T200840Z-fb7abcae9d092a2c-release` | The controller archived the detached epoch, created a fresh generation 1 and passed all 19 gates. The contract and product graph matched their original values. The combined fallback and re-adoption receipt SHA-256 was `09cfec1f63517e36fb57dc81efc89579837a5d77bcb6c2d88c0ea4f65b884c76`. |
+
+The external builder then produced frontend-only change `dfb714c86c2770b2dddc4c1a9f6e52b8a8faa8f8` with qualified manifest `ae595b59d793156c80e29ee7bca6721685e6eac0d150a22d6435c8e6fe36a81c`. The preview controller imported the Green frontend but rejected a stopped, retained legacy Inquiry container during its project census. It stopped before candidate startup and traffic publication. Blue continued to serve. These operations establish protected fallback and edge re-adoption. Online Green promotion and rollback require separate evidence.
+
 ## Earlier probe incident
 
 During an earlier QA probe, argument splitting across Windows and Linux caused unintended external DNS lookups and credential-free GET requests. The observed responses were redirects. The requests carried no cookies, credentials or body. The recorded evidence does not establish ownership of every destination. The sessions were stopped and subsequent business probes used fixed Linux arguments and loopback TLS. The redacted incident receipt SHA-256 is `c254ac40d4bab9abd2e0f50d1d993f0cd87880731a771ce652b46970880a9bbe`.

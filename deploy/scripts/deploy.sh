@@ -31,8 +31,7 @@ if [ "${1:-}" = "--adopt-erp-edge" ]; then
 fi
 case "${1:-}" in
   --erp-frontend)
-    [ "$#" -ge 6 ] || exit 1
-    case "$2:$#" in promote:8|rollback:6) ;; *) exit 1;; esac
+    [ "$#" -eq 6 ] && [ "$2" = rollback ] || exit 1
     [ "$(id -u)" = 0 ] && [ -f "${REPO_ROOT}/.deploy-state/deployment.lock" ] || exit 1
     edge_operation="$2"
     edge_environment="$(realpath -- "$3")"

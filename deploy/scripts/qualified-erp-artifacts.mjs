@@ -39,7 +39,7 @@ function command(binary, args, { cwd = root, log = false, ...options } = {}) {
   return result.stdout;
 }
 
-function manifestFrom(raw, pin) {
+export function manifestFrom(raw, pin) {
   assert.match(pin, digest);
   assert.ok(raw.length > 0 && raw.length <= 64 * 1024);
   assert.equal(sha(raw), pin, 'QUALIFIED_MANIFEST_CHANGED');

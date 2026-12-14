@@ -13,7 +13,33 @@ FIRST_ROLE_FORWARD=0
 FIRST_ROLE_FORWARD_RESUME=0
 FIRST_ROLE_RUNTIME_RESTRICTED=0
 FIRST_ROLE_CATALOG_REPAIR_IMAGE=""
+ERP_EDGE_ADOPTION=0
+ERP_EDGE_ADOPTION_STARTED=0
+ERP_EDGE_QUALIFICATION=""
+ERP_EDGE_QUALIFICATION_SHA=""
+if [ "${1:-}" = "--adopt-erp-edge" ]; then
+  [ "$#" -eq 7 ] && [ "$4" = '--maintenance-images' ] || {
+    echo 'Usage: deploy.sh --adopt-erp-edge <native-qualification> <sha256> --maintenance-images <env> <plan> <sha256>' >&2
+    exit 1
+  }
+  case "$2" in /*) ;; *) exit 1;; esac
+  ERP_EDGE_ADOPTION=1
+  ERP_EDGE_QUALIFICATION="$2"
+  ERP_EDGE_QUALIFICATION_SHA="$3"
+  shift 3
+fi
 case "${1:-}" in
+  --erp-frontend)
+    [ "$#" -ge 6 ] || exit 1
+    case "$2:$#" in promote:8|rollback:6) ;; *) exit 1;; esac
+    [ "$(id -u)" = 0 ] && [ -f "${REPO_ROOT}/.deploy-state/deployment.lock" ] || exit 1
+    edge_operation="$2"
+    edge_environment="$(realpath -- "$3")"
+    shift 3
+    exec 9<>"${REPO_ROOT}/.deploy-state/deployment.lock"
+    flock -n 9 || { echo 'Another protected release or recovery owns the host.' >&2; exit 1; }
+    exec node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-switch.mjs" "${edge_operation}" "${REPO_ROOT}" "${edge_environment}" "$@"
+    ;;
   --first-database-role-cutover)
     [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --first-database-role-cutover <absolute-env> <absolute-private-plan> <sha256>' >&2; exit 1; }
     case "$2:$3" in /*:/*) ;; *) exit 1;; esac
@@ -377,6 +403,31 @@ run_compose() {
     set -- -f "${LEGACY_SCANNER_COMPOSE}" "$@"
   fi
   docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+}
+
+adopt_erp_edge_under_maintenance() {
+  [ "${ERP_EDGE_ADOPTION}" -eq 1 ] || return 0
+  [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ "${MUTATION_STARTED}" -eq 1 ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
+    && [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] \
+    && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] || return 1
+  prove_first_role_advisory && verify_public_maintenance && control heartbeat || return 1
+  edge_backend="$(compose ps -q backend)" && edge_frontend="$(compose ps -q frontend)" || return 1
+  edge_env="$(realpath -- "${ENV_FILE}")" || return 1
+  edge_input="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" prepare "${REPO_ROOT}" "${edge_env}" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}")" || return 1
+  eval "${edge_input}"
+  edge_remaining="$(remaining_mutation_seconds)" || return 1
+  ERP_EDGE_ADOPTION_STARTED=1
+  timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
+    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never erp-release-edge || return 1
+  edge_remaining="$(remaining_mutation_seconds)" || return 1
+  timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
+    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+    --force-recreate --wait --wait-timeout "${edge_remaining}" nginx || return 1
+  prove_first_role_advisory && verify_public_maintenance || return 1
+  run_original_owned_with_heartbeat node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" publish "${REPO_ROOT}" "${edge_env}" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}" || return 1
+  remaining_mutation_seconds >/dev/null && verify_public_maintenance
 }
 
 run_control_compose() {
@@ -1768,6 +1819,17 @@ recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
+  if [ "${ERP_EDGE_ADOPTION_STARTED}" -eq 1 ] && [ "${PUBLIC_TRAFFIC_OPEN}" -eq 0 ]; then
+    # Restore the original direct ingress under its existing marker before
+    # allowing the protected controller to run its ordinary release rollback.
+    if ! control maintenance-on || ! verify_public_maintenance \
+      || ! compose up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 60 nginx \
+      || ! verify_public_maintenance; then
+      echo 'ERP edge adoption could not prove the protected rollback ingress. Maintenance remains active.' >&2
+      cleanup_locks
+      exit "${exit_code}"
+    fi
+  fi
   if [ "${SESSION_PREPARED}" -eq 1 ] && ! retire_sepidar_opening_credential; then
     echo 'The original Sepidar controller login has not been proven retired. Protected recovery is retained.' >&2
     cleanup_locks
@@ -2091,6 +2153,10 @@ exec 9>"${LOCK_FILE}"
 if ! flock -n 9; then
   echo "Another host deployment owns ${LOCK_FILE}; no state was changed." >&2
   exit 1
+fi
+if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" verify "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" '-' '-'
 fi
 case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
@@ -3174,6 +3240,7 @@ if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
     "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_RELEASE_ID}" || exit 1
 fi
 phase GATES_PASSED
+adopt_erp_edge_under_maintenance
 if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
   verify_cheque_admission_readback || exit 1
   remaining_mutation_seconds >/dev/null || exit 1

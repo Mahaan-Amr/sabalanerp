@@ -71,13 +71,13 @@ async function serve() {
   const stat = await fs.lstat(file);
   assert.ok(stat.isFile() && stat.uid === 0 && stat.nlink === 1 && (stat.mode & 0o777) === 0o400 && stat.size <= 4096
     && await fs.realpath(file) === file, 'ERP_EDGE_INGRESS_FILE_UNPROVEN');
-  const {domain, ingressAddress} = JSON.parse(await fs.readFile(file,'utf8'));
+  const {domain, ingressAddress, listenAddress} = JSON.parse(await fs.readFile(file,'utf8'));
   const assigned = Object.values(os.networkInterfaces()).flat().filter(item => !item.internal && item.family === 'IPv4');
-  assert.ok(assigned.length === 1 && /^(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(assigned[0].address),
+  assert.ok(assigned.some(item => item.address === listenAddress) && /^(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(listenAddress),
     'ERP_EDGE_PRIVATE_INTERFACE_REQUIRED');
   const edge = await readDurableErpEdge({routingDirectory:'/run/sabalan-erp-publications',journalDirectory:'/app/erp-edge-journals',
     domain,ingressAddress,allowUnpublished:true});
-  edge.server.listen(3199, assigned[0].address);
+  edge.server.listen(3199, listenAddress);
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => {
     edge.beginDrain();
     edge.server.close(async error => {

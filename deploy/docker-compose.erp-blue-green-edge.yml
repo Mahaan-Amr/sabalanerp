@@ -1,5 +1,4 @@
-# Private edge service overlay for a later protected ingress qualification.
-# This overlay leaves the existing Nginx routing and maintenance gate intact.
+# Applied only by the protected owner while its existing maintenance is active.
 services:
   erp-release-edge:
     image: ${DEPLOYMENT_ERP_EDGE_IMAGE:?immutable local edge image required}
@@ -38,4 +37,27 @@ services:
         bind:
           create_host_path: false
     networks:
-      - app_network
+      app_network: {}
+      erp_edge_ingress:
+        ipv4_address: ${DEPLOYMENT_ERP_EDGE_ADDRESS:?qualified private edge address required}
+        aliases: [erp-routing-ingress]
+  nginx:
+    command: /bin/sh -c "envsubst '$$DOMAIN $$INQUIRY_DOMAIN' < /etc/nginx/conf.d/erp-edge.conf.template > /etc/nginx/conf.d/default.conf && nginx -g 'daemon off;'"
+    volumes:
+      - type: bind
+        source: ${DEPLOYMENT_ERP_EDGE_STATE_DIR:?owned edge state directory required}/configuration/erp-edge.conf.template
+        target: /etc/nginx/conf.d/erp-edge.conf.template
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      app_network: {}
+      erp_edge_ingress:
+        ipv4_address: ${DEPLOYMENT_ERP_EDGE_NGINX_ADDRESS:?qualified private ingress address required}
+
+networks:
+  erp_edge_ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DEPLOYMENT_ERP_EDGE_SUBNET:?qualified private ingress subnet required}

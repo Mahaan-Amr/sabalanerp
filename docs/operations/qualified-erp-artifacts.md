@@ -4,6 +4,10 @@ Freeze one clean, published application and operations commit through the [devel
 
 Use an existing, trusted Linux Buildx builder outside production. It must support the OCI exporter and have access to the Docker base images, Debian and npm dependencies. Install Node.js, Python 3, Git, the Docker CLI with Buildx, and OpenSSH on the operator or builder machine. Use the existing trusted SSH host key and a production SSH identity authorized to run the root-owned protected controller. The production checkout must already have the canonical deployment lock from the serving release.
 
+Configure the dedicated external OCI worker with [the ERP BuildKit policy](../../deploy/buildkitd.erp.toml) via its Buildx `--buildkitd-config` at provisioning. It targets short-lived cache older than 48 hours and unshared cache older than seven days under pressure. The final sweep targets 12 GB of cache and 20% free space. These thresholds apply to reclaimable builder cache. Active builds and exported release archives also need room. [Docker BuildKit garbage collection](https://docs.docker.com/build/cache/garbage-collection/)
+
+Build and update log stage durations in milliseconds on standard error. Compare the external build, transfer preflight and each archive transfer with the protected journal's checkpoint, migration and gate timestamps when investigating a slow update.
+
 Record the running PostgreSQL image ID and one immutable repository reference from its native image inspection. The build pins the PostgreSQL recovery payload to that reference and checks both identities against the healthy production PostgreSQL container before it starts. Keep the candidate output directory outside the checkout.
 
 ```sh
@@ -24,3 +28,11 @@ The update opens one SSH session, validates the checkout and PostgreSQL identity
 Keep the manifest and both archives for retries. Repeat the same update command and manifest SHA after a failed transfer or a corrected capacity issue. Delivery reuses the already verified archives and images and refuses any changed manifest, source checkout or bytes. If an operation is interrupted after the controller starts, its original session and journal own recovery. The artifact manifest carries content qualification. Release admission and reopening remain with the protected controller.
 
 Historical three-image plans and session bindings keep their original interpretation. Evidence written for an ERP-only Personnel Performance release names that topology explicitly and has no Inquiry image. Legacy evidence retains its original digest and signed identity. Protected rollback before traffic reopens uses the pre-mutation checkpoint, which predates any ERP-only evidence published by users.
+
+## Production artifact retention
+
+Canonical storage preflight and the successful protected deployment path reconcile qualified artifacts while holding the deployment lock. The storage report lists retained bundles and their hold reasons. The serving healthy release and its immediately previous successful release are kept, along with any image or archive referenced by a container, active deployment or restore, retained recovery point, browser publication, rollback reference, incident hold, or foreign Docker reference. A terminal journal with the mandatory gates and traffic-open transition, the saved pinned plan, the generated manifest, and native image identity establish eligibility for older bundles.
+
+Retirement only removes an eligible image's exact qualified tag without forcing or pruning related layers, and the matching verified production archive under `.deploy-state/qualified-erp-<manifest-sha256>/`. The directory retains the manifest, pinned plan, and per-artifact intent and completion receipts. Retry reconciles interruptions from those receipts. Reconciliation preserves ambiguous artifacts and reports the reason.
+
+A transfer retry reclaims only its private incomplete files before sizing. The transfer reservation includes the exact remaining archive, installation, and metadata bytes even when both candidate images are already installed. Operator and builder artifacts follow the operator's own retention policy.

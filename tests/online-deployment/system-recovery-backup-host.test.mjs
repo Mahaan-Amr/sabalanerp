@@ -175,6 +175,9 @@ node() {
  esac
 }
 phase() { echo "phase $*"; }
+assert_system_recovery_advisory() { :; }
+verify_public_maintenance() { :; }
+control() { :; }
 sleep() { command sleep 0.01; }
 gates() { while [ ! -e "$gate_marker" ]; do sleep; done; echo 'original-child-closed'; }
 status=0
@@ -202,6 +205,9 @@ phase() {
  DEPLOYMENT_PHASE="$1"
  echo "phase $1" >&2
 }
+assert_system_recovery_advisory() { :; }
+verify_public_maintenance() { :; }
+control() { :; }
 sleep() { command sleep 0.01; }
 compose() { command sleep 0.1; printf '{"admitted":false}\n'; }
 status=0

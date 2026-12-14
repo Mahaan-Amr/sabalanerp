@@ -1,0 +1,20 @@
+# Apply on the dedicated external Sabalan builder.
+[worker.oci]
+  gc = true
+
+[[worker.oci.gcpolicy]]
+  filters = ["type==source.local", "type==exec.cachemount", "type==source.git.checkout"]
+  keepDuration = "48h"
+  maxUsedSpace = "2GB"
+  reservedSpace = "512MB"
+
+[[worker.oci.gcpolicy]]
+  keepDuration = "168h"
+  reservedSpace = "1GB"
+  maxUsedSpace = "5GB"
+
+[[worker.oci.gcpolicy]]
+  all = true
+  reservedSpace = "1GB"
+  maxUsedSpace = "12GB"
+  minFreeSpace = "20%"

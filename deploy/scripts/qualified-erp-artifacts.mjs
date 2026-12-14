@@ -14,7 +14,7 @@ import { validateMaintenanceBinding } from '../../backend/scripts/maintenance-im
 const roles = ['backend', 'frontend'];
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
-const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = /^[a-f0-9]{64}$/;
 const image = /^sha256:[a-f0-9]{64}$/;
 const postgresReference = /^[a-zA-Z0-9_][a-zA-Z0-9_./:-]*@sha256:[a-f0-9]{64}$/;
@@ -22,11 +22,21 @@ const lockStdio = ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', 'ignore', 'i
 const archiveFile = (directory, role) => path.join(directory, role + '.tar');
 const fields = (value, names) => assert.deepEqual(Object.keys(value).sort(), [...names].sort());
 
+function recordDuration(stage, started) {
+  console.error(JSON.stringify({ event: 'QUALIFIED_STAGE_DURATION', stage, elapsedMs: Math.round(performance.now() - started) }));
+}
+
 export async function sendQualifiedArchives(transport) {
+  const started = performance.now();
   const requested = await transport.admit();
+  recordDuration('transfer-preflight', started);
   assert.ok(Array.isArray(requested) && requested.every(role => roles.includes(role)));
   assert.deepEqual(requested, roles.filter(role => requested.includes(role)));
-  for (const role of requested) await transport.send(role);
+  for (const role of requested) {
+    const started = performance.now();
+    try { await transport.send(role); }
+    finally { recordDuration('transfer-' + role, started); }
+  }
 }
 
 function command(binary, args, { cwd = root, log = false, ...options } = {}) {
@@ -130,6 +140,7 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
   assert.ok(!directory.includes(','), 'ARTIFACT_DIRECTORY_MUST_NOT_CONTAIN_COMMAS');
   fs.mkdirSync(directory, { mode: 0o700 });
   for (const role of roles) {
+    const started = performance.now();
     const raw = path.join(directory, role + '.buildx.tar');
     const context = spawn('git', ['archive', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
     const contextDone = completion(context);
@@ -152,6 +163,7 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
       raw, file, role, value.browserId]).trim();
     value.images[role] = await observeArtifact(file, role, value, index);
     fs.unlinkSync(raw);
+    recordDuration('build-and-verify-' + role, started);
   }
   assert.deepEqual(checkout(root), identity, 'QUALIFIED_SOURCE_CHANGED_DURING_BUILD');
   assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_CHANGED_DURING_BUILD');
@@ -186,7 +198,7 @@ function abandonPartial(partial) {
   fs.unlinkSync(partial);
 }
 
-function installPrivate(file, bytes, pin) {
+export function installPrivate(file, bytes, pin) {
   if (fs.existsSync(file)) {
     readPinnedContent(file, pin, { privatePlan: true });
     return;
@@ -197,18 +209,25 @@ function installPrivate(file, bytes, pin) {
   fs.renameSync(partial, file);
 }
 
-function syncDirectory(directory) {
+export function syncDirectory(directory) {
   const fd = fs.openSync(directory, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-async function verifyArchiveBytes(file, graph) {
-  const stat = fs.lstatSync(file);
+export async function verifyArchiveBytes(file, graph) {
+  const stat = fs.lstatSync(file, { bigint: true });
   assert.equal(fs.realpathSync(file), file);
-  assert.ok(stat.isFile() && stat.nlink === 1 && stat.size === graph.archiveBytes);
-  const hash = createHash('sha256');
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  assert.equal(hash.digest('hex'), graph.archiveSha256, 'QUALIFIED_ARCHIVE_CHANGED');
+  assert.ok(stat.isFile() && stat.nlink === 1n && stat.size === BigInt(graph.archiveBytes));
+  const signature = row => [row.dev, row.ino, row.uid, row.mode, row.nlink, row.size, row.mtimeNs, row.ctimeNs];
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    assert.deepEqual(signature(fs.fstatSync(fd, { bigint: true })), signature(stat));
+    const hash = createHash('sha256');
+    for await (const chunk of fs.createReadStream(file, { fd, autoClose: false })) hash.update(chunk);
+    assert.deepEqual(signature(fs.fstatSync(fd, { bigint: true })), signature(stat));
+    assert.deepEqual(signature(fs.lstatSync(file, { bigint: true })), signature(stat));
+    assert.equal(hash.digest('hex'), graph.archiveSha256, 'QUALIFIED_ARCHIVE_CHANGED');
+  } finally { fs.closeSync(fd); }
 }
 
 export async function readQualifiedBundle(directory, pin) {
@@ -422,7 +441,11 @@ async function receive([repository, envFile, pin, encoded]) {
   validateHost(repository, envFile);
   const raw = Buffer.from(encoded, 'base64url');
   const value = manifestFrom(raw, pin);
-  const directory = path.join(repository, '.deploy-state', 'qualified-erp-' + pin);
+  const state = path.join(repository, '.deploy-state');
+  const stateStat = fs.lstatSync(state);
+  assert.equal(fs.realpathSync(state), state);
+  assert.ok(stateStat.isDirectory() && stateStat.uid === 0 && !(stateStat.mode & 0o022), 'QUALIFIED_STAGING_PATH_UNSAFE');
+  const directory = path.join(state, 'qualified-erp-' + pin);
   const planFile = path.join(directory, 'maintenance-images.json');
   // The canonical controller owns an interrupted deployment. Leave its
   // artifacts and original journal untouched and send no new image bytes.
@@ -439,11 +462,24 @@ async function receive([repository, envFile, pin, encoded]) {
   const actual = checkout(repository);
   assert.equal(actual.head, value.commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
   assert.equal(actual.tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
-  assert.equal(sha(JSON.stringify(operations(repository))), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
+  const operationIdentity = operations(repository);
+  assert.equal(sha(JSON.stringify(operationIdentity)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
   assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
   verifyPostgres(envFile, value.recoveryPostgres, value.postgresRef);
   reportCandidateStrategy(envFile, value.commit);
   const store = productionImageStore(JSON.parse(command('docker', ['info', '--format', '{{json .}}'])));
+  const savedManifest = path.join(directory, 'release.json');
+  const present = file => Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
+  const staged = present(directory);
+  if (staged) {
+    privateDirectory(directory);
+    // Reclaim only incomplete files created by this immutable bundle's
+    // receiver. Capacity must observe the space before the reservation.
+    for (const file of [savedManifest, planFile, ...roles.map(role => archiveFile(directory, role))]) {
+      abandonPartial(file + '.partial');
+    }
+    syncDirectory(directory);
+  }
   const requested = [];
   const selections = {};
   const installed = {};
@@ -452,15 +488,31 @@ async function receive([repository, envFile, pin, encoded]) {
     const file = archiveFile(directory, role);
     const id = store === 'containerd' ? archiveGraph.index : archiveGraph.config;
     selections[role] = { image: id, archiveFile: file, archiveGraph, browser };
-    if (fs.existsSync(directory)) privateDirectory(directory);
-    if (!fs.existsSync(file)) requested.push(role);
-    else await verifyArchiveBytes(file, archiveGraph);
+    if (!staged || !present(file)) requested.push(role);
+    else {
+      const owned = fs.lstatSync(file);
+      assert.ok(owned.uid === 0 && (owned.mode & 0o777) === 0o400, 'QUALIFIED_STAGING_PATH_UNSAFE');
+      await verifyArchiveBytes(file, archiveGraph);
+    }
     const observed = inspect(id);
     if (observed) {
       validateInstalledApplicationGraph(selections[role], observed, store);
       installed[role] = selections[role];
     }
   }
+  const plan = Buffer.from(JSON.stringify({
+    format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit, applicationTree: value.tree,
+    applicationSourceHash: value.sourceHash, inquirySourceCommit: null, imageStore: store,
+    target: { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null }, operations: operationIdentity,
+    uploadPolicy: 'no-malware-scan', images: selections,
+  }) + '\n');
+  const planPin = sha(plan);
+  const needed = (file, bytes, expected, maximum) => {
+    if (!staged || !present(file)) return bytes.length;
+    readPinnedContent(file, expected, { privatePlan: true, maximum });
+    return 0;
+  };
+  const metadataBytes = needed(savedManifest, raw, pin, 64 * 1024) + needed(planFile, plan, planPin, 8 * 1024 ** 2);
   const uncompressedBytes = roles.filter(role => !installed[role]).reduce(
     (total, role) => total + value.images[role].uncompressedBytes, 0,
   );
@@ -468,13 +520,11 @@ async function receive([repository, envFile, pin, encoded]) {
     (total, role) => total + value.images[role].archiveGraph.archiveBytes, 0,
   );
   const archiveBytes = requested.reduce((total, role) => total + value.images[role].archiveGraph.archiveBytes, 0);
-  capacity(repository, envFile, archiveBytes || uncompressedBytes
-    ? { format: 'sabalan-storage-transfer/v1', directory, archiveBytes: archiveBytes + 65536, uncompressedBytes, installArchiveBytes }
+  capacity(repository, envFile, archiveBytes || metadataBytes || uncompressedBytes
+    ? { format: 'sabalan-storage-transfer/v1', directory, archiveBytes: archiveBytes + metadataBytes, uncompressedBytes, installArchiveBytes }
     : null, selections);
-  if (!fs.existsSync(directory)) fs.mkdirSync(directory, { mode: 0o700 });
+  if (!staged) fs.mkdirSync(directory, { mode: 0o700 });
   privateDirectory(directory);
-  // Retry may reclaim only this bundle's exact root-owned incomplete file.
-  for (const role of requested) abandonPartial(archiveFile(directory, role) + '.partial');
   console.log('QUALIFIED_ARCHIVES ' + JSON.stringify(requested));
   await receiveArchives(directory, value, requested, process.stdin);
   for (const role of roles) {
@@ -486,15 +536,6 @@ async function receive([repository, envFile, pin, encoded]) {
       validateInstalledApplicationGraph(selections[role], inspect(selections[role].image), store);
     }
   }
-  const plan = Buffer.from(JSON.stringify({
-    format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit, applicationTree: value.tree,
-    applicationSourceHash: value.sourceHash, inquirySourceCommit: null, imageStore: store,
-    target: { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null }, operations: operations(repository),
-    uploadPolicy: 'no-malware-scan', images: selections,
-  }) + '\n');
-  const planPin = sha(plan);
-  assert.equal(sha(JSON.stringify(JSON.parse(plan).operations)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
-  const savedManifest = path.join(directory, 'release.json');
   installPrivate(savedManifest, raw, pin);
   installPrivate(planFile, plan, planPin);
   syncDirectory(directory);

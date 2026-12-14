@@ -51,7 +51,7 @@ test('historical receipt parsing requires the exact epoch, owner, catalog identi
 });
 
 function sourceProjection(): CatalogProjection {
-  return {
+  const projection = {
     tables: [{ name: 'payments', details: {
       columns: [{ name: 'id', number: 1, type: 'text' }, { name: 'amount', number: 3, type: 'numeric' }],
       foreignKeyEnforcement: [{ table: 'payments', schema: 'public', columns: '', enabled: 'O' }],
@@ -59,7 +59,8 @@ function sourceProjection(): CatalogProjection {
     } }],
     runtimeAcl: { tableGrants: { payments: ['SELECT'] } },
     functions: [{ name: 'proof', definition: 'CREATE FUNCTION proof() RETURNS boolean', owner: 'checkpoint_owner' }],
-  } as CatalogProjection;
+  };
+  return projection;
 }
 
 test('a logical restore must reproduce the unchanged legacy catalog with its original ordered positions', () => {

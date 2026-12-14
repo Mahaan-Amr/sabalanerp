@@ -3,7 +3,7 @@ import {constants, fstatSync, lstatSync, readFileSync, realpathSync} from 'node:
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {browserRoutingIdentity, compileBrowserRoutingRegistry, hasPairedRoutes, ERP_ROUTING_FORMAT, BROWSER_SUPPORT_MS} from './browser-release-routing.mjs';
-import {readOriginalBuildQuiescence} from './common-release-edge.mjs';
+import {withErpRetirementProof} from './erp-edge-retirement-channel.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), {code}); };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -212,10 +212,7 @@ export class BrowserRoutingStore {
     next.builds = next.builds.filter(build => !ids.includes(build.id));
     next.apiBindings = next.apiBindings.filter(binding => !ids.includes(binding.buildId));
     retirementDeadlines(previous, ids, rollbackBuildId, Date.now());
-    const fence = await edge.fenceBuilds({buildIds:ids,publicationSha256:expected});
-    await edge.closeFencedPollingSessions(fence);
-    const proof = await edge.readBuildQuiescence(fence);
-    return this.#publish(next, expected, () => readOriginalBuildQuiescence(proof));
+    return withErpRetirementProof(edge,{buildIds:ids,publicationSha256:expected},readProof=>this.#publish(next,expected,readProof));
   }
 
   async #switchErpFrontend(next, target, expected, supportPromises) {

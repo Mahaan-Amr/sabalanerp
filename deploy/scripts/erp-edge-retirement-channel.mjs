@@ -1,0 +1,155 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import {once} from 'node:events';
+import {randomBytes} from 'node:crypto';
+import {readOriginalBuildQuiescence} from './common-release-edge.mjs';
+
+const name = 'retirement.sock';
+const timeout = 60_000;
+const frameLimit = 96 * 1024;
+const channels = new WeakMap();
+const hash = /^[a-f0-9]{64}$/;
+const fail = code => {throw Object.assign(Error(code),{code});};
+const same = (left,right) => left?.dev === right?.dev && left?.ino === right?.ino;
+
+function ownedJournal(journalDirectory) {
+  if (process.platform !== 'linux' || !path.isAbsolute(journalDirectory) || fs.realpathSync(journalDirectory) !== journalDirectory) {
+    fail('ERP_EDGE_RETIREMENT_DIRECTORY_UNPROVEN');
+  }
+  const stat = fs.lstatSync(journalDirectory);
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) {
+    fail('ERP_EDGE_RETIREMENT_DIRECTORY_UNPROVEN');
+  }
+  return stat;
+}
+
+function nativeListener(pid, socketPath) {
+  const fields = fs.readFileSync(`/proc/${pid}/stat`,'utf8').split(') ').at(-1).split(' ');
+  if (fields[0] === 'Z' || !/^[0-9]+$/.test(fields[19])) fail('ERP_EDGE_RETIREMENT_PEER_UNPROVEN');
+  const entries = fs.readFileSync(`/proc/${pid}/net/unix`,'utf8').split('\n').map(line=>line.trim().split(/\s+/));
+  const listeners = entries.filter(row=>row[3]==='00010000' && row[4]==='0001' && row[5]==='01' && row[7]===socketPath);
+  const fds = fs.readdirSync(`/proc/${pid}/fd`).map(fd=>{
+    try {return fs.readlinkSync(`/proc/${pid}/fd/${fd}`);}
+    catch(error) {if (error.code !== 'ENOENT') throw error;}
+  });
+  if (listeners.length !== 1 || !fds.includes(`socket:[${listeners[0][6]}]`)) fail('ERP_EDGE_RETIREMENT_PEER_UNPROVEN');
+  return `${fields[19]}:${listeners[0][6]}`;
+}
+
+/** Enroll the socket owned by the controller's already pinned Linux edge PID. */
+export function openNativeErpRetirementChannel({journalDirectory,edgePid,edgeSocketPath}) {
+  const directory = ownedJournal(journalDirectory);
+  if (!Number.isSafeInteger(edgePid) || edgePid < 1 || !path.isAbsolute(edgeSocketPath) || path.basename(edgeSocketPath) !== name) {
+    fail('ERP_EDGE_RETIREMENT_PEER_UNPROVEN');
+  }
+  const socketPath = path.join(journalDirectory,name);
+  const initial = fs.lstatSync(socketPath);
+  const assertPeer = () => {
+    const stat = fs.lstatSync(socketPath);
+    if (!same(directory,ownedJournal(journalDirectory)) || !same(initial,stat) || !stat.isSocket()
+      || stat.nlink !== 1 || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o600
+      || !same(stat,fs.lstatSync(`/proc/${edgePid}/root${edgeSocketPath}`))) fail('ERP_EDGE_RETIREMENT_PEER_UNPROVEN');
+    return nativeListener(edgePid,edgeSocketPath);
+  };
+  const peer = assertPeer();
+  const token = Object.freeze({});
+  channels.set(token,{socketPath,assertPeer:()=>{
+    if (peer !== assertPeer()) fail('ERP_EDGE_RETIREMENT_PEER_CHANGED');
+  }});
+  return token;
+}
+
+async function* frames(socket) {
+  let buffer = '';
+  for await (const chunk of socket) {
+    buffer += chunk.toString('utf8');
+    if (Buffer.byteLength(buffer) > frameLimit) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
+    for (let split; (split = buffer.indexOf('\n')) !== -1;) {
+      const line = buffer.slice(0,split);
+      buffer = buffer.slice(split+1);
+      yield JSON.parse(line);
+    }
+  }
+}
+
+const write = (socket,value) => socket.write(JSON.stringify(value)+'\n');
+async function receive(reader) {
+  const frame = await reader.next();
+  if (frame.done || !frame.value || typeof frame.value !== 'object') fail('ERP_EDGE_RETIREMENT_CHANNEL_CLOSED');
+  return frame.value;
+}
+
+export async function withErpRetirementProof(authority, input, publish) {
+  const channel = channels.get(authority);
+  if (!channel) {
+    const fence = await authority.fenceBuilds(input);
+    await authority.closeFencedPollingSessions(fence);
+    const proof = await authority.readBuildQuiescence(fence);
+    return publish(() => readOriginalBuildQuiescence(proof));
+  }
+  channel.assertPeer();
+  // Keep the host-side pathname below the Unix socket limit even when the
+  // canonical repository is installed under a longer path.
+  const directory = fs.openSync(path.dirname(channel.socketPath),fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
+  let socket;
+  try {
+    channel.assertPeer();
+    socket = net.createConnection(`/proc/self/fd/${directory}/${name}`);
+    socket.setTimeout(timeout,()=>socket.destroy());
+    await once(socket,'connect');
+    const reader = frames(socket);
+    const nonce = randomBytes(32).toString('hex');
+    const read = async () => {
+      const frame = await receive(reader);
+      channel.assertPeer();
+      if (frame.nonce !== nonce) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
+      if (frame.code==='COMMON_EDGE_BUILD_PENDING') throw Object.assign(Error(frame.code),{code:frame.code,counts:frame.counts});
+      if (!frame.proof) fail('ERP_EDGE_RETIREMENT_PROOF_MISSING');
+      return frame.proof;
+    };
+    write(socket,{operation:'fence',nonce,...input});
+    const proof = await read();
+    let first = true;
+    return await publish(async()=>{
+      channel.assertPeer();
+      if (first) {first = false; return proof;}
+      write(socket,{operation:'recheck',nonce});
+      return read();
+    });
+  } finally {socket?.destroy(); fs.closeSync(directory);}
+}
+
+/** Private transport between the actual edge and the protected release owner.
+ * It fences expired work and observes journals without publishing or deleting. */
+export async function listenForErpRetirementProof({edge,journalDirectory}) {
+  ownedJournal(journalDirectory);
+  const file = path.join(journalDirectory,name);
+  const server = net.createServer({pauseOnConnect:true},socket=>{
+    socket.setTimeout(timeout,()=>socket.destroy());
+    void serve(socket).finally(()=>socket.destroy());
+  });
+  async function serve(socket) {
+    let nonce;
+    try {
+      const reader = frames(socket);
+      const initial = await receive(reader);
+      nonce = initial.nonce;
+      if (initial.operation!=='fence' || !hash.test(nonce)) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
+      const fence = await edge.fenceBuilds({buildIds:initial.buildIds,publicationSha256:initial.publicationSha256});
+      await edge.closeFencedPollingSessions(fence);
+      const proof = await edge.readBuildQuiescence(fence);
+      write(socket,{nonce,proof:await readOriginalBuildQuiescence(proof)});
+      const next = await receive(reader);
+      if (next.operation!=='recheck' || next.nonce!==nonce) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
+      socket.end(JSON.stringify({nonce,proof:await readOriginalBuildQuiescence(proof)})+'\n');
+    } catch (error) {
+      if (error.code==='COMMON_EDGE_BUILD_PENDING') socket.end(JSON.stringify({nonce,code:error.code,counts:error.counts})+'\n');
+      else socket.destroy();
+    }
+  }
+  server.listen(file);
+  await once(server,'listening');
+  fs.chmodSync(file,0o600);
+  return Object.freeze({close:()=>new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()))});
+}

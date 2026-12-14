@@ -17,6 +17,7 @@ import {createReleaseEndpointCatalog} from '../../deploy/scripts/release-endpoin
 import {BROWSER_SUPPORT_MS} from '../../deploy/scripts/browser-release-routing.mjs';
 import {readBrowserServingImages} from '../../deploy/scripts/storage-preflight.mjs';
 import {planStorageCleanup} from '../../scripts/deployment-storage.mjs';
+import {openNativeErpRetirementChannel, listenForErpRetirementProof} from '../../deploy/scripts/erp-edge-retirement-channel.mjs';
 
 async function exerciseCutover(backendHandler, exerciseBackend) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-cutover-'));
@@ -155,7 +156,11 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       store,reader,edge,backend,blue:blueActor,green:greenActor,slot,first,second,journals,directory,temp,
     }) => {
       const blue = blueActor.build, green = greenActor.build;
-      const retire = (ids,publication) => store.retireExpiredErpFrontends(ids,publication.publicationSha256,edge);
+      const channel = await listenForErpRetirementProof({edge,journalDirectory:temp});
+      try {
+      const grants = openNativeErpRetirementChannel({journalDirectory:temp,edgePid:process.pid,
+        edgeSocketPath:path.join(temp,'retirement.sock')});
+      const retire = (ids,publication) => store.retireExpiredErpFrontends(ids,publication.publicationSha256,grants);
       await assert.rejects(retire([blueId],second),/ROLLBACK_BUILD_PROTECTED/);
       const stagingActor = await slot('staging','4');
       const staging = stagingActor.build;
@@ -167,6 +172,8 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       await assert.rejects(retire([blueId],first),/PREDECESSOR_CHANGED/);
       await assert.rejects(retire([greenId],third),/ROLLBACK_BUILD_PROTECTED/);
       await assert.rejects(retire([staging.id],third),/CURRENT_BUILD_PROTECTED/);
+      assert.throws(()=>openNativeErpRetirementChannel({journalDirectory:temp,edgePid:process.ppid,
+        edgeSocketPath:path.join(temp,'retirement.sock')}),/ERP_EDGE_RETIREMENT_PEER_UNPROVEN/);
       const currentPublication = await reader.readPublication();
       const intent = await journals.api.begin({registryIdentity:currentPublication.registryIdentity,generation:3,
         buildId:blueId,slotId:backend.slotId,image:backend.image,manifestSha256:backend.manifestSha256,method:'POST'});
@@ -216,6 +223,7 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       await store.rollbackErpFrontend(withoutGreen.publicationSha256);
       assert.equal(await request('/'),'blue_next');
       return true;
+      } finally {await channel.close();}
     });
   } finally {Date.now = originalNow;}
 });

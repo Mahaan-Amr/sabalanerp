@@ -1,10 +1,54 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   type CatalogProjection, catalogHash, legacyRestoredCatalogHash, logicalCatalogHash, physicalColumnMap,
   parseProtectedCatalogRestore,
 } from '../protectedCatalogPortability';
 import { verifiedDormantPrincipals } from '../protectedDatabaseRoleRecovery';
+import { compileProtectedCurrentRelease, parseProtectedCurrentReleaseReceipt,
+  protectedCurrentReleaseNames } from '../protectedBridgeMigrations';
+
+test('historical receipt parsing requires the exact epoch, owner, catalog identity and migration-specific proof', () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name => [
+    name, fs.readFileSync(path.join(directory, name, 'migration.sql')),
+  ]));
+  const historyCases = [
+    { index: 0, epoch: 12, extra: {} },
+    { index: 23, epoch: 24, extra: { pickupDispatchRows: '1:2' } },
+    { index: 40, epoch: 41, extra: { personalPickupDispatchRows: '0:0' } },
+    { index: 51, epoch: 54, extra: { sepidarSeedSha256: 'b'.repeat(64) } },
+  ];
+  for (const { index, epoch, extra } of historyCases) {
+    const checksum = files[index].sha256;
+    const base = {
+      format: 'sabalan-protected-current-release/v1', sqlSha256: checksum, order: index,
+      releaseSetSha256: createHash('sha256').update(files.slice(0, epoch).map(file => file.sha256).join('\n')).digest('hex'),
+      catalogSha256: 'a'.repeat(64), deploymentId: 'original-controller', releaseId: 'original-release', ...extra,
+    };
+    const validRow = { checksum, finished: true, logs: JSON.stringify(base) };
+    assert.equal(parseProtectedCurrentReleaseReceipt(validRow, files, index).logs, validRow.logs);
+    const catalogDatabase = { name: 'sabalanerp', oid: '12', systemIdentifier: '100' };
+    const v2 = { ...base, format: 'sabalan-protected-current-release/v2', catalogDatabase };
+    const v2Row = { ...validRow, logs: JSON.stringify(v2) };
+    assert.equal(parseProtectedCurrentReleaseReceipt(v2Row, files, index).logs, v2Row.logs);
+    for (const invalid of [
+      { ...base, deploymentId: '' }, { ...base, releaseId: '' }, { ...base, catalogSha256: 'x'.repeat(64) },
+      { ...base, releaseSetSha256: '0'.repeat(64) }, { ...v2, catalogDatabase: { ...catalogDatabase, oid: '0' } },
+      { ...v2, catalogDatabase: undefined }, ...Object.keys(extra).map(key => ({ ...base, [key]: 'malformed' })),
+    ]) {
+      assert.throws(() => parseProtectedCurrentReleaseReceipt({ ...validRow, logs: JSON.stringify(invalid) }, files, index),
+        /PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN/);
+    }
+    assert.throws(() => parseProtectedCurrentReleaseReceipt({ ...validRow, finished: false }, files, index),
+      /PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN/);
+    assert.throws(() => parseProtectedCurrentReleaseReceipt({ ...validRow, checksum: '0'.repeat(64) }, files, index),
+      /PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN/);
+  }
+});
 
 function sourceProjection(): CatalogProjection {
   return {

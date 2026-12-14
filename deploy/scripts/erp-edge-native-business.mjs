@@ -7,6 +7,8 @@ import {erpQaActor,erpQaCustomer,erpQaPhone,nativeEnvironment,qaNative} from './
 
 const contracts = '/api/sales/contracts';
 const fixtureTitle = 'Synthetic Green ERP contract';
+// The native cancellation worker polls every fifteen seconds.
+export const erpQaWorkerPollMs = 15_000;
 
 // This only runs inside the existing QA backend's isolated network namespace.
 // The actual application worker talks to this listener via its plan-pinned
@@ -185,8 +187,11 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
       const readback = probeContract(buildId);
       const graph = request(buildId,contracts+'/'+contractId+'/product-graph');
       const notice = request(buildId,contracts+'/'+contractId+'/cancellation-notice');
+      const observedAt = new Date().toISOString();
+      await delay(erpQaWorkerPollMs+1000);
+      assert.ifError(providerError);
       const after = observeRows();
-      return {readback,graph,notice,after,provider:structuredClone(providerReceipts)};
+      return {readback,graph,notice,after,provider:structuredClone(providerReceipts),observedAt,completedAt:new Date().toISOString()};
     },
   };
 }

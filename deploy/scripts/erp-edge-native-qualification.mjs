@@ -9,6 +9,7 @@ import {erpFrontendService} from './erp-frontend-slots.mjs';
 import {browserRoutingIdentity} from './browser-release-routing.mjs';
 import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {erpQaActor,erpQaCustomer,erpQaDatabase,erpQaPhone,observeQaErpRuntime,qaPrivateFile,qaRuntimeIdentity} from './erp-edge-qa-runtime.mjs';
+import {erpQaWorkerPollMs,makeQaBusinessWitness} from './erp-edge-native-business.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const digest = /^[a-f0-9]{64}$/;
@@ -16,7 +17,7 @@ const commit = /^[a-f0-9]{40}$/;
 const image = /^sha256:[a-f0-9]{64}$/;
 const build = /^erp_[a-z0-9_-]{8,90}$/;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const maxEvidence = 16 * 1024 ** 2;
+const maxEvidence = 32 * 1024 ** 2;
 const authorities = new WeakMap();
 const lost = Symbol('ERP_EDGE_QA_PUBLICATION_ACK_LOST');
 const evidenceFormat = 'sabalan-erp-native-rehearsal-evidence/v2';
@@ -109,7 +110,9 @@ function assertBusinessEvidence({green,blue},greenBuild,blueBuild,qa) {
   assert.equal(provider.templateId,774074);
   assert.equal(provider.remoteIp,'127.0.0.1');
   assert.equal(provider.path,'/send/verify');
-  assert.ok(Date.parse(provider.workedAt)>0);
+  assert.ok(Date.parse(provider.workedAt)>0 && Date.parse(provider.workedAt)<=Date.parse(blue.observedAt));
+  assert.ok(Date.parse(blue.completedAt)-Date.parse(blue.observedAt)>=erpQaWorkerPollMs,
+    'ERP_EDGE_QA_POST_ROLLBACK_WORKER_CYCLE_UNPROVEN');
 }
 
 export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
@@ -293,8 +296,10 @@ async function qualify(args) {
   assert.equal(args.length,9,'ERP_EDGE_QA_RECORDER_ARGUMENTS_REQUIRED');
   assert.ok(path.isAbsolute(destination) && path.normalize(destination)===destination);
   assert.ok(path.isAbsolute(output) && output.startsWith('/srv/sabalanerp-qa/') && path.normalize(output)===output);
-  const [{assertProtectedLock,publishProtectedErpRouting},{BrowserRoutingStore},{makeQaBusinessWitness}] = await Promise.all([
-    import('./erp-protected-routing-owner.mjs'),import('./browser-routing-store.mjs'),import('./erp-edge-native-business.mjs'),
+  assert.equal(fs.realpathSync(path.dirname(output)),path.dirname(output),'ERP_EDGE_QA_CUSTODY_REQUIRED');
+  assert.equal(fs.lstatSync(output,{throwIfNoEntry:false}),undefined,'ERP_EDGE_QA_OUTPUT_EXISTS');
+  const [{assertProtectedLock,publishProtectedErpRouting},{BrowserRoutingStore}] = await Promise.all([
+    import('./erp-protected-routing-owner.mjs'),import('./browser-routing-store.mjs'),
   ]);
   assertProtectedLock(repository);
   const qa = observeQaErpRuntime(repository,envFile,{syntheticFixture:true});
@@ -387,6 +392,7 @@ async function qualify(args) {
     trace.bootstrap = JSON.parse(readPinnedContent(bootstrap,undefined,{privatePlan:true,maximum:4096}));
   }
   const raw = Buffer.from(JSON.stringify(trace)+'\n');
+  assert.ok(raw.length<=maxEvidence,'ERP_EDGE_QA_EVIDENCE_OVERSIZE');
   const decisions = (trace.bootstrap ? ['bootstrap','promote'] : ['promote']).map(operation => {
     const decision = {...selected,operation,evidenceSha256:sha(raw)};
     verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw);

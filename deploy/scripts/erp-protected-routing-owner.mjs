@@ -93,7 +93,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   qualificationFile,qualificationSha256}) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(), 'ERP_ROUTING_NATIVE_OWNER_REQUIRED');
   assert.equal(fs.realpathSync(repository),repository);
-  assert.ok(['bootstrap','promote','rollback'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
+  assert.ok(['bootstrap','promote','rollback','observe'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
   const online = operation !== 'bootstrap';
   assertProtectedLock(repository);
   const environment = readPinnedContent(envFile,undefined,{maximum:1024 ** 2}).toString();
@@ -117,8 +117,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const sessionFile = path.join(reportDirectory,'active-deployment-session.json');
   const readSession = () => JSON.parse(readPinnedContent(sessionFile,undefined,{maximum:1024 ** 2}));
   const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha256,
-    secretDirectory:path.resolve(repository,value('DEPLOYMENT_SECRET_DIR')),repository,operation:online?'promote':'bootstrap',
-    forRollback:operation === 'rollback'});
+    repository,operation:online?'promote':'bootstrap'});
   const initialSession = online ? null : readSession();
   if (initialSession) {
     assert.match(initialSession.deploymentId,fields);
@@ -190,14 +189,13 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   async function assertOperationalAuthority() {
     assertProtectedLock(repository);
     assertRemote();
-    if (operation === 'promote') assert.ok(Date.parse(decision.expiresAt)>Date.now(),'ERP_ROUTING_QUALIFICATION_EXPIRED');
     if (online) assertNoActiveSession();
     else {
       const currentSession = readSession();
       for (const key of ['phase','deploymentId','releaseId','targetCommit','leaseToken']) assert.equal(currentSession[key],initialSession[key], 'ERP_ROUTING_SESSION_CHANGED');
     }
     assert.deepEqual(nativeIdentity(Object.fromEntries(Object.keys(baseline).map(role => [role,service(role)]))),baselineIdentity,'ERP_ROUTING_BINDING_CHANGED');
-    const active = online ? `d.phase IN ('COMPLETED','ABORTED') AND d."activeKey" IS NULL
+    const active = online ? `d.phase IN ('COMPLETED','COMPLETED_WITH_NOTIFICATION_FAILURE','ABORTED') AND d."activeKey" IS NULL
       AND NOT EXISTS (SELECT 1 FROM deployment_operations running WHERE running."activeKey" IS NOT NULL)`
       : `d.id = '${deploymentId}' AND d."releaseId" = '${releaseId}' AND d."targetCommit" = '${targetCommit}'
       AND d."leaseToken" = '${leaseToken}' AND d.phase = 'GATES_PASSED' AND d."activeKey" IS NOT NULL AND d."leaseExpiresAt" > CURRENT_TIMESTAMP`;
@@ -304,10 +302,14 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.equal(row.Image,decision.greenImage,'ERP_ROUTING_QUALIFIED_GREEN_CHANGED');
     const pinned = nativeIdentity({green:row});
     assertCandidate = () => assert.deepEqual(nativeIdentity({green:service('frontend-green')}),pinned,'ERP_ROUTING_CANDIDATE_CHANGED');
-    assert.ok(row.State.Health?.Status === 'healthy' && !row.HostConfig.PublishAllPorts && !Object.values(row.NetworkSettings.Ports).some(Boolean),
+    assert.ok((operation === 'rollback' || row.State.Health?.Status === 'healthy') && !row.HostConfig.PublishAllPorts && !Object.values(row.NetworkSettings.Ports).some(Boolean),
       'ERP_ROUTING_CANDIDATE_NOT_PRIVATE');
     assert.equal(row.HostConfig.Memory,768 * 1024 ** 2,'ERP_ROUTING_CANDIDATE_MEMORY_BOUND_CHANGED');
-    const observed = observe(row,'frontend_green');
+    // A health regression in the current UI is a reason to roll back. Match
+    // its installed slot to the already qualified durable producer in that case.
+    const retainedGreen = head.registry.builds.find(build => build.slotId === 'frontend_green' && build.image === row.Image);
+    const observed = operation === 'rollback' ? {browser:retainedGreen} : observe(row,'frontend_green');
+    assert.ok(observed.browser,'ERP_ROUTING_RETAINED_GREEN_REQUIRED');
     const green = observed.browser;
     const servingCommit = baseline.frontend.Config.Labels['io.sabalan.performance.source-commit'];
     const stagedCommit = row.Config.Labels['io.sabalan.performance.source-commit'];
@@ -320,6 +322,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       const artifact = manifestFrom(readPinnedContent(artifactManifestFile,artifactManifestSha256,{privatePlan:true,maximum:64 * 1024}),artifactManifestSha256);
       const [imageInspection] = JSON.parse(docker(['image','inspect',green.image]));
       const imageStore = productionImageStore(JSON.parse(docker(['info','--format','{{json .}}'])));
+      assert.equal(artifactManifestSha256,decision.artifactManifestSha256,'ERP_ROUTING_CANDIDATE_HANDOFF_CHANGED');
       assert.equal(artifact.commit,stagedCommit,'ERP_ROUTING_CANDIDATE_COMMIT_CHANGED');
       assert.equal(artifact.sourceHash,row.Config.Labels['io.sabalan.performance.source-hash'],'ERP_ROUTING_CANDIDATE_SOURCE_CHANGED');
       assert.equal(artifact.images.frontend.browser.manifestSha256,observed.narrowManifestSha256,'ERP_ROUTING_CANDIDATE_BROWSER_CHANGED');
@@ -337,12 +340,13 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       return record;
     }
     assert.equal(head.registry.current.erp,green.id,'ERP_ROUTING_CURRENT_GREEN_REQUIRED');
-    await readBack(green);
+    if (operation === 'observe') await readBack(green);
     for (const build of [blue,green]) {
       const retained = head.registry.builds.find(item => item.id === build.id);
       assert.equal(retained?.image,build.image,'ERP_ROUTING_RETAINED_IMAGE_CHANGED');
       assert.equal(retained?.manifestSha256,build.manifestSha256,'ERP_ROUTING_RETAINED_BROWSER_CHANGED');
     }
+    if (operation === 'observe') return head;
     const record = await store.rollbackErpFrontend(expectedPublicationSha256);
     await readBack(blue);
     return record;

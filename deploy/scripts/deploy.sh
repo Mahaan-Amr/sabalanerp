@@ -15,6 +15,7 @@ FIRST_ROLE_RUNTIME_RESTRICTED=0
 FIRST_ROLE_CATALOG_REPAIR_IMAGE=""
 ERP_EDGE_ADOPTION=0
 ERP_EDGE_ADOPTION_STARTED=0
+ERP_EDGE_FALLBACK=0
 ERP_EDGE_QUALIFICATION=""
 ERP_EDGE_QUALIFICATION_SHA=""
 if [ "${1:-}" = "--adopt-erp-edge" ]; then
@@ -754,7 +755,14 @@ start_release_services() {
   # Nginx resolves Compose service names when its workers start. Recreate it
   # after application containers have their final addresses so rollout and
   # rollback cannot reopen traffic through stale upstream IPs.
-  compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
+  if [ "${ERP_EDGE_FALLBACK}" -eq 1 ] && { [ "${MUTATION_STARTED}" -eq 0 ] || [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; }; then
+    docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
+      -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+      --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
+    node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" restore "${REPO_ROOT}" "$(compose ps -q nginx)" || return 1
+  else
+    compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
+  fi
   verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
   verify_retired_inquiry_runtime || return 1
 }
@@ -1128,7 +1136,7 @@ enter_maintenance() {
   if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
     control maintenance-on || return 1
     MAINTENANCE_ACTIVE=1
-  elif [ "${CAPTURE_ONLY}" -eq 1 ] || { [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ] &&
+  elif [ "${ERP_EDGE_FALLBACK}" -eq 1 ] || [ "${CAPTURE_ONLY}" -eq 1 ] || { [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ] &&
     [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ]; }; then
     # The predecessor continues routing both origins until its mounted marker
     # is proven. Candidate routing may only start after the retirement archive.
@@ -2158,6 +2166,15 @@ if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" verify "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" \
     "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" '-' '-'
 fi
+if [ "${CAPTURE_ONLY}" -eq 0 ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-green/adopted.json" ] \
+  && [ ! -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ]; then
+  [ "${ERP_EDGE_ADOPTION}" -eq 0 ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] || {
+    echo 'The serving ERP edge needs its ordinary protected image-selection fallback.' >&2
+    exit 1
+  }
+  edge_fallback_env="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" environment "${REPO_ROOT}")"
+  eval "${edge_fallback_env}"
+fi
 case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
@@ -2880,6 +2897,9 @@ fi
 phase TRAFFIC_BLOCKED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"
+fi
 if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ]; then
   verify_public_maintenance || exit 1
   control heartbeat || exit 1
@@ -3246,6 +3266,9 @@ if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
 fi
 phase GATES_PASSED
 adopt_erp_edge_under_maintenance
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" verify-detach "${REPO_ROOT}" "$(compose ps -q nginx)"
+fi
 if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
   verify_cheque_admission_readback || exit 1
   remaining_mutation_seconds >/dev/null || exit 1
@@ -3258,6 +3281,9 @@ PUBLIC_TRAFFIC_OPEN=1
 control maintenance-off
 MAINTENANCE_ACTIVE=0
 finish_with_notification_result COMPLETED
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" finish-detach "${REPO_ROOT}" "$(compose ps -q nginx)"
+fi
 cleanup_configuration_snapshot
 
 FINISHED=1

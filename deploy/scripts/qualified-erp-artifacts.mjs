@@ -459,12 +459,32 @@ async function receive([repository, envFile, pin, encoded]) {
     runProtectedUpdate(repository, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
     return;
   }
+  const online = await eligibleFrontendRelease(repository,value,pin);
+  if (online?.alreadyServing) {
+    console.log('QUALIFIED_ARCHIVES []');
+    await receiveArchives(directory,value,[],process.stdin);
+    const {publishProtectedErpRouting} = await import('./erp-protected-routing-owner.mjs');
+    const record = await publishProtectedErpRouting({repository,envFile,operation:'observe',
+      qualificationFile:online.qualificationFile,qualificationSha256:online.qualificationSha256,
+      expectedPublicationSha256:online.expectedPublicationSha256});
+    console.log(JSON.stringify({alreadyServing:true,publicationSha256:record.publicationSha256}));
+    return;
+  }
   const actual = checkout(repository);
-  assert.equal(actual.head, value.commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
-  assert.equal(actual.tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
   const operationIdentity = operations(repository);
-  assert.equal(sha(JSON.stringify(operationIdentity)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
-  assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
+  if (online) {
+    assert.equal(actual.head,online.servingCommit,'QUALIFIED_SERVING_CHECKOUT_CHANGED');
+    assert.equal(command('git',['--no-replace-objects','rev-parse',value.commit+'^{tree}']).trim(),value.tree,'QUALIFIED_TARGET_TREE_CHANGED');
+  } else {
+    if (fs.lstatSync(path.join(state,'erp-blue-green','adopted.json'),{throwIfNoEntry:false})) {
+      const {inspectProtectedErpFallback} = await import('./erp-edge-fallback.mjs');
+      await inspectProtectedErpFallback(repository);
+    }
+    assert.equal(actual.head, value.commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
+    assert.equal(actual.tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
+    assert.equal(sha(JSON.stringify(operationIdentity)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
+    assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
+  }
   verifyPostgres(envFile, value.recoveryPostgres, value.postgresRef);
   reportCandidateStrategy(envFile, value.commit);
   const store = productionImageStore(JSON.parse(command('docker', ['info', '--format', '{{json .}}'])));
@@ -481,9 +501,10 @@ async function receive([repository, envFile, pin, encoded]) {
     syncDirectory(directory);
   }
   const requested = [];
-  const selections = {};
+  const selections = online ? {backend:{image:online.backendImage}} : {};
   const installed = {};
-  for (const role of roles) {
+  const selectedRoles = online ? ['frontend'] : roles;
+  for (const role of selectedRoles) {
     const { archiveGraph, browser } = value.images[role];
     const file = archiveFile(directory, role);
     const id = store === 'containerd' ? archiveGraph.index : archiveGraph.config;
@@ -500,23 +521,23 @@ async function receive([repository, envFile, pin, encoded]) {
       installed[role] = selections[role];
     }
   }
-  const plan = Buffer.from(JSON.stringify({
+  const plan = online ? null : Buffer.from(JSON.stringify({
     format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit, applicationTree: value.tree,
     applicationSourceHash: value.sourceHash, inquirySourceCommit: null, imageStore: store,
     target: { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null }, operations: operationIdentity,
     uploadPolicy: 'no-malware-scan', images: selections,
   }) + '\n');
-  const planPin = sha(plan);
+  const planPin = plan ? sha(plan) : null;
   const needed = (file, bytes, expected, maximum) => {
     if (!staged || !present(file)) return bytes.length;
     readPinnedContent(file, expected, { privatePlan: true, maximum });
     return 0;
   };
-  const metadataBytes = needed(savedManifest, raw, pin, 64 * 1024) + needed(planFile, plan, planPin, 8 * 1024 ** 2);
-  const uncompressedBytes = roles.filter(role => !installed[role]).reduce(
+  const metadataBytes = needed(savedManifest, raw, pin, 64 * 1024) + (plan ? needed(planFile, plan, planPin, 8 * 1024 ** 2) : 0);
+  const uncompressedBytes = selectedRoles.filter(role => !installed[role]).reduce(
     (total, role) => total + value.images[role].uncompressedBytes, 0,
   );
-  const installArchiveBytes = roles.filter(role => !installed[role]).reduce(
+  const installArchiveBytes = selectedRoles.filter(role => !installed[role]).reduce(
     (total, role) => total + value.images[role].archiveGraph.archiveBytes, 0,
   );
   const archiveBytes = requested.reduce((total, role) => total + value.images[role].archiveGraph.archiveBytes, 0);
@@ -527,7 +548,7 @@ async function receive([repository, envFile, pin, encoded]) {
   privateDirectory(directory);
   console.log('QUALIFIED_ARCHIVES ' + JSON.stringify(requested));
   await receiveArchives(directory, value, requested, process.stdin);
-  for (const role of roles) {
+  for (const role of selectedRoles) {
     const expected = value.images[role];
     assert.deepEqual(await observeArtifact(selections[role].archiveFile, role, value, expected.archiveGraph.index), expected,
       'QUALIFIED_IMPORTED_ARCHIVE_CHANGED');
@@ -537,6 +558,16 @@ async function receive([repository, envFile, pin, encoded]) {
     }
   }
   installPrivate(savedManifest, raw, pin);
+  if (online) {
+    const {publishProtectedErpRouting} = await import('./erp-protected-routing-owner.mjs');
+    command('node',[path.join(here,'erp-blue-green-preview.mjs'),'prepare',repository,envFile,savedManifest,pin],
+      {stdio:lockStdio});
+    const publication = await publishProtectedErpRouting({repository,envFile,operation:'promote',
+      qualificationFile:online.qualificationFile,qualificationSha256:online.qualificationSha256,
+      expectedPublicationSha256:online.expectedPublicationSha256,artifactManifestFile:savedManifest,artifactManifestSha256:pin});
+    console.log(JSON.stringify({publicationSha256:publication.publicationSha256,generation:publication.generation}));
+    return;
+  }
   installPrivate(planFile, plan, planPin);
   syncDirectory(directory);
   const selected = command('node', [path.join(here, 'maintenance-image-selection.mjs'),
@@ -545,6 +576,32 @@ async function receive([repository, envFile, pin, encoded]) {
   });
   assert.ok(selected.includes("export DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'"));
   runProtectedUpdate(repository, ['--maintenance-images', envFile, planFile, planPin]);
+}
+
+async function eligibleFrontendRelease(repository,value,pin) {
+  const state = path.join(repository,'.deploy-state/erp-blue-green');
+  if (!fs.lstatSync(path.join(state,'adopted.json'),{throwIfNoEntry:false})) return null;
+  if (fs.lstatSync(path.join(state,'protected-detach.json'),{throwIfNoEntry:false})) return null;
+  const qualificationFile = path.join(state,'qualifications',value.commit+'.json');
+  const pinFile = qualificationFile+'.sha256';
+  if (!fs.lstatSync(pinFile,{throwIfNoEntry:false})) return null;
+  const qualificationSha256 = readPinnedContent(pinFile,undefined,{privatePlan:true,maximum:128}).toString().trim();
+  const [{BrowserRoutingStore},{inspectBlueGreenCandidate},{verifyErpNativeQualification}] = await Promise.all([
+    import('./browser-routing-store.mjs'),import('./erp-blue-green-candidate.mjs'),import('./erp-edge-native-qualification.mjs'),
+  ]);
+  const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha256,repository,operation:'promote'});
+  const publication = await new BrowserRoutingStore({directory:path.join(state,'publications')}).readPublication();
+  const serving = publication.registry.builds.find(build => build.id === publication.registry.current.erp);
+  assert.equal(value.commit,decision.candidateCommit,'QUALIFIED_ERP_CANDIDATE_COMMIT_CHANGED');
+  assert.equal(pin,decision.artifactManifestSha256,'QUALIFIED_ERP_CANDIDATE_HANDOFF_CHANGED');
+  if (inspectBlueGreenCandidate(repository,decision.servingCommit,value.commit).route !== 'blue-green-qualification') return null;
+  const alreadyServing = serving.image === decision.greenImage;
+  if (!alreadyServing) {
+    assert.equal(serving.image,decision.blueImage,'QUALIFIED_ERP_SERVING_IMAGE_CHANGED');
+    assert.ok(!publication.registry.builds.some(build => build.image === decision.greenImage),'QUALIFIED_ERP_PREVIOUSLY_ROLLED_BACK');
+  }
+  return {qualificationFile,qualificationSha256,servingCommit:decision.servingCommit,backendImage:decision.backendImage,alreadyServing,
+    expectedPublicationSha256:publication.publicationSha256};
 }
 
 async function main() {

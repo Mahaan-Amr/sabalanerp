@@ -60,8 +60,7 @@ async function main() {
     assert.equal(entries.length,1,'ERP_EDGE_CANONICAL_ENV_REQUIRED');
     return entries[0][1];
   };
-  const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha,
-    secretDirectory:path.resolve(repository,value('DEPLOYMENT_SECRET_DIR')),repository,operation:'bootstrap'});
+  const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha,repository,operation:'bootstrap'});
   if (mode === 'verify') return;
   const domain = value('DOMAIN');
   const [backend,blue] = [nativeImage(backendId),nativeImage(frontendId)];
@@ -78,7 +77,7 @@ async function main() {
   if (mode === 'publish') {
     await publishProtectedErpRouting({repository,envFile,operation:'bootstrap',qualificationFile,qualificationSha256:qualificationSha});
     save(path.join(root,'adopted.json'),JSON.stringify({format:'sabalan-erp-edge-adoption/v1',qualificationSha,
-      commit:decision.servingCommit,edgeImage:decision.edgeImage,blueImage:blue.Image,backendImage:backend.Image}));
+      commit:decision.servingCommit,edgeImage:decision.edgeImage,blueImage:blue.Image,backendImage:backend.Image,ingressSubnet:decision.ingressSubnet}));
     return;
   }
   assert.match(decision.edgeAddress,privateIp);

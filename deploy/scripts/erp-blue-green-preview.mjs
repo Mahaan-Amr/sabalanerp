@@ -8,6 +8,7 @@ import {BROWSER_SUPPORT_MS, ERP_ROUTING_FORMAT, compileBrowserRoutingRegistry} f
 import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
+import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 
 const project = 'sabalanerp';
 const slotService = 'frontend-green';
@@ -36,6 +37,9 @@ function withHostReleaseLock(repository, run) {
   const file = path.join(directory, 'deployment.lock');
   const parent = fs.lstatSync(directory);
   assert.ok(parent.isDirectory() && parent.uid === 0 && !(parent.mode & 0o022), 'ERP_PREVIEW_PROTECTED_STATE_REQUIRED');
+  let inherited = false;
+  try {assertProtectedLock(repository); inherited = true;} catch { /* FD9 is optional for private staging. */ }
+  if (inherited) return run(() => assertProtectedLock(repository));
   const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const processLock = spawnSync('/usr/bin/flock', ['-nx','3'], {stdio:['ignore','ignore','ignore',fd]});
@@ -159,14 +163,14 @@ async function preview(mode, repository, envFile, manifestFile, pin) {
     assert.ok(!Object.keys(imageInspection.Config.Volumes ?? {}).length, 'ERP_PREVIEW_CANDIDATE_VOLUME');
 
     function inspectProject() {
-      const ids = docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=' + project]).trim().split(/\s+/);
-      assert.ok(ids.length <= 6 && ids.every(id => containerId.test(id)), 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
+      const ids = docker(['ps','-q','--no-trunc','--filter','label=com.docker.compose.project=' + project]).trim().split(/\s+/);
+      assert.ok(ids.length <= 7 && ids.every(id => containerId.test(id)), 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
       const rows = parse(['inspect', ...ids]);
       const active = Object.create(null);
       for (const row of rows) {
         const labels = row.Config.Labels;
         const service = labels['com.docker.compose.service'];
-        assert.ok(labels['com.docker.compose.project'] === project && ['postgres','backend','frontend','nginx','redis',slotService].includes(service)
+        assert.ok(labels['com.docker.compose.project'] === project && ['postgres','backend','frontend','nginx','redis','erp-release-edge',slotService].includes(service)
           && !Object.hasOwn(active, service) && labels['com.docker.compose.oneoff'] === 'False', 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
         active[service] = row;
       }
@@ -198,8 +202,13 @@ async function preview(mode, repository, envFile, manifestFile, pin) {
     const baseline = Object.fromEntries(['backend','postgres','frontend','nginx'].map(role => [role, inspectIncarnation(current[role])]));
     const ready = () => {
       const rendered = docker(['exec', current.nginx.Id, 'nginx','-T']);
-      assert.match(rendered, /proxy_pass\s+http:\/\/frontend:3000\/?;/, 'ERP_PREVIEW_DIRECT_INGRESS_REQUIRED');
-      assert.doesNotMatch(rendered, /frontend-green|common-release-edge/, 'ERP_PREVIEW_PUBLIC_INGRESS_UNPROVEN');
+      if (current['erp-release-edge']) {
+        assert.match(rendered, /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/, 'ERP_PREVIEW_ADOPTED_INGRESS_REQUIRED');
+        assert.doesNotMatch(rendered, /proxy_pass\s+http:\/\/(?:frontend|backend)(?=[:/;])/, 'ERP_PREVIEW_ALTERNATE_INGRESS_PRESENT');
+      } else {
+        assert.match(rendered, /proxy_pass\s+http:\/\/frontend:3000\/?;/, 'ERP_PREVIEW_DIRECT_INGRESS_REQUIRED');
+      }
+      assert.doesNotMatch(rendered, /proxy_pass[^;]+frontend-green/, 'ERP_PREVIEW_PUBLIC_INGRESS_UNPROVEN');
       docker(['exec', current.nginx.Id, 'sh','-ec','test ! -e /app/recovery-coordination/deployment-maintenance.json && test ! -L /app/recovery-coordination/deployment-maintenance.json']);
       const result = JSON.parse(docker(['exec',current.backend.Id,'node','-e',
         "fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(5000)}).then(async r=>{if(!r.ok)process.exit(1);console.log(JSON.stringify(await r.json()))})"]));

@@ -12,6 +12,8 @@ Publish a qualified backend and frontend from a trusted external builder. Bind t
 
 Keep the serving application and the immediately preceding healthy immutable release for ordinary rollback. Browser support, a recovery point, in-progress operations and incident holds can retain additional objects. Keep the two newest healthy verified data recovery points and validate replacements before retiring an older one. The independent backup host keeps its existing authority and key separation.
 
+Protected checkpoints capture the original column positions bound by legacy v1 migration receipts and the approved database grants, including grants to dormant roles. After a logical restore compacts dropped-column positions, the protected rollback owner verifies the restored catalog against the unchanged receipt and records the verified database identity. An older archive without the original proof cannot supply it retroactively. A database created by an uploaded application recovery requires separate protected admission before future migrations can rely on its restored history.
+
 ## Second release
 
 The first online scope is a frontend update with the same verified backend, database and single worker owner. An immutable source comparison identifies candidates for private qualification. Switching requires actual capacity for overlap, qualified images, observed slot health, current-data rollback and durable ownership of routing. Existing supported browsers keep their immutable asset and request bindings across both promotion and rollback. Changes to the backend, shared inputs, migration catalog or other unqualified runtime behavior travel through protected maintenance.

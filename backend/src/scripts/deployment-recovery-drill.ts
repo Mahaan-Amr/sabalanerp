@@ -15,7 +15,8 @@ import { assertRecoveryBusinessProof } from '../services/deploymentRecoveryDataP
 import { INQUIRY_RECOVERY_COMPONENT, LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION, recoveryPackageInquiryScope } from '../services/systemRecoveryPolicy';
 import { verifyIndependentInquiryArchive, type InquiryRetirementReceipt } from '../services/inquiryRetirementArchive';
 import { readRecoveryHostIdentity } from '../services/deploymentRecoveryHostIdentity';
-import { hasHealthyIndependentCheckpointDrill, protectedCheckpointRoleComponent, type RemoteCheckpointArtifact } from '../services/deploymentCheckpointPolicy';
+import { hasHealthyIndependentCheckpointDrill, PROTECTED_DATABASE_ROLE_COMPONENT, PROTECTED_DORMANT_ACL_COMPONENT,
+  protectedCheckpointComponents, type RemoteCheckpointArtifact } from '../services/deploymentCheckpointPolicy';
 import { assertRoleDrillDatabase, loadRoleDrillTarget, replaceRoleDrillSidecar, type RoleDrillTarget } from '../services/deploymentDrillRoleTarget';
 
 type RemoteMetadata = {
@@ -41,7 +42,8 @@ const main = async () => {
   if (args.length === 1 && args[0] === '--compatibility') {
     await execFileAsync('sqlite3', ['--version'], { timeout: 5000, windowsHide: true });
     console.log(JSON.stringify({ format: 'sabalan-independent-drill-capabilities/v1',
-      checkpointFormats: [LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION], retiredInquiryIntegrity: true }));
+      checkpointFormats: [LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION], retiredInquiryIntegrity: true,
+      protectedCatalogPortability: true }));
     return;
   }
   if (args.length) throw new Error('Unsupported independent drill command.');
@@ -81,7 +83,7 @@ const main = async () => {
     || (await fs.promises.stat(metadata.remotePath)).size !== metadata.size) {
     throw new Error('DEPLOYMENT_DRILL_INDEPENDENT_HOST_OR_ARCHIVE_UNPROVEN');
   }
-  const roleComponent = protectedCheckpointRoleComponent(metadata.manifest);
+  const { roles: roleComponent, catalog: catalogComponent } = protectedCheckpointComponents(metadata.manifest);
   if (roleComponent) {
     const sidecar = await fs.promises.lstat(metadataPath);
     const archive = await fs.promises.lstat(metadata.remotePath);
@@ -91,7 +93,7 @@ const main = async () => {
     }
   }
   const roleTarget = roleComponent ? await loadRoleDrillTarget(metadata, roleComponent.sha256, recoveryHost) : undefined;
-  const protectedDatabaseRoles = roleTarget ? {
+  const protectedDatabaseRoles = roleTarget && roleComponent?.path === PROTECTED_DATABASE_ROLE_COMPONENT ? {
     source: roleTarget.plan.sourceDatabase.name,
     roles: { runtime: 'sabalan_application_runtime', controller: 'sabalan_allocation_controller' },
   } : undefined;
@@ -130,10 +132,22 @@ const main = async () => {
   if (roleTarget) await replaceRoleDrillSidecar(metadataPath, metadataBytes, runningMetadataBytes);
   else await fs.promises.writeFile(metadataPath, runningMetadataBytes, { encoding: 'utf8', mode: 0o600 });
   metadataBytes = runningMetadataBytes;
+  const protectedCatalogDrill = roleTarget && catalogComponent ? {
+    deploymentId: metadata.deploymentId,
+    sourceDatabase: roleTarget.plan.sourceDatabase,
+    sourceComponentSha256: catalogComponent.sha256,
+    ...(roleComponent?.path === PROTECTED_DORMANT_ACL_COMPONENT ? { dormantAclComponentSha256: roleComponent.sha256 } : {}),
+    assertBoundary: assertRoleTarget,
+  } : undefined;
   const validation = await validateRecoveryPackage({ sourcePath: metadata.remotePath, passphrase: remoteKey, prisma,
-    verifyRestore: true, verifyApplicationPayloads: true, verifyBusinessData: true, protectedDatabaseRoles });
-  if (protectedCheckpointRoleComponent(validation.manifest)?.sha256 !== roleComponent?.sha256) {
+    expectedChecksum: metadata.checksum, verifyRestore: true, verifyApplicationPayloads: true, verifyBusinessData: true,
+    protectedDatabaseRoles, protectedCatalogDrill });
+  const authenticatedComponents = protectedCheckpointComponents(validation.manifest);
+  if (!isDeepStrictEqual(authenticatedComponents.roles, roleComponent)) {
     throw new Error('DEPLOYMENT_DRILL_ROLE_COMPONENT_UNPROVEN');
+  }
+  if (!isDeepStrictEqual(authenticatedComponents.catalog, catalogComponent)) {
+    throw new Error('DEPLOYMENT_DRILL_CATALOG_COMPONENT_UNPROVEN');
   }
   if (validation.manifest.packageType !== 'COMPLETE' || !validation.compatibility.compatible) {
     throw Object.assign(new Error('The independent recovery target is incompatible.'), { code: 'DEPLOYMENT_DRILL_INCOMPATIBLE' });
@@ -153,12 +167,12 @@ const main = async () => {
   // Do not carry pre-promotion pooled sessions across the database rename.
   await disconnectDatabase();
   let ciphertextRechecked = false;
-  const assertRoleRestoreBoundary = async () => {
+  const assertRoleRestoreBoundary = async (promoted = false) => {
     if (!ciphertextRechecked) {
       if (await sha256File(metadata.remotePath) !== metadata.checksum) throw new Error('DEPLOYMENT_DRILL_EVIDENCE_CHANGED');
       ciphertextRechecked = true;
     }
-    await assertRoleTarget();
+    await assertRoleTarget(promoted);
   };
   const result = await stageAndPromoteRecovery({
     operationId,
@@ -172,13 +186,16 @@ const main = async () => {
     breakGlassReason: `Scheduled isolated restore drill for ${metadata.releaseId}`,
     applyMigrations: !roleTarget,
     ...(protectedDatabaseRoles ? { protectedDatabaseRoles: { ...protectedDatabaseRoles, assertBoundary: assertRoleRestoreBoundary } } : {}),
+    ...(protectedCatalogDrill ? { protectedCatalogDrill: { ...protectedCatalogDrill, assertBoundary: assertRoleRestoreBoundary } } : {}),
     assertIndependentDrillBoundary: assertMarker,
     preservePackage: true,
     onProgress: async (progress) => console.log(JSON.stringify({ event: 'drill-progress', progress })),
   });
   await assertRoleTarget(true);
   if (roleTarget && !result.verifyPromotedRoles) throw new Error('DEPLOYMENT_DRILL_ROLE_READBACK_REQUIRED');
+  if (catalogComponent && !result.verifyPromotedProtectedCatalog) throw new Error('DEPLOYMENT_DRILL_CATALOG_READBACK_REQUIRED');
   await result.verifyPromotedRoles?.();
+  const initialCatalogDatabase = await result.verifyPromotedProtectedCatalog?.();
   const inquiryTransformation=result.journal.inquiryTransformation;
   if(inquiryTransformation&&(inquiryTransformation.operationId!==operationId||inquiryTransformation.archiveSha256!==metadata.checksum))throw new Error('INQUIRY_TRANSFORMATION_JOURNAL_MISMATCH');
   const fileManifest = roleComponent ? { ...validation.manifest,
@@ -193,7 +210,11 @@ const main = async () => {
   const liveFileReferences = await validateLiveStoredFileReferences(prisma);
   const applicationPayloads = await verifyRecoveredApplicationPayloads(prisma);
   const businessData = await assertRecoveryBusinessProof(prisma, validation.businessDataProof ?? []);
+  await assertRoleTarget(true);
   await result.verifyPromotedRoles?.();
+  if (!isDeepStrictEqual(await result.verifyPromotedProtectedCatalog?.(), initialCatalogDatabase)) {
+    throw new Error('DEPLOYMENT_DRILL_CATALOG_READBACK_CHANGED');
+  }
   const completedAt = new Date();
   const drill = {
     format: 'sabalan-independent-checkpoint-drill/v1',
@@ -228,6 +249,7 @@ const main = async () => {
       snapshotSha256: roleTarget.plan.snapshotSha256, targetSealSha256: roleTarget.sha256,
       owner: roleTarget.plan.targetDatabase.owner,
     } } : {}),
+    ...(catalogComponent ? { verifiedProtectedCatalog: { sourceComponentSha256: catalogComponent.sha256 } } : {}),
   };
   if (!hasHealthyIndependentCheckpointDrill({ ...metadata, lastDrill: drill })
     || JSON.stringify(readRecoveryHostIdentity()) !== JSON.stringify(recoveryHost)

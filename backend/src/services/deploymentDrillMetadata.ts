@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasHealthyIndependentCheckpointDrill, protectedCheckpointRoleComponent, type RemoteCheckpointArtifact } from './deploymentCheckpointPolicy';
+import { hasHealthyIndependentCheckpointDrill, protectedCheckpointComponents, type RemoteCheckpointArtifact } from './deploymentCheckpointPolicy';
 
 export type DeploymentDrillMetadata = {
   deploymentId: string;
@@ -14,7 +14,9 @@ export type DeploymentDrillMetadata = {
 export function hasCurrentDrillEvidence(item: DeploymentDrillMetadata) {
   if (item.lastDrill?.status !== 'HEALTHY' || !item.lastDrill.completedAt) return false;
   try {
-    if (!protectedCheckpointRoleComponent(item.manifest) && !('verifiedDatabaseRoles' in item.lastDrill)) return true;
+    const components = protectedCheckpointComponents(item.manifest);
+    if (!components.roles && !components.catalog && !('verifiedDatabaseRoles' in item.lastDrill)
+      && !('verifiedProtectedCatalog' in item.lastDrill)) return true;
     return item.id === item.deploymentId && typeof item.releaseId === 'string' && typeof item.size === 'number'
       && hasHealthyIndependentCheckpointDrill({ ...item, id: item.id, releaseId: item.releaseId, size: item.size });
   } catch {

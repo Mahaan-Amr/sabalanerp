@@ -28,7 +28,10 @@ export function deploymentCapacityRequirements({
   checkedBytes(postgresBytes);
   checkedBytes(retiringInquiryBytes);
   const businessFileBytes = checkedBytes(sourceBytes - postgresBytes);
-  const checkpoint = checkedBytes(Math.ceil(sourceBytes * 1.15));
+  // The protected checkpoint also generates a column map (1 MiB) and dormant
+  // role snapshot (4 MiB). Neither file exists in the source trees we measure.
+  const protectedMetadataBytes = 5 * 1024 ** 2;
+  const checkpoint = sumBytes([Math.ceil(sourceBytes * 1.15), protectedMetadataBytes]);
   const local = [];
   const allocation = (phase, root, purpose, bytes) => local.push({ phase, root, purpose, bytes: checkedBytes(bytes) });
 

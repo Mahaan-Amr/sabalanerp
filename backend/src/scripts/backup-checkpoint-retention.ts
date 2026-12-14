@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {enforceFilesystemRemoteRetention} from '../services/deploymentCheckpointStorage';
 import {assertOriginalBackupStorageLock,backupRetentionTarget,canonicalRetentionBytes,parseBackupRetentionRequest,retentionSha256} from '../services/deploymentBackupRetention';
+import { PROTECTED_CATALOG_RETENTION_PROTOCOL } from '../services/deploymentCheckpointPolicy';
 import { LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION } from '../services/systemRecoveryPolicy';
 async function main(){
  if (process.argv.length === 3 && process.argv[2] === '--compatibility') {
@@ -14,6 +15,7 @@ async function main(){
      format: 'sabalan-backup-retention-capabilities/v1', storageRoot: root,
      retentionProtocol: 'sabalan-original-backup-retention-result/v1',
      checkpointFormats: [LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION],
+     protectedCatalogRetention: PROTECTED_CATALOG_RETENTION_PROTOCOL,
    }) + '\n');
    return;
  }

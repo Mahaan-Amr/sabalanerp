@@ -9,6 +9,8 @@ import { configuredInquiryRecoveryMode, recoveryPackageInquiryScope } from '../s
 import { stageAndPromoteRecovery, validateRecoveryPackage } from '../services/systemRecoveryEngine';
 import { assertProtectedRoleCheckpointBoundary, configuredProtectedDatabaseRoleRecovery } from '../services/protectedDatabaseRoleRecovery';
 import { RECOVERY_COORDINATION_DIR, setRecoveryRuntimeState } from '../services/recoveryRuntime';
+import { readCanonicalCheckpointMetadata } from '../services/deploymentCheckpointMetadataIdentity';
+import { type CatalogDatabaseIdentity, sameCatalogDatabase } from '../services/protectedCatalogPortability';
 
 type CheckpointMetadata = {
   deploymentId: string;
@@ -16,12 +18,14 @@ type CheckpointMetadata = {
   checksum: string;
   localVerified: boolean;
   remoteVerified: boolean;
+  sourceDatabase?: CatalogDatabaseIdentity;
   rollbackReleaseSet: Record<'backend' | 'frontend' | 'nginx' | 'postgres', string> & { inquiry?: string; clamav?: string };
 };
 
 const main = async () => {
   const metadataPath = path.join(RECOVERY_COORDINATION_DIR, 'deployment-checkpoint.json');
-  const metadata = JSON.parse(await fs.promises.readFile(metadataPath, 'utf8')) as CheckpointMetadata;
+  const rawMetadata = JSON.parse(await fs.promises.readFile(metadataPath, 'utf8'));
+  const metadata = rawMetadata as CheckpointMetadata;
   if (!metadata.localVerified || !metadata.remoteVerified || !metadata.localPath || !metadata.checksum) {
     throw Object.assign(new Error('The deployment checkpoint is not proven safe for automatic rollback.'), {
       code: 'DEPLOYMENT_ROLLBACK_CHECKPOINT_UNVERIFIED',
@@ -81,6 +85,23 @@ const main = async () => {
     applyMigrations: false,
     preservePackage: true,
     protectedDatabaseRoles,
+    protectedCatalogRollback: {
+      deploymentId: metadata.deploymentId,
+      sourceDatabase: metadata.sourceDatabase,
+      assertBoundary: async () => {
+        const { metadata: canonical } = readCanonicalCheckpointMetadata(rawMetadata);
+        const [current] = await prisma.$queryRaw<CatalogDatabaseIdentity[]>`SELECT current_database() AS name,
+          (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
+          (SELECT system_identifier::text FROM pg_control_system()) AS "systemIdentifier"`;
+        if (!canonical.sourceDatabase || !current || !sameCatalogDatabase(current, canonical.sourceDatabase)
+          || canonical.deploymentId !== metadata.deploymentId || canonical.checksum !== metadata.checksum
+          || canonical.restoreVerified !== true || canonical.localVerified !== true || canonical.remoteVerified !== true) {
+          throw new Error('Protected catalog restore checkpoint database identity changed.');
+        }
+        await assertProtectedRoleCheckpointBoundary({ prisma, coordinationDir: RECOVERY_COORDINATION_DIR,
+          id: metadata.deploymentId, phase: 'ROLLBACK_STARTED', checksum: metadata.checksum });
+      },
+    },
     prepareProtectedStage: process.env.SYSTEM_RECOVERY_OPERATION_ID ? async stage => {
       await protectedDatabaseRoles?.assertBoundary();
       const operation = await prisma.deploymentOperation.findUnique({ where: { id: metadata.deploymentId } });
@@ -93,10 +114,10 @@ const main = async () => {
     } : undefined,
     onProgress: async (progress) => console.log(JSON.stringify({ event: 'rollback-progress', progress })),
   });
-  if (protectedDatabaseRoles) {
-    if (!result.verifyPromotedRoles) throw new Error('ROLLBACK_PROMOTED_ROLES_UNPROVEN');
-    await result.verifyPromotedRoles();
+  if ((protectedDatabaseRoles || result.journal.protectedCatalogRestore) && !result.verifyPromotedRoles) {
+    throw new Error('ROLLBACK_PROMOTED_ROLES_UNPROVEN');
   }
+  await result.verifyPromotedRoles?.();
   console.log(JSON.stringify({ ok: true, result, rollbackReleaseSet: metadata.rollbackReleaseSet }));
 };
 

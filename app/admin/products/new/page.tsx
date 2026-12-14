@@ -34,7 +34,7 @@ export default async function NewProductPage({ searchParams }: NewProductPagePro
   return (
     <AdminShell>
       <section className="mx-auto max-w-2xl">
-        <h2 className="mb-4 text-xl font-bold text-white">محصول جدید</h2>
+        <h2 className="mb-4 text-xl font-bold text-[var(--inquiry-text-primary)]">محصول جدید</h2>
         <ProductForm
           action={createProductAction}
           error={error}

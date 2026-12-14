@@ -1,5 +1,6 @@
 "use client";
 
+import { InquiryButton, InquiryInput } from "@/app/components/design";
 import { useActionState } from "react";
 import { userLoginAction } from "@/app/actions";
 
@@ -8,36 +9,36 @@ export function LoginForm() {
 
   return (
     <form action={formAction} className="grid gap-4">
-      <label className="grid gap-2 text-sm text-slate-300">
+      <label className="grid gap-2 text-sm text-[var(--inquiry-text-secondary)]">
         نام کاربری
-        <input
+        <InquiryInput
           name="username"
           required
           autoComplete="username"
-          className="h-12 rounded-md border border-white/10 bg-slate-950/80 px-3 text-white outline-none transition focus:border-teal-300"
+          className="w-full"
         />
       </label>
-      <label className="grid gap-2 text-sm text-slate-300">
+      <label className="grid gap-2 text-sm text-[var(--inquiry-text-secondary)]">
         رمز عبور
-        <input
+        <InquiryInput
           name="password"
           type="password"
           required
           autoComplete="current-password"
-          className="h-12 rounded-md border border-white/10 bg-slate-950/80 px-3 text-white outline-none transition focus:border-teal-300"
+          className="w-full"
         />
       </label>
       {state.message ? (
-        <p className="rounded-md border border-red-400/20 bg-red-500/10 p-3 text-sm text-red-100">
+        <p className="inquiry-message inquiry-message-danger p-3 text-sm">
           {state.message}
         </p>
       ) : null}
-      <button
+      <InquiryButton
         disabled={pending}
-        className="h-12 rounded-md bg-teal-400 font-semibold text-slate-950 transition hover:bg-teal-300 disabled:cursor-not-allowed disabled:opacity-60"
+        variant="solid"
       >
         {pending ? "در حال ورود..." : "ورود"}
-      </button>
+      </InquiryButton>
     </form>
   );
 }

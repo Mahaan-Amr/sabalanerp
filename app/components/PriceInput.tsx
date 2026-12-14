@@ -1,5 +1,6 @@
 "use client";
 
+import { InquiryInput } from "@/app/components/design";
 import { useEffect, useMemo, useState } from "react";
 import { formatInputNumber, normalizeNumericText } from "@/lib/format";
 
@@ -55,7 +56,7 @@ export function PriceInput({
   return (
     <>
       <input type="hidden" name={name} value={disabled ? "" : rawValue} />
-      <input
+      <InquiryInput
         type="text"
         inputMode={decimal ? "decimal" : "numeric"}
         value={disabled ? "" : formatInputNumber(rawValue)}

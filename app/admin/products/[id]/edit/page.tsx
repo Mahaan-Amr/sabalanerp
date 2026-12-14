@@ -41,7 +41,7 @@ export default async function EditProductPage({
   return (
     <AdminShell>
       <section className="mx-auto max-w-2xl">
-        <h2 className="mb-4 text-xl font-bold text-white">ویرایش محصول</h2>
+        <h2 className="mb-4 text-xl font-bold text-[var(--inquiry-text-primary)]">ویرایش محصول</h2>
         <ProductForm
           product={toProductFormValue(product)}
           action={updateProductAction.bind(null, id)}

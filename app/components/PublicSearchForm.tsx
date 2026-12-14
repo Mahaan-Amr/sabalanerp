@@ -1,5 +1,6 @@
 "use client";
 
+import { InquiryButton, InquiryInput } from "@/app/components/design";
 import { Search } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState, useTransition } from "react";
@@ -12,7 +13,7 @@ type PublicSearchFormProps = {
 };
 
 const inputClass =
-  "h-11 rounded-md border border-white/10 bg-slate-950/70 px-3 text-white outline-none transition placeholder:text-slate-500 focus:border-teal-300";
+  "w-full px-3 text-[var(--inquiry-text-primary)] outline-none transition placeholder:text-[var(--inquiry-text-muted)] focus:border-[var(--inquiry-focus-ring)]";
 
 export function PublicSearchForm({ query, minPrice, maxPrice }: PublicSearchFormProps) {
   const router = useRouter();
@@ -77,13 +78,13 @@ export function PublicSearchForm({ query, minPrice, maxPrice }: PublicSearchForm
     <form onSubmit={handleSubmit} className="grid gap-2 sm:grid-cols-[1fr_9rem_9rem_auto]">
       <label className="relative block">
         <span className="sr-only">جستجوی محصول</span>
-        <Search className="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-slate-400" />
-        <input
+        <Search className="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-[var(--inquiry-text-muted)]" />
+        <InquiryInput
           name="q"
           value={queryValue}
           onChange={(event) => setQueryValue(event.target.value)}
           placeholder="ردیف، نام یا توضیحات محصول را جستجو کنید..."
-          className="h-11 w-full rounded-md border border-white/10 bg-slate-950/70 pr-10 pl-3 text-white outline-none transition placeholder:text-slate-500 focus:border-teal-300"
+          className="w-full pr-10 pl-3 text-[var(--inquiry-text-primary)] outline-none transition placeholder:text-[var(--inquiry-text-muted)] focus:border-[var(--inquiry-focus-ring)]"
         />
       </label>
       <PriceInput
@@ -100,12 +101,12 @@ export function PublicSearchForm({ query, minPrice, maxPrice }: PublicSearchForm
         placeholder="حداکثر تومان"
         className={inputClass}
       />
-      <button
+      <InquiryButton
         disabled={isPending}
-        className="h-11 rounded-md bg-teal-400 px-5 font-semibold text-slate-950 transition hover:bg-teal-300 disabled:cursor-wait disabled:opacity-70"
+        variant="solid"
       >
         جستجو
-      </button>
+      </InquiryButton>
     </form>
   );
 }

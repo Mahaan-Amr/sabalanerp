@@ -1,3 +1,4 @@
+import { InquiryButton, InquiryInput } from "@/app/components/design";
 import Link from "next/link";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
@@ -34,27 +35,27 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
       <section className="grid gap-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <form className="flex flex-1 gap-2">
-            <input
+            <InquiryInput
               name="q"
               defaultValue={query}
               placeholder="جستجو بر اساس ردیف، نام یا توضیحات..."
-              className="h-11 w-full rounded-md border border-white/10 bg-slate-950/70 px-3 text-white outline-none focus:border-teal-300"
+              className="w-full px-3 text-[var(--inquiry-text-primary)] outline-none focus:border-[var(--inquiry-focus-ring)]"
             />
-            <button className="rounded-md border border-white/10 px-4 text-slate-200 hover:border-teal-300">
+            <InquiryButton>
               جستجو
-            </button>
+            </InquiryButton>
           </form>
           <Link
             href="/admin/products/new"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-teal-400 px-4 font-semibold text-slate-950 hover:bg-teal-300"
+            className="inquiry-action inquiry-action-solid gap-2"
           >
             <Plus className="size-4" />
             محصول جدید
           </Link>
         </div>
 
-        <div className="overflow-hidden rounded-lg border border-white/10 bg-white/[0.03]">
-          <div className="hidden grid-cols-[7rem_1.2fr_1fr_1fr_1fr_auto] gap-4 border-b border-white/10 px-4 py-3 text-sm text-slate-400 xl:grid">
+        <div className="overflow-hidden inquiry-card">
+          <div className="hidden grid-cols-[7rem_1.2fr_1fr_1fr_1fr_auto] gap-4 border-b border-[var(--inquiry-border-default)] px-4 py-3 text-sm text-[var(--inquiry-text-muted)] xl:grid">
             <span>ردیف</span>
             <span>محصول</span>
             <span>قیمت اعلامی</span>
@@ -63,19 +64,19 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
             <span>عملیات</span>
           </div>
           {products.length ? (
-            <div className="divide-y divide-white/10">
+            <div className="divide-y divide-[var(--inquiry-border-default)]">
               {products.map((product) => (
                 <article
                   key={product.id}
                   className="grid gap-3 px-4 py-4 xl:grid-cols-[7rem_1.2fr_1fr_1fr_1fr_auto] xl:items-center"
                 >
-                  <div className="text-sm font-semibold text-teal-100">{product.rowNumber}</div>
+                  <div className="text-sm font-semibold text-[var(--inquiry-accent)]">{product.rowNumber}</div>
                   <div>
-                    <h2 className="font-semibold text-white">{product.name}</h2>
-                    <p className="mt-1 line-clamp-2 text-sm leading-6 text-slate-400">
+                    <h2 className="font-semibold text-[var(--inquiry-text-primary)]">{product.name}</h2>
+                    <p className="mt-1 line-clamp-2 text-sm leading-6 text-[var(--inquiry-text-muted)]">
                       {displayText(product.description)}
                     </p>
-                    <div className="mt-2 grid gap-1 text-xs text-slate-500 xl:hidden">
+                    <div className="mt-2 grid gap-1 text-xs text-[var(--inquiry-text-muted)] xl:hidden">
                       <span>قیمت اعلامی: {formatOptionalToman(product.finalPrice)}</span>
                       <span>قیمت کف: {formatOptionalToman(product.listPrice)}</span>
                       <span>
@@ -87,13 +88,13 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
                       </time>
                     </div>
                   </div>
-                  <div className="hidden text-sm font-semibold text-teal-100 xl:block">
+                  <div className="hidden text-sm font-semibold text-[var(--inquiry-accent)] xl:block">
                     {formatOptionalToman(product.finalPrice)}
                   </div>
-                  <div className="hidden text-sm text-slate-200 xl:block">
+                  <div className="hidden text-sm text-[var(--inquiry-text-secondary)] xl:block">
                     {formatOptionalToman(product.listPrice)}
                   </div>
-                  <div className="hidden grid gap-1 text-xs text-slate-400 xl:grid">
+                  <div className="hidden grid gap-1 text-xs text-[var(--inquiry-text-muted)] xl:grid">
                     <span>امکان: {displayDiscountAvailability(product.discountAvailability)}</span>
                     <span>درصد: {formatDiscountPercent(product.lastDiscountPercent)}</span>
                     <time dateTime={product.updatedAt.toISOString()}>
@@ -104,29 +105,29 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
                     <Link
                       aria-label="ویرایش"
                       href={`/admin/products/${product.id}/edit`}
-                      className="inline-flex size-10 items-center justify-center rounded-md border border-white/10 text-slate-200 hover:border-teal-300"
+                      className="inquiry-action inquiry-action-outline"
                     >
                       <Pencil className="size-4" />
                     </Link>
                     <form action={deleteProductAction}>
                       <input type="hidden" name="id" value={product.id} />
-                      <button
+                      <InquiryButton
                         aria-label="حذف"
-                        className="inline-flex size-10 items-center justify-center rounded-md border border-red-400/20 text-red-100 hover:border-red-300"
+                        variant="danger"
                       >
                         <Trash2 className="size-4" />
-                      </button>
+                      </InquiryButton>
                     </form>
                   </div>
                 </article>
               ))}
             </div>
           ) : (
-            <div className="p-8 text-center text-slate-300">محصولی ثبت نشده است.</div>
+            <div className="p-8 text-center text-[var(--inquiry-text-secondary)]">محصولی ثبت نشده است.</div>
           )}
         </div>
         {(previous || next || params.after || params.before) && (
-          <nav aria-label="صفحه‌های فهرست محصولات" className="flex items-center gap-4 text-sm text-teal-200">
+          <nav aria-label="صفحه‌های فهرست محصولات" className="flex items-center gap-4 text-sm text-[var(--inquiry-accent)]">
             {previous && <Link href={{ pathname: "/admin", query: { q: query, before: previous } }}>صفحه قبل</Link>}
             {next && <Link href={{ pathname: "/admin", query: { q: query, after: next } }}>صفحه بعد</Link>}
             {!products.length && <Link href={{ pathname: "/admin", query: { q: query } }}>صفحه اول</Link>}

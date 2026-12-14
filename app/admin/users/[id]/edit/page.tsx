@@ -26,7 +26,7 @@ export default async function EditUserPage({
   return (
     <AdminShell>
       <section className="mx-auto max-w-2xl">
-        <h2 className="mb-4 text-xl font-bold text-white">ویرایش کاربر استعلام</h2>
+        <h2 className="mb-4 text-xl font-bold text-[var(--inquiry-text-primary)]">ویرایش کاربر استعلام</h2>
         <UserForm
           user={user}
           action={updateUserAction.bind(null, user.id)}

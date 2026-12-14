@@ -14,7 +14,7 @@ export default async function NewUserPage({ searchParams }: NewUserPageProps) {
   return (
     <AdminShell>
       <section className="mx-auto max-w-2xl">
-        <h2 className="mb-4 text-xl font-bold text-white">کاربر جدید استعلام</h2>
+        <h2 className="mb-4 text-xl font-bold text-[var(--inquiry-text-primary)]">کاربر جدید استعلام</h2>
         <UserForm action={createUserAction} error={error} />
       </section>
     </AdminShell>

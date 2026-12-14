@@ -256,9 +256,11 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       const qualified = retention ? retention.inspectQualifiedRetention({
         repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held,
       }) : undefined;
+      const scannerResidues = retention?.scannerResidues(project, containers, images, held);
+      const scannerImages = new Set(scannerResidues?.images.map(image => image.id));
       return {
         project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified, nativeImages: images,
-        scannerResidues: retention?.scannerResidues(project, containers, images, held),
+        scannerResidues,
         containers: containers.map(container => ({
           id: container.Id, image: container.Image, state: container.State.Status,
           project: container.Config.Labels?.['com.docker.compose.project'],
@@ -272,7 +274,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
           project: image.Config.Labels?.['com.docker.compose.project'],
           service: image.Config.Labels?.['com.docker.compose.service'],
           createdAt: image.Created,
-          foreignReference: qualified?.managedImages.has(image.Id) || [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
+          foreignReference: scannerImages.has(image.Id) || qualified?.managedImages.has(image.Id) || [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
             .some(reference => retention?.qualifiedReference(reference) || !reference.startsWith(project + '-')),
         })),
       };

@@ -119,7 +119,6 @@ export function inspectQualifiedRetention({ repository, project, journalRoots, j
   safeDirectory(state);
   const result = { eligible: [], held: [], managedImages: new Set() };
   const directories = fs.readdirSync(state).filter(name => bundleName.test(name));
-  if (!directories.length) return result;
   const operationActive = journalRoots.some(root => ['active-deployment-session.json', 'active-deployment.jsonl']
     .some(name => fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })))
     || documents.some(file => path.basename(file) === 'pending-restore.json' && fs.lstatSync(file, { throwIfNoEntry: false }));
@@ -134,6 +133,7 @@ export function inspectQualifiedRetention({ repository, project, journalRoots, j
       for (const role of roles) if (binding.content?.images?.[role]?.image) result.managedImages.add(binding.content.images[role].image);
     }
   }
+  if (!directories.length) return result;
   const known = [];
   for (const name of directories) {
     const pin = bundleName.exec(name)[1];

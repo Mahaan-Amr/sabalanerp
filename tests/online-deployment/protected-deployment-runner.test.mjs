@@ -291,3 +291,36 @@ printf '%s:%s:%s\\n' "$DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY" "$DEPLOYMENT_AP
     assert.equal(result.stdout.trim(), status ? '' : `${installed}:${qualified}:${installed === 'legacy-inquiry' ? retained : ''}`);
   }
 });
+
+test('completed publication reports retirement and forecast failures without entering recovery', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const completed = source.lastIndexOf('\nfinish_with_notification_result COMPLETED\n');
+  assert.ok(completed > 0);
+  const publication = source.slice(completed);
+  for (const [topology, composeFile, retires] of [
+    ['erp-only', 'docker-compose.prod.yml', true],
+    ['legacy-inquiry', 'docker-compose.prod.yml', false],
+    ['erp-only', 'docker-compose.rehearsal.yml', false],
+  ]) {
+    const script = `
+set -eu
+DEPLOYMENT_ID=test DEPLOYMENT_MODE=release CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK=0
+OPERATIONS_ROOT=/operations REPO_ROOT=/repository ENV_FILE=/private/env
+DEPLOYMENT_APPLICATION_TOPOLOGY=${topology} COMPOSE_FILE=${composeFile}
+trap 'echo recovery >&2' EXIT
+finish_with_notification_result() { echo "finished $1"; }
+cleanup_configuration_snapshot() { :; }
+cleanup_locks() { echo 'unlocked'; }
+sh() { echo "$DEPLOYMENT_STORAGE_STAGE"; return 75; }
+${publication}
+`;
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, retires ? /finished COMPLETED\nretire\nforecast\nunlocked\n/ : /finished COMPLETED\nforecast\nunlocked\n/);
+    assert.equal(result.stderr.includes('STORAGE_RETIREMENT_UNAVAILABLE'), retires);
+    assert.match(result.stderr, /STORAGE_FORECAST_UNAVAILABLE/);
+    assert.doesNotMatch(result.stderr, /recovery/);
+  }
+});

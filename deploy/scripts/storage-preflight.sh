@@ -51,9 +51,11 @@ if [ "$backup_target" = qa ]; then
     && [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" ] \
     && [ "$backup_user" = sabalan-qa-backup ] \
     && [ "$operations_user" = sabalan-qa-backup-ops ] || { echo 'STORAGE_QA_BACKUP_TARGET_INVALID' >&2; exit 1; }
+  backup_storage_root=/srv/sabalanerp-qa-recovery/checkpoints
 else
   [ -z "$backup_target" ] || [ "$backup_target" = production ] || { echo 'STORAGE_BACKUP_TARGET_INVALID' >&2; exit 1; }
   [ "$backup_user" = sabalan-backup ] && [ "$operations_user" = sabalan-backup-ops ] || { echo 'STORAGE_BACKUP_ACCOUNT_INVALID' >&2; exit 1; }
+  backup_storage_root=/srv/sabalanerp-recovery/checkpoints
 fi
 [ -r "$backup_key" ] && [ -r "$operations_key" ] && [ -r "$backup_known_hosts" ] || { echo 'STORAGE_BACKUP_KEY_MISSING' >&2; exit 1; }
 recovery_root="$(docker volume inspect "${project}_backend_recovery" --format '{{.Mountpoint}}')"
@@ -72,15 +74,18 @@ backup_ssh() {
   ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     -o "UserKnownHostsFile=$backup_known_hosts" -i "$operations_key" "$operations_user@$backup_host" "$1"
 }
-if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \
-  && { [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; }; then
+if [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; then
   backup_capabilities="$(backup_ssh compatibility)" || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
   printf '%s\n' "$backup_capabilities" | node -e '
     const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-    if(r.format!=="sabalan-backup-retention-capabilities/v1" || r.storageRoot!=="/srv/sabalanerp-recovery/checkpoints"
+    if(r?.format!=="sabalan-backup-retention-capabilities/v1" || r.storageRoot!==process.argv[1]
       || r.retentionProtocol!=="sabalan-original-backup-retention-result/v1"
-      || JSON.stringify(r.checkpointFormats)!=="[1,2]")process.exit(1);' \
+      || r.protectedCatalogRetention!=="sabalan-protected-catalog-retention/v1"
+      || JSON.stringify(r.checkpointFormats)!=="[1,2]")process.exit(1);' "$backup_storage_root" \
     || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
+fi
+if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \
+  && { [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; }; then
   backup_forecast="$(backup_ssh 'forecast 0')" || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
   printf '%s\n' "$backup_forecast" | node -e '
     const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));

@@ -1,5 +1,5 @@
 'use client';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpIconButton, ErpInlineState, ErpInput, ErpPressable, ErpSegmentedControl, ErpSelect, ErpTextarea } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpIconButton, ErpInlineState, ErpInput, ErpPressable, ErpSegmentedControl, ErpSearchableSelect, ErpTextarea } from '@/components/erp';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -245,7 +245,7 @@ export default function CreateContractTemplatePage() {
               </SalesAuthoringField>
 
               <SalesAuthoringField label="دسته‌بندی">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false}
                   value={formData.category}
                   onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                   className="w-full"
@@ -253,7 +253,7 @@ export default function CreateContractTemplatePage() {
                   {categories.map(cat => (
                     <option key={cat.value} value={cat.value}>{cat.label}</option>
                   ))}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </SalesAuthoringField>
 
               <SalesAuthoringField label="توضیحات" className="md:col-span-2">
@@ -319,7 +319,7 @@ export default function CreateContractTemplatePage() {
                   />
                 </SalesAuthoringField>
                 <SalesAuthoringField label="نوع">
-                <ErpSelect
+                <ErpSearchableSelect searchable={false}
                     value={newVariable.type}
                     onChange={(e) => setNewVariable({ ...newVariable, type: e.target.value as any })}
                     className="w-full"
@@ -327,7 +327,7 @@ export default function CreateContractTemplatePage() {
                     {variableTypes.map(type => (
                       <option key={type.value} value={type.value}>{type.label}</option>
                     ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
               </SalesAuthoringField>
                 <div className="flex items-end">
                   <ErpPressable

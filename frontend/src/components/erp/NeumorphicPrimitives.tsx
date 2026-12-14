@@ -571,6 +571,7 @@ export function ErpMobileBottomNavigation({
               <motion.span
                 aria-hidden="true"
                 className="sds-mobile-nav-indicator"
+                layout={reducedMotion ? false : 'position'}
                 layoutId={reducedMotion ? undefined : indicatorId}
                 initial={false}
                 transition={{ layout: { duration: reducedMotion ? 0 : .22, ease: [0.22, 1, 0.36, 1] } }}

@@ -15,7 +15,7 @@ import {
   ErpInlineState,
   ErpLoading,
   ErpPressable,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpTextarea,
   ErpWorkspacePage,
@@ -204,15 +204,15 @@ export default function SupportTicketDetailPage() {
             <div className="grid gap-4 lg:grid-cols-3">
               <label>
                 <span className={erpFieldLabelClassName}>وضعیت بعدی</span>
-                <ErpSelect value={nextStatus} onChange={(event) => setNextStatus(event.target.value)}>
+                <ErpSearchableSelect aria-label="وضعیت جدید" value={nextStatus} onChange={(event) => setNextStatus(event.target.value)}>
                   {['TRIAGED', 'IN_PROGRESS', 'WAITING_REPORTER', 'RESOLVED', 'CLOSED'].map((value) => <option key={value} value={value}>{statusLabels[value]}</option>)}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </label>
               <label>
                 <span className={erpFieldLabelClassName}>اولویت تأییدشده</span>
-                <ErpSelect value={nextPriority} onChange={(event) => setNextPriority(event.target.value)}>
+                <ErpSearchableSelect aria-label="اولویت جدید" value={nextPriority} onChange={(event) => setNextPriority(event.target.value)}>
                   <option value="LOW">کم</option><option value="NORMAL">عادی</option><option value="HIGH">بالا</option><option value="URGENT">فوری</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </label>
               <label className="lg:col-span-1">
                 <span className={erpFieldLabelClassName}>دلیل ثبت‌شده</span>
@@ -227,13 +227,13 @@ export default function SupportTicketDetailPage() {
               <div className="mt-5 border-t border-[var(--sds-border-subtle)] pt-4">
                 <h3 className="mb-3 font-bold">ارجاع یا افزودن ناظر</h3>
                 <div className="grid gap-3 lg:grid-cols-[1fr_14rem_auto]">
-                  <ErpSelect value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
+                  <ErpSearchableSelect aria-label="کاربر مسئول" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
                     <option value="">انتخاب کاربر</option>
                     {users.map((user) => <option key={user.id} value={user.id}>{user.firstName} {user.lastName} (@{user.username})</option>)}
-                  </ErpSelect>
-                  <ErpSelect value={assigneeRole} onChange={(event) => setAssigneeRole(event.target.value as typeof assigneeRole)}>
+                  </ErpSearchableSelect>
+                  <ErpSearchableSelect aria-label="نقش مسئول" value={assigneeRole} onChange={(event) => setAssigneeRole(event.target.value as typeof assigneeRole)}>
                     <option value="HANDLER">مسئول رسیدگی</option><option value="COLLABORATOR">همکار</option><option value="WATCHER">ناظر فقط‌خواندنی</option>
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                   <ErpButton
                     label="ثبت ارجاع"
                     icon={FaUserPlus}

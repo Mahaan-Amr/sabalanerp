@@ -1,5 +1,5 @@
 'use client';
-import { ErpInlineState, ErpInput, ErpPressable, ErpSelect } from '@/components/erp';
+import { ErpInlineState, ErpInput, ErpPressable, ErpSearchableSelect } from '@/components/erp';
 import { useEffect, useState, use } from 'react';
 import { useRouter } from 'next/navigation';
 import { FaCheck, FaTimes, FaUserEdit } from 'react-icons/fa';
@@ -98,7 +98,7 @@ export default function EditUserPage(props: { params: Promise<{ id: string }> })
     return () => { active = false; };
   }, [params.id]);
 
-  const handleInputChange = (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const handleInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value, type } = event.target;
     setFormData((prev) => ({
       ...prev,
@@ -199,23 +199,23 @@ export default function EditUserPage(props: { params: Promise<{ id: string }> })
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">نام *</span>
-                <ErpInput name="firstName" value={formData.firstName} onChange={handleInputChange} className="sds-field w-full" required />
+                <ErpInput name="firstName" value={formData.firstName} onChange={handleInputChange} required />
               </label>
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">نام خانوادگی *</span>
-                <ErpInput name="lastName" value={formData.lastName} onChange={handleInputChange} className="sds-field w-full" required />
+                <ErpInput name="lastName" value={formData.lastName} onChange={handleInputChange} required />
               </label>
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">ایمیل *</span>
-                <ErpInput type="email" name="email" value={formData.email} onChange={handleInputChange} className="sds-field w-full" dir="ltr" required />
+                <ErpInput type="email" name="email" value={formData.email} onChange={handleInputChange} dir="ltr" required />
               </label>
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">نام کاربری *</span>
-                <ErpInput name="username" value={formData.username} onChange={handleInputChange} className="sds-field w-full" dir="ltr" required />
+                <ErpInput name="username" value={formData.username} onChange={handleInputChange} dir="ltr" required />
               </label>
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">شماره تماس</span>
-                <ErpInput type="tel" name="phone" value={formData.phone} onChange={handleInputChange} className="sds-field w-full" dir="ltr" />
+                <ErpInput type="tel" name="phone" value={formData.phone} onChange={handleInputChange} dir="ltr" />
               </label>
             </div>
           </ErpSection>
@@ -224,7 +224,7 @@ export default function EditUserPage(props: { params: Promise<{ id: string }> })
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">نقش</span>
-                <ErpSelect name="role" value={formData.role} onChange={handleInputChange} className="sds-field w-full">
+                <ErpSearchableSelect aria-label="نقش" searchable={false} value={formData.role} onChange={(event) => setFormData((current) => ({ ...current, role: event.target.value }))}>
                   <option value="USER">کاربر</option>
                   <option value="MODERATOR">ناظر</option>
                   <option value="SALES">فروش</option>
@@ -234,18 +234,18 @@ export default function EditUserPage(props: { params: Promise<{ id: string }> })
                       <option value="ADMIN">مدیر سیستم</option>
                     </>
                   )}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </label>
               <label className="block">
                 <span className="mb-2 block text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">بخش</span>
-                <ErpSelect name="departmentId" value={formData.departmentId} onChange={handleInputChange} className="sds-field w-full">
+                <ErpSearchableSelect aria-label="دپارتمان" value={formData.departmentId} onChange={(event) => setFormData((current) => ({ ...current, departmentId: event.target.value }))}>
                   <option value="">بدون بخش</option>
                   {departments.map((department) => (
                     <option key={department.id} value={department.id}>
                       {department.namePersian}
                     </option>
                   ))}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </label>
               <label className="flex items-center gap-2">
                 <ErpInput type="checkbox" name="isActive" checked={formData.isActive} onChange={handleInputChange} className="rounded border-[var(--sds-border-default)] text-[var(--sds-accent)] focus:ring-[var(--sds-focus-ring)]" />

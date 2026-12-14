@@ -33,10 +33,10 @@ test('Guard history confirms full return and reopens its exact departure at mobi
       return route.fulfill({ json: { data: { status: 'PENDING' } } });
     }
     if (action === 'verify') {
-      if (route.request().postDataJSON().code === '11111111') {
+      if (route.request().postDataJSON().code === '111111') {
         return route.fulfill({ status: 422, json: { error: 'کد برای این خروج معتبر نیست.' } });
       }
-      expect(route.request().postDataJSON()).toEqual({ code: '12345678' });
+      expect(route.request().postDataJSON()).toEqual({ code: '123456' });
       status = 'CONFIRMED';
       return route.fulfill({ json: { success: true } });
     }
@@ -85,11 +85,11 @@ test('Guard history confirms full return and reopens its exact departure at mobi
   const confirm = confirmSheet.getByRole('button', { name: 'ثبت رسید', exact: true });
   await expect(confirm).toBeDisabled();
   const deliveryCode = confirmSheet.getByLabel('کد تحویل');
-  await deliveryCode.fill('۱۱۱۱۱۱۱۱');
+  await deliveryCode.fill('۱۱۱۱۱۱');
   await confirm.click();
   await expect(deliveryCode).toHaveAttribute('aria-invalid', 'true');
   await expect(deliveryCode).toHaveAccessibleDescription('کد برای این خروج معتبر نیست.');
-  await deliveryCode.fill('۱۲۳۴۵۶۷۸');
+  await deliveryCode.fill('۱۲۳۴۵۶');
   await confirm.click();
   await expect(page.getByText('تأیید خریدار', { exact: true })).toBeVisible();
 });

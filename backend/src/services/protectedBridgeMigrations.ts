@@ -78,6 +78,9 @@ const crmFollowUpReviewsName = '20261213107000_crm_follow_up_reviews';
 const crmFirstSaleName = '20261213108000_crm_first_sale_profile';
 const deliveryAndTeamRuntimeName = '20261213109000_dispatch_and_team_goal_runtime_permissions';
 const performanceErpReleaseIdentityName = '20261214090000_performance_erp_release_identity';
+const historicalBuyerConfirmationName = '20261214120000_historical_buyer_confirmation';
+const historicalBuyerConfirmationRuntimeName = '20261214121000_historical_buyer_confirmation_runtime_read';
+const historicalBuyerConfirmationTable = 'historical_movement_buyer_confirmations';
 const sellerCommitmentTables = ['seller_commitment_revisions', 'seller_commitment_bulk_requests'];
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
@@ -88,6 +91,8 @@ const sepidarChequeBatchFunctions = ['sepidar_cheque_batch_register', 'sepidar_o
 const nextReleaseCatalog = {
   // The native catalog receipt binds both identity columns and the topology constraint.
   [performanceErpReleaseIdentityName]: { tables: ['performance_promotion_evidence'], functions: [] },
+  [historicalBuyerConfirmationName]: { tables: ['dispatch_delivery_receipts', historicalBuyerConfirmationTable], functions: [] },
+  [historicalBuyerConfirmationRuntimeName]: { tables: [historicalBuyerConfirmationTable], functions: [] },
   [crmProspectiveContactsName]: {
     tables: ['crm_customers', 'sales_contracts'], functions: ['require_completed_prospective_contract_customer'],
   },
@@ -346,10 +351,12 @@ const currentRelease = {
   [crmFirstSaleName]: ['85a44f5f4a43cc882cdec044429e7a9a6957ec85cba44f2b8849801b85459c6b', 4],
   [deliveryAndTeamRuntimeName]: ['1d5b386a0c973386d04b59aeab0ea66cb4f965524a4d85977a14b82fd4823ac4', 1],
   [performanceErpReleaseIdentityName]: ['ea1761bf05e1f96e8d7a3a9f74f9e7b54ffdaafda10b35b59da03e2a89fab56a', 1],
+  [historicalBuyerConfirmationName]: ['7000c420306d80b4fe8a4f180348659e0e0cd2e8c9475c6212f5897f78aea7f9', 2],
+  [historicalBuyerConfirmationRuntimeName]: ['314b7253d339126dc097d03672c198fb2a2e509d058bdc0dd0b0cd42a657f5b1', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105, 107]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,
@@ -981,6 +988,12 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
     ...(appliedNames.has(sellerCommitmentPermissionsName) ? sellerCommitmentTables : []),
   ];
   for (const table of appendOnlyTables) tableGrants[table] = ['INSERT', 'SELECT'];
+  const dormantGrantTables = new Set(appendOnlyTables);
+  if (appliedNames.has(historicalBuyerConfirmationName)) {
+    const runtimeRead = appliedNames.has(historicalBuyerConfirmationRuntimeName);
+    tableGrants[historicalBuyerConfirmationTable] = runtimeRead ? ['SELECT'] : [];
+    if (runtimeRead) dormantGrantTables.add(historicalBuyerConfirmationTable);
+  }
   if (appliedNames.has(sepidarInvoiceName)) tableGrants.sepidar_dispatch_invoices = ['DELETE', 'INSERT', 'SELECT'];
   const split = configuredProtectedDatabaseRoleRecovery(env);
   const runtime = split?.roles.runtime ?? 'sabalan_application_runtime';
@@ -1031,7 +1044,7 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
   for (const object of objects) {
     const expected: CatalogGrant[] = object.ownerPrivileges.map(privilege =>
       ({ grantee: identity.owner, privilege, grantable: false, grantor: identity.owner }));
-    if (object.kind === 'table' && (split || appendOnlyTables.includes(object.name))) {
+    if (object.kind === 'table' && (split || dormantGrantTables.has(object.name))) {
       expected.push(...tableGrants[object.name].map(privilege =>
         ({ grantee: runtime, privilege, grantable: false, grantor: identity.owner })));
     }

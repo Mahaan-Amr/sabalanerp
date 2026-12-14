@@ -16,9 +16,12 @@ const grid = (html: string) => `<div class="grid">${html}</div>`;
 export const shipmentSeller = { name: 'سنگ سبلان', address: 'بلوار دکتر حسابی', phone: '07191010900' };
 export const shipmentSignature = '<section class="signature">امضای تحویل‌گیرنده</section>';
 
+export type BuyerDeliveryPrintStatus = { confirmed: number; total: number };
+
 export function shipmentHeader(input: {
   title: string; number: string; numberLabel: string; loadingNumber: string; date: string; logo?: string; sellerBrand?: string;
   sepidarInvoiceNumbers?: readonly string[];
+  buyerDelivery?: BuyerDeliveryPrintStatus;
 }) {
   const brand = input.sellerBrand === undefined
     ? `<img src="${escapePrint(input.logo ?? getPrintTemplateLogoDataUri())}" alt="">`
@@ -29,11 +32,15 @@ export function shipmentHeader(input: {
   const firstSepidarNumbers = sepidarNumbers.slice(0, headerNumberCount);
   const moreSepidarNumbers = sepidarNumbers.slice(headerNumberCount);
   const sepidarLabel = 'شماره فاکتور سپیدار';
+  const delivery = input.buyerDelivery;
+  const deliveryText = delivery && (delivery.total > 0 && delivery.confirmed === delivery.total
+    ? 'ثبت شده' : 'ثبت نشده');
   return `<header>${brand}
     <h1>${input.title}</h1><div class="meta">${field(input.numberLabel, ltr(input.number))}
     ${firstSepidarNumbers.length ? `<div class="sepidar-numbers">${field(sepidarLabel, firstSepidarNumbers.map(ltr).join('، '))}</div>` : ''}
     ${input.loadingNumber ? field('شماره بارگیری', ltr(input.loadingNumber)) : ''}
-    ${field('تاریخ صدور', escapePrint(input.date))}</div></header>
+    ${field('تاریخ صدور', escapePrint(input.date))}
+    ${deliveryText ? field('تأیید خریدار', escapePrint(deliveryText)) : ''}</div></header>
     ${moreSepidarNumbers.length ? `<section class="sepidar-numbers sepidar-continuation">${field(
       firstSepidarNumbers.length ? `${sepidarLabel} (ادامه)` : sepidarLabel, moreSepidarNumbers.map(ltr).join('، '),
     )}</section>` : ''}`;

@@ -2,6 +2,7 @@ import { authorizeSellerDispatch } from './sellerDispatchWork';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { renderDispatchDocumentPdf } from '../documents/dispatch/dispatchDocumentPdf';
+import { readBuyerDeliveryPrintStatus } from './dispatchDocuments/buyerDeliveryPrintStatus';
 import { PrismaDispatchDocumentSourceReader, allocationPricingIntegrityVerifier } from './dispatchDocuments/prismaSourceReader';
 import { loadShipmentStatementRuntimeStateUnderLock } from './dispatchDocuments/runtimeState';
 import { isPostCutoverFinalization } from './dispatchDocuments/featureGate';
@@ -119,7 +120,8 @@ export async function readLegacyWaybillReconstruction(db: PrismaClient, waybillI
     const freshness = await allocationPricingIntegrityVerifier.assess({ transaction: tx, allocationRevisionId: row.allocationRevisionId,
       expectedSourceIntegrityHash: row.sourceIntegrityHash });
     if (freshness.status !== 'CURRENT') throw new LegacyWaybillReconstructionError('شواهد قیمت بارگیری به بررسی نیاز دارند.');
-    return { id: row.id, bytes: row.pdf, pdfSha256: row.pdfSha256, sourceIntegrityHash: row.sourceIntegrityHash,
+    const buyerDelivery = original ? undefined : await readBuyerDeliveryPrintStatus(tx, [waybillId]);
+    return { id: row.id, bytes: row.pdf, pdfSha256: row.pdfSha256, sourceIntegrityHash: row.sourceIntegrityHash, buyerDelivery,
       candidateId: waybill.candidateId, number: waybill.number.toString(), issuedAt: waybill.issuedAt.toISOString() };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 60000 });
   if (original) return { id: evidence.id, bytes: evidence.bytes, pdfSha256: evidence.pdfSha256 };
@@ -131,7 +133,8 @@ export async function readLegacyWaybillReconstruction(db: PrismaClient, waybillI
   if (source.sourceIntegrityHash !== evidence.sourceIntegrityHash) {
     throw new LegacyWaybillReconstructionError('شواهد بارنامه برای بازچاپ مطابقت ندارد.');
   }
-  const { bytes } = await renderDispatchDocumentPdf({ ...source.waybill, reconstructionLabel: 'LEGACY_RECONSTRUCTED' });
+  const { bytes } = await renderDispatchDocumentPdf({ ...source.waybill, reconstructionLabel: 'LEGACY_RECONSTRUCTED',
+    buyerDelivery: evidence.buyerDelivery });
   return { id: evidence.id, bytes, pdfSha256: hashBytes(bytes) };
 }
 

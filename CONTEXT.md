@@ -375,7 +375,7 @@ The evidence condition attached to each Shipment Quantity Reconciliation: `CURRE
 _Avoid_: converting missing or conflicting evidence to zero, presenting a partial subtotal as complete, or allowing stale projection cache to authorize a reservation
 
 **گزارش‌های لجستیک**:
-نمای مدیریتی مقدار ارسال‌شده و تعهد ارسال‌نشده به تفکیک قرارداد، نوع سنگ و شمارهٔ محصول، با جمع مستقل برای هر واحد. در فروش همکار، تعهد فیزیکی سبلان یک‌بار به پروندهٔ فروش همکار نسبت داده می‌شود و گزارش با مشخصات همکار، مشتری نهایی و پروژه قابل جست‌وجو است.
+نمای مدیریتی مقدار ارسال‌شده و تعهد ارسال‌نشده به تفکیک قرارداد، نوع سنگ، معدن و شمارهٔ محصول، با جمع مستقل برای هر واحد. در فروش همکار، تعهد فیزیکی سبلان یک‌بار به پروندهٔ فروش همکار نسبت داده می‌شود و گزارش با مشخصات همکار، مشتری نهایی و پروژه قابل جست‌وجو است.
 دسترسی به این گزارش مختص مدیریت مجموعه و ادمین است.
 _Avoid_: گزارش بارگیری عملیاتی، یکی‌گرفتن دسترسی مدیریت مجموعه با دسترسی مدیر لجستیک، یا نمایش تعهد سنگ به‌عنوان طلب مالی
 
@@ -2522,6 +2522,20 @@ _Avoid_: treating a payment plan as received money, a promised delivery as physi
 **گزارش عملکرد فروشنده**:
 A permission-scoped Sales report for one seller, with ordinary Sales users fixed to themselves, Sales workspace admins able to select sellers in their management scope, and global admins able to select departments and sellers company-wide.
 _Avoid_: giving ordinary Sales users a selector for other sellers, or calculating seller performance from contracts outside the viewer's permitted scope
+
+**تحلیل بارگیری فروشندگان**:
+نمای دوره‌ای تعداد بارگیری یکتا، تعداد خروج خودرو و مقدار اقلام به تفکیک فروشنده، نوع سنگ و شمارهٔ محصول. نمای پیش‌فرض بر پایهٔ تاریخ خروج واقعی و نمای بارگیری نهایی‌شده بر پایهٔ تاریخ نهایی‌سازی است.
+انتساب هر قلم به فروشندهٔ قطعی قرارداد یا همکار مالک پرونده است؛ فروشندهٔ نامشخص جدا دیده می‌شود. در لجستیک، این تحلیل برای مدیریت مجموعه و ادمین است و در فروش تابع دامنهٔ مجاز گزارش فروش است.
+بارگیری نهایی‌شده‌ای که پیش از هر خروج لغو شده، در نمای نهایی‌سازی با فیلتر «لغوشده» دیده می‌شود و در جمع پیش‌فرض بارگیری‌های معتبر سهمی ندارد.
+_Avoid_: یکی‌گرفتن مقدار بارگیری با مبلغ فروش، نسبت‌دادن همهٔ مقدار یک بارگیری مشترک به تک‌تک فروشنده‌ها، یا جمع‌زدن تعداد فروشنده‌ها برای به دست آوردن تعداد یکتای کل
+
+**مرجوعی در تحلیل بارگیری فروشندگان**:
+تعداد پرونده‌های مرجوعی قطعی و مقدار مرجوعی، به تفکیک نوع سنگ و شمارهٔ محصول و با واحدهای مستقل در همان تحلیل بارگیری‌ها. هر پرونده برای فروشندهٔ ارسال اصلی یک‌بار شمرده می‌شود و مقدار آن در دورهٔ قطعی‌شدن مرجوعی ثبت می‌شود.
+_Avoid_: گزارش‌کردن صرفِ مقدار خالص به جای نمایش تعداد و مقدار مرجوعی
+
+**تعداد بارگیری یکتا**:
+تعداد شماره‌های متمایز بارگیری دارای دست‌کم یک قلم منطبق با محدودهٔ گزارش. یک بارگیری مشترک برای هر فروشندهٔ دارای قلم منطبق یک‌بار به حساب می‌آید و در جمع کلی همان گزارش نیز یک‌بار شمرده می‌شود. در نمای خروج، بارگیری‌ای که در دو ماه خروج داشته، در هر ماه با خروج‌های همان ماه و در بازهٔ مشترک یک‌بار شمرده می‌شود.
+_Avoid_: شمارش ردیف محصول، قرارداد، بارنامه یا خودرو به جای شمارهٔ بارگیری
 
 **مسئول فروش قرارداد**:
 The seller commercially responsible for a Sales Contract, distinct from the user who entered it. A contract converted from a potential project defaults to that project's responsible seller; otherwise it defaults to its creator, and authorized reassignment records an audit trail without requiring a written reason. A system administrator may assign an ordinary contract across departments; the current responsible seller can access that contract under their existing Sales permissions, while both departments and historical realized credit remain unchanged.
@@ -5535,6 +5549,10 @@ _Avoid_: sending automatically without the operator's choice or repeating a noti
 **رسید تحویل محموله**:
 شاهد تحویل محمولهٔ یک خروج واقعی به خریدار. برای رانندهٔ داخلی و بیرونی، راننده با کدی که هنگام تحویل از خریدار می‌گیرد رسید را ثبت می‌کند یا همان کد را به گارد می‌دهد تا گارد رسید را ثبت کند.
 _Avoid_: مجوز خروج، ثبت خروج، تأیید فاکتور فروش
+
+**تأیید تاریخی خریدار به اعلام مدیریت**:
+تأیید تحویل در سطح خروج واقعی ثبت‌شده، بر اساس اعلام مدیریت برای خروج‌هایی که تا لحظهٔ تثبیت فهرست تاریخی واقع شده‌اند. منشأ تأیید به همان اعلام مدیریت نسبت داده می‌شود و تأییدهای قبلی و نتیجه‌های ثبت‌شدهٔ برگشت کامل در سابقه حفظ می‌شوند.
+_Avoid_: انتساب تأیید تاریخی به کد خریدار، تأیید بارگیری بدون خروج واقعی، یا بازنویسی نتیجهٔ ثبت‌شدهٔ برگشت کامل
 
 **برگشت کامل محموله**:
 نتیجهٔ بازگشت همهٔ کالای یک خروج تعیین‌تکلیف‌نشده، با ثبت گارد در سوابق همان خروج و پیش از پذیرش راننده برای مرجوعی. در برگشت جزئی، بخش پذیرفته‌شده با رسید تحویل محموله و بخش برگشتی با سابقهٔ مرجوعی مستند می‌شود.

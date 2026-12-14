@@ -7,10 +7,8 @@ import { useErpGlassMaterial } from './ErpPresentation';
 const optionSelector = ':scope > button:is([aria-pressed], [aria-checked], [aria-selected])';
 const activeSelector = ':scope > button:is([aria-pressed=true], [aria-checked=true], [aria-selected=true])';
 
-function setLensLeft(root: HTMLDivElement, left: number, width: number) {
-  const rtl = getComputedStyle(root).direction === 'rtl';
-  const position = rtl ? left + width - root.clientWidth : left;
-  root.style.setProperty('--lens-left', `${position}px`);
+function lensOrigin(root: HTMLDivElement, width: number) {
+  return getComputedStyle(root).direction === 'rtl' ? width - root.clientWidth : 0;
 }
 
 export function ErpSelectionTrack({ children, className, compact, ...props }: React.ComponentPropsWithoutRef<'div'> & { compact?: boolean }) {
@@ -18,7 +16,10 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
   const enabled = useErpGlassMaterial();
   const track = React.useRef<HTMLDivElement>(null);
   const lens = React.useRef<HTMLSpanElement>(null);
-  const drag = React.useRef<{ id: number; x: number; left: number; active: boolean } | null>(null);
+  const drag = React.useRef<{
+    id: number; x: number; left: number; origin: number; scale: number;
+    min: number; max: number; position: number; frame: number | null; active: boolean;
+  } | null>(null);
   const dragClick = React.useRef(false);
 
   const update = React.useCallback(() => {
@@ -30,7 +31,7 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       delete root.dataset.lensReady;
       return;
     }
-    setLensLeft(root, active.offsetLeft, active.offsetWidth);
+    root.style.setProperty('--lens-left', `${active.offsetLeft + lensOrigin(root, active.offsetWidth)}px`);
     root.style.setProperty('--lens-top', `${active.offsetTop}px`);
     root.style.setProperty('--lens-width', `${active.offsetWidth}px`);
     root.style.setProperty('--lens-height', `${active.offsetHeight}px`);
@@ -50,11 +51,19 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
     return () => { resize.disconnect(); observe.disconnect(); };
   }, [enabled, update, children]);
 
+  React.useEffect(() => () => {
+    const frame = drag.current?.frame;
+    if (frame != null) cancelAnimationFrame(frame);
+    drag.current = null;
+  }, [enabled]);
+
   const finish = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const start = drag.current;
     if (!start || start.id !== event.pointerId) return;
     drag.current = null;
+    if (start.frame != null) cancelAnimationFrame(start.frame);
     const root = event.currentTarget;
+    if (start.active) root.style.setProperty('--lens-left', `${start.position}px`);
     delete root.dataset.dragging;
     if (!cancelled && start.active) {
       const target = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector)).find(button => {
@@ -97,7 +106,17 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       const root = event.currentTarget;
       const active = root.querySelector<HTMLButtonElement>(activeSelector);
       if (active && active.contains(event.target as Node) && !active.disabled) {
-        drag.current = { id: event.pointerId, x: event.clientX, left: active.offsetLeft, active: false };
+        const options = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector));
+        const width = active.offsetWidth;
+        const origin = lensOrigin(root, width);
+        const left = active.offsetLeft;
+        drag.current = {
+          id: event.pointerId, x: event.clientX, left, origin,
+          scale: root.getBoundingClientRect().width / root.offsetWidth || 1,
+          min: Math.min(...options.map(option => option.offsetLeft)),
+          max: Math.max(...options.map(option => option.offsetLeft + option.offsetWidth)) - width,
+          position: left + origin, frame: null, active: false,
+        };
       }
     }}
     onPointerMove={event => {
@@ -111,19 +130,19 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
         root.dataset.dragging = '';
         root.setPointerCapture(event.pointerId);
       }
-      const indicator = lens.current;
-      if (!indicator) return;
-      const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
-      const options = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector));
-      const minLeft = Math.min(...options.map(option => option.offsetLeft));
-      const maxRight = Math.max(...options.map(option => option.offsetLeft + option.offsetWidth));
-      const width = indicator.offsetWidth;
-      const left = Math.max(minLeft, Math.min(maxRight - width, start.left + movement / scale));
-      setLensLeft(root, left, width);
+      const left = Math.max(start.min, Math.min(start.max, start.left + movement / start.scale));
+      start.position = left + start.origin;
+      if (start.frame == null) start.frame = requestAnimationFrame(() => {
+        start.frame = null;
+        root.style.setProperty('--lens-left', `${start.position}px`);
+      });
     }}
     onPointerUp={event => finish(event, false)}
     onPointerCancel={event => finish(event, true)}
-    onLostPointerCapture={event => finish(event, true)}
+    onLostPointerCapture={event => {
+      // Touch releases its implicit capture on the child when the track takes over.
+      if (event.target === event.currentTarget) finish(event, true);
+    }}
     onPointerLeave={event => { if (!drag.current?.active) finish(event, true); }}
     onClickCapture={event => {
       if (!event.detail || !dragClick.current) return;

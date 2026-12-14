@@ -3,7 +3,6 @@ import { dispatchCaseReference, dispatchDriverName } from "@/features/dispatch-c
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
 import { normalizeDigits } from "@/lib/numberFormat";
 import { SepidarInvoiceNumbers, sepidarInvoiceLabel, sepidarInvoicesOf, type SepidarInvoiceOwner } from "./SepidarDispatchInvoices";
-import { buyerConfirmationPresentation, type BuyerConfirmationSummary } from "./buyerConfirmationPresentation";
 
 export type DispatchTableCandidate = SepidarInvoiceOwner & {
   queueTurnId?: string;
@@ -25,8 +24,6 @@ export type DispatchTableCandidate = SepidarInvoiceOwner & {
   waybills?: { id: string; number: string; status: string }[];
   currentSalesInvoice?: {
     number: string;
-    buyerConfirmation?: BuyerConfirmationSummary | null;
-    buyerLinkMissingAfterExit?: boolean;
   } | null;
 };
 export type DispatchTableRow = {
@@ -75,12 +72,6 @@ export function currentLoadingCandidates<T extends DispatchTableCandidate>(candi
 
 export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn<DispatchTableRow>[] {
   const shownWaybills = (row: DispatchTableRow) => waybillsOf(row).filter(waybill => showHistoricalWaybills || isCurrentWaybill(waybill.status));
-  const buyerStatus = ({ owner }: DispatchTableRow) => {
-    const invoice = owner.currentSalesInvoice;
-    if (invoice?.buyerConfirmation) return buyerConfirmationPresentation(invoice.buyerConfirmation);
-    if (invoice?.buyerLinkMissingAfterExit) return { label: "لینک تأیید ساخته نشده", tone: "warning" } as const;
-    return null;
-  };
   return [
     { id: "loading", header: "بارگیری", priority: "primary", mobilePlacement: "header",
       sortValue: row => row.owner.summary?.loadingNumber,
@@ -112,11 +103,6 @@ export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn
           {waybill.status === "VOIDED" && <span className="ms-1 text-xs sds-text-secondary">باطل‌شده</span>}</li>)}</ul> : "—" }
       : { id: "sales-invoice", header: "شماره فاکتور فروش", sortValue: row => row.owner.currentSalesInvoice?.number,
           cell: row => <bdi>{row.owner.currentSalesInvoice?.number.replace(/[0-9]/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]) ?? "—"}</bdi> },
-    { id: "buyer-confirmation", header: "تأیید خریدار", sortValue: row => buyerStatus(row)?.label,
-      cell: row => {
-        const status = buyerStatus(row);
-        return status ? <ErpBadge tone={status.tone}>{status.label}</ErpBadge> : "—";
-      } },
   ];
 }
 

@@ -1,14 +1,15 @@
+import { sellerLoadingAnalysisHandler } from './sellerLoadingAnalysis';
 import express from 'express';
 import { prisma } from '../lib/prisma';
 import { protect, type AuthRequest } from '../middleware/auth';
 import { asyncRoute } from '../middleware/asyncRoute';
-import { readLogisticsReport, type LogisticsReportFilters } from '../services/logisticsReport';
+import { groupLogisticsReportContracts, readLogisticsReport, type LogisticsReportFilters, type LogisticsReportView } from '../services/logisticsReport';
 import { canReadLogisticsReport, logisticsReportAccessMessage } from '../services/logisticsReportAccess';
 import { generateLogisticsReportPdf } from '../utils/logisticsReportPdf';
 
 function parseFilters(query: express.Request['query']): LogisticsReportFilters | null {
   const values: Record<string, string> = {};
-  for (const field of ['q', 'stone', 'product', 'contract', 'customer', 'project', 'unit', 'status', 'sort', 'direction', 'from', 'to']) {
+  for (const field of ['q', 'stone', 'stoneKey', 'mine', 'mineKey', 'product', 'contract', 'customer', 'project', 'unit', 'status', 'sort', 'direction', 'from', 'to']) {
     const value = query[field];
     if (value === undefined) continue;
     if (typeof value !== 'string' || value.length > 200) return null;
@@ -46,7 +47,13 @@ const respond = (pdf: boolean, detail = false) => asyncRoute(async (req, res) =>
   const page = typeof req.query.page === 'string' ? Number(req.query.page) : 1;
   if (!Number.isSafeInteger(page) || page < 1) return res.status(400).json({ success: false, error: 'شماره صفحه معتبر نیست.' });
 
-  const report = await prisma.$transaction(tx => readLogisticsReport(tx, filters, key), {
+  const rawView = req.query.view;
+  const validViews = detail ? ['items', 'history'] : ['stone', 'product', 'contracts'];
+  if (!pdf && rawView !== undefined && (typeof rawView !== 'string' || !validViews.includes(rawView))) {
+    return res.status(400).json({ success: false, error: 'نمای گزارش معتبر نیست.' });
+  }
+  const view = pdf ? undefined : rawView as LogisticsReportView | undefined;
+  const report = await prisma.$transaction(tx => readLogisticsReport(tx, filters, key, view), {
     isolationLevel: 'RepeatableRead', timeout: 45_000,
   });
   if (detail && !report.rows.length) return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
@@ -56,11 +63,22 @@ const respond = (pdf: boolean, detail = false) => asyncRoute(async (req, res) =>
     return res.type('application/pdf').attachment(filename).type('application/pdf').send(buffer);
   }
   const pageSize = 40;
+  if (view) {
+    const selected = view === 'stone' ? report.byStone : view === 'product' ? report.byProduct
+      : view === 'contracts' ? groupLogisticsReportContracts(report.rows, filters) : report.rows;
+    const totalRows = selected.length;
+    const resolvedPage = Math.min(page, Math.max(1, Math.ceil(totalRows / pageSize)));
+    const data = detail ? selected : selected.slice((resolvedPage - 1) * pageSize, resolvedPage * pageSize);
+    return res.json({ success: true, data: { at: report.at, records: data, contractCount: report.contractCount, page: resolvedPage, pageSize, totalRows } });
+  }
   const totalRows = report.rows.length;
   const resolvedPage = Math.min(page, Math.max(1, Math.ceil(totalRows / pageSize)));
   const rows = detail ? report.rows : report.rows.slice((resolvedPage - 1) * pageSize, resolvedPage * pageSize);
   return res.json({ success: true, data: { ...report, rows, page: resolvedPage, pageSize, totalRows } });
 });
+
+router.get('/seller-loadings', sellerLoadingAnalysisHandler('logistics'));
+router.get('/seller-loadings/export.pdf', sellerLoadingAnalysisHandler('logistics', true));
 
 router.get('/access', (_req, res) => res.json({ success: true }));
 router.get('/export.pdf', respond(true));

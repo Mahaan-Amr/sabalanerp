@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { Prisma } from '@prisma/client';
-import { readLogisticsReport } from '../logisticsReport';
+import { groupLogisticsReportContracts, readLogisticsReport } from '../logisticsReport';
 import { canReadLogisticsReport } from '../logisticsReportAccess';
 import { shipmentQuantityEvidenceIntegrityHash } from '../shipmentQuantityProjectionStore';
 import type { ShipmentQuantityEvidence } from '../shipmentQuantityProjection';
@@ -10,7 +10,7 @@ import { getPrintTemplateLogoDataUri } from '../../utils/printTemplate';
 
 const signedAt = new Date('2026-10-04T10:00:00Z');
 const exitAt = new Date('2026-10-06T21:15:00Z'); // October 7 in Tehran
-const product = { code: '120', namePersian: 'تراورتن & کرم', stoneTypeCode: 'TR', stoneTypeNamePersian: 'تراورتن' };
+const product = { code: '120', namePersian: 'تراورتن & کرم', stoneTypeCode: 'TR', stoneTypeNamePersian: 'تراورتن', mineCode: 'Y', mineNamePersian: 'یزد' };
 const sale = {
   id: 'a', contractNumber: '1050', customer: { firstName: 'علی', lastName: 'رضایی' }, wonCrmPotentialProject: { title: 'پروژه یک' },
   status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 4, salesApprovalRevision: 4, customerAcceptanceRevision: 4,
@@ -79,6 +79,31 @@ test('missing verified quantity stays visible without creating a zero or complet
   assert.equal(report.reviewCount, 1);
   assert.equal(report.rows[0].remaining, null);
   assert.equal(report.byStone[0].remaining, null);
+});
+
+test('mine is visible and searchable, lightweight views do not load unrelated sections', async () => {
+  const db = fixture();
+  const summary = await readLogisticsReport(db, { q: 'یزد', mineKey: 'code:Y' }, undefined, 'stone');
+  assert.equal(summary.byStone[0].mineName, 'یزد');
+  assert.deepEqual(summary.byProduct, []);
+  assert.equal((await readLogisticsReport(db, { mineKey: 'code:OTHER' }, undefined, 'stone')).rows.length, 0);
+  const items = await readLogisticsReport(db, {}, 'sale:a', 'items');
+  assert.equal(items.rows[0].movements, undefined);
+  const history = await readLogisticsReport(db, {}, 'sale:a', 'history');
+  assert.equal(history.rows[0].movements?.[0].driver, 'حسن احمدی');
+});
+
+test('one contract row keeps different units separate and never presents a partial unit total as complete', async () => {
+  const [row] = (await readLogisticsReport(fixture(), {})).rows;
+  const [contract] = groupLogisticsReportContracts([
+    row, { ...row, id: 'matching-item', remaining: '12.125' },
+    { ...row, id: 'another-unit', unit: 'meter', remaining: '7.000' },
+    { ...row, id: 'unknown', unit: 'meter', remaining: null, health: 'review' },
+  ], {});
+  assert.equal(contract.contract.key, row.contract.key);
+  assert.deepEqual(contract.amounts.map(({ unit, remaining }) => [unit, remaining]), [
+    ['meter', null], ['squareMeter', '72.125'],
+  ]);
 });
 
 test('generic logistics manager cannot read the report unless explicitly assigned company management', async () => {

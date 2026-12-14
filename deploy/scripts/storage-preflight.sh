@@ -68,6 +68,25 @@ case "$storage_stage" in
   forecast) storage_mode=forecast ;;
   *) echo 'STORAGE_STAGE_INVALID' >&2; exit 1 ;;
 esac
+backup_ssh() {
+  ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    -o "UserKnownHostsFile=$backup_known_hosts" -i "$operations_key" "$operations_user@$backup_host" "$1"
+}
+if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \
+  && { [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; }; then
+  backup_capabilities="$(backup_ssh compatibility)" || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
+  printf '%s\n' "$backup_capabilities" | node -e '
+    const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+    if(r.format!=="sabalan-backup-retention-capabilities/v1" || r.storageRoot!=="/srv/sabalanerp-recovery/checkpoints"
+      || r.retentionProtocol!=="sabalan-original-backup-retention-result/v1"
+      || JSON.stringify(r.checkpointFormats)!=="[1,2]")process.exit(1);' \
+    || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
+  backup_forecast="$(backup_ssh 'forecast 0')" || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
+  printf '%s\n' "$backup_forecast" | node -e '
+    const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+    if(r.ok!==true || r.project!=="sabalanerp-backup" || r.mode!=="forecast" || r.requiredBytes!==0)process.exit(1);' \
+    || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
+fi
 postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"
 set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "$postgres_root" \
   --recovery-root "$recovery_root" --report-root "$report_root"
@@ -156,6 +175,4 @@ remote_measured="$(printf '%s\n' "$local_result" | node -e 'let s="";process.std
 if [ "$remote_measured" -gt "$required_remote" ]; then required_remote="$remote_measured"; fi
 backup_command=preflight
 [ "$storage_stage" != forecast ] || backup_command=forecast
-ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-  -o "UserKnownHostsFile=$backup_known_hosts" -i "$operations_key" "$operations_user@$backup_host" \
-  "$backup_command $required_remote"
+backup_ssh "$backup_command $required_remote"

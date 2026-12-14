@@ -659,14 +659,14 @@ const main = async () => {
     console.log(JSON.stringify({ ok: true }));
   } else if (command === 'finish') {
     const phase = required('DEPLOYMENT_PHASE') as DeploymentPhase;
+    const originalResult = phase === 'COMPLETED_WITH_NOTIFICATION_FAILURE' ? required('DEPLOYMENT_ORIGINAL_RESULT') : undefined;
+    if (originalResult && !['COMPLETED', 'ABORTED', 'ROLLED_BACK'].includes(originalResult)) {
+      throw Object.assign(new Error('Original deployment result is invalid.'), { code: 'DEPLOYMENT_RESULT_INVALID' });
+    }
     const deployment = session.bootstrap
       ? null
       : await finishDeployment(store, { ...session, phase, now: new Date() });
-    if (deployment && phase === 'COMPLETED_WITH_NOTIFICATION_FAILURE') {
-      const originalResult = required('DEPLOYMENT_ORIGINAL_RESULT');
-      if (!['COMPLETED', 'ABORTED', 'ROLLED_BACK'].includes(originalResult)) {
-        throw Object.assign(new Error('Original deployment result is invalid.'), { code: 'DEPLOYMENT_RESULT_INVALID' });
-      }
+    if (deployment && originalResult) {
       await prisma.deploymentOperation.update({
         where: { id: session.deploymentId },
         data: { errorCode: 'DEPLOYMENT_NOTIFICATION_PENDING', errorMessage: originalResult },
@@ -674,7 +674,7 @@ const main = async () => {
     }
     session.phase = phase;
     await writeSession(session);
-    await journal(session, 'deployment-finished');
+    await journal(session, 'deployment-finished', originalResult ? { originalResult } : undefined);
     const finalJournalPath = path.join(path.dirname(JOURNAL_PATH), `${session.deploymentId}.journal.jsonl`);
     await fs.promises.rename(JOURNAL_PATH, finalJournalPath);
     await fs.promises.rm(SESSION_PATH, { force: true });

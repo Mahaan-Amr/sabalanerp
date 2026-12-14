@@ -30,7 +30,8 @@ test('QA operations commands hold the QA lock and cannot invoke the production o
     assert.doesNotMatch(source, /\/srv\/sabalanerp-recovery|\/opt\/sabalanerp-recovery|\/run\/lock\/sabalan-backup-storage\.lock/);
   }
   assert.match(client, /'retain'\) exec \/usr\/bin\/sudo -n \/usr\/local\/sbin\/sabalan-qa-backup-retention/);
-  assert.match(client, /'preflight '\*\) required_bytes=/);
+  assert.match(client, /'preflight '\*\) mode=apply; required_bytes=/);
+  assert.match(client, /'forecast '\*\) mode=forecast; required_bytes=/);
   assert.match(preflight, /--checkpoint-root \/srv\/sabalanerp-qa-recovery\/checkpoints/);
   assert.match(retention, /SABALAN_BACKUP_TARGET=qa/);
   assert.match(retention, /\/opt\/sabalanerp-qa-recovery\/deploy\/scripts\/backup-checkpoint-retention\.cjs/);

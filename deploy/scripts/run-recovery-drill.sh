@@ -4,6 +4,11 @@ set -eu
 # This script is installed on the independent drill host, never the production
 # server. systemd supplies all secrets and isolated database identities.
 : "${SABALANERP_DRILL_APP_ROOT:?SABALANERP_DRILL_APP_ROOT is required}"
+if [ "$#" -eq 1 ] && [ "$1" = --compatibility ]; then
+  cd "${SABALANERP_DRILL_APP_ROOT}/backend"
+  exec node dist/scripts/deployment-recovery-drill.js --compatibility
+fi
+[ "$#" -eq 0 ] || exit 64
 : "${DEPLOYMENT_REMOTE_MOUNT:?DEPLOYMENT_REMOTE_MOUNT is required}"
 : "${DEPLOYMENT_DRILL_DATABASE_MARKER:?DEPLOYMENT_DRILL_DATABASE_MARKER is required}"
 

@@ -47,6 +47,7 @@ async function main() {
   // production state; it is not retroactively given a bridge receipt.
   const { pending, release } = planProtectedCurrentRelease(files, applied);
   if (!owner) {
+    await migrations.preflightProtectedCurrentRelease(prisma, release, applied);
     console.log(JSON.stringify({ protectedMigrationPlanVerified: true, pending }));
     return;
   }

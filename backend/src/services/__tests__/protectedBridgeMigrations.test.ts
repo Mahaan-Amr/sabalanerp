@@ -3,9 +3,39 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
-  assertProtectedCurrentReleaseRetryEvidence, protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
+  assertProtectedCurrentReleaseRetryEvidence, preflightProtectedCurrentRelease,
+  protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
+
+test('preflight rejects incomplete protected history before maintenance in a read-only snapshot', async () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => [entry.name, fs.readFileSync(path.join(directory, entry.name, 'migration.sql'))]));
+  const { release } = planProtectedCurrentRelease(files, new Set(files.keys()));
+  const calls: string[] = [];
+  const tx = {
+    $executeRaw(strings: TemplateStringsArray) { calls.push(strings.join('')); return 0; },
+    $queryRaw(strings: TemplateStringsArray) {
+      assert.match(strings.join('?'), /SELECT checksum,finished_at AS finished,logs FROM public\._prisma_migrations/);
+      calls.push('read receipt');
+      return [{ checksum: release[0].sha256, finished: new Date(), logs: null }];
+    },
+  };
+  const database = {
+    $transaction(run: (client: typeof tx) => Promise<void>, options: { isolationLevel: string }) {
+      assert.equal(options.isolationLevel, 'RepeatableRead');
+      return run(tx);
+    },
+  } as unknown as PrismaClient;
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, new Set([release[1].name])),
+    /PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, new Set([release[0].name])),
+    /PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN/);
+  assert.deepEqual(calls, ['SET TRANSACTION READ ONLY', 'read receipt']);
+});
 
 test('same-operation retry rejects changed quantity, duty, waybill, or pickup evidence', () => {
   const owner = { deploymentId: 'operation-1', releaseId: 'release-1', leaseToken: 'lease-1' };

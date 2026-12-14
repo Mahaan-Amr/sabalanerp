@@ -247,3 +247,47 @@ test('protected startup omits Inquiry forward, restores it on legacy rollback, a
     assert.equal(lines.includes('checked-both-origins'), mode === 'erp-only' && status === 0);
   }
 });
+
+test('qualified handoff accepts the first and later ERP releases and refuses a mismatched source graph', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nobserve_running_application_topology()'));
+  const earlyStart = source.lastIndexOf('\nif [ "${PREBUILT_RELEASE}" -eq 1 ]; then', source.indexOf('# Original-session recovery above'));
+  const early = source.slice(earlyStart, source.indexOf('\nif [ -f "${CONFIGURATION_STATE}" ]; then', earlyStart));
+  const choiceStart = source.indexOf('\nDEPLOYMENT_TARGET_COMMIT="$(git rev-parse HEAD)"');
+  const choice = source.slice(choiceStart, source.indexOf('\nif [ "${DEPLOYMENT_MODE}" = "release"', choiceStart));
+  for (const [installed, gitlink, qualified, status] of [
+    ['legacy-inquiry', '', 'erp-only', 0], ['erp-only', '', 'erp-only', 0],
+    ['legacy-inquiry', 'legacy-gitlink', 'legacy-inquiry', 0],
+    ['legacy-inquiry', 'legacy-gitlink', 'erp-only', 1], ['erp-only', 'legacy-gitlink', 'legacy-inquiry', 1],
+  ]) {
+    const retained = 'sha256:' + 'b'.repeat(64);
+    const script = `
+set -eu
+PREBUILT_RELEASE=1 MAINTENANCE_IMAGE_SELECTION=1 CAPTURE_ONLY=0
+DEPLOYMENT_MODE=release DEPLOYMENT_CLAMAV_REPAIR=false FIRST_ROLE_FORWARD=0
+CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK=0 ALLOCATION_EVIDENCE_DIR=''
+DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
+verify_prebuilt_release() { echo 'export DEPLOYMENT_APPLICATION_TOPOLOGY=${qualified}'; }
+preserved_clamav_guard() { :; }
+git() { case "$1" in rev-parse) echo 'candidate-commit';; ls-tree) echo '${gitlink}';; esac; }
+compose() { [ "$DEPLOYMENT_APPLICATION_TOPOLOGY" = legacy-inquiry ]; echo 'backend-id'; }
+observe_running_application_topology() { echo '${installed}'; }
+docker() {
+  case "$1:$*" in
+    ps:*) ${installed === 'legacy-inquiry' ? 'echo 0123456789ab' : ':'} ;;
+    *State.Health.Status*) echo healthy ;;
+    *Image*) echo '${retained}' ;;
+  esac
+}
+${topology}
+${early}
+${choice}
+printf '%s:%s:%s\\n' "$DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY" "$DEPLOYMENT_APPLICATION_TOPOLOGY" "$DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE"
+`;
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.stdout.trim(), status ? '' : `${installed}:${qualified}:${installed === 'legacy-inquiry' ? retained : ''}`);
+  }
+});

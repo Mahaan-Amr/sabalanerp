@@ -11,7 +11,8 @@ import {protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protect
 import {assertQaRemoteMountAtRuntime} from './qa-remote-mount-guard.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
 import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
-import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
+import {loseErpQaPromotionAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
+  verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import {erpFrontendRotationPlan,erpFrontendService} from './erp-frontend-slots.mjs';
 import {openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
 
@@ -95,7 +96,7 @@ async function acquireOnlineAdvisory(repository,docker,postgres) {
  * expose the edge, and has no standalone writer CLI. The caller must retain the
  * canonical host FD, database lease, verified checkpoint and public boundary. */
 export async function publishProtectedErpRouting({repository,envFile,operation,expectedPublicationSha256,artifactManifestFile,artifactManifestSha256,
-  qualificationFile,qualificationSha256,retirementService}) {
+  qualificationFile,qualificationSha256,retirementService,qaAuthority}) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(), 'ERP_ROUTING_NATIVE_OWNER_REQUIRED');
   assert.equal(fs.realpathSync(repository),repository);
   assert.ok(['bootstrap','promote','rollback','observe','retire-slot'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
@@ -128,8 +129,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   assert.match(retiredDomain,/^(?:[a-z0-9-]+\.)+[a-z0-9]+$/);
   const sessionFile = path.join(reportDirectory,'active-deployment-session.json');
   const readSession = () => JSON.parse(readPinnedContent(sessionFile,undefined,{maximum:1024 ** 2}));
-  const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha256,
-    repository,operation:online?'promote':'bootstrap'});
+  const qualification = {file:qualificationFile,sha256:qualificationSha256,repository,envFile,operation:'promote'};
+  if (qaAuthority) assert.ok(qa && ['promote','observe','rollback'].includes(operation),'ERP_EDGE_QA_REHEARSAL_AUTHORITY_REQUIRED');
+  const decision = qaAuthority
+    ? readErpQaRehearsalAuthority(qaAuthority,{repository,envFile,artifactManifestFile,artifactManifestSha256,operation})
+    : online ? verifyErpNativeQualification(qualification) : verifyErpBootstrapAuthority(qualification);
   const initialSession = online ? null : readSession();
   if (initialSession) {
     assert.match(initialSession.deploymentId,fields);
@@ -421,6 +425,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         assert.deepEqual(binding,{...backend,buildId:blue.id,browserManifestSha256:blue.manifestSha256},'ERP_ROUTING_EXISTING_ADOPTION_CHANGED');
       } else record = await store.bootstrapErpFrontend(blue,backend);
       await readBack(blue);
+      recordQaErpBootstrap({repository,decision,session:initialSession,checkpoint,publication:record,qualificationSha256});
       return record;
     }
     const head = await store.readPublication();
@@ -476,6 +481,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         await readBack(current);
         throw error;
       }
+      loseErpQaPromotionAcknowledgement(qaAuthority);
       return record;
     }
     assert.equal(head.registry.current.erp,green.id,'ERP_ROUTING_CURRENT_GREEN_REQUIRED');

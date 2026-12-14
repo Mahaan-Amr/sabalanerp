@@ -77,4 +77,3 @@ try {
     if (ownsDatabase) run('docker',dbCommand('dropdb','-U','postgres',database));
   } finally { await fs.rm(temp,{recursive:true,force:true}); }
 }
-

@@ -404,18 +404,48 @@ async function preflight(repository, envFile, commit, postgresId, postgresRef) {
     ]);
     assert.equal(inspectBlueGreenCandidate(repository, head, commit).route, 'blue-green-qualification',
       'QUALIFIED_TARGET_CHECKOUT_CHANGED');
-    const compose = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
-    for (const role of roles) {
-      const id = command('docker', [...compose, 'ps', '-q', role]).trim();
+    function servingContainer(role) {
+      const id = command('docker', ['ps', '-q', '--no-trunc', '--filter', 'label=com.docker.compose.project=sabalanerp',
+        '--filter', 'label=com.docker.compose.service=' + role]).trim();
       assert.match(id, digest, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
       const rows = JSON.parse(command('docker', ['inspect', id]));
       assert.equal(rows.length, 1, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
       const [container] = rows;
       const labels = container.Config.Labels;
-      assert.ok(container.Id === id && container.State.Running && container.State.Health?.Status === 'healthy'
+      assert.ok(container.Id === id && container.State.Running === true && container.State.Health?.Status === 'healthy'
         && labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.service'] === role
-        && labels['io.sabalan.performance.source-commit'] === head, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
-      if (role === 'backend') assert.equal(servingApplicationTopology(rows, id), 'erp-only', 'QUALIFIED_SERVING_TOPOLOGY_CHANGED');
+        && labels['com.docker.compose.oneoff'] === 'False' && image.test(container.Image), 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+      return container;
+    }
+    const backend = servingContainer('backend');
+    const sourceLabel = 'io.sabalan.performance.source-commit';
+    assert.equal(backend.Config.Labels[sourceLabel], head, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+    assert.equal(servingApplicationTopology([backend], backend.Id), 'erp-only', 'QUALIFIED_SERVING_TOPOLOGY_CHANGED');
+
+    const state = path.join(repository, '.deploy-state/erp-blue-green');
+    const adoptionFile = path.join(state, 'adopted.json');
+    if (!fs.lstatSync(adoptionFile, {throwIfNoEntry:false})
+      || fs.lstatSync(path.join(state, 'protected-detach.json'), {throwIfNoEntry:false})) {
+      assert.equal(servingContainer('frontend').Config.Labels[sourceLabel], head, 'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+    } else {
+      const adoption = JSON.parse(readPinnedContent(adoptionFile, undefined, {privatePlan:true,maximum:4096}));
+      assert.ok(adoption.format === 'sabalan-erp-edge-adoption/v1' && adoption.commit === head
+        && adoption.backendImage === backend.Image, 'QUALIFIED_SERVING_EDGE_UNPROVEN');
+      const [{BrowserRoutingStore}, {erpFrontendService}, {ERP_ROUTING_FORMAT}] = await Promise.all([
+        import('./browser-routing-store.mjs'), import('./erp-frontend-slots.mjs'), import('./browser-release-routing.mjs'),
+      ]);
+      const registry = await new BrowserRoutingStore({directory:path.join(state, 'publications')}).read();
+      assert.equal(registry.format, ERP_ROUTING_FORMAT, 'QUALIFIED_SERVING_EDGE_UNPROVEN');
+      const serving = registry.builds.find(build => build.id === registry.current.erp);
+      const binding = registry.apiBindings.find(item => item.buildId === serving.id);
+      const frontend = servingContainer(erpFrontendService(serving.slotId, serving.id));
+      assert.ok(binding?.image === backend.Image && frontend.Image === serving.image
+        && frontend.Config.Labels['io.sabalan.browser.build-id'] === serving.id, 'QUALIFIED_SERVING_EDGE_UNPROVEN');
+      const servingCommit = frontend.Config.Labels[sourceLabel];
+      assert.ok(servingCommit === head || inspectBlueGreenCandidate(repository, head, servingCommit).route === 'blue-green-qualification',
+        'QUALIFIED_SERVING_CONTAINER_UNPROVEN');
+      assert.equal(inspectBlueGreenCandidate(repository, servingCommit, commit).route, 'blue-green-qualification',
+        'QUALIFIED_TARGET_CHECKOUT_CHANGED');
     }
   }
   verifyPostgres(envFile, postgresId, postgresRef);

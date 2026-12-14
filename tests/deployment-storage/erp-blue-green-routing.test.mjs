@@ -58,4 +58,3 @@ test('ERP-only publication refuses a mixed graph, ambiguous serving builds and d
     assert.throws(() => apiRoutingSnapshot(p));
   }
 });
-

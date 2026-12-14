@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { BrowserRoutingPublicationLock, BrowserRoutingStore } from '../../deploy/scripts/browser-routing-store.mjs';
 
 const postgresId = 'sha256:' + 'd'.repeat(64);
 const postgresRef = 'postgres@sha256:' + 'e'.repeat(64);
@@ -23,6 +24,11 @@ function fixture(t) {
     'deploy/scripts/prebuilt-release-plan.mjs', 'deploy/scripts/preserved-clamav.mjs',
     'deploy/scripts/production-image-execution-binding.mjs', 'deploy/scripts/qualified-erp-artifact-host.sh',
     'deploy/scripts/qualified-erp-artifacts.mjs', 'deploy/scripts/serving-application-topology.mjs',
+    'deploy/scripts/api-release-routing.mjs', 'deploy/scripts/browser-release-proxy.mjs',
+    'deploy/scripts/browser-release-routing.mjs', 'deploy/scripts/browser-routing-store.mjs',
+    'deploy/scripts/common-release-edge.mjs', 'deploy/scripts/erp-edge-retirement-channel.mjs',
+    'deploy/scripts/erp-frontend-slots.mjs', 'deploy/scripts/release-endpoint-catalog.mjs',
+    'deploy/scripts/release-forwarding.mjs', 'deploy/scripts/socket-release-proxy.mjs',
     'scripts/performance-source-identity.mjs',
   ];
   for (const name of sourceFiles) {
@@ -51,6 +57,8 @@ function fixture(t) {
   const serving = commit('Serving ERP');
   fs.writeFileSync(path.join(root, 'frontend/src/page.tsx'), 'export const page = "Green";\n');
   const frontendOnly = commit('Change frontend page');
+  fs.writeFileSync(path.join(root, 'frontend/src/page.tsx'), 'export const page = "Next";\n');
+  const followingFrontend = commit('Change another frontend page');
   fs.writeFileSync(path.join(root, 'backend/src/runtime.ts'), 'export const behavior = "Changed backend";\n');
   const backendChange = commit('Change backend runtime');
   git('checkout', '--detach', '--quiet', serving);
@@ -59,17 +67,19 @@ function fixture(t) {
   fs.writeFileSync(dockerScript, `
 const args = process.argv.slice(2);
 const emit = value => console.log(JSON.stringify(value));
-const ids = { backend:'a'.repeat(64), frontend:'b'.repeat(64), postgres:'c'.repeat(64) };
+const ids = { backend:'a'.repeat(64), frontend:'b'.repeat(64), postgres:'c'.repeat(64), 'frontend-green':'f'.repeat(64) };
 const idsByService = Object.fromEntries(Object.entries(ids).map(([service,id]) => [id, service]));
 if (args.includes('config')) emit({name:'sabalanerp',services:{backend:{},frontend:{}}});
-else if (args.includes('ps')) console.log(ids[args.at(-1)]);
+else if (args.includes('ps')) console.log(ids[args.at(-1).split('=').at(-1)]);
 else if (args[0] === 'inspect') emit(args.slice(1).map(id => {
   const role = idsByService[id];
-  const commit = process.env.TEST_RUNNING_COMMIT;
+  const rotated = process.env.TEST_ROTATED_FRONTEND;
+  const commit = role === 'frontend-green' ? rotated : role === 'frontend' && rotated ? '${followingFrontend}' : process.env.TEST_RUNNING_COMMIT;
   return { Id:id, Image:role === 'postgres' ? '${postgresId}' : 'sha256:' + id,
     Config:{ Env:['DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only','APP_COMMIT='+commit], Labels:{
       'com.docker.compose.project':'sabalanerp', 'com.docker.compose.service':role, 'com.docker.compose.oneoff':'False',
       'io.sabalan.release.application-topology':'erp-only', 'io.sabalan.performance.source-commit':commit,
+      'io.sabalan.browser.build-id':role === 'frontend-green' ? 'erp_fixture_green' : 'erp_fixture_blue',
     }}, State:{Status:'running',Running:true,Health:{Status:'healthy'}} };
 }));
 else if (args[0] === 'image' && args[1] === 'inspect') emit([{
@@ -79,16 +89,17 @@ else if (args[0] === 'image' && args[1] === 'inspect') emit([{
 }]);
 else process.exit(99);
 `);
-  const run = (target, observed = serving) => {
+  const run = (target, observed = serving, rotated = '') => {
     fs.rmSync(capacityMarker, { force: true });
     const result = spawnSync('/bin/sh', [path.join(root, 'deploy/scripts/qualified-erp-artifact-host.sh'),
       root, envFile, 'preflight', target, postgresId, postgresRef], { cwd: root, encoding: 'utf8', env: {
       ...process.env, PATH:bin + ':' + process.env.PATH, TEST_DOCKER:dockerScript, TEST_NODE:process.execPath,
       TEST_CAPACITY_MARKER:capacityMarker, TEST_RUNNING_COMMIT:observed,
+      TEST_ROTATED_FRONTEND:rotated,
     } });
     return { ...result, capacityChecked:fs.existsSync(capacityMarker) };
   };
-  return { run, git, serving, frontendOnly, backendChange };
+  return { run, git, root, serving, frontendOnly, followingFrontend, backendChange };
 }
 
 test('external build preflight admits a frontend-only candidate while the checkout stays on the serving ERP release', {
@@ -125,4 +136,35 @@ test('external build preflight refuses a checkout that disagrees with the servin
   assert.match(refused.stderr, /QUALIFIED_SERVING_CONTAINER_UNPROVEN/);
   assert.equal(refused.capacityChecked, false);
   assert.equal(git('rev-parse', 'HEAD'), serving);
+});
+
+test('external build preflight follows the durable current frontend after slot rotation', {
+  skip: process.platform !== 'linux' || process.getuid() !== 0,
+}, async t => {
+  const { run, git, root, serving, frontendOnly, followingFrontend } = fixture(t);
+  const state = path.join(root, '.deploy-state/erp-blue-green');
+  const directory = path.join(state, 'publications');
+  fs.mkdirSync(directory, { recursive:true, mode:0o700 });
+  const backend = {slotId:'backend_single', image:'sha256:' + 'a'.repeat(64), manifestSha256:'c'.repeat(64)};
+  const blue = {id:'erp_fixture_blue', application:'erp', slotId:'frontend_blue', image:'sha256:' + 'b'.repeat(64),
+    manifestSha256:'b'.repeat(64), actionIds:[], assets:[], retiredAt:null, supportUntil:null};
+  const green = {...blue, id:'erp_fixture_green', slotId:'frontend_green', image:'sha256:' + 'f'.repeat(64)};
+  fs.writeFileSync(path.join(state, 'adopted.json'), JSON.stringify({format:'sabalan-erp-edge-adoption/v1',
+    commit:serving, backendImage:backend.image}), { mode:0o400 });
+  const file = path.join(state, 'publication.lock');
+  const fd = fs.openSync(file, 'wx+', 0o600);
+  try {
+    assert.equal(spawnSync('flock', ['-nx','3'], {stdio:['ignore','ignore','ignore',fd]}).status, 0);
+    const stat = fs.fstatSync(fd,{bigint:true});
+    const publicationLock = new BrowserRoutingPublicationLock({file, descriptor:fd, identity:{
+      device:String(stat.dev), inode:String(stat.ino), ownerUid:process.getuid(),
+    }});
+    const store = new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership:() => publicationLock.assertOwned()});
+    const first = await store.bootstrapErpFrontend(blue, backend);
+    await store.promoteErpFrontend(green, backend, first.publicationSha256);
+    const result = run(followingFrontend, serving, frontendOnly);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.capacityChecked, true);
+    assert.equal(git('rev-parse','HEAD'), serving);
+  } finally { fs.closeSync(fd); }
 });

@@ -1,6 +1,6 @@
 # Online deployment implementation and admission
 
-This is the historical implementation record for [Issue #405](https://github.com/Mahaan-Amr/sabalanerp/issues/405). [ADR-0131](../adr/0131-compatible-online-deployment-and-independent-recovery.md) records the retirement of online deployment and the recovery-point retention rules that still apply. For current production updates, follow the [protected maintenance procedure](protected-maintenance-next-update.md).
+This is the historical implementation record for [Issue #405](https://github.com/Mahaan-Amr/sabalanerp/issues/405). [ADR-0131](../adr/0131-compatible-online-deployment-and-independent-recovery.md) records the retirement of online deployment and the recovery-point retention rules that still apply. For current production updates, follow the [protected maintenance procedure](protected-maintenance-next-update.md). ADR-0154 defines a separate, limited frontend cutover after protected ERP edge adoption and exact candidate qualification. See the [qualified ERP artifact procedure](qualified-erp-artifacts.md). The historical online controller remains retired.
 
 ## Permanent original server owner
 

@@ -58,8 +58,8 @@ function rewriteIngress(template) {
 }
 
 async function main() {
-  const [mode,repository,envFile,qualificationFile,qualificationSha,backendId,frontendId] = process.argv.slice(2);
-  assert.ok(['verify','prepare','publish'].includes(mode) && process.argv.length === 9 && process.platform === 'linux' && process.getuid() === 0);
+  const [mode,repository,envFile,qualificationFile,qualificationSha,backendId,frontendId,deploymentId] = process.argv.slice(2);
+  assert.ok(['verify','prepare','publish'].includes(mode) && process.argv.length === (mode === 'publish' ? 10 : 9) && process.platform === 'linux' && process.getuid() === 0);
   assertProtectedLock(repository);
   const environment = readPinnedContent(envFile,undefined,{maximum:1024 ** 2}).toString();
   const value = key => {
@@ -82,8 +82,10 @@ async function main() {
   assert.equal(backend.Config.Labels['io.sabalan.performance.source-commit'],decision.servingCommit);
   const root = path.join(repository,'.deploy-state/erp-blue-green');
   if (mode === 'publish') {
-    await publishProtectedErpRouting({repository,envFile,operation:'bootstrap',qualificationFile,qualificationSha256:qualificationSha});
-    save(path.join(root,'adopted.json'),JSON.stringify({format:'sabalan-erp-edge-adoption/v1',qualificationSha,
+    assert.match(deploymentId,/^deploy-[A-Za-z0-9_-]{1,160}$/);
+    const publication = await publishProtectedErpRouting({repository,envFile,operation:'bootstrap',qualificationFile,qualificationSha256:qualificationSha});
+    save(path.join(root,'adoption-candidate-'+deploymentId+'.json'),JSON.stringify({format:'sabalan-erp-edge-adoption/v1',qualificationSha,
+      publicationSha256:publication.publicationSha256,
       commit:decision.servingCommit,edgeImage:decision.edgeImage,blueImage:blue.Image,backendImage:backend.Image,ingressSubnet:decision.ingressSubnet}));
     return;
   }

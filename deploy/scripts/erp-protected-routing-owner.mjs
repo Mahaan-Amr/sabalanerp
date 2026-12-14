@@ -204,7 +204,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   }
 
   const assertNoActiveSession = () => {
-    for (const file of [sessionFile,path.join(repository,'.deploy-state/system-recovery-backup-active.json')]) {
+    for (const file of [sessionFile,path.join(root,'ingress-transition.json'),path.join(root,'protected-detach.json'),
+      path.join(repository,'.deploy-state/system-recovery-backup-active.json')]) {
       assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined,'ERP_ROUTING_ACTIVE_PROTECTED_OPERATION');
     }
   };

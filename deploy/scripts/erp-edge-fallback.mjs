@@ -74,15 +74,11 @@ async function main() {
     }
     return;
   }
-  assert.ok(['drained','restore','verify-detach','finish-detach'].includes(mode));
+  assert.ok(['drained','restore','verify-detach'].includes(mode));
   assert.match(nginxId,/^[a-f0-9]{64}$/);
   const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock','exec',nginxId,...args],
     {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
-  if (mode === 'finish-detach') {
-    docker(['sh','-ec','test ! -e /app/recovery-coordination/deployment-maintenance.json && test ! -L /app/recovery-coordination/deployment-maintenance.json']);
-  } else {
-    assert.ok(JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json'])).deploymentId,'ERP_EDGE_CANONICAL_MAINTENANCE_REQUIRED');
-  }
+  assert.ok(JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json'])).deploymentId,'ERP_EDGE_CANONICAL_MAINTENANCE_REQUIRED');
   const rendered = docker(['nginx','-T']);
   if (mode !== 'drained') {
     const edge = /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/;
@@ -104,12 +100,6 @@ async function main() {
     const journal = new BrowserOperationJournal({directory:path.join(state.root,'journals',kind),instanceId:'0'.repeat(64)});
     await journal.initialize();
     assert.equal((await journal.pending()).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
-  }
-  if (mode === 'finish-detach') {
-    const fd = fs.openSync(path.join(state.root,'protected-detach.json'),'wx',0o400);
-    try {fs.writeFileSync(fd,JSON.stringify({publicationSha256:state.publication.publicationSha256})+'\n');fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
-    const directory = fs.openSync(state.root,'r');
-    try {fs.fsyncSync(directory);} finally {fs.closeSync(directory);}
   }
 }
 

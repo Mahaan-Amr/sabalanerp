@@ -528,6 +528,10 @@ async function receive([repository, envFile, pin, encoded]) {
     runProtectedUpdate(repository, target, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
     return;
   }
+  if (fs.lstatSync(path.join(state,'erp-blue-green','ingress-transition.json'), {throwIfNoEntry:false})) {
+    const {transitionIngress} = await import('./erp-edge-transition.mjs');
+    assert.equal(await transitionIngress('reconcile',repository,sessionFile),'NONE','QUALIFIED_INGRESS_TRANSITION_UNRESOLVED');
+  }
   const online = await eligibleFrontendRelease(repository,value,pin);
   if (online?.alreadyServing) {
     console.log('QUALIFIED_ARCHIVES []');

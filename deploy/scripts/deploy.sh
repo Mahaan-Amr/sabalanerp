@@ -15,6 +15,7 @@ FIRST_ROLE_RUNTIME_RESTRICTED=0
 FIRST_ROLE_CATALOG_REPAIR_IMAGE=""
 ERP_EDGE_ADOPTION=0
 ERP_EDGE_ADOPTION_STARTED=0
+ERP_EDGE_TRANSITION=NONE
 ERP_EDGE_FALLBACK=0
 ERP_EDGE_QUALIFICATION=""
 ERP_EDGE_QUALIFICATION_SHA=""
@@ -404,6 +405,10 @@ run_compose() {
   COMPOSE_PROFILES="${COMPOSE_PROFILES}" docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
 }
 
+erp_edge_transition() {
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-transition.mjs" "$1" "${REPO_ROOT}" "${SESSION_HOST_PATH}"
+}
+
 adopt_erp_edge_under_maintenance() {
   [ "${ERP_EDGE_ADOPTION}" -eq 1 ] || return 0
   [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ "${MUTATION_STARTED}" -eq 1 ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
@@ -416,6 +421,7 @@ adopt_erp_edge_under_maintenance() {
     "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}")" || return 1
   eval "${edge_input}"
   edge_remaining="$(remaining_mutation_seconds)" || return 1
+  erp_edge_transition begin-adopt || return 1
   ERP_EDGE_ADOPTION_STARTED=1
   timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
     -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
@@ -426,8 +432,8 @@ adopt_erp_edge_under_maintenance() {
     --force-recreate --wait --wait-timeout "${edge_remaining}" nginx || return 1
   prove_first_role_advisory && verify_public_maintenance || return 1
   run_original_owned_with_heartbeat node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" publish "${REPO_ROOT}" "${edge_env}" \
-    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}" || return 1
-  remaining_mutation_seconds >/dev/null && verify_public_maintenance
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}" "${DEPLOYMENT_ID}" || return 1
+  remaining_mutation_seconds >/dev/null && verify_public_maintenance && erp_edge_transition ready
 }
 
 run_control_compose() {
@@ -761,6 +767,10 @@ start_release_services() {
       -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
       --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
     node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" restore "${REPO_ROOT}" "$(compose ps -q nginx)" || return 1
+    if [ "${ERP_EDGE_TRANSITION}" = DETACH_PENDING ]; then
+      erp_edge_transition abort || return 1
+      ERP_EDGE_TRANSITION=NONE
+    fi
   else
     compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
   fi
@@ -1831,12 +1841,25 @@ recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
+  if [ "${SESSION_PREPARED}" -eq 1 ] && [ -e "${REPO_ROOT}/.deploy-state/erp-blue-green/ingress-transition.json" ]; then
+    edge_recovery_transition="$(erp_edge_transition reconcile)" || {
+      control maintenance-on || true
+      echo 'ERP ingress authority is unproven. Retaining maintenance and the protected journal.' >&2
+      cleanup_locks
+      exit "${exit_code}"
+    }
+    case "${edge_recovery_transition}" in
+      ADOPTION_PENDING) ERP_EDGE_ADOPTION_STARTED=1 ;;
+      DETACH_PENDING) ERP_EDGE_TRANSITION=DETACH_PENDING ;;
+      POSSIBLY_OPEN) PUBLIC_TRAFFIC_OPEN=1 ;;
+    esac
+  fi
   if [ "${ERP_EDGE_ADOPTION_STARTED}" -eq 1 ] && [ "${PUBLIC_TRAFFIC_OPEN}" -eq 0 ]; then
     # Restore the original direct ingress under its existing marker before
     # allowing the protected controller to run its ordinary release rollback.
     if ! control maintenance-on || ! verify_public_maintenance \
       || ! compose up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 60 nginx \
-      || ! verify_public_maintenance; then
+      || ! verify_public_maintenance || ! erp_edge_transition abort; then
       echo 'ERP edge adoption could not prove the protected rollback ingress. Maintenance remains active.' >&2
       cleanup_locks
       exit "${exit_code}"
@@ -2168,6 +2191,12 @@ if ! flock -n 9; then
   echo "Another host deployment owns ${LOCK_FILE}; no state was changed." >&2
   exit 1
 fi
+case "${DEPLOYMENT_REPORT_DIR_HOST}" in
+  /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
+  *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
+esac
+ERP_EDGE_TRANSITION="$(erp_edge_transition reconcile)" || exit 1
+if [ "${ERP_EDGE_TRANSITION}" = ADOPTION_PENDING ]; then ERP_EDGE_ADOPTION_STARTED=1; fi
 if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" verify "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" \
     "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" '-' '-'
@@ -2181,10 +2210,6 @@ if [ "${CAPTURE_ONLY}" -eq 0 ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-gree
   edge_fallback_env="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" environment "${REPO_ROOT}")"
   eval "${edge_fallback_env}"
 fi
-case "${DEPLOYMENT_REPORT_DIR_HOST}" in
-  /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
-  *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
-esac
 if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && [ ! -f "${SESSION_HOST_PATH}" ]; then
   echo 'The requested maintenance recovery session is unavailable.' >&2
   exit 1
@@ -2276,6 +2301,10 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
   fi
   SESSION_PREPARED=1
   [ "${DEPLOYMENT_PHASE}" = "PREFLIGHT" ] || DB_LEASE_ACQUIRED=1
+  if [ "${ERP_EDGE_TRANSITION}" = POSSIBLY_OPEN ]; then
+    PUBLIC_TRAFFIC_OPEN=1
+    recover_failure 1
+  fi
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     # Establish the durable boundary before any ordinary resume path can
     # recreate/start the known-degraded release or acquire a new public state.
@@ -2905,6 +2934,8 @@ if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"
+  erp_edge_transition begin-detach
+  ERP_EDGE_TRANSITION=DETACH_PENDING
 fi
 if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ]; then
   verify_public_maintenance || exit 1
@@ -3274,6 +3305,7 @@ phase GATES_PASSED
 adopt_erp_edge_under_maintenance
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" verify-detach "${REPO_ROOT}" "$(compose ps -q nginx)"
+  erp_edge_transition ready
 fi
 if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
   verify_cheque_admission_readback || exit 1
@@ -3287,12 +3319,12 @@ PUBLIC_TRAFFIC_OPEN=1
 control maintenance-off
 MAINTENANCE_ACTIVE=0
 finish_with_notification_result COMPLETED
-if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
-  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" finish-detach "${REPO_ROOT}" "$(compose ps -q nginx)"
+FINISHED=1
+trap 'cleanup_locks' EXIT
+if [ "${ERP_EDGE_FALLBACK}" -eq 1 ] || [ "${ERP_EDGE_ADOPTION_STARTED}" -eq 1 ]; then
+  erp_edge_transition reconcile >/dev/null || echo 'ERP ingress authority reconciliation is pending. The completed release is serving.' >&2
 fi
 cleanup_configuration_snapshot
-
-FINISHED=1
 if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
   allocation_reference="$(customer_allocation_retention_path)" && \
   node "${OPERATIONS_ROOT}/deploy/scripts/lib/customer-allocation-current-data.mjs" retire \

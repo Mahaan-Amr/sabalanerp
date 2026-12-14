@@ -72,7 +72,7 @@ test('legacy scanner retirement preserves held and foreign uses and reconciles e
       else native = null;
     },
   });
-  assert.equal((await collect()).held[0].reason, 'legacy-scanner-origin-or-ownership-unproven');
+  assert.equal((await collect()).held[0].reason, 'no-verified-checkpoint-or-preserved-binding');
   assert.deepEqual(actions, []);
   fs.writeFileSync(preserved, JSON.stringify(binding), { mode: 0o600 });
   boundary = false;

@@ -30,14 +30,16 @@ function terminal(entries) {
     && ['COMPLETED', 'COMPLETED_WITH_NOTIFICATION_FAILURE', 'ABORTED', 'ROLLED_BACK'].includes(last.phase);
 }
 
-function checkpointOrigin(roots, image) {
+function checkpointOrigin(roots, container, volume) {
   if (roots.length !== 2) return null;
   const [local, remote] = roots;
   for (const name of fs.readdirSync(local)) {
     if (!name.endsWith('.sabrec.json') || !name.startsWith('deploy-')) continue;
     const file = path.join(local, name);
     const { value: point, sha256 } = readJson(file, 16 * 1024 ** 2);
-    if (point.rollbackReleaseSet?.clamav !== image || !published.test(point.id)
+    if (point.rollbackReleaseSet?.clamav !== container.Image || !published.test(point.id)
+      || !Number.isFinite(Date.parse(point.createdAt)) || Date.parse(point.createdAt) < Date.parse(container.Created)
+      || Date.parse(point.createdAt) < Date.parse(volume.birth)
       || name !== point.id + '.sabrec.json' || !/^[A-Za-z0-9_-]{1,160}$/.test(point.releaseId)
       || !hash.test(point.checksum) || point.localVerified !== true || point.remoteVerified !== true
       || point.restoreVerified !== true || point.manifest?.packageType !== 'COMPLETE'
@@ -62,7 +64,7 @@ function checkpointOrigin(roots, image) {
   return null;
 }
 
-function sourceProof(snapshot, roots, container) {
+function sourceProof(snapshot, roots, container, volume) {
   for (const { root, entries } of snapshot.journals) {
     const first = entries[0];
     const binding = first?.details?.preservedClamav;
@@ -70,13 +72,14 @@ function sourceProof(snapshot, roots, container) {
     validateBinding(binding);
     assert.equal(first.event, 'deployment-prepared');
     assert.match(first.deploymentId, /^[A-Za-z0-9_-]{1,160}$/);
-    const stored = readJson(path.join(root, 'preserved-clamav-' + first.deploymentId + '.json'));
+    const file = path.join(root, 'preserved-clamav-' + first.deploymentId + '.json');
+    if (!exists(file) || binding.selection.startedAt !== container.State.StartedAt) continue;
+    const stored = readJson(file);
     assert.deepEqual(stored.value, binding);
     assert.equal(binding.selection.image, container.Image);
-    assert.equal(binding.selection.startedAt, container.State.StartedAt);
     return { bindingSha256: stored.sha256, journalSha256: entries.at(-1).hash, deployment: first.deploymentId };
   }
-  return checkpointOrigin(roots, container.Image);
+  return checkpointOrigin(roots, container, volume);
 }
 
 function bankIdentity(volume, storageRoot) {
@@ -173,7 +176,7 @@ export async function collectLegacyScanner({ repository, coordination, storageRo
       if (!row || !volume) return held('legacy-scanner-container-or-bank-origin-unavailable', volume, row?.Image);
       const exactVolume = bankIdentity(volume, storageRoot);
       const exactContainer = containerIdentity(row, exactVolume);
-      const origin = sourceProof(first, checkpointRoots, row);
+      const origin = sourceProof(first, checkpointRoots, row, exactVolume);
       if (!origin) return held('no-verified-checkpoint-or-preserved-binding', volume, row.Image);
       proof = { format: 'sabalan-legacy-scanner-retirement/v1', container: exactContainer, volume: exactVolume, origin };
       file = path.join(state, 'clamav-retirement-' + row.Id + '.json');

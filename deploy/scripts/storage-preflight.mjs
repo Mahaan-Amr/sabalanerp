@@ -6,7 +6,7 @@ import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageClea
 
 export async function storagePreflight(args) {
   const values = new Map();
-  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention']);
+  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention', '--scanner-coordination-root']);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index];
     if (!allowed.has(key) || args[index + 1] === undefined) throw new Error('STORAGE_ARGUMENT_INVALID');
@@ -70,9 +70,11 @@ export async function storagePreflight(args) {
     const { assertLock: assertDeploymentLock } = await import('./maintenance-image-selection.mjs');
     assertDeploymentLock(qualifiedRepository);
   }
+  const scannerCoordination = values.has('--scanner-coordination-root') ? one('--scanner-coordination-root') : undefined;
+  if (scannerCoordination && !qualifiedRepository) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
   const adapter = dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
-    journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository,
+    journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository, scannerCoordination,
     protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
   });
   const mode = one('--mode');

@@ -72,6 +72,8 @@ The two archives occupy 901,283,840 bytes on C. The native QA Engine had five of
 
 The Linux and Windows readback receipt digests are `e4fb6c4009f2b2c6d0b1ee6d26ccd8f52b986dc36861d7cd95d0237a6c5027d1` and `6e0e370d6802c76c47d975a3b2664cadbbe032b4b1970c5feece0bbbb9b06c3a`. The two-role physical capacity model digest is `86df3224a97ad48e4b65051129963cc6f8db19e21e72f4aaf98ffb494d3a1bd9`.
 
+The serving QA database and recovery trees put the separate checkpoint rollback peak at 2,121,408,308 bytes, including the stock 1 GiB reserve. Allowing 1,047,666,484 bytes of rollback work after image installation and maintaining 2 GiB free on the underlying Windows drive brings the estimated D requirement to 6,916,137,871 bytes (6.44 GiB), before additional VHD overhead. The resulting shortfall was 4.04 GiB. The checkpoint capacity receipt digest is `4b30c408ef97ad7aec221fac945040ebfa90ac47fe4afcb05ad6d70a3bd4f360`.
+
 ## Earlier probe incident
 
 During an earlier QA probe, argument splitting across Windows and Linux caused unintended external DNS lookups and credential-free GET requests. The observed responses were redirects. The requests carried no cookies, credentials or body. The recorded evidence does not establish ownership of every destination. The sessions were stopped and subsequent business probes used fixed Linux arguments and loopback TLS. The redacted incident receipt SHA-256 is `c254ac40d4bab9abd2e0f50d1d993f0cd87880731a771ce652b46970880a9bbe`.

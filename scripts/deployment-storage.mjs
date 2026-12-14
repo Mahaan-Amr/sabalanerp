@@ -18,7 +18,7 @@ export function planStorageCleanup(inventory) {
   const protectedImages = new Set(inventory.protectedImages);
   const protectedContainers = new Set(inventory.protectedContainers);
   const containers = inventory.containers.filter(container =>
-    container.project === inventory.project && container.state === 'exited'
+    container.project === inventory.project && container.service !== 'clamav' && container.state === 'exited'
     && container.operationTerminal === true && !protectedContainers.has(container.id)
     && !protectedImages.has(container.image));
   const removing = new Set(containers.map(container => container.id));
@@ -27,7 +27,7 @@ export function planStorageCleanup(inventory) {
   }
   return {
     containers: containers.map(container => container.id).sort(),
-    images: inventory.images.filter(image => image.project === inventory.project && !protectedImages.has(image.id)
+    images: inventory.images.filter(image => image.project === inventory.project && image.service !== 'clamav' && !image.foreignReference && !protectedImages.has(image.id)
       && Number.isFinite(Date.parse(image.createdAt)) && now - Date.parse(image.createdAt) > 24 * 60 * 60 * 1000)
       .map(image => image.id).sort(),
   };
@@ -118,7 +118,7 @@ export async function readTerminalDeployments(roots) {
   return terminal;
 }
 
-export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, auditPath, storageRoot, assertLock }) {
+export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock }) {
   const docker = async args => {
     await assertLock();
     const result = await exec('docker', args, { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
@@ -136,15 +136,23 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       const ids = (await docker(['image', 'ls', '-q', '--no-trunc'])).trim().split(/\s+/).filter(Boolean);
       const images = ids.length ? JSON.parse(await docker(['image', 'inspect', ...new Set(ids)])) : [];
       return {
-        project, evidenceComplete: true, protectedImages: [...evidence, ...protectedImages], protectedContainers: [],
+        project, evidenceComplete: true, protectedImages: [...evidence, ...await readBrowserImages(containers), ...protectedImages], protectedContainers: [],
         containers: containers.map(container => ({
           id: container.Id, image: container.Image, state: container.State.Status,
           project: container.Config.Labels?.['com.docker.compose.project'],
+          service: container.Config.Labels?.['com.docker.compose.service'],
           // The controller emits the immutable deployment label; only a validated
           // finalized journal can prove that operation no longer owns this container.
           operationTerminal: terminal.has(container.Config.Labels?.['io.sabalan.deployment.id']),
         })),
-        images: images.map(image => ({ id: image.Id, project: image.Config.Labels?.['com.docker.compose.project'], createdAt: image.Created })),
+        images: images.map(image => ({
+          id: image.Id,
+          project: image.Config.Labels?.['com.docker.compose.project'],
+          service: image.Config.Labels?.['com.docker.compose.service'],
+          createdAt: image.Created,
+          foreignReference: [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
+            .some(reference => !reference.startsWith(project + '-')),
+        })),
       };
     },
     removeContainer: id => docker(['container', 'rm', id]),

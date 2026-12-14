@@ -98,6 +98,19 @@ Capacity decisions use measured component sizes and worst-case staging needs rat
 
 Immutable application images are built sequentially before maintenance. The canonical storage preflight performs only its verified, owned cleanup before building. Unknown builder cache remains protected: deployment never runs a global Docker prune. Actual free space is measured again after all image exports; a build failure or insufficient capacity aborts before maintenance while the current release continues serving users. The complete release and all checkpoint gates are still required before promotion.
 
+External image delivery passes its exact incoming archive and sidecar bytes, the archive bytes that Docker still has to
+load, and the total uncompressed layers that still need installation to the same storage preflight before sending
+artifacts. The host checks concurrent allocations on each filesystem and uses that filesystem's largest phase. This
+covers the staging directory, Docker import workspace and native image store, checkpoint work and package directories,
+PostgreSQL staging and WAL, and rollback file copies. The independent backup owner checks the filesystem for the actual
+checkpoint directory. Owned cleanup remeasures both demand and free space. Retention and checkpoint verification keep
+their existing gates.
+
+After a successful release, the controller reports the next release estimate from current image and data sizes. A
+shortfall reports the phase, paths, required bytes, available bytes and missing bytes. It is an advisory result for the
+next release. Update the independent host's fixed backup preflight command with the reviewed operations bundle to obtain
+its read-only forecast as well.
+
 Before blocking a deployment, cleanup proceeds in this order:
 
 1. Remove expired incomplete artifacts whose lease is proven stale.

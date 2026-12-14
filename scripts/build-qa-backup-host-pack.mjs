@@ -15,6 +15,7 @@ const files=[
   'deploy/scripts/qa-backup-retention-root.sh',
   'deploy/scripts/storage-preflight.mjs',
   'scripts/deployment-storage.mjs',
+  'scripts/deployment-capacity.mjs',
   'deploy/scripts/backup-checkpoint-retention.cjs',
 ];
 const sourceFiles=files.slice(0,-1);

@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
 import { dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
 
 export async function storagePreflight(args) {
   const values = new Map();
-  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode']);
+  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes']);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index];
     if (!allowed.has(key) || args[index + 1] === undefined) throw new Error('STORAGE_ARGUMENT_INVALID');
@@ -21,13 +21,12 @@ export async function storagePreflight(args) {
   const lockDescriptor = Number(one('--lock-fd'));
   if (!Number.isInteger(lockDescriptor) || lockDescriptor < 3 || lockDescriptor > 20) throw new Error('STORAGE_LOCK_INVALID');
   const assertLock = async () => {
-    const file = fs.statSync(lockPath);
-    const descriptor = fs.fstatSync(lockDescriptor);
+    const file = fs.statSync(lockPath, { bigint: true });
+    const descriptor = fs.fstatSync(lockDescriptor, { bigint: true });
     if (file.dev !== descriptor.dev || file.ino !== descriptor.ino) throw new Error('STORAGE_LOCK_INVALID');
-    const stdio = Array.from({ length: lockDescriptor + 1 }, () => 'ignore');
-    stdio[lockDescriptor] = lockDescriptor;
-    // The inherited descriptor is the same open-file description as the owner.
-    execFileSync('flock', ['--nonblock', String(lockDescriptor)], { stdio, timeout: 5_000 });
+    const held = fs.readFileSync(`/proc/self/fdinfo/${lockDescriptor}`, 'utf8');
+    const locks = held.matchAll(/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+[0-9a-f]+:[0-9a-f]+:(\d+)\s+0\s+EOF\s*$/gm);
+    if (![...locks].some(row => row[1] === String(descriptor.ino))) throw new Error('STORAGE_LOCK_INVALID');
   };
   await assertLock();
   const checkpointRoots = values.get('--checkpoint-root');
@@ -36,25 +35,96 @@ export async function storagePreflight(args) {
   const storageRoot = one('--storage-root');
   const requiredBytes = Number(one('--required-bytes'));
   if (!Number.isSafeInteger(requiredBytes) || requiredBytes < 0) throw new Error('STORAGE_CAPACITY_INVALID');
+  const readBrowserImages = async containers => {
+    if (!values.has('--repository-root')) return [];
+    const directory = path.join(one('--repository-root'), '.deploy-state/online-publications');
+    const roots = new Set([directory]);
+    for (const container of containers) {
+      if (container.Config?.Labels?.['com.docker.compose.project'] !== project) continue;
+      for (const mount of container.Mounts ?? []) {
+        if (mount.Destination === '/run/sabalan-publications') roots.add(mount.Source);
+      }
+    }
+    const images = [];
+    for (const root of roots) {
+      let entries;
+      try { entries = fs.readdirSync(root); }
+      catch (error) {
+        if (error.code === 'ENOENT' && root === directory && !containers.some(container => (container.Mounts ?? []).some(mount => mount.Source === root && mount.Destination === '/run/sabalan-publications'))) continue;
+        throw error;
+      }
+      if (!entries?.length) continue;
+      if (entries.some(name => name.startsWith('.prepared-'))) throw new Error('STORAGE_BROWSER_PUBLICATION_PENDING');
+      const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
+      const registry = await new BrowserRoutingStore({ directory: root }).read();
+      images.push(...registry.builds.map(build => build.image), ...(registry.apiBindings ?? []).map(binding => binding.image));
+    }
+    return images;
+  };
   const adapter = dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
-    journalRoots: values.get('--journal-root') ?? [],
+    journalRoots: values.get('--journal-root') ?? [], readBrowserImages,
     protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
   });
   const mode = one('--mode');
-  if (!['plan', 'apply'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
-  const result = mode === 'apply'
-    ? await executeStorageCleanup(adapter)
-    : { plan: planStorageCleanup(await adapter.snapshot()), availableBytes: await adapter.availableBytes() };
-  await adapter.record({ event: 'CAPACITY_CHECK', requiredBytes, availableBytes: result.availableBytes, sufficient: result.availableBytes >= requiredBytes });
-  if (result.availableBytes < requiredBytes) throw new Error('STORAGE_CAPACITY_INSUFFICIENT');
-  return { ok: true, project, ...result };
+  if (!['plan', 'apply', 'forecast'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
+  const stage = values.has('--stage') ? one('--stage') : null;
+  if (stage && !['maintenance', 'transfer', 'forecast'].includes(stage)) throw new Error('STORAGE_STAGE_INVALID');
+  if (stage && (mode === 'forecast') !== (stage === 'forecast')) throw new Error('STORAGE_STAGE_INVALID');
+
+  let requirements = async () => ({ local: [{ phase: 'checkpoint', root: storageRoot, bytes: requiredBytes, purpose: 'checkpoint' }] });
+  if (stage) {
+    const repository = one('--repository-root');
+    const postgresRoot = one('--postgres-root');
+    const recoveryRoot = one('--recovery-root');
+    const sourceRoots = values.get('--source-root') ?? [];
+    const imageRoot = values.has('--image-root') ? one('--image-root') : storageRoot;
+    const contentRoot = values.has('--content-root') ? one('--content-root') : imageRoot;
+    const transfer = stage === 'transfer' ? await readTransferCapacityPlan(one('--transfer-plan'), repository)
+      : stage === 'forecast' ? {
+        directory: path.join(repository, '.deploy-state'),
+        archiveBytes: Number(one('--forecast-image-bytes')), installArchiveBytes: Number(one('--forecast-image-bytes')),
+        uncompressedBytes: Number(one('--forecast-image-bytes')),
+      } : undefined;
+    requirements = async () => deploymentCapacityRequirements({
+      ...await measureDeploymentSources(postgresRoot, sourceRoots),
+      postgresRoot, recoveryRoot, dockerRoot: storageRoot, reportRoot: one('--report-root'), imageRoot, contentRoot,
+      dockerTempRoot: path.join(storageRoot, 'tmp'),
+      workRoot: path.join(recoveryRoot, 'work'), packageRoot: path.join(recoveryRoot, 'packages'),
+      safetyRoot: path.join(recoveryRoot, 'safety'), walRoot: path.join(postgresRoot, 'pg_wal'),
+      buildBytes: requiredBytes, transfer,
+    });
+  }
+  const estimate = await requirements();
+  const reserve = stage ? undefined : { reserveBytes: 0 };
+  const capacityBefore = await filesystemCapacities(estimate.local, reserve);
+  const cleanup = mode === 'apply' ? await executeStorageCleanup(adapter)
+    : mode === 'plan' ? { plan: planStorageCleanup(await adapter.snapshot()) } : {};
+  const measured = mode === 'apply' && stage ? await requirements() : estimate;
+  const capacity = mode === 'apply' ? await filesystemCapacities(measured.local, reserve) : capacityBefore;
+  const tightest = capacity.reduce((left, right) =>
+    right.availableBytes - right.requiredBytes < left.availableBytes - left.requiredBytes ? right : left);
+  const sufficient = tightest.shortfallBytes === 0;
+  const result = {
+    ok: mode === 'forecast' || sufficient, project, mode, ...(stage ? { stage, remoteRequiredBytes: measured.remoteBytes } : {}),
+    ...cleanup, requiredBytes: tightest.requiredBytes, availableBytes: tightest.availableBytes, capacity, sufficient,
+  };
+  if (mode === 'forecast') return {
+    ...result,
+    ...(sufficient ? {} : { warning: 'STORAGE_NEXT_RELEASE_CAPACITY', action: 'Reclaim verified eligible artifacts or add usable capacity before the next release.' }),
+  };
+  await adapter.record({
+    event: 'CAPACITY_CHECK', requiredBytes: result.requiredBytes, availableBytes: result.availableBytes, sufficient,
+    ...(stage ? { stage, capacityBefore, capacity, remoteRequiredBytes: measured.remoteBytes } : {}),
+  });
+  if (!sufficient) throw Object.assign(new Error('STORAGE_CAPACITY_INSUFFICIENT'), { capacity });
+  return result;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   storagePreflight(process.argv.slice(2)).then(result => console.log(JSON.stringify(result))).catch(error => {
     // Error codes only: Docker's stderr may include private paths or configuration.
-    console.error(JSON.stringify({ ok: false, code: /^STORAGE_[A-Z_]+(?::--[a-z-]+)?$/.test(error.message) ? error.message : 'STORAGE_PREFLIGHT_FAILED' }));
+    console.error(JSON.stringify({ ok: false, code: /^STORAGE_[A-Z_]+(?::--[a-z-]+)?$/.test(error.message) ? error.message : 'STORAGE_PREFLIGHT_FAILED', ...(error.capacity ? { capacity: error.capacity } : {}) }));
     process.exitCode = 1;
   });
 }

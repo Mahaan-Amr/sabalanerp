@@ -16,6 +16,7 @@ test('QA backup host pack is separate and contains the required owner commands',
     'deploy/scripts/qa-backup-retention-root.sh',
     'deploy/scripts/storage-preflight.mjs',
     'scripts/deployment-storage.mjs',
+    'scripts/deployment-capacity.mjs',
     'deploy/scripts/backup-checkpoint-retention.cjs',
   ]);
   assert.equal(plan.productionAdmission, false);

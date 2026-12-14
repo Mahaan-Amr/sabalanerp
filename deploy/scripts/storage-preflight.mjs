@@ -6,7 +6,7 @@ import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageClea
 
 export async function storagePreflight(args) {
   const values = new Map();
-  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root']);
+  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention']);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index];
     if (!allowed.has(key) || args[index + 1] === undefined) throw new Error('STORAGE_ARGUMENT_INVALID');
@@ -61,19 +61,33 @@ export async function storagePreflight(args) {
     }
     return images;
   };
+  let qualifiedRepository;
+  if (values.has('--qualified-retention')) {
+    if (one('--qualified-retention') !== 'production' || project !== 'sabalanerp' || lockDescriptor !== 9
+      || process.platform !== 'linux' || process.getuid() !== 0 || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT
+      || !values.has('--journal-root')) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
+    qualifiedRepository = one('--repository-root');
+    const { assertLock: assertDeploymentLock } = await import('./maintenance-image-selection.mjs');
+    assertDeploymentLock(qualifiedRepository);
+  }
   const adapter = dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
-    journalRoots: values.get('--journal-root') ?? [], readBrowserImages,
+    journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository,
     protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
   });
   const mode = one('--mode');
   if (!['plan', 'apply', 'forecast'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
   const stage = values.has('--stage') ? one('--stage') : null;
-  if (stage && !['maintenance', 'transfer', 'forecast'].includes(stage)) throw new Error('STORAGE_STAGE_INVALID');
+  if (stage && !['maintenance', 'transfer', 'forecast', 'retire'].includes(stage)) throw new Error('STORAGE_STAGE_INVALID');
   if (stage && (mode === 'forecast') !== (stage === 'forecast')) throw new Error('STORAGE_STAGE_INVALID');
   if (stage && mode !== 'forecast') {
     if (checkpointRoots.length !== 2) throw new Error('STORAGE_CHECKPOINT_ROOT_REQUIRED');
     await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1]);
+  }
+
+  if (stage === 'retire') {
+    if (!qualifiedRepository || mode !== 'apply') throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
+    return { ok: true, project, mode, stage, ...await executeStorageCleanup(adapter, { qualifiedOnly: true }) };
   }
 
   let requirements = async () => ({ local: [{ phase: 'checkpoint', root: storageRoot, bytes: requiredBytes, purpose: 'checkpoint' }] });

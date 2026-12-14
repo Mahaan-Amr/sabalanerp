@@ -220,16 +220,19 @@ test('protected startup omits Inquiry forward, restores it on legacy rollback, a
 }, () => {
   const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nruntime_compose_file()'));
   const start = source.slice(source.indexOf('\nstart_release_services()'), source.indexOf('\nrun_backend()'));
-  for (const [mode, running, status] of [['erp-only', '', 0], ['legacy-inquiry', '', 0], ['erp-only', 'unexpected-writer', 1]]) {
+  for (const [mode, running, mount, status] of [
+    ['erp-only', '', '', 0], ['legacy-inquiry', '', '', 0],
+    ['erp-only', 'unexpected-writer', '', 1], ['erp-only', '', '/app/recovery-sources/inquiry', 1],
+  ]) {
     const script = [
       'set -eu',
       'CAPTURE_ONLY=0 DB_LEASE_ACQUIRED=1 LEGACY_RELEASE_GRAPH=0 MUTATION_STARTED=1',
       'DEPLOYMENT_CLAMAV_REPAIR=false DEPLOYMENT_CLAMAV_OPERATION=repair',
       "compose() { case \"$1\" in ps) printf '%s\\n' backend-id;; *) printf '%s\\n' \"$*\";; esac; }",
-      "docker() { case \"$1\" in inspect) printf '%s\\n' sabalanerp;; ps) printf '%s\\n' \"$live_inquiry_fixture\";; esac; }",
+      'docker() { case "$*" in *".Mounts"*) echo "$mount_fixture";; inspect*) echo sabalanerp;; ps*) echo "$live_inquiry_fixture";; esac; }',
       'verify_database_role_pin() { :; }',
       "verify_public_maintenance() { printf '%s\\n' checked-both-origins; }",
-      topology, start, 'live_inquiry_fixture=' + running,
+      topology, start, 'live_inquiry_fixture=' + running, 'mount_fixture=' + mount,
       'select_application_topology ' + mode, 'start_release_services 120',
     ].join('\n').replaceAll('\\\"', '"').replaceAll('\\\\\\n', '\\n');
     const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });

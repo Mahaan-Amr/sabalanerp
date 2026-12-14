@@ -121,8 +121,6 @@ services:
       RECOVERY_STORAGE_DIR: /app/storage/recovery
       SYSTEM_RECOVERY_OWNER_PUBLIC_KEY_FILE: /run/deployment-secrets/system-recovery-owner-public.pem
       RECOVERY_COORDINATION_DIR: /app/recovery-coordination
-      INQUIRY_RECOVERY_SOURCE_DIR: /app/recovery-sources/inquiry
-      INQUIRY_RECOVERY_COORDINATED: "true"
       INQUIRY_RECOVERY_MODE: ${DEPLOYMENT_APPLICATION_TOPOLOGY:-erp-only}
       ALLOW_SANITIZED_RECOVERY: "false"
       APP_VERSION: ${APP_VERSION:-1.0.0}
@@ -142,7 +140,6 @@ services:
       - backend_recovery:/app/storage/recovery
       - ${DEPLOYMENT_SECRET_DIR:-./deploy/secrets}/system-recovery-owner-public.pem:/run/deployment-secrets/system-recovery-owner-public.pem:ro
       - recovery_coordination:/app/recovery-coordination
-      - inquiry_data:/app/recovery-sources/inquiry
       - ${DEPLOYMENT_SECRET_DIR:-./deploy/secrets}/partner-release-trust-public.der:/run/deployment-secrets/partner-release-trust-public.der:ro
     depends_on:
       postgres:

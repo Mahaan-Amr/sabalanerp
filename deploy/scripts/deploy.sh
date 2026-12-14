@@ -166,7 +166,7 @@ DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 COMPOSE_FILE="docker-compose.prod.yml"
 LEGACY_SCANNER_COMPOSE="docker-compose.rollback-legacy.yml"
 LEGACY_RELEASE_GRAPH=0
-unset DEPLOYMENT_RESTORE_INQUIRY_MODE
+unset DEPLOYMENT_RESTORE_INQUIRY_MODE DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY
 DEPLOYMENT_APPLICATION_TOPOLOGY=legacy-inquiry
 COMPOSE_PROFILES=legacy-inquiry
 export DEPLOYMENT_APPLICATION_TOPOLOGY COMPOSE_PROFILES
@@ -333,6 +333,11 @@ verify_retired_inquiry_runtime() {
   backend_id="$(compose ps -q backend)" || return 1
   protected_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${backend_id}")" || return 1
   [ "${protected_project}" = sabalanerp ] || return 1
+  inquiry_mount="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/recovery-sources/inquiry"}}{{print .Destination}}{{end}}{{end}}' "${backend_id}")" || return 1
+  if [ -n "${inquiry_mount}" ]; then
+    echo 'The ERP-only backend still mounts the live Inquiry store.' >&2
+    return 1
+  fi
   live_inquiry="$(docker ps -q --filter label=com.docker.compose.project=sabalanerp --filter label=com.docker.compose.service=inquiry)" || return 1
   [ -z "${live_inquiry}" ] || { echo 'A live Inquiry container prevents ERP-only publication.' >&2; return 1; }
   verify_public_maintenance
@@ -352,11 +357,27 @@ compose() {
 }
 
 run_compose() {
-  if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" -f "${LEGACY_SCANNER_COMPOSE}" "$@"
-  else
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+    set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-legacy.yml" \
+      -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
   fi
+  if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
+    set -- -f "${LEGACY_SCANNER_COMPOSE}" "$@"
+  fi
+  docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+}
+
+run_control_compose() {
+  control_timeout="$1"
+  shift
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ] ||
+    [ "${DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY:-}" = legacy-inquiry ] ||
+    [ "${DEPLOYMENT_RESTORE_INQUIRY_MODE:-}" = legacy-inquiry ]; then
+    set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
+  fi
+  set -- docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} "$@"
+  if [ -n "${control_timeout}" ]; then set -- timeout "${control_timeout}" "$@"; fi
+  "$@"
 }
 
 verify_prebuilt_release() {
@@ -709,7 +730,7 @@ run_backend() {
     control_execution_image="${FIRST_ROLE_CATALOG_REPAIR_IMAGE}"
   fi
   DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
+    run_control_compose '' run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -813,11 +834,10 @@ run_backend_timed() {
       { [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] && [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; }; }; then
     legacy_control_files="-f ${LEGACY_SCANNER_COMPOSE}"
   fi
-  timeout "${duration}" env \
-    DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
+  DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
     BACKEND_DB_CONNECTION_LIMIT=2 \
     DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps ${backend_pull_policy} \
+    run_control_compose "${duration}" run -T --rm --no-deps ${backend_pull_policy} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -932,7 +952,11 @@ wait_for_cutover_approval() {
 
 protected_compose_config() {
   # The credential-bearing rendering goes only to private helper stdin.
-  COMPOSE_PROFILES=deployment run_compose config --format json
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+    COMPOSE_PROFILES=deployment,legacy-inquiry run_compose config --format json
+  else
+    COMPOSE_PROFILES=deployment run_compose config --format json
+  fi
 }
 
 protected_runtime_role() {
@@ -2803,7 +2827,8 @@ if [ "${CAPTURE_ONLY}" -eq 1 ]; then
 else
   LEGACY_BACKEND_SIGNAL_PENDING=1
   assert_original_legacy_still_stopped
-  run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js
+  DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+    run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js
 fi
 assert_original_legacy_still_stopped
 LEGACY_BACKEND_SIGNAL_PENDING=0
@@ -3152,6 +3177,11 @@ if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/lib/customer-allocation-current-data.mjs" retire \
     "${allocation_reference}" "${CUSTOMER_ALLOCATION_CLOSE_MANIFEST_SHA256}" || \
     echo 'Closed allocation images remain protected pending reconciliation of their retention receipt.' >&2
+fi
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] \
+  && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
+  DEPLOYMENT_STORAGE_STAGE=retire sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" \
+    "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo "STORAGE_RETIREMENT_UNAVAILABLE" >&2
 fi
 DEPLOYMENT_STORAGE_STAGE=forecast sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo 'STORAGE_FORECAST_UNAVAILABLE' >&2
 cleanup_locks

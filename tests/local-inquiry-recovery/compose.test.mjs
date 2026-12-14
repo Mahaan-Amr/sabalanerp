@@ -185,7 +185,18 @@ test('production config selects the ERP graph and an explicit immutable rollback
   const erp = config('erp-only');
   assert.deepEqual(Object.keys(erp).sort(), ['backend', 'frontend', 'nginx', 'postgres']);
   assert.match(erp.nginx.command.join(' '), /erp-only\.conf\.template/);
-  const legacy = config('legacy-inquiry', ['--profile', 'legacy-inquiry']);
+  const inquiryMount = service => service.volumes.some(volume => volume.source === 'inquiry_data');
+  assert.equal(inquiryMount(erp.backend), false);
+  const control = config('erp-only', ['--profile', 'deployment']);
+  assert.equal(inquiryMount(control.deployment), false);
+  const checkpoint = config('erp-only', ['--profile', 'deployment', '-f', 'docker-compose.inquiry-control.yml']);
+  assert.equal(inquiryMount(checkpoint.backend), false);
+  assert.equal(inquiryMount(checkpoint.deployment), true);
+  const legacy = config('legacy-inquiry', ['--profile', 'legacy-inquiry', '--profile', 'deployment',
+    '-f', 'docker-compose.inquiry-legacy.yml', '-f', 'docker-compose.inquiry-control.yml']);
+  assert.equal(inquiryMount(legacy.backend), true);
+  assert.equal(inquiryMount(legacy.deployment), true);
+  assert.equal(legacy.nginx.depends_on.inquiry.condition, 'service_healthy');
   assert.equal(legacy.inquiry.image, priorImage);
   assert.equal(legacy.inquiry.build, undefined);
   assert.match(legacy.nginx.command.join(' '), /legacy-inquiry\.conf\.template/);

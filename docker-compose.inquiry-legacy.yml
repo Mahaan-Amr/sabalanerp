@@ -1,0 +1,12 @@
+# Restore the former Inquiry application graph for a protected predecessor.
+services:
+  backend:
+    environment:
+      INQUIRY_RECOVERY_SOURCE_DIR: /app/recovery-sources/inquiry
+      INQUIRY_RECOVERY_COORDINATED: "true"
+    volumes:
+      - inquiry_data:/app/recovery-sources/inquiry
+  nginx:
+    depends_on:
+      inquiry:
+        condition: service_healthy

@@ -15,6 +15,7 @@ import {
 import { appendDeploymentHostJournal, validateDeploymentHostJournal } from '../services/deploymentHostJournal';
 import { recordCustomerChequeAdmission, type CustomerChequeQualification } from '../services/customerChequeDeployment';
 import { assertRuntimeControlOwnership } from '../services/runtimeControlOwnership';
+import { recoveryApplicationTopology, type RecoveryApplicationTopology } from '../services/systemRecoveryPolicy';
 import { completePreviousUnchangedDeploymentGateReport } from '../services/deploymentGates';
 import {
   activateDeploymentMaintenance,
@@ -55,7 +56,9 @@ type Session = {
   clamavOperation?: 'repair' | 'incident-recovery';
   clamavIncidentSnapshotSha256?: string;
   clamavIncidentReceiptSha256?: string;
-  rollbackReleaseSet: Record<'backend' | 'frontend' | 'inquiry' | 'nginx' | 'postgres', string> & { clamav?: string };
+  previousApplicationTopology?: RecoveryApplicationTopology;
+  targetApplicationTopology?: RecoveryApplicationTopology;
+  rollbackReleaseSet: Record<'backend' | 'frontend' | 'nginx' | 'postgres', string> & { inquiry?: string; clamav?: string };
   rollbackPerformanceEnvironment?: Record<string, string>;
   customerChequeQualification?: CustomerChequeQualification;
 };
@@ -181,11 +184,17 @@ const prepare = async (firstSplit = false) => {
     || ![incidentSha, incidentReceiptSha].every(digest => /^[a-f0-9]{64}$/.test(digest || '')))) {
     throw new Error('Incident recovery requires the degraded-instance snapshot and verified target receipt checksums.');
   }
+  const previousTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY);
+  const targetTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY);
+  if (previousTopology === 'erp-only' && (process.env.DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE || targetTopology !== 'erp-only')) {
+    throw new Error('Invalid Inquiry topology for the rollback release.');
+  }
   const rollbackPerformanceEnvironment = JSON.parse(process.env.DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT || '{}');
   const identityKey = /^PERFORMANCE_(RELEASE_(COMMIT|SOURCE_HASH|SCHEMA_HASH|POLICY_HASH|INFRASTRUCTURE_HASH|BACKEND_IMAGE|FRONTEND_IMAGE|INQUIRY_IMAGE)|RUNTIME_INFRASTRUCTURE_HASH)$/;
   if (!rollbackPerformanceEnvironment || typeof rollbackPerformanceEnvironment !== 'object' || Array.isArray(rollbackPerformanceEnvironment)
     || Object.entries(rollbackPerformanceEnvironment).some(([key, value]) => typeof value !== 'string'
       || (key === 'DEPLOYMENT_RELEASE_ID' ? !/^[a-zA-Z0-9_-]{1,160}$/.test(value)
+        : key === 'DEPLOYMENT_APPLICATION_TOPOLOGY' ? value !== previousTopology
         : !identityKey.test(key) || (value !== '' && !/^(sha256:)?[a-f0-9]{40,64}$/.test(value))))) {
     throw new Error('Invalid previous performance runtime identity.');
   }
@@ -232,10 +241,13 @@ const prepare = async (firstSplit = false) => {
     ...(customerChequeQualification ? { customerChequeQualification } : {}),
     ...(preservedClamav ? {preservedClamav} : {}),
     ...(maintenanceImages ? {maintenanceImages} : {}),
+    ...(previousTopology === 'erp-only' || targetTopology === 'erp-only' ? {
+      previousApplicationTopology: previousTopology, targetApplicationTopology: targetTopology,
+    } : {}),
     rollbackReleaseSet: {
       backend: required('DEPLOYMENT_PREVIOUS_BACKEND_IMAGE'),
       frontend: required('DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE'),
-      inquiry: required('DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE'),
+      ...(previousTopology === 'legacy-inquiry' ? { inquiry: required('DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE') } : {}),
       nginx: required('DEPLOYMENT_PREVIOUS_NGINX_IMAGE'),
       postgres: required('DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE'),
       ...(clamavOperation === 'incident-recovery' || process.env.DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE

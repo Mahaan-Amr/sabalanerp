@@ -12,11 +12,13 @@ import {
   readSecret,
   type CheckpointObject,
 } from '../services/deploymentCheckpointStorage';
-import { createRecoveryPackage, validateRecoveryPackage } from '../services/systemRecoveryEngine';
+import { archiveInquiryForRetirement, createRecoveryPackage, validateRecoveryPackage } from '../services/systemRecoveryEngine';
 import { assertProtectedRoleCheckpointBoundary, configuredProtectedDatabaseRoleRecovery } from '../services/protectedDatabaseRoleRecovery';
 import { RECOVERY_COORDINATION_DIR, RECOVERY_ROOT } from '../services/recoveryRuntime';
 import { readRecoveryHostIdentity } from '../services/deploymentRecoveryHostIdentity';
 import {inspectOriginalHostRemoteRetention} from '../services/deploymentRemoteRetention';
+import { recoveryApplicationTopology } from '../services/systemRecoveryPolicy';
+import { verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
 import {checkpointMetadataTransport} from '../services/deploymentCheckpointMetadataIdentity';
 
 const required = (name: string) => {
@@ -57,6 +59,12 @@ const main = async () => {
   const releaseId = required('DEPLOYMENT_RELEASE_ID');
   const targetCommit = required('DEPLOYMENT_TARGET_COMMIT');
   const remoteRoot = required('DEPLOYMENT_REMOTE_MOUNT');
+  const previousTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY);
+  const targetTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY);
+  const retiringInquiry = previousTopology === 'legacy-inquiry' && targetTopology === 'erp-only';
+  const retainedArchive = previousTopology === 'erp-only' ? await verifyArchivedInquiry(RECOVERY_COORDINATION_DIR, remoteRoot) : undefined;
+  const inquiryBytes = previousTopology === 'legacy-inquiry'
+    ? await directorySize(process.env.INQUIRY_RECOVERY_SOURCE_DIR || path.join(process.cwd(), 'recovery-sources', 'inquiry')) : 0;
   const clamavUnit = path.join(RECOVERY_COORDINATION_DIR, `clamav-checkpoint-${deploymentId}`);
   const reports = process.env.DEPLOYMENT_REPORT_DIR || '/app/deployment-reports';
   const target = process.env.DEPLOYMENT_CLAMAV_OPERATION === 'incident-recovery'
@@ -76,7 +84,7 @@ const main = async () => {
     directorySize(path.join(process.cwd(), 'storage', 'support-tickets')),
     directorySize(path.join(process.cwd(), 'storage', 'performance-exports')),
     directorySize(path.join(process.cwd(), 'uploads')),
-    directorySize(process.env.INQUIRY_RECOVERY_SOURCE_DIR || path.join(process.cwd(), 'recovery-sources', 'inquiry')),
+    inquiryBytes,
     directorySize(RECOVERY_COORDINATION_DIR),
   ]).then((sizes) => sizes.reduce((total, size) => total + size, 0));
   const databaseSizeRows = await prisma.$queryRawUnsafe<Array<{ bytes: bigint }>>('SELECT pg_database_size(current_database()) AS bytes');
@@ -99,7 +107,7 @@ const main = async () => {
   const remote = new FilesystemRemoteCheckpointStore(remoteRoot);
   const preUploadRemoteRetention = await inspectOriginalHostRemoteRetention(remoteRoot, deploymentId, packagesRoot, 'BEFORE_CHECKPOINT');
   const preUploadLocalRetention = await enforceLocalCheckpointRetention(packagesRoot, remoteRoot, deploymentId, preUploadRemoteRetention);
-  const remoteCapacity = await remote.assertAvailable(capacity.requiredRemoteBytes);
+  const remoteCapacity = await remote.assertAvailable(capacity.requiredRemoteBytes + (retiringInquiry ? inquiryBytes + 65536 : 0));
 
   const protectedDatabaseRoles = configuredProtectedDatabaseRoleRecovery();
   const assertRoleCheckpointBoundary = () => assertProtectedRoleCheckpointBoundary({
@@ -109,6 +117,7 @@ const main = async () => {
   const result = await createRecoveryPackage({
     operationId: deploymentId,
     packageType: 'COMPLETE',
+    inquiryMode: previousTopology,
     recipients: [
       { keyId: 'local-rollback', passphrase: localKey },
       { keyId: 'remote-recovery', publicKeyPem: remotePublicKey },
@@ -129,6 +138,11 @@ const main = async () => {
   // Decrypting the identical remote bytes again would add another complete
   // off-server transfer without proving a different safety property.
   const uploaded = await remote.uploadVerified(result.destination, objectKey, result.sha256);
+  const inquiryRetirementArchive = retiringInquiry ? await archiveInquiryForRetirement({ deploymentId,
+    checksum: result.sha256, archivePath: result.destination, manifest: localValidation.manifest,
+    localKey, remotePublicKey, remoteRoot,
+  }) : retainedArchive;
+  if (protectedDatabaseRoles) await assertRoleCheckpointBoundary();
 
   // Missing host metadata never blocks the protected local checkpoint, but it
   // cannot qualify this point as an independent retention replacement.
@@ -162,10 +176,11 @@ const main = async () => {
     compatibility: { local: localValidation.compatibility, remote: localValidation.compatibility },
     capacity: { estimate: capacity, localAvailableBytes: localCapacity.availableBytes, remoteAvailableBytes: remoteCapacity.availableBytes },
     manifest: result.manifest,
+    ...(inquiryRetirementArchive ? { inquiryRetirementArchive } : {}),
     rollbackReleaseSet: {
       backend: required('DEPLOYMENT_PREVIOUS_BACKEND_IMAGE'),
       frontend: required('DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE'),
-      inquiry: required('DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE'),
+      ...(previousTopology === 'legacy-inquiry' ? { inquiry: required('DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE') } : {}),
       nginx: required('DEPLOYMENT_PREVIOUS_NGINX_IMAGE'),
       postgres: required('DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE'),
       ...(process.env.DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE ? { clamav: required('DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE') } : {}),

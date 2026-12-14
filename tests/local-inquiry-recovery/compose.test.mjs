@@ -169,3 +169,24 @@ test('ordinary local Compose starts ERP without building or mounting the former 
   assert.equal(services.backend.environment.INQUIRY_RECOVERY_MODE, 'erp-only');
   assert.equal(services.backend.volumes.some(volume => volume.source === 'inquiry_data'), false);
 });
+
+test('production config selects the ERP graph and an explicit immutable rollback graph', { skip: composeSkip }, () => {
+  const priorImage = 'sha256:' + 'b'.repeat(64);
+  function config(topology, args = []) {
+    const result = spawnSync('docker', ['compose', '-f', 'docker-compose.prod.yml', ...args,
+      'config', '--no-env-resolution', '--format', 'json'], {
+      cwd: root, encoding: 'utf8', env: { ...cleanEnvironment,
+        DEPLOYMENT_APPLICATION_TOPOLOGY: topology, DEPLOYMENT_INQUIRY_IMAGE: priorImage },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).services;
+  }
+
+  const erp = config('erp-only');
+  assert.deepEqual(Object.keys(erp).sort(), ['backend', 'frontend', 'nginx', 'postgres']);
+  assert.match(erp.nginx.command.join(' '), /erp-only\.conf\.template/);
+  const legacy = config('legacy-inquiry', ['--profile', 'legacy-inquiry']);
+  assert.equal(legacy.inquiry.image, priorImage);
+  assert.equal(legacy.inquiry.build, undefined);
+  assert.match(legacy.nginx.command.join(' '), /legacy-inquiry\.conf\.template/);
+});

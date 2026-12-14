@@ -1,4 +1,30 @@
-export const RECOVERY_FORMAT_VERSION = 1;
+export const LEGACY_INQUIRY_RECOVERY_FORMAT = 1;
+export const RECOVERY_FORMAT_VERSION = 2;
+export const INQUIRY_RECOVERY_COMPONENT = 'inquiry/inquiry.db';
+export type RecoveryApplicationTopology = 'legacy-inquiry' | 'erp-only';
+
+export function recoveryPackageInquiryScope(manifest: {
+  formatVersion: number; applicationTopology?: unknown; components: readonly { path: string }[];
+}): RecoveryApplicationTopology {
+  const database = manifest.components.filter(component => component.path === 'database/main.dump');
+  const inquiry = manifest.components.filter(component => component.path.startsWith('inquiry/'));
+  if (database.length !== 1) throw new Error('Recovery package is missing its unique PostgreSQL dump.');
+  if (manifest.formatVersion === LEGACY_INQUIRY_RECOVERY_FORMAT && manifest.applicationTopology === undefined
+    && inquiry.length === 1 && inquiry[0].path === INQUIRY_RECOVERY_COMPONENT) return 'legacy-inquiry';
+  if (manifest.formatVersion === RECOVERY_FORMAT_VERSION && manifest.applicationTopology === 'erp-only'
+    && inquiry.length === 0) return 'erp-only';
+  throw new Error('Recovery manifest has invalid Inquiry components or application topology.');
+}
+
+export function configuredInquiryRecoveryMode(environment: NodeJS.ProcessEnv = process.env): RecoveryApplicationTopology {
+  return recoveryApplicationTopology(environment.INQUIRY_RECOVERY_MODE);
+}
+
+export function recoveryApplicationTopology(topology?: string): RecoveryApplicationTopology {
+  if (topology === undefined || topology === 'legacy-inquiry') return 'legacy-inquiry';
+  if (topology === 'erp-only') return topology;
+  throw new Error('Invalid configured Inquiry recovery mode.');
+}
 export const RECOVERY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const RECOVERY_APPROVAL_MS = 30 * 60 * 1000;
 export const RECOVERY_FRESHNESS_MS = 7 * 24 * 60 * 60 * 1000;

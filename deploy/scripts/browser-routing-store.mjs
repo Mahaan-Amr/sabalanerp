@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import {constants, fstatSync, lstatSync, readFileSync, realpathSync} from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
-import {browserRoutingIdentity, compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
+import {browserRoutingIdentity, compileBrowserRoutingRegistry, hasPairedRoutes, ERP_ROUTING_FORMAT, BROWSER_SUPPORT_MS} from './browser-release-routing.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), {code}); };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -151,6 +151,58 @@ export class BrowserRoutingStore {
       registryIdentity: head.record.registryIdentity, registry: structuredClone(head.record.registry)};
   }
 
+  async bootstrapErpFrontend(build, backend) {
+    const registry = {
+      format: ERP_ROUTING_FORMAT, generation: 1,
+      current: {erp: build.id}, legacy: {erp: build.id}, builds: [build],
+      apiBindings: [{...backend, buildId: build.id, browserManifestSha256: build.manifestSha256}],
+    };
+    return this.publish(registry, null);
+  }
+
+  async #erpPredecessor(expected) {
+    await this.#assertOwner();
+    const head = await this.#head();
+    if (!head.head || head.head.sha256 !== expected) fail('BROWSER_ROUTING_PREDECESSOR_CHANGED');
+    if (head.head.record.registry.format !== ERP_ROUTING_FORMAT) fail('BROWSER_ROUTING_GRAPH_CHANGED');
+    return head;
+  }
+
+  async promoteErpFrontend(build, backend, expected) {
+    const {head, supportPromises} = await this.#erpPredecessor(expected);
+    const next = structuredClone(head.record.registry);
+    if (next.builds.some(existing => existing.id === build.id)) fail('BROWSER_ERP_BUILD_ALREADY_REGISTERED');
+    next.builds.push(structuredClone(build));
+    next.apiBindings.push({...backend, buildId: build.id, browserManifestSha256: build.manifestSha256});
+    return this.#switchErpFrontend(next, build.id, expected, supportPromises);
+  }
+
+  async rollbackErpFrontend(expected) {
+    const {head, supportPromises} = await this.#erpPredecessor(expected);
+    const next = structuredClone(head.record.registry);
+    if (next.generation < 2) fail('BROWSER_ERP_NO_PREDECESSOR');
+    const prior = await this.#read(filename(next.generation - 1));
+    if (prior.sha256 !== head.record.previousPublicationSha256) fail('BROWSER_ROUTING_PREDECESSOR_CHANGED');
+    return this.#switchErpFrontend(next, prior.record.registry.current.erp, expected, supportPromises);
+  }
+
+  async #switchErpFrontend(next, target, expected, supportPromises) {
+    const previous = next.builds.find(build => build.id === next.current.erp);
+    const candidate = next.builds.find(build => build.id === target);
+    if (!candidate || candidate === previous) fail('BROWSER_ERP_SLOT_INVALID');
+    const now = Date.now();
+    previous.retiredAt = new Date(now).toISOString();
+    // Allow time to durably stage the publication. publish() rechecks the
+    // promised full window immediately before the atomic rename.
+    previous.supportUntil = new Date(Math.max(now + BROWSER_SUPPORT_MS + 60000,
+      supportPromises.get(previous.id) ?? 0)).toISOString();
+    candidate.retiredAt = null;
+    candidate.supportUntil = null;
+    next.current.erp = target;
+    next.generation++;
+    return this.publish(next, expected);
+  }
+
   async publish(registry, expectedPublicationSha256) {
     if (this.#busy) fail('BROWSER_ROUTING_PUBLICATION_BUSY');
     this.#busy = true;
@@ -191,6 +243,12 @@ export class BrowserRoutingStore {
       // The controller's exclusive native lock prevents another legitimate
       // writer between the last predecessor check and the atomic publication.
       await this.#assertOwner();
+      if (registry.format === ERP_ROUTING_FORMAT && head && head.record.registry.current.erp !== registry.current.erp) {
+        const retired = registry.builds.find(build => build.id === head.record.registry.current.erp);
+        if (!retired || Date.parse(retired.supportUntil) < Date.now() + BROWSER_SUPPORT_MS) {
+          fail('BROWSER_ROUTING_SUPPORT_WINDOW_SHORTENED');
+        }
+      }
       await fs.rename(path.join(this.#directory, temporary), target);
       await this.#syncDirectory(); await this.#assertRoot(); await this.#assertOwner();
       const published = await this.#head();
@@ -202,8 +260,10 @@ export class BrowserRoutingStore {
 
 function assertTransition(previous, next, supportPromises) {
   compileBrowserRoutingRegistry(next);
-  if(previous?.format==='sabalan-browser-routing/v2') {
-    if(next.format!=='sabalan-browser-routing/v2')fail('BROWSER_ROUTING_API_REMOVED');
+  if (previous && (previous.format === ERP_ROUTING_FORMAT || next.format === ERP_ROUTING_FORMAT)
+    && next.format !== previous.format) fail('BROWSER_ROUTING_GRAPH_CHANGED');
+  if(hasPairedRoutes(previous?.format)) {
+    if(!hasPairedRoutes(next.format))fail('BROWSER_ROUTING_API_REMOVED');
     const bindings=new Map(next.apiBindings.map(binding=>[binding.buildId,binding]));
     for(const binding of previous.apiBindings) {
       if(!bindings.has(binding.buildId) || !encode(bindings.get(binding.buildId)).equals(encode(binding)))fail('BROWSER_ROUTING_API_IDENTITY_CHANGED');

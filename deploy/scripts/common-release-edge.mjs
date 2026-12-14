@@ -2,7 +2,7 @@ import http from 'node:http';
 import {createBrowserReleaseProxy,createApiReleaseProxy} from './browser-release-proxy.mjs';
 import {createSocketReleaseProxy} from './socket-release-proxy.mjs';
 import {compileApiRoutingRegistry} from './api-release-routing.mjs';
-import {compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
+import {compileBrowserRoutingRegistry,hasPairedRoutes} from './browser-release-routing.mjs';
 import {randomBytes} from 'node:crypto';
 
 const fences=new WeakMap(),quiescences=new WeakMap();
@@ -25,7 +25,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
   if(typeof loadSnapshot!=='function')throw Error('COMMON_EDGE_SNAPSHOT_INVALID');
   const loadPairedSnapshot=async()=>{
     const snapshot=await loadSnapshot();
-    if(snapshot?.browser?.format!=='sabalan-browser-routing/v2')throw Object.assign(Error('COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'),{code:'COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'});
+    if(!hasPairedRoutes(snapshot?.browser?.format))throw Object.assign(Error('COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'),{code:'COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'});
     compileApiRoutingRegistry(snapshot.browser,snapshot.api);
     return snapshot;
   };

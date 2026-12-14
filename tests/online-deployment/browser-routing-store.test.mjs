@@ -233,3 +233,28 @@ test('missing history and modified immutable bytes fail after a new reader start
     await assert.rejects(() => new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership: owner}).read(), /PUBLICATION_INVALID|HISTORY_INVALID/);
   });
 });
+
+test('ERP-only cutover publishes the qualified UI and rollback selects its immediate predecessor', async () => {
+  await fixture(async ({directory, publicationLock, owner}) => {
+    const store = new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership: owner});
+    const browser = id => ({id, application: 'erp', slotId: 'frontend_' + id, image,
+      manifestSha256: 'b'.repeat(64), actionIds: [], assets: [], retiredAt: null, supportUntil: null});
+    const backend = {slotId: 'backend_single', image, manifestSha256: 'c'.repeat(64)};
+    const blue = browser('erp_first'), green = browser('erp_second');
+    const active = await store.bootstrapErpFrontend(blue, backend);
+    const switched = await store.promoteErpFrontend(green, backend, active.publicationSha256);
+    await assert.rejects(store.rollbackErpFrontend(active.publicationSha256), /PREDECESSOR_CHANGED/);
+    const rollback = await store.rollbackErpFrontend(switched.publicationSha256);
+    assert.equal(rollback.generation, 3);
+    const restored = await new BrowserRoutingStore({directory}).read();
+    assert.equal(restored.current.erp, blue.id);
+    assert.equal(restored.builds.find(build => build.id === blue.id).retiredAt, null);
+    const retiredGreen = restored.builds.find(build => build.id === green.id);
+    assert.ok(Date.parse(retiredGreen.supportUntil) - Date.parse(retiredGreen.retiredAt) >= 86400000);
+    assert.equal(restored.apiBindings.length, 2);
+    assert.ok(restored.apiBindings.every(binding => binding.slotId === backend.slotId));
+    await assert.rejects(store.promoteErpFrontend(browser('erp_third'), {...backend,image: 'sha256:' + 'd'.repeat(64)}, rollback.publicationSha256), /ERP_BACKEND_CHANGED/);
+    assert.equal((await store.readPublication()).generation, 3);
+  });
+});
+

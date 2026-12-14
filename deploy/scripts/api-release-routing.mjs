@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {compileBrowserRoutingRegistry,compileBrowserApiBindings,browserRoutingIdentity} from './browser-release-routing.mjs';
+import {compileBrowserRoutingRegistry,compileBrowserApiBindings,browserRoutingIdentity,hasPairedRoutes} from './browser-release-routing.mjs';
 
 const name=/^[a-z][a-z0-9_-]{7,95}$/;
 const exact=(value,keys)=>value && typeof value==='object' && !Array.isArray(value)
@@ -17,7 +17,7 @@ export function compileApiRoutingRegistry(browserInput,input) {
     || !Array.isArray(input.bindings))fail('API_REGISTRY_INVALID');
   const supplied=compileBrowserApiBindings(browser.builds,input.bindings);
   let owners=supplied;
-  if(browserInput.format==='sabalan-browser-routing/v2') {
+  if(hasPairedRoutes(browserInput.format)) {
     const published=compileBrowserApiBindings(browser.builds,browserInput.apiBindings);
     const fields=['buildId','browserManifestSha256','slotId','image','manifestSha256'];
     if(Object.keys(supplied).some(id=>fields.some(field=>supplied[id][field]!==published[id][field])))fail('API_BINDINGS_NOT_PUBLISHED');
@@ -45,7 +45,7 @@ export function apiRoutingIdentity(browser,input) {
 export function apiRoutingSnapshot(input) {
   const browser=structuredClone(input);
   compileBrowserRoutingRegistry(browser);
-  if(browser.format!=='sabalan-browser-routing/v2')fail('API_PAIRED_PUBLICATION_REQUIRED');
+  if(!hasPairedRoutes(browser.format))fail('API_PAIRED_PUBLICATION_REQUIRED');
   const api={format:'sabalan-api-routing/v1',generation:browser.generation,
     browserRegistryIdentity:browserRoutingIdentity(browser),bindings:structuredClone(browser.apiBindings)};
   compileApiRoutingRegistry(browser,api);

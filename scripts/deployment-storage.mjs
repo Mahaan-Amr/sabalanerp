@@ -284,7 +284,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       const images = ids.length ? JSON.parse(await docker(['image', 'inspect', ...new Set(ids)])) : [];
       const held = [...evidence, ...await readBrowserImages(containers), ...protectedImages];
       const retention = qualifiedRepository ? await import('../deploy/scripts/qualified-erp-retention.mjs') : null;
-      const qualified = retention ? retention.inspectQualifiedRetention({
+      const qualified = retention ? await retention.inspectQualifiedRetention({
         repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held,
       }) : undefined;
       const scannerResidues = retention?.scannerResidues(project, containers, images, held);

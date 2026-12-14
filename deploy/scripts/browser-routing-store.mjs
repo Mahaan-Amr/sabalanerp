@@ -129,6 +129,7 @@ export class BrowserRoutingStore {
     const supportPromises = new Map();
     const seenBuildIds = new Set(), seenSlotIds = new Set();
     const retiredFrontends = new Map();
+    const promotedFrontends = new Map();
     for (let index = 0; index < published.length; index++) {
       if (published[index] !== filename(index + 1)) fail('BROWSER_ROUTING_HISTORY_GAP');
       const current = await this.#read(published[index]); total += current.bytes.length;
@@ -144,15 +145,19 @@ export class BrowserRoutingStore {
       const removed = new Set(retirement ? assertRetirement(previous, record.registry, rollbackBuildId,
         prior?.sha256, record.retirement) : []);
       for (const id of removed) retiredFrontends.set(id,{predecessor:prior.sha256,
-        build:previous.builds.find(build=>build.id===id)});
+        publicationSha256:current.sha256, build:previous.builds.find(build=>build.id===id)});
       assertTransition(previous, record.registry, supportPromises, seenBuildIds, seenSlotIds, removed);
       if (previous?.format === ERP_ROUTING_FORMAT && previous.current.erp !== record.registry.current.erp) {
         rollbackBuildId = previous.current.erp;
+        const build = record.registry.builds.find(item => item.id === record.registry.current.erp);
+        if (!previous.builds.some(item => item.id === build.id)) {
+          promotedFrontends.set(build.id, { predecessor: prior.sha256, publicationSha256: current.sha256, build });
+        }
       }
       prior = current;
     }
     this.#maximumObserved = Math.max(this.#maximumObserved, published.length);
-    return {head: prior, total, supportPromises, seenBuildIds, seenSlotIds, rollbackBuildId,retiredFrontends,
+    return {head: prior, total, supportPromises, seenBuildIds, seenSlotIds, rollbackBuildId,retiredFrontends,promotedFrontends,
       prepared: entries.filter(name => name.startsWith('.prepared-'))};
   }
 
@@ -172,6 +177,12 @@ export class BrowserRoutingStore {
     const {retiredFrontends} = await this.#head();
     const retired = retiredFrontends.get(id);
     return retired && structuredClone(retired);
+  }
+
+  async readErpFrontendHistory() {
+    const {head, prepared, promotedFrontends, retiredFrontends} = await this.#head();
+    if (!head || head.record.registry.format !== ERP_ROUTING_FORMAT || prepared.length) fail('BROWSER_ROUTING_INVENTORY_UNPROVEN');
+    return structuredClone({promotedFrontends, retiredFrontends});
   }
 
   async bootstrapErpFrontend(build, backend) {

@@ -17,13 +17,15 @@ import {createReleaseEndpointCatalog} from '../../deploy/scripts/release-endpoin
 import {BROWSER_SUPPORT_MS} from '../../deploy/scripts/browser-release-routing.mjs';
 import {readBrowserServingImages} from '../../deploy/scripts/storage-preflight.mjs';
 import {planStorageCleanup} from '../../scripts/deployment-storage.mjs';
+import {inspectQualifiedRetention, retireQualifiedRole} from '../../deploy/scripts/qualified-erp-retention.mjs';
+import {sha} from '../../deploy/scripts/qualified-erp-artifacts.mjs';
 import {openNativeErpRetirementChannel, listenForErpRetirementProof} from '../../deploy/scripts/erp-edge-retirement-channel.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendSlotId} from '../../deploy/scripts/erp-frontend-slots.mjs';
 
 async function exerciseCutover(backendHandler, exerciseBackend) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-cutover-'));
-  const directory = path.join(temp, 'routes');
-  await fs.mkdir(directory,{mode:0o700});
+  const directory = path.join(temp, '.deploy-state/erp-blue-green/publications');
+  await fs.mkdir(directory,{mode:0o700,recursive:true});
   const lockFile = path.join(temp,'lock');
   const fd = openSync(lockFile, 'wx+', 0o600);
   const servers = [];
@@ -56,7 +58,7 @@ async function exerciseCutover(backendHandler, exerciseBackend) {
     const physicalSlots = new Map();
     async function slot(color, digit, physical = color==='blue'?'frontend':'frontend-'+color) {
       assert.ok(!physicalSlots.get(physical)?.running, 'physical slot still holds a running producer');
-      const id = 'erp_slot_' + color;
+      const id = 'erp_' + digit.repeat(32);
       const slotId = color==='blue' ? 'frontend_blue' : erpFrontendSlotId(physical,id);
       const build = {id,application:'erp',slotId,
         image:'sha256:' + digit.repeat(64),manifestSha256,actionIds:[],assets:[],retiredAt:null,supportUntil:null};
@@ -169,6 +171,41 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       const stagingActor = await slot('staging','4');
       const staging = stagingActor.build;
       const third = await store.promoteErpFrontend(staging,backend,second.publicationSha256);
+      const state = path.join(temp,'.deploy-state');
+      await fs.writeFile(path.join(state,'erp-blue-green/adopted.json'),'{}',{mode:0o400});
+      const pack = async (build, predecessor) => {
+        const archive = Buffer.alloc(2048,42);
+        const commit = 'a'.repeat(40), sourceHash = 'b'.repeat(64);
+        const graph = config => ({config,index:'sha256:'+'c'.repeat(64),platform:'sha256:'+'d'.repeat(64),
+          rootfsDiffIds:['sha256:'+'e'.repeat(64)],archiveSha256:sha(archive),archiveBytes:archive.length});
+        const browser = {id:build.id,nativeBuildId:build.id,manifestSha256:build.manifestSha256};
+        const raw = Buffer.from(JSON.stringify({format:'sabalan-qualified-erp-artifacts/v1', commit, tree:'a'.repeat(40),
+          sourceHash,operations:sourceHash,browserId:build.id,recoveryPostgres:backend.image,postgresRef:'postgres@'+backend.image,
+          images:{backend:{archiveGraph:graph(backend.image),browser:null,uncompressedBytes:2048},
+            frontend:{archiveGraph:graph(build.image),browser,uncompressedBytes:2048}}}));
+        const pin = sha(raw);
+        const bundle = path.join(state,'qualified-erp-'+pin);
+        await fs.mkdir(bundle,{mode:0o700});
+        await fs.writeFile(path.join(bundle,'release.json'),raw,{mode:0o400});
+        const archiveFile = path.join(bundle,'frontend.tar');
+        await fs.writeFile(archiveFile,archive,{mode:0o400});
+        await fs.writeFile(path.join(bundle,'online-publication-'+predecessor+'.json'),JSON.stringify({
+          format:'sabalan-qualified-erp-online-publication/v1',manifestSha256:pin,predecessor,imageStore:'classic',
+          image:build.image, buildId:build.id,
+        }),{mode:0o400});
+        return {pin,archiveFile,native:{Id:build.image,Os:'linux',Architecture:'amd64',RootFS:{Layers:graph(build.image).rootfsDiffIds},
+          RepoTags:['sabalanerp-frontend:qualified-'+build.id], Config:{Labels:{'io.sabalan.performance.source-commit':commit,
+            'io.sabalan.performance.source-hash':sourceHash,'io.sabalan.browser.build-id':build.id}}}};
+      };
+      const greenPack = await pack(green,first.publicationSha256);
+      const stagingPack = await pack(staging,second.publicationSha256);
+      let images = [greenPack.native,stagingPack.native], containers = [], extraHolds = [];
+      const references = {repository:temp,project:'sabalanerp'};
+      const snapshot = async () => ({nativeImages:images,qualified:await inspectQualifiedRetention({
+        ...references, journalRoots:[state], journals:[], documents:[], containers, images,
+        protectedImages:[...await readBrowserServingImages({...references,containers}),...extraHolds],
+      })});
+      assert.deepEqual((await snapshot()).qualified.eligible,[]);
       assert.equal(erpFrontendRotationPlan(await reader.readPublication()),null);
       await assert.rejects(retire([blueId],third),/BUILD_NOT_EXPIRED/);
       assert.equal(await request('/',blueId),'blue');
@@ -227,6 +264,30 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       const withoutGreen = await retire([green.id],fifth);
       await greenActor.close();
       assert.equal(await request('/'),'staging_next');
+      assert.deepEqual((await snapshot()).qualified.eligible.map(task=>task.release.pin).sort(),[greenPack.pin,stagingPack.pin].sort());
+      extraHolds = [green.image];
+      containers = [{Image:staging.image,Config:{Labels:{'com.docker.compose.project':'foreign'}}}];
+      assert.deepEqual((await snapshot()).qualified.eligible,[]);
+      extraHolds = [];
+      containers = [];
+      const active = path.join(state,'active-deployment-session.json');
+      await fs.writeFile(active,'{}');
+      assert.deepEqual((await snapshot()).qualified.eligible,[]);
+      await fs.unlink(active);
+      greenPack.native.RepoTags.push('foreign:keep');
+      assert.deepEqual((await snapshot()).qualified.eligible.map(task=>task.release.pin),[stagingPack.pin]);
+      greenPack.native.RepoTags.pop();
+      const retireArtifact = task => retireQualifiedRole(task,{snapshot,assertLock:async()=>{},
+        removeTag:async tag=>{
+          images = images.filter(row=>!row.RepoTags.includes(tag));
+          throw Error('interrupted after the image removal');
+        }});
+      const task = (await snapshot()).qualified.eligible.find(task=>task.release.pin===greenPack.pin);
+      await assert.rejects(retireArtifact(task),/interrupted after the image removal/);
+      await fs.stat(greenPack.archiveFile);
+      await retireArtifact(task);
+      await assert.rejects(fs.stat(greenPack.archiveFile),{code:'ENOENT'});
+      await fs.stat(stagingPack.archiveFile);
       assert.deepEqual((await reader.read()).builds.map(build => build.id),[blueNext.id,stagingNext.id]);
       await store.rollbackErpFrontend(withoutGreen.publicationSha256);
       assert.equal(await request('/'),'blue_next');

@@ -637,6 +637,11 @@ async function receive([repository, envFile, pin, encoded]) {
     }
     command('node',[path.join(here,'erp-blue-green-preview.mjs'),'prepare',repository,envFile,savedManifest,pin,online.slotService],
       {stdio:lockStdio});
+    const intent = Buffer.from(JSON.stringify({format:'sabalan-qualified-erp-online-publication/v1',
+      manifestSha256:pin, predecessor:qualification.expectedPublicationSha256, imageStore:store,
+      image:selections.frontend.image, buildId:value.browserId}) + '\n');
+    installPrivate(path.join(directory,'online-publication-'+qualification.expectedPublicationSha256+'.json'), intent, sha(intent));
+    syncDirectory(directory);
     const publication = await publishProtectedErpRouting({...qualification,operation:'promote',
       artifactManifestFile:savedManifest,artifactManifestSha256:pin});
     console.log(JSON.stringify({publicationSha256:publication.publicationSha256,generation:publication.generation}));

@@ -2,6 +2,7 @@ import './retention-receipt-binder.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+const topologyFailures=['legacy-inquiry-missing','legacy-inquiry-unhealthy','legacy-source-retired'];
 const source=fs.readFileSync(new URL('../../deploy/scripts/deploy.sh',import.meta.url),'utf8').replaceAll('\r\n','\n');
 test('protected release captures the stopped bank before checkpoint, applies target after journaled mutation, and verifies before reopening',()=>{
  const steps=['phase SERVICES_DRAINED','preserved_clamav_guard identity || exit 1','capture_clamav_checkpoint','run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js','phase REMOTE_CHECKPOINT_VERIFIED','phase MUTATION_STARTED','node scripts/clamav-checkpoint.mjs activate','phase RELEASE_STARTED','verify_clamav_repair_runtime\nremaining_mutation_seconds','phase TRAFFIC_OPENED'];
@@ -25,7 +26,7 @@ test('protected release captures the stopped bank before checkpoint, applies tar
 
 // Execute the real controller against fail-closed CLI adapters. All files, leases,
 // image state and backup transport are private fixtures; no real deployment occurs.
-for(const scenario of ['qualification','remote-tamper','post-mutation','rollback-qualifier','after-open','success','storage-preflight','legacy-signal','runtime-not-closed','incident-success','incident-remote-tamper','incident-post-mutation','incident-after-open','incident-stale-target','incident-updater-refusal','incident-install-interrupted','incident-lease-expired',
+for(const scenario of ['qualification','remote-tamper','post-mutation','rollback-qualifier','after-open','success','storage-preflight','legacy-signal','runtime-not-closed',...topologyFailures,'incident-success','incident-remote-tamper','incident-post-mutation','incident-after-open','incident-stale-target','incident-updater-refusal','incident-install-interrupted','incident-lease-expired',
  'incident-cutover-required','incident-ledger-checksum','incident-ledger-pending','incident-before-maintenance','incident-acquire-failure','incident-after-acquire','incident-marker-interrupted','incident-target-coordinate-capture','incident-resume-missing-postgres','incident-resume-stopped-postgres','incident-resume-wrong-postgres',
  ...['PREFLIGHT','LEASE_ACQUIRED','MAINTENANCE_REQUESTED-before','MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED','SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'].map(phase=>'incident-resume-'+phase)]) test(`complete controller fixture: ${scenario}`,{timeout:120000},async()=>{
  const incident=scenario.startsWith('incident-'), failure=scenario.replace(/^incident-/,'');
@@ -89,7 +90,7 @@ for(const scenario of ['qualification','remote-tamper','post-mutation','rollback
   const shims={sh:`case "$1" in */deploy/scripts/storage-preflight.sh) printf '%s\\n' '{"kind":"storage-preflight","args":[]}' >> '${root}/commands.jsonl'; [ "$TEST_RELEASE_FAILURE" != storage-preflight ] || exit 47; exit 0;; *) exec /bin/sh "$@";; esac`,flock:'exit 0',curl:'printf 503',df:"printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 900000000 1 899999999 1%% /\\n'",sleep:'exec /bin/sleep 0.02',timeout:'shift; exec "$@"'};
   for(const [name,body]of Object.entries(shims))fs.writeFileSync(path.join(root,'bin',name),'#!/bin/sh\n'+body+'\n',{mode:0o755});
   const result=spawnSync('/bin/sh',[path.join(repository,'deploy/scripts/deploy.sh'),environment],{cwd:root,encoding:'utf8',timeout:110000,env:{...process.env,PATH:path.join(root,'bin')+':'+process.env.PATH,TEST_RELEASE_ROOT:root,TEST_SOURCE_ROOT:repository,TEST_RELEASE_FAILURE:failure,TEST_TYPESCRIPT_JS:typescript,DEPLOYMENT_REPO_ROOT:root,DEPLOYMENT_MODE:'release',DEPLOYMENT_CLAMAV_OPERATION:resumed?'repair':incident?'incident-recovery':'repair',DEPLOYMENT_CLAMAV_INCIDENT_SNAPSHOT_FILE:incident?path.join(root,'incident.json'):'',DEPLOYMENT_CLAMAV_TARGET_IMAGE:resumed?'':targetImage,DEPLOYMENT_CLAMAV_BASE_COMMIT:'a'.repeat(40),DEPLOYMENT_CLAMAV_ROLLBACK_PROOF_FILE:incident?'':path.join(root,'proof.json'),DEPLOYMENT_CLAMAV_READY_FILE:path.join(root,'candidate/target.json')}});
-  const expected=resumed?1:{qualification:41,'remote-tamper':43,'post-mutation':44,'rollback-qualifier':44,'after-open':46,success:0,'storage-preflight':47,'legacy-signal':48,'runtime-not-closed':1,'stale-target':90,'updater-refusal':90,'install-interrupted':90,'lease-expired':90,'cutover-required':1,'ledger-checksum':1,'ledger-pending':1,'before-maintenance':22,'acquire-failure':23,'after-acquire':1,'marker-interrupted':25,'target-coordinate-capture':90}[failure];
+  const expected=resumed||topologyFailures.includes(failure)?1:{qualification:41,'remote-tamper':43,'post-mutation':44,'rollback-qualifier':44,'after-open':46,success:0,'storage-preflight':47,'legacy-signal':48,'runtime-not-closed':1,'stale-target':90,'updater-refusal':90,'install-interrupted':90,'lease-expired':90,'cutover-required':1,'ledger-checksum':1,'ledger-pending':1,'before-maintenance':22,'acquire-failure':23,'after-acquire':1,'marker-interrupted':25,'target-coordinate-capture':90}[failure];
   assert.equal(result.status,expected,`${result.stdout}\n${result.stderr}`);
   const commands=fs.readFileSync(path.join(root,'commands.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   const includes=text=>commands.filter(c=>c.args.includes(text));
@@ -131,6 +132,15 @@ for(const scenario of ['qualification','remote-tamper','post-mutation','rollback
    }
    assert.equal(includes('node_modules/prisma/build/index.js').filter(command=>command.args.includes('status')).length,0);
   }
+  if(topologyFailures.includes(failure)){
+   assert.equal(commands.some(c=>c.kind==='storage-preflight'),false,'topology must be proven before storage preflight');
+   assert.equal(controls('prepare').length,0);
+   assert.equal(checkpoint,-1);
+  }
+  if(failure==='legacy-source-retired')assert.match(result.stderr,/The dedicated legacy activation path cannot change the Inquiry topology/);
+  if(failure==='success'){
+   assert.ok(commands.some(c=>c.kind==='docker'&&c.args[0]==='inspect'&&c.args.includes('{{.State.Health.Status}}')&&c.args.at(-1)==='3'.repeat(64)));
+  }
   if(failure==='target-coordinate-capture'){
    assert.match(result.stderr,/Backend incident target receipt differs from preflight/);
    assert.equal(checkpoint,-1);
@@ -141,7 +151,7 @@ for(const scenario of ['qualification','remote-tamper','post-mutation','rollback
    assert.equal(controls('transition').filter(command=>command.args.includes('DEPLOYMENT_PHASE=MAINTENANCE_REQUESTED')).length,1);
    assert.equal(controls('finish').length,1);
   }
-  const beforeBoundary=['cutover-required','ledger-checksum','ledger-pending','before-maintenance','acquire-failure','after-acquire','storage-preflight','legacy-signal','resume-PREFLIGHT','resume-LEASE_ACQUIRED','resume-MAINTENANCE_REQUESTED-before'].includes(failure);
+  const beforeBoundary=[...topologyFailures,'cutover-required','ledger-checksum','ledger-pending','before-maintenance','acquire-failure','after-acquire','storage-preflight','legacy-signal','resume-PREFLIGHT','resume-LEASE_ACQUIRED','resume-MAINTENANCE_REQUESTED-before'].includes(failure);
   if(['qualification','stale-target','updater-refusal'].includes(failure)||beforeBoundary)assert.equal(controls('maintenance-on').length,0);
   else if(failure==='remote-tamper'||failure==='rollback-qualifier'||failure==='after-open'||failure==='runtime-not-closed'||(incident&&(['remote-tamper','post-mutation','install-interrupted','lease-expired','marker-interrupted','after-acquire','target-coordinate-capture'].includes(failure)||resumed))){
    assert.ok(fs.existsSync(path.join(root,'maintenance.json')),'failed rollback verification or post-open failure retains maintenance');

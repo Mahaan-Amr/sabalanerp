@@ -22,6 +22,75 @@ const connectionsReserve = 10;
 const imageId = /^sha256:[a-f0-9]{64}$/;
 const containerId = /^[a-f0-9]{64}$/;
 const here = path.dirname(fileURLToPath(import.meta.url));
+const activeServices = ['postgres','backend','nginx','redis','erp-release-edge',...erpFrontendServices];
+const retainedServices = ['inquiry','clamav'];
+const projectNetwork = project + '_app_network';
+
+// An exited Compose container retains its network configuration and aliases.
+// The live endpoint, sandbox and published port bindings must all be absent.
+function assertRetainedLegacyContainer(row, service, network) {
+  const labels = row.Config.Labels;
+  const {State:state, HostConfig:host, NetworkSettings:settings} = row;
+  const endpoint = settings.Networks?.[projectNetwork];
+  assert.ok(row.Name === '/' + project + '-' + service + '-1'
+    && labels['com.docker.compose.container-number'] === '1'
+    && state.Status === 'exited' && state.Pid === 0 && Date.parse(state.FinishedAt) > 0
+    && state.Running === false && state.Paused === false && state.Restarting === false && state.Dead === false
+    && ['no','unless-stopped'].includes(host.RestartPolicy?.Name) && host.RestartPolicy.MaximumRetryCount === 0
+    && host.NetworkMode === projectNetwork && host.PublishAllPorts === false
+    && !Object.keys(host.PortBindings ?? {}).length
+    && Object.values(settings.Ports ?? {}).every(binding => binding === null)
+    && settings.SandboxID === '' && settings.SandboxKey === ''
+    && Object.keys(settings.Networks ?? {}).length === 1 && endpoint?.NetworkID === network.Id
+    && ['EndpointID','IPAddress','GlobalIPv6Address','MacAddress','Gateway','IPv6Gateway'].every(key => endpoint[key] === ''),
+    'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
+}
+
+export function inspectPreviewProject(rows, ids, network) {
+  assert.ok(Array.isArray(rows) && rows.length === ids.length && new Set(rows.map(row => row.Id)).size === rows.length
+    && rows.every(row => ids.includes(row.Id)), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
+  assert.ok(containerId.test(network.Id) && network.Name === projectNetwork && network.Scope === 'local' && network.Driver === 'bridge'
+    && network.Labels['com.docker.compose.project'] === project && network.Labels['com.docker.compose.network'] === 'app_network',
+    'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+  const active = Object.create(null);
+  const seen = new Set();
+  for (const row of rows) {
+    const labels = row.Config.Labels;
+    const service = labels['com.docker.compose.service'];
+    assert.ok(labels['com.docker.compose.project'] === project
+      && !seen.has(service) && labels['com.docker.compose.oneoff'] === 'False', 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
+    seen.add(service);
+    if (retainedServices.includes(service)) {
+      assertRetainedLegacyContainer(row, service, network);
+    } else {
+      assert.ok(activeServices.includes(service), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
+      active[service] = row;
+    }
+  }
+  assert.ok(Object.keys(active).length <= 8, 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
+  for (const service of ['postgres','backend','nginx']) {
+    assert.ok(active[service]?.State.Health?.Status === 'healthy', 'ERP_PREVIEW_EXISTING_SERVICE_NOT_READY:' + service);
+  }
+  const expected = Object.values(active).filter(row => row.State.Running).map(row => row.Id).sort();
+  assert.deepEqual(Object.keys(network.Containers).sort(), expected, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+  return {active, network, retained:retainedServices.filter(service => seen.has(service))};
+}
+
+export function assertRetiredLegacyIngress(backend, rendered, retained) {
+  if (!retained.length) return;
+  const topology = backend.Config.Env.filter(value => value.startsWith('DEPLOYMENT_APPLICATION_TOPOLOGY='));
+  const config = rendered.replace(/^\s*#.*$/gm, '');
+  const targets = [...config.matchAll(/\bproxy_pass\s+([^;]+);/g)].map(match => match[1].trim());
+  assert.ok(topology.length === 1 && topology[0] === 'DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only'
+    && !backend.Mounts.some(mount => mount.Destination === '/app/recovery-sources/inquiry')
+    && /\breturn\s+410\s*;/.test(config) && targets.length > 0
+    && targets.every(target => /^http:\/\/(?:backend:5000|frontend:3000|erp-routing-ingress:3199)(?:\/[^\s;]*)?$/.test(target)),
+    'ERP_PREVIEW_RETIRED_LEGACY_INGRESS_UNPROVEN');
+  if (retained.includes('clamav')) {
+    assert.equal(backend.Config.Labels['io.sabalan.release.upload-policy'], 'no-malware-scan',
+      'ERP_PREVIEW_RETIRED_LEGACY_INGRESS_UNPROVEN');
+  }
+}
 
 function nativeCommand(repository, program, args, input) {
   const child = spawnSync(program, args, {
@@ -170,23 +239,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 
     function inspectProject() {
       const ids = docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=' + project]).trim().split(/\s+/);
-      assert.ok(ids.length <= 8 && ids.every(id => containerId.test(id)), 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
-      const rows = parse(['inspect', ...ids]);
-      const active = Object.create(null);
-      for (const row of rows) {
-        const labels = row.Config.Labels;
-        const service = labels['com.docker.compose.service'];
-        assert.ok(labels['com.docker.compose.project'] === project && ['postgres','backend','nginx','redis','erp-release-edge',...erpFrontendServices].includes(service)
-          && !Object.hasOwn(active, service) && labels['com.docker.compose.oneoff'] === 'False', 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
-        active[service] = row;
-      }
-      for (const service of ['postgres','backend','nginx']) {
-        assert.ok(active[service]?.State.Health?.Status === 'healthy', 'ERP_PREVIEW_EXISTING_SERVICE_NOT_READY:' + service);
-      }
-      return active;
+      assert.ok(ids.length <= 8 + retainedServices.length && ids.every(id => containerId.test(id)),
+        'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
+      const [network] = parse(['network','inspect',projectNetwork]);
+      return inspectPreviewProject(parse(['inspect', ...ids]), ids, network);
     }
 
-    let current = inspectProject();
+    let {active:current, network, retained} = inspectProject();
     const detached = Boolean(fs.lstatSync(path.join(repository, '.deploy-state/erp-blue-green/protected-detach.json'), {throwIfNoEntry:false}));
     if (detached) assert.equal(mode, 'prepare', 'ERP_PREVIEW_DETACHED_EPOCH_REQUIRES_PREPARE');
     const publication = !detached && current['erp-release-edge'] ? await new BrowserRoutingStore({
@@ -211,21 +270,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     else assert.equal(baselineCommit, servingCommit);
     assert.equal(current.postgres.Image, manifest.recoveryPostgres);
 
-    function inspectNetwork(rows) {
-      const [network] = parse(['network','inspect',project + '_app_network']);
-      assert.ok(network.Scope === 'local' && network.Driver === 'bridge' && network.Labels['com.docker.compose.project'] === project
-        && network.Labels['com.docker.compose.network'] === 'app_network', 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
-      const expected = Object.values(rows).filter(row => row.State.Running).map(row => row.Id).sort();
-      assert.deepEqual(Object.keys(network.Containers).sort(), expected, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
-      return network;
-    }
-    const network = inspectNetwork(current);
     const preserved = ['backend','postgres','nginx',...(publication?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'])];
     const preservedIdentities = Object.fromEntries(preserved.map(role=>[role,inspectIncarnation(current[role])]));
     const baseline = {backend:preservedIdentities.backend,postgres:preservedIdentities.postgres,
       frontend:preservedIdentities[servingService],nginx:preservedIdentities.nginx};
     const ready = () => {
       const rendered = docker(['exec', current.nginx.Id, 'nginx','-T']);
+      assertRetiredLegacyIngress(current.backend, rendered, retained);
       if (publication) {
         assert.match(rendered, /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/, 'ERP_PREVIEW_ADOPTED_INGRESS_REQUIRED');
         assert.doesNotMatch(rendered, /proxy_pass\s+http:\/\/(?:frontend(?:-green|-staging)?|backend)(?=[:/;])/, 'ERP_PREVIEW_ALTERNATE_INGRESS_PRESENT');
@@ -241,8 +292,10 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     ready();
     if (detached) {
       await archiveDetachedErpEpoch(repository, sessionFile, {assertLock});
-      current = inspectProject();
-      assert.equal(inspectNetwork(current).Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+      const observed = inspectProject();
+      assert.equal(observed.network.Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+      ({active:current, retained} = observed);
+      ready();
       for (const role of preserved) assert.deepEqual(inspectIncarnation(current[role]), preservedIdentities[role],
         'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
     }
@@ -256,7 +309,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       stageCompose(repository, docker, network, image,slotService);
     }
 
-    const row = inspectProject()[slotService];
+    const row = inspectProject().active[slotService];
     assert.ok(row, 'ERP_PREVIEW_SLOT_NOT_STAGED');
     const incarnation = inspectIncarnation(row);
     const hosts = Object.keys(row.NetworkSettings.Networks);
@@ -289,8 +342,10 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     ensureNoRecovery(repository, envFile);
     ready();
     const after = capacity(docker, info.DockerRootDir, current.postgres.Id, true);
-    const final = inspectProject();
-    assert.equal(inspectNetwork(final).Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+    const observedFinal = inspectProject();
+    const final = observedFinal.active;
+    assert.equal(observedFinal.network.Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
+    assert.deepEqual(observedFinal.retained, retained, 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
     for (const role of preserved) assert.deepEqual(inspectIncarnation(final[role]), preservedIdentities[role], 'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
     assert.deepEqual(inspectIncarnation(final[slotService]), incarnation, 'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
     return {format:'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,

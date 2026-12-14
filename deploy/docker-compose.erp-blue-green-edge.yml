@@ -1,0 +1,41 @@
+# Private edge service overlay for a later protected ingress qualification.
+# This overlay leaves the existing Nginx routing and maintenance gate intact.
+services:
+  erp-release-edge:
+    image: ${DEPLOYMENT_ERP_EDGE_IMAGE:?immutable local edge image required}
+    pull_policy: never
+    entrypoint: [node, /opt/sabalan-edge/erp-blue-green-edge-service.mjs]
+    command: []
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 2m
+    mem_limit: 512m
+    volumes:
+      - type: bind
+        source: ${DEPLOYMENT_ERP_EDGE_SCRIPTS_DIR:?pinned operations scripts directory required}
+        target: /opt/sabalan-edge
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEPLOYMENT_ERP_EDGE_STATE_DIR:?owned edge state directory required}/configuration
+        target: /run/sabalan-erp-edge
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEPLOYMENT_ERP_EDGE_STATE_DIR:?owned edge state directory required}/publications
+        target: /run/sabalan-erp-publications
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEPLOYMENT_ERP_EDGE_STATE_DIR:?owned edge state directory required}/journals
+        target: /app/erp-edge-journals
+        bind:
+          create_host_path: false
+    networks:
+      - app_network

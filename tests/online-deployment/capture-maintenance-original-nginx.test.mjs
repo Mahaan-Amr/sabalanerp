@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -60,7 +61,9 @@ test('capture maintenance refuses drain if either public origin is not 503', () 
   assert.match(output, /RESULT:1:MARKER:1/);
 });
 
-test('unproven capture maintenance keeps the marker and refuses recovery reopening', () => {
+test('unproven capture maintenance keeps the marker and refuses recovery reopening', t => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'sabalan-capture-recovery-'));
+  t.after(() => fs.rmSync(repository, { recursive: true, force: true }));
   const recoveryStart = source.indexOf('recover_failure() {');
   const recoveryEnd = source.indexOf('  if [ "${ROLLBACK_ALREADY_ATTEMPTED}" -eq 1 ]; then', recoveryStart);
   assert(recoveryStart >= 0 && recoveryEnd > recoveryStart);
@@ -79,7 +82,7 @@ test('unproven capture maintenance keeps the marker and refuses recovery reopeni
     'recover_failure 71',
     'echo UNSAFE_REOPEN',
   ].join('\n');
-  const result = spawnSync(shell, ['-c', script], { encoding: 'utf8' });
+  const result = spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd: repository, env: { ...process.env, REPO_ROOT: '.' } });
   assert.ifError(result.error);
   assert.equal(result.status, 71, result.stderr);
   assert.match(result.stdout, /CONTROL:maintenance-on/);

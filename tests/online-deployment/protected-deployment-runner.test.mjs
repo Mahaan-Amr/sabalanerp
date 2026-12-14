@@ -309,7 +309,7 @@ test('completed publication reports retirement and forecast failures without ent
     const script = `
 set -eu
 DEPLOYMENT_ID=test DEPLOYMENT_MODE=release CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK=0
-ERP_EDGE_FALLBACK=0
+ERP_EDGE_FALLBACK=0 ERP_EDGE_ADOPTION_STARTED=0
 OPERATIONS_ROOT=/operations REPO_ROOT=/repository ENV_FILE=/private/env
 DEPLOYMENT_APPLICATION_TOPOLOGY=${topology} COMPOSE_FILE=${composeFile}
 trap 'echo recovery >&2' EXIT

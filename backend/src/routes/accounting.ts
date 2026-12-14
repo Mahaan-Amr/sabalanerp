@@ -120,7 +120,7 @@ import { parseSepidarInvoices, presentSepidarInvoices, readSepidarLoadingTotal,
   sepidarInvoiceFields, sepidarInvoiceTotalsMatch } from '../services/sepidarDispatchInvoices';
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from '../services/partnerSales/accounting/capabilities';
 import { DispatchDeliveryRecoveryError, manageAccountingDeliveryCode } from '../services/dispatchDeliveryRecovery';
-import { parseDriverDistributionCursor, readDriverDistribution } from '../services/driverDistribution';
+import { parseDriverDistributionCursor, parseDriverDistributionFilters, readDriverDistribution } from '../services/driverDistribution';
 import accountingLedgerRouter from './accountingLedger';
 import accountingPeriodEndRouter from './accountingPeriodEnd';
 import accountingSupplyChainRouter from './accountingSupplyChain';
@@ -768,12 +768,18 @@ router.get('/dispatch-financial-followups', accountingDispatchView, async (req: 
 router.get('/driver-distribution', accountingDispatchView, async (req: AuthRequest, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store');
   const before = parseDriverDistributionCursor(req.query.before);
-  if (req.query.before !== undefined && !before) return res.sendStatus(400);
+  const filters = parseDriverDistributionFilters(req.query);
+  if ((req.query.before !== undefined && !before) || !filters) return res.sendStatus(400);
+  const request = new AbortController();
+  const onClose = () => request.abort();
+  res.once('close', onClose);
   try {
     const data = await readDriverDistribution(prisma, { actorId: req.user!.id, before: before ?? undefined,
-      correlationId: randomUUID() });
-    return res.json({ data });
-  } catch (error) { return dispatchError(res, error); }
+      correlationId: randomUUID(), signal: request.signal, ...filters });
+    if (!request.signal.aborted) return res.json({ data });
+  } catch (error) {
+    if (!request.signal.aborted) return dispatchError(res, error);
+  } finally { res.off('close', onClose); }
 });
 
 for (const action of ['detail', 'resend', 'correct-phone'] as const) {

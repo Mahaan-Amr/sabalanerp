@@ -113,6 +113,7 @@ import {
   FormalAssessmentKind,
   normalizeFormalAssessmentPlanCommand,
   projectFormalAssessmentEvidenceGate,
+  reviseGuidedInterviewAnswer,
 } from '../services/hrFormalAssessmentPolicy';
 import { DEFAULT_INTERVIEW_CRITERIA, normalizeInterviewCriteriaPublication } from '../services/hrInterviewCriteriaPolicy';
 import { ensureInitialInterviewCriteriaSet } from '../services/hrInitialInterviewCriteriaSet';
@@ -3616,6 +3617,10 @@ router.post('/applications/:id/decisions/:kind', asyncHandler(async (req: AuthRe
   if (!['POSITIVE', 'NEGATIVE'].includes(outcome)) throw new Error('نتیجه تصمیم باید مثبت یا منفی باشد.');
   let explanation = String(req.body.explanation || '').trim();
   let guidedInterview = req.body.guidedInterview;
+  const answerRevision = kind === 'HR_INTERVIEW' ? req.body.answerRevision : undefined;
+  if (answerRevision !== undefined && (!answerRevision || !Number.isInteger(answerRevision.expectedVersion) || answerRevision.expectedVersion < 1)) {
+    throw new Error('نسخه مصاحبه برای اصلاح پاسخ معتبر نیست.');
+  }
   const previous = await prisma.hrApplicationDecision.findFirst({ where: { applicationId: req.params.id, kind: kind as any }, orderBy: { version: 'desc' } });
   if ((kind !== 'COMPANY_APPROVAL' || outcome === 'NEGATIVE') && !explanation) throw new Error('توضیح تصمیم الزامی است.');
   if (previous && !String(req.body.changeReason || '').trim()) throw new Error('دلیل تغییر تصمیم قبلی الزامی است.');
@@ -3638,6 +3643,15 @@ router.post('/applications/:id/decisions/:kind', asyncHandler(async (req: AuthRe
     const latestPrior = latestDecisionsByKind(prior);
     if (latestPrior.get('HR_INTERVIEW')?.outcome !== 'POSITIVE' || latestPrior.get('HR_PRELIMINARY_APPROVAL')?.outcome !== 'POSITIVE') throw new Error('مصاحبه اولیه و تأیید اولیه HR باید مثبت باشند.');
   }
+  const decisionAuditPayload = (decision: { id: string; version: number }, decisionOutcome: string, interviewEvidence: unknown) => ({
+    decisionId: decision.id,
+    kind,
+    outcome: decisionOutcome,
+    version: decision.version,
+    guidedInterview: kind === 'HR_INTERVIEW' ? interviewEvidence : null,
+    selfApproval: sourceDecision?.decidedBy === actorId(req),
+    ...(answerRevision ? { correctedCriterionId: answerRevision.criterionId } : {}),
+  });
   const row = await prisma.$transaction(async (tx) => {
     const transactionPrevious = await tx.hrApplicationDecision.findFirst({
       where: { applicationId: req.params.id, kind: kind as any },
@@ -3646,15 +3660,32 @@ router.post('/applications/:id/decisions/:kind', asyncHandler(async (req: AuthRe
     let transactionOutcome = outcome;
     let transactionExplanation = explanation;
     let transactionGuidedInterview = guidedInterview;
+    let interviewCriteriaVersion: number | null = null;
     let transactionInterviewDraft: Awaited<ReturnType<typeof tx.hrInitialInterviewDraft.findUnique>> = null;
     if (kind === 'HR_INTERVIEW') {
       transactionInterviewDraft = await tx.hrInitialInterviewDraft.findUnique({ where: { applicationId: req.params.id } });
-      if (!transactionInterviewDraft) throw new Error('پیش‌نویس مصاحبه برای تکمیل پیدا نشد.');
-      transactionGuidedInterview = transactionInterviewDraft.dataJson;
-      assertGuidedHrInterviewEvidence(transactionGuidedInterview, transactionInterviewDraft.criteriaTemplateVersion);
-      if ((transactionGuidedInterview as any)?.schemaVersion === 2) {
-        transactionOutcome = String((transactionGuidedInterview as any)?.state?.decision || '');
-        transactionExplanation = String((transactionGuidedInterview as any)?.state?.decisionReason || '').trim();
+      if (answerRevision) {
+        if (!transactionPrevious || transactionPrevious.version !== answerRevision.expectedVersion || transactionInterviewDraft) {
+          throw Object.assign(new Error('گزارش مصاحبه تغییر کرده یا پیش‌نویس دیگری باز است. صفحه را تازه‌سازی کنید.'), {
+            statusCode: 409, isOperational: true,
+          });
+        }
+        interviewCriteriaVersion = transactionPrevious.criteriaTemplateVersion;
+        if (interviewCriteriaVersion === null) throw new Error('نسخه معیارهای مصاحبه پیدا نشد.');
+        transactionGuidedInterview = reviseGuidedInterviewAnswer(
+          transactionPrevious.evidenceJson, answerRevision.criterionId, answerRevision.answer, interviewCriteriaVersion,
+        );
+        transactionOutcome = transactionPrevious.outcome;
+        transactionExplanation = transactionPrevious.explanation || '';
+      } else {
+        if (!transactionInterviewDraft) throw new Error('پیش‌نویس مصاحبه برای تکمیل پیدا نشد.');
+        interviewCriteriaVersion = transactionInterviewDraft.criteriaTemplateVersion;
+        transactionGuidedInterview = transactionInterviewDraft.dataJson;
+        assertGuidedHrInterviewEvidence(transactionGuidedInterview, interviewCriteriaVersion);
+        if ((transactionGuidedInterview as any)?.schemaVersion === 2) {
+          transactionOutcome = String((transactionGuidedInterview as any)?.state?.decision || '');
+          transactionExplanation = String((transactionGuidedInterview as any)?.state?.decisionReason || '').trim();
+        }
       }
     }
     if ((kind !== 'COMPANY_APPROVAL' || transactionOutcome === 'NEGATIVE') && !transactionExplanation) throw new Error('توضیح تصمیم الزامی است.');
@@ -3678,10 +3709,10 @@ router.post('/applications/:id/decisions/:kind', asyncHandler(async (req: AuthRe
       outcome: transactionOutcome as any,
       explanation: transactionExplanation || null,
       evidenceJson: kind === 'HR_INTERVIEW' ? transactionGuidedInterview as Prisma.InputJsonValue : Prisma.JsonNull,
-      criteriaTemplateVersion: kind === 'HR_INTERVIEW' ? transactionInterviewDraft!.criteriaTemplateVersion : null,
+      criteriaTemplateVersion: interviewCriteriaVersion,
       changeReason: transactionPrevious ? String(req.body.changeReason).trim() : null,
       version: (transactionPrevious?.version || 0) + 1,
-      decidedBy: actorId(req)
+      decidedBy: answerRevision ? transactionPrevious!.decidedBy : actorId(req)
     }});
     if (kind === 'HR_PRELIMINARY_APPROVAL' && transactionOutcome === 'NEGATIVE') {
       await tx.hrJobApplication.update({ where: { id: req.params.id }, data: { disposition: 'INITIAL_REJECTED', dispositionReason: transactionExplanation, dispositionBy: actorId(req), dispositionAt: new Date(), preIdentityManagementApprovedBy: null, preIdentityManagementApprovedAt: null, preIdentityManagementApprovalNote: null, preIdentityReleasedBy: null, preIdentityReleasedAt: null } });
@@ -3705,9 +3736,9 @@ router.post('/applications/:id/decisions/:kind', asyncHandler(async (req: AuthRe
         preIdentityReleasedBy: actorId(req), preIdentityReleasedAt: approvedAt,
       } });
     }
-    if (kind === 'HR_INTERVIEW') {
+    if (transactionInterviewDraft) {
       const deleted = await tx.hrInitialInterviewDraft.deleteMany({
-        where: { id: transactionInterviewDraft!.id, version: transactionInterviewDraft!.version },
+        where: { id: transactionInterviewDraft.id, version: transactionInterviewDraft.version },
       });
       if (deleted.count !== 1) throw Object.assign(new Error('پیش‌نویس هنگام تکمیل تغییر کرده است. اطلاعات حفظ شده است؛ دوباره تلاش کنید.'), { statusCode: 409 });
     }
@@ -3721,14 +3752,23 @@ router.post('/applications/:id/decisions/:kind', asyncHandler(async (req: AuthRe
         data: { status: 'COMPLETE', completedAt: new Date(), completedByUserId: actorId(req) },
       });
     }
+    if (answerRevision) {
+      await auditWithDatabase(tx, req.params.id, 'HIRING_DECISION_RECORDED', req,
+        decisionAuditPayload(created, transactionOutcome, transactionGuidedInterview));
+    }
     outcome = transactionOutcome;
     explanation = transactionExplanation;
     guidedInterview = transactionGuidedInterview;
     return created;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch((error) => {
+    if (answerRevision && ['P2002', 'P2034'].includes((error as { code?: string })?.code || '')) {
+      throw Object.assign(new Error('گزارش مصاحبه هم‌زمان تغییر کرد. صفحه را تازه‌سازی کنید.'), {
+        statusCode: 409, isOperational: true,
+      });
+    }
     throw kind === 'HR_INTERVIEW' ? initialInterviewCompletionTransactionError(error) : error;
   });
-  await audit(req.params.id, 'HIRING_DECISION_RECORDED', req, { decisionId: row.id, kind, outcome, version: row.version, guidedInterview: kind === 'HR_INTERVIEW' ? guidedInterview : null, selfApproval: sourceDecision?.decidedBy === actorId(req) });
+  if (!answerRevision) await audit(req.params.id, 'HIRING_DECISION_RECORDED', req, decisionAuditPayload(row, outcome, guidedInterview));
   res.status(201).json({ success: true, data: row });
 }));
 

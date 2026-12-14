@@ -508,7 +508,13 @@ async function run() {
         assert.match(Buffer.from(reprinted).toString(), /باطل‌شده/);
         assert.match(Buffer.from(reprinted).toString(), /نشانی ذخیره‌شدهٔ قرارداد/);
         assert.doesNotMatch(Buffer.from(reprinted).toString(), /نرخ - ریال|مبلغ کل - ریال/);
-        assert.equal(await reprintReader.reprintWaybill({ ...oldArtifact, templateVersion: 'dispatch-test-contract-table-v2' }), undefined);
+        const latestTemplateReprint = await reprintReader.reprintWaybill(
+          { ...oldArtifact, templateVersion: 'dispatch-test-contract-table-v2' }, async input => {
+            const bytes = Buffer.from(renderDispatchDocumentHtml(input));
+            return { bytes, metadata: { documentId: input.documentId, kind: input.kind, mimeType: 'application/pdf',
+              size: bytes.length, sha256: bytesHash(bytes), templateVersion: input.templateVersion, generatorVersion: 'chromium-pdf-v1' } };
+          });
+        assert.match(Buffer.from(latestTemplateReprint!).toString(), /تأیید خریدار<\/strong> ثبت نشده/);
         const financialCount = await tx.accountingFinancialRecord.count();
         const command = { id: randomUUID(), fingerprint: 'test-command' };
         const issuedParts = await tx.accountingDispatchCandidate.findMany({

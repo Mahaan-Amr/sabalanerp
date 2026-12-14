@@ -1,6 +1,7 @@
 import { createDispatchProductRows } from '../../utils/printTemplate';
 import { partnerPhysicalPrintDetails } from '../../utils/partnerProductPrint';
 import { readDispatchContractPrintSources } from './contractPrintSource';
+import { readBuyerDeliveryPrintStatus } from './buyerDeliveryPrintStatus';
 import type { PublishedDispatchArtifact, WaybillPrintData } from './contracts';
 import { renderDispatchDocumentPdf } from '../../documents/dispatch/dispatchDocumentPdf';
 import { dispatchRecoveryIntegrityHash } from '../dispatchDocumentAuditRecovery';
@@ -197,8 +198,9 @@ export class PrismaDispatchDocumentSourceReader implements DispatchDocumentSourc
   }
 
   async reprintWaybill(artifact: PublishedDispatchArtifact, render = renderDispatchDocumentPdf): Promise<Uint8Array | undefined> {
-    if (artifact.kind !== 'WAYBILL' || artifact.templateVersion.endsWith('-contract-table-v2')) return;
+    if (artifact.kind !== 'WAYBILL') return;
     const input = await this.prisma.$transaction(async tx => {
+      const buyerDelivery = await readBuyerDeliveryPrintStatus(tx, [artifact.waybillId]);
       const stored = await tx.dispatchDocumentArtifact.findUnique({
         where: { id: artifact.id },
         include: { waybill: { include: { candidate: { select: { allocationRevisionId: true } } } } },
@@ -221,9 +223,9 @@ export class PrismaDispatchDocumentSourceReader implements DispatchDocumentSourc
           source.allocationRevisionId !== waybill.candidate.allocationRevisionId) {
         throw new DispatchDocumentConflictError('Waybill reprint allocation failed verification.');
       }
-      return { ...source.waybill, voided: waybill.status === 'VOIDED' };
+      return { ...source.waybill, voided: waybill.status === 'VOIDED', buyerDelivery };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-    return (await render(input)).bytes;
+    return input ? (await render(input)).bytes : undefined;
   }
 }
 

@@ -1,5 +1,5 @@
 'use client';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPage, ErpPressable, ErpSection, ErpSegmentedControl, ErpSelect } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPage, ErpPressable, ErpSection, ErpSegmentedControl, ErpSearchableSelect } from '@/components/erp';
 import { useState, useEffect } from 'react';
 import {
   FaUserPlus,
@@ -237,7 +237,7 @@ export default function CreateUserPage() {
     }
   };
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value, type } = e.target;
     setFormData(prev => ({
       ...prev,
@@ -418,8 +418,8 @@ export default function CreateUserPage() {
 
         <ErpSection title="نقش و دپارتمان">
           <div className="grid gap-4 md:grid-cols-2">
-            <ErpField label="نقش"><ErpSelect name="role" value={formData.role} onChange={handleInputChange}><option value="USER">کاربر</option><option value="MODERATOR">ناظر</option><option value="SALES">فروش</option>{currentUserRole !== 'MANAGER' && <><option value="MANAGER">مدیر</option><option value="ADMIN">مدیر سیستم</option></>}</ErpSelect></ErpField>
-            <ErpField label="دپارتمان"><ErpSelect name="departmentId" value={formData.departmentId} onChange={handleInputChange}><option value="">انتخاب دپارتمان</option>{departments.map((dept) => <option key={dept.id} value={dept.id}>{dept.namePersian}</option>)}</ErpSelect></ErpField>
+            <ErpField label="نقش"><ErpSearchableSelect aria-label="نقش" searchable={false} value={formData.role} onChange={(event) => setFormData((current) => ({ ...current, role: event.target.value }))}><option value="USER">کاربر</option><option value="MODERATOR">ناظر</option><option value="SALES">فروش</option>{currentUserRole !== 'MANAGER' && <><option value="MANAGER">مدیر</option><option value="ADMIN">مدیر سیستم</option></>}</ErpSearchableSelect></ErpField>
+            <ErpField label="دپارتمان"><ErpSearchableSelect aria-label="دپارتمان" value={formData.departmentId} onChange={(event) => setFormData((current) => ({ ...current, departmentId: event.target.value }))}><option value="">انتخاب دپارتمان</option>{departments.map((dept) => <option key={dept.id} value={dept.id}>{dept.namePersian}</option>)}</ErpSearchableSelect></ErpField>
           </div>
           <ErpCheckbox className="mt-4" label="کاربر فعال" checked={formData.isActive} onChange={(event) => setFormData((current) => ({ ...current, isActive: event.target.checked }))} />
         </ErpSection>
@@ -432,7 +432,7 @@ export default function CreateUserPage() {
 
         <ErpSection title="پرسنل مرتبط" description="حساب کاربری هویت ورود است؛ پرونده پرسنلی معنای سازمانی مستقل خود را حفظ می‌کند.">
           <ErpSegmentedControl value={personnelMode} onChange={(value) => setPersonnelMode(value as 'none' | 'existing')} options={[{ value: 'none', label: 'بدون اتصال پرسنلی' }, { value: 'existing', label: 'اتصال به پرسنل موجود' }]} />
-          {personnelMode === 'existing' && <div className="mt-4"><ErpField label="پرسنل موجود" required><ErpSelect value={selectedPersonnelId} onChange={(event) => setSelectedPersonnelId(event.target.value)}><option value="">انتخاب پرسنل</option>{personnel.filter((person) => !person.user || person.id === selectedPersonnelId).map((person) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName} - {person.department?.namePersian || 'بدون بخش'}{person.user ? ' (متصل)' : ''}</option>)}</ErpSelect></ErpField></div>}
+          {personnelMode === 'existing' && <div className="mt-4"><ErpField label="پرسنل موجود" required><ErpSearchableSelect aria-label="پرسنل موجود" value={selectedPersonnelId} onChange={(event) => setSelectedPersonnelId(event.target.value)}><option value="">انتخاب پرسنل</option>{personnel.filter((person) => !person.user || person.id === selectedPersonnelId).map((person) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName} - {person.department?.namePersian || 'بدون بخش'}{person.user ? ' (متصل)' : ''}</option>)}</ErpSearchableSelect></ErpField></div>}
         </ErpSection>
 
         <ErpSection title="بازبینی نهایی">

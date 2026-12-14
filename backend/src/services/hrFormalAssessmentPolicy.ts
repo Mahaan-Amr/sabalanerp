@@ -186,6 +186,45 @@ const assertSchemaTwoGuidedHrInterviewEvidence = (
   }
 };
 
+export function reviseGuidedInterviewAnswer(
+  input: unknown,
+  criterionId: unknown,
+  revisedAnswer: unknown,
+  criteriaTemplateVersion: number,
+) {
+  const evidence = record(input);
+  const state = record(evidence?.state);
+  const answers = record(state?.answers);
+  const answer = record(revisedAnswer);
+  const snapshot = Array.isArray(evidence?.criteriaSnapshot) ? evidence.criteriaSnapshot : [];
+  const criterion = snapshot.map(record).find((item) => item?.isActive === true && item.stableId === criterionId);
+  if (evidence?.schemaVersion !== 2 || !state || !answers || !criterion || !answer || typeof criterionId !== "string"
+    || !Object.prototype.hasOwnProperty.call(answers, criterionId)) {
+    throw interviewEvidenceError("پاسخ ثبت‌شده برای ویرایش پیدا نشد.", "snapshot");
+  }
+  const fields: Record<string, string[]> = {
+    SCORE_1_TO_5: ["score", "note"],
+    TEXT: ["text"],
+    ADDRESS: ["text", "judgment", "note"],
+    YES_NO: ["companionPresent", "judgment", "note"],
+    COMPANION: ["companionPresent", "judgment", "note"],
+    STRENGTHS_WEAKNESSES: ["strengths", "weaknesses"],
+    PERSONALITY_TEST_SUMMARY: ["personalityTestSummary"],
+  };
+  const patch = Object.fromEntries((fields[String(criterion.answerType)] || [])
+    .filter((field) => Object.prototype.hasOwnProperty.call(answer, field))
+    .map((field) => [field, answer[field]]));
+  if (Object.prototype.hasOwnProperty.call(patch, "note") && typeof patch.note !== "string") {
+    throw interviewEvidenceError("یادداشت مصاحبه معتبر نیست.", "criterion", criterionId);
+  }
+  const next = {
+    ...evidence,
+    state: { ...state, answers: { ...answers, [criterionId]: { ...record(answers[criterionId]), ...patch } } },
+  };
+  assertGuidedHrInterviewEvidence(next, criteriaTemplateVersion);
+  return next;
+}
+
 export const assertGuidedHrInterviewEvidence = (input: unknown, expectedCriteriaTemplateVersion?: number) => {
   const evidence = input as Record<string, unknown> | null;
   if (evidence && Object.prototype.hasOwnProperty.call(evidence, "schemaVersion")) {

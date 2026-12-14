@@ -61,11 +61,21 @@ test('the protected plan covers the repository migration delta from the December
     .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
   const applied = new Set([...files.keys()].filter(name => name < '20261209'));
   const { pending, release } = planProtectedCurrentRelease(files, applied);
-  const migration = '20261214090000_performance_erp_release_identity';
-  assert.equal(pending.at(-1), migration);
-  assert.equal(release.at(-1)?.name, migration);
-  assert.deepEqual(release.at(-1)?.tables, ['performance_promotion_evidence']);
-  assert.deepEqual(release.at(-1)?.functions, []);
+  const performance = '20261214090000_performance_erp_release_identity';
+  const historical = '20261214120000_historical_buyer_confirmation';
+  const runtimeRead = '20261214121000_historical_buyer_confirmation_runtime_read';
+  assert.deepEqual(pending.slice(-3), [performance, historical, runtimeRead]);
+  assert.deepEqual(release.slice(-3).map(row => row.tables), [
+    ['performance_promotion_evidence'],
+    ['dispatch_delivery_receipts', 'historical_movement_buyer_confirmations'],
+    ['historical_movement_buyer_confirmations'],
+  ]);
+  assert.ok(release.slice(-3).every(row => row.functions.length === 0));
+  assert.deepEqual(release.at(-1)?.statements, [
+    'GRANT SELECT ON TABLE public.historical_movement_buyer_confirmations TO sabalan_application_runtime;',
+  ]);
+  assert.equal(createHash('sha256').update(release.slice(0, 105).map(row => row.sha256).join('\n')).digest('hex'),
+    '32d7659f03898ca1419623a720400806480a8ce5bd9cde32e307994c8c7f20aa');
   assert.equal(createHash('sha256').update(release.slice(0, 104).map(row => row.sha256).join('\n')).digest('hex'),
     'de7f1bf981e8c7caa2ec041ba1440645c2cf4e60ffb74cd055510e1c7c0c72c1');
 
@@ -181,6 +191,8 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261213108000_crm_first_sale_profile',
     '20261213109000_dispatch_and_team_goal_runtime_permissions',
     '20261214090000_performance_erp_release_identity',
+    '20261214120000_historical_buyer_confirmation',
+    '20261214121000_historical_buyer_confirmation_runtime_read',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
@@ -188,7 +200,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
   assert.deepEqual(release.slice(54).map(row => row.statements.length),
-    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1]);
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1, 2, 1]);
   assert.deepEqual(release[91].tables, [
     'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
   ]);
@@ -355,6 +367,19 @@ test('protected migration receipts verify exact ACLs across the dormant to restr
     [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT'])]), sellerNames, split));
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
     [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT', 'UPDATE'])]), sellerNames, split), /RUNTIME_ACL_DRIFT/);
+  const historicalTable = 'historical_movement_buyer_confirmations';
+  const historical = new Set([...names, '20261214120000_historical_buyer_confirmation']);
+  const historicalRead = new Set([...historical, '20261214121000_historical_buyer_confirmation_runtime_read']);
+  const ungranted = table(historicalTable, []);
+  const readOnly = table(historicalTable, ['SELECT']);
+  const writeGrant = table(historicalTable, ['SELECT', 'INSERT']);
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, ungranted]), historical, legacy));
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, readOnly]), historicalRead, legacy));
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(true, [...stagedTables, ...routines, readOnly]), historicalRead, split));
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, ungranted]), historicalRead, legacy),
+    /RUNTIME_ACL_DRIFT/);
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [...stagedTables, ...routines, writeGrant]), historicalRead, split),
+    /RUNTIME_ACL_DRIFT/);
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [registry, ...fullTables.filter(object => object.name !== registry.name),
     ...fullRoutines]), fullNames, split), /RUNTIME_ACL_DRIFT/);
 });

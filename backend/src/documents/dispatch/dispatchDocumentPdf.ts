@@ -1,6 +1,7 @@
 import {
   printSection, shipmentHeader, shipmentHtml, shipmentItemTable, shipmentParties,
   loadedProductMeasurements, shipmentSignature, shipmentTable, shipmentTerms, shipmentUnitLabel,
+  type BuyerDeliveryPrintStatus,
 } from './dispatchPrintLayout';
 import type { WaybillPrintData } from '../../services/dispatchDocuments/contracts';
 import crypto from 'node:crypto';
@@ -46,6 +47,7 @@ export type DispatchDocumentRenderData = CommonRenderInput & ({
   kind: 'WAYBILL';
   driverName?: string;
   voided?: boolean;
+  buyerDelivery?: BuyerDeliveryPrintStatus;
   print?: WaybillPrintData;
   payload: {
     allocationRevisionId: string;
@@ -301,7 +303,8 @@ function renderShipmentWaybill(input: Extract<DispatchDocumentRenderData, { kind
     ? group(`پرونده ${input.payload.caseNumber} · ${input.payload.deliveryReference}`, input.payload.lines)
     : input.payload.contracts.flatMap(contract => group(`قرارداد ${contract.contractNumber}`, contract.lines, contract.contractId));
   return shipmentHtml(title, shipmentHeader({ title, number: input.waybillNumber, numberLabel: 'شماره بارنامه',
-    loadingNumber: print.loadingNumber, date: formatIssuedAt(input.issuedAt), logo: assets.logoDataUri })
+    loadingNumber: print.loadingNumber, date: formatIssuedAt(input.issuedAt), logo: assets.logoDataUri,
+    buyerDelivery: input.buyerDelivery })
     + (input.voided ? printSection('وضعیت بارنامه', '<p>باطل‌شده</p>') : '')
     + (input.reconstructionLabel === 'LEGACY_RECONSTRUCTED' ? printSection('نسخه بازسازی‌شده', '') : '')
     + shipmentParties(input.customerName, print.contacts, false)

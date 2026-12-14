@@ -2773,6 +2773,20 @@ function PreIdentitySection({
           version={latestInterview.version}
           outcome={latestInterview.outcome}
           explanation={latestInterview.explanation}
+          onReviseAnswer={phase === "INITIAL_HR_REVIEW" && hasAction("RECORD_INITIAL_INTERVIEW")
+            && !application.initialInterviewDraft && !editingInterviewRevision
+            ? async (criterionId, answer, expectedVersion) => {
+              await run(
+                () => hiringAPI.recordDecision(applicationId, "HR_INTERVIEW", {
+                  outcome: latestInterview.outcome,
+                  explanation: latestInterview.explanation,
+                  changeReason: "اصلاح پاسخ ثبت‌شدهٔ مصاحبه",
+                  answerRevision: { criterionId, answer, expectedVersion },
+                }),
+                "اصلاح پاسخ مصاحبه ذخیره شد.",
+                { propagateActionError: true },
+              );
+            } : undefined}
           history={decisions.filter((item: any) => item.kind === "HR_INTERVIEW" && item.version !== latestInterview.version)}
         />
       )}
@@ -2783,7 +2797,7 @@ function PreIdentitySection({
         </ErpCard>
       )}
       {phase === "INITIAL_HR_REVIEW" && latestInterview && hasAction("RECORD_INITIAL_INTERVIEW") && !editingInterviewRevision && (
-        <div className="flex justify-end"><ErpButton label="ثبت نسخه اصلاحی مصاحبه" variant="ghost" onClick={() => setEditingInterviewRevision(true)} /></div>
+        <div className="flex justify-end"><ErpButton label={application.initialInterviewDraft ? "ادامه پیش‌نویس مصاحبه" : "بازبینی کامل مصاحبه"} variant="ghost" onClick={() => setEditingInterviewRevision(true)} /></div>
       )}
       {phase === "INITIAL_HR_REVIEW" && hasAction("RECORD_INITIAL_INTERVIEW") && (!latestInterview || editingInterviewRevision) && (
         <ProductionHrInterview

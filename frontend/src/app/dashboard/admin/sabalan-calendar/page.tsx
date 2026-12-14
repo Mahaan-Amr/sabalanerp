@@ -1,5 +1,5 @@
 'use client';
-import { ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpSelect } from '@/components/erp';
+import { ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpSearchableSelect } from '@/components/erp';
 import { useEffect, useMemo, useState } from 'react';
 import { FaCalendarAlt, FaPlus, FaSave } from 'react-icons/fa';
 import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpLoading, ErpPage, ErpSection } from '@/components/erp';
@@ -106,9 +106,9 @@ export default function SabalanCalendarPage() {
             <PersianCalendarComponent value={form.date} onChange={(date) => setForm((current) => ({ ...current, date }))} placeholder="تاریخ" />
           </ErpField>
           <ErpField label="عنوان" required><ErpInput value={form.title} onChange={(event) => setForm((current) => ({ ...current, title: event.target.value }))} /></ErpField>
-          <ErpField label="نوع رویداد"><ErpSelect value={form.eventType} onChange={(event) => setForm((current) => ({ ...current, eventType: event.target.value }))}>
+          <ErpField label="نوع رویداد"><ErpSearchableSelect aria-label="نوع رویداد" value={form.eventType} onChange={(event) => setForm((current) => ({ ...current, eventType: event.target.value }))}>
               {Object.entries(eventLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </ErpSelect></ErpField>
+            </ErpSearchableSelect></ErpField>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-end">
           <ErpField label="توضیحات"><ErpInput value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} /></ErpField>

@@ -13,7 +13,7 @@ import {
   ErpInlineState,
   ErpSection,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpSkeleton,
   ErpTextarea,
@@ -119,7 +119,7 @@ export default function PersonalLeavePage() {
             <ErpSection>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <ErpSegmentedControl value={view} onChange={setView} options={[{ value: 'MINE', label: 'درخواست‌های من' }, ...(isManager ? [{ value: 'REVIEW' as const, label: 'نیازمند بررسی' }] : [])]} />
-                <ErpSelect aria-label="وضعیت" value={status} onChange={(event) => setStatus(event.target.value)} className="sm:max-w-56"><option value="">همه وضعیت‌ها</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSelect>
+                <ErpSearchableSelect aria-label="وضعیت" value={status} onChange={(event) => setStatus(event.target.value)} className="sm:max-w-56"><option value="">همه وضعیت‌ها</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSearchableSelect>
               </div>
             </ErpSection>
             <ErpSection>
@@ -136,8 +136,8 @@ export default function PersonalLeavePage() {
       <ErpSheet open={Boolean(formMode)} onClose={() => setFormMode('')} title={form.id ? 'ویرایش درخواست مرخصی' : formMode === 'MANAGER' ? 'ثبت مرخصی برای کاربر' : 'درخواست مرخصی'} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="ghost" onClick={() => setFormMode('')} /><ErpButton label={form.id ? 'ذخیره تغییرات' : 'ثبت درخواست'} onClick={() => void save()} disabled={busy} /></div>}>
         <div className="space-y-4" dir="rtl">
           {formMode === 'MANAGER' && <ErpInlineState kind="stale" title="این مرخصی مطابق رفتار فعلی بلافاصله تأیید می‌شود و می‌تواند پوشش شیفت گارد را نیازمند جایگزین کند." />}
-          {formMode === 'MANAGER' && <label><span className={erpFieldLabelClassName}>کاربر</span><ErpSelect value={form.employeeId} onChange={(event) => setForm({ ...form, employeeId: event.target.value })}><option value="">انتخاب کاربر</option>{users.map((user) => <option key={user.id} value={user.id}>{userName(user)}{user.department?.namePersian ? ` · ${user.department.namePersian}` : ''}</option>)}</ErpSelect></label>}
-          <label><span className={erpFieldLabelClassName}>نوع مرخصی</span><ErpSelect value={form.leaveType} onChange={(event) => setForm({ ...form, leaveType: event.target.value })}>{leaveTypes.map((type) => <option key={type}>{type}</option>)}</ErpSelect></label>
+          {formMode === 'MANAGER' && <label><span className={erpFieldLabelClassName}>کاربر</span><ErpSearchableSelect aria-label="کاربر" value={form.employeeId} onChange={(event) => setForm({ ...form, employeeId: event.target.value })}><option value="">انتخاب کاربر</option>{users.map((user) => <option key={user.id} value={user.id}>{userName(user)}{user.department?.namePersian ? ` · ${user.department.namePersian}` : ''}</option>)}</ErpSearchableSelect></label>}
+          <label><span className={erpFieldLabelClassName}>نوع مرخصی</span><ErpSearchableSelect aria-label="نوع مرخصی" value={form.leaveType} onChange={(event) => setForm({ ...form, leaveType: event.target.value })}>{leaveTypes.map((type) => <option key={type}>{type}</option>)}</ErpSearchableSelect></label>
           <div className="grid gap-3 sm:grid-cols-2"><label><span className={erpFieldLabelClassName}>از تاریخ</span><PersianCalendarComponent value={form.startDate} onChange={(startDate) => setForm({ ...form, startDate, endDate: form.endDate || startDate })} disablePastDates /></label><label><span className={erpFieldLabelClassName}>تا تاریخ</span><PersianCalendarComponent value={form.endDate} onChange={(endDate) => setForm({ ...form, endDate })} disablePastDates /></label></div>
           <label><span className={erpFieldLabelClassName}>دلیل</span><ErpTextarea rows={4} value={form.reason} onChange={(event) => setForm({ ...form, reason: event.target.value })} /></label>
           <label><span className={erpFieldLabelClassName}>توضیحات (اختیاری)</span><ErpTextarea rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>

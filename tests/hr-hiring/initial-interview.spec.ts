@@ -173,7 +173,7 @@ test("completion error names and focuses the invalid criterion before retry succ
     });
   });
   await page.goto(`/dashboard/hr/hiring/${applicationId}?phase=INITIAL_HR_REVIEW`);
-  const revisionButton = page.getByRole("button", { name: "ثبت نسخه اصلاحی مصاحبه" });
+  const revisionButton = page.getByRole("button", { name: /ادامه پیش‌نویس مصاحبه|بازبینی کامل مصاحبه/ });
   const completeButton = page.getByRole("button", { name: "ثبت و تکمیل مصاحبه" });
   await expect(revisionButton.or(completeButton)).toBeVisible({ timeout: 30_000 });
   if (await revisionButton.isVisible()) await revisionButton.click();

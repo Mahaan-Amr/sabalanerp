@@ -28,23 +28,22 @@ export function renderLogisticsReportPdf(report: LogisticsReport, detail: boolea
   const contract = detail ? report.rows[0]?.contract : undefined;
   const title = reportTitle(report, detail);
   const filtering = report.filters;
-  const search = [filtering.q, filtering.stone, filtering.product, filtering.contract, filtering.customer, filtering.project,
+  const search = [filtering.q, filtering.stone, filtering.mine, filtering.product, filtering.contract, filtering.customer, filtering.project,
     filtering.status && statusNames[filtering.status], filtering.unit && unit(filtering.unit)].filter(Boolean).join(' · ');
   const range = filtering.from || filtering.to
     ? `<p>بازه سابقه خروج · ${filtering.from ? esc(date(filtering.from)) : 'ابتدا'} تا ${filtering.to ? esc(date(filtering.to)) : 'امروز'}</p>` : '';
   const summary = (items: LogisticsReport['byProduct'], showProducts: boolean) =>
-    table([showProducts ? 'شماره محصول / نوع سنگ' : 'نوع سنگ', 'واحد', 'تعهد', 'ارسال‌شده', 'مانده', 'ارسال مازاد', 'اقلام نیازمند بررسی'],
+    table([showProducts ? 'شماره محصول / نوع سنگ' : 'نوع سنگ', 'معدن', 'واحد', 'تعهد', 'ارسال‌شده', 'مانده', 'ارسال مازاد'],
       items.map(item => [showProducts ? [item.productCode, item.stoneName].filter(Boolean).join(' · ') : item.stoneName,
-        unit(item.unit), number(item.contracted), number(item.shipped), number(item.remaining), number(item.excess), number(String(item.reviewCount))]));
+        item.mineName || item.mineCode || '—', unit(item.unit), number(item.contracted), number(item.shipped), number(item.remaining), number(item.excess)]));
   const period = Boolean(filtering.from || filtering.to);
   const items = table(['قرارداد / مشتری / پروژه', 'شماره محصول / سنگ', 'تعهد', 'ارسال‌شده', 'مانده', 'بارگیری نهایی‌شده، بدون خروج',
     'بدون بارگیری نهایی', 'ارسال مازاد', ...(period ? ['خروج در بازه'] : []), 'وضعیت'],
   report.rows.map(row => [[row.contract.number, row.contract.customer, row.contract.project, row.contract.partner].filter(Boolean).join(' · '),
-    [row.productCode, row.productName].filter(Boolean).join(' · '), amount(row.contracted, row.unit), amount(row.shipped, row.unit),
-    amount(row.remaining, row.unit), amount(row.reserved, row.unit), amount(row.unallocated, row.unit), amount(row.excess, row.unit),
-    ...(period ? [amount(row.periodShipped, row.unit)] : []),
-    [!row.contract.active ? 'سابقه قرارداد بسته' : row.contract.financialPending ? 'در انتظار تأیید مالی' : '',
-      row.health === 'review' ? 'نیازمند بررسی سابقه ارسال' : ''].filter(Boolean).join(' · ')]));
+    [row.productCode, row.productName].filter(Boolean).join(' · '), amount(row.health === 'current' ? row.contracted : null, row.unit), amount(row.health === 'current' ? row.shipped : null, row.unit),
+    amount(row.health === 'current' ? row.remaining : null, row.unit), amount(row.health === 'current' ? row.reserved : null, row.unit), amount(row.health === 'current' ? row.unallocated : null, row.unit), amount(row.health === 'current' ? row.excess : null, row.unit),
+    ...(period ? [amount(row.health === 'current' ? row.periodShipped : null, row.unit)] : []),
+    !row.contract.active ? 'سابقه قرارداد بسته' : row.contract.financialPending ? 'در انتظار تأیید مالی' : '']));
   const history = detail ? table(['محصول', 'تاریخ', 'رویداد', 'مقدار', 'راننده', 'بارگیری', 'بارنامه'],
     report.rows.flatMap(row => (row.movements || []).map(event => [[row.productCode, row.productName].filter(Boolean).join(' · '),
       timestamp(event.date), event.kind, amount(event.quantity, row.unit), event.driver, event.loading, event.waybill]))) : '';
@@ -57,7 +56,7 @@ export function renderLogisticsReportPdf(report: LogisticsReport, detail: boolea
   </style><body><main><header><h1>${esc(title)}</h1><p>زمان تهیه و مبنای مانده جاری · ${esc(timestamp(report.at))}</p>
   ${contract ? `<p>${esc([contract.customer, contract.project, contract.partner].filter(Boolean).join(' · '))}</p>` : ''}
   ${search ? `<p>جست‌وجو و فیلتر · ${esc(search)}</p>` : ''}${range}
-  ${report.reviewCount ? `<p>جمع‌ها بر اساس اقلام قطعی‌اند · ${number(String(report.reviewCount))} قلم نیازمند بررسی سابقه ارسال</p>` : ''}</header>
+  ${report.reviewCount ? `<p>جمع مقادیر تأییدشده</p>` : ''}</header>
   ${detail ? '' : `<h2>خلاصه نوع سنگ</h2>${summary(report.byStone, false)}<h2>خلاصه شماره محصول</h2>${summary(report.byProduct, true)}`}
   <h2>اقلام قرارداد</h2>${items}${detail ? `<h2>سوابق خروج و اصلاحات</h2>${history}` : ''}</main></body></html>`;
 }

@@ -21,7 +21,7 @@ import {
   ErpPressable,
   ErpSection,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpSkeleton,
   ErpWorkspacePage,
@@ -295,12 +295,12 @@ function ScopedNotificationCenterPage({ userId }: { userId: string }) {
                 <span className="sr-only">جست‌وجو</span><FaSearch className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 sds-text-muted" />
                 <ErpInput value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جست‌وجوی عنوان یا متن" className="pr-10" />
               </label>
-              <ErpSelect aria-label="فضای کاری" value={workspace} onChange={(event) => setWorkspace(event.target.value)}>
+              <ErpSearchableSelect aria-label="فضای کاری" value={workspace} onChange={(event) => setWorkspace(event.target.value)}>
                 <option value="">همه فضاهای کاری</option>{metadata.workspaces.map((value) => <option key={value} value={value}>{workspaceLabelFa(value)}</option>)}
-              </ErpSelect>
-              <ErpSelect aria-label="دسته رویداد" value={category} onChange={(event) => setCategory(event.target.value)}>
+              </ErpSearchableSelect>
+              <ErpSearchableSelect aria-label="دسته رویداد" value={category} onChange={(event) => setCategory(event.target.value)}>
                 <option value="">همه دسته‌ها</option>{metadata.categories.map((value) => <option key={value} value={value}>{categoryLabels[value] || 'سایر اعلان‌ها'}</option>)}
-              </ErpSelect>
+              </ErpSearchableSelect>
             </div>
           </div>
         </ErpSection>
@@ -345,7 +345,7 @@ function ScopedNotificationCenterPage({ userId }: { userId: string }) {
                 <div className="space-y-3">
                   <h3 className="font-bold sds-text-primary">ترجیحات تحویل</h3>
                   {optionalCategories.map(([value, label]) => <ErpCheckbox key={value} className="w-full min-w-0 [&>span]:min-w-0 [&>span]:break-words" label={`بی‌صدا کردن ${label}`} checked={preferenceForm.mutedCategories.includes(value)} onChange={() => setPreferenceForm((current) => ({ ...current, mutedCategories: current.mutedCategories.includes(value) ? current.mutedCategories.filter((item) => item !== value) : [...current.mutedCategories, value] }))} />)}
-                  <label className="block"><span className={erpFieldLabelClassName}>اعلان‌های کم‌اولویت</span><ErpSelect value={preferenceForm.lowPriorityDelivery} onChange={(event) => setPreferenceForm({ ...preferenceForm, lowPriorityDelivery: event.target.value as 'IMMEDIATE' | 'DAILY' })}><option value="IMMEDIATE">بلافاصله</option><option value="DAILY">خلاصه روزانه</option></ErpSelect></label>
+                  <label className="block"><span className={erpFieldLabelClassName}>اعلان‌های کم‌اولویت</span><ErpSearchableSelect aria-label="اعلان‌های کم‌اولویت" value={preferenceForm.lowPriorityDelivery} onChange={(event) => setPreferenceForm({ ...preferenceForm, lowPriorityDelivery: event.target.value as 'IMMEDIATE' | 'DAILY' })}><option value="IMMEDIATE">بلافاصله</option><option value="DAILY">خلاصه روزانه</option></ErpSearchableSelect></label>
                   <ErpButton label="ذخیره تغییرات" icon={FaSave} onClick={() => void savePreferences()} disabled={busy === 'preferences'} />
                 </div>
                 <div className="space-y-3">

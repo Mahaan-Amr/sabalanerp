@@ -400,10 +400,19 @@ function capacity(repository, envFile, target, plan, selections = {}) {
   } else command('sh', args, { stdio, env });
 }
 
+async function reconcileQualifiedIngress(repository, sessionFile) {
+  const pending = path.join(repository,'.deploy-state/erp-blue-green/ingress-transition.json');
+  if (fs.lstatSync(pending, {throwIfNoEntry:false})) {
+    const {transitionIngress} = await import('./erp-edge-transition.mjs');
+    assert.equal(await transitionIngress('reconcile',repository,sessionFile),'NONE','QUALIFIED_INGRESS_TRANSITION_UNRESOLVED');
+  }
+}
+
 async function preflight(repository, envFile, commit, postgresId, postgresRef) {
   const { target, runtimeComposeFile } = validateHost(repository, envFile);
-  assert.ok(!fs.lstatSync(activeSessionFile(repository, envFile), { throwIfNoEntry: false }),
-    'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
+  const sessionFile = activeSessionFile(repository, envFile);
+  assert.ok(!fs.lstatSync(sessionFile, { throwIfNoEntry: false }), 'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
+  await reconcileQualifiedIngress(repository, sessionFile);
   const {head} = checkout(repository);
   if (head !== commit) {
     const [{inspectBlueGreenCandidate}, {servingApplicationTopology}] = await Promise.all([
@@ -528,10 +537,7 @@ async function receive([repository, envFile, pin, encoded]) {
     runProtectedUpdate(repository, target, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
     return;
   }
-  if (fs.lstatSync(path.join(state,'erp-blue-green','ingress-transition.json'), {throwIfNoEntry:false})) {
-    const {transitionIngress} = await import('./erp-edge-transition.mjs');
-    assert.equal(await transitionIngress('reconcile',repository,sessionFile),'NONE','QUALIFIED_INGRESS_TRANSITION_UNRESOLVED');
-  }
+  await reconcileQualifiedIngress(repository, sessionFile);
   const online = await eligibleFrontendRelease(repository,value,pin);
   if (online?.alreadyServing) {
     console.log('QUALIFIED_ARCHIVES []');

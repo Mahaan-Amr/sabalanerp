@@ -2,10 +2,12 @@ import { startBackgroundJob } from './backgroundJobLifecycle';
 import { PrismaClient } from '@prisma/client';
 import {
   finalizePromotedRecovery,
+  finishInterruptedProtectedCatalogCleanup,
   resumeInquiryAfterRecovery,
   readRestoreJournal,
   removeRecoveryPackage,
   rollbackInterruptedRecovery,
+  verifyPromotedCatalogRestore,
   withSystemRecoveryDatabaseClient,
 } from './systemRecoveryEngine';
 import { isRestrictedRecoveryRuntime, RECOVERY_FRESHNESS_MS } from './systemRecoveryPolicy';
@@ -55,9 +57,14 @@ const recoverInterruptedRestore = async (prisma: PrismaClient, options: Recovery
   const names = new Set(databases.map((row) => row.datname));
   const promoted = journal.phase === 'DATABASE_PROMOTED' || (names.has(journal.safetyDatabase) && !names.has(journal.stagedDatabase));
   if (promoted) {
-    const replay = await replayPerformanceErasureFromSafetyDatabase(prisma, journal.safetyDatabase);
-    options.onVerifiedErasureReplay?.(replay);
-    await finalizePromotedRecovery(prisma, journal);
+    const certificate = await verifyPromotedCatalogRestore(prisma, journal);
+    if (certificate && !names.has(journal.safetyDatabase)) {
+      await finishInterruptedProtectedCatalogCleanup(prisma, journal, certificate);
+    } else {
+      const replay = await replayPerformanceErasureFromSafetyDatabase(prisma, journal.safetyDatabase);
+      options.onVerifiedErasureReplay?.(replay);
+      await finalizePromotedRecovery(prisma, journal);
+    }
   }
   else await rollbackInterruptedRecovery(journal);
   await resumeInquiryAfterRecovery();

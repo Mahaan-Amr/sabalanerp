@@ -610,10 +610,20 @@ export async function changeOwnedFirstSplitRuntimeGrants(input: {
   return transition;
 }
 
+type RoleCheckpointMode = 'login' | 'dormant';
+
+async function readCheckpointIdentity(client: Client, roles: RoleSplit, mode: RoleCheckpointMode) {
+  const identity = await readIdentity(client, roles, mode === 'login');
+  if (mode === 'dormant' && (roles.runtime !== 'sabalan_application_runtime' || roles.controller !== 'sabalan_allocation_controller'
+    || identity.roles.some(role => role.login))) fail('Dormant checkpoint roles must be the passwordless canonical roles.');
+  return identity;
+}
+
 /** Capture a data-consistent ACL catalog while the caller dumps the exported snapshot. */
-export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, dump: (snapshotId: string) => Promise<void>) {
+export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, dump: (snapshotId: string) => Promise<void>,
+  mode: RoleCheckpointMode = 'login') {
   return withTransaction(databaseUrl, 'READ ONLY', async client => {
-    const identity = await readIdentity(client, roles);
+    const identity = await readCheckpointIdentity(client, roles, mode);
     if (identity.connectionLimit !== -1) fail('The source database has a custom connection limit.');
     const catalog = await readCatalog(client);
     assertRestrictedAccess(catalog, roles);
@@ -627,9 +637,10 @@ export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSp
 const stageName = /^sabalan_(restore|checkpoint_verify)_[a-f0-9]{12}$/;
 
 /** Construct statements only from validated ACL enums and the staged PostgreSQL catalog. */
-export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string) {
+export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string,
+  mode: RoleCheckpointMode = 'login') {
   return withTransaction(databaseUrl, 'READ WRITE', async client => {
-    const identity = await readIdentity(client, roles);
+    const identity = await readCheckpointIdentity(client, roles, mode);
     if (snapshot?.version !== 1 || snapshot.sourceDatabase !== expectedSource
       || snapshot.sourceDatabase === identity.database || snapshot.control !== identity.control
       || !stageName.test(identity.database) || identity.connectionLimit !== 0
@@ -675,9 +686,10 @@ export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSpli
 }
 
 /** Verify the promoted database without modifying roles, ownership or grants. */
-export function verifyPromotedProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string) {
+export function verifyPromotedProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string,
+  mode: RoleCheckpointMode = 'login') {
   return withTransaction(databaseUrl, 'READ ONLY', async client => {
-    const identity = await readIdentity(client, roles);
+    const identity = await readCheckpointIdentity(client, roles, mode);
     if (snapshot?.version !== 1 || snapshot.sourceDatabase !== expectedSource || snapshot.control !== identity.control
       || identity.connectionLimit !== -1 || JSON.stringify(snapshot.roles) !== JSON.stringify(identity.roles)) {
       fail('The promoted role checkpoint identity differs from the archive.');

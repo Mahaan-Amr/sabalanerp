@@ -5,6 +5,7 @@ import { disconnectDatabase, prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
 import { readSecret } from '../services/deploymentCheckpointStorage';
 import { decryptRecoveryArchive, sha256File } from '../services/recoveryCrypto';
+import { configuredInquiryRecoveryMode, recoveryPackageInquiryScope } from '../services/systemRecoveryPolicy';
 import { stageAndPromoteRecovery, validateRecoveryPackage } from '../services/systemRecoveryEngine';
 import { assertProtectedRoleCheckpointBoundary, configuredProtectedDatabaseRoleRecovery } from '../services/protectedDatabaseRoleRecovery';
 import { RECOVERY_COORDINATION_DIR, setRecoveryRuntimeState } from '../services/recoveryRuntime';
@@ -15,7 +16,7 @@ type CheckpointMetadata = {
   checksum: string;
   localVerified: boolean;
   remoteVerified: boolean;
-  rollbackReleaseSet: Record<'backend' | 'frontend' | 'inquiry' | 'nginx' | 'postgres', string> & { clamav?: string };
+  rollbackReleaseSet: Record<'backend' | 'frontend' | 'nginx' | 'postgres', string> & { inquiry?: string; clamav?: string };
 };
 
 const main = async () => {
@@ -39,6 +40,11 @@ const main = async () => {
   await protectedDatabaseRoles?.assertBoundary();
   const validated = await validateRecoveryPackage({ sourcePath: metadata.localPath, passphrase: localKey, prisma,
     protectedDatabaseRoles: protectedDatabaseRoles ?? null });
+  const sourceTopology = recoveryPackageInquiryScope(validated.manifest);
+  if (sourceTopology !== configuredInquiryRecoveryMode()
+    || Boolean(metadata.rollbackReleaseSet.inquiry) !== (sourceTopology === 'legacy-inquiry')) {
+    throw new Error('Rollback release and checkpoint Inquiry topology differ.');
+  }
   const clamavUnit = path.join(RECOVERY_COORDINATION_DIR, `clamav-checkpoint-${metadata.deploymentId}`);
   if (validated.manifest.components.some((item) => item.path.startsWith(`recovery-coordination/clamav-checkpoint-${metadata.deploymentId}/`))) {
     const session = JSON.parse(await fs.promises.readFile(path.join(process.env.DEPLOYMENT_REPORT_DIR || '/app/deployment-reports', 'active-deployment-session.json'), 'utf8'));

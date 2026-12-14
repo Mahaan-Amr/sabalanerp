@@ -1,0 +1,520 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { performanceSourceHash } from '../../scripts/performance-source-identity.mjs';
+import { assertLock, operations, source } from './maintenance-image-selection.mjs';
+import { validateInstalledApplicationGraph, readPinnedContent } from './prebuilt-release-plan.mjs';
+import { productionImageStore } from './production-image-execution-binding.mjs';
+import { validateMaintenanceBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
+
+const roles = ['backend', 'frontend'];
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '../..');
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const digest = /^[a-f0-9]{64}$/;
+const image = /^sha256:[a-f0-9]{64}$/;
+const postgresReference = /^[a-zA-Z0-9_][a-zA-Z0-9_./:-]*@sha256:[a-f0-9]{64}$/;
+const lockStdio = ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 9];
+const archiveFile = (directory, role) => path.join(directory, role + '.tar');
+const fields = (value, names) => assert.deepEqual(Object.keys(value).sort(), [...names].sort());
+
+export async function sendQualifiedArchives(transport) {
+  const requested = await transport.admit();
+  assert.ok(Array.isArray(requested) && requested.every(role => roles.includes(role)));
+  assert.deepEqual(requested, roles.filter(role => requested.includes(role)));
+  for (const role of requested) await transport.send(role);
+}
+
+function command(binary, args, { cwd = root, log = false, ...options } = {}) {
+  const result = spawnSync(binary, args, {
+    cwd, encoding: 'utf8', maxBuffer: 16 * 1024 ** 2,
+    stdio: ['ignore', log ? 'inherit' : 'pipe', 'inherit'], ...options,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, 'Command failed: ' + binary + ' ' + args[0]);
+  return result.stdout;
+}
+
+function manifestFrom(raw, pin) {
+  assert.match(pin, digest);
+  assert.ok(raw.length > 0 && raw.length <= 64 * 1024);
+  assert.equal(sha(raw), pin, 'QUALIFIED_MANIFEST_CHANGED');
+  const value = JSON.parse(raw);
+  fields(value, ['format', 'commit', 'tree', 'sourceHash', 'operations', 'browserId', 'recoveryPostgres', 'postgresRef', 'images']);
+  assert.equal(value.format, 'sabalan-qualified-erp-artifacts/v1');
+  for (const key of ['commit', 'tree']) assert.match(value[key], /^[a-f0-9]{40}$/);
+  assert.match(value.sourceHash, digest);
+  assert.match(value.operations, digest);
+  assert.match(value.browserId, /^erp_[a-f0-9]{32}$/);
+  assert.match(value.recoveryPostgres, image);
+  assert.match(value.postgresRef, postgresReference);
+  fields(value.images, roles);
+  for (const role of roles) {
+    const selected = value.images[role];
+    fields(selected, ['archiveGraph', 'browser', 'uncompressedBytes']);
+    const graph = selected.archiveGraph;
+    fields(graph, ['index', 'platform', 'config', 'rootfsDiffIds', 'archiveSha256', 'archiveBytes']);
+    for (const name of ['index', 'platform', 'config']) assert.match(graph[name], image);
+    assert.match(graph.archiveSha256, digest);
+    assert.ok(Array.isArray(graph.rootfsDiffIds) && graph.rootfsDiffIds.length > 0 && graph.rootfsDiffIds.length <= 128);
+    for (const layer of graph.rootfsDiffIds) assert.match(layer, image);
+    assert.ok(Number.isSafeInteger(graph.archiveBytes) && graph.archiveBytes > 1024 && graph.archiveBytes < 2 * 1024 ** 3);
+    assert.ok(Number.isSafeInteger(selected.uncompressedBytes) && selected.uncompressedBytes > 0 &&
+      selected.uncompressedBytes < 32 * 1024 ** 3);
+    if (role === 'backend') assert.equal(selected.browser, null);
+    else {
+      fields(selected.browser, ['id', 'nativeBuildId', 'manifestSha256']);
+      assert.equal(selected.browser.id, value.browserId);
+      assert.equal(selected.browser.nativeBuildId, value.browserId);
+      assert.match(selected.browser.manifestSha256, digest);
+    }
+  }
+  assert.notEqual(value.images.backend.archiveGraph.config, value.images.frontend.archiveGraph.config);
+  return value;
+}
+
+function checkout(repository) {
+  const identity = source(repository);
+  assert.equal(identity.status, '', 'QUALIFIED_SOURCE_CHECKOUT_DIRTY');
+  assert.equal(identity.inquiryGitlink, null, 'QUALIFIED_ERP_ONLY_SOURCE_REQUIRED');
+  return identity;
+}
+
+function remoteCommand(host, repository, envFile, ...args) {
+  assert.match(host, /^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/);
+  for (const value of [repository, envFile]) assert.match(value, /^\/[a-zA-Z0-9_./-]+$/);
+  for (const value of args) assert.match(value, /^[a-zA-Z0-9_./:@-]+$/);
+  return [
+    '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+    '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
+    host, 'sh ' + repository + '/deploy/scripts/qualified-erp-artifact-host.sh ' + [repository, envFile, ...args].join(' '),
+  ];
+}
+
+async function observeArtifact(file, role, value, index) {
+  const observed = JSON.parse(command('python3', [
+    '-I', path.join(here, 'qualified-erp-archive.py'), 'qualified', file, index, role, value.browserId,
+  ]));
+  const { labels, recoveryPostgres, ...result } = observed;
+  assert.equal(labels['io.sabalan.performance.source-commit'], value.commit);
+  assert.equal(labels['io.sabalan.performance.source-hash'], value.sourceHash);
+  if (role === 'backend') {
+    assert.equal(labels['io.sabalan.release.upload-policy'], 'no-malware-scan');
+    assert.equal(labels['io.sabalan.release.application-topology'], 'erp-only');
+    assert.equal(recoveryPostgres, value.recoveryPostgres);
+  } else assert.equal(labels['io.sabalan.browser.build-id'], value.browserId);
+  return result;
+}
+
+async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile]) {
+  assert.match(ref, /^refs\/(heads|tags)\/[a-zA-Z0-9_./-]+$/);
+  assert.match(builder, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/);
+  assert.match(postgresRef, postgresReference);
+  assert.match(postgresId, image);
+  const identity = checkout(root);
+  const published = command('git', ['ls-remote', '--exit-code', 'origin', ref]).trim();
+  assert.equal(published, identity.head + '\t' + ref, 'QUALIFIED_SOURCE_MUST_BE_PUBLISHED');
+  const value = {
+    format: 'sabalan-qualified-erp-artifacts/v1',
+    commit: identity.head, tree: identity.tree, sourceHash: await performanceSourceHash(),
+    operations: sha(JSON.stringify(operations(root))), browserId: 'erp_' + randomBytes(16).toString('hex'),
+    recoveryPostgres: postgresId, postgresRef, images: {},
+  };
+  command('ssh', remoteCommand(host, repository, envFile, 'preflight', value.commit, postgresId, postgresRef), { log: true });
+  directory = path.resolve(directory);
+  assert.ok(!directory.startsWith(root + path.sep) && directory !== root, 'ARTIFACT_DIRECTORY_MUST_BE_OUTSIDE_SOURCE');
+  assert.ok(!directory.includes(','), 'ARTIFACT_DIRECTORY_MUST_NOT_CONTAIN_COMMAS');
+  fs.mkdirSync(directory, { mode: 0o700 });
+  for (const role of roles) {
+    const raw = path.join(directory, role + '.buildx.tar');
+    const context = spawn('git', ['archive', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+    const contextDone = completion(context);
+    const args = [
+      'buildx', 'build', '--builder', builder, '--platform', 'linux/amd64', '--provenance=false', '--sbom=false',
+      '--file', role + '/Dockerfile', '--output', 'type=oci,dest=' + raw + ',compression=gzip',
+      '--build-arg', 'PERFORMANCE_SOURCE_COMMIT=' + value.commit,
+      '--build-arg', 'PERFORMANCE_SOURCE_HASH=' + value.sourceHash,
+    ];
+    if (role === 'backend') args.push('--build-arg', 'RECOVERY_POSTGRES_IMAGE=' + postgresRef,
+      '--build-arg', 'RECOVERY_POSTGRES_IMAGE_ID=' + postgresId);
+    else args.push('--build-arg', 'SABALAN_BROWSER_BUILD_ID=' + value.browserId, '--build-arg', 'NEXT_PUBLIC_API_URL=/api');
+    const build = spawn('docker', [...args, '-'], { cwd: root, stdio: ['pipe', 'inherit', 'inherit'] });
+    const buildDone = completion(build);
+    context.stdout.pipe(build.stdin);
+    build.stdin.on('error', () => context.kill());
+    await Promise.all([contextDone, buildDone]);
+    const file = archiveFile(directory, role);
+    const index = command('python3', ['-I', path.join(here, 'qualified-erp-archive.py'), 'package',
+      raw, file, role, value.browserId]).trim();
+    value.images[role] = await observeArtifact(file, role, value, index);
+    fs.unlinkSync(raw);
+  }
+  assert.deepEqual(checkout(root), identity, 'QUALIFIED_SOURCE_CHANGED_DURING_BUILD');
+  assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_CHANGED_DURING_BUILD');
+  const raw = Buffer.from(JSON.stringify(value) + '\n');
+  const pin = sha(raw);
+  manifestFrom(raw, pin);
+  writePrivate(path.join(directory, 'release.json'), raw);
+  syncDirectory(directory);
+  console.log(JSON.stringify({ manifest: path.join(directory, 'release.json'), sha256: pin, commit: value.commit }));
+}
+
+function completion(child) {
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (status, signal) => status === 0 ? resolve() : reject(new Error(
+      'Child failed: ' + child.spawnfile + ' ' + (signal ?? status))));
+  });
+}
+
+function writePrivate(file, bytes) {
+  const fd = fs.openSync(file, 'wx', 0o400);
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+function abandonPartial(partial) {
+  const stat = fs.lstatSync(partial, { throwIfNoEntry: false });
+  if (!stat) return;
+  assert.ok(stat.isFile() && stat.nlink === 1 && stat.uid === 0 && (stat.mode & 0o777) === 0o400);
+  fs.unlinkSync(partial);
+}
+
+function installPrivate(file, bytes, pin) {
+  if (fs.existsSync(file)) {
+    readPinnedContent(file, pin, { privatePlan: true });
+    return;
+  }
+  const partial = file + '.partial';
+  abandonPartial(partial);
+  writePrivate(partial, bytes);
+  fs.renameSync(partial, file);
+}
+
+function syncDirectory(directory) {
+  const fd = fs.openSync(directory, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+async function verifyArchiveBytes(file, graph) {
+  const stat = fs.lstatSync(file);
+  assert.equal(fs.realpathSync(file), file);
+  assert.ok(stat.isFile() && stat.nlink === 1 && stat.size === graph.archiveBytes);
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  assert.equal(hash.digest('hex'), graph.archiveSha256, 'QUALIFIED_ARCHIVE_CHANGED');
+}
+
+export async function readQualifiedBundle(directory, pin) {
+  directory = fs.realpathSync(directory);
+  const manifest = path.join(directory, 'release.json');
+  const stat = fs.lstatSync(manifest);
+  assert.ok(stat.isFile() && stat.nlink === 1 && stat.size <= 64 * 1024);
+  const raw = fs.readFileSync(manifest);
+  const value = manifestFrom(raw, pin);
+  for (const role of roles) await verifyArchiveBytes(archiveFile(directory, role), value.images[role].archiveGraph);
+  return { directory, raw };
+}
+
+async function update([input, pin, host, repository, envFile]) {
+  const { directory, raw } = await readQualifiedBundle(input, pin);
+  const ssh = spawn('ssh', remoteCommand(host, repository, envFile, 'receive', pin, raw.toString('base64url')), {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const done = completion(ssh);
+  // Keep the rejection observable while a failed preflight is closing stdout.
+  done.catch(() => {});
+  ssh.stdin.on('error', () => {});
+  const lines = createInterface({ input: ssh.stdout })[Symbol.asyncIterator]();
+  try {
+    await sendQualifiedArchives({
+      admit: async () => {
+        const line = await lines.next();
+        assert.ok(!line.done && line.value.startsWith('QUALIFIED_ARCHIVES '), 'CAPACITY_OR_SOURCE_PREFLIGHT_REFUSED');
+        return JSON.parse(line.value.slice('QUALIFIED_ARCHIVES '.length));
+      },
+      send: async role => {
+        const source = fs.createReadStream(archiveFile(directory, role));
+        for await (const chunk of source) {
+          await new Promise((resolve, reject) => ssh.stdin.write(chunk, error => error ? reject(error) : resolve()));
+        }
+      },
+    });
+    ssh.stdin.end();
+    for await (const line of lines) process.stdout.write(line + '\n');
+    await done;
+  } finally { if (ssh.exitCode === null) ssh.kill(); }
+}
+
+async function receiveArchives(directory, value, requested, stream) {
+  const iterator = stream[Symbol.asyncIterator]();
+  let chunk = Buffer.alloc(0);
+  for (const role of requested) {
+    const graph = value.images[role].archiveGraph;
+    const target = archiveFile(directory, role);
+    const partial = target + '.partial';
+    const fd = fs.openSync(partial, 'wx', 0o400);
+    const hash = createHash('sha256');
+    try {
+      let remaining = graph.archiveBytes;
+      while (remaining > 0) {
+        if (!chunk.length) {
+          const next = await iterator.next();
+          assert.ok(!next.done, 'QUALIFIED_TRANSFER_TRUNCATED');
+          chunk = next.value;
+        }
+        const bytes = chunk.subarray(0, remaining);
+        fs.writeFileSync(fd, bytes);
+        hash.update(bytes);
+        remaining -= bytes.length;
+        chunk = chunk.subarray(bytes.length);
+      }
+      assert.equal(hash.digest('hex'), graph.archiveSha256, 'QUALIFIED_TRANSFER_HASH_MISMATCH');
+      fs.fsyncSync(fd);
+      fs.renameSync(partial, target);
+      syncDirectory(directory);
+    } finally { fs.closeSync(fd); fs.rmSync(partial, { force: true }); }
+  }
+  assert.ok(!chunk.length && (await iterator.next()).done, 'QUALIFIED_TRANSFER_EXCESS_BYTES');
+}
+
+function validateHost(repository, envFile) {
+  assert.equal(process.platform, 'linux');
+  assert.equal(process.getuid(), 0);
+  assert.equal(fs.realpathSync(repository), repository);
+  assert.equal(repository, root);
+  assert.equal(fs.realpathSync(envFile), envFile);
+  assertLock(repository);
+  for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DEPLOYMENT_QA_REHEARSAL_PLAN_FILE',
+    'DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256', 'DEPLOYMENT_ONLINE_BOOTSTRAP_REQUEST_FD',
+    'DEPLOYMENT_ONLINE_BOOTSTRAP_RESPONSE_FD', 'DEPLOYMENT_CLAMAV_TARGET_IMAGE']) {
+    assert.ok(!process.env[key], 'QUALIFIED_HOST_ENVIRONMENT_MIXED');
+  }
+  assert.equal(process.env.DEPLOYMENT_MODE ?? 'release', 'release');
+  const project = JSON.parse(command('docker', ['compose', '--env-file', envFile,
+    '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp', 'config', '--format', 'json']));
+  assert.equal(project.name, 'sabalanerp');
+  assert.ok(project.services.backend && project.services.frontend && !project.services.inquiry && !project.services.clamav);
+}
+
+function inspect(imageId) {
+  const result = spawnSync('docker', ['image', 'inspect', imageId], { cwd: root, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  if (result.status !== 0) {
+    assert.match(result.stderr, /No such image|No such object/i, 'NATIVE_IMAGE_INSPECTION_FAILED');
+    return null;
+  }
+  const rows = JSON.parse(result.stdout);
+  assert.equal(rows.length, 1);
+  return rows[0];
+}
+
+function verifyPostgres(envFile, postgresId, postgresRef) {
+  assert.match(postgresId, image);
+  assert.match(postgresRef, postgresReference);
+  const args = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
+  const [container] = JSON.parse(command('docker', ['inspect', command('docker', [...args, 'ps', '-q', 'postgres']).trim()]));
+  assert.equal(container.Config.Labels['com.docker.compose.project'], 'sabalanerp');
+  assert.equal(container.Config.Labels['com.docker.compose.service'], 'postgres');
+  assert.equal(container.State.Health.Status, 'healthy');
+  assert.equal(container.Image, postgresId, 'QUALIFIED_POSTGRES_IDENTITY_CHANGED');
+  assert.equal(inspect(postgresRef)?.Id, postgresId, 'QUALIFIED_POSTGRES_REFERENCE_CHANGED');
+}
+
+function activeSessionFile(repository, envFile) {
+  const report = /^DEPLOYMENT_REPORT_DIR_HOST=(.+)$/m.exec(fs.readFileSync(envFile, 'utf8'))?.[1].trim();
+  assert.ok(report && !report.includes("'") && !report.includes('"'), 'QUALIFIED_REPORT_PATH_UNAVAILABLE');
+  return path.resolve(repository, report, 'active-deployment-session.json');
+}
+
+function capacity(repository, envFile, plan, selections = {}) {
+  const args = [path.join(here, 'storage-preflight.sh'), envFile, repository, repository, '0', '0', 'docker-compose.prod.yml'];
+  if (selections.backend) args.push(selections.backend.image, selections.frontend.image, '');
+  const env = {
+    ...process.env, COMPOSE_PROJECT_NAME: 'sabalanerp',
+    DEPLOYMENT_APPLICATION_TOPOLOGY: 'erp-only',
+    DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE: selections.backend?.image ?? '',
+    DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE: selections.frontend?.image ?? '',
+    DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE: '',
+    DEPLOYMENT_STORAGE_STAGE: plan ? 'transfer' : '',
+    DEPLOYMENT_STORAGE_TRANSFER_PLAN: plan ? '/proc/self/fd/8' : '',
+  };
+  const stdio = [...lockStdio];
+  stdio[1] = 2;
+  if (plan) {
+    // The small reserve request travels over FD8 without staging any archive
+    // or sidecar on either host. Drain its subprocess before receiving bytes.
+    command('python3', ['-I', '-c', [
+      'import os, sys',
+      'fd = os.memfd_create("sabalan-transfer-reserve")',
+      'os.write(fd, sys.argv[1].encode())',
+      'os.lseek(fd, 0, os.SEEK_SET)',
+      'os.fchmod(fd, 0o400)',
+      'os.dup2(fd, 8, inheritable=True)',
+      'os.execvp("sh", ["sh", *sys.argv[2:]])',
+    ].join('\n'), JSON.stringify(plan), ...args], { stdio, env });
+  } else command('sh', args, { stdio, env });
+}
+
+async function preflight(repository, envFile, commit, postgresId, postgresRef) {
+  validateHost(repository, envFile);
+  assert.ok(!fs.lstatSync(activeSessionFile(repository, envFile), { throwIfNoEntry: false }),
+    'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
+  assert.equal(checkout(repository).head, commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
+  verifyPostgres(envFile, postgresId, postgresRef);
+  capacity(repository, envFile, null);
+}
+
+function reportCandidateStrategy(envFile, targetCommit) {
+  const project = ['compose', '--env-file', envFile, '-f', 'docker-compose.prod.yml', '-p', 'sabalanerp'];
+  const containerId = command('docker', [...project, 'ps', '-q', 'backend']).trim();
+  const [container] = JSON.parse(command('docker', ['inspect', containerId]));
+  const servingCommit = container?.Config?.Env?.find(entry => entry.startsWith('APP_COMMIT='))?.slice(11);
+  const healthy = container?.State?.Health?.Status === 'healthy';
+  const pinned = image.test(container?.Image ?? '') && inspect(container.Image);
+  const classifier = path.join(here, 'erp-blue-green-candidate.mjs');
+  if (!healthy || !/^[a-f0-9]{40}$/.test(servingCommit ?? '') ||
+      pinned?.Config?.Labels?.['io.sabalan.performance.source-commit'] !== servingCommit ||
+      !fs.existsSync(classifier)) return;
+  const result = spawnSync(process.execPath, [classifier, root, servingCommit, targetCommit], { encoding: 'utf8' });
+  if (result.status === 0) process.stderr.write('Candidate strategy: ' + result.stdout.trim() + '\n');
+}
+
+function privateDirectory(directory) {
+  const stat = fs.lstatSync(directory);
+  assert.equal(fs.realpathSync(directory), directory);
+  assert.ok(stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o077), 'QUALIFIED_STAGING_PATH_UNSAFE');
+}
+
+function runProtectedUpdate(repository, args) {
+  fs.closeSync(9);
+  command('sh', [path.join(here, 'deploy.sh'), ...args], {
+    cwd: repository, log: true, env: { ...process.env, DEPLOYMENT_REPO_ROOT: repository, COMPOSE_PROJECT_NAME: 'sabalanerp' },
+  });
+}
+
+export function qualifiedRecoveryDeployment(session, value) {
+  assert.match(session.deploymentId, /^deploy-[A-Za-z0-9_-]{1,160}$/);
+  const { content, format, planSha256 } = validateMaintenanceBinding(session.maintenanceImages);
+  assert.equal(format, 'sabalan-maintenance-image-binding/v2', 'QUALIFIED_RECOVERY_TOPOLOGY_CHANGED');
+  assert.equal(content.target.composeFile, 'docker-compose.prod.yml', 'QUALIFIED_RECOVERY_TARGET_CHANGED');
+  assert.equal(content.uploadPolicy, 'no-malware-scan', 'QUALIFIED_RECOVERY_SCANNER_POLICY_CHANGED');
+  assert.equal(session.targetCommit, value.commit, 'QUALIFIED_RECOVERY_COMMIT_CHANGED');
+  assert.equal(content.applicationCommit, value.commit, 'QUALIFIED_RECOVERY_COMMIT_CHANGED');
+  assert.equal(content.applicationTree, value.tree, 'QUALIFIED_RECOVERY_TREE_CHANGED');
+  assert.equal(content.applicationSourceHash, value.sourceHash, 'QUALIFIED_RECOVERY_SOURCE_CHANGED');
+  assert.equal(session.controlImage, content.images.backend.image, 'QUALIFIED_RECOVERY_CONTROL_IMAGE_CHANGED');
+  for (const role of roles) {
+    assert.deepEqual(content.images[role].archiveGraph, value.images[role].archiveGraph, 'QUALIFIED_RECOVERY_ARCHIVE_CHANGED');
+    assert.deepEqual(content.images[role].browser, value.images[role].browser, 'QUALIFIED_RECOVERY_BROWSER_CHANGED');
+  }
+  return { deploymentId: session.deploymentId, planSha256 };
+}
+
+async function receive([repository, envFile, pin, encoded]) {
+  validateHost(repository, envFile);
+  const raw = Buffer.from(encoded, 'base64url');
+  const value = manifestFrom(raw, pin);
+  const directory = path.join(repository, '.deploy-state', 'qualified-erp-' + pin);
+  const planFile = path.join(directory, 'maintenance-images.json');
+  // The canonical controller owns an interrupted deployment. Leave its
+  // artifacts and original journal untouched and send no new image bytes.
+  const sessionFile = activeSessionFile(repository, envFile);
+  if (fs.lstatSync(sessionFile, { throwIfNoEntry: false })) {
+    privateDirectory(directory);
+    readPinnedContent(path.join(directory, 'release.json'), pin, { privatePlan: true });
+    const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(JSON.parse(readPinnedContent(sessionFile)), value);
+    console.log('QUALIFIED_ARCHIVES []');
+    await receiveArchives(directory, value, [], process.stdin);
+    runProtectedUpdate(repository, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
+    return;
+  }
+  const actual = checkout(repository);
+  assert.equal(actual.head, value.commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
+  assert.equal(actual.tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
+  assert.equal(sha(JSON.stringify(operations(repository))), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
+  assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
+  verifyPostgres(envFile, value.recoveryPostgres, value.postgresRef);
+  reportCandidateStrategy(envFile, value.commit);
+  const store = productionImageStore(JSON.parse(command('docker', ['info', '--format', '{{json .}}'])));
+  const requested = [];
+  const selections = {};
+  const installed = {};
+  for (const role of roles) {
+    const { archiveGraph, browser } = value.images[role];
+    const file = archiveFile(directory, role);
+    const id = store === 'containerd' ? archiveGraph.index : archiveGraph.config;
+    selections[role] = { image: id, archiveFile: file, archiveGraph, browser };
+    if (fs.existsSync(directory)) privateDirectory(directory);
+    if (!fs.existsSync(file)) requested.push(role);
+    else await verifyArchiveBytes(file, archiveGraph);
+    const observed = inspect(id);
+    if (observed) {
+      validateInstalledApplicationGraph(selections[role], observed, store);
+      installed[role] = selections[role];
+    }
+  }
+  const uncompressedBytes = roles.filter(role => !installed[role]).reduce(
+    (total, role) => total + value.images[role].uncompressedBytes, 0,
+  );
+  const installArchiveBytes = roles.filter(role => !installed[role]).reduce(
+    (total, role) => total + value.images[role].archiveGraph.archiveBytes, 0,
+  );
+  const archiveBytes = requested.reduce((total, role) => total + value.images[role].archiveGraph.archiveBytes, 0);
+  capacity(repository, envFile, archiveBytes || uncompressedBytes
+    ? { format: 'sabalan-storage-transfer/v1', directory, archiveBytes: archiveBytes + 65536, uncompressedBytes, installArchiveBytes }
+    : null, selections);
+  if (!fs.existsSync(directory)) fs.mkdirSync(directory, { mode: 0o700 });
+  privateDirectory(directory);
+  // Retry may reclaim only this bundle's exact root-owned incomplete file.
+  for (const role of requested) abandonPartial(archiveFile(directory, role) + '.partial');
+  console.log('QUALIFIED_ARCHIVES ' + JSON.stringify(requested));
+  await receiveArchives(directory, value, requested, process.stdin);
+  for (const role of roles) {
+    const expected = value.images[role];
+    assert.deepEqual(await observeArtifact(selections[role].archiveFile, role, value, expected.archiveGraph.index), expected,
+      'QUALIFIED_IMPORTED_ARCHIVE_CHANGED');
+    if (!installed[role]) {
+      command('docker', ['image', 'load', '--input', selections[role].archiveFile], { stdio: ['ignore', 2, 'inherit'] });
+      validateInstalledApplicationGraph(selections[role], inspect(selections[role].image), store);
+    }
+  }
+  const plan = Buffer.from(JSON.stringify({
+    format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit, applicationTree: value.tree,
+    applicationSourceHash: value.sourceHash, inquirySourceCommit: null, imageStore: store,
+    target: { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null }, operations: operations(repository),
+    uploadPolicy: 'no-malware-scan', images: selections,
+  }) + '\n');
+  const planPin = sha(plan);
+  assert.equal(sha(JSON.stringify(JSON.parse(plan).operations)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
+  const savedManifest = path.join(directory, 'release.json');
+  installPrivate(savedManifest, raw, pin);
+  installPrivate(planFile, plan, planPin);
+  syncDirectory(directory);
+  const selected = command('node', [path.join(here, 'maintenance-image-selection.mjs'),
+    'verify', planFile, planPin, repository, repository, 'docker-compose.prod.yml', 'production'], {
+    stdio: lockStdio, env: { ...process.env, DEPLOYMENT_PREBUILT_ENV_FILE: envFile },
+  });
+  assert.ok(selected.includes("export DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'"));
+  runProtectedUpdate(repository, ['--maintenance-images', envFile, planFile, planPin]);
+}
+
+async function main() {
+  const [mode, ...args] = process.argv.slice(2);
+  if (mode === 'build' && args.length === 8) return build(args);
+  if (mode === 'update' && args.length === 5) return update(args);
+  if (mode === 'receive' && args.length === 4) return receive(args);
+  if (mode === 'preflight' && args.length === 5) return preflight(...args);
+  throw new Error('Usage: qualified-erp-artifacts.mjs build <new-dir> <published-ref> <builder> <postgres-ref@sha256> <postgres-id> <ssh-host> <repo> <env> | update <dir> <manifest-sha256> <ssh-host> <repo> <env>');
+}
+
+if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+}

@@ -69,10 +69,22 @@ esac
 postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"
 set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "$postgres_root" \
   --recovery-root "$recovery_root" --report-root "$report_root"
-for volume in backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads inquiry_data recovery_coordination; do
+for volume in backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads recovery_coordination; do
   source_root="$(docker volume inspect "${project}_$volume" --format '{{.Mountpoint}}')"
   set -- "$@" --source-root "$source_root"
 done
+# Derive checkpoint scope from the serving backend. The first ERP-only
+# candidate still needs the old database for rollback and its final archive.
+serving_backend="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" ps -q backend)"
+serving_topology="$(docker inspect "$serving_backend" | node "$operations_root/deploy/scripts/serving-application-topology.mjs" "$serving_backend")"
+if [ "$serving_topology" = legacy-inquiry ]; then
+  inquiry_root="$(docker volume inspect "${project}_inquiry_data" --format '{{.Mountpoint}}')"
+  if [ "$topology" = erp-only ]; then
+    set -- "$@" --retiring-inquiry-root "$inquiry_root"
+  else
+    set -- "$@" --source-root "$inquiry_root"
+  fi
+fi
 if [ "$storage_stage" = transfer ] || [ "$storage_stage" = forecast ]; then
   case "$(docker info --format '{{.Driver}}')" in
     overlay2) image_root="$docker_root/overlay2"; content_root="$docker_root" ;;

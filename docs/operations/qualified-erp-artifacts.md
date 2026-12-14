@@ -1,0 +1,26 @@
+# Qualified ERP artifacts
+
+Freeze one clean, published application and operations commit through the [developer handoff](developer-release-handoff.md). The external builder and the production checkout must contain that commit. Follow the [protected update contract](protected-maintenance-next-update.md) and complete the owner's product QA choice before running the update.
+
+Use an existing, trusted Linux Buildx builder outside production. It must support the OCI exporter and have access to the Docker base images, Debian and npm dependencies. Install Node.js, Python 3, Git, the Docker CLI with Buildx, and OpenSSH on the operator or builder machine. Use the existing trusted SSH host key and a production SSH identity authorized to run the root-owned protected controller. The production checkout must already have the canonical deployment lock from the serving release.
+
+Record the running PostgreSQL image ID and one immutable repository reference from its native image inspection. The build pins the PostgreSQL recovery payload to that reference and checks both identities against the healthy production PostgreSQL container before it starts. Keep the candidate output directory outside the checkout.
+
+```sh
+npm run deploy:build -- /secure/artifacts/candidate refs/heads/qualified-branch existing-builder \
+  postgres@sha256:<repository-digest> sha256:<runtime-image-id> sabalan-prod \
+  /opt/sabalanerp /opt/sabalanerp/deploy/.env.prod
+```
+
+The builder runs the canonical two-host storage preflight before sending either build to the external Engine. It builds from tracked source and emits exactly one backend and one frontend archive, the archive digests and sizes, the observed compiled ERP browser identity, and a private manifest. Record the manifest SHA printed by the command in the candidate handoff.
+
+```sh
+npm run deploy:update -- /secure/artifacts/candidate <manifest-sha256> sabalan-prod \
+  /opt/sabalanerp /opt/sabalanerp/deploy/.env.prod
+```
+
+The update opens one SSH session, validates the checkout and PostgreSQL identity, and holds the production deployment lock while it checks staging, image-store and checkpoint capacity on both hosts. It streams the missing archives only after capacity passes. The host checks archive bytes, expanded layers, compiled identity and installed immutable image IDs before creating the private maintenance plan. The protected controller holds its own canonical lock and rechecks the plan before acquiring the database lease or entering maintenance.
+
+Keep the manifest and both archives for retries. Repeat the same update command and manifest SHA after a failed transfer or a corrected capacity issue. Delivery reuses the already verified archives and images and refuses any changed manifest, source checkout or bytes. If an operation is interrupted after the controller starts, its original session and journal own recovery. The artifact manifest carries content qualification. Release admission and reopening remain with the protected controller.
+
+Historical three-image plans and session bindings keep their original interpretation. Evidence written for an ERP-only Personnel Performance release names that topology explicitly and has no Inquiry image. Legacy evidence retains its original digest and signed identity. Protected rollback before traffic reopens uses the pre-mutation checkpoint, which predates any ERP-only evidence published by users.

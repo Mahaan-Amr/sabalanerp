@@ -169,6 +169,7 @@ RUN mkdir -p /app/storage/contracts /app/storage/hr-hiring /app/storage/accounti
 ARG PERFORMANCE_SOURCE_COMMIT=unattested
 ARG PERFORMANCE_SOURCE_HASH=unattested
 LABEL io.sabalan.release.upload-policy=no-malware-scan
+LABEL io.sabalan.release.application-topology=erp-only
 LABEL io.sabalan.performance.source-commit=$PERFORMANCE_SOURCE_COMMIT \
   io.sabalan.performance.source-hash=$PERFORMANCE_SOURCE_HASH
 RUN printf '%s\n' "$PERFORMANCE_SOURCE_COMMIT" > /app/.allocation-build-commit \

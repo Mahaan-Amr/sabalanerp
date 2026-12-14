@@ -9,6 +9,7 @@ import { performanceSourceHash } from '../../scripts/performance-source-identity
 import { assertLock, operations, source } from './maintenance-image-selection.mjs';
 import { validateInstalledApplicationGraph, readPinnedContent } from './prebuilt-release-plan.mjs';
 import { productionImageStore } from './production-image-execution-binding.mjs';
+import { validateMaintenanceBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
 
 const roles = ['backend', 'frontend'];
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -327,11 +328,10 @@ function verifyPostgres(envFile, postgresId, postgresRef) {
   assert.equal(inspect(postgresRef)?.Id, postgresId, 'QUALIFIED_POSTGRES_REFERENCE_CHANGED');
 }
 
-function activeSession(repository, envFile) {
+function activeSessionFile(repository, envFile) {
   const report = /^DEPLOYMENT_REPORT_DIR_HOST=(.+)$/m.exec(fs.readFileSync(envFile, 'utf8'))?.[1].trim();
   assert.ok(report && !report.includes("'") && !report.includes('"'), 'QUALIFIED_REPORT_PATH_UNAVAILABLE');
-  const session = path.resolve(repository, report, 'active-deployment-session.json');
-  return fs.existsSync(session);
+  return path.resolve(repository, report, 'active-deployment-session.json');
 }
 
 function capacity(repository, envFile, plan, selections = {}) {
@@ -365,7 +365,8 @@ function capacity(repository, envFile, plan, selections = {}) {
 
 async function preflight(repository, envFile, commit, postgresId, postgresRef) {
   validateHost(repository, envFile);
-  assert.ok(!activeSession(repository, envFile), 'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
+  assert.ok(!fs.lstatSync(activeSessionFile(repository, envFile), { throwIfNoEntry: false }),
+    'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
   assert.equal(checkout(repository).head, commit, 'QUALIFIED_TARGET_CHECKOUT_CHANGED');
   verifyPostgres(envFile, postgresId, postgresRef);
   capacity(repository, envFile, null);
@@ -392,11 +393,29 @@ function privateDirectory(directory) {
   assert.ok(stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o077), 'QUALIFIED_STAGING_PATH_UNSAFE');
 }
 
-function runProtectedUpdate(repository, envFile, plan, pin) {
+function runProtectedUpdate(repository, args) {
   fs.closeSync(9);
-  command('sh', [path.join(here, 'deploy.sh'), '--maintenance-images', envFile, plan, pin], {
+  command('sh', [path.join(here, 'deploy.sh'), ...args], {
     cwd: repository, log: true, env: { ...process.env, DEPLOYMENT_REPO_ROOT: repository, COMPOSE_PROJECT_NAME: 'sabalanerp' },
   });
+}
+
+export function qualifiedRecoveryDeployment(session, value) {
+  assert.match(session.deploymentId, /^deploy-[A-Za-z0-9_-]{1,160}$/);
+  const { content, format, planSha256 } = validateMaintenanceBinding(session.maintenanceImages);
+  assert.equal(format, 'sabalan-maintenance-image-binding/v2', 'QUALIFIED_RECOVERY_TOPOLOGY_CHANGED');
+  assert.equal(content.target.composeFile, 'docker-compose.prod.yml', 'QUALIFIED_RECOVERY_TARGET_CHANGED');
+  assert.equal(content.uploadPolicy, 'no-malware-scan', 'QUALIFIED_RECOVERY_SCANNER_POLICY_CHANGED');
+  assert.equal(session.targetCommit, value.commit, 'QUALIFIED_RECOVERY_COMMIT_CHANGED');
+  assert.equal(content.applicationCommit, value.commit, 'QUALIFIED_RECOVERY_COMMIT_CHANGED');
+  assert.equal(content.applicationTree, value.tree, 'QUALIFIED_RECOVERY_TREE_CHANGED');
+  assert.equal(content.applicationSourceHash, value.sourceHash, 'QUALIFIED_RECOVERY_SOURCE_CHANGED');
+  assert.equal(session.controlImage, content.images.backend.image, 'QUALIFIED_RECOVERY_CONTROL_IMAGE_CHANGED');
+  for (const role of roles) {
+    assert.deepEqual(content.images[role].archiveGraph, value.images[role].archiveGraph, 'QUALIFIED_RECOVERY_ARCHIVE_CHANGED');
+    assert.deepEqual(content.images[role].browser, value.images[role].browser, 'QUALIFIED_RECOVERY_BROWSER_CHANGED');
+  }
+  return { deploymentId: session.deploymentId, planSha256 };
 }
 
 async function receive([repository, envFile, pin, encoded]) {
@@ -407,10 +426,14 @@ async function receive([repository, envFile, pin, encoded]) {
   const planFile = path.join(directory, 'maintenance-images.json');
   // The canonical controller owns an interrupted deployment. Leave its
   // artifacts and original journal untouched and send no new image bytes.
-  if (activeSession(repository, envFile)) {
+  const sessionFile = activeSessionFile(repository, envFile);
+  if (fs.lstatSync(sessionFile, { throwIfNoEntry: false })) {
+    privateDirectory(directory);
+    readPinnedContent(path.join(directory, 'release.json'), pin, { privatePlan: true });
+    const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(JSON.parse(readPinnedContent(sessionFile)), value);
     console.log('QUALIFIED_ARCHIVES []');
     await receiveArchives(directory, value, [], process.stdin);
-    runProtectedUpdate(repository, envFile, planFile, pin);
+    runProtectedUpdate(repository, ['--resume-maintenance-images', envFile, deploymentId, planSha256]);
     return;
   }
   const actual = checkout(repository);
@@ -480,7 +503,7 @@ async function receive([repository, envFile, pin, encoded]) {
     stdio: lockStdio, env: { ...process.env, DEPLOYMENT_PREBUILT_ENV_FILE: envFile },
   });
   assert.ok(selected.includes("export DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'"));
-  runProtectedUpdate(repository, envFile, planFile, planPin);
+  runProtectedUpdate(repository, ['--maintenance-images', envFile, planFile, planPin]);
 }
 
 async function main() {

@@ -90,6 +90,18 @@ unset DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
 unset DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID
 PREBUILT_RELEASE_PLAN=""
 PREBUILT_RELEASE_SHA256=""
+MAINTENANCE_RECOVERY_ID=""
+MAINTENANCE_RECOVERY_PLAN_SHA256=""
+if [ "${1:-}" = "--resume-maintenance-images" ]; then
+  [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --resume-maintenance-images <env> <deployment-id> <plan-sha256>' >&2; exit 1; }
+  MAINTENANCE_IMAGE_SELECTION=1
+  MAINTENANCE_RECOVERY_ID="$3"
+  MAINTENANCE_RECOVERY_PLAN_SHA256="$4"
+  case "${MAINTENANCE_RECOVERY_ID}" in deploy-?*) ;; *) exit 1 ;; esac
+  case "${MAINTENANCE_RECOVERY_PLAN_SHA256}" in ''|*[!0-9a-f]*) exit 1 ;; esac
+  [ "${#MAINTENANCE_RECOVERY_PLAN_SHA256}" -eq 64 ] || exit 1
+  shift
+fi
 if [ "${1:-}" = "--maintenance-images" ]; then
   MAINTENANCE_IMAGE_SELECTION=1
   PREBUILT_RELEASE=1; shift
@@ -2084,6 +2096,10 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
+if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && { [ ! -f "${SESSION_HOST_PATH}" ] || [ "${COMPOSE_FILE}" != docker-compose.prod.yml ]; }; then
+  echo 'The requested production maintenance recovery session is unavailable.' >&2
+  exit 1
+fi
 retire_sepidar_opening_credential || exit 1
 if [ -e "${SYSTEM_RECOVERY_BACKUP_INTENT}" ] || [ -L "${SYSTEM_RECOVERY_BACKUP_INTENT}" ]; then
   echo 'An unresolved System Recovery backup owns the protected boundary. Preserve its intent and journal for controlled recovery.' >&2
@@ -2119,7 +2135,8 @@ fi
 
 if [ -f "${SESSION_HOST_PATH}" ]; then
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'An earlier protected operation owns the deployment session.' >&2; exit 1; }
-  maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}")" || exit 1
+  maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}" \
+    "${MAINTENANCE_RECOVERY_ID}" "${MAINTENANCE_RECOVERY_PLAN_SHA256}")" || exit 1
   eval "${maintenance_resume}"
   preservation_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/preserved-clamav.mjs" resume "${SESSION_HOST_PATH}")" || exit 1
   eval "${preservation_resume}"

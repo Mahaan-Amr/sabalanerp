@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { readQualifiedBundle, sendQualifiedArchives } from '../../deploy/scripts/qualified-erp-artifacts.mjs';
+import { qualifiedRecoveryDeployment, readQualifiedBundle, sendQualifiedArchives } from '../../deploy/scripts/qualified-erp-artifacts.mjs';
+import { maintenanceImageBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
 
 test('a failed two-host preflight sends no archive bytes, and retry uses the same manifest and bytes', async () => {
   const bundle = { backend: 'backend.tar', frontend: 'frontend.tar' };
@@ -51,6 +52,27 @@ test('a pinned external bundle refuses missing and changed archive or manifest f
   await assert.rejects(readQualifiedBundle(directory, pin), /QUALIFIED_ARCHIVE_CHANGED/);
   await fs.writeFile(file('frontend.tar'), archive);
   assert.deepEqual((await readQualifiedBundle(directory, pin)).raw, manifest);
+
+  const value = JSON.parse(manifest);
+  const planPin = 'f'.repeat(64);
+  const plan = {
+    format: 'sabalan-maintenance-image-selection/v2', applicationCommit: value.commit,
+    applicationTree: value.tree, applicationSourceHash: value.sourceHash, inquirySourceCommit: null,
+    imageStore: 'classic', uploadPolicy: 'no-malware-scan', target: { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null },
+    images: Object.fromEntries(Object.entries(value.images).map(([role, { archiveGraph, browser }]) =>
+      [role, { image: archiveGraph.config, archiveGraph, browser }])),
+  };
+  const session = {
+    deploymentId: 'deploy-actual', targetCommit: value.commit, controlImage: plan.images.backend.image,
+    maintenanceImages: maintenanceImageBinding(plan, planPin),
+  };
+  assert.notEqual(pin, planPin);
+  assert.deepEqual(qualifiedRecoveryDeployment(session, value), { deploymentId: session.deploymentId, planSha256: planPin });
+  assert.throws(() => qualifiedRecoveryDeployment(session, { ...value, commit: 'e'.repeat(40) }), /QUALIFIED_RECOVERY_COMMIT_CHANGED/);
+  const changedArchive = structuredClone(value);
+  changedArchive.images.backend.archiveGraph.archiveSha256 = 'f'.repeat(64);
+  assert.throws(() => qualifiedRecoveryDeployment(session, changedArchive), /QUALIFIED_RECOVERY_ARCHIVE_CHANGED/);
+
   await fs.appendFile(file('release.json'), '\n');
   await assert.rejects(readQualifiedBundle(directory, pin), /QUALIFIED_MANIFEST_CHANGED/);
 });

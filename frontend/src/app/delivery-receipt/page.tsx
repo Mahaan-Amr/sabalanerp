@@ -14,7 +14,7 @@ export default function DeliveryReceiptPage() {
   const [pending, setPending] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [failed, setFailed] = useState(false);
-  const valid = /^\d{8}$/.test(code);
+  const valid = /^\d{6}(?:\d{2})?$/.test(code);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

@@ -6,7 +6,7 @@ import api from '@/lib/api';
 
 type Message = {
   id: string;
-  kind: 'DRIVER' | 'BUYER';
+  kind: 'DRIVER' | 'BUYER' | 'DELIVERY_RECEIPT';
   reference: string;
   recipient: string;
   code: string;
@@ -14,6 +14,12 @@ type Message = {
   receivedAt: number;
   expiresAt: number;
 };
+
+const inboxSections = [
+  { kind: 'DELIVERY_RECEIPT', title: 'کد تحویل محموله', referenceLabel: 'شناسه خروج' },
+  { kind: 'DRIVER', title: 'پیامک راننده', referenceLabel: 'بارنامه' },
+  { kind: 'BUYER', title: 'پیامک تأیید فاکتور خریدار', referenceLabel: 'فاکتور فروش' },
+] as const;
 
 const formatTime = new Intl.DateTimeFormat('fa-IR', { timeStyle: 'short', timeZone: 'Asia/Tehran' });
 
@@ -51,16 +57,16 @@ export default function SandboxSmsPage() {
     actions={[{ label: 'به‌روزرسانی', onClick: () => void refresh(), disabled: pending }]}>
     {error && <ErpInlineState kind="error" title={error} />}
     {pending && <ErpLoading />}
-    {!pending && !error && (['DRIVER', 'BUYER'] as const).map(kind => {
+    {!pending && !error && inboxSections.map(({ kind, title, referenceLabel }) => {
       const group = messages.filter(message => message.kind === kind && message.expiresAt > Date.now());
-      return <ErpSection key={kind} title={kind === 'DRIVER' ? 'پیامک راننده' : 'پیامک خریدار'}>
+      return <ErpSection key={kind} title={title}>
         {group.length === 0 ? <ErpEmptyState title="پیامک فعالی در صندوق نیست." /> : (
           <ul className="space-y-3">
             {group.map(message => (
               <li key={message.id}>
                 <ErpCard className="space-y-3 p-4">
                   <ErpSummaryGrid columns={4} items={[
-                    { label: kind === 'DRIVER' ? 'بارنامه' : 'فاکتور فروش', value: <bdi>{message.reference}</bdi> },
+                    { label: referenceLabel, value: <bdi className="[overflow-wrap:anywhere]">{message.reference}</bdi> },
                     { label: 'گیرنده', value: <bdi dir="ltr">{message.recipient}</bdi> },
                     { label: 'کد یک‌بارمصرف', value: <bdi dir="ltr">{message.code}</bdi> },
                     { label: 'زمان دریافت', value: formatTime.format(message.receivedAt) },

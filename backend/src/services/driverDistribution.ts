@@ -1,4 +1,5 @@
 import type { GuardDriverSource, Prisma, PrismaClient } from '@prisma/client';
+import { normalizePersianSearchTokens } from './crmCustomerSearch';
 import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 import { DispatchDocumentAuthorizationError } from './dispatchDocuments/service';
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from './partnerSales/accounting/capabilities';
@@ -10,6 +11,16 @@ import { dispatchDeliveryReceiptsEffectiveAt, isDispatchDeliveryReceiptEligible 
 type ExitKind = 'GUARD_PHYSICAL_EXIT' | 'MANUAL_OUTAGE_EXIT';
 type Cursor = { occurredAt: string; exitId: string; exitKind: ExitKind };
 const pageSize = 50;
+export type DriverDistributionStatus = 'CONFIRMED' | 'UNCONFIRMED' | 'RETURNED';
+
+type DistributionFilters = { q?: string; status?: DriverDistributionStatus };
+
+export function parseDriverDistributionFilters(query: { q?: unknown; status?: unknown }): DistributionFilters | null {
+  const { q, status } = query;
+  if (q !== undefined && (typeof q !== 'string' || q.length > 120)) return null;
+  if (status !== undefined && status !== 'CONFIRMED' && status !== 'UNCONFIRMED' && status !== 'RETURNED') return null;
+  return { q, status };
+}
 
 const record = (value: unknown) =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -85,7 +96,7 @@ function hasValidPickupAuthorization(exit: PhysicalExit) {
 
 }
 
-function projectDeparture(exit: Departure, canRecover: boolean, effectiveAt: Date | null) {
+function projectDeparture(exit: Departure) {
   const revision = exit.allocationRevision;
   const summary = projectAccountingDispatchCandidateSummary(revision.snapshot);
   const admission = record(exit.queueTurn.admissionSnapshot);
@@ -121,9 +132,17 @@ function projectDeparture(exit: Departure, canRecover: boolean, effectiveAt: Dat
     buyerConfirmed: (status === 'CONFIRMED' && Boolean(exit.deliveryReceipt?.historicalConfirmationCutoff)) || (trackedDriver ? status === 'CONFIRMED' :
       exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit)),
     buyerConfirmationSource: exit.deliveryReceipt?.historicalConfirmationCutoff ? 'HISTORICAL_MANAGEMENT' as const : null,
-    receiptId: canRecover && isDispatchDeliveryReceiptEligible(exit.queueTurn.driverSource, exit.occurredAt, effectiveAt) ? exit.deliveryReceipt?.id ?? null : null,
     returned: trackedDriver && status === 'RETURNED',
   };
+}
+
+function matchesDistributionFilters(row: ReturnType<typeof projectDeparture>, tokens: string[], status?: DriverDistributionStatus) {
+  const result = row.returned ? 'RETURNED' : row.buyerConfirmed ? 'CONFIRMED' : 'UNCONFIRMED';
+  if (status && status !== result) return false;
+  if (!tokens.length) return true;
+  const fields = [row.driverName, row.customerName, row.projectName, row.salesInvoiceNumber]
+    .map(value => normalizePersianSearchTokens(value).join(' '));
+  return tokens.every(token => fields.some(value => value.includes(token)));
 }
 
 function beforeCursor<K extends 'occurredAt' | 'actualOccurredAt'>(dateField: K, kind: ExitKind, before: Cursor) {
@@ -140,7 +159,8 @@ export async function readDriverDistribution(database: PrismaClient, input: {
   actorId: string;
   correlationId: string;
   before?: Cursor;
-}) {
+  signal?: AbortSignal;
+} & DistributionFilters) {
   return readPartnerSnapshot(database, async tx => {
     const partnerProfile = await tx.partnerProfile.findUnique({ where: { userId: input.actorId }, select: { id: true } });
     const authority = createAuditedPartnerAuthorization(tx, { actorId: input.actorId, purpose: 'ACCOUNTING', channel: 'LIST' },
@@ -150,18 +170,21 @@ export async function readDriverDistribution(database: PrismaClient, input: {
       OR: [{ sourceKind: 'SALES_CONTRACT', partnerCaseId: null },
         ...(!partnerProfile ? [{ sourceKind: 'PARTNER_CASE' as const, partnerCaseId: { not: null } }] : [])],
     };
-    const departures: Departure[] = [];
+    const tokens = normalizePersianSearchTokens(input.q).map(token =>
+      /^[0-9,٬]+$/.test(token) ? token.replace(/[,٬]/g, '') : token).filter(Boolean);
+    const deliveryReceipt = input.status === 'RETURNED' ? { status: 'RETURNED' as const } : undefined;
+    const departures: { exit: Departure; row: ReturnType<typeof projectDeparture> }[] = [];
     let before = input.before;
-    // Scan the merged stream only as far as the next visible row. Restricted
-    // cases cannot starve the page or become the cursor returned to the caller.
+    // Scan to the next authorized match. The returned cursor belongs to the last displayed row.
     while (departures.length <= pageSize) {
+      input.signal?.throwIfAborted();
       const [physical, manual] = await Promise.all([
         tx.guardPhysicalExit.findMany({
-          where: { allocationRevision, OR: before && beforeCursor('occurredAt', 'GUARD_PHYSICAL_EXIT', before) },
+          where: { allocationRevision, deliveryReceipt, OR: before && beforeCursor('occurredAt', 'GUARD_PHYSICAL_EXIT', before) },
           select: physicalSelect, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: pageSize + 1,
         }),
         tx.manualOutageExit.findMany({
-          where: { status: 'REGISTERED', allocationRevision,
+          where: { status: 'REGISTERED', allocationRevision, deliveryReceipt,
             OR: before && beforeCursor('actualOccurredAt', 'MANUAL_OUTAGE_EXIT', before) },
           select: outageSelect, orderBy: [{ actualOccurredAt: 'desc' }, { id: 'desc' }], take: pageSize + 1,
         }),
@@ -172,12 +195,14 @@ export async function readDriverDistribution(database: PrismaClient, input: {
       ];
       candidates.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime() || descending(a.id, b.id) || descending(a.kind, b.kind));
       for (const exit of candidates.slice(0, pageSize + 1)) {
+        before = { occurredAt: exit.occurredAt.toISOString(), exitKind: exit.kind, exitId: exit.id };
+        const row = projectDeparture(exit);
+        if (!matchesDistributionFilters(row, tokens, input.status)) continue;
         const { partnerCaseId } = exit.allocationRevision;
         if (partnerCaseId && !caseRead.has(partnerCaseId)) {
           caseRead.set(partnerCaseId, (await authority.authorize('ACCOUNTING_READ', { kind: 'CASE', id: partnerCaseId })).ok);
         }
-        if (!partnerCaseId || caseRead.get(partnerCaseId)) departures.push(exit);
-        before = { occurredAt: exit.occurredAt.toISOString(), exitKind: exit.kind, exitId: exit.id };
+        if (!partnerCaseId || caseRead.get(partnerCaseId)) departures.push({ exit, row });
         if (departures.length > pageSize) break;
       }
       if (candidates.length <= pageSize) break;
@@ -193,18 +218,20 @@ export async function readDriverDistribution(database: PrismaClient, input: {
     const manageCodes = !partnerProfile && await readPartnerDispatchAccountingCapability(tx, input.actorId);
     const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx);
     const caseWrite = new Map<string, boolean>();
-    const rows: ReturnType<typeof projectDeparture>[] = [];
-    for (const exit of departures.slice(0, pageSize)) {
+    const rows: (ReturnType<typeof projectDeparture> & { receiptId: string | null })[] = [];
+    for (const { exit, row } of departures.slice(0, pageSize)) {
       const { partnerCaseId } = exit.allocationRevision;
       if (manageCodes && exit.deliveryReceipt && partnerCaseId && !caseWrite.has(partnerCaseId)) {
         caseWrite.set(partnerCaseId, (await authority.authorize('ACCOUNTING_WRITE', { kind: 'CASE', id: partnerCaseId })).ok);
       }
-      rows.push(projectDeparture(exit, manageCodes && (!partnerCaseId || caseWrite.get(partnerCaseId) === true), effectiveAt));
+      const canRecover = manageCodes && (!partnerCaseId || caseWrite.get(partnerCaseId) === true) &&
+        isDispatchDeliveryReceiptEligible(exit.queueTurn.driverSource, exit.occurredAt, effectiveAt);
+      rows.push({ ...row, receiptId: canRecover ? exit.deliveryReceipt?.id ?? null : null });
     }
     const last = rows.at(-1);
     const nextCursor = last && departures.length > pageSize
       ? Buffer.from(JSON.stringify({ occurredAt: last.occurredAt, exitId: last.exitId, exitKind: last.exitKind })).toString('base64url')
       : null;
     return { rows, nextCursor };
-  });
+  }, { signal: input.signal });
 }

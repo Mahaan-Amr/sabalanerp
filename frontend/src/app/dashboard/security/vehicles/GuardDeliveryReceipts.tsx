@@ -139,7 +139,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
           if (stale) onChanged();
         }}
         footer={details && !sent && (
-          <ErpButton label={details.label} disabled={pending || stale || (selected?.action === "verify" && !/^[0-9۰-۹٠-٩]{8}$/.test(code.trim()))}
+          <ErpButton label={details.label} disabled={pending || stale || (selected?.action === "verify" && !/^[0-9۰-۹٠-٩]{6}(?:[0-9۰-۹٠-٩]{2})?$/.test(code.trim()))}
             tone={selected?.action === "verify" || selected?.action === "resend" ? "primary" : "warning"} onClick={submit} />
         )}>
         {selected && details && (

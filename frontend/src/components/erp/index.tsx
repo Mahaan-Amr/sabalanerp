@@ -1225,7 +1225,7 @@ function ErpListRowActions({ actions, mode }: { actions: ErpAction[]; mode: 'ico
   </>;
 }
 
-export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayout = 'default', showFilterLabels = false, sectionNavigation, rowActions, rowActionMode = 'icons', rowClassName, focusedRowKey, preserveFocusedRowPosition, suspendRowActions, emptyState, isLoading, footer, children, mobileLayout = 'cards', density, ...pageProps }: {
+export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayout = 'default', showFilterLabels = false, sectionNavigation, rowActions, rowActionMode = 'icons', rowClassName, focusedRowKey, preserveFocusedRowPosition, suspendRowActions, emptyState, isLoading, footer, children, mobileLayout = 'cards', density, sortHeaderAppearance, ...pageProps }: {
   filters?: ErpFilter[];
   filterLayout?: React.ComponentProps<typeof ErpFilters>['layout'];
   showFilterLabels?: boolean;
@@ -1253,14 +1253,14 @@ export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayo
       {children}
       <ErpListContent rows={rows} rowKey={rowKey} columns={columns} rowActions={rowActions}
         rowActionMode={rowActionMode} suspendRowActions={suspendRowActions} rowClassName={rowClassName} focusedRowKey={focusedRowKey}
-        emptyState={emptyState} isLoading={isLoading} footer={footer} mobileLayout={mobileLayout} density={density} />
+        emptyState={emptyState} isLoading={isLoading} footer={footer} mobileLayout={mobileLayout} density={density} sortHeaderAppearance={sortHeaderAppearance} />
     </ErpPage>
   );
 }
 
 export function ErpListContent<T>({
   rows, rowKey, columns, rowActions, rowActionMode = 'icons', suspendRowActions = false, rowClassName,
-  focusedRowKey, emptyState, isLoading, footer, mobileLayout = 'cards', density = 'default',
+  focusedRowKey, emptyState, isLoading, footer, mobileLayout = 'cards', density = 'default', sortHeaderAppearance,
 }: {
   rows: T[];
   rowKey: (row: T) => string;
@@ -1275,6 +1275,7 @@ export function ErpListContent<T>({
   footer?: React.ReactNode;
   mobileLayout?: 'cards' | 'table';
   density?: 'default' | 'compact';
+  sortHeaderAppearance?: 'plain';
 }) {
   const actionsFor = (row: T) => (rowActions?.(row) ?? []).map(action =>
     suspendRowActions && !action.href ? { ...action, ariaDisabled: true } : action);
@@ -1338,7 +1339,9 @@ export function ErpListContent<T>({
                     const Icon = direction === 'ascending' ? FaSortUp : direction === 'descending' ? FaSortDown : FaSort;
                     return <th key={column.id} scope="col" aria-sort={direction} className={cx('px-3 py-3 text-right text-xs font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]', column.align === 'end' && 'text-left', column.align === 'center' && 'text-center')}>
                       {column.sortValue && label ? <ErpPressable variant="ghost" tone="neutral"
-                        className="inline-flex min-h-11 min-w-11 items-center gap-1.5 px-1 text-start"
+                        className={cx("inline-flex min-h-11 min-w-11 items-center gap-1.5 px-1 text-start",
+                          sortHeaderAppearance === 'plain' && 'sds-record-sort-plain')}
+                        data-sort-active={direction ? 'true' : undefined}
                         aria-label={`مرتب‌سازی ${label} به‌صورت ${direction === 'ascending' ? 'نزولی' : 'صعودی'}`}
                         onClick={() => setSort({ id: column.id, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
                         {column.header}<Icon className="h-3 w-3 shrink-0" aria-hidden="true" />

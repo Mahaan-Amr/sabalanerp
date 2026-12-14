@@ -1606,6 +1606,28 @@
   color: var(--sds-text-primary);
 }
 
+.sds-action.sds-record-sort-plain,
+[data-erp-material="glass"] .sds-action.sds-record-sort-plain {
+  border-color: transparent;
+  border-radius: var(--sds-radius-control);
+  background: transparent;
+  box-shadow: none;
+  color: var(--sds-text-primary);
+}
+
+.sds-action.sds-record-sort-plain:is(:hover, :focus-visible, [data-sort-active="true"]),
+[data-erp-material="glass"] .sds-action.sds-record-sort-plain:is(:hover, :focus-visible, [data-sort-active="true"]) {
+  background: var(--sds-surface-raised);
+}
+
+.sds-record-sort-plain > svg {
+  color: var(--sds-text-secondary);
+}
+
+.sds-record-sort-plain[data-sort-active="true"] > svg {
+  color: var(--sds-text-primary);
+}
+
 .sds-compact-record-table td {
   padding-block: var(--sds-space-2);
   border-block-start: 1px solid var(--sds-border-default);
@@ -1780,7 +1802,7 @@
 [data-erp-material="glass"] .sds-field[aria-invalid=true] { border-color: var(--sds-danger); }
 [data-erp-material="glass"] .sds-field:focus-visible { outline: 2px solid var(--sds-focus-ring); outline-offset: 2px; }
 
-[data-erp-material="glass"] :is(.sds-action, .sds-shortcut-link):not(.sds-glass-action, .sds-field, .sds-workflow-step, [role=switch], [data-workspace-switcher-backdrop], [data-dashboard-dismiss-space]) {
+[data-erp-material="glass"] :is(.sds-action, .sds-shortcut-link):not(.sds-glass-action, .sds-field, .sds-workflow-step, [role=switch], [data-workspace-switcher-backdrop], [data-dashboard-dismiss-space], .sds-record-sort-plain) {
   background-image: var(--sds-glass-action-light);
   box-shadow: inset 0 1px 0 var(--sds-glass-sheen);
 }
@@ -1790,12 +1812,12 @@
   box-shadow: inset 0 1px 0 var(--sds-glass-sheen);
 }
 
-[data-erp-material="glass"] .sds-action-ghost:not(.sds-field, .sds-workflow-step, [role=switch], [data-workspace-switcher-backdrop], [data-dashboard-dismiss-space]) {
+[data-erp-material="glass"] .sds-action-ghost:not(.sds-field, .sds-workflow-step, [role=switch], [data-workspace-switcher-backdrop], [data-dashboard-dismiss-space], .sds-record-sort-plain) {
   background-color: var(--sds-glass-field);
   border-color: var(--sds-glass-rim);
 }
 
-[data-erp-material="glass"] .sds-action:not(.sds-selection-card, .sds-field, .sds-workflow-step, [role=switch], [data-workspace-switcher-backdrop], [data-dashboard-dismiss-space]) {
+[data-erp-material="glass"] .sds-action:not(.sds-selection-card, .sds-field, .sds-workflow-step, [role=switch], [data-workspace-switcher-backdrop], [data-dashboard-dismiss-space], .sds-record-sort-plain) {
   border-radius: 999px;
 }
 

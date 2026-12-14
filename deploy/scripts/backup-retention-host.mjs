@@ -8,6 +8,20 @@ import {fileURLToPath} from 'node:url';
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const bytes=value=>Buffer.from(JSON.stringify(canonical(value)));
 const sha=value=>createHash('sha256').update(value).digest('hex');
+const productionStorageRoot='/srv/sabalanerp-recovery/checkpoints';
+const qaStorageRoot='/srv/sabalanerp-qa-recovery/checkpoints';
+
+export function assertBackupRetentionCapabilities(raw,storageRoot){
+ assert.ok([productionStorageRoot,qaStorageRoot].includes(storageRoot));
+ assert.ok(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=65536);
+ const capabilities=JSON.parse(raw.toString('utf8'));
+ assert.equal(capabilities?.format,'sabalan-backup-retention-capabilities/v1');
+ assert.equal(capabilities.storageRoot,storageRoot);
+ assert.equal(capabilities.retentionProtocol,'sabalan-original-backup-retention-result/v1');
+ assert.deepEqual(capabilities.checkpointFormats,[1,2]);
+ assert.equal(capabilities.protectedCatalogRetention,'sabalan-protected-catalog-retention/v1');
+}
+
 export function readOriginalBackupRetentionSettings(raw){
  assert.ok(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=1024*1024);
  const rows=raw.toString('utf8').split(/\r?\n/);
@@ -20,7 +34,7 @@ export function readOriginalBackupRetentionSettings(raw){
  const key=setting('DEPLOYMENT_BACKUP_OPERATIONS_SSH_KEY_FILE'),transferKey=setting('DEPLOYMENT_BACKUP_SSH_KEY_FILE'),knownHosts=setting('DEPLOYMENT_BACKUP_KNOWN_HOSTS_FILE');
  for(const file of [key,transferKey,knownHosts])assert.ok(path.posix.isAbsolute(file)&&path.posix.normalize(file)===file);
  assert.notEqual(key,transferKey,'BACKUP_OPERATION_AND_TRANSFER_KEYS_MUST_DIFFER');
- return {host,user,key,transferKey,knownHosts,storageRoot:qa?'/srv/sabalanerp-qa-recovery/checkpoints':'/srv/sabalanerp-recovery/checkpoints',setting};
+ return {host,user,key,transferKey,knownHosts,storageRoot:qa?qaStorageRoot:productionStorageRoot,setting};
 }
 function privateFile(file,maximum,mode,forbiddenMode=0o077){
  assert.ok(path.isAbsolute(file)&&fs.realpathSync(file)===file);const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
@@ -30,7 +44,7 @@ function privateFile(file,maximum,mode,forbiddenMode=0o077){
   assert.equal(pin(before),pin(fs.fstatSync(fd,{bigint:true})));assert.equal(pin(named),pin(fs.lstatSync(file,{bigint:true})));return raw;
  }finally{fs.closeSync(fd);}
 }
-export function validateOriginalBackupRetentionResponse(request,raw,settings={storageRoot:'/srv/sabalanerp-recovery/checkpoints'}){
+export function validateOriginalBackupRetentionResponse(request,raw,settings={storageRoot:productionStorageRoot}){
  assert.ok(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=4*1024*1024);const response=JSON.parse(raw.toString('utf8'));
  assert.ok(raw.equals(Buffer.concat([bytes(response),Buffer.from('\n')])),'BACKUP_RETENTION_RESPONSE_NOT_CANONICAL');
  assert.equal(response.format,'sabalan-original-backup-retention-result/v1');assert.equal(response.deploymentId,request.deploymentId);assert.equal(response.requestId,request.requestId);assert.equal(response.requestSha256,sha(bytes(request)));
@@ -47,6 +61,11 @@ function deploymentLock(){
  return String(fd.dev)+':'+String(fd.ino);
 }
 async function main(){
+ if(process.argv[2]==='--verify-capabilities'){
+  assert.equal(process.argv.length,4);
+  assertBackupRetentionCapabilities(fs.readFileSync(0),process.argv[3]);
+  return;
+ }
  assert.equal(process.platform,'linux');assert.equal(process.getuid(),0);assert.equal(process.cwd(),'/opt/sabalanerp');
  const inspect=process.argv[2]==='--inspect';let envFile,deploymentId,stage,receiptFile,protectedIdsFile;
  if(inspect){assert.equal(process.argv.length,4);envFile=process.argv[3];}else{[envFile,deploymentId,stage,receiptFile,protectedIdsFile]=process.argv.slice(2);assert.equal(process.argv.length,7);assert.match(deploymentId,/^[a-zA-Z0-9_-]{8,160}$/);assert.ok(['BEFORE_CHECKPOINT','AFTER_CHECKPOINT'].includes(stage));}
@@ -68,7 +87,15 @@ async function main(){
  if(inspect){deploymentLock();process.stdout.write(JSON.stringify({format:'sabalan-host-backup-retention-prerequisites/v1',inspected:true,sshStarted:false,mutation:false})+'\n');return;}
  const protectedRaw=privateFile(protectedIdsFile,1024*1024,0o400),protectedCheckpointIds=JSON.parse(protectedRaw.toString());assert.ok(Array.isArray(protectedCheckpointIds)&&protectedCheckpointIds.length<=4096&&new Set(protectedCheckpointIds).size===protectedCheckpointIds.length);for(const id of protectedCheckpointIds)assert.match(id,/^[a-zA-Z0-9_-]{1,160}$/);
  const reportRoot=fs.realpathSync(setting('DEPLOYMENT_REPORT_DIR_HOST'));assert.ok(path.isAbsolute(receiptFile)&&path.dirname(receiptFile)===reportRoot&&fs.realpathSync(reportRoot)===reportRoot);const directory=fs.lstatSync(reportRoot);assert.ok(directory.isDirectory()&&directory.uid===0&&(directory.mode&0o022)===0);assert.equal(fs.existsSync(receiptFile),false);
- const lock=deploymentLock(),request={format:'sabalan-restricted-backup-retention-request/v1',deploymentId,requestId:randomBytes(32).toString('hex'),protectedCheckpointIds};
+ const lock=deploymentLock();
+ const capabilities=execFileSync('/usr/bin/ssh',['-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=yes',
+  '-o','ConnectTimeout=15','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-o','UserKnownHostsFile='+knownHosts,
+  '-i',key,user+'@'+host,'compatibility'],{timeout:75_000,maxBuffer:65536,stdio:['ignore','pipe','ignore']});
+ assertBackupRetentionCapabilities(capabilities,settings.storageRoot);
+ assert.equal(deploymentLock(),lock);
+ assert.equal(sha(privateFile(key,65536)),keySha);
+ assert.equal(sha(privateFile(knownHosts,1024*1024,undefined,0o022)),knownSha);
+ const request={format:'sabalan-restricted-backup-retention-request/v1',deploymentId,requestId:randomBytes(32).toString('hex'),protectedCheckpointIds};
  const inherited=Array.from({length:10},()=> 'ignore');inherited[0]='pipe';inherited[1]='pipe';inherited[2]='pipe';inherited[9]=9;
  const child=spawn(process.execPath,[ownerFile,host,user,key,knownHosts],{stdio:inherited});
  const stdout=[];let outputBytes=0,errorBytes=0,failure=null,outEof=false,errEof=false;child.on('error',error=>{failure??=error;});child.stdin.on('error',error=>{failure??=error;});

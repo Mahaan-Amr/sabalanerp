@@ -78,7 +78,8 @@ printf '%s\\n' READY`;
     const current = { ...base, protectedCatalogRetention: 'sabalan-protected-catalog-retention/v1' };
     for (const [topology, storage_stage] of [['legacy-inquiry', 'maintenance'], ['erp-only', 'transfer']]) {
       const preflight = capabilities => spawnSync('/bin/sh', ['-c', body], { encoding: 'utf8', env: {
-        ...process.env, compose_file, backup_storage_root, topology, storage_stage, CAPABILITIES: JSON.stringify(capabilities),
+        ...process.env, operations_root: process.cwd(), compose_file, backup_storage_root, topology, storage_stage,
+        CAPABILITIES: JSON.stringify(capabilities),
       } });
       for (const stale of [base, { ...current, protectedCatalogRetention: true }, { ...current, storageRoot: '/unrelated' }]) {
         const rejected = preflight(stale);

@@ -76,12 +76,7 @@ backup_ssh() {
 }
 if [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; then
   backup_capabilities="$(backup_ssh compatibility)" || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
-  printf '%s\n' "$backup_capabilities" | node -e '
-    const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-    if(r?.format!=="sabalan-backup-retention-capabilities/v1" || r.storageRoot!==process.argv[1]
-      || r.retentionProtocol!=="sabalan-original-backup-retention-result/v1"
-      || r.protectedCatalogRetention!=="sabalan-protected-catalog-retention/v1"
-      || JSON.stringify(r.checkpointFormats)!=="[1,2]")process.exit(1);' "$backup_storage_root" \
+  printf '%s\n' "$backup_capabilities" | node "$operations_root/deploy/scripts/backup-retention-host.mjs" --verify-capabilities "$backup_storage_root" \
     || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
 fi
 if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \

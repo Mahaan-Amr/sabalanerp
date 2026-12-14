@@ -2,6 +2,7 @@
 set -eu
 # Restricted SSH command for the QA operations key.
 case "${SSH_ORIGINAL_COMMAND:-}" in
+  'compatibility') exec /usr/bin/sudo -n /usr/local/sbin/sabalan-qa-backup-preflight compatibility ;;
   'retain') exec /usr/bin/sudo -n /usr/local/sbin/sabalan-qa-backup-retention ;;
   'preflight '*) mode=apply; required_bytes="${SSH_ORIGINAL_COMMAND#preflight }" ;;
   'forecast '*) mode=forecast; required_bytes="${SSH_ORIGINAL_COMMAND#forecast }" ;;

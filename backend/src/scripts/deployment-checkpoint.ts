@@ -20,6 +20,8 @@ import {inspectOriginalHostRemoteRetention} from '../services/deploymentRemoteRe
 import { recoveryApplicationTopology } from '../services/systemRecoveryPolicy';
 import { verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
 import {checkpointMetadataTransport} from '../services/deploymentCheckpointMetadataIdentity';
+import { captureProtectedCatalogSource } from '../services/protectedBridgeMigrations';
+import { maxCatalogCertificateBytes, maxDormantAclBytes, sameCatalogDatabase } from '../services/protectedCatalogPortability';
 
 const required = (name: string) => {
   const value = String(process.env[name] || '').trim();
@@ -95,7 +97,8 @@ const main = async () => {
   const sourceDatabase = databaseIdentities[0];
   if (databaseIdentities.length !== 1 || !sourceDatabase || !/^[1-9][0-9]*$/.test(sourceDatabase.oid)
     || !/^[1-9][0-9]*$/.test(sourceDatabase.systemIdentifier)) throw new Error('DEPLOYMENT_CHECKPOINT_DATABASE_IDENTITY_UNPROVEN');
-  const capacity = estimateCheckpointCapacity({ databaseBytes, protectedFilesBytes });
+  const capacity = estimateCheckpointCapacity({ databaseBytes,
+    protectedFilesBytes: protectedFilesBytes + maxCatalogCertificateBytes + maxDormantAclBytes });
   const auditPath = path.join(RECOVERY_ROOT, 'audit', 'deployment-retention.jsonl');
   const localCapacity = await ensureLocalCapacity({
     root: RECOVERY_ROOT,
@@ -114,6 +117,12 @@ const main = async () => {
     prisma, coordinationDir: RECOVERY_COORDINATION_DIR, id: deploymentId, phase: 'SERVICES_DRAINED',
   });
   await assertRoleCheckpointBoundary();
+  const protectedCatalogSource = process.env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP === 'true'
+    ? undefined : await captureProtectedCatalogSource(prisma, deploymentId);
+  if (protectedCatalogSource && !sameCatalogDatabase(protectedCatalogSource.database, sourceDatabase)) {
+    throw new Error('Protected catalog and checkpoint database identities differ.');
+  }
+  if (protectedCatalogSource) await assertRoleCheckpointBoundary();
   const result = await createRecoveryPackage({
     operationId: deploymentId,
     packageType: 'COMPLETE',
@@ -124,11 +133,13 @@ const main = async () => {
     ],
     prisma,
     protectedDatabaseRoles,
+    protectedCatalogSource,
     allowPendingCrmFollowUpMedia: true,
     onProgress: async (progress) => console.log(JSON.stringify({ event: 'checkpoint-progress', progress })),
   });
-  const localValidation = await validateRecoveryPackage({ sourcePath: result.destination, passphrase: localKey, prisma, verifyRestore: true, protectedDatabaseRoles });
-  if (protectedDatabaseRoles) await assertRoleCheckpointBoundary();
+  const localValidation = await validateRecoveryPackage({ sourcePath: result.destination, expectedChecksum: result.sha256,
+    passphrase: localKey, prisma, verifyRestore: true, protectedDatabaseRoles, protectedCatalogSource });
+  if (protectedDatabaseRoles || protectedCatalogSource) await assertRoleCheckpointBoundary();
   if (!localValidation.compatibility.compatible) throw new Error('DEPLOYMENT_CHECKPOINT_INCOMPATIBLE');
 
   const objectKey = `${releaseId}/${deploymentId}.sabrec`;
@@ -142,7 +153,7 @@ const main = async () => {
     checksum: result.sha256, archivePath: result.destination, manifest: localValidation.manifest,
     localKey, remotePublicKey, remoteRoot,
   }) : retainedArchive;
-  if (protectedDatabaseRoles) await assertRoleCheckpointBoundary();
+  if (protectedDatabaseRoles || protectedCatalogSource) await assertRoleCheckpointBoundary();
 
   // Missing host metadata never blocks the protected local checkpoint, but it
   // cannot qualify this point as an independent retention replacement.

@@ -27,26 +27,70 @@ test('production backup artifact inventory includes the installed forced command
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');
   assert.equal(digest(manifest), result.manifestSha256);
   assert.equal(manifest, plan.files.map(file => digest(fs.readFileSync(path.join(output, file))) + '  ' + file + '\n').join(''));
+  assert.match(fs.readFileSync(path.join(output, 'deploy/scripts/backup-checkpoint-retention.cjs'), 'utf8'),
+    /sabalan-protected-catalog-retention\/v1/);
 });
 
-test('production forced command exposes fixed readiness and forecast commands', { skip: process.platform !== 'linux' }, t => {
+test('isolated and production forced commands expose exact compatibility and forecast commands', { skip: process.platform !== 'linux' }, t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-forced-command-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const client = path.join(directory, 'client.sh');
   const sudo = path.join(directory, 'sudo');
   fs.writeFileSync(sudo, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
-  fs.writeFileSync(client, fs.readFileSync('deploy/scripts/backup-preflight-client.sh', 'utf8').replaceAll('/usr/bin/sudo', sudo));
   const command = original => spawnSync('/bin/sh', [client], {
     encoding: 'utf8', env: { SSH_ORIGINAL_COMMAND: original },
   });
-  const inspect = command('compatibility');
-  assert.equal(inspect.status, 0, inspect.stderr);
-  assert.deepEqual(inspect.stdout.trim().split('\n'), ['-n', '/usr/local/sbin/sabalan-backup-preflight', 'compatibility']);
-  const forecast = command('forecast 0');
-  assert.equal(forecast.status, 0, forecast.stderr);
-  assert.deepEqual(forecast.stdout.trim().split('\n'), ['-n', '/usr/local/sbin/sabalan-backup-preflight', '0', 'forecast']);
-  for (const invalid of ['compatibility ; retain', 'forecast 0;retain', 'retain extra']) {
-    assert.equal(command(invalid).status, 64);
+  for (const prefix of ['', 'qa-']) {
+    const wrapper = `/usr/local/sbin/sabalan-${prefix}backup-preflight`;
+    fs.writeFileSync(client, fs.readFileSync(`deploy/scripts/${prefix}backup-preflight-client.sh`, 'utf8')
+      .replaceAll('\r\n', '\n').replaceAll('/usr/bin/sudo', sudo));
+    const inspect = command('compatibility');
+    assert.equal(inspect.status, 0, inspect.stderr);
+    assert.deepEqual(inspect.stdout.trim().split('\n'), ['-n', wrapper, 'compatibility']);
+    const forecast = command('forecast 0');
+    assert.equal(forecast.status, 0, forecast.stderr);
+    assert.deepEqual(forecast.stdout.trim().split('\n'), ['-n', wrapper, '0', 'forecast']);
+    for (const invalid of ['compatibility ; retain', 'compatibility extra', 'forecast 0;retain', 'retain extra']) {
+      assert.equal(command(invalid).status, 64);
+    }
+  }
+});
+
+test('protected storage preflight rejects an old owner advertising both checkpoint formats', { skip: process.platform !== 'linux' }, () => {
+  const shell = fs.readFileSync('deploy/scripts/storage-preflight.sh', 'utf8').replaceAll('\r\n', '\n');
+  const start = shell.indexOf('\nif [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; then');
+  const end = shell.indexOf('\npostgres_root=', start);
+  assert.ok(start > 0 && end > start);
+  const body = `set -eu
+backup_ssh() {
+  if [ "$1" = compatibility ]; then printf '%s\\n' "$CAPABILITIES"; else
+    printf '%s\\n' '{"ok":true,"project":"sabalanerp-backup","mode":"forecast","requiredBytes":0}'
+  fi
+}
+${shell.slice(start, end)}
+printf '%s\\n' READY`;
+  for (const [compose_file, backup_storage_root] of [
+    ['docker-compose.prod.yml', '/srv/sabalanerp-recovery/checkpoints'],
+    ['docker-compose.rehearsal.yml', '/srv/sabalanerp-qa-recovery/checkpoints'],
+  ]) {
+    const base = { format: 'sabalan-backup-retention-capabilities/v1', storageRoot: backup_storage_root,
+      retentionProtocol: 'sabalan-original-backup-retention-result/v1', checkpointFormats: [1, 2] };
+    const current = { ...base, protectedCatalogRetention: 'sabalan-protected-catalog-retention/v1' };
+    for (const [topology, storage_stage] of [['legacy-inquiry', 'maintenance'], ['erp-only', 'transfer']]) {
+      const preflight = capabilities => spawnSync('/bin/sh', ['-c', body], { encoding: 'utf8', env: {
+        ...process.env, operations_root: process.cwd(), compose_file, backup_storage_root, topology, storage_stage,
+        CAPABILITIES: JSON.stringify(capabilities),
+      } });
+      for (const stale of [base, { ...current, protectedCatalogRetention: true }, { ...current, storageRoot: '/unrelated' }]) {
+        const rejected = preflight(stale);
+        assert.equal(rejected.status, 1, rejected.stderr);
+        assert.match(rejected.stderr, /STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN/);
+        assert.doesNotMatch(rejected.stdout, /READY/);
+      }
+      const accepted = preflight(current);
+      assert.equal(accepted.status, 0, accepted.stderr);
+      assert.equal(accepted.stdout.trim(), 'READY');
+    }
   }
 });
 

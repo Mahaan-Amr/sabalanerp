@@ -16,7 +16,8 @@ test('storage reserves use the peak of overlapping phases on each filesystem', a
     imageRoot: '/image-store',
     transfer: { directory: '/staging', archiveBytes: 2 * GiB, installArchiveBytes: 2 * GiB, uncompressedBytes: 5 * GiB },
   });
-  assert.equal(requirements.remoteBytes, 5186173011);
+  const metadata = 5 * 1024 ** 2;
+  assert.equal(requirements.remoteBytes, 5186173011 + metadata * 1.05);
   const filesystem = new Map([
     ['/staging', 'release'], ['/docker', 'release'], ['/image-store', 'release'],
     ['/recovery', 'checkpoint'], ['/postgres', 'checkpoint'],
@@ -26,8 +27,8 @@ test('storage reserves use the peak of overlapping phases on each filesystem', a
     .reduce((sum, entry) => sum + entry.bytes, 0);
   assert.equal(phaseTotal('release', 'install'), 11 * GiB);
   assert.equal(phaseTotal('release', 'capture'), 9 * GiB);
-  assert.equal(phaseTotal('checkpoint', 'capture'), 14817637173);
-  assert.equal(phaseTotal('checkpoint', 'rollback'), 15247133902);
+  assert.equal(phaseTotal('checkpoint', 'capture'), 14817637173 + 3 * metadata);
+  assert.equal(phaseTotal('checkpoint', 'rollback'), 15247133902 + 2 * metadata);
 });
 
 test('live capacity groups same-device paths and reports the phase with the largest combined allocation', async () => {

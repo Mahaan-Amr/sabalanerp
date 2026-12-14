@@ -65,12 +65,11 @@ npm run docker:local:ps
 npm run setup
 ```
 
-Setup initializes the Inquiry submodule, then runs `npm run docker:local:up`, which builds the applications, starts the
+Setup runs `npm run docker:local:up`, which builds the applications, starts the
 `sabalanerp-local` project, and waits for service health. The backend applies
 pending migrations during startup.
 
-The frontend is available at `http://localhost:3000`, the inquiry app at
-`http://localhost:3001`, and the backend health check at
+The frontend is available at `http://localhost:3000` and the backend health check at
 `http://localhost:5000/api/health`. PostgreSQL and Redis are available to host tools
 on ports `55432` and `56379`, respectively. Persistent database and upload volumes
 are preserved when stopping the stack with `npm run docker:local:down`.
@@ -86,9 +85,7 @@ verification.
 Use `npm run docker:local:down -- --backend-only` to verify the backend shutdown
 while leaving the other services running.
 
-If Windows reserves either default web port, set `LOCAL_FRONTEND_HOST_PORT` and
-`LOCAL_INQUIRY_HOST_PORT` in the ignored root `.env` file. The containers continue
-to use ports 3000 and 3001 internally.
+If Windows reserves port 3000, set `LOCAL_FRONTEND_HOST_PORT` in the ignored root `.env` file.
 
 Use `npm run docker:local:logs` to follow logs and `npm run docker:local:ps` to check
 container health.
@@ -102,8 +99,8 @@ npm run docker:dev
 ```
 
 Keep this command running while editing. Docker Compose Watch synchronizes the main
-frontend, inquiry app, and backend source changes into their containers. Next.js Fast
-Refresh updates both UIs, while `tsx watch` restarts the API. The startup command also
+frontend and backend source changes into their containers. Next.js Fast
+Refresh updates the UI, while `tsx watch` restarts the API. The startup command also
 performs an initial source synchronization after building, so files changed while an
 image builds cannot be stale. Dependency manifest changes rebuild only the affected
 service.
@@ -115,7 +112,7 @@ stack and its `docker:local:down` command.
 
 Before committing or pushing,
 run `npm run docker:verify`; it builds the production-like images, applies migrations,
-waits for healthy containers, and smoke-tests the backend, both UIs, and API proxy.
+waits for healthy containers, and smoke-tests the backend, frontend and API proxy.
 
 ## Available Scripts
 

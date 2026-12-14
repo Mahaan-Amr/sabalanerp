@@ -12,13 +12,23 @@ case "$#" in 5|6|9) ;; *) echo 'STORAGE_ARGUMENT_INVALID' >&2; exit 1;; esac
 # Installed candidates may be protected by the build owner or the prebuilt image selector.
 protected_backend="${7:-${DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:-}}"
 protected_frontend="${8:-${DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:-}}"
-protected_inquiry="${9:-${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}}"
-[ "$#" -ne 9 ] || { [ -n "${7}" ] && [ -n "${8}" ] && [ -n "${9}" ]; } || exit 1
+topology="${DEPLOYMENT_APPLICATION_TOPOLOGY:-legacy-inquiry}"
+case "$topology" in legacy-inquiry|erp-only) ;; *) echo 'STORAGE_APPLICATION_TOPOLOGY_INVALID' >&2; exit 1 ;; esac
+protected_inquiry="${9-${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}}"
+if [ "$#" -eq 9 ]; then
+  [ -n "$7" ] && [ -n "$8" ] || exit 1
+  case "$topology" in
+    legacy-inquiry) [ -n "$9" ] || exit 1 ;;
+    erp-only) [ -z "$9" ] || exit 1 ;;
+  esac
+fi
 [ "$compose_file" = docker-compose.prod.yml ] || [ "$compose_file" = docker-compose.rehearsal.yml ] || { echo 'STORAGE_COMPOSE_INVALID' >&2; exit 1; }
 # Validate the actual distinct operations identity before any cleanup request.
 # Inspection only reads local prerequisites under this inherited host lock.
 node "$operations_root/deploy/scripts/backup-retention-host.mjs" --inspect "$env_file"
-case "$required_local:$required_remote" in *[!0-9:]*) echo 'STORAGE_CAPACITY_INVALID' >&2; exit 1;; esac
+for required_bytes in "$required_local" "$required_remote"; do
+  case "$required_bytes" in ''|*[!0-9]*) echo 'STORAGE_CAPACITY_INVALID' >&2; exit 1;; esac
+done
 env_value() { awk -F= -v key="$1" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$env_file"; }
 backup_host="$(env_value DEPLOYMENT_BACKUP_HOST)"
 backup_user="$(env_value DEPLOYMENT_BACKUP_USER)"
@@ -50,20 +60,61 @@ coordination_root="$(docker volume inspect "${project}_recovery_coordination" --
 docker_root="$(docker info --format '{{.DockerRootDir}}')"
 mount_source="$(findmnt --noheadings --output SOURCE --target "$remote_root")"
 [ "$mount_source" = "$backup_user@$backup_host:/checkpoints" ] || { echo 'STORAGE_BACKUP_MOUNT_IDENTITY_MISMATCH' >&2; exit 1; }
-set --
-for volume in postgres_data backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads inquiry_data recovery_coordination; do
+storage_stage="${DEPLOYMENT_STORAGE_STAGE:-maintenance}"
+case "$storage_stage" in
+  maintenance|transfer) storage_mode=apply ;;
+  forecast) storage_mode=forecast ;;
+  *) echo 'STORAGE_STAGE_INVALID' >&2; exit 1 ;;
+esac
+postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"
+set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "$postgres_root" \
+  --recovery-root "$recovery_root" --report-root "$report_root"
+for volume in backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads inquiry_data recovery_coordination; do
   source_root="$(docker volume inspect "${project}_$volume" --format '{{.Mountpoint}}')"
-  set -- "$@" "$source_root"
+  set -- "$@" --source-root "$source_root"
 done
-measured="$(node "$operations_root/scripts/deployment-capacity.mjs" "$required_local" "$@")"
-set -- $measured
-[ "$#" -eq 2 ] || { echo 'STORAGE_CAPACITY_MEASUREMENT_FAILED' >&2; exit 1; }
-required_local="$1"
-required_remote="$2"
+if [ "$storage_stage" = transfer ] || [ "$storage_stage" = forecast ]; then
+  case "$(docker info --format '{{.Driver}}')" in
+    overlay2) image_root="$docker_root/overlay2"; content_root="$docker_root" ;;
+    overlayfs)
+      # Support the native Engine's managed and system containerd layouts. If
+      # both layouts are present on different devices require an unambiguous host.
+      image_root=
+      for candidate in "$docker_root/containerd/daemon" /var/lib/containerd; do
+        [ -d "$candidate/io.containerd.snapshotter.v1.overlayfs" ] || continue
+        if [ -n "$image_root" ] && [ "$(stat -c %d -- "$image_root")" != "$(stat -c %d -- "$candidate")" ]; then
+          echo 'STORAGE_IMAGE_ROOT_AMBIGUOUS' >&2
+          exit 1
+        fi
+        image_root="$candidate"
+      done
+      [ -n "$image_root" ] || { echo 'STORAGE_IMAGE_ROOT_UNPROVEN' >&2; exit 1; }
+      content_root="$image_root/io.containerd.content.v1.content"
+      image_root="$image_root/io.containerd.snapshotter.v1.overlayfs"
+      ;;
+    *) echo 'STORAGE_IMAGE_STORE_UNSUPPORTED' >&2; exit 1 ;;
+  esac
+  set -- "$@" --image-root "$image_root" --content-root "$content_root"
+fi
+if [ "$storage_stage" = transfer ]; then
+  set -- "$@" --transfer-plan "${DEPLOYMENT_STORAGE_TRANSFER_PLAN:?STORAGE_TRANSFER_PLAN_REQUIRED}"
+elif [ "$storage_stage" = forecast ]; then
+  # The actual next archive sizes are measured before its transfer. Until then
+  # use the installed backend and frontend sizes for both archive and layers.
+  forecast_bytes=0
+  for service in backend frontend; do
+    running="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" ps -q "$service")"
+    image="$(docker inspect --format '{{.Image}}' "$running")"
+    bytes="$(docker image inspect --format '{{.Size}}' "$image")"
+    case "$bytes" in ''|*[!0-9]*) echo 'STORAGE_FORECAST_IMAGE_SIZE_INVALID' >&2; exit 1;; esac
+    forecast_bytes=$((forecast_bytes + bytes))
+  done
+  set -- "$@" --forecast-image-bytes "$forecast_bytes"
+fi
 # Protect the exact installed targets from owned cleanup.
-set --
 if [ -n "${protected_backend}${protected_frontend}${protected_inquiry}" ]; then
   for protected_image in "${protected_backend}" "${protected_frontend}" "${protected_inquiry}"; do
+    if [ "$topology" = erp-only ] && [ -z "$protected_image" ]; then continue; fi
     [ "${#protected_image}" -eq 71 ] || { echo 'STORAGE_PREBUILT_IMAGE_INVALID' >&2; exit 1; }
     case "$protected_image" in sha256:*) ;; *) echo 'STORAGE_PREBUILT_IMAGE_INVALID' >&2; exit 1;; esac
     protected_digest="${protected_image#sha256:}"
@@ -72,8 +123,8 @@ if [ -n "${protected_backend}${protected_frontend}${protected_inquiry}" ]; then
   done
 fi
 # Both hosts must finish this phase before building images or blocking users.
-node "$operations_root/deploy/scripts/storage-preflight.mjs" \
-  --mode apply --project "$project" --lock-file "$repo_root/.deploy-state/deployment.lock" --lock-fd 9 \
+local_result="$(node "$operations_root/deploy/scripts/storage-preflight.mjs" \
+  --mode "$storage_mode" --project "$project" --lock-file "$repo_root/.deploy-state/deployment.lock" --lock-fd 9 \
   --storage-root "$docker_root" --required-bytes "$required_local" \
   --checkpoint-root "$recovery_root/packages" --checkpoint-root "$remote_root" \
   --journal-root "$report_root" \
@@ -81,7 +132,12 @@ node "$operations_root/deploy/scripts/storage-preflight.mjs" \
   --document "$coordination_root/pending-restore.json" \
   --document "$coordination_root/customer-allocation-active-retention.json" \
   --document "$report_root/active-deployment-session.json" \
-  --audit "$report_root/storage-cleanup-local.jsonl" "$@"
+  --audit "$report_root/storage-cleanup-local.jsonl" "$@")"
+printf '%s\n' "$local_result"
+remote_measured="$(printf '%s\n' "$local_result" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const n=JSON.parse(s).remoteRequiredBytes;if(!Number.isSafeInteger(n)||n<0)process.exit(1);console.log(n);});')"
+if [ "$remote_measured" -gt "$required_remote" ]; then required_remote="$remote_measured"; fi
+backup_command=preflight
+[ "$storage_stage" != forecast ] || backup_command=forecast
 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
   -o "UserKnownHostsFile=$backup_known_hosts" -i "$operations_key" "$operations_user@$backup_host" \
-  "preflight $required_remote"
+  "$backup_command $required_remote"

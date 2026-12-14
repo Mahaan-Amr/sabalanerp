@@ -36,7 +36,7 @@ Before every production update, run reference-aware storage preflight on both pr
 
 ### Shared development and release handoff
 
-Before combining work from another device or developer, and before preparing a production candidate, follow `docs/operations/developer-release-handoff.md`. Preserve each checkout's uncommitted work, reconcile all intended branches against the current remote, and freeze one clean, published commit with its Inquiry submodule identity. For production releases, use the handoff guide to ask once for the QA choice if the owner has not specified it. Hand the exact commit and available results to the protected release operator. The operator uses `docs/operations/protected-maintenance-next-update.md`; the developer handoff never substitutes for its deployment gates.
+Before combining work from another device or developer, and before preparing a production candidate, follow `docs/operations/developer-release-handoff.md`. Preserve each checkout's uncommitted work, reconcile all intended branches against the current remote, and freeze one clean, published commit with its immutable application image identities and the legacy Inquiry gitlink when handing off a predecessor that includes it. For production releases, use the handoff guide to ask once for the QA choice if the owner has not specified it. Hand the exact commit and available results to the protected release operator. The operator uses `docs/operations/protected-maintenance-next-update.md`; the developer handoff never substitutes for its deployment gates.
 
 ### Sabalan Design System
 

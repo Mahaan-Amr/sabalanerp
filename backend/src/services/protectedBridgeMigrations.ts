@@ -4,6 +4,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { configuredProtectedDatabaseRoleRecovery } from './protectedDatabaseRoleRecovery';
 import { assertRuntimeControlOwnership } from './runtimeControlOwnership';
+import {
+  type CatalogDatabaseIdentity, type CatalogProjection, type ProtectedCatalogSource,
+  LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT, catalogHash,
+  isCatalogDatabaseIdentity, legacyRestoredCatalogHash, logicalCatalogHash, physicalColumnMap,
+  readProtectedCatalogRestore, sameCatalogDatabase,
+} from './protectedCatalogPortability';
 
 const known = {
   '20261014120000_hr_vehicle_assignment_plans': {
@@ -504,11 +510,11 @@ async function assertLease(tx: Prisma.TransactionClient, owner: Owner, shareLock
   }
 }
 
-async function catalog(tx: Prisma.TransactionClient, input: {
+export async function catalogProjection(tx: Prisma.TransactionClient, input: {
   tables: string[]; functions: string[]; pickupSource?: boolean; personalPickupSource?: boolean; partnerReadinessProjection?: boolean;
   appliedNames?: ReadonlySet<string>;
-}) {
-  const tables = await tx.$queryRaw<Array<{ name: string; details: unknown }>>(Prisma.sql`
+}, environment = process.env): Promise<CatalogProjection> {
+  const tables = await tx.$queryRaw<CatalogProjection['tables']>(Prisma.sql`
     SELECT c.relname AS name, jsonb_build_object('kind',c.relkind,'persistence',c.relpersistence,'owner',pg_get_userbyid(c.relowner),
       'rls',c.relrowsecurity,'forceRls',c.relforcerowsecurity,'replicaIdentity',c.relreplident,
       'columns',(SELECT jsonb_agg(jsonb_build_object('name',a.attname,'number',a.attnum,'type',format_type(a.atttypid,a.atttypmod),
@@ -546,7 +552,7 @@ async function catalog(tx: Prisma.TransactionClient, input: {
     ? { pickupSource: await pickupSourceProof(tx, input.personalPickupSource ? 'PERSONAL_PICKUP' : 'CUSTOMER_PICKUP') } : {};
   const partnerReadinessProjection = input.partnerReadinessProjection
     ? { partnerReadinessProjection: await partnerReadinessProjectionProof(tx) } : {};
-  const runtimeAcl = input.appliedNames ? await protectedCurrentReleaseRuntimeAclProof(tx, input.appliedNames) : undefined;
+  const runtimeAcl = input.appliedNames ? await protectedCurrentReleaseRuntimeAclProof(tx, input.appliedNames, environment) : undefined;
   const shipmentEvidence = input.appliedNames?.has(excessShipmentName)
     ? { shipmentEvidenceKinds: await shipmentEvidenceKinds(tx) } : {};
   const newEnums = {
@@ -576,8 +582,12 @@ async function catalog(tx: Prisma.TransactionClient, input: {
     ? await protectedSepidarOpeningProof(tx, input.appliedNames)
     : input.appliedNames?.has(sepidarOpeningAdmissionName)
       ? { sepidarOpening: await proveClosedSepidarOpening(tx) } : {};
-  return sha(JSON.stringify(canonical({ tables, functions, ...pickupSource, ...partnerReadinessProjection,
-    ...runtimeAcl, ...shipmentEvidence, ...newEnums, ...sepidarOpening })));
+  return { tables, functions, ...pickupSource, ...partnerReadinessProjection,
+    ...runtimeAcl, ...shipmentEvidence, ...newEnums, ...sepidarOpening };
+}
+
+async function catalog(tx: Prisma.TransactionClient, input: Parameters<typeof catalogProjection>[1]) {
+  return catalogHash(await catalogProjection(tx, input));
 }
 
 async function proveReleaseEnum(tx: Prisma.TransactionClient, name: string, expected: string[]) {
@@ -756,6 +766,110 @@ function currentCatalogScope(files: CurrentFile[], through: number) {
     pickupSource: applied.some(file => file.name === pickupSourceName),
     personalPickupSource: applied.some(file => file.name === personalPickupSourceName),
     partnerReadinessProjection: applied.some(file => file.name === partnerReadinessProjectionName) };
+}
+
+type CatalogReceipt = { format: string; catalogSha256: string; catalogDatabase?: CatalogDatabaseIdentity };
+type LatestCatalogReceipt = { migrationName: string; logs: string; receipt: CatalogReceipt; index: number; files: CurrentFile[] };
+
+async function catalogDatabaseIdentity(tx: Prisma.TransactionClient) {
+  const rows = await tx.$queryRaw<CatalogDatabaseIdentity[]>`SELECT current_database() AS name,
+    (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
+    (SELECT system_identifier::text FROM pg_control_system()) AS "systemIdentifier"`;
+  if (rows.length !== 1) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+  return rows[0];
+}
+
+async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promise<LatestCatalogReceipt | undefined> {
+  const rows = await tx.$queryRaw<Array<{ migrationName: string; checksum: string; finished: boolean; logs: string | null }>>(Prisma.sql`
+    SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
+    FROM public._prisma_migrations WHERE rolled_back_at IS NULL
+      AND migration_name IN (${Prisma.join(protectedCurrentReleaseNames)})`);
+  if (!rows.length) return undefined;
+  const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name => [
+    name, fs.readFileSync(path.resolve(__dirname, '../../prisma/migrations', name, 'migration.sql')),
+  ]));
+  const index = rows.length - 1;
+  const readback = new Map(rows.map(row => [row.migrationName, row]));
+  if (readback.size !== rows.length || !files[index]) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  let latest: LatestCatalogReceipt | undefined;
+  for (const [position, file] of files.slice(0, rows.length).entries()) {
+    const row = readback.get(file.name);
+    if (!row?.finished || row.checksum !== file.sha256 || !row.logs) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    let receipt: any;
+    try { receipt = JSON.parse(row.logs); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
+    if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format)
+      || receipt.sqlSha256 !== file.sha256 || receipt.order !== position
+      || receipt.releaseSetSha256 !== releaseSetSha256(files, position)
+      || typeof receipt.deploymentId !== 'string' || !receipt.deploymentId
+      || typeof receipt.releaseId !== 'string' || !receipt.releaseId
+      || (receipt.format === LOGICAL_CATALOG_RECEIPT && !isCatalogDatabaseIdentity(receipt.catalogDatabase))
+      || !/^[a-f0-9]{64}$/.test(receipt.catalogSha256)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    if (position === index) latest = { migrationName: file.name, logs: row.logs, receipt, index, files };
+  }
+  return latest;
+}
+
+async function verifyCatalogReceipt(tx: Prisma.TransactionClient, input: Parameters<typeof catalogProjection>[1],
+  receipt: CatalogReceipt, migrationName: string, logs: string) {
+  await tx.$queryRaw`SELECT set_config('search_path','public',true)`;
+  const projection = await catalogProjection(tx, input);
+  if (receipt.format === LOGICAL_CATALOG_RECEIPT) {
+    if (!isCatalogDatabaseIdentity(receipt.catalogDatabase) || logicalCatalogHash(projection) !== receipt.catalogSha256) {
+      failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+    }
+    if (sameCatalogDatabase(receipt.catalogDatabase, await catalogDatabaseIdentity(tx))) return null;
+  } else if (catalogHash(projection) === receipt.catalogSha256) {
+    return physicalColumnMap(projection);
+  }
+  const restored = readProtectedCatalogRestore(process.env.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination');
+  const source = restored?.source;
+  if (!restored || !source || source.migrationName !== migrationName || source.receiptSha256 !== catalogHash(logs)
+    || !sameCatalogDatabase(restored.database, await catalogDatabaseIdentity(tx))) {
+    failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+  }
+  if (receipt.format === LEGACY_CATALOG_RECEIPT
+    ? !source.physicalColumns || legacyRestoredCatalogHash(projection, source.physicalColumns) !== receipt.catalogSha256
+    : source.physicalColumns !== null || restored.database.systemIdentifier !== receipt.catalogDatabase?.systemIdentifier) {
+    failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+  }
+  const finalized = await tx.recoveryOperation.findUnique({
+    where: { id: restored.operationId }, select: { source: true, status: true, encryptedSha256: true },
+  });
+  if (finalized?.source !== 'RESTORED' || finalized.status !== 'COMPLETED'
+    || finalized.encryptedSha256 !== restored.checkpointSha256) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+  return source.physicalColumns;
+}
+
+export async function captureProtectedCatalogSource(database: PrismaClient, deploymentId: string): Promise<ProtectedCatalogSource | undefined> {
+  return database.$transaction(async tx => {
+    const latest = await reviewedLatestCatalogReceipt(tx);
+    if (!latest) return undefined;
+    const physicalColumns = await verifyCatalogReceipt(tx, currentCatalogScope(latest.files, latest.index),
+      latest.receipt, latest.migrationName, latest.logs);
+    return { format: 'sabalan-protected-catalog-source/v1', deploymentId, database: await catalogDatabaseIdentity(tx),
+      migrationName: latest.migrationName, receiptSha256: catalogHash(latest.logs), physicalColumns };
+  }, { maxWait: 1000, timeout: 30000 });
+}
+
+export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaClient, source: ProtectedCatalogSource,
+  environment: NodeJS.ProcessEnv, options: { independentDrill?: boolean } = {}): Promise<CatalogDatabaseIdentity> {
+  return database.$transaction(async tx => {
+    const latest = await reviewedLatestCatalogReceipt(tx);
+    if (!latest || latest.migrationName !== source.migrationName || catalogHash(latest.logs) !== source.receiptSha256) {
+      failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    }
+    await tx.$queryRaw`SELECT set_config('search_path','public',true)`;
+    const projection = await catalogProjection(tx, currentCatalogScope(latest.files, latest.index), environment);
+    const actual = latest.receipt.format === LEGACY_CATALOG_RECEIPT && source.physicalColumns
+      ? legacyRestoredCatalogHash(projection, source.physicalColumns)
+      : latest.receipt.format === LOGICAL_CATALOG_RECEIPT && source.physicalColumns === null
+        && latest.receipt.catalogDatabase?.systemIdentifier === source.database.systemIdentifier
+        ? logicalCatalogHash(projection) : failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    if (actual !== latest.receipt.catalogSha256) failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+    const identity = await catalogDatabaseIdentity(tx);
+    if (!options.independentDrill && identity.systemIdentifier !== source.database.systemIdentifier) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    return identity;
+  }, { maxWait: 1000, timeout: 30000 });
 }
 
 type CatalogGrant = { grantee: string; privilege: string; grantable: boolean; grantor: string };
@@ -1067,7 +1181,7 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
       failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
     }
     let receipt: any; try { receipt = JSON.parse(history[0].logs!); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
-    if (receipt?.format !== 'sabalan-protected-current-release/v1' || receipt.sqlSha256 !== file.sha256
+    if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format) || receipt.sqlSha256 !== file.sha256
       || receipt.order !== files.indexOf(file) || receipt.releaseSetSha256 !== releaseSetSha256(files, files.indexOf(file))
       || (file.name === sepidarInvoiceName && !/^[0-9a-f]{64}$/.test(receipt.sepidarSeedSha256 ?? ''))
       || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
@@ -1091,9 +1205,8 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
       observed.personalPickupDispatchRows = await pickupDispatchRows(tx);
     }
     assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
-    if (file === files[completed - 1] && receipt.catalogSha256 !== await catalog(tx, currentCatalogScope(files, completed - 1))) {
-      failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
-    }
+    if (file === files[completed - 1]) await verifyCatalogReceipt(tx, currentCatalogScope(files, completed - 1),
+      receipt, file.name, history[0].logs!);
   }
 }
 
@@ -1152,10 +1265,11 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
         if (pickupDispatch) await assertPickupDispatchSchema(tx);
       }
       const sequenceProofSha256 = file.name === waybillName ? await sequenceProof(tx, true) : null;
-      const catalogSha256 = await catalog(tx, currentCatalogScope(files, index));
+      const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
+      const catalogDatabase = await catalogDatabaseIdentity(tx);
       await assertLease(tx, owner, false); assertBoundary();
-      const receipt = JSON.stringify({ format: 'sabalan-protected-current-release/v1', sqlSha256: file.sha256,
-        releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256,
+      const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: file.sha256,
+        releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
         deploymentId: owner.deploymentId, releaseId: owner.releaseId,
         quantityProofSha256: beforeQuantity, dutyRows: beforeDuty, sequenceProofSha256,
         ...(pickupDispatch && { pickupDispatchRows: beforePickup }),

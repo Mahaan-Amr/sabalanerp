@@ -8,7 +8,7 @@ import { promisify } from 'util';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { decryptRecoveryArchive, encryptRecoveryArchive, encryptRecoveryArchiveForRecipients, sha256File } from './recoveryCrypto';
-import { RECOVERY_FORMAT_VERSION, recoveryCompatibility, RecoveryPackageType } from './systemRecoveryPolicy';
+import { LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION, INQUIRY_RECOVERY_COMPONENT, configuredInquiryRecoveryMode, recoveryCompatibility, recoveryPackageInquiryScope, type RecoveryApplicationTopology, type RecoveryPackageType } from './systemRecoveryPolicy';
 import { RECOVERY_COORDINATION_DIR, RECOVERY_ROOT } from './recoveryRuntime';
 import { publishNotificationEvent } from './notificationService';
 import { decryptPerformanceExportArtifact, encryptPerformanceExportArtifact, performanceExportKeyFromEnvironment, performanceExportStorageDirectory } from './personnelPerformanceDisclosureStore';
@@ -20,6 +20,7 @@ import { captureRecoveryBusinessProof, type RecoveryBusinessTableProof } from '.
 import { adoptRecoveryStagedInquiry, captureInquiryBusinessProof, verifyInquiryTransformation,
   type InquiryBusinessProof, type InquiryTransformation } from './inquiryMigrationPlan';
 import { applicationRecoveryStageRole, prepareApplicationRecoveryStage, retireApplicationRecoveryStageRole } from './applicationRecoveryStage';
+import { publishInquiryRetirementArchive, readInquiryRetirementReceipt, type InquiryRetirementReceipt } from './inquiryRetirementArchive';
 import { nativePostgresCliConnection } from './nativePostgresCli';
 import { migrateRecoveryArchivePrivately } from './privateRecoveryPostgres';
 
@@ -28,6 +29,8 @@ const PACKAGES_DIR = path.join(RECOVERY_ROOT, 'packages');
 const UPLOADS_DIR = path.join(RECOVERY_ROOT, 'uploads');
 const WORK_DIR = path.join(RECOVERY_ROOT, 'work');
 const INQUIRY_SOURCE_DIR = process.env.INQUIRY_RECOVERY_SOURCE_DIR || path.join(process.cwd(), 'recovery-sources', 'inquiry');
+const inquiryRestoreDirectory = (topology: RecoveryApplicationTopology) => topology === 'legacy-inquiry'
+  ? INQUIRY_SOURCE_DIR : path.join(RECOVERY_ROOT, 'restored-legacy-inquiry');
 const DISPATCH_DOCUMENT_STORAGE_DIR = path.join(process.cwd(), 'storage', 'dispatch-documents');
 const PERFORMANCE_EXPORT_STORAGE_DIR = performanceExportStorageDirectory();
 
@@ -90,6 +93,8 @@ const hasValidPerformanceExportArtifact = async (artifactPath: string, receipt: 
 export type RecoveryManifest = {
   format: 'sabalan-recovery';
   formatVersion: number;
+  applicationTopology?: 'erp-only';
+  inquiryRetirementArchive?: InquiryRetirementReceipt;
   packageType: RecoveryPackageType;
   createdAt: string;
   appVersion: string;
@@ -101,14 +106,15 @@ export type RecoveryManifest = {
 
 export const verifyPromotedRecoveryFiles = async (manifest: RecoveryManifest, verifiedErasedPaths: readonly string[] = [],
   inquiryTransformation?:InquiryTransformation, independentInquiryBusiness?:InquiryBusinessProof) => {
+  const inquiryDirectory = inquiryRestoreDirectory(configuredInquiryRecoveryMode());
   let components=manifest.components;
   if(inquiryTransformation){
     const originals=components.filter(component=>component.path==='inquiry/inquiry.db');
     if(originals.length!==1)throw new Error('INQUIRY_TRANSFORMATION_COMPONENT_UNPROVEN');
-    await verifyInquiryTransformation(path.join(INQUIRY_SOURCE_DIR,'inquiry.db'),inquiryTransformation,originals[0],independentInquiryBusiness);
+    await verifyInquiryTransformation(path.join(inquiryDirectory,'inquiry.db'),inquiryTransformation,originals[0],independentInquiryBusiness);
     components=components.map(component=>component.path==='inquiry/inquiry.db'?{...component,...inquiryTransformation.target}:component);
   }
-  return verifyRestoredFiles(components,[...FILE_RECOVERY_MAPPINGS,{payloadPath:'inquiry',livePath:INQUIRY_SOURCE_DIR}],verifiedErasedPaths);
+  return verifyRestoredFiles(components,[...FILE_RECOVERY_MAPPINGS,{payloadPath:'inquiry',livePath:inquiryDirectory}],verifiedErasedPaths);
 };
 
 const ensureDirectories = async () => {
@@ -438,6 +444,32 @@ const backupInquiry = async (destinationDirectory: string, sanitized: boolean) =
   }
 };
 
+export async function archiveInquiryForRetirement(input: {
+  deploymentId: string; checksum: string; archivePath: string; manifest: RecoveryManifest;
+  localKey: string; remotePublicKey: string; remoteRoot: string;
+}) {
+  if (recoveryPackageInquiryScope(input.manifest) !== 'legacy-inquiry') throw new Error('The retirement checkpoint must contain Inquiry.');
+  const component = input.manifest.components.find(component => component.path === INQUIRY_RECOVERY_COMPONENT)!;
+  await ensureDirectories();
+  const workDir = await fs.promises.mkdtemp(path.join(WORK_DIR, 'inquiry-retirement-'));
+  try {
+    // Decrypt the protected checkpoint and extract only its already-validated
+    // SQLite member. Do not read the retired application's live volume.
+    const tar = path.join(workDir, 'checkpoint.tar.gz');
+    await decryptRecoveryArchive(input.archivePath, tar, input.localKey, input.checksum);
+    await execFileAsync('tar', ['-xzf', tar, '-C', workDir, './inquiry/inquiry.db'], { windowsHide: true });
+    await fs.promises.unlink(tar);
+    return await publishInquiryRetirementArchive({
+      deploymentId: input.deploymentId, rollbackCheckpointSha256: input.checksum,
+      expectedSqliteSha256: component.sha256, coordination: RECOVERY_COORDINATION_DIR,
+      workDir, sourceSqlite: path.join(workDir, INQUIRY_RECOVERY_COMPONENT),
+      localKey: input.localKey, remotePublicKey: input.remotePublicKey, remoteRoot: input.remoteRoot,
+    });
+  } finally {
+    await fs.promises.rm(workDir, { recursive: true, force: true });
+  }
+}
+
 const writeManifest = async (payloadRoot: string, details: Omit<RecoveryManifest, 'components'>) => {
   const components: RecoveryManifest['components'] = [];
   for (const relative of await regularFiles(payloadRoot)) {
@@ -512,6 +544,7 @@ async function readCrmFollowUpEvidence(database: PrismaClient, allowPendingMigra
 export const createRecoveryPackage = async (input: {
   operationId: string;
   packageType: RecoveryPackageType;
+  inquiryMode?: RecoveryApplicationTopology;
   passphrase?: string;
   recipients?: Array<{ keyId: string; passphrase: string } | { keyId: string; publicKeyPem: string }>;
   prisma: PrismaClient;
@@ -524,8 +557,14 @@ export const createRecoveryPackage = async (input: {
   const payloadRoot = path.join(jobRoot, 'payload');
   const databaseDump = path.join(payloadRoot, 'database', 'main.dump');
   const sanitized = input.packageType === 'SANITIZED_TEST';
+  const inquiryMode = input.inquiryMode ?? configuredInquiryRecoveryMode();
   let sanitizedDatabase: string | null = null;
   try {
+    const inquiryRetirementArchive = inquiryMode === 'erp-only'
+      ? await readInquiryRetirementReceipt(RECOVERY_COORDINATION_DIR).catch(error => {
+        if (error?.code === 'ENOENT') return undefined;
+        throw error;
+      }) : undefined;
     if (sanitized && input.protectedDatabaseRoles) throw new Error('Protected role checkpoints must be complete.');
     await fs.promises.mkdir(path.dirname(databaseDump), { recursive: true });
     await input.onProgress(10);
@@ -569,7 +608,7 @@ export const createRecoveryPackage = async (input: {
           ? () => encryptPerformanceExportArtifact(sanitizedText, performanceExportKeyFromEnvironment().key)
           : undefined,
       )),
-      backupInquiry(path.join(payloadRoot, 'inquiry'), sanitized),
+      ...(inquiryMode === 'legacy-inquiry' ? [backupInquiry(path.join(payloadRoot, 'inquiry'), sanitized)] : []),
       copyComponent(
         RECOVERY_COORDINATION_DIR,
         path.join(payloadRoot, 'recovery-coordination'),
@@ -589,7 +628,9 @@ export const createRecoveryPackage = async (input: {
     }
     const manifest = await writeManifest(payloadRoot, {
       format: 'sabalan-recovery',
-      formatVersion: RECOVERY_FORMAT_VERSION,
+      ...(inquiryMode === 'legacy-inquiry' ? { formatVersion: LEGACY_INQUIRY_RECOVERY_FORMAT }
+        : { formatVersion: RECOVERY_FORMAT_VERSION, applicationTopology: 'erp-only' as const }),
+      ...(inquiryRetirementArchive ? { inquiryRetirementArchive } : {}),
       packageType: input.packageType,
       createdAt: new Date().toISOString(),
       appVersion: process.env.APP_VERSION || process.env.npm_package_version || '1.0.0',
@@ -655,10 +696,8 @@ export const validateRecoveryPackage = async (input: {
     if (!['COMPLETE', 'SANITIZED_TEST'].includes(manifest.packageType) || !Array.isArray(manifest.components)) {
       throw Object.assign(new Error('Recovery manifest fields are invalid.'), { code: 'INVALID_RECOVERY_MANIFEST' });
     }
-    const componentPaths = new Set(manifest.components.map((component) => component.path));
-    if (!componentPaths.has('database/main.dump') || !componentPaths.has('inquiry/inquiry.db')) {
-      throw Object.assign(new Error('Recovery package is missing a required data store.'), { code: 'RECOVERY_COMPONENT_MISSING' });
-    }
+    const inquiryMode = recoveryPackageInquiryScope(manifest);
+    if (inquiryMode === 'erp-only' && fs.existsSync(path.join(payloadRoot, 'inquiry'))) throw new Error('ERP-only package has undeclared Inquiry data.');
     for (const component of manifest.components) {
       const absolute = path.resolve(payloadRoot, component.path);
       if (!absolute.startsWith(`${path.resolve(payloadRoot)}${path.sep}`)) throw Object.assign(new Error('Unsafe recovery component path.'), { code: 'UNSAFE_RECOVERY_PATH' });
@@ -677,12 +716,14 @@ export const validateRecoveryPackage = async (input: {
       sourcePostgresVersion: manifest.postgresVersion,
       targetPostgresVersion: await currentPostgresVersion(input.prisma),
     });
-    if (input.verifyRestore) {
+    if (input.verifyRestore && inquiryMode === 'legacy-inquiry') {
       const sqlite = await execFileAsync('sqlite3', [path.join(payloadRoot, 'inquiry', 'inquiry.db'), 'PRAGMA integrity_check;'], { windowsHide: true });
       if (sqlite.stdout.trim() !== 'ok') {
         throw Object.assign(new Error(`Recovery SQLite integrity check failed: ${sqlite.stdout.trim()}`), { code: 'RECOVERY_SQLITE_INTEGRITY_FAILED' });
       }
       inquiryBusinessProof=await captureInquiryBusinessProof(path.join(payloadRoot,'inquiry','inquiry.db'));
+    }
+    if (input.verifyRestore) {
       stagedDatabase = safeDatabaseName('sabalan_checkpoint_verify');
       await createDatabase(process.env.DATABASE_URL || '', stagedDatabase, Boolean(protectedRoles));
       await restoreDatabase(process.env.DATABASE_URL || '', stagedDatabase, path.join(payloadRoot, 'database', 'main.dump'));
@@ -728,6 +769,7 @@ type RestoreJournal = {
   startedAt: string;
   preservePackage?: boolean;
   inquiryTransformation?:InquiryTransformation;
+  inquiryDestinationMode?: RecoveryApplicationTopology;
 };
 
 export const RESTORE_JOURNAL_PATH = path.join(RECOVERY_COORDINATION_DIR, 'pending-restore.json');
@@ -736,7 +778,7 @@ export const INQUIRY_RESTART_MARKER = path.join(RECOVERY_COORDINATION_DIR, 'rest
 const INQUIRY_STOPPED_MARKER = path.join(RECOVERY_COORDINATION_DIR, 'inquiry-stopped');
 
 const pauseInquiryForRecovery = async (operationId: string) => {
-  if (process.env.INQUIRY_RECOVERY_COORDINATED !== 'true') return;
+  if (configuredInquiryRecoveryMode() === 'erp-only' || process.env.INQUIRY_RECOVERY_COORDINATED !== 'true') return;
   if (process.env.INQUIRY_ALREADY_DRAINED === 'true') return;
   await fs.promises.writeFile(INQUIRY_RESTART_MARKER, operationId, { encoding: 'utf8', mode: 0o600 });
   const deadline = Date.now() + 30_000;
@@ -749,7 +791,9 @@ const pauseInquiryForRecovery = async (operationId: string) => {
   }
 };
 
-const resumeInquiryAfterRecovery = () => fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+export const resumeInquiryAfterRecovery = async () => {
+  if (configuredInquiryRecoveryMode() === 'legacy-inquiry') await fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+};
 
 const writeRestoreJournal = async (journal: RestoreJournal) => {
   await fs.promises.mkdir(RECOVERY_COORDINATION_DIR, { recursive: true });
@@ -1105,6 +1149,24 @@ export const stageAndPromoteRecovery = async (input: {
     if (manifest.format !== 'sabalan-recovery' || manifest.packageType !== input.packageType || !Array.isArray(manifest.components)) {
       throw new Error('Recovery manifest differs from the approved application package.');
     }
+    const sourceInquiryMode = recoveryPackageInquiryScope(manifest);
+    const destinationInquiryMode = configuredInquiryRecoveryMode();
+    if (sourceInquiryMode === 'erp-only' && destinationInquiryMode === 'legacy-inquiry') {
+      throw new Error('An ERP-only recovery package cannot restore a live Inquiry release.');
+    }
+    if (sourceInquiryMode === 'legacy-inquiry') {
+      journal.inquiryDestinationMode = destinationInquiryMode;
+      const sqlite = path.join(payloadRoot, INQUIRY_RECOVERY_COMPONENT);
+      const component = manifest.components.find(item => item.path === INQUIRY_RECOVERY_COMPONENT)!;
+      if ((await fs.promises.stat(sqlite)).size !== component.size || await sha256File(sqlite) !== component.sha256) {
+        throw new Error('Recovery SQLite component changed.');
+      }
+      if (destinationInquiryMode === 'erp-only') {
+        const result = await execFileAsync('sqlite3', ['-readonly', sqlite, 'PRAGMA integrity_check;'], { windowsHide: true, timeout: 30_000 });
+        if (result.stdout.trim() !== 'ok') throw new Error('Historical Inquiry SQLite integrity check failed.');
+      }
+    }
+    if (sourceInquiryMode === 'erp-only' && fs.existsSync(path.join(payloadRoot, 'inquiry'))) throw new Error('ERP-only package has undeclared Inquiry data.');
     const protectedRoles = input.applicationRecoveryRoles ? undefined
       : await readProtectedRoleSnapshot(payloadRoot, manifest, input.protectedDatabaseRoles);
     if (protectedRoles && (input.packageType !== 'COMPLETE' || input.applyMigrations !== false)) {
@@ -1164,12 +1226,11 @@ export const stageAndPromoteRecovery = async (input: {
     // A metadata callback must not introduce privileged definitions either.
     await applicationStage?.verifySchema();
     await applicationStage?.finalize();
-    if (input.applyMigrations !== false) {
+    if (input.applyMigrations !== false && sourceInquiryMode === 'legacy-inquiry' && destinationInquiryMode === 'legacy-inquiry') {
       // Source/component verification precedes the owned transformation of a
       // private SQLite stage. Old-image rollback retains its original schema.
       if(await sha256File(input.sourcePath)!==input.checksum)throw Object.assign(new Error('Recovery archive changed.'),{code:'RECOVERY_INTEGRITY_FAILED'});
-      const manifest=JSON.parse(await fs.promises.readFile(path.join(payloadRoot,'manifest.json'),'utf8')) as RecoveryManifest;
-      const sqliteComponent=manifest.components.filter(component=>component.path==='inquiry/inquiry.db');
+      const sqliteComponent=manifest.components.filter(component=>component.path===INQUIRY_RECOVERY_COMPONENT);
       const sqliteFile=path.join(payloadRoot,'inquiry','inquiry.db');
       if(sqliteComponent.length!==1 || (await fs.promises.stat(sqliteFile)).size!==sqliteComponent[0].size
         || await sha256File(sqliteFile)!==sqliteComponent[0].sha256)throw Object.assign(new Error('Recovery SQLite component changed.'),{code:'RECOVERY_INTEGRITY_FAILED'});
@@ -1180,10 +1241,10 @@ export const stageAndPromoteRecovery = async (input: {
     await writeRestoreJournal(journal);
     await input.onProgress(50);
     await roleScope?.assertBoundary();
-    await pauseInquiryForRecovery(input.operationId);
+    if (sourceInquiryMode === 'legacy-inquiry') await pauseInquiryForRecovery(input.operationId);
     const mappings = [
       ...FILE_RECOVERY_MAPPINGS.map(({ payloadPath, livePath, safetyName }) => [payloadPath, livePath, safetyName] as const),
-      ['inquiry', INQUIRY_SOURCE_DIR, 'inquiry'],
+      ...(sourceInquiryMode === 'legacy-inquiry' ? [['inquiry', inquiryRestoreDirectory(destinationInquiryMode), 'inquiry'] as const] : []),
     ] as const;
     for (const [relativeSource, destination, safetyName] of mappings) {
       await replaceDirectoryContents(path.join(payloadRoot, relativeSource), destination, path.join(safetyFilesRoot, safetyName));
@@ -1251,7 +1312,7 @@ export const stageAndPromoteRecovery = async (input: {
     if (fs.existsSync(safetyFilesRoot)) {
       const mappings = [
         ...FILE_RECOVERY_MAPPINGS.map(({ safetyName, livePath }) => [safetyName, livePath] as const),
-        ['inquiry', INQUIRY_SOURCE_DIR],
+        ['inquiry', inquiryRestoreDirectory(currentJournal.inquiryDestinationMode ?? configuredInquiryRecoveryMode())],
       ] as const;
       for (const [safetyName, destination] of mappings) {
         await restoreDirectoryFromSafety(path.join(safetyFilesRoot, safetyName), destination);
@@ -1298,7 +1359,7 @@ export const finalizePromotedRecovery = async (prisma: PrismaClient, journal: Re
   assertNoUnclosedContinuousWalOwners(RECOVERY_COORDINATION_DIR);
   if(journal.inquiryTransformation){
     if(journal.inquiryTransformation.operationId!==journal.operationId||journal.inquiryTransformation.archiveSha256!==journal.checksum)throw new Error('INQUIRY_TRANSFORMATION_JOURNAL_MISMATCH');
-    await verifyInquiryTransformation(path.join(INQUIRY_SOURCE_DIR,'inquiry.db'),journal.inquiryTransformation);
+    await verifyInquiryTransformation(path.join(inquiryRestoreDirectory(journal.inquiryDestinationMode ?? configuredInquiryRecoveryMode()),'inquiry.db'),journal.inquiryTransformation);
   }
   const actorExists = await prisma.user.findUnique({ where: { id: journal.actorId }, select: { id: true } });
   const existing = await prisma.recoveryOperation.findUnique({ where: { id: journal.operationId } });
@@ -1379,7 +1440,7 @@ export const rollbackInterruptedRecovery = async (journal: RestoreJournal) => {
   assertNoUnclosedContinuousWalOwners(RECOVERY_COORDINATION_DIR);
   const mappings = [
     ...FILE_RECOVERY_MAPPINGS.map(({ safetyName, livePath }) => [safetyName, livePath] as const),
-    ['inquiry', INQUIRY_SOURCE_DIR],
+    ['inquiry', inquiryRestoreDirectory(journal.inquiryDestinationMode ?? configuredInquiryRecoveryMode())],
   ] as const;
   try {
     for (const [safetyName, destination] of mappings) {

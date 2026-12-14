@@ -214,3 +214,36 @@ verify_cheque_rollback_runtime
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('protected startup omits Inquiry forward, restores it on legacy rollback, and rejects a remaining live writer', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nruntime_compose_file()'));
+  const start = source.slice(source.indexOf('\nstart_release_services()'), source.indexOf('\nrun_backend()'));
+  for (const [mode, running, mount, status] of [
+    ['erp-only', '', '', 0], ['legacy-inquiry', '', '', 0],
+    ['erp-only', 'unexpected-writer', '', 1], ['erp-only', '', '/app/recovery-sources/inquiry', 1],
+  ]) {
+    const script = [
+      'set -eu',
+      'CAPTURE_ONLY=0 DB_LEASE_ACQUIRED=1 LEGACY_RELEASE_GRAPH=0 MUTATION_STARTED=1',
+      'DEPLOYMENT_CLAMAV_REPAIR=false DEPLOYMENT_CLAMAV_OPERATION=repair',
+      "compose() { case \"$1\" in ps) printf '%s\\n' backend-id;; *) printf '%s\\n' \"$*\";; esac; }",
+      'docker() { case "$*" in *".Mounts"*) echo "$mount_fixture";; inspect*) echo sabalanerp;; ps*) echo "$live_inquiry_fixture";; esac; }',
+      'verify_database_role_pin() { :; }',
+      "verify_public_maintenance() { printf '%s\\n' checked-both-origins; }",
+      topology, start, 'live_inquiry_fixture=' + running, 'mount_fixture=' + mount,
+      'select_application_topology ' + mode, 'start_release_services 120',
+    ].join('\n').replaceAll('\\\"', '"').replaceAll('\\\\\\n', '\\n');
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    const lines = result.stdout.trim().split(/\r?\n/);
+    const apps = mode === 'legacy-inquiry' ? ' backend frontend inquiry' : ' backend frontend';
+    assert.deepEqual(lines.slice(0, 2), [
+      'up -d --no-build --wait --wait-timeout 120 postgres' + apps,
+      'up -d --no-deps --force-recreate --wait --wait-timeout 120 nginx',
+    ]);
+    assert.equal(lines.includes('checked-both-origins'), mode === 'erp-only' && status === 0);
+  }
+});

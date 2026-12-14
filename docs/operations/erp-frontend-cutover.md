@@ -4,24 +4,27 @@ Begin with a completed ERP-only protected release. Keep its exact backend and Po
 
 ## Native qualification
 
-Run the business-data witness against the existing local project. The runner creates and removes an isolated database, invokes the actual cancellation service, and verifies that the Green contract and one SMS effect survive code rollback. Keep its TAP report and SHA-256 through the existing private handoff. This witness uses test frontend sockets and does not qualify the native candidate by itself.
+Prepare the QA-only native project described in the protected rehearsal host runbook. Use an ERP-only baseline and the isolated synthetic database `sabalanerp_qa_road_legacy`. Seed the `road-native` QA actor and its synthetic department, customer, project and products. Keep the fixture contract JSON, its SHA-256, the QA actor password and the qualified artifact manifest in root-owned mode-0400 files under `/srv/sabalanerp-qa`. Use the fixture's test phone number and disabled outbound services from the QA target plan.
 
-```sh
-node tests/deployment-storage/run-local-cutover-witness.mjs > witness.tap
-sha256sum witness.tap
-```
+For the first native edge adoption, create a root-owned mode-0400 QA intent with format `sabalan-erp-qa-edge-bootstrap/v1`. Record the QA repository path as `repository`, the target's plan pin as `qaPlanSha256`, the exact baseline as `servingCommit`, the three installed identities as `backendImage`, `blueImage` and `edgeImage`, and the QA ingress settings as `edgeAddress`, `nginxAddress` and `ingressSubnet`. The rehearsal uses the Blue image for the edge. Supply the intent and its SHA-256 to `--adopt-erp-edge` with the exact Blue maintenance image plan and the existing QA selector. The protected controller verifies the isolated target, the running services and its usual adoption gates. The intent works only on the QA target.
 
-On an authorized native Linux ERP-only rehearsal with loopback-only ingress, install the exact Blue baseline, then privately stage the immutable Green image under its existing Compose project. The rehearsal must already use the protected project authority and have a healthy backend and PostgreSQL. Use the qualified artifact manifest from the external builder.
+Keep the qualified artifact manifest from the external builder and stage the candidate on the verified native project.
 
 ```sh
 node deploy/scripts/erp-blue-green-preview.mjs prepare "$rehearsal" "$env_file" "$manifest" "$manifest_sha256"
-node deploy/scripts/erp-edge-native-qualification.mjs record \
-  "$rehearsal" "$env_file" "$manifest" "$manifest_sha256" "$production_repository" \
-  "$private_output_directory" "$witness_tap" "$witness_sha256" \
-  "$private_edge_ip" "$private_nginx_ip" "$private_ingress_subnet"
 ```
 
-The recorder measures both running producers and the shared backend, checks the business-data witness, and runs the native routing-store restart and interruption tests. Keep each generated qualification together with its `.sha256`, `.preview`, `.witness.tap` and `.durability.tap` companions. Transfer those original files through the protected deployment handoff as root-owned, mode-0400 files. The production operator uses the separately handed-off SHA-256 pin. A renderer preview or a manually written receipt does not establish native qualification.
+Run the recorder from the QA checkout in the native QA namespace with the existing QA selector environment and canonical host lock. It invokes the protected routing owner, discards the acknowledgement after the durable promotion, and uses the same protected observation path as a lost-result retry. It writes and cancels a contract through TLS on Green, records the actual worker attempt and loopback provider receipt, rolls back through the protected owner, and reads the same data through Blue. It captures the actual publication bytes and native runtime identities across the operation.
+
+```sh
+exec 9<"$rehearsal/.deploy-state/deployment.lock"
+flock -xn 9
+node deploy/scripts/erp-edge-native-qualification.mjs record \
+  "$rehearsal" "$env_file" "$manifest" "$manifest_sha256" "$production_repository" \
+  "$private_output_directory" "$fixture_json" "$fixture_sha256" "$probe_password_file"
+```
+
+The output directory must be new. A successful native run emits a v2 promotion qualification and, when the baseline has a recorded protected bootstrap at generation one, a v2 bootstrap qualification. Keep each decision with its original `.sha256`, `.artifact` and `.run` files. Transfer the files through the protected deployment handoff as root-owned mode-0400 files. The operator uses the separately handed-off decision pin. The local test witness and routing-store tests remain separate regression tests.
 
 ## Initial ingress adoption
 
@@ -36,7 +39,7 @@ The normal controller proves public maintenance, the live lease, independently v
 
 ## Compatible update and rollback
 
-Enroll the generated `<candidate-commit>.json` and its four companions in `.deploy-state/erp-blue-green/qualifications/` on the protected host. Then use the usual update command.
+Enroll the generated `<candidate-commit>.json` and its three companions in `.deploy-state/erp-blue-green/qualifications/` on the protected host. Then use the usual update command.
 
 ```sh
 npm run deploy:update -- "$bundle" "$manifest_sha256" "$ssh_host" "$repository" "$env_file"

@@ -4,7 +4,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
-import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
+import {verifyErpBootstrapAuthority} from './erp-edge-native-qualification.mjs';
 import {assertProtectedLock,publishProtectedErpRouting} from './erp-protected-routing-owner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -67,7 +67,7 @@ async function main() {
     assert.equal(entries.length,1,'ERP_EDGE_CANONICAL_ENV_REQUIRED');
     return entries[0][1];
   };
-  const decision = verifyErpNativeQualification({file:qualificationFile,sha256:qualificationSha,repository,operation:'bootstrap'});
+  const decision = verifyErpBootstrapAuthority({file:qualificationFile,sha256:qualificationSha,repository,envFile});
   if (mode === 'verify') return;
   const domain = value('DOMAIN');
   const [backend,blue] = [nativeImage(backendId),nativeImage(frontendId)];

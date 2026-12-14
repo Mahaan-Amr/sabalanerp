@@ -12,13 +12,13 @@ case "$#" in 5|6|9) ;; *) echo 'STORAGE_ARGUMENT_INVALID' >&2; exit 1;; esac
 # Installed candidates may be protected by the build owner or the prebuilt image selector.
 protected_backend="${7:-${DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:-}}"
 protected_frontend="${8:-${DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:-}}"
-topology="${DEPLOYMENT_APPLICATION_TOPOLOGY:-three-app}"
-case "$topology" in three-app|erp-only) ;; *) echo 'STORAGE_APPLICATION_TOPOLOGY_INVALID' >&2; exit 1 ;; esac
+topology="${DEPLOYMENT_APPLICATION_TOPOLOGY:-legacy-inquiry}"
+case "$topology" in legacy-inquiry|erp-only) ;; *) echo 'STORAGE_APPLICATION_TOPOLOGY_INVALID' >&2; exit 1 ;; esac
 protected_inquiry="${9-${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}}"
 if [ "$#" -eq 9 ]; then
   [ -n "$7" ] && [ -n "$8" ] || exit 1
   case "$topology" in
-    three-app) [ -n "$9" ] || exit 1 ;;
+    legacy-inquiry) [ -n "$9" ] || exit 1 ;;
     erp-only) [ -z "$9" ] || exit 1 ;;
   esac
 fi

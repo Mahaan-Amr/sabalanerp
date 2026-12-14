@@ -65,3 +65,68 @@ test('Accounting shows the outcome of each driver departure for a shared invoice
   await expect(detail.getByText('پیامک در صف ارسال قرار گرفت.')).toBeVisible();
   await expect(detail.getByText('09351110066')).toBeVisible();
 });
+
+test('Accounting dispatch keeps every section tab visible and usable on a narrow phone', async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 373, height: 854 }, isMobile: true, hasTouch: true });
+  try {
+    await loginAsAdmin(page);
+    await page.goto('/dashboard/accounting/dispatch');
+    const tabs = page.getByRole('group', { name: 'گزینه‌ها', exact: true })
+      .filter({ has: page.getByRole('button', { name: 'توزیع رانندگان', exact: true }) });
+    await expect(tabs).toHaveCSS('display', 'grid');
+    await expect(tabs.getByRole('button')).toHaveCount(5);
+    expect(await tabs.evaluate(track => {
+      const rail = track.getBoundingClientRect();
+      return Array.from(track.querySelectorAll('button')).every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= rail.left && rect.right <= rail.right && button.scrollWidth <= button.clientWidth;
+      });
+    })).toBe(true);
+    for (const label of ['ثبت مالی معوق', 'توزیع رانندگان']) {
+      const button = tabs.getByRole('button', { name: label, exact: true });
+      await button.tap();
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+    }
+  } finally { await page.close(); }
+});
+
+test('Accounting searches and filters departures from the first page', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.route('**/api/accounting/driver-distribution**', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    const id = params.get('before') ? 'older' : 'newer';
+    return route.fulfill({ json: { data: {
+      nextCursor: params.size ? null : 'older-page',
+      rows: [{ id, driverName: params.get('q') ?? 'راننده نمونه', occurredAt: '2026-12-10T09:00:00.000Z',
+        buyerConfirmed: params.get('status') === 'CONFIRMED', returned: params.get('status') === 'RETURNED' }],
+    } } });
+  });
+  const resultFor = (query: Record<string, string>) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/accounting/driver-distribution'
+      && !url.searchParams.has('before')
+      && Object.entries(query).every(([key, value]) => url.searchParams.get(key) === value);
+  });
+
+  await page.goto('/dashboard/accounting/dispatch');
+  await page.getByRole('button', { name: 'توزیع رانندگان', exact: true }).click();
+  await page.getByRole('button', { name: 'صفحهٔ بعد' }).click();
+  await expect(page.getByRole('button', { name: 'صفحهٔ قبل' })).toBeEnabled();
+
+  const searched = resultFor({ q: 'راننده دوم' });
+  await page.getByRole('searchbox', { name: 'جست‌وجو در توزیع رانندگان' }).fill('راننده دوم');
+  await searched;
+  await expect(page.getByRole('row', { name: /راننده دوم/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'صفحهٔ قبل' })).toHaveCount(0);
+
+  const search = page.getByRole('searchbox', { name: 'جست‌وجو در توزیع رانندگان' });
+  const statusFilter = page.getByRole('combobox', { name: 'وضعیت تحویل', exact: true });
+  for (const [status, label] of [['CONFIRMED', 'تأیید شده'], ['UNCONFIRMED', 'تأیید نشده'], ['RETURNED', 'برگشت خورده']]) {
+    const filtered = resultFor({ q: 'راننده دوم', status });
+    await statusFilter.click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+    await filtered;
+    await expect(search).toHaveValue('راننده دوم');
+    await expect(statusFilter).toContainText(label);
+  }
+});

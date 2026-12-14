@@ -29,6 +29,7 @@ import { dispatchDeliveryReceiptsAreActive } from "../dispatchDeliveryReceipts";
 import { resendBuyerInvoiceCodeByInvoice } from "./buyerConfirmation";
 import { issuePartnerCustomerDispatchInvoice } from "./partnerCustomerInvoice";
 import { readSepidarInvoiceNumbers } from "../sepidarDispatchInvoices";
+import { readBuyerDeliveryPrintStatus } from "../dispatchDocuments/buyerDeliveryPrintStatus";
 export type InvoiceContext = {
   actorId: string;
   workspace: "accounting" | "logistics";
@@ -680,10 +681,12 @@ export function createSalesInvoiceService(
         const print = refreshTemplate && !snapshot.areaCorrection
           ? (await readIssuedInvoicePrint(tx, snapshot)) ?? snapshot.print : snapshot.print;
         const sepidarInvoiceNumbers = original ? [] : await readSepidarInvoiceNumbers(tx, loadingId);
-        const bytes = original ? invoice.pdf : reason || refreshTemplate || sepidarInvoiceNumbers.length
-          ? await render({ ...snapshot, print, pdfLayoutVersion: salesInvoicePdfLayoutVersion,
-            documentStatus: invoice.voidedAt ? "VOIDED" : reason ? "INVALIDATED" : undefined }, reason ?? undefined, sepidarInvoiceNumbers)
-          : invoice.pdf;
+        const buyerDelivery = original ? undefined : await readBuyerDeliveryPrintStatus(tx,
+          snapshot.evidence?.map(item => item.waybillId) ?? []);
+        const bytes = original ? invoice.pdf : await render({
+          ...snapshot, print, pdfLayoutVersion: salesInvoicePdfLayoutVersion,
+          documentStatus: invoice.voidedAt ? "VOIDED" : reason ? "INVALIDATED" : undefined,
+        }, reason ?? undefined, sepidarInvoiceNumbers, buyerDelivery);
         await auditSalesInvoice(
           tx,
           id,

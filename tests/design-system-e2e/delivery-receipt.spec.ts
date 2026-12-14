@@ -17,13 +17,15 @@ test('a driver records delivery on the public page with only the buyer code', as
   const code = page.getByRole('textbox', { name: 'کد تحویل' });
   const submit = page.getByRole('button', { name: 'ثبت رسید' });
   await expect(submit).toBeDisabled();
+  await code.fill('۰۱۲۳۴');
+  await expect(submit).toBeDisabled();
   await code.fill('۰۱۲۳۴۵۶۷');
   await submit.click();
   await expect(page.getByText('کد معتبر نیست. کد تحویل را بررسی کنید.')).toBeVisible();
-  await code.fill('٠١٢٣٤٥٦٨');
+  await code.fill('٠١٢٣٤٥');
   await code.press('Enter');
   await expect(page.getByText('رسید تحویل ثبت شد.')).toBeVisible();
-  expect(submitted).toEqual([{ code: '01234567' }, { code: '01234568' }]);
+  expect(submitted).toEqual([{ code: '01234567' }, { code: '012345' }]);
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await expect(page.getByText(/فاکتور|نام خریدار|شماره موبایل/)).toHaveCount(0);
 });

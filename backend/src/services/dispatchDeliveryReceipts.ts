@@ -63,15 +63,20 @@ export function normalizeDispatchDeliveryPhone(value: string | null) {
   return /^09\d{9}$/.test(digits) ? digits : null;
 }
 
-function codeFromSeed(secret: string, seed: string) {
-  return (fingerprint(secret, 'code', seed).readBigUInt64BE() % 100_000_000n).toString().padStart(8, '0');
+function codeFromSeed(secret: string, seed: string, length: 6 | 8 = 6) {
+  const value = fingerprint(secret, 'code', seed).readBigUInt64BE() % (10n ** BigInt(length));
+  return value.toString().padStart(length, '0');
 }
 
 export function prepareDispatchDeliveryCode(row: { codeDigest: string | null; codeSeed: string | null }) {
   const secret = process.env.JWT_SECRET;
   if (!secret || !row.codeDigest || !row.codeSeed) return null;
-  const code = codeFromSeed(secret, row.codeSeed);
-  return fingerprint(secret, 'lookup', code).toString('hex') === row.codeDigest ? code : null;
+  const currentCode = codeFromSeed(secret, row.codeSeed);
+  if (fingerprint(secret, 'lookup', currentCode).toString('hex') === row.codeDigest) return currentCode;
+
+  // Preserve already queued eight-digit codes through their original expiration.
+  const legacyCode = codeFromSeed(secret, row.codeSeed, 8);
+  return fingerprint(secret, 'lookup', legacyCode).toString('hex') === row.codeDigest ? legacyCode : null;
 }
 
 export async function enqueueDispatchDeliveryCode(tx: Prisma.TransactionClient, input: {
@@ -174,7 +179,7 @@ export async function verifyDispatchDeliveryCode(db: PrismaClient, input: Delive
   const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(db, now);
   const secret = process.env.JWT_SECRET;
   if (!secret || !effectiveAt || now < effectiveAt || (input.receiptId && !input.actorId)) return false;
-  const code = typeof input.code === 'string' && input.code.length === 8 ? normalizeDigits(input.code) : '';
+  const code = typeof input.code === 'string' && input.code.length <= 8 ? normalizeDigits(input.code) : '';
   const confirm = async (tx: Prisma.TransactionClient) => {
     if (input.authorizeGuard && !await input.authorizeGuard(tx)) return null;
     if (input.receiptId) {
@@ -187,7 +192,7 @@ export async function verifyDispatchDeliveryCode(db: PrismaClient, input: Delive
       // cannot exhaust the shared budget by repeating denied requests.
       if (!await consumeAttempt(tx, scope, now, MAX_PUBLIC_ATTEMPTS_PER_ADDRESS)) throw addressLimit;
     }
-    if (!/^\d{8}$/.test(code)) return false;
+    if (!/^\d{6}(?:\d{2})?$/.test(code)) return false;
     const delivery = await tx.dispatchDeliveryCodeDelivery.findUnique({
       where: { codeDigest: fingerprint(secret, 'lookup', code).toString('hex') },
       select: { receiptId: true, generation: true, outcomeVersion: true, expiresAt: true },

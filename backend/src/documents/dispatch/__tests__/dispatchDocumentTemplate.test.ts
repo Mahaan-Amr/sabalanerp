@@ -45,6 +45,13 @@ const statement: DispatchDocumentRenderData = {
 };
 if ('sourceKind' in statement.payload) throw new Error('ordinary statement fixture became a Partner document');
 
+const confirmedWaybill = renderDispatchDocumentHtml({
+  ...common, kind: 'WAYBILL', buyerDelivery: { confirmed: 1, total: 1 },
+  print: { loadingNumber: '100', contacts: [], rows: {} },
+  payload: { allocationRevisionId: 'revision-1', contracts: [] },
+});
+assert.match(confirmedWaybill, /<header>[\s\S]*<strong>تأیید خریدار<\/strong> ثبت شده<\/div>[\s\S]*<\/header>/);
+
 const statementHtml = renderDispatchDocumentHtml(statement, {
   logoDataUri: 'data:image/jpeg;base64,official-logo',
   fontFacesCss: "@font-face{font-family:'Yekan Bakh';src:url(data:font/woff2;base64,regular)}",

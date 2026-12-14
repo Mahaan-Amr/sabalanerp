@@ -798,7 +798,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         setCaseRefresh(current => current + 1);
       }, tone: "neutral" }]}
     >
-        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
+        <ErpSegmentedControl appearance="toolbar" mobileColumns={2}
           value={section}
           onChange={value => { setStatusFilter(""); setPage(1); setSection(value); }}
           options={[
@@ -811,7 +811,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         />
       {dispatchNotice && <ErpInlineState kind={dispatchNotice.kind} title={dispatchNotice.text} />}
       {section === "financial" && <DispatchFinancialFollowups refreshKey={caseRefresh} />}
-      {section === "driver-distribution" && <DriverDistribution key={caseRefresh} api={api} />}
+      {section === "driver-distribution" && <DriverDistribution refreshKey={caseRefresh} api={api} />}
       {section === "candidates" && <>
         <ErpFilters layout="compact" showLabels filters={visibleFilters(candidateRows)} />
         <ErpListContent rows={visibleCandidates} rowKey={row => row.id} density="compact"

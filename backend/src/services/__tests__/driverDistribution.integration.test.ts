@@ -77,7 +77,8 @@ test('Accounting receives two independent actual departures with their shared is
       password: 'test-not-login', firstName: 'آزمون', lastName: 'حسابداری', role: 'ADMIN', isActive: true,
     } });
     const { exits, invoice, loading, batch } = await departureFixture(db, actor.id);
-    const distribution = () => readDriverDistribution(db, { actorId: actor.id, correlationId: randomUUID() });
+    const distribution = (filters: Partial<Parameters<typeof readDriverDistribution>[1]> = {}) =>
+      readDriverDistribution(db, { actorId: actor.id, correlationId: randomUUID(), ...filters });
     const { rows } = await distribution();
     assert.deepEqual(rows.map(row => [row.exitId, row.driverName, row.occurredAt, row.salesInvoiceNumber,
       row.customerName, row.projectName, row.buyerConfirmed, row.returned]), [
@@ -94,6 +95,15 @@ test('Accounting receives two independent actual departures with their shared is
         data: { status: 'RETURNED', outcomeVersion: { increment: 1 } } });
       await db.dispatchDeliveryReceipt.create({ data: { physicalExitId: exits[0].id, status: 'CONFIRMED', outcomeVersion: 1 } });
       const { rows: decided } = await distribution();
+      const matchingIds = async (filters: Parameters<typeof distribution>[0]) =>
+        (await distribution(filters)).rows.map(row => row.exitId);
+      assert.deepEqual(await matchingIds({ q: 'راننده اول مشتري' }), [exits[0].id]);
+      assert.deepEqual(await matchingIds({ q: String(invoice.number).replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) }),
+        [exits[1].id, exits[0].id]);
+      assert.deepEqual(await matchingIds({ status: 'CONFIRMED', q: 'پروژه ثبت شده' }), [exits[0].id]);
+      assert.deepEqual(await matchingIds({ status: 'RETURNED' }), [exits[1].id]);
+      assert.deepEqual(await matchingIds({ status: 'UNCONFIRMED' }), []);
+      assert.deepEqual(await matchingIds({ status: 'RETURNED', q: 'راننده اول' }), []);
       assert.deepEqual(decided.map(row => [row.exitId, row.buyerConfirmed, row.returned]), [
         [exits[1].id, false, true], [exits[0].id, true, false],
       ]);

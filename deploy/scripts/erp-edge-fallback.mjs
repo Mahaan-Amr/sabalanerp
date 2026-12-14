@@ -61,9 +61,12 @@ async function main() {
     if (mode === 'restore') {
       assert.match(rendered,edge,'ERP_EDGE_RETAINED_INGRESS_REQUIRED');
       const {domain} = JSON.parse(readPinnedContent(path.join(state.root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
-      const page = docker(['wget','-q','-O','-','--header','Host: '+domain,'--header','X-Forwarded-Proto: https',
-        '--header','X-Forwarded-For: 127.0.0.1','http://erp-routing-ingress:3199/login']);
-      assert.ok(page.includes('dpl='+state.publication.registry.current.erp),'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
+      const buildId = state.publication.registry.current.erp;
+      const probe = (resource, bound) => docker(['wget','-q','-O','-','--header','Host: '+domain,'--header','X-Forwarded-Proto: https',
+        '--header','X-Forwarded-For: 127.0.0.1',...(bound ? ['--header','x-deployment-id: '+buildId] : []),
+        'http://erp-routing-ingress:3199'+resource]);
+      assert.ok(probe('/login',false).includes('dpl='+buildId),'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
+      assert.deepEqual(JSON.parse(probe('/api/ready',true)),{ready:true,runtimeRole:'standalone'},'ERP_EDGE_RETAINED_BACKEND_NOT_READY');
       return;
     }
     assert.doesNotMatch(rendered,edge,'ERP_EDGE_PROTECTED_DIRECT_INGRESS_REQUIRED');

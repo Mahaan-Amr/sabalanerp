@@ -58,6 +58,7 @@ DEPLOYMENT_RELEASE_ID=test
 DEPLOYMENT_TARGET_COMMIT=target
 DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION='{"receipt":true,"lifecycle":true}'
 CONFIGURATION_ACTIVE=0
+ERP_EDGE_FALLBACK=0
 compose() {
   cat >/dev/null
   case "${databaseReply}" in
@@ -70,6 +71,7 @@ control() { printf '%s\\n' "$1"; }
 remaining_mutation_seconds() { printf '%s\\n' 120; }
 finish_with_notification_result() { printf '%s\\n' "$1"; }
 cleanup_configuration_snapshot() { :; }
+adopt_erp_edge_under_maintenance() { :; }
 ${readback}
 ${publication}
 `,
@@ -227,6 +229,7 @@ test('protected startup omits Inquiry forward, restores it on legacy rollback, a
     const script = [
       'set -eu',
       'CAPTURE_ONLY=0 DB_LEASE_ACQUIRED=1 LEGACY_RELEASE_GRAPH=0 MUTATION_STARTED=1',
+      'ERP_EDGE_FALLBACK=0',
       'DEPLOYMENT_CLAMAV_REPAIR=false DEPLOYMENT_CLAMAV_OPERATION=repair',
       "compose() { case \"$1\" in ps) printf '%s\\n' backend-id;; *) printf '%s\\n' \"$*\";; esac; }",
       'docker() { case "$*" in *".Mounts"*) echo "$mount_fixture";; inspect*) echo sabalanerp;; ps*) echo "$live_inquiry_fixture";; esac; }',
@@ -306,6 +309,7 @@ test('completed publication reports retirement and forecast failures without ent
     const script = `
 set -eu
 DEPLOYMENT_ID=test DEPLOYMENT_MODE=release CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK=0
+ERP_EDGE_FALLBACK=0
 OPERATIONS_ROOT=/operations REPO_ROOT=/repository ENV_FILE=/private/env
 DEPLOYMENT_APPLICATION_TOPOLOGY=${topology} COMPOSE_FILE=${composeFile}
 trap 'echo recovery >&2' EXIT

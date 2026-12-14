@@ -16,10 +16,11 @@ const shell = process.platform === 'win32'
   ? path.resolve(spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(), '../../../usr/bin/sh.exe')
   : '/bin/sh';
 
-function run({ capture, incident = false, secondStatus = 503, retiring = false }) {
+function run({ capture, incident = false, secondStatus = 503, retiring = false, edgeFallback = false }) {
   const script = [
     'set -eu',
     `CAPTURE_ONLY=${capture}; DEPLOYMENT_CLAMAV_OPERATION=${incident ? 'incident-recovery' : 'repair'}; MAINTENANCE_ACTIVE=0`,
+    `ERP_EDGE_FALLBACK=${Number(edgeFallback)}`,
     "FIRST_ROLE_FORWARD=0; DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=legacy-inquiry; DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=" + (retiring ? "erp-only" : "legacy-inquiry"),
     "DEPLOYMENT_CLAMAV_READY_FILE=/private/incident; incident_runway_seconds=600",
     "verify_database_role_pin(){ :; }",
@@ -66,6 +67,7 @@ test('unproven capture maintenance keeps the marker and refuses recovery reopeni
   const script = [
     'set -eu',
     'CAPTURE_ONLY=1; CAPTURE_MAINTENANCE_PROVEN=0; MAINTENANCE_ACTIVE=1; SESSION_PREPARED=1',
+    'ERP_EDGE_ADOPTION_STARTED=0',
     'PUBLIC_TRAFFIC_OPEN=0; LEGACY_BACKEND_SIGNAL_PENDING=0; ROLLBACK_ALREADY_ATTEMPTED=0',
     'MUTATION_STARTED=0; DB_LEASE_ACQUIRED=1; DEPLOYMENT_CLAMAV_OPERATION=repair',
     'control(){ echo CONTROL:$1; }',
@@ -94,6 +96,13 @@ test('ordinary and incident maintenance keep their existing Nginx transition', (
 
 test('Inquiry cutover blocks both origins without applying candidate routing', () => {
   const output = run({ capture: 0, retiring: true });
+  assert.match(output, /CONTROL:maintenance-on/);
+  assert.doesNotMatch(output, /COMPOSE:/);
+  assert.match(output, /DRAIN_ALLOWED/);
+});
+
+test('protected fallback proves both public 503 responses through the existing edge', () => {
+  const output = run({ capture: 0, edgeFallback: true });
   assert.match(output, /CONTROL:maintenance-on/);
   assert.doesNotMatch(output, /COMPOSE:/);
   assert.match(output, /DRAIN_ALLOWED/);

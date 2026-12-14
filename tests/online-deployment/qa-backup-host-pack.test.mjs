@@ -1,9 +1,54 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+test('production backup artifact inventory includes the installed forced commands and compiled native owner', t => {
+  const raw = execFileSync(process.execPath, ['scripts/build-qa-backup-host-pack.mjs', '--production', '--inspect'], {encoding: 'utf8'});
+  const plan = JSON.parse(raw);
+  assert.equal(plan.format, 'sabalan-production-backup-host-pack-plan/v1');
+  for (const file of ['provision-backup-host.sh', 'backup-preflight-client.sh', 'backup-preflight-root.sh',
+    'backup-retention-root.sh', 'backup-checkpoint-retention.cjs']) {
+    assert.ok(plan.files.includes('deploy/scripts/' + file));
+  }
+  assert.ok(plan.files.includes('deploy/trust/online-qualification-public-key.pem'));
+  assert.ok(!plan.files.some(file => file.includes('qa-backup')));
+  assert.equal(plan.productionAdmission, false);
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sabalan-production-backup-pack-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const output = path.join(directory, 'pack');
+  const result = JSON.parse(execFileSync(process.execPath, ['scripts/build-qa-backup-host-pack.mjs',
+    '--production', '--build', '--output', output], {encoding: 'utf8'}));
+  const manifest = fs.readFileSync(path.join(output, 'production-backup-host-pack.sha256'), 'utf8');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  assert.equal(digest(manifest), result.manifestSha256);
+  assert.equal(manifest, plan.files.map(file => digest(fs.readFileSync(path.join(output, file))) + '  ' + file + '\n').join(''));
+});
+
+test('production forced command exposes fixed readiness and forecast commands', { skip: process.platform !== 'linux' }, t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-forced-command-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const client = path.join(directory, 'client.sh');
+  const sudo = path.join(directory, 'sudo');
+  fs.writeFileSync(sudo, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+  fs.writeFileSync(client, fs.readFileSync('deploy/scripts/backup-preflight-client.sh', 'utf8').replaceAll('/usr/bin/sudo', sudo));
+  const command = original => spawnSync('/bin/sh', [client], {
+    encoding: 'utf8', env: { SSH_ORIGINAL_COMMAND: original },
+  });
+  const inspect = command('compatibility');
+  assert.equal(inspect.status, 0, inspect.stderr);
+  assert.deepEqual(inspect.stdout.trim().split('\n'), ['-n', '/usr/local/sbin/sabalan-backup-preflight', 'compatibility']);
+  const forecast = command('forecast 0');
+  assert.equal(forecast.status, 0, forecast.stderr);
+  assert.deepEqual(forecast.stdout.trim().split('\n'), ['-n', '/usr/local/sbin/sabalan-backup-preflight', '0', 'forecast']);
+  for (const invalid of ['compatibility ; retain', 'forecast 0;retain', 'retain extra']) {
+    assert.equal(command(invalid).status, 64);
+  }
+});
 
 test('QA backup host pack is separate and contains the required owner commands', () => {
   const raw = execFileSync(process.execPath, ['scripts/build-qa-backup-host-pack.mjs', '--inspect'], {encoding: 'utf8'});

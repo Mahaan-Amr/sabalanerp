@@ -20,7 +20,7 @@ import { captureRecoveryBusinessProof, type RecoveryBusinessTableProof } from '.
 import { adoptRecoveryStagedInquiry, captureInquiryBusinessProof, verifyInquiryTransformation,
   type InquiryBusinessProof, type InquiryTransformation } from './inquiryMigrationPlan';
 import { applicationRecoveryStageRole, prepareApplicationRecoveryStage, retireApplicationRecoveryStageRole } from './applicationRecoveryStage';
-import { publishInquiryRetirementArchive, readInquiryRetirementReceipt, type InquiryRetirementReceipt } from './inquiryRetirementArchive';
+import { installRestoredInquiryRetirement, prepareInquiryRetirementRestore, publishInquiryRetirementArchive, readInquiryRetirementReceipt, type InquiryRetirementReceipt } from './inquiryRetirementArchive';
 import { nativePostgresCliConnection } from './nativePostgresCli';
 import { migrateRecoveryArchivePrivately } from './privateRecoveryPostgres';
 
@@ -770,6 +770,7 @@ type RestoreJournal = {
   preservePackage?: boolean;
   inquiryTransformation?:InquiryTransformation;
   inquiryDestinationMode?: RecoveryApplicationTopology;
+  inquiryRetirementArchive?: InquiryRetirementReceipt;
 };
 
 export const RESTORE_JOURNAL_PATH = path.join(RECOVERY_COORDINATION_DIR, 'pending-restore.json');
@@ -797,7 +798,17 @@ export const resumeInquiryAfterRecovery = async () => {
 
 const writeRestoreJournal = async (journal: RestoreJournal) => {
   await fs.promises.mkdir(RECOVERY_COORDINATION_DIR, { recursive: true });
-  await fs.promises.writeFile(RESTORE_JOURNAL_PATH, JSON.stringify(journal), { encoding: 'utf8', mode: 0o600 });
+  const staged = RESTORE_JOURNAL_PATH + '.' + crypto.randomUUID();
+  try {
+    await fs.promises.writeFile(staged, JSON.stringify(journal), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
+    await fs.promises.rename(staged, RESTORE_JOURNAL_PATH);
+    if (process.platform !== 'win32') {
+      const directory = await fs.promises.open(RECOVERY_COORDINATION_DIR, 'r');
+      try { await directory.sync(); } finally { await directory.close(); }
+    }
+  } finally {
+    await fs.promises.rm(staged, { force: true });
+  }
 };
 
 const replaceDirectoryContents = async (source: string, destination: string, safetyDestination: string) => {
@@ -1098,6 +1109,7 @@ export const stageAndPromoteRecovery = async (input: {
     assertBoundary(): Promise<void>;
     prepareStage?(client: PrismaClient): Promise<void>;
   };
+  assertIndependentDrillBoundary?: () => Promise<void>;
   onProgress: (progress: number) => Promise<void>;
 }) => {
   if (input.protectedDatabaseRoles && input.applicationRecoveryRoles) {
@@ -1167,6 +1179,12 @@ export const stageAndPromoteRecovery = async (input: {
       }
     }
     if (sourceInquiryMode === 'erp-only' && fs.existsSync(path.join(payloadRoot, 'inquiry'))) throw new Error('ERP-only package has undeclared Inquiry data.');
+    const assertReceiptRestoreBoundary = roleScope?.assertBoundary ?? input.assertIndependentDrillBoundary;
+    if (sourceInquiryMode === 'erp-only' && manifest.inquiryRetirementArchive !== undefined && assertReceiptRestoreBoundary) {
+      await assertReceiptRestoreBoundary();
+      journal.inquiryRetirementArchive = await prepareInquiryRetirementRestore(
+        RECOVERY_COORDINATION_DIR, process.env.DEPLOYMENT_REMOTE_MOUNT || '', manifest.inquiryRetirementArchive);
+    }
     const protectedRoles = input.applicationRecoveryRoles ? undefined
       : await readProtectedRoleSnapshot(payloadRoot, manifest, input.protectedDatabaseRoles);
     if (protectedRoles && (input.packageType !== 'COMPLETE' || input.applyMigrations !== false)) {
@@ -1357,6 +1375,12 @@ export const readRestoreJournal = async (): Promise<RestoreJournal | null> => {
 
 export const finalizePromotedRecovery = async (prisma: PrismaClient, journal: RestoreJournal) => {
   assertNoUnclosedContinuousWalOwners(RECOVERY_COORDINATION_DIR);
+  // Startup calls finalization only for a promoted database. A staged restore
+  // or interrupted rollback never creates or deletes a retirement receipt.
+  if (journal.inquiryRetirementArchive !== undefined) {
+    if (configuredInquiryRecoveryMode() !== 'erp-only') throw new Error('The restored Inquiry retirement receipt requires ERP-only recovery.');
+    await installRestoredInquiryRetirement(RECOVERY_COORDINATION_DIR, process.env.DEPLOYMENT_REMOTE_MOUNT || '', journal.inquiryRetirementArchive);
+  }
   if(journal.inquiryTransformation){
     if(journal.inquiryTransformation.operationId!==journal.operationId||journal.inquiryTransformation.archiveSha256!==journal.checksum)throw new Error('INQUIRY_TRANSFORMATION_JOURNAL_MISMATCH');
     await verifyInquiryTransformation(path.join(inquiryRestoreDirectory(journal.inquiryDestinationMode ?? configuredInquiryRecoveryMode()),'inquiry.db'),journal.inquiryTransformation);

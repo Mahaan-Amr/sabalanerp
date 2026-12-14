@@ -23,7 +23,7 @@ test('canonical preflight retires only journal-proved qualified artifacts and co
   for (const dir of ['.deploy-state', 'bin', 'checkpoints', 'independent', 'report']) fs.mkdirSync(file(dir), { mode: 0o700 });
   const put = (absolute, bytes, mode = 0o400) => fs.writeFileSync(absolute, bytes, { mode });
   const images = [];
-  const deployment = (release, outcome = 'COMPLETED') => {
+  const deployment = (release, outcome = 'COMPLETED', previousAbort = false) => {
     const browserId = 'erp_' + release.repeat(32);
     const archive = Buffer.alloc(4096, release.charCodeAt(0));
     const operations = { commit: release.repeat(40), tree: 'f'.repeat(40), files: {} };
@@ -70,29 +70,40 @@ test('canonical preflight retires only journal-proved qualified artifacts and co
     const planRaw = Buffer.from(JSON.stringify(plan));
     put(path.join(directory, 'maintenance-images.json'), planRaw);
     const binding = maintenanceImageBinding(plan, sha(planRaw));
-    const deploymentId = 'deploy-test-' + release;
-    put(file('report/maintenance-images-' + deploymentId + '.json'), JSON.stringify({
-      format: 'sabalan-maintenance-image-record/v1', binding, planRawBase64: planRaw.toString('base64'),
-    }), 0o600);
-    let previousHash = null;
-    const steps = [['PREFLIGHT', 'deployment-prepared', { maintenanceImages: binding }]];
-    if (outcome !== 'ABORTED') steps.push(['GATES_PASSED', 'phase-transition'], ['TRAFFIC_OPENED', 'phase-transition']);
-    steps.push([outcome, 'deployment-finished']);
-    const entries = steps.map(([phase, event, details], index) => {
-      const unsigned = {
-        sequence: index + 1, at: '2026-01-0' + (release.charCodeAt(0) - 96) + 'T00:00:00Z',
-        deploymentId, phase, event, previousHash, ...(details ? { details } : {}),
-      };
-      previousHash = sha(JSON.stringify(unsigned));
-      return JSON.stringify({ ...unsigned, hash: previousHash });
-    });
-    put(file('report/' + deploymentId + '.journal.jsonl'), entries.join('\n') + '\n', 0o600);
-    return { directory, plan };
+    const attempt = (suffix, result, hour, cancelled = false) => {
+      const deploymentId = 'deploy-test-' + release + suffix;
+      put(file('report/maintenance-images-' + deploymentId + '.json'), JSON.stringify({
+        format: 'sabalan-maintenance-image-record/v1', binding, planRawBase64: planRaw.toString('base64'),
+      }), 0o600);
+      let previousHash = null;
+      const steps = [['PREFLIGHT', 'deployment-prepared', { maintenanceImages: binding }]];
+      if (result !== 'ABORTED' && result !== 'RECOVERY_REQUIRED') {
+        steps.push(['GATES_PASSED', 'phase-transition'], ['TRAFFIC_OPENED', 'phase-transition']);
+      }
+      steps.push([result, cancelled ? 'preflight-cancelled-before-database-lease' : 'deployment-finished']);
+      const entries = steps.map(([phase, event, details], index) => {
+        const unsigned = {
+          sequence: index + 1, at: '2026-01-0' + (release.charCodeAt(0) - 96) + 'T' + hour + ':00:00Z',
+          deploymentId, phase, event, previousHash, ...(details ? { details } : {}),
+        };
+        previousHash = sha(JSON.stringify(unsigned));
+        return JSON.stringify({ ...unsigned, hash: previousHash });
+      });
+      const journal = file('report/' + deploymentId + '.journal.jsonl');
+      put(journal, entries.join('\n') + '\n', 0o600);
+      return journal;
+    };
+    if (previousAbort) {
+      attempt('-cancelled', 'ABORTED', '00', true);
+      attempt('-aborted', 'ABORTED', '01');
+    }
+    attempt('', outcome, '02');
+    return { directory, plan, attempt };
   };
   const old = deployment('a');
   const held = deployment('b');
   const previous = deployment('c');
-  const serving = deployment('d', 'COMPLETED_WITH_NOTIFICATION_FAILURE');
+  const serving = deployment('d', 'COMPLETED_WITH_NOTIFICATION_FAILURE', true);
   const aborted = deployment('e', 'ABORTED');
   const containers = roles.map(role => ({
     Id: sha(role), Image: serving.plan.images[role].image,
@@ -136,6 +147,12 @@ else if (args[1] === 'rm' && args[2] === '--no-prune' && args.length === 4) {
     '--qualified-retention', 'production', ...stage,
   ], { encoding: 'utf8', env: { ...process.env, PATH: file('bin') + ':' + process.env.PATH,
     TEST_ROOT: root, TEST_NODE: process.execPath, TEST_INTERRUPT: interrupt ? 'sabalanerp-backend:qualified-erp_' + 'a'.repeat(32) : '' } });
+  const unresolved = serving.attempt('-unresolved', 'RECOVERY_REQUIRED', '03');
+  const blocked = run(false);
+  assert.equal(blocked.status, 0, blocked.stderr);
+  assert.ok(fs.existsSync(old.plan.images.backend.archiveFile));
+  assert.ok(JSON.parse(blocked.stdout).qualified.held.some(row => row.reason === 'recent-successful-release-history-ambiguous'));
+  fs.unlinkSync(unresolved);
   const interrupted = run(true, ['--stage', 'retire', '--checkpoint-root', file('independent')]);
   assert.equal(interrupted.status, 1, interrupted.stdout + interrupted.stderr);
   const retry = run(false);

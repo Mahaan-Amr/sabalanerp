@@ -12,7 +12,7 @@ import { initializeSystemRecovery } from '../services/systemRecoveryLifecycle';
 import { getRecoveryRuntimeState } from '../services/recoveryRuntime';
 import { assertIndependentRecoveryApplicationKeys, verifyRecoveredApplicationPayloads } from '../services/deploymentDrillApplicationKeys';
 import { assertRecoveryBusinessProof } from '../services/deploymentRecoveryDataProof';
-import { INQUIRY_RECOVERY_COMPONENT, recoveryPackageInquiryScope } from '../services/systemRecoveryPolicy';
+import { INQUIRY_RECOVERY_COMPONENT, LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION, recoveryPackageInquiryScope } from '../services/systemRecoveryPolicy';
 import { verifyIndependentInquiryArchive, type InquiryRetirementReceipt } from '../services/inquiryRetirementArchive';
 import { readRecoveryHostIdentity } from '../services/deploymentRecoveryHostIdentity';
 import { hasHealthyIndependentCheckpointDrill, protectedCheckpointRoleComponent, type RemoteCheckpointArtifact } from '../services/deploymentCheckpointPolicy';
@@ -37,6 +37,14 @@ type RemoteMetadata = {
 const execFileAsync = promisify(execFile);
 
 const main = async () => {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--compatibility') {
+    await execFileAsync('sqlite3', ['--version'], { timeout: 5000, windowsHide: true });
+    console.log(JSON.stringify({ format: 'sabalan-independent-drill-capabilities/v1',
+      checkpointFormats: [LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION], retiredInquiryIntegrity: true }));
+    return;
+  }
+  if (args.length) throw new Error('Unsupported independent drill command.');
   assertIsolatedRecoveryDrill(process.env);
   assertIndependentRecoveryApplicationKeys();
   const expectedMarker = String(process.env.DEPLOYMENT_DRILL_DATABASE_MARKER);
@@ -164,6 +172,7 @@ const main = async () => {
     breakGlassReason: `Scheduled isolated restore drill for ${metadata.releaseId}`,
     applyMigrations: !roleTarget,
     ...(protectedDatabaseRoles ? { protectedDatabaseRoles: { ...protectedDatabaseRoles, assertBoundary: assertRoleRestoreBoundary } } : {}),
+    assertIndependentDrillBoundary: assertMarker,
     preservePackage: true,
     onProgress: async (progress) => console.log(JSON.stringify({ event: 'drill-progress', progress })),
   });

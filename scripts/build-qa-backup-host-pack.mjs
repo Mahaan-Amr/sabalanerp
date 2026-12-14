@@ -1,4 +1,4 @@
-/** Package only the separately reviewed QA backup owner; never provision or run it. */
+/** Package reviewed backup host owners without provisioning or running them. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,22 +8,27 @@ import {createRequire, builtinModules} from 'node:module';
 import {fileURLToPath} from 'node:url';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const args=process.argv.slice(2);
+const target=args[0]==='--production'?'production':'qa';
+if(target==='production')args.shift();
+const wrapperPrefix=target==='qa'?'qa-':'';
+const pack=target+'-backup-host-pack';
 const files=[
-  'deploy/scripts/provision-qa-backup-host.sh',
-  'deploy/scripts/qa-backup-preflight-client.sh',
-  'deploy/scripts/qa-backup-preflight-root.sh',
-  'deploy/scripts/qa-backup-retention-root.sh',
+  'deploy/scripts/provision-'+wrapperPrefix+'backup-host.sh',
+  'deploy/scripts/'+wrapperPrefix+'backup-preflight-client.sh',
+  'deploy/scripts/'+wrapperPrefix+'backup-preflight-root.sh',
+  'deploy/scripts/'+wrapperPrefix+'backup-retention-root.sh',
   'deploy/scripts/storage-preflight.mjs',
   'scripts/deployment-storage.mjs',
   'scripts/deployment-capacity.mjs',
+  ...(target==='production'?['deploy/trust/online-qualification-public-key.pem']:[]),
   'deploy/scripts/backup-checkpoint-retention.cjs',
 ];
 const sourceFiles=files.slice(0,-1);
 const entry='backend/src/scripts/backup-checkpoint-retention.ts';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-const args=process.argv.slice(2);
 if(args.length===1&&args[0]==='--inspect'){
-  console.log(JSON.stringify({format:'sabalan-qa-backup-host-pack-plan/v1',files,entry,
+  console.log(JSON.stringify({format:'sabalan-'+pack+'-plan/v1',files,entry,
     requires:'--build --output <fresh absolute external directory>',productionAdmission:false,mutated:false}));
 }else{
   assert.deepEqual(args.slice(0,2),['--build','--output']);assert.equal(args.length,3);
@@ -76,8 +81,12 @@ if(args.length===1&&args[0]==='--inspect'){
     try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     outputs[relative]={bytes:bytes.length,sha256:sha(bytes)};
   }
-  const receipt={format:'sabalan-qa-backup-host-pack/v1',productionAdmission:false,mutatedHost:false,
+  const receipt={format:'sabalan-'+pack+'/v1',productionAdmission:false,mutatedHost:false,
     sources,outputs,retentionInputs:Object.keys(result.metafile.inputs).sort(),esbuildVersion:esbuild.version};
-  fs.writeFileSync(path.join(output,'qa-backup-host-pack-receipt.json'),JSON.stringify(receipt)+'\n',{flag:'wx',mode:0o600});
-  console.log(JSON.stringify({output,receipt:path.join(output,'qa-backup-host-pack-receipt.json'),files:files.length,productionAdmission:false}));
+  const receiptPath=path.join(output,pack+'-receipt.json');
+  fs.writeFileSync(receiptPath,JSON.stringify(receipt)+'\n',{flag:'wx',mode:0o600});
+  const manifest=target==='production'?Object.entries(outputs).map(([file,evidence])=>evidence.sha256+'  '+file+'\n').join(''):undefined;
+  if(manifest)fs.writeFileSync(path.join(output,pack+'.sha256'),manifest,{flag:'wx',mode:0o600});
+  console.log(JSON.stringify({output,receipt:receiptPath,files:files.length,productionAdmission:false,
+    ...(manifest?{manifestSha256:sha(manifest)}:{})}));
 }

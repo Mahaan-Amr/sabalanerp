@@ -28,9 +28,11 @@ function objectKey(deploymentId: string): string {
 }
 
 function parseReceipt(value: any): InquiryRetirementReceipt {
-  if (value?.format !== 'sabalan-retired-inquiry-archive/v1' || !operation.test(value.deploymentId)
-      || !digest.test(value.rollbackCheckpointSha256) || !digest.test(value.plaintextSqliteSha256)
-      || !digest.test(value.archiveSha256) || !Number.isSafeInteger(value.remoteFingerprint?.size)
+  if (value?.format !== 'sabalan-retired-inquiry-archive/v1'
+      || typeof value.deploymentId !== 'string' || !operation.test(value.deploymentId)
+      || ![value.rollbackCheckpointSha256, value.plaintextSqliteSha256, value.archiveSha256]
+        .every(field => typeof field === 'string' && digest.test(field))
+      || !Number.isSafeInteger(value.remoteFingerprint?.size)
       || value.remoteFingerprint.size <= 0 || !Number.isFinite(value.remoteFingerprint?.mtimeMs)) {
     throw new Error('Invalid Inquiry retirement archive receipt.');
   }
@@ -70,18 +72,93 @@ async function verifiedRemoteArchivePath(remoteRoot: string, receipt: InquiryRet
 export async function verifyIndependentInquiryArchive(remoteRoot: string, evidence: unknown, remoteKey: string) {
   if (!path.isAbsolute(remoteRoot)) throw new Error('The independent Inquiry archive root is required.');
   const receipt = parseReceipt(evidence);
-  const archive = await verifiedRemoteArchivePath(remoteRoot, receipt);
   const workDir = await fs.mkdtemp(path.join(tmpdir(), 'inquiry-archive-drill-'));
   try {
     const staged = path.join(workDir, 'inquiry.sqlite');
-    await decryptRecoveryArchive(archive, staged, remoteKey, receipt.archiveSha256);
-    const sqlite = await execFileAsync('sqlite3', ['-readonly', staged, 'PRAGMA integrity_check;'], { timeout: 30_000, windowsHide: true });
-    if (sqlite.stdout.trim() !== 'ok' || await sha256File(staged) !== receipt.plaintextSqliteSha256) {
-      throw new Error('The independent Inquiry restore did not match the retirement archive.');
-    }
+    await verifyRemoteArchiveBytes(remoteRoot, receipt, async archive => {
+      await decryptRecoveryArchive(archive, staged, remoteKey, receipt.archiveSha256);
+      const sqlite = await execFileAsync('sqlite3', ['-readonly', staged, 'PRAGMA integrity_check;'], { timeout: 30_000, windowsHide: true });
+      if (sqlite.stdout.trim() !== 'ok' || await sha256File(staged) !== receipt.plaintextSqliteSha256) {
+        throw new Error('The independent Inquiry restore did not match the retirement archive.');
+      }
+    });
     return { archiveSha256: receipt.archiveSha256, plaintextSqliteSha256: receipt.plaintextSqliteSha256 };
   } finally {
     await fs.rm(workDir, { recursive: true, force: true });
+  }
+}
+
+// A receipt's mtime is measured through the writer's mount. Verify the same
+// bytes and receipt on the reader's view, and compare timestamps only within it.
+async function verifyRemoteArchiveBytes(
+  root: string, receipt: InquiryRetirementReceipt, verify: (archive: string) => Promise<unknown>,
+) {
+  if (!path.isAbsolute(root)) throw new Error('The independent Inquiry archive root is required.');
+  const remoteRoot = await fs.realpath(root);
+  const key = objectKey(receipt.deploymentId);
+  const archive = path.join(remoteRoot, key);
+  const sidecar = archive + '.json';
+  const remote = new FilesystemRemoteCheckpointStore(remoteRoot);
+  async function fingerprint(file: string) {
+    const stat = await fs.lstat(file, { bigint: true });
+    if (!stat.isFile() || await fs.realpath(file) !== file) throw new Error('Unsafe independent Inquiry archive path.');
+    return { size: stat.size, mtime: stat.mtimeNs, ctime: stat.ctimeNs, dev: stat.dev, ino: stat.ino };
+  }
+  const before = await Promise.all([fingerprint(archive), fingerprint(sidecar)]);
+  if (before[0].size !== BigInt(receipt.remoteFingerprint.size)
+    || !isDeepStrictEqual(await remote.readMetadata(key + '.json'), receipt)) {
+    throw new Error('The independent Inquiry archive evidence changed.');
+  }
+  await verify(archive);
+  if (!isDeepStrictEqual(before, await Promise.all([fingerprint(archive), fingerprint(sidecar)]))) {
+    throw new Error('The independent Inquiry archive changed during verification.');
+  }
+}
+
+async function checkRestoredReceiptIdentity(coordination: string, receipt: InquiryRetirementReceipt) {
+  const existing = await readInquiryRetirementReceipt(coordination).catch(error => {
+    if (error?.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (existing && !isDeepStrictEqual(existing, receipt)) {
+    throw new Error('The restored Inquiry retirement receipt conflicts with existing coordination.');
+  }
+  return Boolean(existing);
+}
+
+export async function prepareInquiryRetirementRestore(coordination: string, remoteRoot: string, authenticatedReceipt: unknown) {
+  if (authenticatedReceipt === undefined) return undefined;
+  const receipt = parseReceipt(authenticatedReceipt);
+  await checkRestoredReceiptIdentity(coordination, receipt);
+  await verifyRemoteArchiveBytes(remoteRoot, receipt, async archive => {
+    if (await sha256File(archive) !== receipt.archiveSha256) {
+      throw new Error('The independent Inquiry archive checksum differs from the authenticated receipt.');
+    }
+  });
+  return receipt;
+}
+
+export async function installRestoredInquiryRetirement(coordination: string, remoteRoot: string, authenticatedReceipt: unknown) {
+  const receipt = await prepareInquiryRetirementRestore(coordination, remoteRoot, authenticatedReceipt);
+  if (!receipt) return;
+  if (!await checkRestoredReceiptIdentity(coordination, receipt)) {
+    const staging = await fs.mkdtemp(path.join(coordination, '.inquiry-retirement-restore-'));
+    try {
+      const staged = path.join(staging, recordName);
+      await fs.writeFile(staged, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600, flag: 'wx', flush: true });
+      try {
+        await fs.link(staged, path.join(coordination, recordName));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (!await checkRestoredReceiptIdentity(coordination, receipt)) throw error;
+      }
+    } finally {
+      await fs.rm(staging, { recursive: true, force: true });
+    }
+  }
+  if (process.platform !== 'win32') {
+    const directory = await fs.open(coordination, 'r');
+    try { await directory.sync(); } finally { await directory.close(); }
   }
 }
 

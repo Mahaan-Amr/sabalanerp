@@ -31,6 +31,21 @@ Keep the manifest and both archives for retries. Repeat the same update command 
 
 Historical three-image plans and session bindings keep their original interpretation. Evidence written for an ERP-only Personnel Performance release names that topology explicitly and has no Inquiry image. Legacy evidence retains its original digest and signed identity. Protected rollback before traffic reopens uses the pre-mutation checkpoint, which predates any ERP-only evidence published by users.
 
+## Isolated QA target
+
+After preparing the [protected rehearsal host](protected-rehearsal-linux-host.md), pass the pinned target to both ordinary artifact commands. Use the SSH endpoint that runs the controller in the isolated QA host's mount and PID context. The artifact host entry joins the named QA network namespace when needed.
+
+```sh
+npm run deploy:build -- /secure/artifacts/candidate refs/heads/qualified-branch existing-builder \
+  postgres@sha256:<repository-digest> sha256:<runtime-image-id> sabalan-qa \
+  /opt/sabalanerp /srv/sabalanerp-qa/release.env --qa /srv/sabalanerp-qa/target.json <qa-plan-sha256>
+
+npm run deploy:update -- /secure/artifacts/candidate <manifest-sha256> sabalan-qa \
+  /opt/sabalanerp /srv/sabalanerp-qa/release.env --qa /srv/sabalanerp-qa/target.json <qa-plan-sha256>
+```
+
+The plan binds the checkout observed by the receiving controller. Keep it pinned to the serving checkout for an eligible frontend-only update, or to the candidate checkout for an ordinary maintenance release. A retry of an interrupted release must use the original QA plan and its hash. The target selects the scanner-free rehearsal graph for the qualified images and QA-only physical backup custody. Direct protected edge adoption and rollback take the same plan from the QA rehearsal environment described in the host runbook.
+
 ## Production artifact retention
 
 Canonical storage preflight and the successful protected deployment path reconcile qualified artifacts while holding the deployment lock. The storage report lists retained bundles and their hold reasons. The serving healthy release and its immediately previous successful release are kept, along with any image or archive referenced by a container, active deployment or restore, retained recovery point, browser publication, rollback reference, incident hold, or foreign Docker reference. A terminal journal with the mandatory gates and traffic-open transition, the saved pinned plan, the generated manifest, and native image identity establish eligibility for older bundles.

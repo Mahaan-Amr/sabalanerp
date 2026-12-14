@@ -69,6 +69,17 @@ test('a pinned external bundle refuses missing and changed archive or manifest f
   assert.notEqual(pin, planPin);
   assert.deepEqual(qualifiedRecoveryDeployment(session, value), { deploymentId: session.deploymentId, planSha256: planPin });
   assert.throws(() => qualifiedRecoveryDeployment(session, { ...value, commit: 'e'.repeat(40) }), /QUALIFIED_RECOVERY_COMMIT_CHANGED/);
+
+  const qaTarget = { composeFile: 'docker-compose.rehearsal.yml', qaPlanSha256: '7'.repeat(64) };
+  const qaSession = { ...session, maintenanceImages: maintenanceImageBinding({ ...plan, target: qaTarget }, planPin) };
+  assert.deepEqual(qualifiedRecoveryDeployment(qaSession, value, qaTarget), {
+    deploymentId: qaSession.deploymentId, planSha256: planPin,
+  });
+  assert.throws(() => qualifiedRecoveryDeployment(qaSession, value), /QUALIFIED_RECOVERY_TARGET_CHANGED/);
+  assert.throws(() => qualifiedRecoveryDeployment(session, value, qaTarget), /QUALIFIED_RECOVERY_TARGET_CHANGED/);
+  assert.throws(() => qualifiedRecoveryDeployment(qaSession, value, {
+    ...qaTarget, qaPlanSha256: '8'.repeat(64),
+  }), /QUALIFIED_RECOVERY_TARGET_CHANGED/);
   const changedArchive = structuredClone(value);
   changedArchive.images.backend.archiveGraph.archiveSha256 = 'f'.repeat(64);
   assert.throws(() => qualifiedRecoveryDeployment(session, changedArchive), /QUALIFIED_RECOVERY_ARCHIVE_CHANGED/);

@@ -407,7 +407,7 @@ run_compose() {
 adopt_erp_edge_under_maintenance() {
   [ "${ERP_EDGE_ADOPTION}" -eq 1 ] || return 0
   [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ "${MUTATION_STARTED}" -eq 1 ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
-    && [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] \
+    && [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] \
     && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] || return 1
   prove_first_role_advisory && verify_public_maintenance && control heartbeat || return 1
   edge_backend="$(compose ps -q backend)" && edge_frontend="$(compose ps -q frontend)" || return 1
@@ -2174,7 +2174,7 @@ if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
 fi
 if [ "${CAPTURE_ONLY}" -eq 0 ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-green/adopted.json" ] \
   && [ ! -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ]; then
-  [ "${ERP_EDGE_ADOPTION}" -eq 0 ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] || {
+  [ "${ERP_EDGE_ADOPTION}" -eq 0 ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] || {
     echo 'The serving ERP edge needs its ordinary protected image-selection fallback.' >&2
     exit 1
   }
@@ -2185,8 +2185,8 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
-if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && { [ ! -f "${SESSION_HOST_PATH}" ] || [ "${COMPOSE_FILE}" != docker-compose.prod.yml ]; }; then
-  echo 'The requested production maintenance recovery session is unavailable.' >&2
+if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && [ ! -f "${SESSION_HOST_PATH}" ]; then
+  echo 'The requested maintenance recovery session is unavailable.' >&2
   exit 1
 fi
 retire_sepidar_opening_credential || exit 1

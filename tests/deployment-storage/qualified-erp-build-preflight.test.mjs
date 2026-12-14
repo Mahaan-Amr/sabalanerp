@@ -23,6 +23,8 @@ function fixture(t) {
     'deploy/scripts/erp-blue-green-candidate.mjs', 'deploy/scripts/maintenance-image-selection.mjs',
     'deploy/scripts/prebuilt-release-plan.mjs', 'deploy/scripts/preserved-clamav.mjs',
     'deploy/scripts/production-image-execution-binding.mjs', 'deploy/scripts/qualified-erp-artifact-host.sh',
+    'deploy/scripts/protected-erp-target.mjs', 'deploy/scripts/release-compose-file.sh',
+    'deploy/scripts/qa-rehearsal-target.mjs', 'deploy/scripts/qa-remote-mount-guard.mjs',
     'deploy/scripts/qualified-erp-artifacts.mjs', 'deploy/scripts/serving-application-topology.mjs',
     'deploy/scripts/api-release-routing.mjs', 'deploy/scripts/browser-release-proxy.mjs',
     'deploy/scripts/browser-release-routing.mjs', 'deploy/scripts/browser-routing-store.mjs',
@@ -89,17 +91,16 @@ else if (args[0] === 'image' && args[1] === 'inspect') emit([{
 }]);
 else process.exit(99);
 `);
-  const run = (target, observed = serving, rotated = '') => {
+  const run = (target, observed = serving, { lane = [], extraEnvironment = {} } = {}) => {
     fs.rmSync(capacityMarker, { force: true });
     const result = spawnSync('/bin/sh', [path.join(root, 'deploy/scripts/qualified-erp-artifact-host.sh'),
-      root, envFile, 'preflight', target, postgresId, postgresRef], { cwd: root, encoding: 'utf8', env: {
+      root, envFile, ...lane, 'preflight', target, postgresId, postgresRef], { cwd: root, encoding: 'utf8', env: {
       ...process.env, PATH:bin + ':' + process.env.PATH, TEST_DOCKER:dockerScript, TEST_NODE:process.execPath,
-      TEST_CAPACITY_MARKER:capacityMarker, TEST_RUNNING_COMMIT:observed,
-      TEST_ROTATED_FRONTEND:rotated,
+      TEST_CAPACITY_MARKER:capacityMarker, TEST_RUNNING_COMMIT:observed, ...extraEnvironment,
     } });
     return { ...result, capacityChecked:fs.existsSync(capacityMarker) };
   };
-  return { run, git, root, serving, frontendOnly, followingFrontend, backendChange };
+  return { run, git, root, envFile, serving, frontendOnly, followingFrontend, backendChange };
 }
 
 test('external build preflight admits a frontend-only candidate while the checkout stays on the serving ERP release', {
@@ -162,9 +163,38 @@ test('external build preflight follows the durable current frontend after slot r
     const store = new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership:() => publicationLock.assertOwned()});
     const first = await store.bootstrapErpFrontend(blue, backend);
     await store.promoteErpFrontend(green, backend, first.publicationSha256);
-    const result = run(followingFrontend, serving, frontendOnly);
+    const result = run(followingFrontend, serving, {extraEnvironment:{TEST_ROTATED_FRONTEND:frontendOnly}});
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.capacityChecked, true);
     assert.equal(git('rev-parse','HEAD'), serving);
   } finally { fs.closeSync(fd); }
+});
+
+test('external build preflight rejects QA backup custody on the default production entry before requesting capacity', {
+  skip: process.platform !== 'linux' || process.getuid() !== 0,
+}, t => {
+  const { run, envFile, serving } = fixture(t);
+  fs.appendFileSync(envFile, 'DEPLOYMENT_BACKUP_TARGET=qa\nDEPLOYMENT_BACKUP_USER=sabalan-qa-backup\n');
+  const result = run(serving);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /PROTECTED_ERP_TARGET_MIXED/);
+  assert.equal(result.capacityChecked, false);
+});
+
+test('external build preflight rejects inherited or forged QA plan arguments before requesting capacity', {
+  skip: process.platform !== 'linux' || process.getuid() !== 0,
+}, t => {
+  const { run, serving } = fixture(t);
+  const planFile = '/srv/sabalanerp-qa/claimed.json';
+  const pin = 'a'.repeat(64);
+  const inherited = run(serving, serving, { extraEnvironment: {
+    DEPLOYMENT_QA_REHEARSAL_PLAN_FILE: planFile, DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256: pin,
+  } });
+  assert.equal(inherited.status, 1, inherited.stderr);
+  assert.match(inherited.stderr, /QUALIFIED_HOST_ENVIRONMENT_MIXED/);
+  assert.equal(inherited.capacityChecked, false);
+
+  const forged = run(serving, serving, { lane: ['--qa', planFile, pin] });
+  assert.notEqual(forged.status, 0, forged.stderr);
+  assert.equal(forged.capacityChecked, false);
 });

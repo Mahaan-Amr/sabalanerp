@@ -12,7 +12,7 @@ import { customerFinanceFixture } from './customerFinanceFixture';
 import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
 const sourceDatabaseUrl = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
-test('a documented manual opening posts 280,000 rials once with source shares closed', { skip: !sourceDatabaseUrl, timeout: 240_000 }, async () => {
+test('a documented manual opening posts 280,000 rials once with direct customer finance access', { skip: !sourceDatabaseUrl, timeout: 240_000 }, async () => {
   const fixture = await customerFinanceFixture(sourceDatabaseUrl!);
   const { db, book, year, common, actor, receivable } = fixture;
   try {

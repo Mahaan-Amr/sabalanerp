@@ -57,14 +57,25 @@ export function statementHtml(report: Report) {
   const money = (text: string) => BigInt(text).toLocaleString('fa-IR');
   const totals = Object.entries(summary(report)).map(([key, text]) =>
     '<span>' + key + ' <b>' + escape(/^(مانده|جمع)/.test(key) ? money(text) : text) + '</b></span>').join('');
-  const lines = report.rows.map(row => '<tr>' + values(row).map((text, i) =>
-    '<td>' + escape(i >= 7 && i <= 9 ? money(text) : text) + '</td>').join('') + '</tr>').join('');
+  const headings = ['تاریخ', 'شرح و مستندات', 'بدهکار', 'بستانکار', 'مانده', 'وضعیت'];
+  const lines = report.rows.map(row => {
+    const details = Object.entries({ پروژه: row.project, قرارداد: row.contract, رسید: row.receipt, چک: row.cheque, سند: row.voucher })
+      .filter(([, value]) => value)
+      .map(([key, value]) => '<div>' + key + ' <bdi dir="auto">' + escape(value) + '</bdi></div>').join('');
+    const amounts = [row.debit, row.credit, row.balance].map(value =>
+      '<td class="amount" dir="ltr">' + money(value) + '</td>').join('');
+    return '<tr><td>' + date(row.at) + '</td><td class="description">' + escape(row.label) + details
+      + '</td>' + amounts + '<td>' + side(row.balance) + '</td></tr>';
+  }).join('');
   return `<!doctype html><html dir="rtl" lang="fa"><meta charset="utf-8"><style>
     @page{size:A4 landscape;margin:12mm}body{font-family:Tahoma,Arial,sans-serif;color:#172b3a}
-    table{width:100%;border-collapse:collapse;font-size:10px}th,td{border-bottom:1px solid #d4dce2;padding:8px 4px;text-align:right;overflow-wrap:anywhere}
+    table{width:100%;border-collapse:collapse;font-size:11px}th,td{border-bottom:1px solid #d4dce2;padding:8px 6px;text-align:right;white-space:nowrap;vertical-align:top}
+    .description{width:40%;white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+    .description div{font-size:10px;color:#40576a}.amount{font-variant-numeric:tabular-nums}
+    thead{display:table-header-group}
     th,section{background:#edf2f5}tr{break-inside:avoid}h1{font-size:20px}section{padding:10px;margin-bottom:16px}
-    span{display:inline-block;margin:5px 10px;font-size:13px}p{font-size:11px}
+    span{display:inline-block;max-width:95%;overflow-wrap:anywhere;margin:5px 10px;font-size:13px}span b{unicode-bidi:isolate}p{font-size:11px}
     </style><h1>صورتحساب مشتری</h1><section>${totals}</section>
-    <table><thead><tr>${columns.map(text => '<th>' + text + '</th>').join('')}</tr></thead><tbody>${lines}</tbody></table>
+    <table><thead><tr>${headings.map(text => '<th>' + text + '</th>').join('')}</tr></thead><tbody>${lines}</tbody></table>
     <p>تخصیص و برگشت تخصیص، خالص مانده را تغییر نمی‌دهند.</p></html>`;
 }

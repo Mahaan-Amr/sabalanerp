@@ -72,10 +72,12 @@ test('cheque intake requires a Treasury grant and generic bank receipts ignore a
     assert.equal(bankReceipt.componentKind, 'BANK');
 
     await db.featurePermission.create({ data: { userId: editor.id, workspace: 'accounting', feature: FEATURES.ACCOUNTING_TREASURY_MANAGE, permissionLevel: 'edit' } });
-    const closed = await post(treasuryRoute, customerReceipt);
-    assert.equal(closed.status, 409);
-    assert.equal((await closed.json() as { code: string }).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
-    assert.equal(await db.accountingCheckInstrument.count(), 0);
+    const posted = await post(treasuryRoute, customerReceipt);
+    assert.equal(posted.status, 200, await posted.text());
+    assert.equal(await db.accountingCheckInstrument.count(), 1);
+    const replay = await post(treasuryRoute, customerReceipt);
+    assert.equal(replay.status, 200, await replay.text());
+    assert.equal(await db.accountingCheckInstrument.count(), 1);
   } finally {
     try { await closeServer?.(); }
     finally {

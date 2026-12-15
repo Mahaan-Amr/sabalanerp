@@ -28,6 +28,8 @@ test('print and workbook identify customer, contract, linked receipt and cheque 
   const report = customerStatement('<نام>', movements.map(row => ({ ...row, project: '=ABC', contract: 'C-8', receipt: 'R-9', cheque: 'CH-7' })), range);
   const html = statementHtml(report);
   for (const text of ['&lt;نام&gt;', 'C-8', 'R-9', 'CH-7', 'مانده پایان دوره', 'بستانکار']) assert.ok(html.includes(text));
+  assert.ok(html.includes('رسید <bdi dir="auto">R-9</bdi>'));
+  assert.ok(html.includes('<td class="amount" dir="ltr">' + (-2n).toLocaleString('fa-IR') + '</td>'));
   const book = XLSX.read(statementWorkbook(report));
   const rows = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[0]]);
   assert.deepEqual(rows.map(row => row['مانده']), ['-2', '-1']);

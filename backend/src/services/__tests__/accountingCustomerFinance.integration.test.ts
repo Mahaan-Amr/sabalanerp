@@ -253,8 +253,14 @@ test('refunding before a later consumption reversal cannot spend historical cons
       const before = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
       const debt = before.openItems.find(row => row.kind === 'RECEIVABLE')!;
       const source = kind === 'receipt' ? { receiptId: before.receipts[0].id } : { creditItemId: before.openItems.find(row => row.kind === 'CREDIT')!.id };
-      const allocation = await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, ...source, kind: 'ALLOCATION', occurredAt: new Date('2026-10-02'), amountRials: 0n, allocations: [{ openItemId: debt.id, amountRials: 100n }], idempotencyKey: randomUUID() });
-      await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', occurredAt: new Date('2026-10-04'), amountRials: 0n, allocations: [], allocationId: allocation.id, idempotencyKey: randomUUID() });
+      const allocationPlan = { ...f.common, kind: 'ALLOCATION' as const, occurredAt: new Date('2026-10-02'),
+        amountRials: 0n, allocations: [], idempotencyKey: randomUUID(),
+        sourceAllocations: [{ ...source, allocations: [{ openItemId: debt.id, amountRials: 100n }] }] };
+      await prepareCustomerAllocationIntent(f.db, id, allocationPlan);
+      const allocation = await recordCustomerWorkspaceTreasury(f.db, id, allocationPlan);
+      assert.ok('allocationIds' in allocation && Array.isArray(allocation.allocationIds));
+      assert.equal(allocation.allocationIds.length, 1);
+      await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', occurredAt: new Date('2026-10-04'), amountRials: 0n, allocations: [], allocationId: allocation.allocationIds[0], idempotencyKey: randomUUID() });
       const refund = { ...f.common, ...source, kind: 'REFUND' as const, occurredAt: new Date('2026-10-03'), amountRials: 100n, financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID() };
       await assert.rejects(recordCustomerAccountOperation(f.db, id, refund), /مصرف یا برگشت مصرف/);
       await recordCustomerAccountOperation(f.db, id, { ...refund, occurredAt: new Date('2026-10-04'), idempotencyKey: randomUUID() });
@@ -294,8 +300,11 @@ test('competing allocation and refund cannot consume the same credit; cancellati
     await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'CREDIT', amountRials: 100n, idempotencyKey: randomUUID() });
     const before = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     const credit = before.openItems.find(row => row.kind === 'CREDIT')!; const debt = before.openItems.find(row => row.kind === 'RECEIVABLE')!;
+    const plan = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, allocations: [], idempotencyKey: randomUUID(),
+      sourceAllocations: [{ creditItemId: credit.id, allocations: [{ openItemId: debt.id, amountRials: 100n }] }] };
+    await prepareCustomerAllocationIntent(f.db, id, plan);
     const competing = await Promise.allSettled([
-      recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', amountRials: 0n, creditItemId: credit.id, allocations: [{ openItemId: debt.id, amountRials: 100n }], idempotencyKey: randomUUID() }),
+      recordCustomerWorkspaceTreasury(f.db, id, plan),
       recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'REFUND', amountRials: 100n, creditItemId: credit.id, financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID() }),
     ]);
     assert.equal(competing.filter(row => row.status === 'fulfilled').length, 1);

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { closedCustomerSourceShareWrites, requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
@@ -123,7 +124,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const chequeSelect = {
       id: true, serialNumber: true, sayadId: true, bankName: true, amountRials: true, clearedRials: true,
       unpaidRials: true, receipt: { select: { id: true } }, dueAt: true, status: true, direction: true,
-      events: { select: { sequence: true, eventType: true, occurredAt: true, evidence: true } },
+      events: { select: { sequence: true, eventType: true, occurredAt: true, evidence: true, ledgerVoucherId: true } },
     } satisfies Prisma.AccountingCheckInstrumentSelect;
     type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
     const [financialRecords, receivables, payments, treasuryChecks] = await Promise.all([
@@ -144,6 +145,17 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
         }, orderBy: { dueAt: 'asc' },
       }) : Promise.resolve<WorkspaceCheque[]>([]),
     ]);
+    const checks = treasuryChecks.flatMap(({ events, ...check }: WorkspaceCheque) => {
+      const snapshot = customerCheckAt({ amountRials: check.amountRials, events }, input.asOf);
+      if (!snapshot) return [];
+      const settlementIds = events.flatMap(event => event.ledgerVoucherId &&
+        (event.eventType === 'CLEARED' || (event.evidence as { kind?: string } | null)?.kind === 'CHECK_SETTLE')
+        ? [event.ledgerVoucherId] : []);
+      return [{ check, snapshot, settlementIds }];
+    });
+    const reconciliation = projection ? await readCustomerReconciliation(tx, projection,
+      checks.map(({ check, snapshot, settlementIds }) => ({ id: check.id, amountRials: amount(check.amountRials), ...snapshot, settlementIds })),
+      projection.profile, resolved.book?.id, input.asOf) : null;
     const receivableRials = projection?.receivableRials ?? 0n;
     const unallocatedCreditRials = projection?.unallocatedCreditRials ?? 0n;
     const credit = resolved.customer && !resolved.customer.cardDeletedAt ? await customerCreditBalance(tx, resolved.customerId) : null;
@@ -156,12 +168,10 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.standaloneCreditRials ?? 0n),
       netBalanceRials: receivableRials - unallocatedCreditRials, contracts, financialRecords, receivables, payments,
-      treasuryChecks: treasuryChecks.flatMap(({ events, ...check }: WorkspaceCheque) => {
-        const snapshot = customerCheckAt({ amountRials: check.amountRials, events }, input.asOf);
-        if (!snapshot) return [];
-        return [{ ...check, status: snapshot.status, clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
-          unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: [{ sequence: snapshot.sequence }] }];
-      }),
+      reconciliation,
+      treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status,
+        clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
+        unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: [{ sequence: snapshot.sequence }] })),
       openingReview, openingAttributions, openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: creditReversals.has(row.id) })),
       openItems: projection?.openItems ?? [], activityItems: projection?.activityItems ?? [], receipts: projection?.receipts ?? [], receiptHistory: projection?.receiptHistory ?? [], refunds: projection?.refunds ?? [] };
   }, { ordinaryOnly: true });

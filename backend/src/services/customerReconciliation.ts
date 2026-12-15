@@ -1,0 +1,144 @@
+type MoneySource = { id: string; amountRials: bigint; financialAccountId: string; postedVoucherId: string | null };
+type Allocation = { reversedAt: Date | null; lines: { openItemId: string; amountRials: bigint }[] };
+type Account = {
+  debitOpenRials: bigint; standaloneCreditRials: bigint; unallocatedCreditRials: bigint;
+  activityItems: { id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
+  receipts: (MoneySource & {
+    componentKind: string; source: { type: string; id: string }; checkInstrumentId: string | null;
+    sourceParentId: string | null; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
+    adjustments: { ledgerVoucherId: string; deltaRials: bigint }[]; allocations: Allocation[];
+  })[];
+  creditAllocations: (Allocation & { creditItemId: string })[];
+  refunds: (MoneySource & { refundOfId: string | null })[];
+};
+type Ledger = { netRials: bigint | null; flows: { voucherId: string; financialAccountId: string; amountRials: bigint }[] };
+type Check = { id: string; status: string; amountRials: bigint; clearedRials: bigint; unpaidRials: bigint; settlementIds: string[] };
+type Issue = { code: string; recordId: string | null; expectedRials: bigint; actualRials: bigint | null };
+
+export function reconcileCustomer(account: Account, ledger: Ledger, checks: Check[]) {
+  const issues: Issue[] = [];
+  const compare = (code: string, recordId: string | null, expectedRials: bigint, actualRials: bigint | null) => {
+    if (expectedRials !== actualRials) issues.push({ code, recordId, expectedRials, actualRials });
+  };
+  const allocatableRials = account.standaloneCreditRials + account.unallocatedCreditRials;
+  const targets = new Map<string, bigint>();
+  const spent = new Map<string, bigint>();
+  const refunds = new Map<string | null, bigint>();
+  const byCheck = new Map(checks.map(check => [check.id, check]));
+  const flows = new Map<string, bigint>();
+  const byVoucher = new Map<string, bigint>();
+  const key = (voucher: string | null, bank: string) => JSON.stringify([voucher, bank]);
+  for (const flow of ledger.flows) {
+    const id = key(flow.voucherId, flow.financialAccountId);
+    flows.set(id, (flows.get(id) ?? 0n) + flow.amountRials);
+    byVoucher.set(flow.voucherId, (byVoucher.get(flow.voucherId) ?? 0n) + flow.amountRials);
+  }
+  const expectedFlows = new Map<string, { amount: bigint; id: string }>();
+  function expectFlow(row: MoneySource, amount: bigint, voucher = row.postedVoucherId) {
+    const id = key(voucher, row.financialAccountId);
+    expectedFlows.set(id, { id: row.id, amount: (expectedFlows.get(id)?.amount ?? 0n) + amount });
+  }
+  let appliedRials = 0n;
+  let refundedRials = 0n;
+  for (const row of account.refunds) {
+    expectFlow(row, -row.amountRials);
+    refundedRials += row.amountRials;
+    refunds.set(row.refundOfId, (refunds.get(row.refundOfId) ?? 0n) + row.amountRials);
+  }
+  function apply(source: string, allocation: Allocation) {
+    if (allocation.reversedAt) return;
+    for (const line of allocation.lines) {
+      appliedRials += line.amountRials;
+      spent.set(source, (spent.get(source) ?? 0n) + line.amountRials);
+      targets.set(line.openItemId, (targets.get(line.openItemId) ?? 0n) + line.amountRials);
+    }
+  }
+  for (const row of account.creditAllocations) apply(row.creditItemId, row);
+  for (const row of account.receipts) for (const allocation of row.allocations) apply(row.id, allocation);
+  let creditRefunds = 0n;
+  let debt = 0n;
+  let freeTotal = 0n;
+  for (const item of account.activityItems) {
+    if (item.kind === 'CREDIT') {
+      freeTotal += item.remainingRials;
+      creditRefunds += item.originalRials - (spent.get(item.id) ?? 0n) - item.remainingRials;
+    } else {
+      debt += item.remainingRials;
+      compare('DEBT', item.id, item.originalRials - (targets.get(item.id) ?? 0n), item.remainingRials);
+      targets.delete(item.id);
+    }
+    if (item.remainingRials < 0n) compare('OVERDRAWN', item.id, 0n, item.remainingRials);
+  }
+  compare('CREDIT_REFUND', null, refunds.get(null) ?? 0n, creditRefunds);
+  for (const receipt of account.receipts) {
+    const free = receipt.effectiveAmountRials - (spent.get(receipt.id) ?? 0n) - (refunds.get(receipt.id) ?? 0n);
+    freeTotal += free;
+    compare('FREE', receipt.id, free, receipt.remainingRials);
+    if (free < 0n) compare('OVERDRAWN', receipt.id, 0n, free);
+    if (receipt.componentKind === 'CHECK' || receipt.source.type === 'CHECK_INSTRUMENT') {
+      const check = byCheck.get(receipt.checkInstrumentId ?? receipt.source.id);
+      if (!check) {
+        compare('CHECK', receipt.id, receipt.amountRials, null);
+        continue;
+      }
+      compare('CHECK', receipt.id, receipt.amountRials, check.amountRials);
+      compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials, receipt.effectiveAmountRials);
+      const collectedFree = check.clearedRials - (spent.get(receipt.id) ?? 0n) - (refunds.get(receipt.id) ?? 0n);
+      compare('REFUNDABLE', receipt.id, collectedFree <= 0n || free <= 0n ? 0n : collectedFree < free ? collectedFree : free, receipt.refundableRials);
+      compare('COLLECTION', check.id, check.clearedRials, check.settlementIds.reduce((sum, id) => sum + (byVoucher.get(id) ?? 0n), 0n));
+    } else {
+      // Historical splits inherit the parent's voucher and reclassify the financial account.
+      if (!receipt.sourceParentId) expectFlow(receipt, receipt.amountRials);
+      for (const correction of receipt.adjustments) expectFlow(receipt, correction.deltaRials, correction.ledgerVoucherId);
+    }
+  }
+  for (const [key, row] of expectedFlows) compare('BANK', row.id, row.amount, flows.get(key) ?? 0n);
+  // Report only the local source, never expose an out-of-scope target ID.
+  if (targets.size) {
+    const checkTarget = (id: string, allocation: Allocation) => {
+      if (!allocation.reversedAt && allocation.lines.some(line => targets.has(line.openItemId)))
+        compare('TARGET', id, 0n, null);
+    };
+    for (const row of account.creditAllocations) checkTarget(row.creditItemId, row);
+    for (const row of account.receipts) for (const allocation of row.allocations) checkTarget(row.id, allocation);
+  }
+  compare('DEBT_TOTAL', null, debt, account.debitOpenRials);
+  compare('FREE_TOTAL', null, freeTotal, allocatableRials);
+  compare('LEDGER', null, account.debitOpenRials - allocatableRials, ledger.netRials);
+  return { ledgerRials: ledger.netRials, appliedRials, refundedRials, allocatableRials, issues };
+}
+
+export async function readCustomerReconciliation(
+  tx: import('@prisma/client').Prisma.TransactionClient, account: Account, checks: Check[],
+  profile: { legalEntityId: string; accountingPartyId: string }, bookId: string | undefined, asOf: Date,
+) {
+  if (!bookId) return null;
+  const rules = await tx.accountingCustomerPostingRule.findMany({
+    where: { legalEntityId: profile.legalEntityId, effectiveFrom: { lte: asOf } },
+    select: { receivableAccountId: true, customerAdvanceAccountId: true },
+  });
+  const controlIds = [...new Set(rules.flatMap(rule => [rule.receivableAccountId, rule.customerAdvanceAccountId]))];
+  const vouchers = new Set([
+    ...account.receipts.flatMap(row => [row.postedVoucherId, ...row.adjustments.map(change => change.ledgerVoucherId)]),
+    ...account.refunds.map(row => row.postedVoucherId), ...checks.flatMap(check => check.settlementIds),
+  ].filter((id): id is string => !!id));
+  // Original and reversing entries both contribute at their respective cutoffs.
+  const posted: import('@prisma/client').Prisma.AccountingLedgerVoucherWhereInput = {
+    bookId, status: { in: ['POSTED', 'REVERSED'] }, postedAt: { lte: asOf }, documentDate: { lte: asOf },
+  };
+  const [control, lines] = await Promise.all([
+    tx.accountingLedgerLine.aggregate({
+      where: { partyId: profile.accountingPartyId, accountId: { in: controlIds }, voucher: posted },
+      _sum: { debitRials: true, creditRials: true },
+    }),
+    tx.accountingLedgerLine.findMany({
+      where: { voucherId: { in: [...vouchers] }, voucher: posted, financialAccountId: { not: null } },
+      select: { voucherId: true, financialAccountId: true, debitRials: true, creditRials: true },
+    }),
+  ]);
+  const balance = (row: typeof control._sum) => BigInt(row.debitRials?.toString() ?? '0') - BigInt(row.creditRials?.toString() ?? '0');
+  return reconcileCustomer(account, {
+    netRials: controlIds.length ? balance(control._sum) : null,
+    flows: lines.map(line => ({ voucherId: line.voucherId, financialAccountId: line.financialAccountId!, amountRials: balance(line) })),
+  }, checks);
+}

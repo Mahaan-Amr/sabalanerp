@@ -8,19 +8,8 @@ const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
 test('a new cheque becomes one posted customer receipt and can settle debt before collection', { skip: !url, timeout: 240_000 }, async () => {
   const require = createRequire(path.resolve('src/services/__tests__/accountingCustomerChequeReceipt.integration.test.ts'));
-  const admissionPath = require.resolve('../customerSemanticCompatibility');
-  const original = require(admissionPath) as typeof import('../customerSemanticCompatibility');
-  const entry = require.cache[admissionPath]!;
-  let receiptAdmitted = false;
-  let lifecycleAdmitted = false;
-  entry.exports = { ...original, requireCustomerSourceSharesWithin: async (
-    tx: import('@prisma/client').Prisma.TransactionClient, operation?: string,
-  ) => {
-    if ((receiptAdmitted && operation === 'single-cheque-receipt') || (lifecycleAdmitted && operation === 'single-cheque-lifecycle')) return;
-    return original.requireCustomerSourceSharesWithin(tx, operation as Parameters<typeof original.requireCustomerSourceSharesWithin>[1]);
-  } };
   const { customerFinanceFixture } = require('./customerFinanceFixture') as typeof import('./customerFinanceFixture');
-  const { createReceivableCheckPrisma, recordSingleCustomerChequeReceiptPrisma } =
+  const { createReceivableCheckPrisma } =
     require('../accountingCustomerTreasuryPrisma') as typeof import('../accountingCustomerTreasuryPrisma');
   const f = await customerFinanceFixture(url!);
   try {
@@ -73,18 +62,9 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
       financialAccountId: f.financial.id, idempotencyKey: randomUUID(),
       cheque: { assetLedgerId: f.checks.id, serialNumber: '341221', bankName: 'بانک آزمون', sayadId: '0123456789012345', dueAt: new Date('2027-01-03') },
     };
-    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, receipt), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
-    assert.equal((await read()).receipts.length, 0);
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...receipt, actor: { ...f.actor, profile: 'VIEWER' } }),
+      { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
     assert.equal(await f.db.accountingCheckInstrument.count(), 0);
-    const tryWriter = () => f.db.$transaction(tx => recordSingleCustomerChequeReceiptPrisma(tx, async () => {
-      throw new Error('Cheque preparation ran before admission');
-    }));
-    await assert.rejects(tryWriter(), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
-    receiptAdmitted = true;
-    await assert.rejects(tryWriter(), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
-    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, receipt), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
-    assert.equal(await f.db.accountingCheckInstrument.count(), 0);
-    lifecycleAdmitted = true;
     const [posted, concurrentReplay] = await Promise.all([
       recordCustomerWorkspaceTreasury(f.db, customer, receipt), recordCustomerWorkspaceTreasury(f.db, customer, receipt),
     ]);
@@ -166,17 +146,15 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     assert.equal((await read()).receipts.find(row => row.id === bank.id)?.refundableRials, 25n);
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...f.common, kind: 'ALLOCATION', amountRials: 0n,
       allocations: [], sourceAllocations: [{ receiptId: attached.id, allocations: [{ openItemId: account.openItems[0].id, amountRials: 1n }] }],
-      idempotencyKey: randomUUID() }), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+      idempotencyKey: randomUUID() }), { code: 'ALLOCATION_INTENT_REQUIRED' });
     const collect = { ...f.common, kind: 'CHECK_SETTLE' as const, allocations: [], occurredAt: new Date('2026-10-03'),
       amountRials: 500n, expectedSequence: 1, receiptId: posted.id, financialAccountId: f.financial.id,
       bankLedgerId: f.bank.id, idempotencyKey: randomUUID() };
-    receiptAdmitted = false;
     await recordCustomerWorkspaceTreasury(f.db, customer, collect);
     const afterCollection = await read();
     assert.equal(afterCollection.receipts.length, 3);
     assert.equal(afterCollection.treasuryChecks.find(row => row.id === account.treasuryChecks[0].id)?.status, 'CLEARED');
     assert.equal(afterCollection.receipts.find(row => row.id === posted.id)?.refundableRials, 200n);
-    receiptAdmitted = true;
     for (const [instrument, historicalSayad, canonicalSayad] of [
       [otherCheck, ' ۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶ ', '1234567890123456'],
       [progressed, '٢٣٤٥٦٧٨٩٠١٢٣٤٥٦٧', '2345678901234567'],
@@ -192,5 +170,5 @@ test('a new cheque becomes one posted customer receipt and can settle debt befor
     await recordCustomerWorkspaceTreasury(f.db, customer, historicalCheque);
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...historicalCheque, idempotencyKey: randomUUID(),
       cheque: { ...historicalCheque.cheque, serialNumber: ' ۷۸۹۶۵۴ ', bankName: '  بانک  آزمون  ' } }), { code: 'CHECK_ALREADY_EXISTS' });
-  } finally { entry.exports = original; await f.close(); }
+  } finally { await f.close(); }
 });

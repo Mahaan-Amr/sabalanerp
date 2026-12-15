@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import type { Prisma } from '@prisma/client';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
@@ -22,25 +21,8 @@ async function prepareReceiptExercise(url: string) {
     const [{ name }] = await prisma.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
     assert.equal(name, temporary.databaseName);
     assert.match(name, /^sabalanerp_concurrency_[a-f0-9]{16}$/);
-    // This test double models a future positive admission in the isolated
-    // exercise process only. No release, runtime flag or database grant.
-    const path = require.resolve('../customerSemanticCompatibility');
-    const policy: typeof import('../customerSemanticCompatibility') = require(path);
-    const moduleEntry = require.cache[path]!;
-    let admitted = false;
-    let training = false;
-    moduleEntry.exports = { ...policy, hasCustomerSemanticReleaseIdentity: () => training, async requireCustomerSourceSharesWithin(tx: Prisma.TransactionClient, op?: import('../customerSemanticCompatibility').CustomerSourceShareOperation) {
-      if (!(admitted && op === 'receipt-cancellation') && !(training && (op === undefined || op === 'other' || op === 'single-cheque-receipt' || op === 'single-cheque-lifecycle'))) return policy.requireCustomerSourceSharesWithin(tx, op);
-      const [row] = await tx.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
-      assert.equal(row.name, name);
-    } };
-    const { workspace, router } = (() => {
-      try { return {
-        workspace: require('../accountingCustomerWorkspace') as typeof import('../accountingCustomerWorkspace'),
-        router: (require('../../routes/accountingLedger') as typeof import('../../routes/accountingLedger')).default,
-      }; }
-      finally { moduleEntry.exports = policy; }
-    })();
+    const workspace = require('../accountingCustomerWorkspace') as typeof import('../accountingCustomerWorkspace');
+    const router = (require('../../routes/accountingLedger') as typeof import('../../routes/accountingLedger')).default;
     const { customerFinanceData }: typeof import('./customerFinanceFixture') = require('./customerFinanceFixture');
     const f = await customerFinanceData(prisma);
     const id = await f.customer();
@@ -66,7 +48,7 @@ async function prepareReceiptExercise(url: string) {
       bankLedgerId: f.bank.id, allocations: [], idempotencyKey: randomUUID() });
     const receipt = await receive();
     return { f, id, workspace, read, receive, receipt, send, post, headers, base, sessionId: session.session.id,
-      admitCancellation: () => { admitted = true; }, admitTraining: () => { admitted = training = true; }, close };
+      close };
   } catch (error) { await close(); throw error; }
 
   async function close() {

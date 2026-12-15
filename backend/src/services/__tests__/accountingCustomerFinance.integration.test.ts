@@ -1,3 +1,4 @@
+import { prepareCustomerAllocationIntent, cancelCustomerAllocationIntent } from '../accountingCustomerAllocationIntent';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -339,12 +340,16 @@ test('confirmed source plans commit atomically, reject changed parent identities
       { receiptId: cheque.id, allocations: [{ openItemId: debt.id, amountRials: 51n }] },
     ] };
     const vouchers = await f.db.accountingLedgerVoucher.count();
+    await prepareCustomerAllocationIntent(f.db, id, plan);
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, plan), /مانده قلم باز/);
     assert.equal(await f.db.accountingSettlementAllocation.count(), 0); assert.equal(await f.db.accountingLedgerVoucher.count(), vouchers);
+    await cancelCustomerAllocationIntent(f.db, id, plan);
+    plan.idempotencyKey = randomUUID();
     plan.sourceAllocations[1].allocations[0].amountRials = 50n;
+    await prepareCustomerAllocationIntent(f.db, id, plan);
     const saved = await recordCustomerWorkspaceTreasury(f.db, id, plan);
     assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, plan), saved);
-    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, { ...plan, sourceAllocations: plan.sourceAllocations.slice(1) }), /کلید فرمان/);
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, { ...plan, sourceAllocations: plan.sourceAllocations.slice(1) }), { code: 'ALLOCATION_INTENT_REQUIRED' });
     const after = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(after.debitOpenRials, 0n); assert.equal(after.unallocatedCreditRials, 150n); assert.equal(after.refundableRials, 0n);
     await assert.rejects(transitionReceivableCheckPrisma(f.db, { checkId: cheque.checkInstrumentId!, nextStatus: 'RETURNED', occurredAt: f.common.occurredAt, evidence: {}, actor: f.actor }), /فرمان هماهنگ/);
@@ -376,12 +381,16 @@ test('a grouped receipt and independent credit plan preserves exact one-rial sha
       { receiptId: receipt.id, allocations: [{ openItemId: first.id, amountRials: 41n }, { openItemId: second.id, amountRials: 29n }] },
       { creditItemId: credit.id, allocations: [{ openItemId: second.id, amountRials: 42n }] },
     ] };
+    await prepareCustomerAllocationIntent(f.db, id, command);
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, command), /مانده/);
     const rejected = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(rejected.debitOpenRials, 111n);
     assert.equal(rejected.receipts[0].allocations.length, 0);
     assert.equal(rejected.standaloneCreditRials, 41n);
+    await cancelCustomerAllocationIntent(f.db, id, command);
+    command.idempotencyKey = randomUUID();
     command.sourceAllocations[1].allocations[0].amountRials = 41n;
+    await prepareCustomerAllocationIntent(f.db, id, command);
     const saved = await recordCustomerWorkspaceTreasury(f.db, id, command);
     assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, command), saved);
     const after = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
@@ -394,7 +403,7 @@ test('a grouped receipt and independent credit plan preserves exact one-rial sha
   } finally { await f.close(); }
 });
 
-test('zero-transfer opening keeps reviewed history and rejects attribution while source shares are closed', { skip: !url, timeout: 240_000 }, async () => {
+test('zero-transfer opening retains reviewed history after confirmed attribution', { skip: !url, timeout: 240_000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const id = await f.customer();
@@ -411,7 +420,7 @@ test('zero-transfer opening keeps reviewed history and rejects attribution while
     assert.deepEqual(await recordCustomerAccountOperation(f.db, id, command), saved);
     const reviewed = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     const attribution = { lineKey: 'unattributed', expectedSequence: 0, expectedSnapshotHash: reviewed.openingSnapshotHash!, reason: 'تطبیق مستند فاقد قرارداد', reference: 'نامه تطبیق', confirmed: true, idempotencyKey: randomUUID(), actor: f.actor };
-    await assert.rejects(attributeCustomerOpening(f.db, id, attribution), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+    await attributeCustomerOpening(f.db, id, attribution);
     assert.equal(await f.db.accountingLedgerVoucher.count(), vouchers);
     assert.equal((await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id })).netBalanceRials, 30n);
     await f.db.accountingPostingPeriod.update({ where: { id: f.common.periodId }, data: { status: 'HARD_CLOSED' } });
@@ -555,7 +564,7 @@ test('standalone customer credit requires a confirmed source plan before posting
     const debt = before.openItems.find(item => item.kind === 'RECEIVABLE')!;
     const command = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, creditItemId: credit.id,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 100n }] };
-    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, command), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, command), { code: 'ALLOCATION_INTENT_REQUIRED' });
     const after = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(after.debitOpenRials, 100n);
     assert.equal(after.standaloneCreditRials, 150n);

@@ -13,8 +13,7 @@ async function main() {
   const interactive = process.argv.includes('--interactive');
   const source = new URL('postgresql://postgres@127.0.0.1:55432/sabalanerp?schema=public&connection_limit=5&pool_timeout=10');
   source.password = process.env.LOCAL_POSTGRES_PASSWORD || 'sabalanerp-local-only';
-  await withReceiptExercise(source.href, async ({ id, f, base, headers, sessionId, read, admitTraining }) => {
-    admitTraining();
+  await withReceiptExercise(source.href, async ({ id, f, base, headers, sessionId, read }) => {
     const browser = await chromium.launch({ channel: 'chrome', headless: !interactive });
     try {
       const context = await browser.newContext({ locale: 'fa-IR', timezoneId: 'Asia/Tehran', serviceWorkers: 'block' });
@@ -70,6 +69,9 @@ async function main() {
         return;
       }
       await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
+      for (const name of ['اصلاح دریافت', 'تطبیق ابزار یا اصلاح بانک دریافت']) {
+        if (!await page.getByRole('button', { name, exact: true }).isEnabled()) throw new Error('عملیات غیرفعال است ' + name);
+      }
       await page.getByRole('button', { name: 'لغو دریافت', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'لغو دریافت' });
       await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();

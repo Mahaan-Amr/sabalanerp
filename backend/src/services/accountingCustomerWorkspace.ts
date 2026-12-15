@@ -3,7 +3,6 @@ export { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { randomUUID } from 'node:crypto';
 import { readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { closedCustomerSourceShareWrites, hasCustomerSemanticReleaseIdentity, requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
@@ -79,15 +78,13 @@ export async function listCustomerWorkspaceAccounts(database: PrismaClient, inpu
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
 }
 
-async function operationAvailability(tx: Prisma.TransactionClient, operation: 'other' | 'receipt-cancellation' | 'single-cheque-lifecycle') {
-  try {
-    await requireCustomerSourceSharesWithin(tx, operation);
-    return { status: 'AVAILABLE' } as const;
-  } catch (error) {
-    if (error instanceof AccountingCustomerTreasuryError && error.code === 'CUSTOMER_SOURCE_SHARES_CLOSED')
-      return closedCustomerSourceShareWrites;
-    throw error;
-  }
+// Older clients use these fields to choose forms. Authorization is enforced
+// separately by the accounting routes and command handlers.
+function customerOperations(book: unknown) {
+  const availability = book ? { status: 'AVAILABLE' } as const
+    : { status: 'CLOSED', message: 'دفتر حسابداری اصلی در دسترس نیست.' } as const;
+  return { sourceShareWrites: availability, receiptCancellation: availability,
+    chequeLifecycleWrites: availability, chequeReceiptWrites: availability };
 }
 
 export async function readCustomerWorkspace(database: PrismaClient, input: { id: string; asOf: Date; userId: string; openingBasisAt?: Date }) {
@@ -152,8 +149,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const opening = resolved.book ? await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: resolved.profile?.id,
       bookId: resolved.book.id, basisAt: input.openingBasisAt ?? openingReview?.basisAt ?? input.asOf }) : null;
     return { ...projection,
-      chequeLifecycleWrites: hasCustomerSemanticReleaseIdentity() ? await operationAvailability(tx, 'single-cheque-lifecycle') : closedCustomerSourceShareWrites,
-      sourceShareWrites: await operationAvailability(tx, 'other'), receiptCancellation: await operationAvailability(tx, 'receipt-cancellation'), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
+      ...customerOperations(resolved.book), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.standaloneCreditRials ?? 0n),
@@ -177,20 +173,7 @@ export type CustomerAccountOperation = {
 
 export async function readCustomerWorkspaceContext(database: PrismaClient, id: string, scope?: { operation: string; supplierPartyId?: string }) {
   const { book } = await resolveCustomerWorkspace(database, id);
-  const [receiptCancellation, sourceShareWrites] = book
-    ? await database.$transaction(tx => Promise.all([operationAvailability(tx, 'receipt-cancellation'), operationAvailability(tx, 'other')]))
-    : [closedCustomerSourceShareWrites, closedCustomerSourceShareWrites];
-  const availability = async (operation: 'single-cheque-receipt' | 'single-cheque-lifecycle') => {
-    if (!book || !hasCustomerSemanticReleaseIdentity()) return closedCustomerSourceShareWrites;
-    try {
-      await database.$transaction(tx => requireCustomerSourceSharesWithin(tx, operation));
-      return { status: 'AVAILABLE' } as const;
-    } catch {
-      return closedCustomerSourceShareWrites;
-    }
-  };
-  const chequeLifecycleWrites = await availability('single-cheque-lifecycle');
-  const chequeReceiptWrites = chequeLifecycleWrites.status === 'AVAILABLE' ? await availability('single-cheque-receipt') : closedCustomerSourceShareWrites;
+  const { receiptCancellation, sourceShareWrites, chequeLifecycleWrites, chequeReceiptWrites } = customerOperations(book);
   if (!book) return { sourceShareWrites, receiptCancellation, chequeReceiptWrites, chequeLifecycleWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [], chequeFinancialAccounts: [] };
   // Retained browsers request the original full context without operation parameters.
   const needsSuppliers = !scope || scope.operation === 'CHECK_ENDORSE';
@@ -265,14 +248,6 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   }
   const chequeLifecycle = ['CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind);
   const record = () => database.$transaction(async tx => {
-    if (chequeLifecycle) await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
-    if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)
-      || input.parts !== undefined || input.sourceAllocations !== undefined
-      || (input.kind === 'ALLOCATION' && input.creditItemId !== undefined)) {
-      const isGrouped = input.kind === 'ALLOCATION' && input.sourceAllocations !== undefined && input.parts === undefined;
-      await requireCustomerSourceSharesWithin(tx, isGrouped ? 'grouped-allocation'
-        : input.kind === 'CANCEL_RECEIPT' && !input.parts && !input.sourceAllocations ? 'receipt-cancellation' : 'other');
-    }
     const resolved = await resolveCustomerWorkspace(tx, id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
     const profile = await ensureCustomerWorkspaceProfile(tx, id, input.actor, input.occurredAt);
@@ -330,7 +305,6 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
       if (!financial || financial.legalEntityId !== profile.legalEntityId || financial.currency !== 'IRR'
         || financial.activeFrom > input.occurredAt || (financial.activeTo && financial.activeTo < input.occurredAt) || !input.bankLedgerId) return fail('FINANCIAL_ACCOUNT_INVALID', 'حساب دریافت وجه معتبر نیست.');
       if (replacementId) {
-        await requireCustomerSourceSharesWithin(tx, 'receipt-cancellation');
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'receipt-replacement:' + replacementId}))`;
         const cancellation = await tx.accountingCustomerReceiptAdjustment.findUnique({ where: { ledgerVoucherId: replacementId },
           include: { receipt: true, ledgerVoucher: true } });
@@ -410,12 +384,12 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   const result = cheque ? await retryChequeReceipt(record) : await record();
   if (input.kind === 'ALLOCATION' && input.sourceAllocations !== undefined
     && Array.isArray((result as { allocationIds?: unknown })?.allocationIds)) {
-    // PostgreSQL checks grouped child admission at commit. A transaction
+    // PostgreSQL checks grouped child lineage at commit. A transaction
     // adapter can return the callback value even after a deferred constraint
     // abort; never acknowledge a result without its durable parent command.
     const committed = await database.accountingCustomerCommand.findUnique({ where: { idempotencyKey: input.idempotencyKey }, select: { id: true } });
-    if (!committed) throw new AccountingCustomerTreasuryError('CUSTOMER_SOURCE_SHARES_CLOSED',
-      closedCustomerSourceShareWrites.message, 409);
+    if (!committed) throw new AccountingCustomerTreasuryError('ALLOCATION_COMMIT_UNCONFIRMED',
+      'ثبت قطعی تخصیص تأیید نشد. وضعیت درخواست را بررسی کنید.', 409);
   }
   return result;
 }
@@ -468,7 +442,6 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   const record = () => database.$transaction(async tx => {
     const resolved = await resolveCustomerWorkspace(tx, id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
-    if (input.kind === 'REVERSE_REFUND') await requireCustomerSourceSharesWithin(tx);
     const payload = customerAccountOperationEvidence(resolved.customerId, input);
     const hash = hashAccountingEvidence(payload);
     if (openingReview) {

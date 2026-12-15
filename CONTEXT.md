@@ -639,6 +639,9 @@ The dedicated ledger account approved by Accounting to balance staged transfer e
 The drillable posted invoices, advances, receipts, checks, returns, reversals, corrections, and settlements attributed to one Customer Accounting Profile. Draft operational records remain visible in their own workflow but do not enter this activity as posted truth.
 _Avoid_: every CRM interaction, an unposted payment plan, a mutable summary, or activity without a source document and journal line
 
+**Customer Finance Availability**:
+An existing accounting book makes customer operations available subject to the actor’s existing permissions and the operation’s financial prerequisites. No release activation is required. A grouped allocation still needs the exact confirmed plan for that customer and actor. See [ADR-0158](docs/adr/0158-customer-finance-direct-access.md).
+
 **Customer Receipt Cancellation**:
 An evidenced offset of the entire effective Customer receipt. It removes its remaining credit, reopens the exact debts that its active settlements paid and preserves the original and offsetting vouchers. Any previous cash refund must be resolved first.
 _Avoid_: deleting the original receipt, paying cash back, reversing only a settlement, or clearing unrelated debt

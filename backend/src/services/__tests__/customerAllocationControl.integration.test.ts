@@ -5,7 +5,6 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { PrismaClient } from '@prisma/client';
-import { requireCustomerSourceSharesWithin } from '../customerSemanticCompatibility';
 import { verifyCustomerAllocationDeploymentState } from '../accountingCustomerAllocationDeployment';
 import path from 'node:path';
 import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
@@ -162,7 +161,7 @@ test('dedicated PostgreSQL logins enforce allocation authority on real connectio
       const load = createRequire(__filename);
       const workspace = load(path.join(backend, 'dist/services/accountingCustomerWorkspace.js')) as typeof import('../accountingCustomerWorkspace');
       const intents = load(path.join(backend, 'dist/services/accountingCustomerAllocationIntent.js')) as typeof import('../accountingCustomerAllocationIntent');
-      await intents.prepareAdmittedCustomerAllocationIntent(runtime, customer, command);
+      await intents.prepareCustomerAllocationIntent(runtime, customer, command);
       const posted = await workspace.recordCustomerWorkspaceTreasury(runtime, customer, command);
       assert.equal((await read()).debitOpenRials, 0n);
       assert.equal((await read()).standaloneCreditRials, 0n);
@@ -201,7 +200,7 @@ test('dedicated PostgreSQL logins enforce allocation authority on real connectio
       });
       await assert.rejects(recoveryWorkspace.recordCustomerWorkspaceTreasury(recoveryClient, customer, {
         ...command, idempotencyKey: randomUUID(),
-      }), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+      }), { code: recoveryBackend ? 'CUSTOMER_SOURCE_SHARES_CLOSED' : 'ALLOCATION_INTENT_REQUIRED' });
       const creditShare = await admin.accountingSettlementAllocation.findFirstOrThrow({ where: { creditItemId: credit.id } });
       const reversal = { ...f.common, kind: 'REVERSE_ALLOCATION' as const, allocationId: creditShare.id,
         amountRials: 0n, allocations: [], idempotencyKey: randomUUID() };
@@ -258,8 +257,8 @@ test('migration-owned allocation control is closed and cannot be opened by the a
         DISABLE TRIGGER require_active_grouped_allocation_child`;
       await verifyCustomerAllocationDeploymentState(tx);
     }), /protections are incomplete/);
-    await assert.rejects(db.$transaction(tx => requireCustomerSourceSharesWithin(tx, 'grouped-allocation')),
-      { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+    const [legacy] = await db.$queryRaw<Array<{ admitted: boolean }>>`SELECT public.customer_allocation_runtime_admitted('', '') AS admitted`;
+    assert.equal(legacy.admitted, false);
     await assert.rejects(db.$executeRaw`UPDATE customer_allocation_release_control SET state = 'ACTIVE' WHERE id = 'grouped-allocation'`);
     await assert.rejects(db.$executeRaw`DELETE FROM customer_allocation_release_control WHERE id = 'grouped-allocation'`);
     assert.deepEqual((await db.$queryRaw<Array<{ state: string }>>`SELECT state FROM customer_allocation_release_control WHERE id = 'grouped-allocation'`).map(row => row.state), ['CLOSED']);

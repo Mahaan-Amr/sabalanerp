@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { readCustomerWorkspaceContext, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 
-test('customer context reports the same closure enforced for receipt correction', async () => {
+test('a missing book stays unavailable and a viewer cannot correct a receipt', async () => {
   const database = {
     accountingBook: { findFirst: async () => null },
     crmCustomer: { findUnique: async () => ({ id: 'customer', firstName: 'Test', lastName: 'Customer' }) },
@@ -15,8 +15,8 @@ test('customer context reports the same closure enforced for receipt correction'
   await assert.rejects(recordCustomerWorkspaceTreasury(database, 'customer:customer', {
     kind: 'CORRECT_RECEIPT', amountRials: 10n, allocations: [], occurredAt: new Date('2026-01-01'),
     periodId: 'period', postingRuleId: 'rule', confirmed: true, reason: 'Correct receipt with evidence',
-    reference: 'Evidence 1', idempotencyKey: 'closed-command', actor: { id: 'actor', profile: 'ACCOUNTING_MANAGER' },
-  }), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED', message: context.sourceShareWrites.message });
+    reference: 'Evidence 1', idempotencyKey: 'closed-command', actor: { id: 'actor', profile: 'VIEWER' },
+  }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
 });
 
 test('historical rial accounts remain available for the relevant bank and cheque receipt dates', async () => {
@@ -44,7 +44,8 @@ test('historical rial accounts remain available for the relevant bank and cheque
     },
   } as unknown as PrismaClient;
   const context = await readCustomerWorkspaceContext(database, 'customer:customer');
-  assert.equal(context.receiptCancellation.status, 'CLOSED');
+  for (const action of [context.receiptCancellation, context.sourceShareWrites, context.chequeLifecycleWrites, context.chequeReceiptWrites])
+    assert.equal(action.status, 'AVAILABLE');
   assert.deepEqual(context.financialAccounts, [activeBank, activeCash, activeForeignBank]);
   assert.deepEqual(context.bankFinancialAccounts, [activeBank, historicalBank]);
   assert.deepEqual(context.chequeFinancialAccounts, [activeBank, historicalBank, activeCash, historicalCash]);

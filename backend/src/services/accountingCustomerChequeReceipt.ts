@@ -1,7 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { createReceivableCheckPrisma, normalizeSayadId, recordSingleCustomerChequeReceiptPrisma } from './accountingCustomerTreasuryPrisma';
-import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { tehranCivilDateKey } from './tehranBusinessCalendar';
 
 export type CustomerChequeReceipt = { assetLedgerId: string } & (
@@ -29,10 +28,6 @@ function isSingleChequeReceipt(receipt: ChequeReceiptIdentity | null): boolean {
   return receipt?.kind === 'CUSTOMER_RECEIPT' && receipt.componentKind === 'CHECK'
     && receipt.sourceType === 'CHECK_INSTRUMENT' && receipt.sourceId === receipt.checkInstrumentId
     && Boolean(receipt.sourceAssetLedgerId) && !receipt.receiptGroupId && !receipt.sourceParentId;
-}
-
-export async function requireCustomerChequeLifecycleWithin(tx: Prisma.TransactionClient, receipt: ChequeReceiptIdentity | null) {
-  if (!isSingleChequeReceipt(receipt)) await requireCustomerSourceSharesWithin(tx);
 }
 
 export async function resolveCustomerChequeWorkspaceDateWithin(tx: Prisma.TransactionClient, input: {

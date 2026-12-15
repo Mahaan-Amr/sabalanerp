@@ -67,7 +67,7 @@ test('one immutable pending intent is shared across devices without admitting a 
     assert.deepEqual(await readCustomerAllocationIntentByCommand(f.db, customer, { ...winner, idempotencyKey: randomUUID() }), { status: 'UNKNOWN' });
     await assert.rejects(readCustomerAllocationIntentByCommand(f.db, customer, { ...winner, actor: { ...f.actor, profile: 'VIEWER' } }),
       (error: any) => error.code === 'ACCOUNTING_WRITE_FORBIDDEN');
-    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, winner), (error: any) => error.code === 'CUSTOMER_SOURCE_SHARES_CLOSED');
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...winner, reference: 'different evidence' }), (error: any) => error.code === 'ALLOCATION_INTENT_REQUIRED');
     assert.deepEqual(await Promise.all([f.db.accountingLedgerVoucher.count(), f.db.accountingSettlementAllocation.count(), f.db.accountingCustomerCommand.count()]), before);
     const row = await f.db.accountingCustomerAllocationIntent.findUniqueOrThrow({ where: { idempotencyKey: winner.idempotencyKey } });
     await assert.rejects(f.db.accountingCustomerAllocationIntent.delete({ where: { id: row.id } }), /ALLOCATION_INTENT_EVIDENCE_IMMUTABLE/);

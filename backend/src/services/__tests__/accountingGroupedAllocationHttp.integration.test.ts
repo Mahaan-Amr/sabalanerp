@@ -13,18 +13,6 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
   assert.ok(['127.0.0.1:55432', 'localhost:55432'].includes(target.host));
   assert.match(target.pathname, /^\/sabalanerp_concurrency_[a-f0-9]{16}$/);
   const require = createRequire(path.resolve('src/services/__tests__/accountingGroupedAllocationHttp.integration.test.ts'));
-  const compatibilityPath = require.resolve('../customerSemanticCompatibility');
-  const original = require(compatibilityPath);
-  const entry = require.cache[compatibilityPath]!;
-  let admitPosting = true;
-  entry.exports = { ...original, requireCustomerSourceSharesWithin: async (
-    tx: import('@prisma/client').Prisma.TransactionClient,
-    operation?: import('../customerSemanticCompatibility').CustomerSourceShareOperation,
-  ) => {
-    if (operation !== 'grouped-allocation' || !admitPosting) {
-      await original.requireCustomerSourceSharesWithin(tx, operation);
-    }
-  } };
   const { prisma } = require('../../lib/prisma') as typeof import('../../lib/prisma');
   let server: ReturnType<express.Express['listen']> | undefined;
   try {
@@ -69,9 +57,8 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
     assert.equal(prepared.status, 200);
     assert.deepEqual((await prepared.json() as any).data, { status: 'PENDING', idempotencyKey: body.idempotencyKey });
     const vouchersBefore = await prisma.accountingLedgerVoucher.count();
-    const blocked = await send('');
+    const blocked = await send('', { ...body, reference: 'unconfirmed change' });
     assert.equal(blocked.status, 409);
-    assert.equal((await blocked.json() as any).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
     assert.equal(await prisma.accountingSettlementAllocation.count(), 0);
     assert.equal(await prisma.accountingLedgerVoucher.count(), vouchersBefore);
     const pending = await prisma.accountingCustomerAllocationIntent.findUniqueOrThrow({
@@ -79,15 +66,6 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
     });
     assert.equal(pending.state, 'PENDING');
     assert.equal(pending.result, null);
-    // The HTTP harness owns this isolated database and simulates an admitted
-    // release. Preserve all child lineage and financial constraints.
-    const [backstop] = await prisma.$queryRaw<Array<{ definition: string }>>`
-      SELECT pg_get_triggerdef(oid) AS definition FROM pg_trigger
-      WHERE tgrelid = 'public.accounting_settlement_allocations'::regclass
-        AND tgname = 'require_active_grouped_allocation_child'
-    `;
-    assert.ok(backstop?.definition);
-    await prisma.$executeRawUnsafe('DROP TRIGGER require_active_grouped_allocation_child ON public.accounting_settlement_allocations');
     const posting = await send('');
     assert.equal(posting.status, 200);
     const result = (await posting.json() as any).data;
@@ -97,11 +75,9 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
     assert.equal((await send('', { ...body, reference: 'changed reference' })).status, 409);
     assert.equal(await prisma.accountingSettlementAllocation.count(), 2);
     assert.equal((await read()).debitOpenRials, 0n);
-    await prisma.$executeRawUnsafe(backstop.definition);
-    admitPosting = false;
     const newPosting = await send('', { ...body, idempotencyKey: randomUUID() });
     assert.equal(newPosting.status, 409);
-    assert.equal((await newPosting.json() as any).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
+    assert.equal((await newPosting.json() as any).code, 'ALLOCATION_INTENT_REQUIRED');
     const creditShare = await prisma.accountingSettlementAllocation.findFirstOrThrow({ where: { creditItemId: credit.id } });
     const { sourceAllocations: _sources, ...reversalBase } = body;
     const reversal = { ...reversalBase, kind: 'REVERSE_ALLOCATION', allocationId: creditShare.id, idempotencyKey: randomUUID() };
@@ -141,6 +117,5 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve())); }
     await prisma.$disconnect();
-    entry.exports = original;
   }
 });

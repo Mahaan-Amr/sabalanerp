@@ -15,8 +15,7 @@ import { resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
 import { customerCollectionHistory, recordCustomerCollection } from '../services/accountingCustomerCollections';
 import { resolveCustomerWorkspace, listCustomerWorkspaceAccounts, readCustomerWorkspace, readCustomerWorkspaceContext, readCustomerAllocationCommandStatus, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../services/accountingCustomerWorkspace';
 import { customerCommandArray, parseCustomerAccountOperation, signedRials, validDate, wholeRials } from '../services/parseCustomerAccountOperation';
-import { cancelCustomerAllocationIntent, prepareAdmittedCustomerAllocationIntent, readCustomerAllocationIntent, readCustomerAllocationIntentByCommand, reconcileCustomerAllocationIntent } from '../services/accountingCustomerAllocationIntent';
-import { requireCustomerSourceSharesWithin } from '../services/customerSemanticCompatibility';
+import { cancelCustomerAllocationIntent, prepareCustomerAllocationIntent, readCustomerAllocationIntent, readCustomerAllocationIntentByCommand, reconcileCustomerAllocationIntent } from '../services/accountingCustomerAllocationIntent';
 import {
   allocateCustomerReceiptPrisma,
   backfillApprovedSalesContractCustomers,
@@ -287,21 +286,10 @@ const privateAllocationIntent = (handler: (req: WorkspaceRequest) => Promise<unk
   };
 };
 const allocationIntentPath = '/customer-accounts/:id/treasury/allocation-intent';
-router.get(allocationIntentPath, ...treasuryCommandAccess, privateAllocationIntent(async req => {
-  const intent = await readCustomerAllocationIntent(prisma, req.params.id, { ...actorOf(req), profile: profileOf(req) });
-  if (intent.status !== 'UNKNOWN') return intent;
-  try {
-    await prisma.$transaction(tx => requireCustomerSourceSharesWithin(tx, 'grouped-allocation'));
-  } catch (error) {
-    if (error instanceof AccountingCustomerTreasuryError && error.code === 'CUSTOMER_SOURCE_SHARES_CLOSED') {
-      return { status: 'CLOSED' };
-    }
-    throw error;
-  }
-  return intent;
-}));
+router.get(allocationIntentPath, ...treasuryCommandAccess, privateAllocationIntent(req =>
+  readCustomerAllocationIntent(prisma, req.params.id, { ...actorOf(req), profile: profileOf(req) })));
 router.post(allocationIntentPath, ...treasuryCommandAccess, privateAllocationIntent(req =>
-  prepareAdmittedCustomerAllocationIntent(prisma, req.params.id, customerTreasuryInput(req))));
+  prepareCustomerAllocationIntent(prisma, req.params.id, customerTreasuryInput(req))));
 router.post(`${allocationIntentPath}/status`, ...treasuryCommandAccess, privateAllocationIntent(req =>
   readCustomerAllocationIntentByCommand(prisma, req.params.id, customerTreasuryInput(req))));
 router.post(`${allocationIntentPath}/cancel`, ...treasuryCommandAccess, privateAllocationIntent(req =>

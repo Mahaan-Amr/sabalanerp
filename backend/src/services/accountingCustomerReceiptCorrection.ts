@@ -2,7 +2,7 @@ import { customerRefundTotal } from './accountingCustomerRefund';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
+import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { requireNoConfirmedBankMatch, lockCustomerReceiptWithin, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
@@ -47,7 +47,7 @@ export async function reverseReceiptConsumptionWithin(tx: Prisma.TransactionClie
 }
 
 export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient, input: CustomerReceiptCorrection) {
-  await requireCustomerSourceSharesWithin(tx, input.kind === 'CANCEL_RECEIPT' ? 'receipt-cancellation' : 'other');
+  assertCustomerFinanceTransaction(tx);
   if (input.idempotencyKey.length < 8) fail('ACCOUNTING_EVIDENCE_REQUIRED', 'کلید مستقل فرمان اصلاح لازم است.');
   const commandHash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCustomerReceiptAdjustment.findUnique({ where: { idempotencyKey: input.idempotencyKey } });

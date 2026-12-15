@@ -2,7 +2,6 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
 import { resolveCustomerWorkspace, type recordCustomerWorkspaceTreasury } from './accountingCustomerWorkspace';
-import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { serializeCustomerAllocationWithin } from './accountingCustomerAllocationFence';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 
@@ -11,17 +10,7 @@ const fail = (code: string, message: string, status = 409): never => { throw new
 const unknown = () => ({ status: 'UNKNOWN' as const });
 const allocationKey = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
-/**
- * Persist denial/recovery evidence only. This is not an activation authority,
- * does not call a financial writer.
- * Do not expose this until all writers and cancellation share a proven fence.
- */
-export function prepareAdmittedCustomerAllocationIntent(database: PrismaClient, accountId: string, input: AllocationInput) {
-  return prepareCustomerAllocationIntent(database, accountId, input, tx => requireCustomerSourceSharesWithin(tx, 'grouped-allocation'));
-}
-
-export async function prepareCustomerAllocationIntent(database: PrismaClient, accountId: string, input: AllocationInput,
-  requireAdmission?: (tx: Prisma.TransactionClient) => Promise<void>) {
+export async function prepareCustomerAllocationIntent(database: PrismaClient, accountId: string, input: AllocationInput) {
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   const plan = input.sourceAllocations;
   if (input.kind !== 'ALLOCATION' || !input.confirmed || input.amountRials !== 0n || input.allocations.length !== 0
@@ -44,7 +33,6 @@ export async function prepareCustomerAllocationIntent(database: PrismaClient, ac
   const command = JSON.parse(serialized) as Prisma.InputJsonValue;
   const commandHash = hashAccountingEvidence(payload);
   return database.$transaction(async tx => {
-    await requireAdmission?.(tx);
     const initial = await resolveCustomerWorkspace(tx, accountId);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
     const resolved = await resolveCustomerWorkspace(tx, accountId);

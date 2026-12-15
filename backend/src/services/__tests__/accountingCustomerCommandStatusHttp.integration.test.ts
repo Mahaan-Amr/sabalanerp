@@ -79,10 +79,11 @@ test('status HTTP boundary requires treasury authority and the exact original no
     assert.equal((await send('/status')).status, 401);
     assert.equal((await send('/status', viewer.token)).status, 403);
     assert.equal((await send('/status', denied.token)).status, 403);
-    const blocked = await send('', owner.token); assert.equal(blocked.status, 409); assert.equal((await blocked.json() as any).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
-    const prepare = await send('/allocation-intent', owner.token);
-    assert.equal(prepare.status, 409);
-    assert.equal((await prepare.json() as any).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
+    assert.equal((await send('', viewer.token)).status, 403);
+    assert.equal((await send('/allocation-intent', denied.token)).status, 403);
+    const unprepared = await send('', owner.token, { ...body, idempotencyKey: randomUUID() });
+    assert.equal(unprepared.status, 409);
+    assert.equal((await unprepared.json() as any).code, 'ALLOCATION_INTENT_REQUIRED');
     assert.equal(await f.db.accountingCustomerAllocationIntent.count(), 0);
     const pendingBody = { ...body, idempotencyKey: randomUUID() };
     await f.db.accountingCustomerAllocationIntent.create({ data: {
@@ -112,7 +113,7 @@ test('status HTTP boundary requires treasury authority and the exact original no
     });
     assert.deepEqual((await cancelFromAlias.json() as any).data, { status: 'CANCELED' });
     assert.deepEqual((await (await send('/allocation-intent/status', owner.token, pendingBody)).json() as any).data, { status: 'CANCELED' });
-    assert.deepEqual((await (await discover(owner.token)).json() as any).data, { status: 'CLOSED' });
+    assert.deepEqual((await (await discover(owner.token)).json() as any).data, { status: 'UNKNOWN' });
     const orphan = await f.db.accountingCustomerAllocationIntent.create({ data: {
       profileId: account.profile!.id, accountId: account.profile!.id, ownerId: f.actor.id,
       idempotencyKey: randomUUID(), command: pendingBody, commandHash: hashAccountingEvidence(normalized),

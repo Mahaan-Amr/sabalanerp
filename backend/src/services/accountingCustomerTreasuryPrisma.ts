@@ -28,7 +28,7 @@ import { generatePdfBufferFromHtml } from '../utils/pdf';
 import { collectedCustomerCheckRials, effectiveCustomerReceiptRials, customerCheckAt } from './accountingCustomerReceiptBalance';
 import { requireNewCustomerSaleAfterOpening } from './accountingCustomerSaleOpeningGuard';
 import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSource';
-import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
+import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 
 type Database = PrismaClient | Prisma.TransactionClient;
@@ -864,15 +864,12 @@ type CustomerReceiptInput = {
 };
 export const recordCustomerReceiptPrisma = (database: Database, input: CustomerReceiptInput) =>
   customerTransaction(database, async tx => {
-    if ((input.componentKind !== undefined && input.componentKind !== 'BANK')
-      || input.receiptGroupId !== undefined || input.checkInstrumentId !== undefined) await requireCustomerSourceSharesWithin(tx);
     return writeCustomerReceiptWithin(tx, input);
   });
 
 export const recordSingleCustomerChequeReceiptPrisma = async (tx: Prisma.TransactionClient,
   prepare: () => Promise<Omit<CustomerReceiptInput, 'componentKind' | 'receiptGroupId'> & { checkInstrumentId: string }>) => {
-  await requireCustomerSourceSharesWithin(tx, 'single-cheque-receipt');
-  await requireCustomerSourceSharesWithin(tx, 'single-cheque-lifecycle');
+  assertCustomerFinanceTransaction(tx);
   const input = await prepare();
   return writeCustomerReceiptWithin(tx, { ...input, componentKind: 'CHECK', receiptGroupId: undefined }, input.bankAccountLedgerId);
 };
@@ -1074,11 +1071,11 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
   bookId: string; fiscalYearId: string; periodId: string; receivableLedgerId: string;
   documentDate: Date; reason: string; reference: string; idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
 }) => customerTransaction(database, async tx => {
-  await requireCustomerSourceSharesWithin(tx, input.sourcePlanHash ? 'grouped-allocation' : 'other');
+  assertCustomerFinanceTransaction(tx);
   // A deferred lineage constraint rejects orphan credit allocations at commit.
   // Never return a provisional success to a caller without the confirmed parent.
   if (!input.sourcePlanHash || !input.parentCommandKey)
-    throw new AccountingCustomerTreasuryError('CUSTOMER_SOURCE_SHARES_CLOSED', 'تخصیص اعتبار مستقل به تأیید برنامه تخصیص نیاز دارد.', 409);
+    throw new AccountingCustomerTreasuryError('ALLOCATION_INTENT_REQUIRED', 'تخصیص اعتبار مستقل به تأیید برنامه تخصیص نیاز دارد.', 409);
   const creditOwner = await tx.accountingCustomerOpenItem.findUnique({
     where: { id: input.creditItemId },
     select: { kind: true, profile: { select: { partySourceId: true } } },
@@ -1185,7 +1182,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
     // Admission for a new allocation is independent of the right to correct
     // an already acknowledged allocation with immutable, matching lineage.
     if (!groupedCredit || !(await committedCreditAllocationIds(tx, profile.id, [original.id])).has(original.id)) {
-      await requireCustomerSourceSharesWithin(tx);
+      throw new AccountingCustomerTreasuryError('ALLOCATION_LINEAGE_REQUIRED', 'مرجع تخصیص اعتبار تأیید نشد.', 409);
     }
     if (input.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   }

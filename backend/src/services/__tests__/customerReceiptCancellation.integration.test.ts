@@ -7,21 +7,21 @@ import { withReceiptExercise } from './customerReceiptExercise';
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
 test('local receipt rehearsal preserves debts, rejects stale shares and posts one linked offset', { skip: !url, timeout: 300000 }, async () => {
-  await withReceiptExercise(url!, async ({ f, id, workspace, read, receive, receipt, send, post, headers, base, admitCancellation, admitTraining }) => {
+  await withReceiptExercise(url!, async ({ f, id, workspace, read, receive, receipt, send, post, headers, base }) => {
     const before = await read();
     assert.equal(before.netBalanceRials, -499720000n);
     const cancel = { ...f.common, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 500000000n,
       receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
-    const availability = async (admitted: boolean) => {
+    const availability = async () => {
       for (const suffix of ['', '/context']) {
         const response = await fetch(base + suffix, { headers });
         assert.equal(response.status, 200);
         const { data } = await response.json() as { data: { receiptCancellation: { status: string }; sourceShareWrites: { status: string } } };
-        assert.equal(data.receiptCancellation.status, admitted ? 'AVAILABLE' : 'CLOSED');
-        assert.equal(data.sourceShareWrites.status, 'CLOSED');
+        assert.equal(data.receiptCancellation.status, 'AVAILABLE');
+        assert.equal(data.sourceShareWrites.status, 'AVAILABLE');
       }
     };
-    await availability(false);
+    await availability();
     const promise = { note: 'پیگیری آموزشی', previousId: null, promiseDate: '2099-01-02', reminderDate: '2099-01-01', amountRials: '280000' };
     const followUp = () => fetch(base + '/collections', { method: 'POST', headers, body: JSON.stringify(promise) });
     const first = await followUp();
@@ -32,12 +32,11 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.equal(history[0].ownerId, f.actor.id);
     assert.equal(history[0].amountRials, '280000');
     assert.equal((await read()).netBalanceRials, before.netBalanceRials);
-    const closed = await send(cancel);
-    assert.equal(closed.status, 409);
-    assert.equal((await closed.json() as { code: string }).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
-    admitCancellation();
-    await availability(true);
-    assert.equal((await send({ ...cancel, kind: 'CORRECT_RECEIPT' })).status, 409);
+    const unauthenticated = await fetch(base + '/treasury', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'CANCEL_RECEIPT', receiptId: receipt.id }) });
+    assert.equal(unauthenticated.status, 401);
+    await assert.rejects(post({ ...cancel, actor: { ...f.actor, profile: 'VIEWER' } }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
+    assert.equal((await read()).netBalanceRials, before.netBalanceRials);
     assert.equal((await send({ ...cancel, confirmed: false })).status, 400);
     const accepted = await send(cancel);
     const result = await accepted.json() as { data: { id: string } };
@@ -111,7 +110,7 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.equal(await f.db.accountingCustomerReceiptAdjustment.count({ where: { receiptId: fourth.id } }), 1);
     assert.equal((await read()).unallocatedCreditRials, 499999999n);
 
-    admitTraining();
+
     assert.equal((await read()).sourceShareWrites.status, 'AVAILABLE');
     const customer = await f.customer();
     const snapshot = () => workspace.readCustomerWorkspace(f.db, { id: customer, asOf: new Date(), userId: f.actor.id });

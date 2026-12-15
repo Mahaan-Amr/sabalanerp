@@ -6,7 +6,7 @@ import { hashAccountingEvidence } from '../accountingLedgerFoundation';
 import { readCustomerAllocationCommandStatus, readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
-test('closed allocation reconciliation only returns the owner’s exact committed command without writes', { skip: !url, timeout: 240_000 }, async () => {
+test('allocation reconciliation only returns the owner’s exact committed command without writes', { skip: !url, timeout: 240_000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const customer = await f.customer();
@@ -16,9 +16,7 @@ test('closed allocation reconciliation only returns the owner’s exact committe
     const command = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, allocations: [], idempotencyKey: randomUUID(),
       sourceAllocations: [{ creditItemId: 'synthetic-source', allocations: [{ openItemId: debt.id, amountRials: 1n }] }] };
 
-    // The current guard intentionally rejects new writes; the parent record is
-    // a fixture for a command committed before a later closure/rollback.
-    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, command), (e: any) => e.code === 'CUSTOMER_SOURCE_SHARES_CLOSED');
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, command), (e: any) => e.code === 'ALLOCATION_INTENT_REQUIRED');
     const result = { id: 'synthetic-committed-command', allocationIds: ['synthetic-allocation'] };
     await f.db.accountingCustomerCommand.create({ data: { profileId: account.profile!.id, kind: command.kind,
       idempotencyKey: command.idempotencyKey, createdBy: f.actor.id, commandHash: hashAccountingEvidence({ ...command, actor: undefined }), result } });

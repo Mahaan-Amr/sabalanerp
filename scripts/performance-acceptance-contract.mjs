@@ -133,12 +133,14 @@ export const PERFORMANCE_ACCEPTANCE_DEFERRALS = Object.freeze([
   }),
 ]);
 
+import { validPerformanceApplicationImages } from './performance-runtime-source-binding.mjs';
+
 const digest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 export const validPerformanceCandidateIdentityShape = (identity) => Boolean(identity
   && /^[a-f0-9]{40}$/.test(identity.commit)
   && ['sourceHash', 'schemaHash', 'policyHash', 'infrastructureHash'].every((key) => digest(identity[key]))
-  && ['backend', 'frontend', 'inquiry'].every((key) => /^sha256:[a-f0-9]{64}$/.test(identity.images?.[key]))
+  && validPerformanceApplicationImages(identity)
   && identity.runtimeSourceBinding?.status === 'ATTESTED'
   && digest(identity.runtimeSourceBinding.evidenceHash)
   && typeof identity.runtimeSourceBinding.keyId === 'string'

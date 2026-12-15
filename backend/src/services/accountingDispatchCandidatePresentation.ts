@@ -3,6 +3,7 @@ type CandidateSummary = {
   driverSource: string | null;
   loadingNumber: string | null;
   plate: string | null;
+  vehicleType: string | null;
   customerName: string | null;
   projectName: string | null;
   projectAddress: string | null;
@@ -41,10 +42,11 @@ export const projectAccountingDispatchCandidateSummary = (snapshot: unknown): Ca
     driverName: [text(driver?.firstName), text(driver?.lastName)].filter(Boolean).join(' ') || null,
     driverSource: text(queueTurn?.driverSource),
     loadingNumber: text(loading?.number),
-    plate: text(plate?.plate),
+    plate: text(plate?.plate) || text(record(admission?.vehicle)?.plate),
+    vehicleType: text(record(admission?.vehicle)?.vehicleType),
     customerName: text(customer?.companyName) || text(customer?.name),
     projectName: text(project?.name),
-    projectAddress: text(project?.address),
+    projectAddress: text(project?.address) || text(loading?.destination),
   };
 };
 
@@ -54,7 +56,7 @@ export const projectAccountingDispatchLines = (lines: Array<{ snapshot: unknown;
     const source = record(line.snapshot);
     return {
       contractNumber: text(source?.contractNumber),
-      productName: text(source?.productName) || text(source?.label),
+      productName: text(source?.productName) || text(source?.label) || text(record(source?.row)?.description),
       quantity: line.quantity.toString(),
       unit: line.unit,
     };

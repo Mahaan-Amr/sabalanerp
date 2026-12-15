@@ -7,12 +7,13 @@ import {assertRuntimeControlAdmission} from './runtimeControlOwnership';
 import type {RealtimeNotificationPublisher} from './notificationService';
 import {startBiometricStagedCaptureMaintenance} from './biometricStagedCaptureMaintenance';
 import {startAuthenticationRetentionCleanup} from './authenticationRetentionService';
-import {startHiringInvitationDeliveryPolling} from './hrHiringDeliveryPollingService';
+import {startHiringInvitationDeliveryPolling,startQueuedHiringInvitations} from './hrHiringDeliveryPollingService';
 import {startPersonnelErasureRecovery} from './hrPersonnelErasureRecovery';
 import {startSystemRecoveryMaintenance} from './systemRecoveryLifecycle';
 import {startNotificationOutboxDelivery} from './notificationService';
 import {startSupportTicketMaintenance} from './supportTicketMaintenance';
 import {startHrVehicleAssignmentMaintenance} from './hrVehicleAssignmentWorker';
+import { startDispatchDeliverySmsDelivery } from './dispatchDeliverySmsWorker';
 import {startDispatchBuyerSmsDelivery} from './dispatchBuyerSmsWorker';
 import {startContractCancellationNoticeDelivery} from './contractCancellationNotice';
 import {startAccountingTaxpayerOutboxDelivery} from './accountingTaxpayerOutboxWorker';
@@ -31,11 +32,13 @@ async function startAll(database:PrismaClient,publish:RealtimeNotificationPublis
  try{
   stops.push(startAuthenticationRetentionCleanup(database));
   stops.push(startHiringInvitationDeliveryPolling(database));
+  stops.push(startQueuedHiringInvitations(database));
   stops.push(startPersonnelErasureRecovery(database));
   stops.push(startSystemRecoveryMaintenance(database));
   stops.push(startNotificationOutboxDelivery(database,publish));
   stops.push(startSupportTicketMaintenance(database));
   stops.push(startDispatchBuyerSmsDelivery(database));
+  stops.push(startDispatchDeliverySmsDelivery(database));
   stops.push(startHrVehicleAssignmentMaintenance(database));
   stops.push(startContractCancellationNoticeDelivery(database));
   stops.push(startAccountingTaxpayerOutboxDelivery(database));

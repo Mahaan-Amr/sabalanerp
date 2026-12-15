@@ -8,9 +8,9 @@ export function AccountingReview({document,values,set,locked}:{document:Purchase
   useEffect(()=>{let active=true;void purchasingAPI.lookup<{id:string;name:string;bookId:string}>('accounting-periods').then(r=>{if(active)setPeriods(r.data.data);}).catch(e=>{if(active)setError(purchaseError(e));});return()=>{active=false;};},[]);
   return <div className="space-y-4">
     {error&&<ErpInlineState kind="error" title={error}/>}
-    <ErpFieldView label="مقدار برای تطبیق" value={`${fa(document.data.quantity)} ${document.data.unit}`}/>
-    {document.data.receiptSlices?.length>1&&<ErpFieldView label="دریافت‌های مبنا" value={`${fa(document.data.receiptSlices.length)} رسید مستقل؛ یک فاکتور تأمین‌کننده`}/>}
-    <ErpFieldView label="نرخ توافقی ثبت‌شده" value={document.data.orderPrice==null?'در انتظار تعیین قیمت':`${fa(document.data.orderPrice)} تومان`}/>
+    <ErpFieldView appearance="row" label="مقدار برای تطبیق" value={`${fa(document.data.quantity)} ${document.data.unit}`}/>
+    {document.data.receiptSlices?.length>1&&<ErpFieldView appearance="row" label="دریافت‌های مبنا" value={`${fa(document.data.receiptSlices.length)} رسید مستقل؛ یک فاکتور تأمین‌کننده`}/>}
+    <ErpFieldView appearance="row" label="نرخ توافقی ثبت‌شده" value={document.data.orderPrice==null?'در انتظار تعیین قیمت':`${fa(document.data.orderPrice)} تومان`}/>
     <ErpField label="شماره فاکتور تأمین‌کننده" required><ErpInput disabled={locked} value={String(values.invoiceNumber||'')} onChange={e=>set('invoiceNumber',e.target.value)}/></ErpField>
     <ErpField label="نرخ واحد فاکتور (تومان)" required><ErpInput inputMode="decimal" disabled={locked} value={String(values.price||'')} onChange={e=>set('price',e.target.value)}/></ErpField>
     <ErpField label="جمع کل همین فاکتور (تومان)" required hint="اگر فاکتور برای کل بار است، آن را به‌عنوان فاکتور بخشی از بار ثبت نکنید."><ErpInput inputMode="decimal" disabled={locked} value={String(values.invoiceTotal||'')} onChange={e=>set('invoiceTotal',e.target.value)}/></ErpField>

@@ -9,7 +9,7 @@ import {
   type Money, type PartnerTechnicalDraft, type PartnerTechnicalFamily, type PartnerTechnicalOperation, type PartnerTechnicalProduct,
 } from '@sabalanerp/partner-sales-contracts';
 import { parseCanonicalDecimal, parseStableIdentity, resolveStaircaseQuantity, stairMandatoryDefaults, type LongitudinalTechnicalCalculation, type LongitudinalTechnicalInput, type ProductOperationsTechnicalInput, type SlabTechnicalInput } from '@sabalanerp/contract-product-graph';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpCombobox, ErpField, ErpInlineState, ErpInput, ErpPressable, ErpRialInput, ErpSelect } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpCombobox, ErpField, ErpInlineState, ErpInput, ErpPressable, ErpRialInput, ErpAdaptiveSelect } from '@/components/erp';
 import { formatDisplayNumber, formatPrice, formatSquareMeters } from '@/lib/numberFormat';
 import { PreparedProductSection } from '../components/product-modal-system/PreparedProductSection';
 import { LongitudinalProductSection } from '../components/product-modal-system/LongitudinalProductSection';
@@ -384,7 +384,7 @@ function PartnerProductConfigurationFlow({ state, products, operations, sawKerfM
       onValueChange={amount => onDraftChange(setPartnerTechnicalRetailUnitPrice(state.draft, row.productRowId, amount))} />
   </ErpField> : null;
   return <OperationMinimumContext.Provider value={partnerOperationMinimumState(preview, operations, state.draft.serviceRows, minimumRetailCatalog)}><CentralProductModalShell open title={state.mode === 'edit' ? 'ویرایش تنظیمات محصول' : 'تنظیمات محصول'}
-    view="main" onClose={onClose} primaryLabel={state.mode === 'edit' ? 'ذخیره تغییرات' : 'افزودن محصول'} pending={false}
+    appearance="configuration" view="main" onClose={onClose} primaryLabel={state.mode === 'edit' ? 'ذخیره تغییرات' : 'افزودن محصول'} pending={false}
     onPrimary={() => { if (!blockingConflict) onSave(); }} error={blockingConflict}>
     <div className="px-0 py-0 sm:px-2">
       <div className="flex min-h-10 items-center justify-between gap-3 border-b border-[var(--sds-border-subtle)] pb-3">
@@ -746,12 +746,12 @@ function StairEditor({ draft, row, product, onChange }: { draft: PartnerTechnica
           if (Number(percentage) > 0 && Number(percentage) <= 100) updateRow({ mandatoryPercentage: percentage });
         } catch { /* Keep the last valid committed value. */ } }} /></ErpField>
     </div>
-    <div className="grid gap-4 sm:grid-cols-2"><ErpField label="جزء پله"><ErpSelect value={configuration.part} onChange={event => {
-      const part = event.target.value as typeof configuration.part;
+    <div className="grid gap-4 sm:grid-cols-2"><ErpField label="جزء پله"><ErpAdaptiveSelect label="جزء پله" value={configuration.part} onValueChange={value => {
+      const part = value as typeof configuration.part;
       updateRow(part === 'landing' && configuration.quantityMode === 'system'
         ? { part, quantityMode: 'manual', quantity: systemQuantity } : { part });
     }}>
-      <option value="tread">کف پله</option><option value="riser">خیز پله</option><option value="landing">پاگرد</option></ErpSelect></ErpField>
+      <option value="tread">کف پله</option><option value="riser">خیز پله</option><option value="landing">پاگرد</option></ErpAdaptiveSelect></ErpField>
     </div>
     {configuration.part !== 'landing' && system && <StairQuantityModeSection state={{ mode: system.quantity.mode,
       totalSteps: String(system.quantity.totalSteps ?? ''), numberOfStaircases: String(system.quantity.numberOfStaircases ?? ''),

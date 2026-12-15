@@ -1,5 +1,8 @@
 "use client";
 import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
+import { LoadingAllocationCards } from "@/features/logistics/LoadingAllocationCards";
+import ManagerPastExit from "@/features/logistics/ManagerPastExit";
+import { useAuth } from "@/contexts/AuthContext";
 import { loadingAllocationRequiredMessage, loadingFinalizationPrerequisite } from "@/features/logistics/loadingFinalization";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,7 +26,7 @@ import {
   ErpLoading,
   ErpSection,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpSummaryGrid,
   ErpTextarea,
@@ -35,6 +38,7 @@ import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePres
 import { loadingDriverSnapshots } from '../../loading-driver-snapshots';
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import { normalizeDigits } from "@/lib/numberFormat";
+import type { LoadingMeasurementCorrection, PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   StatusBadge,
   dateFa,
@@ -52,12 +56,15 @@ type CancellationPreview = {
 };
 
 export default function LoadingDetailPage() {
+  const { user } = useAuth();
+  const canManageAcrossWorkspaces = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const [pastExitRecorded, setPastExitRecorded] = useState(false);
   const mutationLock = useRef(false);
   const requestedActionHandled = useRef(false);
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [section, setSection] = useState<DetailSection>("summary");
+  const [section, setSection] = useState<DetailSection>(() => searchParams.get("print") === "1" ? "print" : "summary");
   const [action, setAction] = useState<DetailAction>(null);
   const [loading, setLoading] = useState<any>(null);
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
@@ -69,6 +76,9 @@ export default function LoadingDetailPage() {
   const [cancellationPreview, setCancellationPreview] = useState<CancellationPreview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [previewRefresh, setPreviewRefresh] = useState(0);
+  const [measurement, setMeasurement] = useState<{
+    productRowId: string; expectedQuantity: string; reason: string;
+  } | null>(null);
   const usesUnifiedCancellation = Boolean(loading?.canonicalAllocationRevisions?.length);
   useEffect(() => {
     setCancellationPreview(null);
@@ -93,20 +103,41 @@ export default function LoadingDetailPage() {
   const load = useCallback(async () => {
     try {
       setIsLoading(true);
+      setActionError("");
       const [response, availability] = await Promise.all([
         logisticsAPI.getLoading(params.id),
         dashboardAPI.getActionAvailability("logistics"),
       ]);
       if (response.data.success) {
         const record = response.data.data;
-        if (record.source?.sourceKind === "PARTNER_CASE") {
+        if (record.source?.sourceKind === "PARTNER_CASE" && record.status === "DRAFT") {
           router.replace(`/dashboard/logistics/loadings/new?draftId=${encodeURIComponent(params.id)}`);
           return;
         }
-        setLoading(record);
+        if (record.source?.sourceKind === "PARTNER_CASE") {
+          const partner: PartnerLoadingRead = record;
+          setLoading({
+            id: partner.loadingId, partnerName: partner.partnerName, sourceKind: partner.source.sourceKind,
+            loadingNumber: partner.loadingNumber, status: partner.status,
+            loadingDate: partner.detail?.loadingDate, finalizedAt: partner.detail?.finalizedAt,
+            customer: { firstName: partner.source.recipient.displayName },
+            project: { projectName: partner.source.recipient.destination },
+            drivers: partner.detail?.drivers,
+            measurementCorrections: partner.measurementCorrections,
+            measurementCorrectableRows: partner.measurementCorrectableRows,
+            lines: (partner.detail?.lines ?? []).map(line => ({
+              ...line, productRowId: line.id, productSnapshot: { name: line.name },
+              sourceContract: { contractNumber: partner.contractNumber },
+            })),
+          });
+        } else {
+          setLoading(record);
+        }
       }
       setActionAvailability(availability.data.data || {});
     } catch (error: any) {
+      setActionAvailability({});
+      if ([401, 403, 404].includes(error?.response?.status)) setLoading(null);
       setActionError(userFacingError(error, "اطلاعات بارگیری دریافت نشد."));
     } finally {
       setIsLoading(false);
@@ -181,23 +212,26 @@ export default function LoadingDetailPage() {
     const requested = searchParams.get('action');
     if (requested === 'finalize' && canFinalize) setAction('finalize');
     if (requested === 'delete' && loading.status === 'DRAFT' && actionAvailability.EDIT_LOADING?.enabled === true) setAction('delete');
-    if (requested === 'cancel' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
+    if (requested === 'cancel' && loading.sourceKind !== 'PARTNER_CASE' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
   }, [isLoading, loading, actionAvailability, canFinalize, searchParams]);
 
-  if (isLoading) return <ErpLoading />;
-  if (!loading)
+  if (isLoading && loading?.id !== params.id) return <ErpLoading />;
+  if (!loading || loading.id !== params.id)
     return (
       <LogisticsPage
         title="بارگیری پیدا نشد"
         backHref="/dashboard/logistics/loadings"
       >
-        <div />
+        <ErpInlineState kind="error" title={actionError || "بارگیری در دسترس نیست."} action={{ label: "تلاش دوباره", onClick: load }} />
       </LogisticsPage>
     );
 
   const driver = loading.driverSnapshot || {};
   const assignedDrivers = loadingDriverSnapshots(loading).map(driverSnapshot => ({ driverSnapshot }));
   const driverSummary = loadingDriversName(loading);
+  const managerialDepartures: { id: string; occurredAt: string }[] = (loading.canonicalAllocationRevisions || [])
+    .flatMap((revision: { physicalExit?: { id: string; method: string; occurredAt: string } }) =>
+      revision.physicalExit?.method === "MANAGER_RECORDED_PAST_EXIT" ? [revision.physicalExit] : []);
   const plateSummary = assignedDrivers.length
     ? assignedDrivers
         .map(
@@ -232,13 +266,14 @@ export default function LoadingDetailPage() {
   const cancelLabel = canCompleteCancellation ? "تکمیل لغو و آزادسازی نوبت گارد" :
     loading.status === "FINALIZED" ? "لغو بارگیری نهایی‌شده پیش از خروج" : "لغو بارگیری";
   const cancellationRequest = loading.cancellationRequest;
+  const partnerLoading = loading.sourceKind === "PARTNER_CASE";
   const needsAccountingReview = cancellationPreview?.canVoidDocuments === false;
   const canCancel =
-    cancellationRequest?.status !== "PENDING" &&
+    !partnerLoading && cancellationRequest?.status !== "PENDING" &&
     actionAvailability.CANCEL_LOADING?.enabled === true &&
     (loading.status !== "CANCELLED" || canCompleteCancellation);
   const canCorrect =
-    actionAvailability.CREATE_CORRECTION?.enabled === true &&
+    !partnerLoading && actionAvailability.CREATE_CORRECTION?.enabled === true &&
     loading.status === "FINALIZED";
   const actionMenu = [
     ...(canFinalize
@@ -293,9 +328,9 @@ export default function LoadingDetailPage() {
 
   return (
     <LogisticsPage printPreview={section === "print"}
-      eyebrow="لجستیک"
+      headerDetails={<StatusBadge status={loading.status} />}
       title={dispatchCaseReference(loading.loadingNumber)}
-      description={`${loading.customer?.firstName || ""} ${loading.customer?.lastName || ""} · ${loading.project?.projectName || loading.project?.address || ""}`}
+      description={[`${loading.customer?.firstName || ""} ${loading.customer?.lastName || ""}`.trim(), loading.project?.projectName || loading.project?.address].filter(Boolean).join(" · ")}
       backHref="/dashboard/logistics/loadings"
       actions={[
         ...(canEditDraft
@@ -333,7 +368,7 @@ export default function LoadingDetailPage() {
           action={{ label: "تلاش مجدد", onClick: load }}
         />
       )}
-      <ErpSegmentedControl
+      <ErpSegmentedControl appearance="toolbar"
         value={section}
         onChange={setSection}
         options={[
@@ -346,18 +381,25 @@ export default function LoadingDetailPage() {
 
       {section === "summary" && (
         <ErpSection title="وضعیت بارگیری">
-          {actionMenu.length > 0 && (
-            <div className="mb-4 flex justify-end">
-              <ErpActionMenu portal label="عملیات بارگیری" actions={actionMenu} />
-            </div>
-          )}
+          <div className="mb-4 flex flex-wrap justify-end gap-2">
+            {user && canManageAcrossWorkspaces && ["FINALIZED", "CANCELLED"].includes(loading.status) && (
+              <ManagerPastExit key={`${user.id}:${loading.id}`} actorId={user.id} loadingId={loading.id} finalized={loading.status === "FINALIZED"}
+                onRecorded={() => { setPastExitRecorded(true); void load(); }} />
+            )}
+            {canManageAcrossWorkspaces && loading.status === "FINALIZED" && <ErpButton label="تأیید راننده و مجوز خروج"
+              variant="ghost" href={`/dashboard/accounting/dispatch?loading=${encodeURIComponent(loading.loadingNumber)}`} />}
+            {actionMenu.length > 0 && <ErpActionMenu portal label="عملیات بارگیری" actions={actionMenu} />}
+          </div>
+          {pastExitRecorded && <ErpInlineState kind="success" title="خروج ثبت شد." />}
+          {managerialDepartures.map(exit => <ErpInlineState key={exit.id} kind="success"
+            title={`خروج انجام‌شده در ${dateFa(exit.occurredAt)} ثبت شده است.`} />)}
           <ErpSummaryGrid
             columns={3}
             items={[
-              {
-                label: "وضعیت",
-                value: <StatusBadge status={loading.status} />,
-              },
+              ...(loading.sourceKind === "PARTNER_CASE" ? [
+                { label: "همکار", value: loading.partnerName || "نام ثبت نشده" },
+                { label: "مشتری نهایی", value: loading.customer.firstName },
+              ] : []),
               { label: "تاریخ بارگیری", value: dateFa(loading.loadingDate) },
               { label: "راننده", value: driverSummary },
               { label: "پلاک", value: plateSummary },
@@ -382,46 +424,107 @@ export default function LoadingDetailPage() {
         </ErpSection>
       )}
 
+      {section === "items" && <LoadingAllocationCards loading={loading} />}
       {section === "items" && (
         <ErpSection title="اقلام بارگیری">
           <div className="space-y-3">
-            {loading.lines.map((line: any) => (
-              <ErpCard key={line.id} className="p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
-                    <p className="font-semibold sds-text-primary">
-                      {line.productSnapshot?.name ||
-                        line.product?.namePersian ||
-                        line.product?.name}
-                    </p>
-                    <p className="mt-1 text-xs sds-text-secondary">
-                      قرارداد {line.sourceContract?.contractNumber}
+            {loading.lines.map((line: any) => {
+              const correction = (loading.measurementCorrections as LoadingMeasurementCorrection[] | undefined)
+                ?.find(item => item.productRowId === line.productRowId && item.quantity === String(line.quantity));
+              const canCorrectMeasurement = !correction && line.unit === "squareMeter" &&
+                actionAvailability.CREATE_CORRECTION?.enabled === true &&
+                loading.measurementCorrectableRows?.includes(line.productRowId);
+              return (
+                <ErpCard key={line.id} className="p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div>
+                      <p className="font-semibold sds-text-primary">
+                        {line.productSnapshot?.name ||
+                          line.product?.namePersian ||
+                          line.product?.name}
+                      </p>
+                      <p className="mt-1 text-xs sds-text-secondary">
+                        قرارداد {line.sourceContract?.contractNumber}
+                      </p>
+                    </div>
+                    <p className="rounded-lg bg-[var(--sds-accent)]/10 px-3 py-2 text-sm font-semibold sds-text-accent">
+                      {numberFa(line.quantity)}{" "}
+                      {unitLabels[correction?.unit ?? line.unit] || "واحد ثبت‌شده"}
                     </p>
                   </div>
-                  <p className="rounded-lg bg-[var(--sds-accent)]/10 px-3 py-2 text-sm font-semibold sds-text-accent">
-                    {numberFa(line.quantity)}{" "}
-                    {unitLabels[line.unit] || "واحد ثبت‌شده"}
-                  </p>
-                </div>
-                {(line.khatRas || line.pieceCount) && (
-                  <p className="mt-3 text-sm sds-text-secondary">
-                    خط راس {numberFa(line.khatRas)} × تعداد{" "}
-                    {numberFa(line.pieceCount)} + اضافه {numberFa(line.plus)} -
-                    کسر {numberFa(line.minus)}
-                  </p>
-                )}
-                {line.corrections?.length > 0 && (
-                  <ErpInlineState
-                    className="mt-3"
-                    kind="stale"
-                    title={`اصلاحات: ${line.corrections.map((item: any) => `${numberFa(item.deltaQuantity)} ${unitLabels[item.unit] || "واحد ثبت‌شده"}`).join("، ")}`}
-                  />
-                )}
-              </ErpCard>
-            ))}
+                  {(line.khatRas || line.pieceCount) && (
+                    <p className="mt-3 text-sm sds-text-secondary">
+                      خط راس {numberFa(line.khatRas)} × تعداد{" "}
+                      {numberFa(line.pieceCount)} + اضافه {numberFa(line.plus)} -
+                      کسر {numberFa(line.minus)}
+                    </p>
+                  )}
+                  {correction && (
+                    <p className="mt-3 text-sm sds-text-secondary">دلیل اصلاح واحد · {correction.reason}</p>
+                  )}
+                  {canCorrectMeasurement && (
+                    <ErpButton
+                      className="mt-3"
+                      label="اصلاح مدیریتی واحد"
+                      icon={FaEdit}
+                      variant="soft"
+                      onClick={() => {
+                        setActionError("");
+                        setMeasurement({ productRowId: line.productRowId, expectedQuantity: String(line.quantity), reason: "" });
+                      }}
+                    />
+                  )}
+                  {line.corrections?.length > 0 && (
+                    <ErpInlineState
+                      className="mt-3"
+                      kind="stale"
+                      title={`اصلاحات: ${line.corrections.map((item: any) => `${numberFa(item.deltaQuantity)} ${unitLabels[item.unit] || "واحد ثبت‌شده"}`).join("، ")}`}
+                    />
+                  )}
+                </ErpCard>
+              );
+            })}
           </div>
         </ErpSection>
       )}
+
+      <ErpSheet
+        open={measurement !== null}
+        onClose={() => { if (!saving) setMeasurement(null); }}
+        title="اصلاح مدیریتی واحد"
+        appearance="form" presentation="modal"
+        pending={saving}
+        footer={measurement && (
+          <div className="flex justify-end gap-2">
+            <ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => setMeasurement(null)} />
+            <ErpButton
+              label="ثبت اصلاح واحد"
+              disabled={saving || measurement.reason.trim().length < 3}
+              onClick={async () => {
+                if (await runAction(() => logisticsAPI.correctMeasurement(loading.id, measurement))) setMeasurement(null);
+              }}
+            />
+          </div>
+        )}
+      >
+        {measurement && (
+          <div className="space-y-4">
+            {sheetError}
+            <ErpSummaryGrid items={[
+              { label: "اندازه در سابقه خروج", value: `${numberFa(measurement.expectedQuantity)} متر مربع` },
+              { label: "اندازه اصلاح‌شده بارگیری", value: `${numberFa(measurement.expectedQuantity)} متر طول` },
+            ]} />
+            <ErpField label="دلیل اصلاح" required>
+              <ErpTextarea
+                value={measurement.reason}
+                maxLength={2000}
+                disabled={saving}
+                onChange={event => setMeasurement({ ...measurement, reason: event.target.value })}
+              />
+            </ErpField>
+          </div>
+        )}
+      </ErpSheet>
 
       {section === "print" && (
         <ErpSection
@@ -491,8 +594,7 @@ export default function LoadingDetailPage() {
           if (!saving) setAction(null);
         }}
         title="نهایی‌سازی بارگیری"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -531,8 +633,7 @@ export default function LoadingDetailPage() {
           if (!saving) setAction(null);
         }}
         title="حذف پیش‌نویس"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -567,8 +668,7 @@ export default function LoadingDetailPage() {
           }
         }}
         title={cancelLabel}
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -585,8 +685,10 @@ export default function LoadingDetailPage() {
               label={needsAccountingReview ? "ارسال درخواست به حسابداری" : cancellationPreview?.documents.length ? "ابطال اسناد و تأیید لغو" : "تأیید لغو"}
               icon={FaBan}
               tone="danger"
-              disabled={dispatchTimelineStale || saving || !cancelReason.trim() ||
-                (usesUnifiedCancellation && (!cancellationPreview || (cancellationPreview.documents.length > 0 && cancelReason.trim().length < 3)))}
+              disabled={dispatchTimelineStale || saving ||
+                ((!canManageAcrossWorkspaces || needsAccountingReview) && !cancelReason.trim()) ||
+                (usesUnifiedCancellation && (!cancellationPreview ||
+                  (cancellationPreview.documents.length > 0 && (!canManageAcrossWorkspaces || needsAccountingReview) && cancelReason.trim().length < 3)))}
               onClick={async () => {
                 if (
                   await runAction(() => needsAccountingReview
@@ -622,7 +724,8 @@ export default function LoadingDetailPage() {
                     </div>}
               </>
           )}
-          <ErpField label="دلیل لغو" required>
+          <ErpField label={canManageAcrossWorkspaces && !needsAccountingReview ? "توضیح لغو (اختیاری)" : "دلیل لغو"}
+            required={!canManageAcrossWorkspaces || needsAccountingReview}>
             <ErpTextarea
               value={cancelReason}
               onChange={(event) => setCancelReason(event.target.value)}
@@ -638,8 +741,7 @@ export default function LoadingDetailPage() {
           if (!saving) setAction(null);
         }}
         title="اصلاح مقدار بارگیری"
-        presentation="modal"
-        scope="workspace"
+        appearance="form" presentation="modal"
         pending={saving}
         footer={
           <div className="flex justify-end gap-2">
@@ -681,7 +783,7 @@ export default function LoadingDetailPage() {
         <div className="space-y-4">
           {sheetError}
           <ErpField label="قلم بارگیری" required>
-            <ErpSelect
+            <ErpSearchableSelect aria-label="قلم بارگیری" placeholder="انتخاب کنید"
               value={correction.sourceContractItemId}
               onChange={(event) => {
                 const line = loading.lines.find(
@@ -702,7 +804,7 @@ export default function LoadingDetailPage() {
                   قرارداد {line.sourceContract?.contractNumber}
                 </option>
               ))}
-            </ErpSelect>
+            </ErpSearchableSelect>
           </ErpField>
           <ErpField label="مقدار تغییر" required>
             <ErpInput

@@ -6,6 +6,7 @@ import multer from 'multer';
 import {createHash} from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { protect, type AuthRequest } from '../middleware/auth';
+import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { prisma } from '../lib/prisma';
 import { executePurchasing } from '../services/purchasing/service';
 import { purchasingWorkspace, purchasingLookups, purchasingDetail, purchasingContractPage } from '../services/purchasing/read';
@@ -23,6 +24,7 @@ router.use(protect);
 router.use((_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 const actor = (req: AuthRequest) => ({ id: req.user!.id, role: req.user!.role });
 const handle = (fn: (req: AuthRequest, res: Response) => Promise<unknown>) => (req: AuthRequest, res: Response) => { void fn(req, res).catch(error => {
+  reportWriteRequestFailure(res, error);
   if (error instanceof PurchasingError || error instanceof SupplyChainAccountingError || error instanceof AccountingLedgerError) return res.status(error.status).json({ success: false, code: error.code, message: error.message, fields: error instanceof PurchasingError && error.field ? { [error.field]: error.message } : {} });
   const traceId = randomUUID(), traceCode=String(BigInt('0x'+traceId.slice(0,8))); console.error('Purchasing operation failed', { traceId, traceCode, error });
   return res.status(500).json({ success: false, code: 'PURCHASING_OPERATION_FAILED', traceId:traceCode, message: `عملیات کامل نشد. نوشته‌های شما حفظ شده است؛ نتیجه ثبت قبلی را بررسی کنید. کد پیگیری خرید: ${traceCode}` });

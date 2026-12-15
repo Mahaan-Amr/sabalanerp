@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { DAY_ROLLOVER_SOURCE } from './attendanceDayBoundary';
+import { tehranDayBoundary } from './tehranBusinessCalendar';
 
 /** Read-only conflict discovery, including legacy overlaps which predate the integrity trigger. */
 export async function overlappingAttendanceIds(db: Prisma.TransactionClient, personnelId?: string) {
@@ -20,9 +22,15 @@ export function actionableAttendanceIntervals(
   return {
     status: 'ACTIVE',
     OR: [
-      { exitUnknown: true, OR: [{ confirmedAt: null }, { NOT: { confirmedRevision: { equals: revision } } }] },
+      {
+        exitUnknown: true,
+        AND: [
+          { OR: [{ exitSource: null }, { exitSource: { not: DAY_ROLLOVER_SOURCE } }] },
+          { OR: [{ confirmedAt: null }, { NOT: { confirmedRevision: { equals: revision } } }] },
+        ],
+      },
       { enteredAt: null },
-      { exitUnknown: false, exitedAt: null, attendanceRecord: { date: { lt: today } } },
+      { exitUnknown: false, exitedAt: null, enteredAt: { gte: tehranDayBoundary(today) }, attendanceRecord: { date: { lt: today } } },
       { id: { in: overlapIds } },
     ],
   };

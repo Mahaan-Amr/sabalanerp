@@ -43,6 +43,7 @@ async function addValidInvoicePrerequisite(tx: any, revision: any, waybill: any)
     candidate: { status: 'ACCEPTED', waybills: [waybill] } });
   tx.logisticsAllocationRevision.findUnique = async () => revision;
   tx.logisticsAllocationRevisionPricing = { findMany: async () => [reference] };
+  tx.dispatchCommercialPricing = { findUnique: async () => null };
   tx.contractApprovedPricingHead = { findMany: async () => [{ contractId: 'contract', currentVersion: version }] };
   tx.contractApprovedPricingVersion = { findUniqueOrThrow: async () => version };
   tx.dispatchPricedAllocationEvent = { findMany: async () => [event] };
@@ -134,12 +135,15 @@ for (const invalid of ["expired", "suspended"])
         $executeRaw: async () => 0,
         $executeRawUnsafe: async () => 0,
         $queryRaw: async () => [],
+        accountingDispatchContinuity: { findUniqueOrThrow: async () => ({ activatedAt: null, revision: 0 }) },
         dispatchConfirmationSession: {
           findUnique: async () => ({
             id: "session",
             waybillId: waybill.id,
             waybill,
             status: "ACTIVE",
+            method: "INTERNAL_BIOMETRIC",
+            continuityRevision: null,
             expiresAt: new Date("2026-10-15"),
             driverSource: "INTERNAL",
             driverId: "driver",

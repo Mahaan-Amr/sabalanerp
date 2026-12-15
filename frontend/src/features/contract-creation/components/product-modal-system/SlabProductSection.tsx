@@ -21,7 +21,8 @@ import {
 import {
   CompactSwitch,
   CompactSegmentedControl,
-  CompactUnitSwitch
+  CompactUnitSwitch,
+  ProductMeasurements
 } from './productModalPrimitives';
 import { convertCompactLengthUnit } from './productModalState';
 import {
@@ -75,8 +76,8 @@ function SlabField({
   }, [value]);
   return (
     <div>
-      <div className="mb-1 flex min-h-6 items-center justify-between gap-2">
-        <label htmlFor={id} className="text-xs font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-secondary)]">
+      <div className="sds-product-field-heading">
+        <label htmlFor={id} className="text-sm font-semibold sds-record-text-secondary">
           {label}
         </label>
         {unit && onUnitChange && (
@@ -162,7 +163,7 @@ function SlabField({
           className={fieldClass}
         />
       )}
-      <div id={`${id}-error`} className={errorClass}>{entryError ?? error ?? ''}</div>
+      {(entryError || error) && <div id={`${id}-error`} className={errorClass}>{entryError ?? error}</div>}
     </div>
   );
 }
@@ -256,7 +257,7 @@ function SlabSourceRow({
           onEntryValidityChange?.(`slab-source-${row.sourceRowId}-quantity`, false);
           onRemove();
         }}
-        className="self-center text-xs font-semibold text-[var(--sds-danger)] hover:underline"
+        size="compact" tone="danger" className="self-center text-xs font-semibold"
       >
         حذف
       </ErpPressable>
@@ -341,7 +342,7 @@ export function SlabProductSection<Input extends SlabPolicyInput | SlabTechnical
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+      <ProductMeasurements>
         <SlabField
           id="slab-length"
           label="طول نهایی"
@@ -394,7 +395,7 @@ export function SlabProductSection<Input extends SlabPolicyInput | SlabTechnical
           onValidityChange={invalid => onEntryValidityChange?.('slab-quantity', invalid)}
           error={liveErrors.quantity ?? conflict('quantity') ?? (!input.quantity ? conflict('geometry') : undefined)}
         />
-      </div>
+      </ProductMeasurements>
       {conflict('slab') && <div role="alert" className={errorClass}>{conflict('slab')}</div>}
 
       {retailPriceControl}
@@ -421,7 +422,7 @@ export function SlabProductSection<Input extends SlabPolicyInput | SlabTechnical
                 createSlabSourceRow({ sourceRowId: createSourceIdentity() })
               ]
             })}
-            className="text-xs font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+            size="compact" tone="primary" className="text-xs font-semibold"
           >
             افزودن منبع
           </ErpPressable>
@@ -496,7 +497,7 @@ export function SlabProductSection<Input extends SlabPolicyInput | SlabTechnical
         خوراک اره
       </div>
 
-      <section aria-label="خلاصه محاسبه" className="border-t border-[var(--sds-border-default)] dark:border-[var(--sds-border-subtle)]">
+      <section aria-label="خلاصه محاسبه" className="sds-product-calculation">
         <h3 className="py-2 text-sm font-bold">خلاصه محاسبه</h3>
         {calculating && (
           <div role="status" aria-label="در حال محاسبه" className="space-y-1.5 py-1">

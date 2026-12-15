@@ -108,7 +108,7 @@ export default function AccountingPerformancePage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title="عملکرد حسابداران"
       description="گزارش عملیاتی از سرعت و حجم کار حسابداران بر اساس رخدادهای ثبت شده در گردش کار قراردادهای فروش."

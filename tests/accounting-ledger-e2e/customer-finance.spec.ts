@@ -172,6 +172,35 @@ test('reviewing an allocated receipt sends the exact debt shares and never initi
     expectedAmountRials: '100', reversals: [{ allocationId: 'a', lines }] });
 });
 
+test('cheque endorsement loads the selected supplier obligations and submits their allocation', async ({ page }) => {
+  await login(page);
+  const commands = await installFixture(page, { sourceShareWrites: { status: 'AVAILABLE' } });
+  const requests: Record<string, string>[] = [];
+  await page.route('**/customer-accounts/profile/context*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    requests.push(Object.fromEntries(params));
+    return route.fulfill({ json: { success: true, data: { ...context, sourceShareWrites: { status: 'AVAILABLE' },
+      supplierOpenItems: params.get('supplierPartyId') === 'supplier' ? context.supplierOpenItems : [] } } });
+  });
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
+  await page.getByRole('button', { name: 'خرج‌کردن چک مشتری', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'خرج‌کردن چک مشتری' });
+  await expect(dialog.getByRole('combobox', { name: 'گیرنده چک' })).toBeVisible();
+  expect(requests.length).toBeGreaterThan(0);
+  for (const request of requests) expect(request).toEqual({ operation: 'CHECK_ENDORSE' });
+  await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();
+  await page.getByRole('option', { name: /چک/ }).click();
+  await choose(page, 'گیرنده چک', 'تأمین‌کننده آزمون');
+  await dialog.getByRole('textbox', { name: 'تخصیص به فاکتور S-1' }).fill('50');
+  expect(requests.at(-1)).toEqual({ operation: 'CHECK_ENDORSE', supplierPartyId: 'supplier' });
+  await commonEvidence(page);
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
+  await expect.poll(() => commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({ kind: 'CHECK_ENDORSE', supplierPartyId: 'supplier', receiptId: 'cheque',
+    allocations: [{ openItemId: 'supplier-debt', amountRials: '50' }] });
+});
+
 test('source-share operations report closure before collecting any evidence', async ({ page }) => {
   await login(page);
   const commands = await installFixture(page, { openingReview: { evidence: { review: { lines: [] } } } });
@@ -203,7 +232,7 @@ test('resolved receipt history retains the original amount and linked correction
 
 test('missing customer rule points to rule setup while an open period is preserved', async ({ page }) => {
   await login(page); await installFixture(page);
-  await page.route('**/api/accounting/ledger/customer-accounts/profile/context', route => route.fulfill({ json: { success: true, data: { ...context, rules: [] } } }));
+  await page.route('**/api/accounting/ledger/customer-accounts/profile/context*', route => route.fulfill({ json: { success: true, data: { ...context, rules: [] } } }));
   await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await page.getByRole('button', { name: 'مانده افتتاحیه', exact: true }).click();
   await expect(page.getByText('قاعده ثبت حسابداری مشتری تعریف نشده است.', { exact: true })).toBeVisible();
@@ -255,4 +284,57 @@ test('signed balance input preserves negative and empty text and invalidates con
   await money.fill('-۲۰۰۰۰۰۰۰۰'); await money.press('Tab'); await expect(page.getByRole('checkbox')).not.toBeChecked();
   await page.getByRole('checkbox').check(); await page.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
   await expect.poll(() => commands.length).toBe(1); expect(commands[0].amountRials).toBe('-200000000');
+});
+test('customer receipt attaches a Treasury cheque and allocates an uncleared receipt through the single-source command', async ({ page }) => {
+  await login(page);
+  const candidate = {
+    id: 'existing', serialNumber: '80021', bankName: 'بانک خزانه', amountRials: '500',
+    dueAt: '2026-12-19T00:00:00.000Z', receivedAt: '2026-10-25T13:14:15.265Z',
+  };
+  const commands: Record<string, unknown>[] = [];
+  await page.route('**/api/accounting/ledger/customer-accounts/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/treasury') && route.request().method() === 'POST') {
+      commands.push(route.request().postDataJSON());
+      return route.fulfill({ json: { success: true, data: { id: 'saved' } } });
+    }
+    const data = path.endsWith('/context') ? { ...context, chequeReceiptWrites: { status: 'AVAILABLE' } }
+      : path.endsWith('/allocation-intent') ? { status: 'CLOSED' }
+        : { ...fixture, chequeReceiptCandidates: [candidate] };
+    return route.fulfill({ json: { success: true, data } });
+  });
+
+  await page.goto('/dashboard/accounting/customer-accounts/profile');
+  await page.getByRole('button', { name: 'ثبت دریافت', exact: true }).click();
+  const receiptDialog = page.getByRole('dialog', { name: 'ثبت دریافت', exact: true });
+  await receiptDialog.getByRole('button', { name: 'چک', exact: true }).click();
+  await receiptDialog.getByRole('button', { name: 'چک موجود خزانه' }).click();
+  await choose(page, 'چک دریافت‌شده در خزانه', '80021 · بانک خزانه · ۵۰۰ ریال');
+  await expect(receiptDialog.getByText('سررسید چک', { exact: true })).toBeVisible();
+  await expect(receiptDialog.getByText('تاریخ تحویل', { exact: true })).toBeVisible();
+  await expect(receiptDialog.getByRole('textbox', { name: 'مبلغ چک (ریال)' })).toHaveCount(0);
+  await choose(page, 'حساب مالی نگهداری چک', 'صندوق شرکت');
+  await choose(page, 'معین اسناد دریافتنی نزد صندوق', '112 · اسناد نزد صندوق');
+  await commonEvidence(page);
+  await receiptDialog.getByRole('checkbox').check();
+  await receiptDialog.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
+  await expect(receiptDialog).toHaveCount(0);
+  expect(commands[0]).toMatchObject({ kind: 'RECEIPT', amountRials: '0', occurredAt: candidate.receivedAt,
+    financialAccountId: 'cashbox', cheque: { assetLedgerId: 'custody', existingCheckId: candidate.id } });
+  expect(commands[0]).not.toHaveProperty('parts');
+  expect(commands[0]).not.toHaveProperty('bankLedgerId');
+
+  await page.getByRole('button', { name: 'تخصیص به بدهی', exact: true }).click();
+  await page.getByRole('button', { name: 'تخصیص دریافت چکی', exact: true }).click();
+  const allocation = page.getByRole('dialog', { name: 'تخصیص دریافت چکی', exact: true });
+  await allocation.getByRole('combobox', { name: 'منبع وجه' }).click();
+  await page.getByRole('option', { name: /^چک.*۲۰۰ ریال$/ }).click();
+  await allocation.getByRole('textbox', { name: 'بدهی آزمون' }).fill('۱');
+  await commonEvidence(page);
+  await allocation.getByRole('checkbox').check();
+  await allocation.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
+  await expect(allocation).toHaveCount(0);
+  expect(commands[1]).toMatchObject({ kind: 'ALLOCATION', receiptId: 'cheque',
+    allocations: [{ openItemId: 'debt', amountRials: '1' }] });
+  expect(commands[1]).not.toHaveProperty('sourceAllocations');
 });

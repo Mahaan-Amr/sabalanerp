@@ -1,3 +1,4 @@
+import { sellerDispatchDutyAdapter, SELLER_DISPATCH_DUTY_DEFINITIONS } from './crossWorkspaceDutyAdapters/sellerDispatchDutyAdapter';
 import { Prisma } from '@prisma/client';
 import { LOADING_CANCELLATION_DUTY_DEFINITIONS, loadingCancellationDutyAdapter } from './crossWorkspaceDutyAdapters/loadingCancellationDutyAdapter';
 import { PURCHASING_INQUIRY_DUTY_DEFINITIONS, purchasingInquiryDutyAdapter, syncPurchasingInquiryDutyDefinitions } from './crossWorkspaceDutyAdapters/purchasingInquiryDutyAdapter';
@@ -42,6 +43,7 @@ import {
 } from './crossWorkspaceDutyAdapters/hrWorkItemDutyLifecycle';
 
 const sourceAdapters = new Map<string, CrossWorkspaceDutySourceAdapter>([
+  [sellerDispatchDutyAdapter.sourceType, sellerDispatchDutyAdapter],
   [loadingCancellationDutyAdapter.sourceType, loadingCancellationDutyAdapter],
   [contractDispatchDutyAdapter.sourceType, contractDispatchDutyAdapter],
   [purchasingInquiryDutyAdapter.sourceType, purchasingInquiryDutyAdapter],
@@ -65,6 +67,7 @@ const adapterForDuty = async (database: CrossWorkspaceDutyDatabase, dutyId: stri
 
 export const CROSS_WORKSPACE_DUTY_DEFINITIONS = Object.freeze({
   ...CONTRACT_DISPATCH_DUTY_DEFINITIONS,
+  ...SELLER_DISPATCH_DUTY_DEFINITIONS,
   ...LOADING_CANCELLATION_DUTY_DEFINITIONS,
   ...PURCHASING_INQUIRY_DUTY_DEFINITIONS,
   ...HR_DUTY_DEFINITIONS,

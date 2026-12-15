@@ -8,7 +8,7 @@ import { validateHiringFileSignature } from '../hrHiringFileStorage';
 const complete = {
   firstName: 'علی', lastName: 'احمدی', alias: 'ندارم', birthDate: '2000-01-01', birthPlace: 'تهران',
   militaryStatus: 'پایان خدمت', fatherName: 'رضا', fatherOccupation: 'بازنشسته', maritalStatus: 'SINGLE',
-  address: 'تهران', postalCode: '1234567890', mobile: '09120000000', homePhone: 'ندارم',
+  address: 'تهران', postalCode: '1234567890', mobile: '09120000000', homePhone: '02100000000',
   educationLevel: 'BACHELOR', educationLevelOther: '', fieldOfStudy: 'مدیریت', graduationYear: '1402', socialMedia: 'ندارم',
   hasSocialSecurityHistory: false, identityKind: 'IRANIAN', nationalCode: '0013546929',
   cooperationType: 'FULL_TIME', cooperationDuration: 'LONG_TERM'
@@ -25,7 +25,8 @@ assert.throws(() => validateHiringQuestionnaire({ ...complete, graduationYear: '
 assert.throws(() => validateHiringQuestionnaire({ ...complete, workHistory: [{ organization: 'سبلان', duration: '', lastPosition: '', lastSalaryBenefits: '' }] }), /ردیف سابقه کاری/);
 assert.throws(() => validateHiringCorrection({ workHistory: [{ organization: 'سبلان', duration: '' }] }, ['workHistory']), /ردیف سابقه کاری/);
 assert.throws(() => validateHiringCorrection({ nationalCode: '123456789' }, ['nationalCode']), /دقیقاً ۱۰ رقم/);
-assert.doesNotThrow(() => validateHiringCorrection({ nationalCode: '2294567890' }, ['nationalCode']));
+assert.throws(() => validateHiringCorrection({ nationalCode: '2294567890' }, ['nationalCode']), /کد ملی معتبر نیست/);
+assert.doesNotThrow(() => validateHiringCorrection({ nationalCode: '2294567897' }, ['nationalCode']));
 
 assert.equal(compensationTotalRials([{ label: 'حقوق پایه', amountRials: '1000' }, { label: 'مزایا', amountRials: 250 }]), 1250n);
 assert.throws(() => compensationTotalRials([{ label: 'حقوق پایه', amountRials: '12.5' }]), /عدد صحیح ریال/);

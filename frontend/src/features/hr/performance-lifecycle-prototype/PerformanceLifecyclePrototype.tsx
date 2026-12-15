@@ -353,7 +353,7 @@ export default function PerformanceLifecyclePrototype() {
   const props = useMemo<VariantProps>(() => ({ persona, scenario, selected, onSelected: setSelected, onDecision: setDecision, onNotice: setNotice, claimed, onClaim: () => setClaimed(true) }), [claimed, persona, scenario, selected]);
   return (
     <div dir="rtl" className="pb-28">
-      <ErpPage eyebrow="Prototype موقت · داده ساختگی · بدون ذخیره" title="ارسال ارزیابی سرپرست و بررسی منابع انسانی" description={`طرح ${variant}: ${variants.find((item) => item.id === variant)?.label} · ارزیابی تابستان ۱۴۰۵`} backHref="/dashboard/hr" actions={[{ label: "بازگشت به منابع انسانی", href: "/dashboard/hr", tone: "neutral", variant: "ghost" }]}>
+      <ErpPage appearance="glass" eyebrow="Prototype موقت · داده ساختگی · بدون ذخیره" title="ارسال ارزیابی سرپرست و بررسی منابع انسانی" description={`طرح ${variant}: ${variants.find((item) => item.id === variant)?.label} · ارزیابی تابستان ۱۴۰۵`} backHref="/dashboard/hr" actions={[{ label: "بازگشت به منابع انسانی", href: "/dashboard/hr", tone: "neutral", variant: "ghost" }]}>
         <PrototypeControls persona={persona} scenario={scenario} onPersona={setPersona} onScenario={setScenario} />
         <AuthorityNotice persona={persona} />
         {notice ? <div role="status"><ErpCard tone="info" className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"><span className="text-sm">{notice}</span><ErpButton label="بستن" variant="ghost" onClick={() => setNotice("")} /></ErpCard></div> : null}

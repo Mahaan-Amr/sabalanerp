@@ -411,8 +411,8 @@ async function run() {
         });
         const service = createSalesInvoiceService(
           wrapped,
-          async (snapshot, reason) =>
-            Buffer.from(renderSalesInvoice(snapshot, reason)),
+          async (snapshot, reason, sepidarInvoiceNumbers) =>
+            Buffer.from(renderSalesInvoice(snapshot, reason, sepidarInvoiceNumbers)),
         );
         const ctx = { actorId: actor.id, workspace: "accounting" as const };
         const previousStatementFlag = process.env.CUSTOMER_SHIPMENT_STATEMENTS_ENABLED;
@@ -508,7 +508,13 @@ async function run() {
         assert.match(Buffer.from(reprinted).toString(), /باطل‌شده/);
         assert.match(Buffer.from(reprinted).toString(), /نشانی ذخیره‌شدهٔ قرارداد/);
         assert.doesNotMatch(Buffer.from(reprinted).toString(), /نرخ - ریال|مبلغ کل - ریال/);
-        assert.equal(await reprintReader.reprintWaybill({ ...oldArtifact, templateVersion: 'dispatch-test-contract-table-v2' }), undefined);
+        const latestTemplateReprint = await reprintReader.reprintWaybill(
+          { ...oldArtifact, templateVersion: 'dispatch-test-contract-table-v2' }, async input => {
+            const bytes = Buffer.from(renderDispatchDocumentHtml(input));
+            return { bytes, metadata: { documentId: input.documentId, kind: input.kind, mimeType: 'application/pdf',
+              size: bytes.length, sha256: bytesHash(bytes), templateVersion: input.templateVersion, generatorVersion: 'chromium-pdf-v1' } };
+          });
+        assert.match(Buffer.from(latestTemplateReprint!).toString(), /تأیید خریدار<\/strong> ثبت نشده/);
         const financialCount = await tx.accountingFinancialRecord.count();
         const command = { id: randomUUID(), fingerprint: 'test-command' };
         const issuedParts = await tx.accountingDispatchCandidate.findMany({
@@ -548,6 +554,24 @@ async function run() {
           second = await service.download(ctx, loading.id, issued.id);
         assert.equal(bytesHash(first.bytes), bytesHash(second.bytes));
         const invoiceHtml = Buffer.from(first.bytes).toString();
+        assert.doesNotMatch(invoiceHtml, /شماره فاکتور سپیدار/);
+        const fixtureNumber = `00${BigInt(`0x${randomUUID().replace(/-/g, "")}`)}`;
+        const secondNumber = `${fixtureNumber}1`;
+        await tx.sepidarDispatchInvoice.createMany({ data: [
+          { loadingId: loading.id, number: fixtureNumber, amountRial: null },
+          { loadingId: loading.id, number: secondNumber, amountRial: 200 },
+        ] });
+        const localized = (number: string) => number.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
+        const withSepidar = await service.download(ctx, loading.id, issued.id, true);
+        assert.equal(withSepidar.number, issued.number);
+        const withSepidarHtml = Buffer.from(withSepidar.bytes).toString();
+        assert.match(withSepidarHtml, /شماره فاکتور<\/strong>[\s\S]*شماره فاکتور سپیدار<\/strong>/);
+        for (const number of [fixtureNumber, secondNumber]) {
+          assert.ok(withSepidarHtml.includes(`>${localized(number)}</bdi>`));
+        }
+        assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id, false, true)).bytes), bytesHash(first.bytes));
+        await tx.sepidarDispatchInvoice.deleteMany({ where: { loadingId: loading.id } });
+        assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id)).bytes), bytesHash(first.bytes));
         assert.match(invoiceHtml, /کارشناس فروش<\/strong> آزمون فاکتور/);
         assert.equal(invoiceHtml.match(/<strong>خریدار<\/strong>/g)?.length, 1);
         assert.equal(invoiceHtml.match(/<h2>مشخصات پروژه · قرارداد/g)?.length, 2);
@@ -758,6 +782,55 @@ async function run() {
           "after-posted-correction",
         );
         assert.notEqual(correctedInvoice.number, replacement.number);
+        const afterExitReason = 'مقدار فاکتور پس از خروج نیاز به اصلاح دارد';
+        await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /همه راننده/);
+        await tx.$executeRawUnsafe("SAVEPOINT invoice_after_exit");
+        const finalWaybills = await tx.accountingDispatchWaybill.findMany({
+          where: { candidateId: { in: candidates } },
+          include: { candidate: { include: { allocationRevision: { include: { queueTurn: true } } } } },
+        });
+        for (const [index, finalWaybill] of finalWaybills.entries()) {
+          const revision = finalWaybill.candidate.allocationRevision;
+          const driverId = revision.queueTurn.externalDriverId!;
+          const session = await tx.dispatchConfirmationSession.create({ data: {
+            waybillId: finalWaybill.id, method: 'EXTERNAL_OTP_GUARD', driverSource: 'EXTERNAL', driverId,
+            accountingActorId: actor.id, waybillIntegrityHash: finalWaybill.integrityHash,
+            workstationId: 'invoice-qa', expiresAt: new Date(), status: 'CONFIRMED',
+          } });
+          const authorization = await tx.dispatchExitAuthorization.create({ data: {
+            waybillId: finalWaybill.id, sessionId: session.id, status: 'CONSUMED', method: 'EXTERNAL_OTP_GUARD',
+            driverSource: 'EXTERNAL', driverId, waybillIntegrityHash: finalWaybill.integrityHash,
+            evidenceSnapshot: {}, integrityHash: randomUUID(), validUntil: new Date(),
+          } });
+          await tx.guardPhysicalExit.create({ data: {
+            authorizationId: authorization.id, waybillId: finalWaybill.id,
+            queueTurnId: revision.queueTurnId, allocationRevisionId: revision.id,
+            occurredAt: new Date(), recordedBy: actor.id, snapshot: {}, integrityHash: randomUUID(),
+          } });
+          if (index === 0) {
+            await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /همه راننده/);
+          }
+        }
+        assert.equal((await service.list(ctx, loading.id)).canVoidAfterExit, true);
+        await assert.rejects(service.voidAfterExit({ ...ctx, workspace: 'logistics' },
+          loading.id, correctedInvoice.id, afterExitReason, null),
+        error => error instanceof SalesInvoiceError && error.status === 403);
+        await assert.rejects(service.void(ctx, loading.id, correctedInvoice.id, afterExitReason), /گردش اصلاح ارسال/);
+        await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, '1'), /فاکتور مشتری تغییر کرده/);
+        const voidReceipt = await service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null);
+        assert.deepEqual(await service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), voidReceipt);
+        const voidAudits = await tx.dispatchLifecycleAudit.findMany({
+          where: { aggregateType: 'SALES_DISPATCH_INVOICE', aggregateId: correctedInvoice.id, eventType: 'VOIDED' },
+          select: { payload: true },
+        });
+        assert.equal(voidAudits.length, 1);
+        assert.deepEqual((voidAudits[0].payload as { afterExit?: unknown }).afterExit, { customerInvoiceNumber: null });
+        const postExitState = await service.list(ctx, loading.id);
+        assert.equal(postExitState.invoices[0].status, 'VOIDED');
+        assert.equal(postExitState.replacementNeedsCorrection, true);
+        await assert.rejects(service.issue(ctx, loading.id, 'needs-correction'), /مبنای مالی فاکتور/);
+        assert.equal(await tx.guardPhysicalExit.count({ where: { waybillId: { in: finalWaybills.map(row => row.id) } } }), 2);
+        await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT invoice_after_exit");
         assert.equal(
           await tx.accountingFinancialRecord.count(),
           financialCount,
@@ -794,6 +867,7 @@ async function run() {
         assert.equal(bytesHash((await legacyService.download(ctx, loading.id, issued.id, false, true)).bytes), bytesHash(legacyBytes));
         assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id, false, true)).bytes), record.pdfSha256);
         missingHistoricalEvidence = true;
+        historicalSnapshot = { ...legacySnapshot, print: undefined };
         const unavailable = Buffer.from((await legacyService.download(ctx, loading.id, issued.id)).bytes).toString();
         assert.match(unavailable, /جزئیات تاریخی.*نامشخص/);
         assert.doesNotMatch(unavailable, /۵۰۰٬۰۰۰ \/ متر طول/);

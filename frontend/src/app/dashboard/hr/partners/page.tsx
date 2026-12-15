@@ -4,7 +4,7 @@ import { PartnerManagementRuntime } from '@/features/partner-sales/workspaces/Pa
 export default async function HrPartnerIdentityPage(props: { searchParams: Promise<{ fixture?: string }> }) {
   const searchParams = await props.searchParams;
   if (process.env.NEXT_PUBLIC_ENABLE_PROTOTYPES === '1' && searchParams.fixture === 'HR') {
-    return <ManagementFixturePreview persona="HR" />;
+    return <ManagementFixturePreview persona="HR" backHref="/dashboard/hr" />;
   }
-  return <PartnerManagementRuntime />;
+  return <PartnerManagementRuntime backHref="/dashboard/hr" />;
 }

@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority, isManagerialLoadingFeature } from './managerialLoadingAuthority';
 import type { PrismaClient } from '@prisma/client';
 import { getEffectiveUserAccess } from './effectiveAccessService';
 import { resolveNarrowFeatureAccess } from './narrowFeatureAccess';
@@ -113,6 +114,9 @@ export const resolveWorkspaceActionAvailability = async (
   const effective = await getEffectiveUserAccess(prisma, { userId: input.userId, userRole: input.role });
   const workspaceLevel = effective.workspaces.find(({ workspace }) => workspace === input.workspace)?.permission;
   const decisions = await Promise.all(Object.entries(rules).map(async ([action, rule]) => {
+    if (hasManagerialLoadingAuthority(input.role) && isManagerialLoadingFeature(rule.workspace, rule.feature)) {
+      return [action, { visible: true, enabled: true, reason: null }] as const;
+    }
     const workspaceAllowed = Boolean(workspaceLevel && rank[workspaceLevel] >= rank[rule.level]);
     const featureAllowed = rule.narrow
       ? (await resolveNarrowFeatureAccess(prisma, {

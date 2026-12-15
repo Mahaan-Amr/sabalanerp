@@ -42,7 +42,7 @@ const positiveDiscountKeys = new Set([
   'contractDiscountPercent',
 ]);
 
-export const hasConflictingDiscountOrNonProductAdjustmentEvidence = (
+export const hasConflictingDiscountEvidence = (
   data: Readonly<Record<string, unknown>>,
 ) => {
   if ([...positiveDiscountKeys].some(key => isNonZeroOrMalformedDecimal(data[key]))) return true;
@@ -54,6 +54,13 @@ export const hasConflictingDiscountOrNonProductAdjustmentEvidence = (
       return true;
     }
   }
+  return false;
+};
+
+export const hasConflictingDiscountOrNonProductAdjustmentEvidence = (
+  data: Readonly<Record<string, unknown>>,
+) => {
+  if (hasConflictingDiscountEvidence(data)) return true;
   const serviceRows = data.serviceRows;
   if (serviceRows === null || serviceRows === undefined) return false;
   if (!Array.isArray(serviceRows)) return true;

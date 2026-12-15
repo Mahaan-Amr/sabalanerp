@@ -1,9 +1,9 @@
 'use client';
-import { ErpLoading } from '@/components/erp';
+import { ErpLoading, ErpInlineState } from '@/components/erp';
 import React, { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const EditCuttingTypePage: React.FC = () => {
   const router = useRouter();
@@ -11,6 +11,8 @@ const EditCuttingTypePage: React.FC = () => {
   const cuttingTypeId = params.id as string;
 
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
   const [formData, setFormData] = useState({
     code: '',
@@ -24,8 +26,10 @@ const EditCuttingTypePage: React.FC = () => {
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    setLoadError('');
+    setInitialLoading(true);
     loadCuttingType();
-  }, [cuttingTypeId]);
+  }, [cuttingTypeId, loadAttempt]);
 
   const loadCuttingType = async () => {
     try {
@@ -44,11 +48,11 @@ const EditCuttingTypePage: React.FC = () => {
           isActive: cuttingType.isActive
         });
       } else {
-        setErrors({ general: 'خطا در دریافت اطلاعات نوع ابزار' });
+        setLoadError('خطا در دریافت اطلاعات نوع ابزار');
       }
     } catch (error) {
       console.error('Error loading cutting type:', error);
-      setErrors({ general: 'خطا در دریافت اطلاعات نوع ابزار' });
+      setLoadError('خطا در دریافت اطلاعات نوع ابزار');
     } finally {
       setInitialLoading(false);
     }
@@ -90,20 +94,23 @@ const EditCuttingTypePage: React.FC = () => {
   };
 
   if (initialLoading) return <ErpLoading />;
+  if (loadError) return <ErpInlineState kind="error" title={loadError} actions={[
+    { label: 'تلاش مجدد', onClick: () => setLoadAttempt(n => n + 1) },
+    { label: 'بازگشت به خدمات', href: '/dashboard/inventory/services' },
+  ]} />;
 
   return (
-    <InventoryMasterDataPage title="ویرایش نوع ابزار" description="اطلاعات نوع ابزار، قیمت و وضعیت آن را به‌روزرسانی کنید" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
-        kind="cuttingType"
-        values={formData}
-        errors={errors}
-        pending={loading}
-        submitLabel="ذخیره نوع ابزار"
-        onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
-        onSubmit={handleSubmit}
-        onCancel={handleCancel}
-      />
-    </InventoryMasterDataPage>
+    <InventoryMasterDataForm
+      title="ویرایش نوع ابزار"
+      kind="cuttingType"
+      values={formData}
+      errors={errors}
+      pending={loading}
+      submitLabel="ذخیره نوع ابزار"
+      onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
+      onSubmit={handleSubmit}
+      onCancel={handleCancel}
+    />
   );
 };
 

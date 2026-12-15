@@ -200,7 +200,7 @@ export default function SecuritySupervisorReportsPage() {
         <ErpEmptyState icon={FaClock} title="شیفت فعال برای شما پیدا نشد" description={personnel ? 'برای ثبت گزارش، ابتدا شیفت برنامه‌ریزی‌شده خود را شروع کنید.' : 'کاربر فعلی جزو نفرات گارد نیست.'} />
       ) : (
         <>
-          {!readOnly && <ErpSheet open={entrySheetOpen} onClose={() => setEntrySheetOpen(false)} title="ثبت گزارش لحظه‌ای">
+          {!readOnly && <ErpSheet presentation="modal" pending={saving} open={entrySheetOpen} onClose={() => setEntrySheetOpen(false)} title="ثبت گزارش لحظه‌ای">
             {activePatrol && (
               <div className="mb-4 rounded-lg border border-[var(--sds-warning)] bg-[var(--sds-warning-soft)] p-3 text-[var(--sds-warning)] dark:border-[var(--sds-warning)] dark:bg-[var(--sds-warning-soft)] dark:text-[var(--sds-warning)]">
                 <p className="text-sm font-semibold text-[var(--sds-warning)] dark:text-[var(--sds-warning)]">

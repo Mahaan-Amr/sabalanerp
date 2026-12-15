@@ -13,6 +13,11 @@ import type { PartnerPermissionReadClient } from './fencedPermissionReads';
 export const resolvePartnerScopedAuthority: ResolvePartnerAuthority<PartnerActionV2> = (tx, input) =>
   resolvePartnerScopedAuthorityInPurpose(tx, input);
 
+/** The recovery authorization source locks the actor and resource. Recovery
+ * checks grants under the central fence without changing the grant inventory. */
+export const resolvePartnerTechnicalRecoveryAuthority: ResolvePartnerAuthority<PartnerActionV2> = (tx, input) =>
+  resolvePartnerScopedAuthorityInPurpose(tx, input, undefined, readFencedScopedActions);
+
 export const readResponderScopedAuthority: ResolvePartnerAuthority<PartnerActionV2> = (tx, input) =>
   resolvePartnerScopedAuthorityInPurpose(tx, input, 'RESPONDER');
 

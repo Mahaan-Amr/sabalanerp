@@ -56,7 +56,7 @@ export default function HrMigrationRecordsPage() {
   if (loading && !data) return <ErpLoading />;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · کنترل انتقال"
       title={data?.title || 'رکوردهای مهاجرت'}
       description="رکوردهای دقیق متناظر با آمار پیش‌نمایش مهاجرت"

@@ -4,7 +4,7 @@ import { partnerSalesActionFeedback } from '../partnerSalesErrorMessage';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ErpBadge, ErpButton, ErpEmptyState, ErpListPage,
+import { ErpBadge, ErpButton, ErpDisclosure, ErpEmptyState, ErpFilters, ErpListPage, ErpMetricGrid,
   ErpInlineState, type ErpColumn, type ErpMetric, type ErpTone } from '@/components/erp';
 import { FaBan, FaBuilding, FaCheckCircle, FaEdit, FaEye,
   FaFileContract, FaLock, FaMapMarkerAlt, FaPhone, FaPlus, FaUser, FaUsers } from 'react-icons/fa';
@@ -119,8 +119,9 @@ export function PartnerCustomersRuntime() {
     action={{ label: 'تلاش دوباره', onClick: () => void load() }} />;
 
   return <>
-    <ErpListPage eyebrow="CRM" title="مدیریت مشتریان" metrics={metrics}
-      actions={[{ label: 'مشتری جدید', onClick: () => router.push('/dashboard/sales/contracts/create?newCustomer=1'), icon: FaPlus, tone: 'primary', variant: 'solid' }]}
+    <ErpListPage appearance="glass" title="مدیریت مشتریان" backHref="/dashboard/sales"
+      density="compact" filterLayout="compact" showFilterLabels rowActionMode="menu"
+      actions={[{ label: 'مشتری جدید', href: '/dashboard/sales/contracts/create?newCustomer=1', icon: FaPlus, tone: 'primary', variant: 'glass' }]}
       filters={[
         { id: 'search', label: 'جستجو', type: 'search', value: search, placeholder: 'جستجو بر اساس نام، شماره تماس یا شرکت...', onChange: setSearch },
         { id: 'status', label: 'وضعیت', type: 'select', value: status, onChange: setStatus, options: [
@@ -128,10 +129,6 @@ export function PartnerCustomersRuntime() {
           { label: 'بالقوه', value: 'Prospect' }, { label: 'سرنخ', value: 'Lead' }] },
         { id: 'customerType', label: 'نوع مشتری', type: 'select', value: customerType, onChange: setCustomerType, options: [
           { label: 'همه انواع', value: '' }, { label: 'حقیقی', value: 'Individual' }, { label: 'حقوقی', value: 'Company' }, { label: 'دولتی', value: 'Government' }] },
-        { id: 'blacklist', label: 'بلک‌لیست', type: 'select', value: blacklist, onChange: setBlacklist, options: [
-          { label: 'همه', value: '' }, { label: 'خیر', value: 'false' }, { label: 'بله', value: 'true' }] },
-        { id: 'locked', label: 'قفل', type: 'select', value: locked, onChange: setLocked, options: [
-          { label: 'همه', value: '' }, { label: 'خیر', value: 'false' }, { label: 'بله', value: 'true' }] },
       ]}
       isLoading={pending} rows={visible} rowKey={customer => customer.customerId} columns={columns}
       rowActions={customer => [
@@ -147,9 +144,19 @@ export function PartnerCustomersRuntime() {
       ]}
       emptyState={<ErpEmptyState icon={FaUsers} title="مشتری یافت نشد" description="با این فیلترها نتیجه‌ای پیدا نشد."
         action={{ label: 'افزودن مشتری جدید', onClick: () => router.push('/dashboard/sales/contracts/create?newCustomer=1'), icon: FaPlus, tone: 'primary', variant: 'solid' }} />}
-      footer={(search || status || customerType || blacklist || locked) ? <div className="flex justify-end">
-        <ErpButton label="پاک کردن فیلترها" tone="neutral" variant="outline" onClick={() => { setSearch(''); setStatus(''); setCustomerType(''); setBlacklist(''); setLocked(''); }} />
-      </div> : undefined} />
+    >
+      <ErpMetricGrid density="compact" items={metrics.filter(metric => metric.label !== 'نمایش فعلی')} />
+      <ErpDisclosure density="compact" title={blacklist || locked ? 'فیلترهای محدودیت (فعال)' : 'فیلترهای محدودیت'}>
+        <ErpFilters layout="compact" showLabels filters={[
+        { id: 'blacklist', label: 'بلک‌لیست', type: 'select', value: blacklist, onChange: setBlacklist, options: [
+          { label: 'همه', value: '' }, { label: 'خیر', value: 'false' }, { label: 'بله', value: 'true' }] },
+        { id: 'locked', label: 'قفل', type: 'select', value: locked, onChange: setLocked, options: [
+          { label: 'همه', value: '' }, { label: 'خیر', value: 'false' }, { label: 'بله', value: 'true' }] },
+        ]} />
+        {(search || status || customerType || blacklist || locked) && <ErpButton className="mt-3" label="پاک کردن فیلترها"
+          variant="outline" onClick={() => { setSearch(''); setStatus(''); setCustomerType(''); setBlacklist(''); setLocked(''); }} />}
+      </ErpDisclosure>
+    </ErpListPage>
 
     {error && customers.length > 0 && <div className="mt-4"><ErpInlineState kind={error.kind} title={error.message} /></div>}
   </>;

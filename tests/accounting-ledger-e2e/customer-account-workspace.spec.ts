@@ -32,6 +32,8 @@ test('workspace preserves every operation, historical view and permission while 
     if(route.request().method() !== 'GET') financialWrites++;
     return route.fulfill({json:{success:true,data:{...fixture,receipts:[receipt],capabilities:restricted ? {canExport:false,canManageTreasury:false,canManageAccount:false,canRefund:false}:fixture.capabilities}}});
   });
+  await page.route('**/api/accounting/ledger/customer-profiles/profile-1/statement*', route =>
+    route.fulfill({ json: { success: true, data: { opening: '0', debit: '1000', credit: '0', closing: '1000', rows: fixture.movements } } }));
   await page.goto('/dashboard/accounting/customer-accounts/profile-1');
   await page.getByRole('button',{name:'سایر عملیات',exact:true}).click();
   const operations=page.getByRole('dialog',{name:'عملیات حساب',exact:true});

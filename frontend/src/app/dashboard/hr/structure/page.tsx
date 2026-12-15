@@ -1,6 +1,6 @@
 "use client";
 import { ErpInlineState } from "@/components/erp";
-import { ErpField, ErpInput, ErpSelect, ErpTextarea } from "@/components/erp";
+import { ErpField, ErpInput, ErpSearchableSelect, ErpSelect, ErpTextarea } from "@/components/erp";
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -77,6 +77,22 @@ export default function HrStructurePage() {
     positions: [],
     capabilities: { canEditFoundation: false, canPermanentlyDeleteFoundation: false, canPermanentlyDeleteCatalog: false },
   });
+  const unitsById = new Map<string, { name: string; parentId?: string }>(
+    data.organizationalUnits.map((unit: { id: string; name: string; parentId?: string }) => [unit.id, unit]),
+  );
+  const unitPath = (id: string) => {
+    const names: string[] = [];
+    const visited = new Set<string>();
+    let current: string | undefined = id;
+    while (current && !visited.has(current)) {
+      visited.add(current);
+      const unit = unitsById.get(current);
+      if (!unit) break;
+      names.unshift(unit.name);
+      current = unit.parentId;
+    }
+    return names.join(" ‹ ");
+  };
   const visibleUnits = visible(data.organizationalUnits).filter((item: any) => !parentId || (dependencyAt ? item.dependencyParentIdsFrom?.includes(parentId) : item.parentId === parentId));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -245,7 +261,7 @@ export default function HrStructurePage() {
   };
   if (loading) return <ErpLoading />;
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · پایه سازمان"
       title="ساختار سازمانی و جایگاه‌ها"
       description="شغل ماهیت کار است؛ جایگاه محل آن کار در ساختار و دارای ظرفیت مستقل است."
@@ -286,7 +302,7 @@ export default function HrStructurePage() {
           <ErpButton label="حذف فیلتر" href="/dashboard/hr/structure" tone="neutral" variant="ghost" />
         </ErpCard>
       )}
-      <ErpSegmentedControl
+      <ErpSegmentedControl appearance="toolbar"
         value={tab}
         onChange={setTab}
         options={[
@@ -311,7 +327,7 @@ export default function HrStructurePage() {
                 <ItemCard
                   key={item.id}
                   title={item.name}
-                  meta={`${item.code} · ${unitTypeLabel[item.type] || item.type}${item.parentId ? ` · زیرمجموعه ${data.organizationalUnits.find((p: any) => p.id === item.parentId)?.name || "—"}` : ""}`}
+                  meta={`${item.code} · ${unitTypeLabel[item.type] || item.type}${item.parentId ? ` · زیرمجموعه ${unitPath(item.parentId) || "—"}` : ""}`}
                   href={`/dashboard/hr/structure/units/${item.id}`}
                   active={item.isActive}
                   onEdit={data.capabilities?.canEditFoundation ? () => openEdit("organizational-unit", item) : undefined}
@@ -366,7 +382,7 @@ export default function HrStructurePage() {
                   </ErpSelect>
                 </ErpField>
                 <ErpField label="واحد والد">
-                  <ErpSelect
+                  <ErpSearchableSelect aria-label="واحد والد"
 
                     value={unit.parentId}
                     onChange={(e) =>
@@ -381,7 +397,7 @@ export default function HrStructurePage() {
                           {x.name}
                         </option>
                       ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <CreationLifecycleFields form={unit} setForm={setUnit} />
                 <ErpButton
@@ -582,7 +598,7 @@ export default function HrStructurePage() {
                   />
                 </ErpField>
                 <ErpField label="شغل" required>
-                  <ErpSelect
+                  <ErpSearchableSelect aria-label="شغل"
 
                     value={position.jobId}
                     onChange={(e) =>
@@ -597,10 +613,10 @@ export default function HrStructurePage() {
                           {x.title}
                         </option>
                       ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <ErpField label="واحد سازمانی" required>
-                  <ErpSelect
+                  <ErpSearchableSelect aria-label="واحد سازمانی"
 
                     value={position.organizationalUnitId}
                     onChange={(e) =>
@@ -618,7 +634,7 @@ export default function HrStructurePage() {
                           {x.name}
                         </option>
                       ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <ErpField label="ظرفیت" required>
                   <ErpInput
@@ -635,7 +651,7 @@ export default function HrStructurePage() {
                   />
                 </ErpField>
                 <ErpField label="جایگاه سرپرست">
-                  <ErpSelect
+                  <ErpSearchableSelect aria-label="جایگاه سرپرست"
 
                     value={position.supervisorPositionId}
                     onChange={(e) =>
@@ -653,10 +669,10 @@ export default function HrStructurePage() {
                           {x.title}
                         </option>
                       ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <ErpField label="محل کار">
-                  <ErpSelect
+                  <ErpSearchableSelect aria-label="محل کار"
 
                     value={position.workplaceId}
                     onChange={(e) =>
@@ -671,10 +687,10 @@ export default function HrStructurePage() {
                           {x.name}
                         </option>
                       ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <ErpField label="مرکز هزینه">
-                  <ErpSelect
+                  <ErpSearchableSelect aria-label="مرکز هزینه"
 
                     value={position.costCenterId}
                     onChange={(e) =>
@@ -689,7 +705,7 @@ export default function HrStructurePage() {
                           {x.name}
                         </option>
                       ))}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
                 <CreationLifecycleFields form={position} setForm={setPosition} />
               </div>
@@ -819,20 +835,20 @@ export default function HrStructurePage() {
                   </ErpSelect>
                 </ErpField>
                 <ErpField label="واحد والد">
-                  <ErpSelect value={editTarget.form.parentId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, parentId: event.target.value } })}>
+                  <ErpSearchableSelect aria-label="واحد والد" value={editTarget.form.parentId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, parentId: event.target.value } })}>
                     <option value="">بدون والد</option>
                     {data.organizationalUnits.filter((item: any) => item.id !== editTarget.item.id && item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                  </ErpSelect>
+                  </ErpSearchableSelect>
                 </ErpField>
               </>
             )}
             {editTarget.entityType === "position" && (
               <div className="grid gap-3 sm:grid-cols-2">
-                <ErpField label="شغل" required><ErpSelect value={editTarget.form.jobId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, jobId: event.target.value } })}>{data.jobs.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.title}</option>)}</ErpSelect></ErpField>
-                <ErpField label="واحد سازمانی" required><ErpSelect value={editTarget.form.organizationalUnitId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, organizationalUnitId: event.target.value } })}>{data.organizationalUnits.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}</ErpSelect></ErpField>
-                <ErpField label="جایگاه سرپرست"><ErpSelect value={editTarget.form.supervisorPositionId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, supervisorPositionId: event.target.value } })}><option value="">بدون سرپرست</option>{data.positions.filter((item: any) => item.id !== editTarget.item.id && item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.title}</option>)}</ErpSelect></ErpField>
-                <ErpField label="محل کار"><ErpSelect value={editTarget.form.workplaceId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, workplaceId: event.target.value } })}><option value="">بدون پیش‌فرض</option>{data.workplaces.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}</ErpSelect></ErpField>
-                <ErpField label="مرکز هزینه"><ErpSelect value={editTarget.form.costCenterId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, costCenterId: event.target.value } })}><option value="">بدون پیش‌فرض</option>{data.costCenters.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}</ErpSelect></ErpField>
+                <ErpField label="شغل" required><ErpSearchableSelect aria-label="شغل" value={editTarget.form.jobId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, jobId: event.target.value } })}>{data.jobs.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.title}</option>)}</ErpSearchableSelect></ErpField>
+                <ErpField label="واحد سازمانی" required><ErpSearchableSelect aria-label="واحد سازمانی" value={editTarget.form.organizationalUnitId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, organizationalUnitId: event.target.value } })}>{data.organizationalUnits.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}</ErpSearchableSelect></ErpField>
+                <ErpField label="جایگاه سرپرست"><ErpSearchableSelect aria-label="جایگاه سرپرست" value={editTarget.form.supervisorPositionId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, supervisorPositionId: event.target.value } })}><option value="">بدون سرپرست</option>{data.positions.filter((item: any) => item.id !== editTarget.item.id && item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.title}</option>)}</ErpSearchableSelect></ErpField>
+                <ErpField label="محل کار"><ErpSearchableSelect aria-label="محل کار" value={editTarget.form.workplaceId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, workplaceId: event.target.value } })}><option value="">بدون پیش‌فرض</option>{data.workplaces.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}</ErpSearchableSelect></ErpField>
+                <ErpField label="مرکز هزینه"><ErpSearchableSelect aria-label="مرکز هزینه" value={editTarget.form.costCenterId} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, costCenterId: event.target.value } })}><option value="">بدون پیش‌فرض</option>{data.costCenters.filter((item: any) => item.isActive).map((item: any) => <option key={item.id} value={item.id}>{item.name}</option>)}</ErpSearchableSelect></ErpField>
                 <ErpField label="ظرفیت جایگاه" required>
                   <div className="flex gap-2">
                     <ErpInput inputMode="numeric" value={editTarget.form.capacity} onChange={(event) => setEditTarget({ ...editTarget, form: { ...editTarget.form, capacity: Number(normalizeIdentifierDigits(event.target.value)) } })} />

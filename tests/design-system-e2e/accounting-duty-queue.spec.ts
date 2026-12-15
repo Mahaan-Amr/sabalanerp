@@ -43,11 +43,19 @@ test('Accounting queue stays actionable while summary and receipt requests are p
   });
 
   try {
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/dashboard/accounting/duties');
     await expect(page.getByRole('link', { name: 'مشاهده وظیفه' })).toBeVisible();
     await expect(page.getByLabel('در حال بارگذاری شمارش وظایف')).toBeVisible();
     releaseSummary();
     await expect(page.getByRole('button', { name: /بدون مسئول/ })).toBeVisible();
+    const tabs = page.locator('.sds-segmented-mobile-compact').getByRole('button');
+    await expect(tabs).toHaveCount(4);
+    const bounds = await tabs.evaluateAll(items => items.map(item => {
+      const { height, top } = item.getBoundingClientRect();
+      return { height, top };
+    }));
+    expect(bounds.every(({ height, top }) => height >= 44 && height <= 50 && top === bounds[0].top)).toBe(true);
     const acknowledgement = page.waitForRequest(request => new URL(request.url()).pathname === endpoint + '/available-seen');
     await page.getByRole('button', { name: /قابل دریافت/ }).click();
     await acknowledgement;

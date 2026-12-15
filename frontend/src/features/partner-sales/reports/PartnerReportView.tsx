@@ -114,7 +114,7 @@ export function PartnerReportContent({ report, onOpenCase }: { report: PartnerRe
         <ErpFieldView label="خرید wholesale" value={metricPresentation(row.metrics.wholesalePurchases, row.currency)} />
         <ErpFieldView label="سود خالص قابل‌مقایسه" value={metricPresentation(row.metrics.netComparableMargin, row.currency)} tone={row.metrics.netComparableMargin === null ? 'neutral' : 'primary'} /></div>
       {row.history && <p className="mt-3 text-xs text-[var(--sds-text-muted)]">{row.history.receiptCount.toLocaleString('fa-IR')} رخداد وصول · {row.history.revisionCount.toLocaleString('fa-IR')} نسخه پرونده</p>}
-      <div className="mt-3 flex justify-end"><ErpButton label="مشاهده پرونده" onClick={() => onOpenCase(row)} variant="ghost" /></div>
+      <div className="mt-3 flex justify-end"><ErpButton size="compact" label="مشاهده پرونده" onClick={() => onOpenCase(row)} variant="ghost" /></div>
     </ErpCard>; })}</div>
     <ErpSheet open={Boolean(selectedPoint)} onClose={() => setSelectedPoint(null)}
       title={selectedPoint ? `جزئیات ماه ${selectedPoint.point.jalaliMonth}` : 'جزئیات نمودار'} presentation="sheet">
@@ -133,7 +133,7 @@ export function PartnerReportContent({ report, onOpenCase }: { report: PartnerRe
             {transaction.receivableDelta !== '0' && <ErpBadge tone="info">تغییر مطالبات: {formatPartnerMoney(transaction.receivableDelta, selectedPoint.currency)}</ErpBadge>}
             {transaction.receiptDelta !== '0' && <ErpBadge tone="success">دریافتی: {formatPartnerMoney(transaction.receiptDelta, selectedPoint.currency)}</ErpBadge>}
           </div>
-          <div className="mt-2 flex justify-end"><ErpButton label="مشاهده پرونده" variant="ghost" onClick={() => {
+          <div className="mt-2 flex justify-end"><ErpButton size="compact" label="مشاهده پرونده" variant="ghost" onClick={() => {
             const row = report.rows.find(item => item.caseId === transaction.caseId); if (row) onOpenCase(row);
           }} /></div>
         </ErpCard>) : <p className="text-sm text-[var(--sds-text-secondary)]">در این ماه تراکنشی ثبت نشده است.</p>}

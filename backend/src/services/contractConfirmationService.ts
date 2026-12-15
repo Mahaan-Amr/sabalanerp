@@ -2,6 +2,7 @@ import { confirmationResendCooldownError } from './contractConfirmationPolicy';
 import { enqueueContractCancellationNotice } from './contractCancellationNotice';
 import { prisma } from '../lib/prisma';
 import { isOrdinaryCommercialFlow, assertCommercialActionAvailable, markCustomerAcceptance, lockOrdinaryContract } from './ordinaryContractLifecycle';
+import { isQualifyingCrmSale } from './crmFirstSale';
 import { PrismaClient, Prisma } from '@prisma/client';
 import crypto from 'crypto';
 import smsService from './smsService';
@@ -997,6 +998,7 @@ export class ContractConfirmationService {
     canCancelApproved: boolean;
     meta?: RequestEvidenceMeta;
     transaction?: Prisma.TransactionClient;
+    wasQualifyingCrmSaleBeforeEdit?: boolean;
   }): Promise<any> {
     const client = params.transaction || prisma;
     if (params.transaction) {
@@ -1044,6 +1046,7 @@ export class ContractConfirmationService {
               by: params.requestedBy,
               at: cancellationAt.toISOString(),
               previousStatus: contract.status,
+              ...(params.wasQualifyingCrmSaleBeforeEdit || isQualifyingCrmSale(contract) ? { crmQualifyingSale: true } : {}),
               reportingEventSourceKey
             }
           }

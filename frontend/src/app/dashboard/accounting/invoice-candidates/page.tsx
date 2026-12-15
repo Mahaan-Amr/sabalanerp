@@ -209,13 +209,13 @@ export default function AccountingInvoiceCandidatesPage() {
 
   const returnTo = `${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
   const rowActions = (row: any): ErpAction[] => [
-    ...(row.contractId ? [{ label: 'مشاهده پرونده', href: `/dashboard/accounting/contracts/${row.contractId}`, icon: FaEye, tone: 'primary' as const }] : []),
     {
       label: ['ISSUED', 'POSTED', 'VOIDED'].includes(row.status) ? 'مشاهده رکورد مالی' : 'بررسی و تأیید مالی',
       icon: FaEye,
       tone: 'primary',
       href: `/dashboard/accounting/invoice-candidates/${encodeURIComponent(row.id)}?returnTo=${encodeURIComponent(returnTo)}`,
     },
+    ...(row.contractId ? [{ label: 'مشاهده پرونده', href: `/dashboard/accounting/contracts/${row.contractId}`, icon: FaEye, tone: 'primary' as const }] : []),
     {
       label: 'حذف پیش‌نویس',
       icon: FaTrashAlt,
@@ -233,7 +233,7 @@ export default function AccountingInvoiceCandidatesPage() {
     {
       id: 'invoice',
       header: 'پیش‌نویس صورتحساب',
-      priority: 'primary',
+      priority: 'primary', mobilePlacement: 'header',
       cell: (row) => row.sourceKind === 'PARTNER_INTERNAL_RECORD' ? <PartnerAccountingIdentity context={row.partnerContext} /> : (
         <div>
           <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{row.id}</p>
@@ -243,14 +243,14 @@ export default function AccountingInvoiceCandidatesPage() {
       ),
     },
     { id: 'amount', header: 'مبلغ', mobileLabel: 'مبلغ', priority: 'secondary', align: 'end', cell: (row) => money(row.amount, row.currency) },
-    { id: 'status', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'secondary', cell: (row) => <StatusBadge status={row.status} /> },
+    { id: 'status', mobilePlacement: 'header', header: 'وضعیت', mobileLabel: 'وضعیت', priority: 'secondary', cell: (row) => <StatusBadge status={row.status} /> },
     { id: 'items', header: 'اقلام', mobileLabel: 'اقلام', priority: 'meta', cell: (row) => (row.sourceKind === 'PARTNER_INTERNAL_RECORD'
       ? row.sourceSnapshot?.partnerPreparation?.products?.length ?? 0 : row.invoiceItems?.length || 0).toLocaleString('fa-IR') },
     { id: 'date', header: 'تاریخ ایجاد', mobileLabel: 'تاریخ ایجاد', priority: 'meta', cell: (row) => dateFa(row.createdAt) },
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title={query.view === 'invoiced' ? 'صورتحساب‌های دوره مالی' : 'پیش‌نویس صورتحساب‌ها'}
       description={query.view === 'invoiced'
@@ -290,7 +290,7 @@ export default function AccountingInvoiceCandidatesPage() {
       {(planRegister.state.status === 'error' || planRegister.state.status === 'refreshing') &&
         <AccountingRegisterFeedback state={planRegister.state} retry={planRegister.load} />}
       {actionError && !deleteTarget && !voidTarget && <ErpInlineState kind="error" title={actionError} />}
-      {planTarget && <ErpSheet open onClose={() => setPlanTarget(null)} title="برنامه پرداخت فروشنده به سبلان"
+      {planTarget && <ErpSheet appearance="form" open onClose={() => setPlanTarget(null)} title="برنامه پرداخت فروشنده به سبلان"
         presentation="modal" pending={Boolean(actionLoading)} footer={<ErpButton label="ثبت برنامه پرداخت" icon={FaSave}
           disabled={planBlocked || Boolean(actionLoading) || !planEffectiveDate || !planInstallments.length || planInstallments.some(item => !item.dueDate || !item.amount ||
             (item.method === 'CHECK' && (!item.checkNumber?.trim() || !item.checkBank?.trim())))} onClick={() => void savePlan()} />}>

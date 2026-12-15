@@ -1,3 +1,4 @@
+import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { requirePickupVerification } from '../dispatchPickupVerification';
 import { exactQuantityText } from '../exactQuantity';
 import { createHash, randomUUID } from 'node:crypto';
@@ -172,12 +173,14 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       if (input.actorId && input.correlationId && ['CANDIDATE', 'WAYBILL'].includes(input.scope)) {
         const candidate = input.scope === 'CANDIDATE'
           ? await tx.accountingDispatchCandidate.findUnique({ where: { id: input.scopeId }, select: {
-            allocationRevision: { select: { sourceKind: true, partnerCaseId: true } },
+            allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true } },
           } })
           : (await tx.accountingDispatchWaybill.findUnique({ where: { id: input.scopeId }, select: {
-            candidate: { select: { allocationRevision: { select: { sourceKind: true, partnerCaseId: true } } } },
+            candidate: { select: { allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true } } } },
           } }))?.candidate;
-        if (candidate?.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
+        if (input.sellerDelegation && (!candidate || !await authorizeSellerDispatch(tx, input.actorId, candidate.allocationRevision.loadingId, { lock: true })))
+          return partnerAuthorizationDenied;
+        if (!input.sellerDelegation && candidate?.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
           actorId: input.actorId, correlationId: input.correlationId,
           partnerCaseId: candidate.allocationRevision.partnerCaseId,
         })) return partnerAuthorizationDenied;
@@ -195,10 +198,13 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
     const result = await runSerializableDispatchOperation(this.prisma, async (tx) => {
       await lock(tx, [`ACCOUNTING_DISPATCH_CANDIDATE:${input.candidateId}`]);
       const candidate = await tx.accountingDispatchCandidate.findUnique({ where: { id: input.candidateId }, include: {
-        workItem: true, allocationRevision: { select: { sourceKind: true, partnerCaseId: true, queueTurn: { select: { driverSource: true } } } },
+        workItem: true, allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true, queueTurn: { select: { driverSource: true } } } },
       } });
       if (!candidate) throw new DispatchDocumentValidationError('Accounting dispatch candidate was not found.');
-      if (candidate.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
+      const sellerDelegation = record(input.authority).sellerDelegation === true;
+      if (sellerDelegation && !await authorizeSellerDispatch(tx, input.actorId, candidate.allocationRevision.loadingId, { lock: true }))
+        return partnerAuthorizationDenied;
+      if (!sellerDelegation && candidate.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
         actorId: input.actorId, correlationId: input.correlationId,
         partnerCaseId: candidate.allocationRevision.partnerCaseId,
       })) return partnerAuthorizationDenied;
@@ -321,19 +327,21 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       const status = input.action === 'REJECT' ? 'REJECTED' as const : 'RETURNED' as const;
       await tx.accountingDispatchCandidate.update({ where: { id: candidate.id }, data: { status, dispositionAt: at, dispositionBy: input.actorId, dispositionReason: input.reason } });
       await tx.accountingDispatchWorkItem.update({ where: { candidateId: candidate.id }, data: { status: 'COMPLETED', completedAt: at } });
-      for (const line of candidate.allocationRevision.lines) {
-        const evidence = { id: `${candidate.id}:${line.id}`, ...shipmentSourceForAllocationLine(line),
+      const released = candidate.allocationRevision.lines.map(line => {
+        const source = shipmentSourceForAllocationLine(line);
+        const evidence = { id: `${candidate.id}:${line.id}`, ...source,
           productRowId: line.productRowId, unit: line.unit,
           kind: 'ALLOCATION_RELEASED' as const, quantity: exactQuantityText(line.quantity), effectiveAt: at.toISOString(),
           recordedAt: at.toISOString(), sourceType: 'ACCOUNTING_CANDIDATE_DISPOSITION', sourceId: `${candidate.id}:${line.id}`,
           sourceVersion: 1, integrityHash: '', metadata: { revisionId: candidate.allocationRevisionId,
             candidateId: candidate.id, revisionLineId: line.id } };
         evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
-        await tx.shipmentQuantityEvidence.create({ data: { ...shipmentSourceForAllocationLine(line),
+        return { ...source,
           productRowId: evidence.productRowId, unit: evidence.unit, kind: evidence.kind, quantity: line.quantity,
           effectiveAt: at, recordedAt: at, sourceType: evidence.sourceType, sourceId: evidence.sourceId, sourceVersion: 1,
-          integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) } });
-      }
+          integrityHash: evidence.integrityHash, metadata: json(evidence.metadata) };
+      });
+      if (released.length) await tx.shipmentQuantityEvidence.createMany({ data: released });
       await refreshProjectionContracts(tx, candidate.allocationRevision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
       const result = { candidateId: candidate.id, status, waybill: null };

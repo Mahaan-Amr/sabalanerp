@@ -39,6 +39,18 @@ test('contract customer is actionable and a draft customer is restored before pr
     route.fulfill({ json: { success: true, data: draftCustomer } }));
   await page.goto('/dashboard/sales/contracts/create?fresh=1', { waitUntil: 'commit' });
   const workflow = page.locator('main.sds-workspace');
+  const desktopViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const stagePicker = workflow.getByRole('combobox', { name: /^انتخاب مرحله،.*تاریخ قرارداد/ });
+  await expect(stagePicker).toBeVisible();
+  const counter = (await stagePicker.getByText(/^مرحلهٔ/).boundingBox())!;
+  const stageName = (await stagePicker.getByText('تاریخ قرارداد', { exact: true }).boundingBox())!;
+  expect(stageName.x + stageName.width).toBeLessThan(counter.x);
+  expect(Math.abs(stageName.y + stageName.height / 2 - counter.y - counter.height / 2)).toBeLessThan(2);
+  await expect(stagePicker).toHaveCSS('padding-top', '12px');
+  await expect(stagePicker).toHaveCSS('padding-right', '16px');
+  await page.setViewportSize(desktopViewport);
+
   const date = workflow.getByRole('button', { name: 'تاریخ قرارداد', exact: true }).last();
   await date.click();
   await expect(page.getByRole('dialog', { name: 'انتخاب تاریخ شمسی' })).toBeVisible();

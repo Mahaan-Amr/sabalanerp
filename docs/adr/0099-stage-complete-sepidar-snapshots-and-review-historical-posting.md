@@ -4,6 +4,8 @@ status: superseded by ADR-0100
 
 # Stage complete Sepidar snapshots and require reviewed historical posting
 
+> Historical record. See [the replacement decision](0100-post-verified-sepidar-ledger-history-in-development.md).
+
 The Sepidar backup is ingested as an immutable, versioned source snapshot. A later complete backup produces an explicit row-level delta by table, source key, and content hash. A change or disappearance in Sepidar never rewrites an existing Sabalan posting; it creates a reconciliation case with source evidence. During the parallel run Sepidar remains the legal accounting authority, while Sabalan entries are matched to source events and remain subject to cutover gates.
 
 The available backup contains fiscal years 1404 and 1405. The local development book adopts their actual date ranges and a proposed 2/2/2 account scheme. Its unrelated financial, tax, and audit history remains intact. Every source account and master-data identity receives a mapping proposal, but proposed account meanings and opening balances require approval from the company accountant before statutory posting.

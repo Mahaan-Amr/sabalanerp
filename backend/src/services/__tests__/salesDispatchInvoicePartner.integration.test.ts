@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { PrismaClient, type Prisma } from '@prisma/client';
-import { PartnerEventSchema, canonicalHash } from '@sabalanerp/partner-sales-contracts';
+import { PrismaClient, Prisma } from '@prisma/client';
+import { CustomerContractOutputSchema, PartnerEventSchema, canonicalHash } from '@sabalanerp/partner-sales-contracts';
 import { assertDispatchDocumentsMigrationTarget } from './dispatchDocumentsTemporaryDatabase';
 import { seedHistoricalAccountingRead } from './partnerAccountingHistoricalReadSeed';
 import { createSalesInvoiceService } from '../salesDispatchInvoice/service';
 import { bytesHash } from '../salesDispatchInvoice/source';
 import { renderSalesInvoice } from '../salesDispatchInvoice/render';
 import { pricedAllocationIntegrityHash } from '../pricedAllocationLedger';
+import { readSellerDispatchInvoicePdf, sellerDispatchInvoiceScope } from '../salesDispatchInvoice/sellerAccess';
 
 // Public issuance/download seam; only persistence fixture assembly and the PDF
 // transport are adapted. All source, ownership, official-price and hash readers run.
@@ -118,9 +119,33 @@ async function run() {
       await tx.accountingDispatchWaybill.create({ data: { candidateId: candidate.id, number: invoiceNumber++,
         snapshot: json(snapshot), integrityHash: randomUUID(), issuedBy: actorId } });
       await tx.$executeRawUnsafe("SET LOCAL session_replication_role = 'origin'");
-      const service = createSalesInvoiceService(client, async (snapshot, reason) => Buffer.from(renderSalesInvoice(snapshot, reason)));
+      const verifyPdf = Boolean(process.env.PUPPETEER_EXECUTABLE_PATH);
+      const service = createSalesInvoiceService(client, async (snapshot, reason) => Buffer.from(renderSalesInvoice(snapshot, reason)),
+        undefined, verifyPdf ? undefined : async html => Buffer.from(html));
       const context = { actorId, workspace: 'accounting' as const };
       const issued = await service.issue(context, loading.id, randomUUID());
+      const customerInvoice = await tx.partnerCustomerDispatchInvoice.findUniqueOrThrow({ where: { invoiceId: issued.id } });
+      const customerContract = CustomerContractOutputSchema.parse((await tx.partnerCaseRevision.findUniqueOrThrow({
+        where: { caseId_revision: { caseId: owner.caseId, revision: owner.revision } },
+      })).customerProjection);
+      const retailRow = customerContract.products.find(product => product.productRowId === row.productRowId)!;
+      const expectedRetail = new Prisma.Decimal(retailRow.retailLineTotal ?? new Prisma.Decimal(retailRow.retailUnitPrice)
+        .mul(retailRow.quantity)).div(retailRow.quantity).mul(customerContract.totals.currency === 'IRT' ? 10 : 1);
+      const retail = customerInvoice.snapshot as { rows: Array<{ quantity: string; gross: string }>; seller: { displayName: string } };
+      assert.equal(customerInvoice.number, 1n);
+      assert.equal(retail.rows[0].quantity, '1');
+      assert.ok(new Prisma.Decimal(retail.rows[0].gross).eq(expectedRetail));
+      assert.equal(retail.seller.displayName, customerContract.seller.displayName);
+      assert.doesNotMatch(JSON.stringify(customerInvoice.snapshot), /wholesale|financialApprovalEvidenceId|internalRecordId/);
+      assert.equal(bytesHash(customerInvoice.pdf), customerInvoice.pdfSha256);
+      if (verifyPdf) assert.equal(Buffer.from(customerInvoice.pdf.subarray(0, 5)).toString(), '%PDF-');
+      const seller = await tx.partnerProfile.findUniqueOrThrow({ where: { id: customerInvoice.profileId }, select: { userId: true } });
+      assert.equal(await sellerDispatchInvoiceScope(tx, actorId, f.row.customerContractId), null,
+        'an Accounting actor does not gain seller retail PDF authority');
+      const sellerScope = await sellerDispatchInvoiceScope(tx, seller.userId, f.row.customerContractId);
+      assert.ok(sellerScope?.partner, 'active owner can read the retail copy');
+      const sellerDocument = await readSellerDispatchInvoicePdf(tx, sellerScope, issued.id);
+      assert.deepEqual(sellerDocument?.pdf, Buffer.from(customerInvoice.pdf));
       const downloaded = await service.download(context, loading.id, issued.id);
       const html = Buffer.from(downloaded.bytes).toString();
       assert.match(html, /برش طولی/);

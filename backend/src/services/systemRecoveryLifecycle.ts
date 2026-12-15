@@ -1,12 +1,13 @@
-import fs from 'fs';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { PrismaClient } from '@prisma/client';
 import {
   finalizePromotedRecovery,
-  INQUIRY_RESTART_MARKER,
+  finishInterruptedProtectedCatalogCleanup,
+  resumeInquiryAfterRecovery,
   readRestoreJournal,
   removeRecoveryPackage,
   rollbackInterruptedRecovery,
+  verifyPromotedCatalogRestore,
   withSystemRecoveryDatabaseClient,
 } from './systemRecoveryEngine';
 import { isRestrictedRecoveryRuntime, RECOVERY_FRESHNESS_MS } from './systemRecoveryPolicy';
@@ -37,7 +38,7 @@ type RecoveryInitializationOptions = {
 const recoverInterruptedRestore = async (prisma: PrismaClient, options: RecoveryInitializationOptions) => {
   const journal = await readRestoreJournal();
   if (!journal) {
-    await fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+    await resumeInquiryAfterRecovery();
     setRecoveryRuntimeState('NORMAL');
     await prisma.recoveryOperation.updateMany({
       where: { status: { in: ['CREATING', 'VALIDATING', 'RESTORING'] }, NOT: pendingOwnerRequest },
@@ -56,12 +57,17 @@ const recoverInterruptedRestore = async (prisma: PrismaClient, options: Recovery
   const names = new Set(databases.map((row) => row.datname));
   const promoted = journal.phase === 'DATABASE_PROMOTED' || (names.has(journal.safetyDatabase) && !names.has(journal.stagedDatabase));
   if (promoted) {
-    const replay = await replayPerformanceErasureFromSafetyDatabase(prisma, journal.safetyDatabase);
-    options.onVerifiedErasureReplay?.(replay);
-    await finalizePromotedRecovery(prisma, journal);
+    const certificate = await verifyPromotedCatalogRestore(prisma, journal);
+    if (certificate && !names.has(journal.safetyDatabase)) {
+      await finishInterruptedProtectedCatalogCleanup(prisma, journal, certificate);
+    } else {
+      const replay = await replayPerformanceErasureFromSafetyDatabase(prisma, journal.safetyDatabase);
+      options.onVerifiedErasureReplay?.(replay);
+      await finalizePromotedRecovery(prisma, journal);
+    }
   }
   else await rollbackInterruptedRecovery(journal);
-  await fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+  await resumeInquiryAfterRecovery();
   setRecoveryRuntimeState('NORMAL');
 };
 

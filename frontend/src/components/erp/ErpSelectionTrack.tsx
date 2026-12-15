@@ -1,0 +1,172 @@
+'use client';
+
+import React from 'react';
+import { ErpDropdownOptics } from './ErpDropdownOptics';
+import { useErpGlassMaterial } from './ErpPresentation';
+
+const optionSelector = ':scope > button:is([aria-pressed], [aria-checked], [aria-selected])';
+const activeSelector = ':scope > button:is([aria-pressed=true], [aria-checked=true], [aria-selected=true])';
+
+function lensOrigin(root: HTMLDivElement, width: number) {
+  return getComputedStyle(root).direction === 'rtl' ? width - root.clientWidth : 0;
+}
+
+export function ErpSelectionTrack({ children, className, compact, ...props }: React.ComponentPropsWithoutRef<'div'> & { compact?: boolean }) {
+  const classes = [compact && 'inline-flex min-h-11 rounded-[var(--sds-radius-control)] border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-0.5', className].filter(Boolean).join(' ');
+  const enabled = useErpGlassMaterial();
+  const track = React.useRef<HTMLDivElement>(null);
+  const lens = React.useRef<HTMLSpanElement>(null);
+  const drag = React.useRef<{
+    id: number; x: number; left: number; origin: number; scale: number;
+    min: number; max: number; position: number; frame: number | null; active: boolean;
+  } | null>(null);
+  const dragClick = React.useRef(false);
+
+  const update = React.useCallback(() => {
+    const root = track.current;
+    const indicator = lens.current;
+    if (!root || !indicator || drag.current?.active) return;
+    const active = root.querySelector<HTMLButtonElement>(activeSelector);
+    if (!active) {
+      delete root.dataset.lensReady;
+      return;
+    }
+    root.style.setProperty('--lens-left', `${active.offsetLeft + lensOrigin(root, active.offsetWidth)}px`);
+    root.style.setProperty('--lens-top', `${active.offsetTop}px`);
+    root.style.setProperty('--lens-width', `${active.offsetWidth}px`);
+    root.style.setProperty('--lens-height', `${active.offsetHeight}px`);
+    root.dataset.lensReady = '';
+  }, []);
+
+  React.useLayoutEffect(() => {
+    if (!enabled) return;
+    update();
+    const root = track.current;
+    if (!root) return;
+    const resize = new ResizeObserver(update);
+    resize.observe(root);
+    root.querySelectorAll(optionSelector).forEach(button => resize.observe(button));
+    const observe = new MutationObserver(update);
+    observe.observe(root, { subtree: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-checked', 'aria-selected'] });
+    return () => { resize.disconnect(); observe.disconnect(); };
+  }, [enabled, update, children]);
+
+  React.useEffect(() => () => {
+    const frame = drag.current?.frame;
+    if (frame != null) cancelAnimationFrame(frame);
+    drag.current = null;
+  }, [enabled]);
+
+  const finish = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const start = drag.current;
+    if (!start || start.id !== event.pointerId) return;
+    drag.current = null;
+    if (start.frame != null) cancelAnimationFrame(start.frame);
+    const root = event.currentTarget;
+    if (start.active) root.style.setProperty('--lens-left', `${start.position}px`);
+    delete root.dataset.dragging;
+    if (!cancelled && start.active) {
+      const target = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector)).find(button => {
+        const bounds = button.getBoundingClientRect();
+        return !button.disabled && event.clientX >= bounds.left && event.clientX <= bounds.right
+          && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+      });
+      target?.click();
+      dragClick.current = true;
+    }
+    update();
+  };
+
+  if (!enabled) return <div className={classes} {...props}>{children}</div>;
+
+  return <div {...props} ref={track} className={`sds-glass-choice ${classes}`}
+    onKeyDown={event => {
+      props.onKeyDown?.(event);
+      if (event.defaultPrevented) return;
+      const root = event.currentTarget;
+      const options = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector)).filter(option => !option.disabled);
+      const index = options.findIndex(option => option === event.target);
+      if (index < 0) return;
+      const direction = getComputedStyle(root).direction === 'rtl' ? -1 : 1;
+      const navigation: Partial<Record<string, HTMLButtonElement>> = {
+        ArrowLeft: options[(index - direction + options.length) % options.length],
+        ArrowRight: options[(index + direction + options.length) % options.length],
+        Home: options[0],
+        End: options.at(-1),
+      };
+      const target = navigation[event.key];
+      if (!target) return;
+      event.preventDefault();
+      target.focus();
+      target.click();
+    }}
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      dragClick.current = false;
+      const root = event.currentTarget;
+      const active = root.querySelector<HTMLButtonElement>(activeSelector);
+      if (active && active.contains(event.target as Node) && !active.disabled) {
+        const options = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector));
+        const width = active.offsetWidth;
+        const origin = lensOrigin(root, width);
+        const left = active.offsetLeft;
+        drag.current = {
+          id: event.pointerId, x: event.clientX, left, origin,
+          scale: root.getBoundingClientRect().width / root.offsetWidth || 1,
+          min: Math.min(...options.map(option => option.offsetLeft)),
+          max: Math.max(...options.map(option => option.offsetLeft + option.offsetWidth)) - width,
+          position: left + origin, frame: null, active: false,
+        };
+      }
+    }}
+    onPointerMove={event => {
+      const start = drag.current;
+      if (!start || start.id !== event.pointerId) return;
+      const root = event.currentTarget;
+      const movement = event.clientX - start.x;
+      if (!start.active && Math.abs(movement) < 6) return;
+      if (!start.active) {
+        start.active = true;
+        root.dataset.dragging = '';
+        root.setPointerCapture(event.pointerId);
+      }
+      const left = Math.max(start.min, Math.min(start.max, start.left + movement / start.scale));
+      start.position = left + start.origin;
+      if (start.frame == null) start.frame = requestAnimationFrame(() => {
+        start.frame = null;
+        root.style.setProperty('--lens-left', `${start.position}px`);
+      });
+    }}
+    onPointerUp={event => finish(event, false)}
+    onPointerCancel={event => finish(event, true)}
+    onLostPointerCapture={event => {
+      // Touch releases its implicit capture on the child when the track takes over.
+      if (event.target === event.currentTarget) finish(event, true);
+    }}
+    onPointerLeave={event => { if (!drag.current?.active) finish(event, true); }}
+    onClickCapture={event => {
+      if (!event.detail || !dragClick.current) return;
+      dragClick.current = false;
+      event.stopPropagation();
+      event.preventDefault();
+    }}
+  >
+    <span className="sds-glass-choice-layer" aria-hidden="true">
+      <span ref={lens} className="sds-glass-choice-lens" aria-hidden="true"
+        onTransitionRun={event => {
+          if (event.propertyName === 'transform' && track.current) track.current.dataset.sliding = '';
+        }}
+        onTransitionEnd={event => {
+          if (event.propertyName === 'transform' && track.current) delete track.current.dataset.sliding;
+        }}
+        onTransitionCancel={event => {
+          if (event.propertyName === 'transform' && track.current) delete track.current.dataset.sliding;
+        }}
+      />
+    </span>
+    <span className="sds-glass-choice-layer sds-glass-choice-front" aria-hidden="true">
+      <span className="sds-glass-choice-optics" aria-hidden="true"><ErpDropdownOptics /></span>
+    </span>
+    {children}
+  </div>;
+}

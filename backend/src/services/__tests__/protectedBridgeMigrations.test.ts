@@ -3,9 +3,39 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import type { Prisma } from '@prisma/client';
-import { compileProtectedBridgeMigration, compileProtectedCurrentRelease,
-  assertProtectedCurrentReleaseRetryEvidence, protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
+  assertProtectedCurrentReleaseRetryEvidence, preflightProtectedCurrentRelease,
+  protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
+
+test('preflight rejects incomplete protected history before maintenance in a read-only snapshot', async () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => [entry.name, fs.readFileSync(path.join(directory, entry.name, 'migration.sql'))]));
+  const { release } = planProtectedCurrentRelease(files, new Set(files.keys()));
+  const calls: string[] = [];
+  const tx = {
+    $executeRaw(strings: TemplateStringsArray) { calls.push(strings.join('')); return 0; },
+    $queryRaw(strings: TemplateStringsArray) {
+      assert.match(strings.join('?'), /SELECT checksum,finished_at AS finished,logs FROM public\._prisma_migrations/);
+      calls.push('read receipt');
+      return [{ checksum: release[0].sha256, finished: new Date(), logs: null }];
+    },
+  };
+  const database = {
+    $transaction(run: (client: typeof tx) => Promise<void>, options: { isolationLevel: string }) {
+      assert.equal(options.isolationLevel, 'RepeatableRead');
+      return run(tx);
+    },
+  } as unknown as PrismaClient;
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, new Set([release[1].name])),
+    /PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, new Set([release[0].name])),
+    /PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN/);
+  assert.deepEqual(calls, ['SET TRANSACTION READ ONLY', 'read receipt']);
+});
 
 test('same-operation retry rejects changed quantity, duty, waybill, or pickup evidence', () => {
   const owner = { deploymentId: 'operation-1', releaseId: 'release-1', leaseToken: 'lease-1' };
@@ -22,6 +52,35 @@ test('same-operation retry rejects changed quantity, duty, waybill, or pickup ev
     /HISTORY_UNPROVEN/);
   assert.doesNotThrow(() => assertProtectedCurrentReleaseRetryEvidence(receipt,
     { ...owner, deploymentId: 'later-operation' }, observed));
+});
+
+test('the protected plan covers the repository migration delta from the December 8 release', () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
+  const applied = new Set([...files.keys()].filter(name => name < '20261209'));
+  const { pending, release } = planProtectedCurrentRelease(files, applied);
+  const performance = '20261214090000_performance_erp_release_identity';
+  const historical = '20261214120000_historical_buyer_confirmation';
+  const runtimeRead = '20261214121000_historical_buyer_confirmation_runtime_read';
+  assert.deepEqual(pending.slice(-3), [performance, historical, runtimeRead]);
+  assert.deepEqual(release.slice(-3).map(row => row.tables), [
+    ['performance_promotion_evidence'],
+    ['dispatch_delivery_receipts', 'historical_movement_buyer_confirmations'],
+    ['historical_movement_buyer_confirmations'],
+  ]);
+  assert.ok(release.slice(-3).every(row => row.functions.length === 0));
+  assert.deepEqual(release.at(-1)?.statements, [
+    'GRANT SELECT ON TABLE public.historical_movement_buyer_confirmations TO sabalan_application_runtime;',
+  ]);
+  assert.equal(createHash('sha256').update(release.slice(0, 105).map(row => row.sha256).join('\n')).digest('hex'),
+    '32d7659f03898ca1419623a720400806480a8ce5bd9cde32e307994c8c7f20aa');
+  assert.equal(createHash('sha256').update(release.slice(0, 104).map(row => row.sha256).join('\n')).digest('hex'),
+    'de7f1bf981e8c7caa2ec041ba1440645c2cf4e60ffb74cd055510e1c7c0c72c1');
+
+  files.set('20991231000000_unreviewed_migration', Buffer.from('SELECT 1;'));
+  assert.throws(() => planProtectedCurrentRelease(files, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
 });
 
 test('the complete current release is admitted only with its reviewed ordered SQL bytes', () => {
@@ -82,16 +141,80 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261123130000_stone_excess_shipment_return',
     '20261123140000_stone_return_finalizations',
     '20261125110000_accounting_neutral_normal_side',
+    '20261125110000_project_return_guard_admission',
     '20261125112000_sepidar_customer_opening_admission',
+    '20261125120000_project_return_receipts',
+    '20261125130000_project_return_item_intake',
+    '20261125140000_project_return_guard_release',
     '20261125142000_sepidar_opening_cheque_anchors',
+    '20261125150000_project_return_allocation_draft',
+    '20261125160000_project_return_operational_rework',
+    '20261125170000_project_return_finalized_correction',
+    '20261125180000_project_return_version_immutability',
+    '20261126090000_project_return_item_area',
+    '20261126100000_project_return_sepidar_revisions',
     '20261127120000_sepidar_cheque_batch_admission',
     '20261127121000_sepidar_cheque_anchor_runtime_permissions',
+    '20261129090000_project_return_invoice_pdf',
+    '20261129120000_accounting_dashboard_invoice_line_insert_batch',
+    '20261129121000_accounting_dashboard_contract_child_insert_batch',
+    '20261129122000_accounting_dashboard_contract_child_update_delete_batch',
+    '20261129122000_partner_service_pair_identity_join',
+    '20261129123000_performance_retention_assessment_schedule',
+    '20261129123000_queue_hiring_invitation_sms',
+    '20261128143000_sales_invoice_buyer_confirmation',
+    '20261129100000_accounting_dispatch_continuity',
+    '20261129101000_partner_customer_dispatch_invoice',
+    '20261129102000_dispatch_commercial_pricing',
+    '20261129103000_seller_dispatch_duty_deadline',
+    '20261129104000_partner_loading_wizard',
+    '20261129105000_partner_seller_dispatch_duty_guard',
+    '20261201090000_seller_commitment_revisions',
+    '20261201100000_seller_commitment_bulk_requests',
+    '20261201101000_seller_commitment_runtime_permissions',
+    '20261201120000_project_return_product_details',
+    '20261202100000_project_return_invoice_total',
+    '20261202113000_project_return_invoice_serial',
+    '20261202114000_project_return_invoice_serial_runtime_permission',
+    '20261206100000_customer_cheque_runtime_admission',
+    '20261207120000_configurable_seller_goals',
+    '20261209110000_manager_recorded_past_exit',
+    '20261210130000_sales_team_goals',
+    '20261213100000_dispatch_delivery_receipts',
+    '20261213101000_dispatch_delivery_codes',
+    '20261213102000_dispatch_delivery_code_recovery',
+    '20261213103000_dispatch_delivery_admission_fence',
+    '20261213104000_dispatch_delivery_receipt_activation',
+    '20261213105000_crm_prospective_contacts',
+    '20261213106000_crm_follow_up_media',
+    '20261213107000_crm_follow_up_reviews',
+    '20261213108000_crm_first_sale_profile',
+    '20261213109000_dispatch_and_team_goal_runtime_permissions',
+    '20261214090000_performance_erp_release_identity',
+    '20261214120000_historical_buyer_confirmation',
+    '20261214121000_historical_buyer_confirmation_runtime_read',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
   assert.deepEqual(release.map(row => row.name), names);
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
+  assert.deepEqual(release.slice(54).map(row => row.statements.length),
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1, 2, 1]);
+  assert.deepEqual(release[91].tables, [
+    'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
+  ]);
+  assert.match(release[91].statements.at(-1)!, /^DO \$\$[\s\S]+END \$\$;$/);
+  assert.deepEqual(release[85].tables, ['seller_commitment_revisions', 'seller_commitment_bulk_requests']);
+  assert.deepEqual(release[86].tables, ['project_return_version_items']);
+  assert.deepEqual(release[87].tables, ['project_return_invoice_pdfs']);
+  assert.deepEqual(release[88].tables, ['project_return_invoice_pdfs']);
+  assert.match(release[89].statements[0], /GRANT USAGE ON SEQUENCE public.project_return_invoice_serial_seq TO sabalan_application_runtime/);
+  assert.ok(release[56].tables.includes('accounting_customer_opening_reviews'));
+  assert.ok(release[56].functions.includes('sepidar_customer_opening_runtime_admitted'));
+  assert.ok(release[64].tables.includes('project_return_version_items'));
+  assert.deepEqual(release[65].tables, ['project_return_version_items']);
+  assert.deepEqual(release[66].tables, ['project_return_sepidar_revisions']);
   assert.equal(createHash('sha256').update(release.slice(0, 12).map(row => row.sha256).join('\n')).digest('hex'),
     'af48acb67350bc35b1ac156029d41011a9dc301cc605bce2729e978ae65e07e2');
   assert.ok(!release[10].statements.join(' ').includes('setval('));
@@ -237,6 +360,26 @@ test('protected migration receipts verify exact ACLs across the dormant to restr
     [...novemberObjects, invoices(['INSERT', 'DELETE', 'SELECT'])]), novemberNames, split));
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
     [...novemberObjects, invoices(['INSERT', 'DELETE', 'SELECT', 'UPDATE'])]), novemberNames, split), /RUNTIME_ACL_DRIFT/);
+  const sellerNames = new Set([...novemberNames, '20261201101000_seller_commitment_runtime_permissions']);
+  const sellerObjects = [...novemberObjects, invoices(['INSERT', 'DELETE', 'SELECT']),
+    table('seller_commitment_revisions', ['INSERT', 'SELECT'])];
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(true,
+    [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT'])]), sellerNames, split));
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
+    [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT', 'UPDATE'])]), sellerNames, split), /RUNTIME_ACL_DRIFT/);
+  const historicalTable = 'historical_movement_buyer_confirmations';
+  const historical = new Set([...names, '20261214120000_historical_buyer_confirmation']);
+  const historicalRead = new Set([...historical, '20261214121000_historical_buyer_confirmation_runtime_read']);
+  const ungranted = table(historicalTable, []);
+  const readOnly = table(historicalTable, ['SELECT']);
+  const writeGrant = table(historicalTable, ['SELECT', 'INSERT']);
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, ungranted]), historical, legacy));
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, readOnly]), historicalRead, legacy));
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(true, [...stagedTables, ...routines, readOnly]), historicalRead, split));
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, ungranted]), historicalRead, legacy),
+    /RUNTIME_ACL_DRIFT/);
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [...stagedTables, ...routines, writeGrant]), historicalRead, split),
+    /RUNTIME_ACL_DRIFT/);
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [registry, ...fullTables.filter(object => object.name !== registry.name),
     ...fullRoutines]), fullNames, split), /RUNTIME_ACL_DRIFT/);
 });

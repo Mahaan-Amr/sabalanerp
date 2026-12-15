@@ -6,14 +6,14 @@ import {
   ErpInput,
   ErpInlineState,
   ErpNeumorphicCard,
-  ErpNeumorphicInteractiveCard,
+  ErpSelectionCard,
   ErpNeumorphicSelectedSummary,
   ErpSkeleton,
   ErpTextarea,
 } from '@/components/erp';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 
-export function ContractDateStepView({ creatorName, dateControl, error, numberPreview, numberNotice, numberLabel = 'شماره احتمالی قرارداد' }: {
+export function ContractDateStepView({ creatorName, dateControl, error, numberPreview, numberNotice, numberLabel = 'شماره احتمالی قرارداد', split = false }: {
   creatorName?: string;
   dateControl: React.ReactElement<{
     id?: string;
@@ -23,25 +23,32 @@ export function ContractDateStepView({ creatorName, dateControl, error, numberPr
   error?: string;
   numberPreview?: string;
   numberLabel?: string;
-  numberNotice: string;
+  numberNotice?: string;
+  split?: boolean;
 }) {
-  return <div className="mx-auto w-full max-w-md space-y-6">
-    <div className="min-w-0">
-      <ErpField label="تاریخ قرارداد" error={error} required>{dateControl}</ErpField>
-    </div>
-    <div className="min-w-0">
-      <h2 className="text-base font-semibold text-[var(--sds-text-primary)]">اطلاعات ثبت</h2>
-      <dl className="mt-5 space-y-4">
-        {creatorName && <div>
-          <dt className="text-xs text-[var(--sds-text-secondary)]">ثبت‌کننده</dt>
-          <dd className="mt-1 text-base font-semibold text-[var(--sds-text-primary)]">{creatorName}</dd>
+  const labelClassName = 'text-xs leading-5 text-[var(--sds-text-secondary)]';
+  const valueClassName = split
+    ? 'text-sm font-semibold [overflow-wrap:anywhere] text-[var(--sds-text-primary)] lg:mt-2 lg:grid lg:min-h-[var(--sds-control-height)] lg:content-center'
+    : 'mt-1 text-base font-semibold text-[var(--sds-text-primary)]';
+
+  return <div className={split ? 'grid w-full items-start gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-6' : 'mx-auto w-full max-w-md space-y-6'}>
+    <ErpField label="تاریخ قرارداد" error={error} required
+      className={split ? 'min-w-0 [&>label]:mb-0 [&>label]:text-xs [&>label]:leading-5' : 'min-w-0'}>
+      {dateControl}
+    </ErpField>
+    <div className={split ? 'min-w-0 border-t border-[var(--sds-border-subtle)] pt-3 lg:border-s lg:border-t-0 lg:ps-6 lg:pt-0' : 'min-w-0'}>
+      <h2 className={split ? 'sr-only' : 'text-base font-semibold text-[var(--sds-text-primary)]'}>اطلاعات ثبت</h2>
+      <dl className={split ? 'grid grid-cols-2 gap-3 lg:gap-5' : 'mt-3 space-y-2'}>
+        {creatorName && <div className="min-w-0">
+          <dt className={labelClassName}>ثبت‌کننده</dt>
+          <dd className={valueClassName}>{creatorName}</dd>
         </div>}
-        {numberPreview !== undefined && <div>
-          <dt className="text-xs text-[var(--sds-text-secondary)]">{numberLabel}</dt>
-          <dd className="mt-1 text-base font-semibold tabular-nums text-[var(--sds-text-primary)]"><bdi>{numberPreview}</bdi></dd>
+        {numberPreview !== undefined && <div className="min-w-0">
+          <dt className={labelClassName}>{numberLabel}</dt>
+          <dd className={`${valueClassName} tabular-nums`}><bdi>{numberPreview}</bdi></dd>
         </div>}
       </dl>
-      <p className="mt-4 text-xs leading-5 text-[var(--sds-text-secondary)]">{numberNotice}</p>
+      {numberNotice && <p className={`mt-4 ${labelClassName}`}>{numberNotice}</p>}
     </div>
   </div>;
 }
@@ -117,7 +124,7 @@ export function ContractCustomerStepView({ customers, selectedCustomer, selected
   const errorId = useId();
   return <div className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base font-semibold text-[var(--sds-text-primary)]">انتخاب مشتری</h2><ErpButton label="ایجاد مشتری" icon={FaPlus} onClick={onCreate}
-      tone="primary" variant="outline" className="flex-nowrap whitespace-nowrap px-4" /></div>
+      tone="primary" variant="outline" /></div>
     {error && <div id={errorId}><ErpInlineState kind="error" title={error} /></div>}
     {selected && <ErpNeumorphicSelectedSummary icon={FaCheck} label="مشتری انتخاب شده" title={selected.title}>
       <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--sds-text-secondary)]">
@@ -144,8 +151,8 @@ export function ContractCustomerStepView({ customers, selectedCustomer, selected
       <ErpButton label="ایجاد مشتری" icon={FaPlus} onClick={onCreate} tone="primary" variant="outline" className="mt-5" />
     </div> : <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">{customers.map(customer => {
       const selectedRow = customer.id === selectedCustomerId;
-      return <ErpNeumorphicInteractiveCard key={customer.id} type="button" aria-pressed={selectedRow} onClick={() => onSelect(customer.id)}
-        className={`rounded-xl p-4 text-right ${selectedRow ? 'border-[var(--sds-accent)] bg-[var(--sds-accent-soft)]' : ''}`}>
+      return <ErpSelectionCard key={customer.id} selected={selectedRow} aria-pressed={selectedRow} onClick={() => onSelect(customer.id)}
+        className="p-3 text-start sm:p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1"><h4 className="break-words text-sm font-semibold text-[var(--sds-text-primary)]">{customer.title}</h4>
             {customer.companyName && <p className="mt-1 flex items-center gap-2 text-sm text-[var(--sds-text-secondary)]"><FaBuilding className="h-3.5 w-3.5" /><span className="truncate">{customer.companyName}</span></p>}
@@ -163,7 +170,7 @@ export function ContractCustomerStepView({ customers, selectedCustomer, selected
           {customer.phone && <span dir="ltr" className="inline-flex items-center gap-1"><FaPhone className="h-3 w-3" />{customer.phone}</span>}
           {customer.ownerLabel && <span>مسئول فروش: {customer.ownerLabel}</span>}
         </div>}
-      </ErpNeumorphicInteractiveCard>;
+      </ErpSelectionCard>;
     })}</div>}
     </div>}
   </div>;
@@ -182,23 +189,25 @@ export function ContractProjectStepView({ customerName, projects, selectedProjec
   const selected = projects.find(project => project.id === selectedProjectId);
   const errorId = useId();
   return <div className="space-y-5">
-    <div className="flex justify-end">{customerName && <ErpButton label="ایجاد پروژه" icon={FaPlus} onClick={onCreate}
-      tone="primary" variant="outline" className="flex-nowrap whitespace-nowrap px-4" />}</div>
     {error && <div id={errorId}><ErpInlineState kind="error" title={error} /></div>}
     {selected && <ErpNeumorphicSelectedSummary icon={FaCheck} label="پروژه انتخاب شده" title={selected.title}>
       {selected.address && <p className="mt-1 text-sm leading-6 text-[var(--sds-text-secondary)]">{selected.address}</p>}
     </ErpNeumorphicSelectedSummary>}
     {customerName && <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-semibold text-[var(--sds-text-secondary)]">پروژه‌های {customerName}</p>
-        <span className="rounded-full bg-[var(--sds-surface-subtle)] px-3 py-1 text-xs text-[var(--sds-text-secondary)]">{projects.length.toLocaleString('fa-IR')} پروژه</span></div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="sds-text-primary text-sm font-semibold">پروژه‌های {customerName}</h2>
+          <span className="rounded-full bg-[var(--sds-surface-subtle)] px-3 py-1 text-xs text-[var(--sds-text-secondary)]">{projects.length.toLocaleString('fa-IR')} پروژه</span>
+        </div>
+        <ErpButton label="ایجاد پروژه" icon={FaPlus} onClick={onCreate} tone="primary" variant="outline" />
+      </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2" role="group" aria-label={`انتخاب پروژه برای ${customerName}`}
         aria-describedby={error ? errorId : undefined}>
         {projects.length === 0 && <div className="rounded-xl border border-dashed border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-8 text-center lg:col-span-2">
           <p className="text-base font-medium text-[var(--sds-text-secondary)]">هیچ پروژه‌ای برای این مشتری ثبت نشده است.</p>
-          <ErpButton label="ایجاد پروژه" icon={FaPlus} onClick={onCreate} tone="primary" variant="outline" className="mt-5 flex-nowrap whitespace-nowrap px-4" />
         </div>}
-        {projects.map(project => { const selectedRow = project.id === selectedProjectId; return <ErpNeumorphicInteractiveCard key={project.id}
-          type="button" aria-pressed={selectedRow} onClick={() => onSelect(project.id)} className={`rounded-xl p-4 text-right ${selectedRow ? 'border-[var(--sds-accent)] bg-[var(--sds-accent-soft)]' : ''}`}>
+        {projects.map(project => { const selectedRow = project.id === selectedProjectId; return <ErpSelectionCard key={project.id}
+          selected={selectedRow} aria-pressed={selectedRow} onClick={() => onSelect(project.id)} className="p-3 text-start sm:p-4">
           <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h4 className="break-words text-base font-semibold text-[var(--sds-text-primary)]">{project.title}</h4>
             {project.address && <p className="mt-1 line-clamp-2 text-sm leading-6 text-[var(--sds-text-secondary)]">{project.address}</p>}{project.city && <p className="mt-1 text-xs text-[var(--sds-text-muted)]">{project.city}</p>}</div>
             <span className={`inline-flex h-9 w-9 items-center justify-center rounded-lg ${selectedRow ? 'bg-[var(--sds-accent-soft)] text-[var(--sds-accent-on-soft)]' : 'bg-[var(--sds-surface-subtle)] text-[var(--sds-text-muted)]'}`}>
@@ -209,7 +218,7 @@ export function ContractProjectStepView({ customerName, projects, selectedProjec
             {project.managerName && <span className="inline-flex items-center gap-1"><FaUserTie />{project.managerName}</span>}
             {project.managerPhone && <span className="inline-flex items-center gap-1"><FaPhone />{project.managerPhone}</span>}
           </div>}
-        </ErpNeumorphicInteractiveCard>; })}
+        </ErpSelectionCard>; })}
       </div>
     </section>}
   </div>;

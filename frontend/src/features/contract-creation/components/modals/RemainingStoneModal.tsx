@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { ErpPressable, ErpInput } from '@/components/erp';
-import { useReducedMotion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import {
   parseCanonicalDecimal,
   parseStableIdentity,
@@ -118,7 +118,7 @@ export const RemainingStoneModal: React.FC<RemainingStoneModalProps> = ({
   remainingStoneSawKerfEnabled,
   setRemainingStoneSawKerfEnabled
 }) => {
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const [showValidation, setShowValidation] = React.useState(false);
   React.useEffect(() => {
     if (isOpen) setShowValidation(false);
@@ -261,7 +261,7 @@ export const RemainingStoneModal: React.FC<RemainingStoneModalProps> = ({
               <ErpPressable
                 type="button"
                 onClick={handleAddPartition}
-                className="text-xs font-semibold text-[var(--sds-accent)] hover:underline text-[var(--sds-accent)]"
+                size="compact" tone="primary" className="text-xs font-semibold"
               >
                 افزودن ردیف
               </ErpPressable>

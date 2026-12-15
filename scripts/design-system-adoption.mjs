@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+import { indexedPaths, readIndex, stagedPaths } from './staged-files.mjs';
+
 const ROUTE_ROOT = 'frontend/src/app';
 const DEFAULT_MANIFEST = 'docs/design-system/migration-manifest.json';
 const DEFAULT_BASELINE = 'docs/design-system/adoption-baseline.json';
@@ -225,12 +227,12 @@ const routeFromFile = (relativeFile) => {
   return routeParts.length ? `/${routeParts.join('/')}` : '/';
 };
 
-const loadManifest = (root, manifestPath) => {
+const loadManifest = (root, manifestPath, staged = false) => {
   const absolutePath = path.resolve(root, manifestPath);
-  if (!fs.existsSync(absolutePath)) {
+  if (!staged && !fs.existsSync(absolutePath)) {
     throw new Error(`Missing migration manifest: ${normalizePath(path.relative(root, absolutePath))}`);
   }
-  const manifest = JSON.parse(fs.readFileSync(absolutePath, 'utf8'));
+  const manifest = JSON.parse(staged ? readIndex(manifestPath) : fs.readFileSync(absolutePath, 'utf8'));
   if (!Array.isArray(manifest.rules)) {
     throw new Error('Migration manifest must contain a rules array.');
   }
@@ -243,7 +245,7 @@ const loadManifest = (root, manifestPath) => {
     throw new Error('Migration manifest surfaces must be an array.');
   }
   const surfaceIds = new Set();
-  const repositoryFiles = walkFiles(
+  const repositoryFiles = staged ? indexedPaths('frontend/src') : walkFiles(
     path.join(root, 'frontend', 'src'),
     () => true
   ).map((file) => normalizePath(path.relative(root, file)));
@@ -508,7 +510,7 @@ const findingsAtGitRef = ({ root, ref, file, manifest }) => {
   return auditSource(result.stdout, allowedCategoriesForFile(manifest, file));
 };
 
-const checkFiles = ({ root, baseline, files, manifest, base }) => {
+const checkFiles = ({ root, baseline, files, manifest, base, staged }) => {
   const violations = [];
 
   for (const requestedFile of files) {
@@ -516,10 +518,10 @@ const checkFiles = ({ root, baseline, files, manifest, base }) => {
     if (!file.startsWith('frontend/src/')) continue;
     if (/\.(?:test|spec)\.(?:js|jsx|ts|tsx)$/.test(file)) continue;
     const absoluteFile = path.resolve(root, requestedFile);
-    if (!absoluteFile.startsWith(`${root}${path.sep}`) || !fs.existsSync(absoluteFile)) continue;
+    if (!absoluteFile.startsWith(`${root}${path.sep}`) || (!staged && !fs.existsSync(absoluteFile))) continue;
     if (!ADOPTION_EXTENSIONS.has(path.extname(absoluteFile))) continue;
     const current = auditSource(
-      fs.readFileSync(absoluteFile, 'utf8'),
+      staged ? readIndex(file) : fs.readFileSync(absoluteFile, 'utf8'),
       allowedCategoriesForFile(manifest, file)
     );
     const previous = baseline.findings?.[file] ?? {};
@@ -640,17 +642,20 @@ try {
     const outputPath = readOption(args, '--output', DEFAULT_BASELINE);
     console.log(`Wrote Sabalan Design System adoption baseline: ${writeBaseline({ root, outputPath, report })}`);
   } else if (command === 'check') {
-    const manifest = loadManifest(root, manifestPath);
+    const staged = args.includes('--staged');
+    const manifest = loadManifest(root, manifestPath, staged);
     const baselinePath = readOption(args, '--baseline', DEFAULT_BASELINE);
     const base = readOption(args, '--base', null);
     let files = readListOption(args, '--files');
-    if (args.includes('--changed')) {
+    if (staged) {
+      files = stagedPaths();
+    } else if (args.includes('--changed')) {
       files = collectChangedFiles(root, base);
     } else if (files.length === 0) {
       throw new Error('The check command requires --changed or at least one path after --files.');
     }
-    const baseline = readBaseline(root, baselinePath, base);
-    const violations = checkFiles({ root, baseline, files, manifest, base });
+    const baseline = staged ? JSON.parse(readIndex(baselinePath)) : readBaseline(root, baselinePath, base);
+    const violations = checkFiles({ root, baseline, files, manifest, base, staged });
     if (violations.length === 0) {
       console.log('No new Sabalan Design System adoption violations.');
     } else {

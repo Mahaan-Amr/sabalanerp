@@ -8,7 +8,33 @@ SYSTEM_RECOVERY_BACKUP_HOST="${SCRIPT_DIR}/system-recovery-backup-host.mjs"
 SYSTEM_RECOVERY_BACKUP=0
 SYSTEM_RECOVERY_OWNER_HANDOFF=0
 SYSTEM_RECOVERY_OWNER_ACTION=BACKUP
+FIRST_ROLE_ROLLBACK_RESUME=0
+FIRST_ROLE_FORWARD=0
+FIRST_ROLE_FORWARD_RESUME=0
+FIRST_ROLE_RUNTIME_RESTRICTED=0
+FIRST_ROLE_CATALOG_REPAIR_IMAGE=""
 case "${1:-}" in
+  --first-database-role-cutover)
+    [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --first-database-role-cutover <absolute-env> <absolute-private-plan> <sha256>' >&2; exit 1; }
+    case "$2:$3" in /*:/*) ;; *) exit 1;; esac
+    FIRST_ROLE_FORWARD=1
+    FIRST_ROLE_PLAN="$3"
+    FIRST_ROLE_PLAN_SHA256="$4"
+    set -- "$2"
+    ;;
+  --resume-first-role-publication)
+    [ "$#" -eq 2 ] || { echo 'Usage: deploy.sh --resume-first-role-publication <absolute-env>' >&2; exit 1; }
+    case "$2" in /*) ;; *) exit 1;; esac
+    FIRST_ROLE_FORWARD_RESUME=1
+    shift
+    ;;
+  --resume-first-role-rollback)
+    { [ "$#" -eq 2 ] || [ "$#" -eq 3 ]; } || { echo 'Usage: deploy.sh --resume-first-role-rollback <absolute-env> [catalog-repair-image]' >&2; exit 1; }
+    case "$2" in /*) ;; *) exit 1;; esac
+    FIRST_ROLE_ROLLBACK_RESUME=1
+    FIRST_ROLE_CATALOG_REPAIR_IMAGE="${3:-}"
+    set -- "$2"
+    ;;
   --system-recovery-owner)
     [ "$#" -eq 4 ] || exit 1
     exec node "${SYSTEM_RECOVERY_BACKUP_HOST}" launch-owner "${SCRIPT_DIR}/deploy.sh" "$2" "$3" "$4"
@@ -52,10 +78,30 @@ unset DEPLOYMENT_CAPTURE_PAUSE_STARTED_NS
 export DEPLOYMENT_LEASE_TOKEN=""
 PREBUILT_RELEASE=0
 MAINTENANCE_IMAGE_SELECTION=0
+CHEQUE_LIFECYCLE_ONLY=0
+if [ "${1:-}" = "--customer-cheque-lifecycle-only" ]; then
+  CHEQUE_LIFECYCLE_ONLY=1
+  shift
+fi
 unset DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX
 unset DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX DEPLOYMENT_MAINTENANCE_UPLOAD_POLICY
+unset DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST
+unset DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
+unset DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID
 PREBUILT_RELEASE_PLAN=""
 PREBUILT_RELEASE_SHA256=""
+MAINTENANCE_RECOVERY_ID=""
+MAINTENANCE_RECOVERY_PLAN_SHA256=""
+if [ "${1:-}" = "--resume-maintenance-images" ]; then
+  [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --resume-maintenance-images <env> <deployment-id> <plan-sha256>' >&2; exit 1; }
+  MAINTENANCE_IMAGE_SELECTION=1
+  MAINTENANCE_RECOVERY_ID="$3"
+  MAINTENANCE_RECOVERY_PLAN_SHA256="$4"
+  case "${MAINTENANCE_RECOVERY_ID}" in deploy-?*) ;; *) exit 1 ;; esac
+  case "${MAINTENANCE_RECOVERY_PLAN_SHA256}" in ''|*[!0-9a-f]*) exit 1 ;; esac
+  [ "${#MAINTENANCE_RECOVERY_PLAN_SHA256}" -eq 64 ] || exit 1
+  shift
+fi
 if [ "${1:-}" = "--maintenance-images" ]; then
   MAINTENANCE_IMAGE_SELECTION=1
   PREBUILT_RELEASE=1; shift
@@ -85,6 +131,7 @@ if [ "${1:-}" = "--offline-clamav-incident" ]; then
   OFFLINE_CLAMAV_MANIFEST_SHA256="$3"
 fi
 DEPLOYMENT_MODE="${DEPLOYMENT_MODE:-release}"
+if [ "${FIRST_ROLE_FORWARD}" -eq 1 ] || [ "${FIRST_ROLE_FORWARD_RESUME}" -eq 1 ]; then DEPLOYMENT_MODE=configuration; fi
 case "${DEPLOYMENT_MODE}" in
   release|configuration) ;;
   *) echo "DEPLOYMENT_MODE must be release or configuration." >&2; exit 1 ;;
@@ -131,6 +178,10 @@ DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 COMPOSE_FILE="docker-compose.prod.yml"
 LEGACY_SCANNER_COMPOSE="docker-compose.rollback-legacy.yml"
 LEGACY_RELEASE_GRAPH=0
+unset DEPLOYMENT_RESTORE_INQUIRY_MODE DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY
+DEPLOYMENT_APPLICATION_TOPOLOGY=legacy-inquiry
+DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=legacy-inquiry
+DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
 DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=""
 ADVISORY_LOCK_KEY="741936425"
 LOCK_FILE="${REPO_ROOT}/.deploy-state/deployment.lock"
@@ -169,6 +220,12 @@ elif [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   }
 fi
 
+DEPLOYMENT_RUNTIME_RELEASE_ID=
+export DEPLOYMENT_RUNTIME_RELEASE_ID
+unset DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION
+unset DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS
+cheque_prior_state=
+
 # A requested activation must use the ordinary protected release path. The
 # signed decision and its receipt are required for this invocation only.
 unset DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256
@@ -176,12 +233,30 @@ ALLOCATION_EVIDENCE_DIR="${DEPLOYMENT_CUSTOMER_ALLOCATION_EVIDENCE_DIR:-}"
 ALLOCATION_AUTHORITY_DIR="${DEPLOYMENT_CUSTOMER_ALLOCATION_AUTHORITY_DIR:-}"
 ALLOCATION_APPROVER_SHA256="${DEPLOYMENT_CUSTOMER_ALLOCATION_APPROVER_SHA256:-}"
 ALLOCATION_RELEASE_SCRIPT="${OPERATIONS_ROOT}/deploy/scripts/customer-allocation-release.mjs"
+CHEQUE_CONTINUITY_ONLY=0
+if [ "${DEPLOYMENT_MODE}" = configuration ] || [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] \
+  || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] || [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
+  CHEQUE_CONTINUITY_ONLY=1
+fi
+if [ "${CHEQUE_LIFECYCLE_ONLY}" -eq 1 ]; then
+  [ "${CHEQUE_CONTINUITY_ONLY}" -eq 0 ] && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${SYSTEM_RECOVERY_BACKUP}" -eq 0 ] \
+    && [ "${FIRST_ROLE_ROLLBACK_RESUME}" -eq 0 ] || {
+    echo 'Cheque intake closure requires an ordinary protected release.' >&2; exit 1;
+  }
+fi
+[ "${DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP:-false}" = false ] || {
+  echo 'Initial schema bootstrap is selected by the protected controller.' >&2; exit 1;
+}
 SEPIDAR_OPENING_SCOPE="${DEPLOYMENT_SEPIDAR_OPENING_SCOPE:-customers}"
-case "${SEPIDAR_OPENING_SCOPE}" in customers|cheques) ;; *) echo 'Invalid Sepidar opening scope.' >&2; exit 1 ;; esac
+case "${SEPIDAR_OPENING_SCOPE}" in customers|cheques|approved-57-customers) ;; *) echo 'Invalid Sepidar opening scope.' >&2; exit 1 ;; esac
 SEPIDAR_OPENING_RELEASE_SCRIPT="${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-release.mjs"
 SEPIDAR_OPENING_EVIDENCE_DIR="${DEPLOYMENT_SEPIDAR_OPENING_EVIDENCE_DIR:-}"
 SEPIDAR_OPENING_AUTHORITY_DIR="${DEPLOYMENT_SEPIDAR_OPENING_AUTHORITY_DIR:-}"
 SEPIDAR_OPENING_APPROVER_SHA256="${DEPLOYMENT_SEPIDAR_OPENING_APPROVER_SHA256:-}"
+if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+  [ -z "${SEPIDAR_OPENING_APPROVER_SHA256}" ] || { echo 'The approved 57-customer scope uses its recorded accounting authority.' >&2; exit 1; }
+  SEPIDAR_OPENING_APPROVER_SHA256=none
+fi
 SEPIDAR_OPENING_QUALIFICATION_SHA256="${DEPLOYMENT_SEPIDAR_OPENING_QUALIFICATION_SHA256:-}"
 allocation_predecessor=""
 if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
@@ -226,6 +301,58 @@ preserved_clamav_guard() {
   fi
 }
 
+select_application_topology() {
+  case "$1" in
+    legacy-inquiry) COMPOSE_PROFILES=legacy-inquiry ;;
+    erp-only) COMPOSE_PROFILES= ;;
+    *) echo 'Unknown protected application topology.' >&2; return 1 ;;
+  esac
+  DEPLOYMENT_APPLICATION_TOPOLOGY="$1"
+  export DEPLOYMENT_APPLICATION_TOPOLOGY
+}
+
+observe_running_application_topology() {
+  docker inspect "$1" | node "${OPERATIONS_ROOT}/deploy/scripts/serving-application-topology.mjs" "$1"
+}
+
+load_previous_application_topology() {
+  DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="$(session_value previousApplicationTopology || [ "$?" -eq 2 ])" || return 1
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="$(session_value targetApplicationTopology || [ "$?" -eq 2 ])" || return 1
+  DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY:-legacy-inquiry}"
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY:-legacy-inquiry}"
+  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(session_value rollbackReleaseSet.inquiry || [ "$?" -eq 2 ])" || return 1
+  case "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" in
+    legacy-inquiry) printf '%s\n' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1 ;;
+    erp-only) [ -z "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  export DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}"
+}
+
+application_services() {
+  case "$1" in
+    legacy-inquiry) printf '%s\n' 'backend frontend inquiry' ;;
+    erp-only) printf '%s\n' 'backend frontend' ;;
+    *) return 1 ;;
+  esac
+}
+
+verify_retired_inquiry_runtime() {
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] || return 0
+  backend_id="$(compose ps -q backend)" || return 1
+  protected_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${backend_id}")" || return 1
+  [ "${protected_project}" = sabalanerp ] || return 1
+  inquiry_mount="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/recovery-sources/inquiry"}}{{print .Destination}}{{end}}{{end}}' "${backend_id}")" || return 1
+  if [ -n "${inquiry_mount}" ]; then
+    echo 'The ERP-only backend still mounts the live Inquiry store.' >&2
+    return 1
+  fi
+  live_inquiry="$(docker ps -q --filter label=com.docker.compose.project=sabalanerp --filter label=com.docker.compose.service=inquiry)" || return 1
+  [ -z "${live_inquiry}" ] || { echo 'A live Inquiry container prevents ERP-only publication.' >&2; return 1; }
+  verify_public_maintenance
+}
+
 runtime_compose_file() {
   runtime_policy="${DEPLOYMENT_MAINTENANCE_UPLOAD_POLICY:-}"
   if [ -n "${ALLOCATION_EVIDENCE_DIR}" ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then runtime_policy=no-malware-scan; fi
@@ -240,11 +367,27 @@ compose() {
 }
 
 run_compose() {
-  if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" -f "${LEGACY_SCANNER_COMPOSE}" "$@"
-  else
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+    set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-legacy.yml" \
+      -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
   fi
+  if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
+    set -- -f "${LEGACY_SCANNER_COMPOSE}" "$@"
+  fi
+  COMPOSE_PROFILES="${COMPOSE_PROFILES}" docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" "$@"
+}
+
+run_control_compose() {
+  control_timeout="$1"
+  shift
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ] ||
+    [ "${DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY:-}" = legacy-inquiry ] ||
+    [ "${DEPLOYMENT_RESTORE_INQUIRY_MODE:-}" = legacy-inquiry ]; then
+    set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
+  fi
+  set -- docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} "$@"
+  if [ -n "${control_timeout}" ]; then set -- timeout "${control_timeout}" "$@"; fi
+  COMPOSE_PROFILES="${COMPOSE_PROFILES}" "$@"
 }
 
 verify_prebuilt_release() {
@@ -296,6 +439,207 @@ SQL
   return 1
 }
 
+customer_cheque_serving_state() {
+  compose exec -T postgres sh -c '
+    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
+      psql -XqAt -v ON_ERROR_STOP=1 -v observed="$1" -v deployment_id="$2" \
+        -v check_publication="$3" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  ' sh "$1" "${2:-}" "${3:-false}" <<'SQL'
+BEGIN READ ONLY;
+SELECT to_regclass('public.deployment_operations') IS NOT NULL AS present \gset
+\if :present
+-- RECOVERY_REQUIRED can follow publication. Its evidence requires continuity
+-- even though that phase itself cannot authorize runtime operations.
+SELECT count(*) > 0 AS activated, COALESCE(bool_or(d.id = :'deployment_id'), false) AS current_publication
+FROM public.deployment_operations AS d
+WHERE d.phase IN ('TRAFFIC_OPENED', 'COMPLETED', 'COMPLETED_WITH_NOTIFICATION_FAILURE', 'RECOVERY_REQUIRED')
+  AND to_jsonb(d)->'customerChequeAdmission'->'lifecycle' = 'true'::jsonb \gset
+\if :check_publication
+SELECT CASE WHEN :'current_publication'::boolean THEN 'POSSIBLE' ELSE 'UNPUBLISHED' END;
+\else
+\if :activated
+SET LOCAL SESSION AUTHORIZATION sabalan_application_runtime;
+SELECT CASE WHEN public.customer_cheque_receipt_runtime_admitted(
+  (:'observed'::jsonb)->>'PERFORMANCE_RELEASE_COMMIT', (:'observed'::jsonb)->>'DEPLOYMENT_RELEASE_ID'
+) THEN 'RECEIPT' WHEN public.customer_cheque_lifecycle_runtime_admitted(
+  (:'observed'::jsonb)->>'PERFORMANCE_RELEASE_COMMIT', (:'observed'::jsonb)->>'DEPLOYMENT_RELEASE_ID'
+) THEN 'LIFECYCLE' ELSE 'UNPROVEN' END;
+\else
+SELECT 'CLOSED';
+\endif
+\endif
+\else
+SELECT CASE WHEN :'check_publication'::boolean THEN 'UNPUBLISHED' ELSE 'SCHEMA_ABSENT' END;
+\endif
+ROLLBACK;
+SQL
+}
+
+verify_cheque_promotion_allowed() {
+  [ "${CAPTURE_ONLY}" -eq 0 ] || return 0
+  cheque_serving_state="$(customer_cheque_serving_state "${DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT}")" || return 1
+  case "${cheque_serving_state}" in
+    CLOSED|SCHEMA_ABSENT) ;;
+    LIFECYCLE|RECEIPT)
+      [ "${protected_backend_role}" = RESTRICTED ] \
+        && [ "${FIRST_ROLE_FORWARD}" -eq 0 ] \
+        && [ "${DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP:-false}" != true ] || {
+        echo 'The serving cheque lifecycle requires the established restricted runtime role.' >&2; return 1;
+      } ;;
+    *) echo 'The serving cheque lifecycle identity could not be proven.' >&2; return 1 ;;
+  esac
+  [ "${cheque_serving_state}" = "${cheque_prior_state:-${cheque_serving_state}}" ] || {
+    echo 'The serving cheque scopes changed after release preparation.' >&2; return 1;
+  }
+  cheque_prior_state="${cheque_serving_state}"
+}
+
+cheque_backend_capability() {
+  # Probe the exact installed image without its app entrypoint, volumes or network.
+  case "$1" in sha256:*) ;; *) return 1 ;; esac
+  for identity_digest in "${1#sha256:}" "$2"; do
+    case "${identity_digest}" in ''|*[!0-9a-f]*) return 1 ;; esac
+  done
+  [ "${#1}" -eq 71 ] && [ "${#2}" -eq 40 ] || return 1
+  cheque_migration=20261206100000_customer_cheque_runtime_admission
+  cheque_source_files="$(git ls-tree -r --name-only "$2" -- \
+    "backend/prisma/migrations/${cheque_migration}/migration.sql" backend/src/services/customerChequeDeployment.ts)" || return 1
+  cheque_image_capability="$(timeout 45 docker run --rm --pull never --network none --read-only --entrypoint node "$1" \
+    --input-type=module -e '
+    import { readFileSync, statSync } from "node:fs";
+    const migrations = "/app/prisma/migrations";
+    function present(path) {
+      try {
+        if (!statSync(path).isFile()) throw new Error();
+        return true;
+      } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      }
+    }
+    try {
+      const service = present("/app/dist/services/customerChequeDeployment.js");
+      const migration = present(migrations + "/" + process.argv[2] + "/migration.sql");
+      if (!service && !migration) {
+        process.stdout.write("ABSENT");
+      } else {
+        const commit = process.argv[1];
+        if (!service || !migration || !present("/app/dist/services/accountingCustomerChequeReceipt.js")
+          || readFileSync("/app/.allocation-build-commit", "utf8") !== commit + "\n") throw new Error();
+        const { migrationCatalogSha256 } = await import("/app/operations/deploy/scripts/customer-allocation-release.mjs");
+        process.stdout.write(migrationCatalogSha256(migrations));
+      }
+    } catch {
+      process.stderr.write("The protected cheque image capability could not be proven.\n");
+      process.exitCode = 1;
+    }
+  ' "$2" "${cheque_migration}")" || return 1
+  if [ "${cheque_image_capability}" = ABSENT ]; then
+    [ -z "${cheque_source_files}" ] || {
+      echo 'The selected image is missing protected cheque files present in its source.' >&2; return 1;
+    }
+  else
+    case "${cheque_image_capability}" in ''|*[!0-9a-f]*) return 1 ;; esac
+    [ "${#cheque_image_capability}" -eq 64 ] && [ -n "${cheque_source_files}" ] || return 1
+  fi
+  printf '%s\n' "${cheque_image_capability}"
+}
+
+prepare_cheque_admission() {
+  cheque_mode=ordinary
+  if [ "${CHEQUE_LIFECYCLE_ONLY}" -eq 1 ]; then
+    case "${cheque_prior_state}" in
+      LIFECYCLE|RECEIPT) cheque_mode=lifecycle-only ;;
+      *) echo 'Cheque intake closure requires an already admitted lifecycle.' >&2; return 1 ;;
+    esac
+  fi
+  [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${FIRST_ROLE_FORWARD}" -eq 0 ] \
+    && [ "${cheque_prior_state}" != SCHEMA_ABSENT ] \
+    && [ "${protected_backend_role}" = RESTRICTED ] || return 0
+  if [ "${CHEQUE_CONTINUITY_ONLY}" -eq 1 ]; then
+    [ "${cheque_prior_state}" != CLOSED ] || return 0
+    cheque_mode=continuity
+  fi
+  cheque_catalog_sha256="$(cheque_backend_capability "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_TARGET_COMMIT}")" || return 1
+  if [ "${cheque_catalog_sha256}" = ABSENT ]; then
+    [ "${cheque_prior_state}" = CLOSED ] || {
+      echo 'The selected backend must support the admitted cheque lifecycle.' >&2; return 1;
+    }
+    echo 'The selected backend predates protected cheque admission. Cheque receipt stays closed.' >&2
+    return 0
+  fi
+  retained_cheque_commit="$(node -e '
+    const retained = JSON.parse(process.env.DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT);
+    process.stdout.write(retained.PERFORMANCE_RELEASE_COMMIT || "");
+  ')" || return 1
+  retained_cheque_capability="$(cheque_backend_capability "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" "${retained_cheque_commit}")" || return 1
+  if [ "${retained_cheque_capability}" = ABSENT ]; then
+    [ "${cheque_prior_state}" = CLOSED ] || {
+      echo 'The retained backend must support the admitted cheque lifecycle.' >&2; return 1;
+    }
+    echo 'This release establishes a cheque-capable rollback baseline. Cheque receipt stays closed.' >&2
+    return 0
+  fi
+  # The existing control-image contract records these scopes and the manifest digest
+  # in its prepared session and verifies them against its owned checkpoint.
+  DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION="$(node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" \
+    prepare-admission "${cheque_mode}" "${cheque_prior_state}" "${cheque_catalog_sha256}")" || return 1
+  [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" ]
+}
+
+verify_cheque_admission_readback() {
+  cheque_admission_readback="$(compose exec -T postgres sh -c '
+    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
+      psql -XqAt -v ON_ERROR_STOP=1 -v deployment_id="$1" -v release_id="$2" \
+        -v build_commit="$3" -v expected="$4" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  ' sh "${DEPLOYMENT_ID}" "${DEPLOYMENT_RELEASE_ID}" "${DEPLOYMENT_TARGET_COMMIT}" \
+    "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" <<'SQL'
+SELECT 'READY' FROM public.deployment_operations AS d
+WHERE d.id = :'deployment_id' AND d."releaseId" = :'release_id' AND d."targetCommit" = :'build_commit'
+  AND d."activeKey" = 'production' AND d.phase = 'GATES_PASSED'
+  AND d."leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC'
+  AND d."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+  AND d."checkpointJson"->>'deploymentId' = d.id AND d."checkpointJson"->>'releaseId' = d."releaseId"
+  AND d."checkpointJson"->>'checksum' ~ '^[0-9a-f]{64}$'
+  AND d."customerChequeAdmission" = (:'expected'::jsonb || jsonb_build_object(
+    'format', 'sabalan-customer-cheque-admission/v1', 'deploymentId', d.id, 'releaseId', d."releaseId",
+    'buildCommit', d."targetCommit", 'checkpointSha256', d."checkpointJson"->>'checksum'
+  ));
+SQL
+  )" || return 1
+  [ "${cheque_admission_readback}" = READY ] || {
+    echo 'The protected cheque admission decision and verified checkpoint could not be read back.' >&2; return 1;
+  }
+}
+
+verify_cheque_rollback_runtime() {
+  rollback_backend_id="$(compose ps -q backend)" || return 1
+  rollback_cheque_inspect="$(docker inspect --type container "${rollback_backend_id}")" || return 1
+  rollback_cheque_runtime="$(printf '%s\n' "${rollback_cheque_inspect}" | node "${OPERATIONS_ROOT}/scripts/performance-deployment-environment.mjs" capture)" || return 1
+  rollback_cheque_state="$(customer_cheque_serving_state "${rollback_cheque_runtime}")" || return 1
+  case "${rollback_cheque_state}" in
+    CLOSED|SCHEMA_ABSENT) return 0 ;;
+    LIFECYCLE|RECEIPT)
+      verify_database_role_pin "${rollback_backend_id}" "$(compose ps -q postgres)" || return 1
+      printf '%s\n' "${rollback_cheque_inspect}" | node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" verify-retained \
+        "${SESSION_HOST_PATH}" "${DEPLOYMENT_ID}" || return 1
+      retained_cheque_commit="$(session_value rollbackPerformanceEnvironment.PERFORMANCE_RELEASE_COMMIT)" || return 1
+      [ "$(docker exec "${rollback_backend_id}" cat /app/.allocation-build-commit)" = "${retained_cheque_commit}" ] || return 1
+      return 0 ;;
+    *) echo 'The retained release must preserve admitted cheque lifecycle operations before traffic can reopen.' >&2 ;;
+  esac
+  return 1
+}
+
+customer_cheque_interrupted_publication() {
+  if session_value customerChequeQualification.manifestSha256 >/dev/null; then
+    customer_cheque_serving_state '{}' "${DEPLOYMENT_ID}" true
+  else
+    [ "$?" -eq 2 ] || return 1
+    printf '%s\n' UNPUBLISHED
+  fi
+}
+
 select_customer_allocation_predecessor() {
   allocation_reference="$(customer_allocation_retention_path)" || return 1
   node "${OPERATIONS_ROOT}/deploy/scripts/lib/customer-allocation-current-data.mjs" select \
@@ -323,24 +667,25 @@ start_release_services() {
     fi
     return $?
   fi
+  active_apps="$(application_services "${DEPLOYMENT_APPLICATION_TOPOLOGY}")" || return 1
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ] && [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; then
     echo 'Original incident state was restored; its known-unhealthy scanner cannot authorize reopening. Maintenance is retained.' >&2
     return 1
   fi
   if [ -n "${DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX:-}" ]; then
     preserved_clamav_guard health || return 1
-    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
   elif [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     # PostgreSQL stays on its existing container for this scanner operation.
-    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" clamav backend frontend inquiry nginx || return 1
+    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" clamav ${active_apps} || return 1
   elif [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] && [ "${MUTATION_STARTED}" -eq 0 ]; then
     # A failed preflight/checkpoint must restart the exact old container, never apply target config.
     compose start clamav || return 1
-    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+    compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
   elif [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; then
     printf '%s\n' "${DEPLOYMENT_CLAMAV_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1
     if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
-      compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres clamav backend frontend inquiry nginx || return 1
+      compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres clamav ${active_apps} || return 1
     else
       # The scanner used by the retained release is never recreated here.
       legacy_scanner_id="$(compose ps -a -q clamav)" || return 1
@@ -350,22 +695,24 @@ start_release_services() {
         [ "$(docker inspect --format '{{.Id}}' "${legacy_scanner_id}")" = "${CUSTOMER_ALLOCATION_RETAINED_SCANNER}" ] || return 1
       fi
       compose start --wait --wait-timeout "${wait_seconds}" clamav || return 1
-      compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+      compose up -d --no-deps --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
     fi
   else
-    compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres backend frontend inquiry nginx || return 1
+    compose up -d --no-build --wait --wait-timeout "${wait_seconds}" postgres ${active_apps} || return 1
   fi
   # Nginx resolves Compose service names when its workers start. Recreate it
   # after application containers have their final addresses so rollout and
   # rollback cannot reopen traffic through stale upstream IPs.
   compose up -d --no-deps --force-recreate --wait --wait-timeout "${wait_seconds}" nginx || return 1
-  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)"
+  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
+  verify_retired_inquiry_runtime || return 1
 }
 
 run_backend() {
   # The marker writer uses the host journal and filesystem only. It must
   # still be able to close public traffic if a later pin check fails.
-  if [ "$#" -ne 3 ] || [ "$1" != node ] || [ "$2" != dist/scripts/deployment-control.js ] || [ "$3" != maintenance-on ]; then
+  if [ "$#" -ne 3 ] || [ "$1" != node ] || [ "$2" != dist/scripts/deployment-control.js ] \
+    || { [ "$3" != maintenance-on ] && [ "$3" != reclose-first-role-forward ]; }; then
     verify_database_role_pin || return 1
   fi
   legacy_control_files=""
@@ -376,7 +723,7 @@ run_backend() {
     legacy_control_files="-f ${LEGACY_SCANNER_COMPOSE}"
   fi
   backend_pull_policy=""
-  if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then backend_pull_policy="--pull=never"; fi
+  if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] || [ -n "${DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX:-}" ]; then backend_pull_policy="--pull=never"; fi
   owner_container_option=""
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-}" = RESTORE ] && [ "$#" -ge 4 ] \
     && [ "$1" = sh ] && [ "$2" = scripts/with-backend-control-ownership.sh ] \
@@ -387,12 +734,25 @@ run_backend() {
     && [ "$#" -eq 2 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-gates.js ]; then
     owner_container_option="--name ${SYSTEM_RECOVERY_GATES_CONTAINER}"
   fi
-  DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
+  control_execution_image="${DEPLOYMENT_TARGET_BACKEND_IMAGE}"
+  if [ "${FIRST_ROLE_ROLLBACK_RESUME}" -eq 1 ] && [ -n "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" ] \
+    && [ "$#" -eq 3 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-control.js ] && [ "$3" = restore-first-role-grants ]; then
+    control_execution_image="${FIRST_ROLE_CATALOG_REPAIR_IMAGE}"
+  fi
+  # Return after the one-off environment unwinds, before the parent EXIT trap can run.
+  DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
+    run_control_compose '' run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
       -e DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX \
+      -e DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX \
+      -e DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST \
+      -e DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST \
+      -e DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS \
+      -e DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID \
+      -e DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID \
+      -e "DEPLOYMENT_FIRST_ROLE_CREDENTIAL_FILE=/run/deployment-secrets/first-database-role-cutover/runtime-credential" \
       -e "DEPLOYMENT_CLAMAV_ROLLBACK_PROOF_SHA256=${DEPLOYMENT_CLAMAV_ROLLBACK_PROOF_SHA256:-}" \
       -e "DEPLOYMENT_CLAMAV_REPAIR=${DEPLOYMENT_CLAMAV_REPAIR}" \
       -e "DEPLOYMENT_CLAMAV_OPERATION=${DEPLOYMENT_CLAMAV_OPERATION}" \
@@ -404,6 +764,8 @@ run_backend() {
       -e "DEPLOYMENT_RELEASE_ID=${DEPLOYMENT_RELEASE_ID}" \
       -e "DEPLOYMENT_TARGET_COMMIT=${DEPLOYMENT_TARGET_COMMIT}" \
       -e DEPLOYMENT_LEASE_TOKEN \
+      -e DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION \
+      -e DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS \
       -e "DEPLOYMENT_OWNER=${DEPLOYMENT_OWNER}" \
       -e "DEPLOYMENT_PHASE=${DEPLOYMENT_PHASE:-}" \
       -e "DEPLOYMENT_RESULT=${DEPLOYMENT_RESULT:-}" \
@@ -422,6 +784,9 @@ run_backend() {
       -e "DEPLOYMENT_PREVIOUS_BACKEND_IMAGE=${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE=${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE=${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" \
+      -e "DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+      -e "DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" \
+      -e "INQUIRY_RECOVERY_MODE=${DEPLOYMENT_RESTORE_INQUIRY_MODE:-${DEPLOYMENT_APPLICATION_TOPOLOGY}}" \
       -e "DEPLOYMENT_PREVIOUS_NGINX_IMAGE=${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE=${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}" \
@@ -429,7 +794,7 @@ run_backend() {
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256:-}" \
       -e "INQUIRY_ALREADY_DRAINED=true" \
       -e "SYSTEM_RECOVERY_MUTATION_STARTED_NS=${SYSTEM_RECOVERY_MUTATION_STARTED_NS:-}" \
-      deployment "$@"
+      deployment "$@" || return "$?"
 }
 
 dispatch_volume_transition() {
@@ -473,20 +838,23 @@ run_backend_timed() {
   duration="$1"
   shift
   legacy_control_files=""
+  backend_pull_policy=""
+  if [ -n "${DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX:-}" ]; then backend_pull_policy="--pull=never"; fi
   if [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] \
     && { [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] || \
       { [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] && [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; }; }; then
     legacy_control_files="-f ${LEGACY_SCANNER_COMPOSE}"
   fi
-  timeout "${duration}" env \
-    DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
+  DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
     BACKEND_DB_CONNECTION_LIMIT=2 \
     DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} run -T --rm --no-deps \
+    run_control_compose "${duration}" run -T --rm --no-deps ${backend_pull_policy} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
       -e DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX \
+      -e DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS \
+      -e "DEPLOYMENT_GATE_MODE=${DEPLOYMENT_GATE_MODE:-}" \
       -e "DEPLOYMENT_CLAMAV_ROLLBACK_PROOF_SHA256=${DEPLOYMENT_CLAMAV_ROLLBACK_PROOF_SHA256:-}" \
       -e "DEPLOYMENT_CLAMAV_REPAIR=${DEPLOYMENT_CLAMAV_REPAIR}" \
       -e "DEPLOYMENT_CLAMAV_OPERATION=${DEPLOYMENT_CLAMAV_OPERATION}" \
@@ -508,13 +876,16 @@ run_backend_timed() {
       -e "DEPLOYMENT_PREVIOUS_BACKEND_IMAGE=${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE=${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE=${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" \
+      -e "DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY=${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+      -e "DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" \
+      -e "INQUIRY_RECOVERY_MODE=${DEPLOYMENT_RESTORE_INQUIRY_MODE:-${DEPLOYMENT_APPLICATION_TOPOLOGY}}" \
       -e "DEPLOYMENT_PREVIOUS_NGINX_IMAGE=${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE=${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}" \
       -e "DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE=${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}" \
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT:-}" \
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256:-}" \
       -e "INQUIRY_ALREADY_DRAINED=true" \
-      deployment "$@"
+      deployment "$@" || return "$?"
 }
 
 run_backend_timed_with_heartbeat() {
@@ -592,12 +963,22 @@ wait_for_cutover_approval() {
 
 protected_compose_config() {
   # The credential-bearing rendering goes only to private helper stdin.
-  COMPOSE_PROFILES=deployment run_compose config --format json
+  if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+    COMPOSE_PROFILES=deployment,legacy-inquiry run_compose config --format json
+  else
+    COMPOSE_PROFILES=deployment run_compose config --format json
+  fi
+}
+
+protected_runtime_role() {
+  protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" runtime-role
 }
 
 database_role_pin_path() {
   case "${DEPLOYMENT_ID:-}" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac
-  printf '%s\n' "${REPO_ROOT}/.deploy-state/database-roles-${DEPLOYMENT_ID}.sha256"
+  role_suffix=""
+  if [ "${FIRST_ROLE_RUNTIME_RESTRICTED}" -eq 1 ]; then role_suffix="-restricted"; fi
+  printf '%s\n' "${REPO_ROOT}/.deploy-state/database-roles-${DEPLOYMENT_ID}${role_suffix}.sha256"
 }
 
 verify_database_role_pin() {
@@ -631,6 +1012,13 @@ run_sepidar_opening_controller() {
   verify_database_role_pin || return 1
   sepidar_stage="$1"
   sepidar_candidate_id="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_TARGET_BACKEND_IMAGE}")" || return 1
+  if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    [ "${sepidar_stage}" = activate ] || return 1
+    protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs" enroll \
+      "${REPO_ROOT}" "${SEPIDAR_OPENING_EVIDENCE_DIR}" "${sepidar_candidate_id}" \
+      "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" "${SEPIDAR_OPENING_QUALIFICATION_SHA256}"
+    return $?
+  fi
   protected_compose_config | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" input \
     "${SEPIDAR_OPENING_APPROVER_SHA256}" "${SEPIDAR_OPENING_QUALIFICATION_SHA256}" \
     "${sepidar_candidate_id}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" "${SEPIDAR_OPENING_SCOPE}" \
@@ -642,12 +1030,32 @@ run_sepidar_opening_controller() {
       "${sepidar_candidate_id}" node /app/operations/deploy/scripts/sepidar-opening-release.mjs "${sepidar_stage}"
 }
 
+retire_sepidar_opening_credential() {
+  sepidar_owner_directory="${REPO_ROOT}/.deploy-state/sepidar-opening-owner"
+  if [ -e "${sepidar_owner_directory}" ] || [ -L "${sepidar_owner_directory}" ]; then
+    sepidar_credential_runner="${OPERATIONS_ROOT}/deploy/scripts/sepidar-opening-credential.mjs"
+    sepidar_original_id="$(node "${sepidar_credential_runner}" identify "${REPO_ROOT}")" || return 1
+    [ -n "${sepidar_original_id}" ] || return 0
+    if [ -n "${ADVISORY_PID}" ]; then
+      [ "${DEPLOYMENT_ID}" = "${sepidar_original_id}" ] && prove_first_role_advisory || return 1
+      node "${sepidar_credential_runner}" retire "${REPO_ROOT}"
+    else
+      (
+        DEPLOYMENT_ID="${sepidar_original_id}"
+        try_acquire_advisory || exit 1
+        trap 'kill "${ADVISORY_PID}" 2>/dev/null || true; wait "${ADVISORY_PID}" 2>/dev/null || true; release_advisory_database_session' EXIT
+        prove_first_role_advisory && node "${sepidar_credential_runner}" retire "${REPO_ROOT}"
+      )
+    fi
+  fi
+}
+
 control() {
-  case "${1:-}" in prepare|maintenance-on) preserved_clamav_guard identity || return 1;; maintenance-off) preserved_clamav_guard health || return 1;; esac
+  case "${1:-}" in prepare|prepare-first-database-role-cutover|maintenance-on) preserved_clamav_guard identity || return 1;; maintenance-off) preserved_clamav_guard health || return 1;; esac
   case "${1:-}" in
     # These responses contain the raw lease token. The controller keeps the
     # corresponding durable events in the host journal.
-    prepare|acquire|bootstrap-enable|bootstrap-adopt|local-transition|heartbeat|transition|finish)
+    prepare|prepare-first-database-role-cutover|acquire|bootstrap-enable|bootstrap-adopt|local-transition|heartbeat|transition|finish)
       run_backend node dist/scripts/deployment-control.js "$@" >/dev/null ;;
     *) run_backend node dist/scripts/deployment-control.js "$@" ;;
   esac
@@ -667,9 +1075,13 @@ require_bound_incident_target() {
 
 enter_maintenance() {
   verify_database_role_pin || return 1
-  if [ "${CAPTURE_ONLY}" -eq 1 ]; then
-    # Capture must restart the exact original Nginx container after the
-    # checkpoint. Its mounted marker check takes effect without recreation.
+  if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+    control maintenance-on || return 1
+    MAINTENANCE_ACTIVE=1
+  elif [ "${CAPTURE_ONLY}" -eq 1 ] || { [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ] &&
+    [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ]; }; then
+    # The predecessor continues routing both origins until its mounted marker
+    # is proven. Candidate routing may only start after the retirement archive.
     MAINTENANCE_ACTIVE=1
     control maintenance-on
   elif [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
@@ -679,6 +1091,14 @@ enter_maintenance() {
     control maintenance-on
     MAINTENANCE_ACTIVE=1
     compose up -d --no-deps --force-recreate nginx
+  elif [ -n "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256:-}" ]; then
+    [ "${DEPLOYMENT_MODE}" = release ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] \
+      && [ "${DEPLOYMENT_PHASE}" = MAINTENANCE_REQUESTED ] || return 1
+    verify_public_maintenance || return 1
+    node "${OPERATIONS_ROOT}/deploy/scripts/premutation-maintenance-handoff.mjs" \
+      "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256}" || return 1
+    MAINTENANCE_ACTIVE=1
+    control maintenance-on || return 1
   else
     compose up -d --no-deps --force-recreate nginx
     control maintenance-on
@@ -694,7 +1114,7 @@ phase() {
   if [ "${BOOTSTRAP}" -eq 1 ]; then
     control local-transition
   else
-    control transition
+    control transition || return 1
     control heartbeat
   fi
 }
@@ -720,9 +1140,308 @@ verify_public_maintenance() {
   domain="$(env_value DOMAIN)"
   inquiry_domain="$(env_value INQUIRY_DOMAIN)"
   for public_domain in "${domain}" "${inquiry_domain}"; do
-    status="$(curl -k -sS -o /dev/null -w '%{http_code}' "https://${public_domain}/" || true)"
+    if [ -n "${DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX:-}" ]; then
+      status="$(curl --disable --noproxy '*' --proto '=https' --connect-timeout 5 --max-time 12 -sS -o /dev/null -w '%{http_code}' -- "https://${public_domain}/" || true)"
+    else
+      status="$(curl -k -sS -o /dev/null -w '%{http_code}' "https://${public_domain}/" || true)"
+    fi
     [ "${status}" = "503" ] || { echo "Maintenance boundary was not proven for ${public_domain} (HTTP ${status})." >&2; return 1; }
   done
+}
+
+confirm_first_role_rollback_traffic() {
+  DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST="$(env_value DOMAIN)"
+  DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST="$(env_value INQUIRY_DOMAIN)"
+  export DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST
+  [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] || return 1
+  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
+  role_report_dir="${SESSION_HOST_PATH%/*}"
+  if [ ! -e "${role_report_dir}/first-role-cutover-open-intent.json" ]; then
+    if [ -f "${role_report_dir}/first-role-cutover-open-intent-${DEPLOYMENT_ID}.json" ]; then
+      control confirm-first-role-rollback
+      return $?
+    fi
+    verify_public_maintenance || return 1
+  fi
+  # A previously verified public readback may have reached the database terminal state before the owner died.
+  if [ -f "${role_report_dir}/first-role-rollback-public-${DEPLOYMENT_ID}.json" ] \
+    && control confirm-first-role-rollback; then return 0; fi
+  control reopen-first-role-rollback || return 1
+  node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-public-readback.mjs" \
+    "${REPO_ROOT}" "${role_report_dir}" "${DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST}" "${DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST}" || return 1
+  control confirm-first-role-rollback
+}
+
+start_first_role_runtime() (
+  DEPLOYMENT_RELEASE_ID="${role_original_release}" DEPLOYMENT_BROWSER_BUILD_ID="${role_original_browser}"
+  export DEPLOYMENT_RELEASE_ID DEPLOYMENT_BROWSER_BUILD_ID
+  verify_database_role_pin || return 1
+  compose up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout "$1" backend || return 1
+  compose start --wait --wait-timeout "$1" frontend inquiry || return 1
+  compose restart -t 30 nginx || return 1
+  role_nginx="$(compose ps -q nginx)" || return 1
+  role_deadline=$(( $(date +%s) + $1 ))
+  while [ "$(docker inspect --format '{{.State.Health.Status}}' "${role_nginx}")" != healthy ]; do
+    [ "$(date +%s)" -lt "${role_deadline}" ] || return 1
+    sleep 2
+  done
+  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)"
+)
+
+prove_first_role_advisory() {
+  [ -n "${ADVISORY_PID}" ] && kill -0 "${ADVISORY_PID}" 2>/dev/null || return 1
+  [ "$(compose exec -T postgres sh -c '
+    exec psql -XAtq -v ON_ERROR_STOP=1 -v "holder=$1" -U "$POSTGRES_USER" -d postgres
+  ' sh "${ADVISORY_APPLICATION_NAME}" <<'SQL'
+SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+  AND l.classid = 0 AND l.objid = 741936425 AND l.objsubid = 1
+  AND a.datname = 'postgres' AND a.application_name = :'holder';
+SQL
+  )" = 1 ]
+}
+
+verify_first_role_runtime() {
+  for role_service in backend frontend inquiry nginx postgres; do
+    [ "$(docker inspect --format '{{.Image}} {{.State.Health.Status}}' "$(compose ps -q "${role_service}")")" = "$(session_value "rollbackReleaseSet.${role_service}") healthy" ] || return 1
+  done
+  DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS="$(docker inspect "$(compose ps -q backend)" "$(compose ps -q frontend)" | node -e '
+    const [backend, frontend, ...extra]=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+    const [release,browser,commit]=process.argv.slice(1);
+    const networks=Object.values(backend?.NetworkSettings?.Networks||{});
+    if(extra.length || networks.length!==1 || !require("node:net").isIP(networks[0].IPAddress)
+      || !["DEPLOYMENT_RELEASE_ID="+release,"APP_COMMIT="+commit].every(entry=>backend.Config.Env.includes(entry))
+      || !frontend?.Config?.Env?.includes("SABALAN_BROWSER_BUILD_ID="+browser)
+      || frontend.Config.Labels?.["io.sabalan.browser.build-id"]!==browser)process.exit(1);
+    process.stdout.write(networks[0].IPAddress);
+  ' "${role_original_release}" "${role_original_browser}" "${APP_COMMIT}")" || return 1
+  export DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
+  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)"
+}
+
+confirm_first_role_forward_traffic() {
+  DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST="$(env_value DOMAIN)" || return 1
+  DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST="$(env_value INQUIRY_DOMAIN)" || return 1
+  export DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST
+  [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] || return 1
+  role_report_dir="${SESSION_HOST_PATH%/*}"
+  if ! prove_first_role_advisory || ! verify_first_role_runtime \
+    || ! node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-rollback-host.mjs" verify-restricted-environment \
+      "${REPO_ROOT}" "${role_report_dir}" "${ENV_FILE}"; then
+    hold_unconfirmed_first_role_traffic || return 1
+    return 1
+  fi
+  if [ -f "${role_report_dir}/first-role-forward-public-${DEPLOYMENT_ID}.json" ] \
+    && control confirm-first-role-forward; then return 0; fi
+  if [ -n "${mutation_started_at:-}" ] && ! remaining_mutation_seconds >/dev/null; then
+    hold_unconfirmed_first_role_traffic || return 1
+    return 1
+  fi
+  if ! control open-first-role-forward; then
+    control reclose-first-role-forward && verify_public_maintenance || true
+    return 1
+  fi
+  if ! node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-public-readback.mjs" \
+    "${REPO_ROOT}" "${role_report_dir}" "${DEPLOYMENT_FIRST_ROLE_PRIMARY_HOST}" "${DEPLOYMENT_FIRST_ROLE_INQUIRY_HOST}"; then
+    control reclose-first-role-forward && verify_public_maintenance || return 1
+    return 1
+  fi
+  if prove_first_role_advisory && verify_first_role_runtime && control confirm-first-role-forward; then return 0; fi
+  control reclose-first-role-forward && verify_public_maintenance || return 1
+  return 1
+}
+
+hold_unconfirmed_first_role_traffic() {
+  if [ -e "${SESSION_HOST_PATH%/*}/first-role-cutover-open-intent.json" ]; then
+    control reclose-first-role-forward && verify_public_maintenance || return 1
+  fi
+}
+
+complete_first_role_forward() {
+  phase MUTATION_STARTED || return 1
+  MUTATION_STARTED=1
+  mutation_started_at="$(date +%s)"
+  prove_first_role_advisory && verify_public_maintenance && control heartbeat || return 1
+  control stage-first-role-grants || return 1
+  remaining_mutation_seconds >/dev/null && prove_first_role_advisory && verify_public_maintenance || return 1
+  control activate-first-role-login || return 1
+  remaining_mutation_seconds >/dev/null && prove_first_role_advisory && verify_public_maintenance || return 1
+  role_postgres="$(docker inspect --format '{{.Id}}' "$(compose ps -q postgres)")" || return 1
+  [ "${role_postgres}" = "${role_original_postgres}" ] || return 1
+  node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-rollback-host.mjs" apply-environment \
+    "${REPO_ROOT}" "${SESSION_HOST_PATH%/*}" "${ENV_FILE}" "${role_postgres}" "${role_secret_dir}/runtime-credential" || return 1
+  FIRST_ROLE_RUNTIME_RESTRICTED=1
+  verify_database_role_pin && phase MIGRATIONS_APPLIED && phase RELEASE_STARTED || return 1
+  role_wait="$(remaining_mutation_seconds)" || return 1
+  [ "${role_wait}" -le 300 ] || role_wait=300
+  run_original_owned_with_heartbeat start_first_role_runtime "${role_wait}" || return 1
+  [ "$(docker inspect --format '{{.Id}}' "$(compose ps -q postgres)")" = "${role_original_postgres}" ] || return 1
+  verify_first_role_runtime && verify_public_maintenance || return 1
+  role_wait="$(remaining_mutation_seconds)" || return 1
+  DEPLOYMENT_GATE_MODE=RELEASE run_backend_timed_with_heartbeat "${role_wait}" node dist/scripts/deployment-gates.js || return 1
+  remaining_mutation_seconds >/dev/null && phase GATES_PASSED && verify_public_maintenance || return 1
+  confirm_first_role_forward_traffic
+}
+
+load_first_role_session() {
+  [ "$(session_value purpose)" = first-database-role-cutover ] && [ "$(session_value bootstrap)" = false ] || return 1
+  DEPLOYMENT_MODE=configuration
+  DEPLOYMENT_ID="$(session_value deploymentId)" || return 1
+  database_role_pin_path >/dev/null || return 1
+  DEPLOYMENT_RELEASE_ID="$(session_value releaseId)" || return 1
+  DEPLOYMENT_OWNER="$(session_value owner)" || return 1
+  DEPLOYMENT_TARGET_COMMIT="$(session_value targetCommit)" || return 1
+  APP_COMMIT="${DEPLOYMENT_TARGET_COMMIT}"
+  DEPLOYMENT_TARGET_BACKEND_IMAGE="$(session_value controlImage)" || return 1
+  DEPLOYMENT_LEASE_TOKEN="$(session_value leaseToken)" || return 1
+  role_original_release="$(session_value firstRoleRuntime.releaseId)" || return 1
+  role_original_browser="$(session_value firstRoleRuntime.browserBuildId)" || return 1
+  DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID="${role_original_release}"
+  DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID="${role_original_browser}"
+  for value in "${role_original_release}" "${role_original_browser}"; do
+    printf '%s\n' "${value}" | grep -Eq '^[A-Za-z0-9_-]{1,160}$' || return 1
+  done
+  DEPLOYMENT_PHASE="$(session_value phase)" || return 1
+  DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX="$(node --input-type=module -e '
+    import path from "node:path";
+    const [operations, root, sessionFile] = process.argv.slice(1);
+    const { assertFirstRoleHostLock, readFirstRolePrivateFile } = await import(path.join(operations, "deploy/scripts/first-role-cutover-host-environment.mjs"));
+    assertFirstRoleHostLock(root);
+    const session = JSON.parse(readFirstRolePrivateFile(sessionFile).bytes);
+    const binding = session.firstRoleCutover;
+    if (session.purpose !== "first-database-role-cutover" || !binding || Object.keys(binding).sort().join(",") !== "afterEnvironmentSha256,beforeEnvironmentSha256,beforeSha256,migrationSha256,stagedSha256"
+        || !Object.values(binding).every(hash => /^[a-f0-9]{64}$/.test(hash)) || !/^[a-f0-9]{64}$/.test(session.leaseToken)
+        || !/^sha256:[a-f0-9]{64}$/.test(session.controlImage) || !/^[a-f0-9]{40}$/.test(session.targetCommit)) process.exit(1);
+    process.stdout.write(Buffer.from(JSON.stringify(binding)).toString("hex"));
+  ' "${OPERATIONS_ROOT}" "${REPO_ROOT}" "${SESSION_HOST_PATH}")" || return 1
+  DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(session_value rollbackReleaseSet.backend)" || return 1
+  DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(session_value rollbackReleaseSet.frontend)" || return 1
+  load_previous_application_topology || return 1
+  DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(session_value rollbackReleaseSet.nginx)" || return 1
+  DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(session_value rollbackReleaseSet.postgres)" || return 1
+  export DEPLOYMENT_MODE DEPLOYMENT_ID DEPLOYMENT_RELEASE_ID DEPLOYMENT_OWNER DEPLOYMENT_TARGET_COMMIT APP_COMMIT
+  export DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID
+  export DEPLOYMENT_TARGET_BACKEND_IMAGE DEPLOYMENT_LEASE_TOKEN DEPLOYMENT_PHASE DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX
+  export DEPLOYMENT_PREVIOUS_BACKEND_IMAGE DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE
+  export DEPLOYMENT_PREVIOUS_NGINX_IMAGE DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE
+  for image in "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" "${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" \
+    "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" "${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}" "${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}"; do
+    printf '%s\n' "${image}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1
+    [ "$(docker image inspect --format '{{.Id}}' "${image}")" = "${image}" ] || return 1
+  done
+  DB_LEASE_ACQUIRED=1
+  switch_to_previous_images || return 1
+}
+
+resume_first_role_forward_publication() {
+  load_first_role_session || return 1
+  [ "${DEPLOYMENT_PHASE}" = GATES_PASSED ] || return 1
+  FIRST_ROLE_RUNTIME_RESTRICTED=1
+  if ! verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || ! try_acquire_advisory; then
+    hold_unconfirmed_first_role_traffic || return 1
+    return 1
+  fi
+  confirm_first_role_forward_traffic
+}
+
+recover_first_role_before_mutation() {
+  case "${DEPLOYMENT_PHASE}" in
+    LEASE_ACQUIRED|MAINTENANCE_REQUESTED|TRAFFIC_BLOCKED|SERVICES_DRAINED|LOCAL_CHECKPOINT_VERIFIED|REMOTE_CHECKPOINT_VERIFIED) ;;
+    *) return 1 ;;
+  esac
+  [ "${LEGACY_BACKEND_SIGNAL_PENDING}" -eq 0 ] || return 1
+  if [ -z "${ADVISORY_PID}" ]; then try_acquire_advisory || return 1; fi
+  prove_first_role_advisory && control heartbeat && control maintenance-on && verify_public_maintenance || return 1
+  FIRST_ROLE_RUNTIME_RESTRICTED=0
+  verify_database_role_pin && run_original_owned_with_heartbeat start_first_role_runtime 300 \
+    && verify_first_role_runtime || return 1
+  unset DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
+  DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend_timed_with_heartbeat 300 node dist/scripts/deployment-gates.js \
+    && verify_public_maintenance && prove_first_role_advisory && control reopen-first-role-before-mutation || return 1
+  for role_domain in "$(env_value DOMAIN)" "$(env_value INQUIRY_DOMAIN)"; do
+    if [ "$(curl --disable --noproxy '*' --proto '=https' --connect-timeout 5 --max-time 12 -sS -o /dev/null -w '%{http_code}' -- "https://${role_domain}/")" != 200 ]; then
+      control maintenance-on && verify_public_maintenance || return 1
+      return 1
+    fi
+  done
+  if DEPLOYMENT_PHASE=ABORTED control finish; then return 0; fi
+  control maintenance-on && verify_public_maintenance || return 1
+  return 1
+}
+
+resume_first_role_rollback() {
+  load_first_role_session || return 1
+  if [ -n "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" ]; then
+    [ "${DEPLOYMENT_PHASE}" = ROLLBACK_STARTED ] || return 1
+    printf '%s\n' "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || return 1
+    docker image inspect "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" | node -e '
+      const [original, repaired, ...rest]=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+      const [source,target,revision]=process.argv.slice(1);
+      const labels=repaired?.Config?.Labels||{};
+      const oldLayers=original?.RootFS?.Layers||[], newLayers=repaired?.RootFS?.Layers||[];
+      if(rest.length||original?.Id!==source||repaired?.Id!==target||oldLayers.length+1!==newLayers.length
+        ||!oldLayers.every((layer,index)=>layer===newLayers[index])
+        ||labels["io.sabalan.first-role.catalog-repair.base"]!==source
+        ||labels["io.sabalan.first-role.catalog-repair.revision"]!==revision)process.exit(1);
+    ' "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" "${FIRST_ROLE_CATALOG_REPAIR_IMAGE}" "$(git -C "${OPERATIONS_ROOT}" rev-parse HEAD)" || return 1
+    echo "Using the catalog formatting repair ${FIRST_ROLE_CATALOG_REPAIR_IMAGE} only for the owned ACL restoration."
+  fi
+  case "${DEPLOYMENT_PHASE}" in
+    MUTATION_STARTED|MIGRATIONS_APPLIED|RELEASE_STARTED|GATES_PASSED|ROLLBACK_STARTED) ;;
+    *) recover_first_role_before_mutation; return $? ;;
+  esac
+  FIRST_ROLE_RUNTIME_RESTRICTED=0
+  role_report_dir="${SESSION_HOST_PATH%/*}"
+  role_canonical_env="${ENV_FILE}"
+  role_host="${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-rollback-host.mjs"
+  ENV_FILE="$(node "${role_host}" original-environment "${REPO_ROOT}" "${role_report_dir}" "${role_canonical_env}")" || return 1
+  verify_database_role_pin || return 1
+  [ "$(image_of_service postgres)" = "${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}" ] || return 1
+  if [ -z "${ADVISORY_PID}" ]; then
+    try_acquire_advisory || return 1
+  else
+    prove_first_role_advisory || return 1
+  fi
+  if [ ! -e "${role_report_dir}/first-role-cutover-open-intent.json" ] \
+    && [ ! -e "${role_report_dir}/first-role-cutover-open-intent-${DEPLOYMENT_ID}.json" ]; then
+    verify_public_maintenance && control heartbeat || return 1
+    mutation_started_at="$(date +%s)"
+    drain_release_for_rollback || return 1
+    if [ "${DEPLOYMENT_PHASE}" != ROLLBACK_STARTED ]; then phase ROLLBACK_STARTED || return 1; fi
+    control restore-first-role-grants || return 1
+    node "${role_host}" restore-environment "${REPO_ROOT}" "${role_report_dir}" "${role_canonical_env}" \
+      "$(compose ps -q postgres)" || return 1
+    ENV_FILE="${role_canonical_env}"
+    verify_database_role_pin && control heartbeat || return 1
+    role_wait="$(remaining_mutation_seconds)" || return 1
+    [ "${role_wait}" -le 300 ] || role_wait=300
+    run_original_owned_with_heartbeat start_first_role_runtime "${role_wait}" || return 1
+    DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS="$(docker inspect "$(compose ps -q backend)" | node -e '
+      const rows=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+      const networks=Object.values(rows[0]?.NetworkSettings?.Networks||{});
+      if(rows.length!==1 || networks.length!==1 || !require("node:net").isIP(networks[0].IPAddress))process.exit(1);
+      process.stdout.write(networks[0].IPAddress);
+    ')" || return 1
+    export DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS
+    role_wait="$(remaining_mutation_seconds)" || return 1
+    DEPLOYMENT_GATE_MODE=ROLLBACK run_backend_timed_with_heartbeat "${role_wait}" node dist/scripts/deployment-gates.js || return 1
+    remaining_mutation_seconds >/dev/null || return 1
+  else
+    # Once publication intent exists this owner may only read back the restored release.
+    [ "${ENV_FILE}" = "${role_canonical_env}" ] && [ "${DEPLOYMENT_PHASE}" = ROLLBACK_STARTED ] || return 1
+  fi
+  for service in backend frontend inquiry nginx postgres; do
+    [ "$(image_of_service "${service}")" = "$(session_value "rollbackReleaseSet.${service}")" ] || return 1
+  done
+  docker inspect "$(compose ps -q backend)" "$(compose ps -q frontend)" | node -e '
+    const rows=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+    const [release,browser,commit]=process.argv.slice(1);
+    const env=rows[0]?.Config?.Env;
+    if(rows.length!==2 || !Array.isArray(env) || !["DEPLOYMENT_RELEASE_ID="+release,
+      "APP_COMMIT="+commit].every(entry=>env.includes(entry))
+      || !rows[1]?.Config?.Env?.includes("SABALAN_BROWSER_BUILD_ID="+browser))process.exit(1);
+  ' "${role_original_release}" "${role_original_browser}" "${APP_COMMIT}" || return 1
+  confirm_first_role_rollback_traffic
 }
 
 assert_native_runtime_closed() {
@@ -772,7 +1491,8 @@ drain_current_services() {
       "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json" "${SESSION_HOST_PATH}" || return 1
     assert_original_legacy_still_stopped || return 1
   fi
-  compose stop -t 300 frontend backend inquiry || return 1
+  drained_apps="$(application_services "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}")" || return 1
+  COMPOSE_PROFILES=legacy-inquiry compose stop -t 300 ${drained_apps} || return 1
   assert_native_runtime_closed || return 1
   if [ "${DB_LEASE_ACQUIRED}" -eq 1 ]; then assert_original_legacy_still_stopped || return 1; fi
   remaining_old_sessions="$(compose exec -T postgres sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT count(*) FROM pg_stat_activity WHERE client_addr = '${old_backend_ip}'::inet\"")"
@@ -788,7 +1508,8 @@ drain_release_for_rollback() {
     rollback_backend_ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${rollback_backend_container}")" || return 1
   fi
   NATIVE_RUNTIME_CLOSURE_REQUIRED=1
-  compose stop -t 300 frontend backend inquiry || return 1
+  rollback_apps="$(application_services "${DEPLOYMENT_APPLICATION_TOPOLOGY}")" || return 1
+  compose stop -t 300 ${rollback_apps} || return 1
   assert_native_runtime_closed || return 1
   if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
     rollback_clamav_container="$(compose ps -aq clamav)" || return 1
@@ -878,6 +1599,7 @@ switch_to_previous_images() {
   fi
   DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}"
   DEPLOYMENT_FRONTEND_IMAGE="${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}"
+  select_application_topology "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" || return 1
   DEPLOYMENT_INQUIRY_IMAGE="${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}"
   DEPLOYMENT_NGINX_IMAGE="${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}"
   DEPLOYMENT_POSTGRES_IMAGE="${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}"
@@ -1001,7 +1723,8 @@ bind_host_backup_retention_receipt() {
 
 capture_only_services() {
   ids=""
-  set -- backend frontend inquiry nginx postgres
+  retained_apps="$(application_services "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}")" || return 1
+  set -- ${retained_apps} nginx postgres
   if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; then set -- "$@" clamav; fi
   for service in "$@"; do
     id="$(compose ps -a -q "${service}")"; [ -n "${id}" ] || return 1
@@ -1025,6 +1748,7 @@ complete_capture_only() {
   verify_capture_only_configuration || return 1
   capture_remaining_seconds 900 >/dev/null || return 1
   DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js || return 1
+  verify_cheque_rollback_runtime || return 1
   capture_remaining_seconds 900 >/dev/null || return 1
   control maintenance-off || return 1
   MAINTENANCE_ACTIVE=0
@@ -1043,6 +1767,11 @@ recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
+  if [ "${SESSION_PREPARED}" -eq 1 ] && ! retire_sepidar_opening_credential; then
+    echo 'The original Sepidar controller login has not been proven retired. Protected recovery is retained.' >&2
+    cleanup_locks
+    exit "${exit_code}"
+  fi
 
   if [ "${SESSION_PREPARED}" -eq 0 ]; then
     if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
@@ -1051,6 +1780,42 @@ recover_failure() {
     fi
     cleanup_locks
     exit "${exit_code}"
+  fi
+
+  if [ "$(session_value purpose 2>/dev/null || true)" = first-database-role-cutover ]; then
+    if [ -e "${SESSION_HOST_PATH%/*}/first-role-cutover-open-intent.json" ] \
+      || [ -e "${SESSION_HOST_PATH%/*}/first-role-cutover-open-intent-${DEPLOYMENT_ID}.json" ]; then
+      if [ "${FIRST_ROLE_RUNTIME_RESTRICTED}" -eq 1 ]; then
+        control reclose-first-role-forward && verify_public_maintenance || true
+      fi
+      echo 'Public traffic may have opened. Preserve the first-role publication intent for its dedicated readback resume.' >&2
+    elif [ "${MUTATION_STARTED}" -eq 1 ] && [ "${LEGACY_BACKEND_SIGNAL_PENDING}" -eq 0 ] && resume_first_role_rollback; then
+      echo 'The first-role rollback restored and verified the previous release.' >&2
+    elif [ "$(session_value phase 2>/dev/null || true)" = PREFLIGHT ] && [ "${MAINTENANCE_ACTIVE}" -eq 0 ] \
+      && control cancel-preflight; then
+      echo 'The first-role preflight was cancelled before maintenance.' >&2
+    elif [ "${MUTATION_STARTED}" -eq 0 ] && resume_first_role_rollback; then
+      echo 'The unchanged runtime passed gates and the first-role operation was aborted before mutation.' >&2
+    else
+      echo 'The first-role cutover retains its checkpoint, ownership journal and public boundary for controlled recovery.' >&2
+    fi
+    cleanup_locks
+    exit "${exit_code}"
+  fi
+
+  # The DB transition commits before the host phase file and journal. Resolve
+  # that crash window before allowing a restore of pre-publication data.
+  if [ "${PUBLIC_TRAFFIC_OPEN}" -eq 0 ]; then
+    cheque_publication="$(customer_cheque_interrupted_publication)" || cheque_publication=UNPROVEN
+    case "${cheque_publication}" in
+      POSSIBLE) PUBLIC_TRAFFIC_OPEN=1 ;;
+      UNPUBLISHED) ;;
+      *)
+        control maintenance-on && verify_public_maintenance || true
+        echo 'Cheque publication could not be excluded. Retaining maintenance and the deployment journal for recovery.' >&2
+        cleanup_locks
+        exit "${exit_code}" ;;
+    esac
   fi
 
   if [ "${PUBLIC_TRAFFIC_OPEN}" -eq 1 ]; then
@@ -1163,6 +1928,7 @@ recover_failure() {
       && verify_capture_only_configuration \
       && { [ "${CAPTURE_ONLY}" -eq 0 ] || capture_remaining_seconds 900 >/dev/null; } \
       && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
+      && verify_cheque_rollback_runtime \
       && { [ "${CAPTURE_ONLY}" -eq 0 ] || capture_remaining_seconds 900 >/dev/null; }; then
       if ! control maintenance-off; then
         DEPLOYMENT_PHASE=RECOVERY_REQUIRED; DEPLOYMENT_RESULT=RECOVERY_REQUIRED
@@ -1207,8 +1973,8 @@ recover_failure() {
       if [ "${BOOTSTRAP}" -eq 1 ]; then control local-transition; else control transition; fi
     } \
     && verify_database_role_pin \
-    && run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-rollback.js \
-    && run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-finalize-recovery.js \
+    && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-rollback.js \
+    && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-finalize-recovery.js \
     && switch_to_previous_images; then
     restore_clamav_configuration || exit 1
     if start_release_services 300 \
@@ -1223,7 +1989,7 @@ recover_failure() {
           echo "Rollback succeeded, but durable financial-evidence referral failed; maintenance remains active." >&2
         fi
       fi
-      if [ "${referral_ready}" -eq 1 ] && control maintenance-off; then
+      if [ "${referral_ready}" -eq 1 ] && verify_cheque_rollback_runtime && control maintenance-off; then
         MAINTENANCE_ACTIVE=0
         finish_with_notification_result ROLLED_BACK || true
         cleanup_locks
@@ -1277,8 +2043,19 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
     "${REPO_ROOT}" "${ENV_FILE}")" || exit 1
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
+unset COMPOSE_PROFILES
+select_application_topology legacy-inquiry || exit 1
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   export COMPOSE_PROJECT_NAME=sabalanerp
+fi
+if [ "${FIRST_ROLE_FORWARD}" -eq 1 ] || [ "${FIRST_ROLE_FORWARD_RESUME}" -eq 1 ] || [ "${FIRST_ROLE_ROLLBACK_RESUME}" -eq 1 ]; then
+  [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ] \
+    && [ "${DEPLOYMENT_CLAMAV_OPERATION}" = repair ] && [ "${DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP:-false}" = false ] \
+    && [ -z "${ALLOCATION_EVIDENCE_DIR}${SEPIDAR_OPENING_EVIDENCE_DIR}${SEPIDAR_OPENING_AUTHORITY_DIR}${SEPIDAR_OPENING_APPROVER_SHA256}${SEPIDAR_OPENING_QUALIFICATION_SHA256}${DEPLOYMENT_BIOMETRIC_PROVISIONING_FILE:-}" ] || {
+      echo 'First-role cutover is a dedicated existing-release production operation.' >&2; exit 1;
+    }
+  export COMPOSE_PROJECT_NAME=sabalanerp
+  ENV_FILE="$(realpath -- "${ENV_FILE}")" || exit 1
 fi
 DEPLOYMENT_SECRET_DIR="$(env_value DEPLOYMENT_SECRET_DIR)"
 DEPLOYMENT_REMOTE_MOUNT_HOST="$(env_value DEPLOYMENT_REMOTE_MOUNT_HOST)"
@@ -1296,7 +2073,8 @@ public_key_path="${DEPLOYMENT_SECRET_DIR}/remote-recovery-public.pem"
   echo "Missing or invalid off-server recovery public key: ${public_key_path}" >&2
   exit 1
 }
-if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 0 ] && [ "$(env_value BACKEND_DATABASE_USER)" = sabalan_application_runtime ]; then
+protected_backend_role="$(protected_runtime_role)" || exit 1
+if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 0 ] && [ "${protected_backend_role}" = RESTRICTED ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" verify \
     "$(realpath -- "${ENV_FILE}")" "$(realpath -- "${DEPLOYMENT_SECRET_DIR}/system-recovery-owner-private.pem")"
 fi
@@ -1319,11 +2097,36 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
-
+if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && [ ! -f "${SESSION_HOST_PATH}" ]; then
+  echo 'The requested maintenance recovery session is unavailable.' >&2
+  exit 1
+fi
+retire_sepidar_opening_credential || exit 1
 if [ -e "${SYSTEM_RECOVERY_BACKUP_INTENT}" ] || [ -L "${SYSTEM_RECOVERY_BACKUP_INTENT}" ]; then
   echo 'An unresolved System Recovery backup owns the protected boundary. Preserve its intent and journal for controlled recovery.' >&2
   exit 1
 fi
+if [ "${FIRST_ROLE_ROLLBACK_RESUME}" -eq 1 ]; then
+  trap 'cleanup_locks' EXIT
+  [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${ALLOCATION_EVIDENCE_DIR}${SEPIDAR_OPENING_EVIDENCE_DIR}" ] \
+    && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ] || exit 1
+  if resume_first_role_rollback; then
+    echo 'The exact previous release was verified on both origins and the first-role rollback was finalized.'
+    exit 0
+  fi
+  echo 'First-role rollback was not finalized. The original ownership evidence is retained.' >&2
+  exit 1
+fi
+if [ "${FIRST_ROLE_FORWARD_RESUME}" -eq 1 ]; then
+  trap 'cleanup_locks' EXIT
+  if resume_first_role_forward_publication; then
+    echo 'The restricted database role was verified on both origins and first-role publication was finalized.'
+    exit 0
+  fi
+  echo 'First-role publication was not finalized. The original ownership evidence is retained.' >&2
+  exit 1
+fi
+node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-host-guard.mjs" "${SESSION_HOST_PATH}" || exit 1
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then
   # shellcheck source=deploy/scripts/system-recovery-backup-host.sh
   . "${SCRIPT_DIR}/system-recovery-backup-host.sh"
@@ -1332,7 +2135,9 @@ if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then
 fi
 
 if [ -f "${SESSION_HOST_PATH}" ]; then
-  maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}")" || exit 1
+  [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'An earlier protected operation owns the deployment session.' >&2; exit 1; }
+  maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}" \
+    "${MAINTENANCE_RECOVERY_ID}" "${MAINTENANCE_RECOVERY_PLAN_SHA256}")" || exit 1
   eval "${maintenance_resume}"
   preservation_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/preserved-clamav.mjs" resume "${SESSION_HOST_PATH}")" || exit 1
   eval "${preservation_resume}"
@@ -1357,7 +2162,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
   fi
   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(session_value rollbackReleaseSet.backend)"
   DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(session_value rollbackReleaseSet.frontend)"
-  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(session_value rollbackReleaseSet.inquiry)"
+  load_previous_application_topology || exit 1
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(session_value rollbackReleaseSet.nginx)"
   DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(session_value rollbackReleaseSet.postgres)"
   DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE="$(session_value rollbackReleaseSet.clamav || [ "$?" -eq 2 ])"
@@ -1419,7 +2224,8 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
         dispatch_volume_transition attest || { echo 'Interrupted dispatch transition remains in maintenance.' >&2; exit 1; }
       fi
       if start_release_services 300 \
-        && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js; then
+        && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
+        && verify_cheque_rollback_runtime; then
         control maintenance-off
         MAINTENANCE_ACTIVE=0
         if [ "${DEPLOYMENT_PHASE}" = "PREFLIGHT" ]; then control cancel-preflight; else DEPLOYMENT_PHASE=ABORTED control finish; fi
@@ -1455,6 +2261,9 @@ if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   # No selected runtime, source fetch, storage cleanup or build has begun.
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  qualified_application_topology="${DEPLOYMENT_APPLICATION_TOPOLOGY}"
+  # Resolve the currently running graph before using the candidate topology.
+  select_application_topology legacy-inquiry || exit 1
   preserved_clamav_guard health || exit 1
 fi
 
@@ -1479,19 +2288,63 @@ else
   git fetch --prune "${DEPLOY_REMOTE}"
   git checkout "${DEPLOY_BRANCH}"
   git pull --ff-only "${DEPLOY_REMOTE}" "${DEPLOY_BRANCH}"
-  git submodule update --init --recursive
+  if [ -n "$(git ls-tree HEAD -- apps/sabalan-inquiry)" ]; then git submodule update --init --recursive; fi
 fi
 fi
 fi
 
 DEPLOYMENT_TARGET_COMMIT="$(git rev-parse HEAD)"
+previous_backend_id="$(compose ps -q backend)" || exit 1
+[ -n "${previous_backend_id}" ] || exit 1
+DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY="$(observe_running_application_topology "${previous_backend_id}")" || exit 1
+
+running_inquiry="$(docker ps -q --filter label=com.docker.compose.project=sabalanerp --filter label=com.docker.compose.service=inquiry)" || exit 1
+DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE=""
+if [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  printf '%s\n' "${running_inquiry}" | grep -Eq '^[a-f0-9]{12,64}$' || exit 1
+  [ "$(docker inspect --format '{{.State.Health.Status}}' "${running_inquiry}")" = healthy ] || exit 1
+  DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(docker inspect --format '{{.Image}}' "${running_inquiry}")" || exit 1
+  printf '%s\n' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" | grep -Eq '^sha256:[a-f0-9]{64}$' || exit 1
+else
+  [ -z "${running_inquiry}" ] || { echo 'The ERP-only predecessor has an unexpected live Inquiry container.' >&2; exit 1; }
+fi
+
+if [ "${DEPLOYMENT_MODE}" = configuration ] || [ "${CAPTURE_ONLY}" -eq 1 ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}"
+else
+  target_gitlink="$(git ls-tree "${DEPLOYMENT_TARGET_COMMIT}" -- apps/sabalan-inquiry)" || exit 1
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=erp-only
+  [ -z "${target_gitlink}" ] || DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
+fi
+if [ "${PREBUILT_RELEASE}" -eq 1 ] && [ "${qualified_application_topology}" != "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ]; then
+  echo 'The qualified images do not match the selected source topology.' >&2
+  exit 1
+fi
+if [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  echo 'The retired application may only be restarted by the original rollback journal.' >&2
+  exit 1
+fi
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ] &&
+  { [ -n "${ALLOCATION_EVIDENCE_DIR}" ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ] || [ "${FIRST_ROLE_FORWARD}" -eq 1 ] || [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; }; then
+  echo 'The dedicated legacy activation path cannot change the Inquiry topology.' >&2
+  exit 1
+fi
+export DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY
+select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ] && [ "${DEPLOYMENT_MODE}" = release ] \
+  && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 0 ] \
+  && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ]; then
+  echo "ERP-only deployment requires the protected immutable image selection." >&2
+  exit 1
+fi
 
 if [ "${DEPLOYMENT_MODE}" = "release" ] && [ "${CAPTURE_ONLY}" -eq 0 ] && [ "${PREBUILT_RELEASE}" -eq 0 ] \
   && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ]; then
 backend_repository="$(env_value DEPLOYMENT_BACKEND_IMAGE_REPOSITORY)"
 frontend_repository="$(env_value DEPLOYMENT_FRONTEND_IMAGE_REPOSITORY)"
 inquiry_repository="$(env_value DEPLOYMENT_INQUIRY_IMAGE_REPOSITORY)"
-[ -n "${backend_repository}" ] && [ -n "${frontend_repository}" ] && [ -n "${inquiry_repository}" ] || {
+[ -n "${backend_repository}" ] && [ -n "${frontend_repository}" ] \
+  && { [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = erp-only ] || [ -n "${inquiry_repository}" ]; } || {
   echo "Immutable image repositories are mandatory." >&2
   exit 1
 }
@@ -1499,7 +2352,6 @@ fi
 
 DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(image_of_service backend)"
 DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(image_of_service frontend)"
-DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="$(image_of_service inquiry)"
 DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(image_of_service nginx)"
 DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(image_of_service postgres)"
 previous_backend_id="$(compose ps -q backend)"
@@ -1568,7 +2420,8 @@ database_role_pin="$(database_role_pin_path)" || exit 1
 protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
   "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)" || exit 1
 verify_allocation_promotion_allowed || exit 1
-if [ "${DEPLOYMENT_MODE}" = "configuration" ]; then
+verify_cheque_promotion_allowed || exit 1
+if [ "${DEPLOYMENT_MODE}" = "configuration" ] && [ "${FIRST_ROLE_FORWARD}" -eq 0 ]; then
   sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}"
 fi
 
@@ -1633,7 +2486,10 @@ if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
 elif [ "${PREBUILT_RELEASE}" -eq 0 ]; then
 backend_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}")"
 frontend_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}")"
-inquiry_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}")"
+inquiry_image_size=0
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  inquiry_image_size="$(docker image inspect --format '{{.Size}}' "${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}")" || exit 1
+fi
 docker_required_bytes=$((backend_image_size + frontend_image_size + inquiry_image_size + 1073741824))
 
 # A failed cleanup or capacity proof leaves the current release serving users.
@@ -1650,7 +2506,10 @@ docker_available_bytes=$((docker_available_kb * 1024))
 
 DEPLOYMENT_BACKEND_IMAGE="${backend_repository}:${DEPLOYMENT_TARGET_COMMIT}"
 DEPLOYMENT_FRONTEND_IMAGE="${frontend_repository}:${DEPLOYMENT_TARGET_COMMIT}"
-DEPLOYMENT_INQUIRY_IMAGE="${inquiry_repository}:${DEPLOYMENT_TARGET_COMMIT}"
+DEPLOYMENT_INQUIRY_IMAGE=""
+if [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
+  DEPLOYMENT_INQUIRY_IMAGE="${inquiry_repository}:${DEPLOYMENT_TARGET_COMMIT}"
+fi
 # Each built browser image owns its compiled Next/RSC/asset identity. It must
 # survive later environment changes and never use a cross-tab version cookie.
 DEPLOYMENT_BROWSER_BUILD_ID="erp_$(printf '%s' "${DEPLOYMENT_RELEASE_ID}" | tr '[:upper:]' '[:lower:]')"
@@ -1678,15 +2537,20 @@ echo "Building immutable release ${DEPLOYMENT_RELEASE_ID} before maintenance..."
 # Keep compiler heaps from competing with the live release on the production host.
 # Unknown builder cache can belong to other projects or pending candidates.
 # Only the owned storage preflight may retire artifacts; never globally prune.
-for release_service in backend frontend inquiry; do
+target_apps="$(application_services "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}")" || exit 1
+for release_service in ${target_apps}; do
   compose build "${release_service}"
 done
 DEPLOYMENT_BACKEND_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_BACKEND_IMAGE}")"
 DEPLOYMENT_FRONTEND_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_FRONTEND_IMAGE}")"
-DEPLOYMENT_INQUIRY_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_INQUIRY_IMAGE}")"
+if [ -n "${DEPLOYMENT_INQUIRY_IMAGE}" ]; then
+  DEPLOYMENT_INQUIRY_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_INQUIRY_IMAGE}")" || exit 1
+fi
 DEPLOYMENT_NGINX_IMAGE="$(docker image inspect --format '{{.Id}}' "${DEPLOYMENT_NGINX_IMAGE}")"
 export DEPLOYMENT_BACKEND_IMAGE DEPLOYMENT_FRONTEND_IMAGE DEPLOYMENT_INQUIRY_IMAGE DEPLOYMENT_NGINX_IMAGE
-for release_image in "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}" "${DEPLOYMENT_INQUIRY_IMAGE}"; do
+set -- "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}"
+[ -z "${DEPLOYMENT_INQUIRY_IMAGE}" ] || set -- "$@" "${DEPLOYMENT_INQUIRY_IMAGE}"
+for release_image do
   [ "$(docker image inspect --format '{{ index .Config.Labels "io.sabalan.performance.source-commit" }}' "${release_image}")" = "${PERFORMANCE_SOURCE_COMMIT}" ] || exit 1
   [ "$(docker image inspect --format '{{ index .Config.Labels "io.sabalan.performance.source-hash" }}' "${release_image}")" = "${PERFORMANCE_SOURCE_HASH}" ] || exit 1
 done
@@ -1698,6 +2562,9 @@ docker_available_bytes=$((docker_available_kb * 1024))
   echo "Post-build capacity needs ${docker_required_bytes} bytes but only ${docker_available_bytes} are safely available; current release remains active." >&2
   exit 1
 }
+# Recheck the checkpoint and restore reserve on both hosts with the images installed.
+sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" \
+  "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_FRONTEND_IMAGE}" "${DEPLOYMENT_INQUIRY_IMAGE}"
 DEPLOYMENT_TARGET_BACKEND_IMAGE="${DEPLOYMENT_BACKEND_IMAGE}"
 export DEPLOYMENT_TARGET_BACKEND_IMAGE
 PERFORMANCE_RELEASE_COMMIT="${DEPLOYMENT_TARGET_COMMIT}"
@@ -1717,6 +2584,8 @@ else
   # No fetch, tag, build or derived browser BUILD_ID can replace qualified bytes.
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
   DEPLOYMENT_NGINX_IMAGE="${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}"
   DEPLOYMENT_POSTGRES_IMAGE="${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}"
   DEPLOYMENT_CLAMAV_IMAGE="${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}"
@@ -1736,6 +2605,25 @@ elif [ "${CAPTURE_ONLY}" -eq 1 ]; then
   DEPLOYMENT_POSTGRES_IMAGE="${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE}"
   DEPLOYMENT_CLAMAV_IMAGE="${DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE}"
   export DEPLOYMENT_BACKEND_IMAGE DEPLOYMENT_FRONTEND_IMAGE DEPLOYMENT_INQUIRY_IMAGE DEPLOYMENT_NGINX_IMAGE DEPLOYMENT_POSTGRES_IMAGE DEPLOYMENT_CLAMAV_IMAGE
+elif [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+  [ "${LEGACY_RELEASE_GRAPH}" -eq 0 ] || { echo 'First-role cutover requires the existing scanner-free release.' >&2; exit 1; }
+  role_secret_dir="$(realpath -- "${DEPLOYMENT_SECRET_DIR}/first-database-role-cutover")" || exit 1
+  role_details="$(node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-forward-host.mjs" \
+    "${REPO_ROOT}" "${OPERATIONS_ROOT}" "${FIRST_ROLE_PLAN}" "${FIRST_ROLE_PLAN_SHA256}" "${ENV_FILE}" \
+    "${REPO_ROOT}/$(runtime_compose_file)" "${role_secret_dir}" "${database_role_pin%.sha256}-restricted.sha256" \
+    "$(compose ps -q backend)" "$(compose ps -q frontend)" "$(compose ps -q inquiry)" \
+    "$(compose ps -q nginx)" "$(compose ps -q postgres)")" || exit 1
+  read -r DEPLOYMENT_TARGET_BACKEND_IMAGE role_original_release role_original_browser DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX role_original_postgres <<EOF
+${role_details}
+EOF
+  DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID="${role_original_release}"
+  DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID="${role_original_browser}"
+  export DEPLOYMENT_TARGET_BACKEND_IMAGE DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX
+  export DEPLOYMENT_FIRST_ROLE_ROLLBACK_RELEASE_ID DEPLOYMENT_FIRST_ROLE_ROLLBACK_BROWSER_BUILD_ID
+  DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
+    DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE="${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" \
+    DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE="${DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE}" \
+    sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}"
 else
   [ -n "${DEPLOYMENT_BIOMETRIC_PROVISIONING_FILE:-}" ] && [ -f "${DEPLOYMENT_BIOMETRIC_PROVISIONING_FILE}" ] || {
     echo "Configuration release requires a private biometric workstation provisioning file." >&2
@@ -1770,13 +2658,15 @@ if [ "${CAPTURE_ONLY}" -eq 1 ]; then
 fi
 node "${OPERATIONS_ROOT}/deploy/scripts/backup-retention-host.mjs" --inspect "${ENV_FILE}"
 verify_database_role_pin || exit 1
-refresh_performance_database_identity
+[ "$(protected_runtime_role)" = "${protected_backend_role}" ] || exit 1
+if [ "${FIRST_ROLE_FORWARD}" -eq 0 ]; then refresh_performance_database_identity; fi
 
 if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}${SEPIDAR_OPENING_AUTHORITY_DIR}${SEPIDAR_OPENING_APPROVER_SHA256}${SEPIDAR_OPENING_QUALIFICATION_SHA256}" ]; then
   [ "${DEPLOYMENT_MODE}" = release ] && [ "${BOOTSTRAP}" -eq 0 ] && [ "${CAPTURE_ONLY}" -eq 0 ] \
     && [ "${DEPLOYMENT_CLAMAV_REPAIR}" = false ] && [ "${OFFLINE_CLAMAV_INCIDENT}" -eq 0 ] \
     && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ] && [ -z "${ALLOCATION_EVIDENCE_DIR}" ] \
-    && [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ] && [ -n "${SEPIDAR_OPENING_AUTHORITY_DIR}" ] \
+    && [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ] \
+    && { [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ] || [ -n "${SEPIDAR_OPENING_AUTHORITY_DIR}" ]; } \
     && [ "${SEPIDAR_OPENING_EVIDENCE_DIR}" != "${SEPIDAR_OPENING_AUTHORITY_DIR}" ] || {
       echo 'Sepidar opening requires its own ordinary protected release and private evidence and authority directories.' >&2
       exit 1
@@ -1784,6 +2674,10 @@ if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}${SEPIDAR_OPENING_AUTHORITY_DIR}${SEPIDA
   sepidar_opening_network="$(protected_compose_config | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" preflight \
     "${SEPIDAR_OPENING_EVIDENCE_DIR}" "${SEPIDAR_OPENING_AUTHORITY_DIR}" \
     "${SEPIDAR_OPENING_APPROVER_SHA256}" "${SEPIDAR_OPENING_QUALIFICATION_SHA256}" "${SEPIDAR_OPENING_SCOPE}")" || exit 1
+  if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    node "${OPERATIONS_ROOT}/deploy/scripts/sepidar-party-effective-date-release.mjs" preflight \
+      "$(realpath -- "${DEPLOYMENT_SECRET_DIR}")/sepidar-party-date-evidence" "${SEPIDAR_OPENING_EVIDENCE_DIR}" || exit 1
+  fi
 fi
 
 if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
@@ -1792,9 +2686,17 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   node "${ALLOCATION_RELEASE_SCRIPT}" publish-request "${ALLOCATION_EVIDENCE_DIR}" "${allocation_request}" || exit 1
 fi
 
+prepare_cheque_admission || exit 1
+
 node "${OPERATIONS_ROOT}/deploy/scripts/dispatch-volume-preflight.mjs" "${ENV_FILE}" "${COMPOSE_FILE}"
 run_backend node dist/scripts/validate-production-environment.js
-if [ "$(env_value BACKEND_DATABASE_USER)" = sabalan_application_runtime ]; then
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ] \
+  && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ] \
+  && [ "${DEPLOYMENT_CLAMAV_OPERATION}" != incident-recovery ] \
+  && [ "${DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP:-false}" != true ]; then
+  run_backend_timed 60 node dist/scripts/deployment-owned-migrations.js --verify-plan
+fi
+if [ "${protected_backend_role}" = RESTRICTED ]; then
   run_backend node -e 'const fs=require("node:fs"),expected=process.env.SYSTEM_RECOVERY_POSTGRES_IMAGE_ID;const actual=JSON.parse(fs.readFileSync("/opt/recovery-postgres-root/identity.json","utf8"));if(!/^sha256:[a-f0-9]{64}$/.test(expected||"")||actual.imageId!==expected)process.exit(1)'
 fi
 python3 "${OPERATIONS_ROOT}/deploy/scripts/legacy-backend-signal.py" --preflight \
@@ -1810,7 +2712,15 @@ fi
 if [ "${OFFLINE_CLAMAV_INCIDENT}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/scripts/clamav-release-readiness.mjs" offline-source-verify "${OFFLINE_CLAMAV_MANIFEST}" "${OFFLINE_CLAMAV_MANIFEST_SHA256}" "${REPO_ROOT}" "${OPERATIONS_ROOT}"
 fi
-if [ "${CAPTURE_ONLY}" -eq 1 ]; then
+if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+  run_backend_timed 60 node dist/scripts/deployment-owned-migrations.js --verify-current
+  run_backend_timed 60 node -e '
+    const expected = JSON.parse(Buffer.from(process.argv[1], "hex")).migrationSha256;
+    import("/app/operations/deploy/scripts/customer-allocation-release.mjs").then(({ migrationCatalogSha256 }) => {
+      if (migrationCatalogSha256("/app/prisma/migrations") !== expected) process.exitCode = 1;
+    }).catch(() => { process.exitCode = 1; });
+  ' "${DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX}"
+elif [ "${CAPTURE_ONLY}" -eq 1 ]; then
   # The already healthy original PostgreSQL is a capture prerequisite. Compose
   # up could apply this operation's environment and replace its configuration.
   verify_capture_only_configuration
@@ -1831,16 +2741,23 @@ fi
 if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
 fi
 if [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ]; then
   # Fsynced content identity survives interruption; journal/leases retain authority.
   maintenance_binding="$(verify_prebuilt_release bind)" || exit 1
   eval "${maintenance_binding}"
 fi
-control prepare
+if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+  control prepare-first-database-role-cutover
+else
+  DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION="${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" control prepare
+fi
 SESSION_PREPARED=1
 
 if ! try_acquire_advisory; then
+  [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'First-role cutover requires the PostgreSQL advisory lease before maintenance.' >&2; exit 1; }
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     echo 'ClamAV incident recovery requires the advisory lease before maintenance.' >&2; exit 1
   fi
@@ -1856,11 +2773,22 @@ run_backend node dist/scripts/deployment-notify.js retry-blocker || retry_code=$
 retry_code="${retry_code:-0}"
 [ "${retry_code}" -eq 0 ] || [ "${retry_code}" -eq 4 ] || exit "${retry_code}"
 
+if [ -n "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256:-}" ]; then
+  [ "${DEPLOYMENT_MODE}" = release ] && [ "${DRAINED_EARLY}" -eq 0 ] || exit 1
+  verify_public_maintenance || exit 1
+  node "${OPERATIONS_ROOT}/deploy/scripts/premutation-maintenance-handoff.mjs" \
+    "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256}" --reconcile-before-lease || exit 1
+fi
+
 set +e
 control acquire
 acquire_code=$?
 set -e
 if [ "${acquire_code}" -eq 4 ]; then
+  [ -z "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ] || {
+    echo 'The established schema for protected cheque admission could not be proven.' >&2; exit 1;
+  }
+  [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'First-role cutover requires an existing protected database lease.' >&2; exit 1; }
   [ "${CAPTURE_ONLY}" -eq 0 ] || { echo "Capture-only requires an existing canonical DB lease schema; no bootstrap mutation is permitted." >&2; exit 1; }
   [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ] || {
     echo 'Customer allocation rollback requires an existing canonical DB lease schema.' >&2; exit 1;
@@ -1922,7 +2850,8 @@ if [ "${CAPTURE_ONLY}" -eq 1 ]; then
 else
   LEGACY_BACKEND_SIGNAL_PENDING=1
   assert_original_legacy_still_stopped
-  run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js
+  DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" \
+    run_backend_timed_with_heartbeat "${checkpoint_timeout}" node dist/scripts/deployment-checkpoint.js
 fi
 assert_original_legacy_still_stopped
 LEGACY_BACKEND_SIGNAL_PENDING=0
@@ -1943,6 +2872,8 @@ fi
 if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
+  select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
 fi
 preserved_clamav_guard identity || exit 1
 LEGACY_BACKEND_SIGNAL_PENDING=1
@@ -1951,6 +2882,15 @@ LEGACY_BACKEND_SIGNAL_PENDING=0
 assert_qa_remote_checkpoint_mount
 verify_database_role_pin || exit 1
 verify_allocation_promotion_allowed || exit 1
+verify_cheque_promotion_allowed || exit 1
+if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+  complete_first_role_forward || exit 1
+  FINISHED=1
+  cleanup_locks
+  trap - EXIT INT TERM
+  echo 'The restricted database role was verified on both origins and first-role publication was finalized.'
+  exit 0
+fi
 if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
   # The original was stopped and freshly verified at capture. The target still
   # uses current time and DNS after the independently verified checkpoint.
@@ -2015,10 +2955,9 @@ else
   run_backend_timed "${remaining}" sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-owned-migrations.js
 fi
 phase MIGRATIONS_APPLIED
-# Inquiry's existing SQLite shape is adopted under the same checkpoint,
-# maintenance boundary, database lease and inherited single-control-owner lock.
-# Normal Inquiry restarts only verify; they never push schema or reset passwords.
-if [ "${DEPLOYMENT_MODE}" = "release" ]; then
+# Only a legacy target adopts SQLite while protected by this checkpoint.
+# The retirement checkpoint archives existing bytes before ERP mutation.
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
   remaining="$(remaining_mutation_seconds)" || exit 1
   run_backend_timed "${remaining}" sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-inquiry.js
 fi
@@ -2130,17 +3069,27 @@ if [ -n "${SEPIDAR_OPENING_EVIDENCE_DIR}" ]; then
   assert_original_legacy_still_stopped || exit 1
   assert_qa_remote_checkpoint_mount || exit 1
   control heartbeat || exit 1
-  sepidar_opening_request="$(run_original_owned_with_heartbeat run_sepidar_opening_controller request)" || exit 1
-  printf '%s\n' "${sepidar_opening_request}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" publish-request "${SEPIDAR_OPENING_EVIDENCE_DIR}" || exit 1
-  unset sepidar_opening_request
-  remaining="$(remaining_mutation_seconds)" || exit 1
-  wait_for_cutover_approval "${SEPIDAR_OPENING_EVIDENCE_DIR}/decision.json" "${remaining}" "independently signed Sepidar opening decision" || exit 1
-  remaining_mutation_seconds >/dev/null || exit 1
-  verify_public_maintenance || exit 1
-  assert_original_legacy_still_stopped || exit 1
-  assert_qa_remote_checkpoint_mount || exit 1
-  control heartbeat || exit 1
-  sepidar_opening_receipt="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
+  if [ "${SEPIDAR_OPENING_SCOPE}" = approved-57-customers ]; then
+    date_receipt="$(run_original_owned_with_heartbeat run_backend node \
+      /app/operations/deploy/scripts/sepidar-party-effective-date-release.mjs apply)" || exit 1
+    [ "${date_receipt}" = 6f239f8a48343eead8986a90b616cec093520d9bf43d7f7c125be7a4d1c46cb3 ] || exit 1
+    admission="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
+    sepidar_opening_receipt="$(printf '%s\n' "${admission}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" \
+      publish-accounting-admission "${SEPIDAR_OPENING_EVIDENCE_DIR}")" || exit 1
+    unset admission
+  else
+    sepidar_opening_request="$(run_original_owned_with_heartbeat run_sepidar_opening_controller request)" || exit 1
+    printf '%s\n' "${sepidar_opening_request}" | node "${SEPIDAR_OPENING_RELEASE_SCRIPT}" publish-request "${SEPIDAR_OPENING_EVIDENCE_DIR}" || exit 1
+    unset sepidar_opening_request
+    remaining="$(remaining_mutation_seconds)" || exit 1
+    wait_for_cutover_approval "${SEPIDAR_OPENING_EVIDENCE_DIR}/decision.json" "${remaining}" "independently signed Sepidar opening decision" || exit 1
+    remaining_mutation_seconds >/dev/null || exit 1
+    verify_public_maintenance || exit 1
+    assert_original_legacy_still_stopped || exit 1
+    assert_qa_remote_checkpoint_mount || exit 1
+    control heartbeat || exit 1
+    sepidar_opening_receipt="$(run_original_owned_with_heartbeat run_sepidar_opening_controller activate)" || exit 1
+  fi
   case "${sepidar_opening_receipt}" in
     ''|*[!a-f0-9]*) echo 'Sepidar opening enrollment receipt is invalid.' >&2; exit 1 ;;
   esac
@@ -2169,6 +3118,20 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/lib/customer-allocation-current-data.mjs" retain \
     "${ALLOCATION_EVIDENCE_DIR}" "${DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256}" "${allocation_reference}" || exit 1
 fi
+fi
+
+if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
+  remaining_mutation_seconds >/dev/null || exit 1
+  verify_public_maintenance || exit 1
+  assert_original_legacy_still_stopped || exit 1
+  assert_qa_remote_checkpoint_mount || exit 1
+  control heartbeat || exit 1
+  DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS="$(( (mutation_started_at + 900) * 1000 ))"
+  export DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS
+  run_original_owned_with_heartbeat run_backend sh scripts/with-backend-control-ownership.sh \
+    node dist/scripts/deployment-control.js admit-customer-cheques
+  unset DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS
+  remaining_mutation_seconds >/dev/null || exit 1
 fi
 
 phase RELEASE_STARTED
@@ -2211,7 +3174,16 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   [ "${checked_allocation_runtime_address}" = "${allocation_runtime_address}" ] || exit 1
 fi
 verify_database_role_pin || exit 1
+if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
+  cheque_backend_id="$(compose ps -q backend)" || exit 1
+  docker inspect --type container "${cheque_backend_id}" | node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" verify-started \
+    "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_RELEASE_ID}" || exit 1
+fi
 phase GATES_PASSED
+if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
+  verify_cheque_admission_readback || exit 1
+  remaining_mutation_seconds >/dev/null || exit 1
+fi
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" mark-open "${REPO_ROOT}"
 fi
@@ -2229,6 +3201,12 @@ if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
     "${allocation_reference}" "${CUSTOMER_ALLOCATION_CLOSE_MANIFEST_SHA256}" || \
     echo 'Closed allocation images remain protected pending reconciliation of their retention receipt.' >&2
 fi
+if [ "${DEPLOYMENT_MODE}" = release ] && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] \
+  && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
+  DEPLOYMENT_STORAGE_STAGE=retire sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" \
+    "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo "STORAGE_RETIREMENT_UNAVAILABLE" >&2
+fi
+DEPLOYMENT_STORAGE_STAGE=forecast sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo 'STORAGE_FORECAST_UNAVAILABLE' >&2
 cleanup_locks
 trap - EXIT INT TERM
 echo "Deployment ${DEPLOYMENT_ID} completed with verified local/remote checkpoints and all mandatory gates passed."

@@ -49,76 +49,27 @@ sabalanerp/
 │   │   ├── prisma/          # Database schema and migrations
 │   │   └── index.ts         # Server entry point
 │   └── package.json
-├── docker-compose.yml        # Docker services (PostgreSQL, Redis)
+├── docker-compose.local.yml  # Local Docker Compose project
 └── package.json             # Root package.json with scripts
 ```
 
 ## Getting Started
 
-### Prerequisites
-
-- Node.js 18+ 
-- Docker and Docker Compose
-- npm or yarn
-
 ### Installation
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd sabalanerp
-   ```
-
-2. **Install dependencies**
-   ```bash
-   npm run install:all
-   ```
-
-3. **Set up environment variables**
-   ```bash
-   cp backend/.env.example backend/.env
-   ```
-   Edit `backend/.env` with your configuration:
-   ```env
-   DATABASE_URL="postgresql://postgres:postgres@localhost:5432/sabalanerp?schema=public"
-   PORT=5000
-   NODE_ENV="development"
-   FRONTEND_URL="http://localhost:3000"
-   ```
-
-4. **Start Docker services**
-   ```bash
-   npm run docker:up
-   ```
-
-5. **Set up the database**
-   ```bash
-   npm run db:migrate
-   npm run db:generate
-   ```
-
-6. **Start the development servers**
-   ```bash
-   npm run dev
-   ```
-
-This will start:
-- Frontend: http://localhost:3000
-- Backend API: http://localhost:5000
-- PostgreSQL: localhost:5432
-- Redis: localhost:6379
-
-### Full local Docker stack
-
-To build and run the frontend, backend, inquiry app, PostgreSQL, and Redis entirely
-in Docker:
+Install Node.js 20.19+ with npm and Docker with the Compose plugin. From the
+repository root, check the project and run setup:
 
 ```bash
-npm run docker:local:up
+npm run docker:local:ps
+npm run setup
 ```
 
-The frontend is available at `http://localhost:3000`, the inquiry app at
-`http://localhost:3001`, and the backend health check at
+Setup runs `npm run docker:local:up`, which builds the applications, starts the
+`sabalanerp-local` project, and waits for service health. The backend applies
+pending migrations during startup.
+
+The frontend is available at `http://localhost:3000` and the backend health check at
 `http://localhost:5000/api/health`. PostgreSQL and Redis are available to host tools
 on ports `55432` and `56379`, respectively. Persistent database and upload volumes
 are preserved when stopping the stack with `npm run docker:local:down`.
@@ -134,9 +85,7 @@ verification.
 Use `npm run docker:local:down -- --backend-only` to verify the backend shutdown
 while leaving the other services running.
 
-If Windows reserves either default web port, set `LOCAL_FRONTEND_HOST_PORT` and
-`LOCAL_INQUIRY_HOST_PORT` in the ignored root `.env` file. The containers continue
-to use ports 3000 and 3001 internally.
+If Windows reserves port 3000, set `LOCAL_FRONTEND_HOST_PORT` in the ignored root `.env` file.
 
 Use `npm run docker:local:logs` to follow logs and `npm run docker:local:ps` to check
 container health.
@@ -150,8 +99,8 @@ npm run docker:dev
 ```
 
 Keep this command running while editing. Docker Compose Watch synchronizes the main
-frontend, inquiry app, and backend source changes into their containers. Next.js Fast
-Refresh updates both UIs, while `tsx watch` restarts the API. The startup command also
+frontend and backend source changes into their containers. Next.js Fast
+Refresh updates the UI, while `tsx watch` restarts the API. The startup command also
 performs an initial source synchronization after building, so files changed while an
 image builds cannot be stale. Dependency manifest changes rebuild only the affected
 service.
@@ -161,24 +110,22 @@ watch-mode backend runs through `tsx watch`, so this command uses Compose's
 ordinary shutdown. The native shutdown receipt check belongs to the full local
 stack and its `docker:local:down` command.
 
-Before committing or pushing,
-run `npm run docker:verify`; it builds the production-like images, applies migrations,
-waits for healthy containers, and smoke-tests the backend, both UIs, and API proxy.
+Run `npm run docker:verify` only on explicit request. It builds the production-like images, applies migrations,
+waits for healthy containers, and smoke-tests the backend, frontend and API proxy.
 
 ## Available Scripts
 
 ### Root Level
-- `npm run dev` - Start both frontend and backend in development mode
+- `npm run docker:dev` - Start the local project with source watching
 - `npm run build` - Build both frontend and backend for production
-- `npm run start` - Start both frontend and backend in production mode
 - `npm run install:all` - Install dependencies for all packages
-- `npm run docker:up` - Start Docker services
-- `npm run docker:down` - Stop Docker services
+- `npm run docker:local:up` - Build and start the local project
+- `npm run docker:local:down` - Verify backend shutdown and stop the local project
 
-### Database
-- `npm run db:migrate` - Run database migrations
-- `npm run db:generate` - Generate Prisma client
-- `npm run db:studio` - Open Prisma Studio
+### Hiring browser tests
+
+Run `npm run test:hr-hiring:e2e` only on explicit request, with the local project running. See the
+[hiring test guide](tests/hr-hiring/README.md) for host dependency setup.
 
 ## API Endpoints
 
@@ -237,32 +184,11 @@ waits for healthy containers, and smoke-tests the backend, both UIs, and API pro
 
 ## Production Deployment
 
-1. Build the application: `npm run build`
-2. Set production environment variables
-3. Start the application: `npm run start`
-
-### Docker Production (VPS)
-
-Use the production stack in `docker-compose.prod.yml` with nginx reverse proxy and Let's Encrypt:
-
-1. Copy `deploy/.env.prod.template` to `deploy/.env.prod` and fill all values.
-2. Deploy:
-   ```bash
-   sh deploy/scripts/deploy.sh deploy/.env.prod
-   ```
-3. Issue TLS certificate:
-   ```bash
-   sh deploy/scripts/issue-cert.sh <domain> <email>
-   ```
-4. Full runbook: `deploy/README.md`
+Use the [developer handoff](docs/operations/developer-release-handoff.md) and [protected update procedure](docs/operations/protected-maintenance-next-update.md). Build the exact ERP candidate externally. Initial host provisioning and predecessor recovery are separate operations.
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
+Follow the [direct development workflow](docs/development/workflow.md) for branch synchronization, local hook setup and scoped static checks. Product QA is available on request.
 
 ## License
 

@@ -89,7 +89,7 @@ for(const scenario of ['qualification','remote-tamper','post-mutation','rollback
   const shims={sh:`case "$1" in */deploy/scripts/storage-preflight.sh) printf '%s\\n' '{"kind":"storage-preflight","args":[]}' >> '${root}/commands.jsonl'; [ "$TEST_RELEASE_FAILURE" != storage-preflight ] || exit 47; exit 0;; *) exec /bin/sh "$@";; esac`,flock:'exit 0',curl:'printf 503',df:"printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 900000000 1 899999999 1%% /\\n'",sleep:'exec /bin/sleep 0.02',timeout:'shift; exec "$@"'};
   for(const [name,body]of Object.entries(shims))fs.writeFileSync(path.join(root,'bin',name),'#!/bin/sh\n'+body+'\n',{mode:0o755});
   const result=spawnSync('/bin/sh',[path.join(repository,'deploy/scripts/deploy.sh'),environment],{cwd:root,encoding:'utf8',timeout:110000,env:{...process.env,PATH:path.join(root,'bin')+':'+process.env.PATH,TEST_RELEASE_ROOT:root,TEST_SOURCE_ROOT:repository,TEST_RELEASE_FAILURE:failure,TEST_TYPESCRIPT_JS:typescript,DEPLOYMENT_REPO_ROOT:root,DEPLOYMENT_MODE:'release',DEPLOYMENT_CLAMAV_OPERATION:resumed?'repair':incident?'incident-recovery':'repair',DEPLOYMENT_CLAMAV_INCIDENT_SNAPSHOT_FILE:incident?path.join(root,'incident.json'):'',DEPLOYMENT_CLAMAV_TARGET_IMAGE:resumed?'':targetImage,DEPLOYMENT_CLAMAV_BASE_COMMIT:'a'.repeat(40),DEPLOYMENT_CLAMAV_ROLLBACK_PROOF_FILE:incident?'':path.join(root,'proof.json'),DEPLOYMENT_CLAMAV_READY_FILE:path.join(root,'candidate/target.json')}});
-  const expected=resumed?1:{qualification:41,'remote-tamper':43,'post-mutation':44,'rollback-qualifier':44,'after-open':46,success:0,'storage-preflight':47,'legacy-signal':48,'runtime-not-closed':1,'stale-target':90,'updater-refusal':90,'install-interrupted':90,'lease-expired':90,'cutover-required':1,'ledger-checksum':1,'ledger-pending':1,'before-maintenance':22,'acquire-failure':23,'after-acquire':24,'marker-interrupted':25,'target-coordinate-capture':90}[failure];
+  const expected=resumed?1:{qualification:41,'remote-tamper':43,'post-mutation':44,'rollback-qualifier':44,'after-open':46,success:0,'storage-preflight':47,'legacy-signal':48,'runtime-not-closed':1,'stale-target':90,'updater-refusal':90,'install-interrupted':90,'lease-expired':90,'cutover-required':1,'ledger-checksum':1,'ledger-pending':1,'before-maintenance':22,'acquire-failure':23,'after-acquire':1,'marker-interrupted':25,'target-coordinate-capture':90}[failure];
   assert.equal(result.status,expected,`${result.stdout}\n${result.stderr}`);
   const commands=fs.readFileSync(path.join(root,'commands.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   const includes=text=>commands.filter(c=>c.args.includes(text));
@@ -112,7 +112,7 @@ for(const scenario of ['qualification','remote-tamper','post-mutation','rollback
      assert.equal(includes('DEPLOYMENT_PHASE='+phase).length,0,'failed checkpoint cannot record '+phase);
     }
     assert.equal(includes('dist/scripts/deployment-owned-migrations.js')
-     .filter(command=>!command.args.includes('--verify-current')).length,0,'failed checkpoint cannot apply owned migrations');
+     .filter(command=>!command.args.includes('--verify-current')&&!command.args.includes('--verify-plan')).length,0,'failed checkpoint cannot apply owned migrations');
    }
    else assert.ok(hostStage('AFTER_CHECKPOINT')>checkpoint,'retention after capture must follow verified checkpoint');
   }
@@ -136,6 +136,11 @@ for(const scenario of ['qualification','remote-tamper','post-mutation','rollback
    assert.equal(checkpoint,-1);
   }
   if(failure==='ledger-checksum'||failure==='ledger-pending')assert.match(result.stderr,/PROTECTED_MIGRATION_(HISTORY_REQUIRES_INSPECTION|CURRENT_LEDGER_INCOMPLETE)/);
+  if(failure==='after-acquire'){
+   assert.equal(controls('acquire').length,1);
+   assert.equal(controls('transition').filter(command=>command.args.includes('DEPLOYMENT_PHASE=MAINTENANCE_REQUESTED')).length,1);
+   assert.equal(controls('finish').length,1);
+  }
   const beforeBoundary=['cutover-required','ledger-checksum','ledger-pending','before-maintenance','acquire-failure','after-acquire','storage-preflight','legacy-signal','resume-PREFLIGHT','resume-LEASE_ACQUIRED','resume-MAINTENANCE_REQUESTED-before'].includes(failure);
   if(['qualification','stale-target','updater-refusal'].includes(failure)||beforeBoundary)assert.equal(controls('maintenance-on').length,0);
   else if(failure==='remote-tamper'||failure==='rollback-qualifier'||failure==='after-open'||failure==='runtime-not-closed'||(incident&&(['remote-tamper','post-mutation','install-interrupted','lease-expired','marker-interrupted','after-acquire','target-coordinate-capture'].includes(failure)||resumed))){

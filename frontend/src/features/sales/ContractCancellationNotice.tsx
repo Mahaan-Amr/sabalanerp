@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { ErpButton, ErpDisclosure, ErpField, ErpFieldView, ErpInlineState, ErpSelect, ErpSection } from '@/components/erp';
+import { ErpButton, ErpDisclosure, ErpField, ErpFieldView, ErpInlineState, ErpAdaptiveSelect, ErpSection } from '@/components/erp';
 import { salesAPI } from '@/lib/api';
 import { assertSuccessfulSalesResponse, getSalesOperationalErrorMessage } from './salesOperationalError';
 
@@ -58,10 +58,10 @@ export function ContractCancellationNotice({ contractId }: { contractId: string 
     {notice.lastError && <ErpInlineState kind="stale" title={notice.lastError} />}
     {notice.canRetry && <>
       {notice.canChoosePhone ? <ErpField label="شماره گیرنده">
-        <ErpSelect value={phone} disabled={pending} onChange={event => setPhone(event.target.value)}>
+        <ErpAdaptiveSelect label="شماره گیرنده" value={phone} disabled={pending} onValueChange={setPhone}>
           <option value="">انتخاب شماره</option>
           {notice.availablePhoneNumbers.map(number => <option key={number} value={number}>{number}</option>)}
-        </ErpSelect>
+        </ErpAdaptiveSelect>
       </ErpField> : <ErpFieldView label="شماره گیرنده" value={phone || 'موبایل فعال ثبت نشده است'} />}
       {notice.status === 'UNKNOWN' && <ErpInlineState kind="stale" title="ممکن است پیامک قبلی ارسال شده باشد؛ پیش از تلاش مجدد، وضعیت آن را بررسی کنید." />}
       <div className="flex flex-wrap gap-2">

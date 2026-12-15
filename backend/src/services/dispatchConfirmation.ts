@@ -1,3 +1,6 @@
+import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispatchDuty, readSellerDispatchLoading } from './sellerDispatchWork';
+import { assertDispatchCommercialPricingCurrent } from './dispatchCommercialPricing';
+import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
 import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
 import { requirePickupVerification } from './dispatchPickupVerification';
@@ -276,7 +279,7 @@ export class DispatchConfirmationService {
     } } } });
   }
 
-  private async createOtp(session: { id: string; driverSource: GuardDriverSource; driverId: string; waybill: { number: unknown } }) {
+  private async createOtp(session: { id: string; driverSource: GuardDriverSource; driverId: string; waybill: { number: unknown } }, startOnly = false, sellerActorId?: string) {
     const sessionId = session.id;
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     const id = randomUUID();
@@ -285,14 +288,26 @@ export class DispatchConfirmationService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`DISPATCH_CONFIRMATION:${sessionId}`}))`;
       const at = this.now();
       const active = await tx.dispatchConfirmationSession.findUnique({
-        where: { id: sessionId }, select: { status: true, expiresAt: true, method: true },
+        where: { id: sessionId }, select: { status: true, expiresAt: true, method: true, continuityRevision: true },
       });
       if (active?.status !== 'ACTIVE' || active.expiresAt <= at || active.method !== `${session.driverSource}_FALLBACK`)
         throw new DispatchConfirmationConflictError('The confirmation session is not active.');
+      if (sellerActorId) {
+        const waybill = await tx.accountingDispatchWaybill.findFirst({ where: { candidate: { allocationRevision: { loading: { status: 'FINALIZED' } } }, confirmationSessions: { some: { id: sessionId } } },
+          select: { candidate: { select: { allocationRevision: { select: { loadingId: true } } } } } });
+        if (!waybill || !await authorizeSellerDispatch(tx, sellerActorId, waybill.candidate.allocationRevision.loadingId, { lock: true }))
+          throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
+      }
+      if (active.continuityRevision !== null) {
+        const mode = await readAccountingDispatchContinuity(tx);
+        if (!mode.activatedAt || mode.revision !== active.continuityRevision)
+          throw new DispatchConfirmationConflictError('وضعیت حالت نبود حسابدار تغییر کرده است. نوبت تازه آغاز کنید.');
+      }
       const subject = await this.sessionSubject(session, tx);
       const enrollment = await tx.driverBiometricEnrollment.findFirstOrThrow({ where: { ...subject.where, status: 'ACTIVE' },
         select: { confirmationPhone: true } });
-      const current = await tx.dispatchOtpChallenge.findFirst({ where: { sessionId, invalidatedAt: null }, orderBy: { createdAt: 'desc' }, select: { resendAfter: true } });
+      const current = await tx.dispatchOtpChallenge.findFirst({ where: { sessionId, invalidatedAt: null }, orderBy: { createdAt: 'desc' }, select: { resendAfter: true, expiresAt: true } });
+      if (current && startOnly) return { phone: null, expiresAt: current.expiresAt, resendAfter: current.resendAfter };
       if (current && current.resendAfter > at) throw new DispatchConfirmationConflictError('OTP resend is not available yet.');
       const expiresAt = new Date(Math.min(addMinutes(at, 10).getTime(), active.expiresAt.getTime()));
       const resendAfter = addMinutes(at, 1);
@@ -300,11 +315,17 @@ export class DispatchConfirmationService {
       await tx.dispatchOtpChallenge.create({ data: { id, sessionId, digest: this.otpDigest(id, code), expiresAt, resendAfter }, select: { id: true } });
       return { phone: enrollment.confirmationPhone, expiresAt, resendAfter };
     });
-    await this.dependencies.sendOtp({ phone, code, dispatchNumber: String(session.waybill.number), sessionId, expiresAt });
+    if (phone) {
+      try { await this.dependencies.sendOtp({ phone, code, dispatchNumber: String(session.waybill.number), sessionId, expiresAt }); }
+      catch (error) {
+        await this.prisma.dispatchOtpChallenge.updateMany({ where: { id, verifiedAt: null, invalidatedAt: null }, data: { invalidatedAt: this.now() } });
+        throw error;
+      }
+    }
     return { expiresAt, resendAfter };
   }
 
-  async startSession(input: { waybillId: string; actorId: string; workstationId: string }) {
+  async startSession(input: { waybillId: string; actorId: string; workstationId: string; sellerDelegation?: boolean }) {
     const accountingActorId = required(input.actorId, 'actorId');
     const workstationId = required(input.workstationId, 'workstationId');
     const at = this.now();
@@ -329,10 +350,17 @@ export class DispatchConfirmationService {
         await appendAudit(tx, { aggregateType: 'DISPATCH_EXIT_AUTHORIZATION', aggregateId: stale.id, eventType: 'EXPIRED', payload: {}, actorId: input.actorId, at });
       }
     });
-    const method = personalPickup ? 'PERSONAL_PICKUP_ACCOUNTING' : customerPickup ? 'CUSTOMER_PICKUP_OTP' : turn.driverSource === 'INTERNAL' ? 'INTERNAL_BIOMETRIC' : 'EXTERNAL_BIOMETRIC';
-    return this.prisma.$transaction(async (tx) => {
+    const started = await this.prisma.$transaction(async (tx) => {
       await assertCanonicalDispatchCommandAllowed(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ACCOUNTING_DISPATCH_WAYBILL:${waybill.id}`}))`;
+      const loadingId = waybill.candidate.allocationRevision.loadingId;
+      if (!input.sellerDelegation && await hasOpenSellerDispatchDuty(tx, loadingId))
+        throw new DispatchConfirmationConflictError('ابتدا بارگیری را از صف فروشنده به حسابداری برگردانید.');
+      if (input.sellerDelegation) {
+        if (!await authorizeSellerDispatch(tx, input.actorId, loadingId, { lock: true }))
+          throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
+        await assertLoadingSalesInvoice(tx, loadingId);
+      }
       const currentWaybill = await tx.accountingDispatchWaybill.findUnique({
         where: { id: waybill.id }, select: { status: true, integrityHash: true },
       });
@@ -353,34 +381,51 @@ export class DispatchConfirmationService {
           authorization: { id: authorization.id },
         };
       }
+      const continuity = await readAccountingDispatchContinuity(tx);
+      const directOtp = Boolean(continuity.activatedAt) && !customerPickup && !personalPickup;
+      const continuityRevision = directOtp ? continuity.revision : null;
+      const method = personalPickup ? 'PERSONAL_PICKUP_ACCOUNTING' : customerPickup ? 'CUSTOMER_PICKUP_OTP'
+        : `${turn.driverSource}_${directOtp ? 'FALLBACK' : 'BIOMETRIC'}`;
       if (!customerPickup && !personalPickup) {
         const subject = await this.sessionSubject({ driverSource: turn.driverSource, driverId }, tx);
         const enrollment = await tx.driverBiometricEnrollment.findFirst({ where: { ...subject.where, status: 'ACTIVE' } });
         if (!enrollment) throw new DispatchConfirmationConflictError('راننده ثبت بیومتریک فعال ندارد. ابتدا پرونده راننده را تکمیل کنید.');
       }
-      const active = await tx.dispatchConfirmationSession.findFirst({ where: { waybillId: waybill.id, status: 'ACTIVE' } });
+      let active = await tx.dispatchConfirmationSession.findFirst({ where: { waybillId: waybill.id, status: 'ACTIVE' } });
+      if (active && active.continuityRevision !== continuityRevision) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`DISPATCH_CONFIRMATION:${active.id}`}))`;
+        await tx.dispatchConfirmationSession.update({ where: { id: active.id }, data: { status: 'CANCELLED', cancelledAt: at } });
+        await tx.dispatchOtpChallenge.updateMany({ where: { sessionId: active.id, invalidatedAt: null }, data: { invalidatedAt: at } });
+        await appendAudit(tx, { aggregateType: 'DISPATCH_CONFIRMATION_SESSION', aggregateId: active.id,
+          eventType: 'ACCOUNTING_CONTINUITY_CHANGED', payload: { nextRevision: continuity.revision }, actorId: input.actorId, at });
+        active = null;
+      }
       if (active) {
         if (active.accountingActorId !== accountingActorId || active.workstationId !== workstationId ||
           active.waybillIntegrityHash !== waybill.integrityHash) {
           throw new DispatchConfirmationConflictError('برای این بارنامه نوبت فعال دیگری وجود دارد. از همان حساب کاربری و ایستگاه شروع‌کننده ادامه دهید یا تا پایان مهلت نوبت صبر کنید.');
         }
         if (personalPickup) {
-          const authorization = await this.createAuthorizationLocked(tx, active.id, accountingActorId, at);
+          const authorization = await this.createAuthorizationLocked(tx, active.id, accountingActorId, at, input.sellerDelegation);
           return { ...active, status: 'CONFIRMED', authorization: { id: authorization.id } };
         }
         return active;
       }
       const created = await tx.dispatchConfirmationSession.create({ data: { waybillId: waybill.id, method, driverSource: turn.driverSource,
-        driverId, accountingActorId, waybillIntegrityHash: waybill.integrityHash,
+        driverId, accountingActorId, waybillIntegrityHash: waybill.integrityHash, continuityRevision,
         workstationId, expiresAt: addMinutes(at, this.dependencies.sessionMinutes || 10) } });
       await appendAudit(tx, { aggregateType: 'DISPATCH_CONFIRMATION_SESSION', aggregateId: created.id,
-        eventType: 'SESSION_STARTED', payload: { waybillId: waybill.id, method, waybillIntegrityHash: waybill.integrityHash }, actorId: input.actorId, at });
+        eventType: 'SESSION_STARTED', payload: { waybillId: waybill.id, method, waybillIntegrityHash: waybill.integrityHash, continuityRevision }, actorId: input.actorId, at });
       if (customerPickup || personalPickup) {
-        const authorization = await this.createAuthorizationLocked(tx, created.id, accountingActorId, at);
+        const authorization = await this.createAuthorizationLocked(tx, created.id, accountingActorId, at, input.sellerDelegation);
         return { ...created, status: 'CONFIRMED', authorization: { id: authorization.id } };
       }
       return created;
     }, personalPickup ? { timeout: 30_000 } : undefined);
+    if (started.status === 'ACTIVE' && 'continuityRevision' in started && started.continuityRevision !== null) {
+      await this.createOtp({ id: started.id, driverSource: started.driverSource, driverId, waybill }, true, input.sellerDelegation ? input.actorId : undefined);
+    }
+    return started;
   }
 
   private async activeSession(sessionId: string, actorId?: string) {
@@ -402,24 +447,41 @@ export class DispatchConfirmationService {
     return session;
   }
 
-  private async createAuthorizationLocked(tx: Tx, sessionId: string, actorId: string, at: Date) {
+  private async createAuthorizationLocked(tx: Tx, sessionId: string, actorId: string, at: Date, sellerDelegation?: boolean) {
     const session = await tx.dispatchConfirmationSession.findUnique({ where: { id: sessionId }, include: { waybill: true,
       otpChallenges: { where: { verifiedAt: { not: null }, invalidatedAt: null }, select: { id: true } },
       guardApprovals: true, attempts: true, exitAuthorization: true } });
     if (!session || session.status !== 'ACTIVE' || session.expiresAt <= at) throw new DispatchConfirmationConflictError('The confirmation session is no longer active.');
     if (session.exitAuthorization) return session.exitAuthorization;
+    if (session.continuityRevision !== null || session.method.endsWith('_BIOMETRIC')) {
+      // The switch locks the contract table before updating the mode row.
+      await tx.$executeRaw`LOCK TABLE "sales_contracts" IN ROW SHARE MODE`;
+      await tx.$queryRaw`SELECT "id" FROM "accounting_dispatch_continuity" WHERE "id" = 'company' FOR SHARE`;
+      const current = await readAccountingDispatchContinuity(tx);
+      if (session.continuityRevision === null ? !!current.activatedAt
+        : !current.activatedAt || current.revision !== session.continuityRevision) {
+        throw new DispatchConfirmationConflictError('روش تأیید راننده تغییر کرده است. نوبت تازه آغاز کنید.');
+      }
+    }
     if (session.method === `${session.driverSource}_FALLBACK` && !session.otpChallenges.length)
       throw new DispatchConfirmationConflictError('ابتدا رمز پیامکی راننده را تأیید کنید.');
-    const sourceLines = await tx.logisticsAllocationRevisionLine.findMany({
-      where: { revision: { candidate: { waybills: { some: { id: session.waybillId } } } } }, select: { sourceContractId: true, partnerCaseId: true },
-    });
-    await assertOrdinaryContractsDispatchEligible(tx, sourceLines.map(line => line.sourceContractId), DispatchConfirmationConflictError);
-    await assertPartnerCommercialDispatchEligible(tx, sourceLines.map(line => line.partnerCaseId), DispatchConfirmationConflictError);
-    if (session.waybill.status !== 'ISSUED' || session.waybill.integrityHash !== session.waybillIntegrityHash) throw new DispatchConfirmationConflictError('The bound waybill snapshot is no longer valid.');
-    await lockHrVehicleOperations(tx);
     const revision = await tx.logisticsAllocationRevision.findFirst({
       where: { candidate: { waybills: { some: { id: session.waybillId } } } }, include: { queueTurn: true },
     });
+    if (sellerDelegation) {
+      if (!revision || !await authorizeSellerDispatch(tx, actorId, revision.loadingId, { lock: true }))
+        throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
+      await assertLoadingSalesInvoice(tx, revision.loadingId);
+    }
+    if (revision && !await assertDispatchCommercialPricingCurrent(tx, revision.id, DispatchConfirmationConflictError)) {
+      const sourceLines = await tx.logisticsAllocationRevisionLine.findMany({
+        where: { revisionId: revision.id }, select: { sourceContractId: true, partnerCaseId: true },
+      });
+      await assertOrdinaryContractsDispatchEligible(tx, sourceLines.map(line => line.sourceContractId), DispatchConfirmationConflictError);
+      await assertPartnerCommercialDispatchEligible(tx, sourceLines.map(line => line.partnerCaseId), DispatchConfirmationConflictError);
+    }
+    if (session.waybill.status !== 'ISSUED' || session.waybill.integrityHash !== session.waybillIntegrityHash) throw new DispatchConfirmationConflictError('The bound waybill snapshot is no longer valid.');
+    await lockHrVehicleOperations(tx);
     if (!revision || !await isGuardQueueTurnCurrentlyReady(tx, revision.queueTurn, at))
       throw new DispatchConfirmationConflictError('شرایط رانندگی یا خودروی این پرونده دیگر معتبر نیست. مجوز، گواهینامه، بیومتریک و تخصیص جاری را بررسی کنید.');
     const pickupVerification = await requirePickupVerification(
@@ -454,6 +516,13 @@ export class DispatchConfirmationService {
     await tx.dispatchConfirmationSession.update({ where: { id: session.id }, data: { status: 'CONFIRMED', confirmedAt: at } });
     await appendAudit(tx, { aggregateType: 'DISPATCH_EXIT_AUTHORIZATION', aggregateId: authorization.id, eventType: 'ISSUED',
       payload: { waybillId: authorization.waybillId, sessionId: session.id, validUntil: authorization.validUntil }, actorId, at });
+    if (sellerDelegation) {
+      const current = await readSellerDispatchLoading(tx, revision.loadingId);
+      if (current?.revisions.every(item => item.candidate?.waybills.some(
+        waybill => waybill.status === 'EXIT_RECORDED' || waybill.exitAuthorizations.length))) {
+        await closeSellerDispatchDuties(tx, actorId, 'COMPLETED', revision.loadingId);
+      }
+    }
     return authorization;
   }
 
@@ -480,6 +549,8 @@ export class DispatchConfirmationService {
   }
 
   async prepareInternalBiometric(sessionId: string, actorId: string, finger?: string) {
+    if ((await readAccountingDispatchContinuity(this.prisma)).activatedAt)
+      throw new DispatchConfirmationConflictError('در حالت نبود حسابدار، تأیید راننده پیامکی است. نوبت تازه آغاز کنید.');
     const session = await this.activeSession(sessionId, actorId);
     if (session.method !== `${session.driverSource}_BIOMETRIC`) throw new DispatchConfirmationValidationError('This session does not accept biometric verification.');
     const subject = await this.sessionSubject(session);
@@ -494,6 +565,8 @@ export class DispatchConfirmationService {
   }
 
   async recordInternalBiometricResult(input: { sessionId: string; actorId: string; result: SafeConnectorResult }) {
+    if ((await readAccountingDispatchContinuity(this.prisma)).activatedAt)
+      throw new DispatchConfirmationConflictError('در حالت نبود حسابدار، تأیید راننده پیامکی است. نوبت تازه آغاز کنید.');
     const session = await this.activeSession(input.sessionId, input.actorId);
     if (session.method !== `${session.driverSource}_BIOMETRIC`) throw new DispatchConfirmationValidationError('This session does not accept biometric verification.');
     await this.sessionSubject(session);
@@ -551,13 +624,15 @@ export class DispatchConfirmationService {
     return { sessionId: session.id, method };
   }
 
-  async resendOtp(sessionId: string) {
+  async resendOtp(sessionId: string, sellerActorId?: string) {
     const session = await this.activeSession(sessionId);
     if (session.method !== `${session.driverSource}_FALLBACK`) throw new DispatchConfirmationConflictError('ابتدا مسیر جایگزین بیومتریک را با خطای معتبر فعال کنید.');
-    return this.createOtp(session);
+    if (sellerActorId && session.accountingActorId !== sellerActorId)
+      throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
+    return this.createOtp(session, false, sellerActorId);
   }
 
-  async verifyOtp(input: { sessionId: string; code: string; actorId: string }) {
+  async verifyOtp(input: { sessionId: string; code: string; actorId: string; sellerDelegation?: boolean }) {
     const code = required(input.code, 'code');
     if (!/^\d{6}$/.test(code)) throw new DispatchConfirmationValidationError('رمز پیامکی راننده باید ۶ رقمی باشد.');
     const sessionRef = await this.prisma.dispatchConfirmationSession.findUnique({
@@ -584,6 +659,12 @@ export class DispatchConfirmationService {
       if (session.status === 'ACTIVE' && session.expiresAt <= at)
         throw new DispatchConfirmationConflictError('The confirmation session expired.');
 
+      if (input.sellerDelegation) {
+        const candidate = await tx.accountingDispatchCandidate.findUnique({ where: { id: session.waybill.candidateId },
+          select: { allocationRevision: { select: { loadingId: true } } } });
+        if (!candidate || !await authorizeSellerDispatch(tx, input.actorId, candidate.allocationRevision.loadingId, { lock: true }))
+          throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
+      }
       const challenge = await tx.dispatchOtpChallenge.findFirst({
         where: { sessionId: session.id, invalidatedAt: null }, orderBy: { createdAt: 'desc' },
         select: { id: true, expiresAt: true, incorrectCount: true, digest: true, verifiedAt: true },
@@ -615,12 +696,12 @@ export class DispatchConfirmationService {
         await appendAudit(tx, { aggregateType: 'DISPATCH_CONFIRMATION_SESSION', aggregateId: session.id, eventType: 'OTP_VERIFIED',
           payload: { driverId: session.driverId }, actorId: input.actorId, at });
       }
-      await tx.dispatchConfirmationAlert.create({ data: {
+      if (session.continuityRevision === null) await tx.dispatchConfirmationAlert.create({ data: {
         sessionId: session.id,
         alertType: session.driverSource === 'INTERNAL' ? 'INTERNAL_BIOMETRIC_FALLBACK' : 'EXTERNAL_BIOMETRIC_FALLBACK',
         payload: json({ waybillId: session.waybillId, driverId: session.driverId, accountingActorId: input.actorId, failure: session.fallbackFailure }),
       } });
-      const authorization = await this.createAuthorizationLocked(tx, session.id, input.actorId, at);
+      const authorization = await this.createAuthorizationLocked(tx, session.id, input.actorId, at, input.sellerDelegation);
       return { verifiedAt: challenge.verifiedAt ?? at, authorization: { id: authorization.id } };
     });
     if (!result) throw new DispatchConfirmationValidationError('رمز پیامکی راننده اشتباه است.');

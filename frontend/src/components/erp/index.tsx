@@ -4,15 +4,23 @@ export { default as ErpSearchableSelect } from './ErpSearchableSelect';
 import React from 'react';
 import { restoreErpSheetWorkflowFocus } from './sheetWorkflowFocus';
 import ErpFloatingActionMenu from './ErpFloatingActionMenu';
-import { ErpPresentationProvider, useErpPresentationScope } from './ErpPresentation';
+import type { ErpAnchoredActionTrigger } from './ErpFloatingActionMenu';
+import { ErpSelectionTrack } from './ErpSelectionTrack';
+export { ErpSelectionTrack } from './ErpSelectionTrack';
+import { ErpGlassLens } from './ErpGlassLens';
+import { ErpPresentationProvider, useErpComplementWarnings, useErpGlassMaterial, useErpGlassDropdowns, useErpPresentationScope } from './ErpPresentation';
+import { ErpDropdownOptics } from './ErpDropdownOptics';
+import { selectOptions } from './ErpSearchableSelect';
 import { ErpNeumorphicMetricGrid } from './NeumorphicPrimitives';
 export { ErpPresentationProvider, useErpPresentationScope } from './ErpPresentation';
+export { ErpGlassDropdowns } from './ErpPresentation';
 export { default as ErpPersianDateField } from './ErpPersianDateField';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { workspaceBackDestination, WORKSPACE_HISTORY_KEY } from '@/lib/workspaceBackNavigation';
 import { useRouter } from 'next/navigation';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaArrowRight, FaChevronDown, FaCheck, FaEllipsisV, FaExclamationTriangle, FaInfoCircle, FaRedo, FaSearch, FaSort, FaSortDown, FaSortUp, FaTimes } from 'react-icons/fa';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
 import { formatNumericInputText, normalizeDigits } from '@/lib/numberFormat';
@@ -29,11 +37,13 @@ export type ErpAction = {
   onClick?: () => void;
   icon?: IconType;
   tone?: ErpTone;
-  variant?: 'solid' | 'soft' | 'outline' | 'ghost';
+  variant?: 'solid' | 'soft' | 'outline' | 'ghost' | 'glass';
   disabled?: boolean;
   ariaDisabled?: boolean;
+  opensDialog?: boolean;
   title?: string;
   className?: string;
+  size?: 'compact';
 };
 
 export type ErpMetric = {
@@ -91,6 +101,7 @@ export type ErpFilter =
       type: 'select';
       value: string;
       options: Array<{ label: string; value: string; count?: number }>;
+      clearable?: boolean;
       onChange: (value: string) => void;
     };
 
@@ -100,6 +111,7 @@ export type ErpColumn<T> = {
   cell: (row: T) => React.ReactNode;
   mobileLabel?: React.ReactNode;
   priority?: 'primary' | 'secondary' | 'meta' | 'hidden-mobile';
+  mobilePlacement?: 'header';
   align?: 'start' | 'center' | 'end';
   sortValue?: (row: T) => string | number | null | undefined;
   sortLabel?: string;
@@ -163,6 +175,8 @@ const toneClasses: Record<ErpTone, { badge: string; metric: string; icon: string
 };
 
 const buttonClasses = (tone: ErpTone, variant: ErpAction['variant']) => {
+  if (variant === 'glass') return 'sds-glass-action';
+
   if (variant === 'solid') {
     return `sds-tone-${tone} sds-action-solid`;
   }
@@ -188,21 +202,31 @@ export function ErpButton({
   variant = 'soft',
   disabled,
   ariaDisabled,
+  opensDialog,
   title,
   className: extraClassName,
+  size,
 }: ErpAction) {
+  const actionVariant = variant === 'glass' && tone !== 'primary' ? 'solid' : variant;
   const className = cx(
     'sds-action inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
-    buttonClasses(tone, variant),
+    buttonClasses(tone, actionVariant),
+    size === 'compact' && 'sds-action-compact',
     extraClassName
   );
 
-  const content = (
+  const labelContent = (
     <>
-      {Icon && <Icon className="h-4 w-4" />}
+      {Icon && <Icon className="h-4 w-4" aria-hidden="true" />}
       <span>{label}</span>
     </>
   );
+  const content = actionVariant === 'glass' ? (
+    <span className="sds-glass-action-surface">
+      {!disabled && !ariaDisabled && <ErpGlassLens />}
+      <span className="sds-glass-action-content">{labelContent}</span>
+    </span>
+  ) : labelContent;
 
   if (href && !disabled) {
     return (
@@ -213,7 +237,12 @@ export function ErpButton({
   }
 
   return (
-    <button type={type} onClick={ariaDisabled ? event => event.preventDefault() : onClick} disabled={disabled}
+    <button type={type} aria-haspopup={opensDialog ? 'dialog' : undefined}
+      onClick={ariaDisabled ? event => event.preventDefault() : opensDialog ? event => {
+        // Safari does not focus a tapped button. Give the sheet a stable return target.
+        event.currentTarget.focus({ preventScroll: true });
+        onClick?.();
+      } : onClick} disabled={disabled}
       aria-disabled={ariaDisabled || undefined} className={className} title={title}>
       {content}
     </button>
@@ -355,6 +384,35 @@ export const ErpSelect = React.forwardRef<
   </span>;
 });
 
+/** For a controlled choice that shares a native presentation with older workflows. */
+export function ErpAdaptiveSelect({ children, value, onValueChange, id, label, disabled, required, className,
+  'aria-describedby': describedBy, 'aria-invalid': invalid, calendarOwned }: {
+  children: React.ReactNode;
+  value: string | number;
+  onValueChange: (value: string) => void;
+  id?: string;
+  label: string;
+  disabled?: boolean;
+  required?: boolean;
+  className?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean | 'true' | 'false';
+  calendarOwned?: boolean;
+}) {
+  const glass = useErpGlassDropdowns();
+  return glass ? <EnhancedDropdown
+    options={selectOptions(children)}
+    value={String(value)}
+    onChange={onValueChange}
+    id={id} aria-label={label} aria-describedby={describedBy} aria-invalid={invalid}
+    disabled={disabled} required={required} className={className} triggerClassName={className}
+    calendarOwned={calendarOwned}
+  /> : <ErpSelect id={id} value={value} onChange={event => onValueChange(event.target.value)} aria-label={label}
+    aria-describedby={describedBy} aria-invalid={invalid} disabled={disabled} required={required} className={className}>
+    {children}
+  </ErpSelect>;
+}
+
 export function ErpCombobox({
   options,
   value,
@@ -400,6 +458,7 @@ export function ErpField({
   label,
   hint,
   error,
+  action,
   required = false,
   className,
   children,
@@ -407,6 +466,7 @@ export function ErpField({
   label: React.ReactNode;
   hint?: React.ReactNode;
   error?: React.ReactNode;
+  action?: React.ReactNode;
   required?: boolean;
   className?: string;
   children: React.ReactElement<{
@@ -422,6 +482,11 @@ export function ErpField({
   const describedBy = [children.props['aria-describedby'], hintId, errorId]
     .filter(Boolean)
     .join(' ') || undefined;
+  const control = React.cloneElement(children, {
+    id: fieldId,
+    'aria-describedby': describedBy,
+    'aria-invalid': error ? true : children.props['aria-invalid'],
+  });
 
   return (
     <div className={cx('space-y-2', className)}>
@@ -429,11 +494,7 @@ export function ErpField({
         {label}
         {required ? <span aria-hidden="true"> *</span> : null}
       </label>
-      {React.cloneElement(children, {
-        id: fieldId,
-        'aria-describedby': describedBy,
-        'aria-invalid': error ? true : children.props['aria-invalid'],
-      })}
+      {action ? <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">{control}{action}</div> : control}
       {hint ? <p id={hintId} className="sds-text-secondary text-xs leading-5">{hint}</p> : null}
       {error ? <p id={errorId} className="text-sm text-[var(--sds-danger)]" role="alert">{error}</p> : null}
     </div>
@@ -474,7 +535,8 @@ export function ErpCheckbox({
 
 type ErpPressableProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: ErpTone;
-  variant?: ErpAction['variant'];
+  variant?: Exclude<ErpAction['variant'], 'glass'>;
+  size?: 'compact';
 };
 
 export const ErpPressable = React.forwardRef<HTMLButtonElement, ErpPressableProps>(function ErpPressable({
@@ -482,6 +544,7 @@ export const ErpPressable = React.forwardRef<HTMLButtonElement, ErpPressableProp
   className,
   tone = 'neutral',
   variant = 'ghost',
+  size,
   ...props
 }, ref) {
   return (
@@ -489,11 +552,18 @@ export const ErpPressable = React.forwardRef<HTMLButtonElement, ErpPressableProp
       {...props}
       ref={ref}
       type={props.type || 'button'}
-      className={cx('sds-action', buttonClasses(tone, variant), className)}
+      className={cx('sds-action', buttonClasses(tone, variant), size === 'compact' && 'sds-action-compact', className)}
     >
       {children}
     </button>
   );
+});
+
+export const ErpSelectionCard = React.forwardRef<HTMLButtonElement, React.ComponentPropsWithoutRef<typeof ErpPressable> & {
+  selected?: boolean;
+}>(function ErpSelectionCard({ selected = false, className, ...props }, ref) {
+  return <ErpPressable {...props} ref={ref} data-selected={selected || undefined}
+    className={cx('sds-selection-card', className)} />;
 });
 
 export function ErpBadge({ children, tone = 'neutral', variant = 'soft' }: WithChildren & { tone?: ErpTone; variant?: 'soft' | 'outline' | 'solid' }) {
@@ -541,19 +611,33 @@ export function ErpSection({ title, description, actions, children, className }:
   );
 }
 
-export function ErpMetricGrid({ items }: { items: ErpMetric[] }) {
+export function ErpMetricCard({ label, value, hint, tone = 'neutral', compactValue = false, href }: Pick<ErpMetric, 'label' | 'value' | 'hint' | 'tone' | 'href'> & { compactValue?: boolean }) {
+  const card = (
+    <ErpCard tone={tone} interactive={Boolean(href)} className="h-full min-w-0 p-4">
+      <p className="sds-text-secondary text-xs font-semibold">{label}</p>
+      <p className={cx('sds-text-primary mt-2 font-bold tabular-nums [overflow-wrap:anywhere]', compactValue ? 'text-base' : 'text-lg')}>{value}</p>
+      {hint && <p className="sds-text-secondary mt-2 text-xs leading-5">{hint}</p>}
+    </ErpCard>
+  );
+  return href ? <Link href={href} className="block min-w-0 rounded-[var(--sds-radius-card)] focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)]">{card}</Link> : card;
+}
+
+export function ErpMetricGrid({ items, density = 'default', label = 'شاخص‌های کلیدی' }: { items: ErpMetric[]; density?: 'default' | 'compact'; label?: string }) {
   const presentationScope = useErpPresentationScope();
+  const glass = useErpGlassMaterial();
   if (!items.length) return null;
-  if (presentationScope === 'workspace') {
-    return <ErpNeumorphicMetricGrid mobileColumns={1} items={items.map((item) => ({ ...item, id: item.label, icon: item.icon || FaInfoCircle }))} />;
+  if (presentationScope === 'workspace' && !glass) {
+    return <ErpNeumorphicMetricGrid label={label} mobileColumns={1} items={items.map((item) => ({ ...item, id: item.label, icon: item.icon || FaInfoCircle }))} />;
   }
+  const compact = density === 'compact';
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div role="region" aria-label={label} className={cx('grid',
+      compact ? 'grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-2 sm:gap-3' : 'grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4')}>
       {items.map((item) => {
         const tone = item.tone || 'neutral';
         const Icon = item.icon;
         const card = (
-          <ErpCard key={item.label} tone={tone} className="p-4" interactive={Boolean(item.href || item.onClick)}>
+          <ErpCard key={item.label} tone={tone} className={compact ? 'h-full px-3 py-2.5 sm:p-4' : 'p-4'} interactive={Boolean(item.href || item.onClick)}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="sds-text-secondary text-xs">{item.label}</p>
@@ -561,7 +645,7 @@ export function ErpMetricGrid({ items }: { items: ErpMetric[] }) {
                 {item.hint && <p className="sds-text-secondary mt-1 text-xs">{item.hint}</p>}
               </div>
               {Icon && (
-                <span className={cx('inline-flex h-9 w-9 items-center justify-center rounded-lg', toneClasses[tone].icon)}>
+                <span className={cx('h-9 w-9 shrink-0 items-center justify-center rounded-lg', compact ? 'hidden sm:inline-flex' : 'inline-flex', toneClasses[tone].icon)}>
                   <Icon className="h-4 w-4" />
                 </span>
               )}
@@ -725,17 +809,141 @@ export function ErpQuickFilters({ items, value, onChange }: { items: ErpQuickFil
   );
 }
 
-export function ErpSegmentedControl<T extends string>({ options, value, onChange }: {
+export function CompactSwitch({
+  checked,
+  onChange,
+  label,
+  disabled = false
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  const glass = useErpGlassMaterial();
+  const reduceMotion = usePrefersReducedMotion();
+  const drag = React.useRef<{ pointerId: number; x: number; start: number; scale: number; active: boolean } | null>(null);
+  const skipClick = React.useRef(false);
+  const thumb = React.useRef<HTMLSpanElement>(null);
+  const previous = React.useRef(checked);
+
+  React.useEffect(() => {
+    const changed = previous.current !== checked;
+    previous.current = checked;
+    if (!changed || !glass || !thumb.current || reduceMotion) return;
+    const animation = thumb.current.animate([
+      { scale: '1' },
+      { scale: '1.46 1.07', backgroundColor: 'var(--sds-glass-switch-travel)', offset: 0.32 },
+      { scale: '1.19 1.03', backgroundColor: 'var(--sds-glass-switch-travel)', offset: 0.68 },
+      { scale: '1' },
+    ], { duration: 370, easing: 'cubic-bezier(.19,.75,.22,1)' });
+    return () => animation.cancel();
+  }, [checked, glass, reduceMotion]);
+
+  const finish = (event: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+    const start = drag.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    drag.current = null;
+    const button = event.currentTarget;
+    const position = Number.parseFloat(button.style.getPropertyValue('--switch-position'));
+    delete button.dataset.dragging;
+    button.style.removeProperty('--switch-position');
+    if (!cancelled && start.active) {
+      skipClick.current = true;
+      if (!disabled && (position >= 10) !== checked) onChange(position >= 10);
+    }
+  };
+
+  return (
+    <ErpPressable
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      title={`${label}: ${checked ? 'روشن' : 'خاموش'}`}
+      dir="ltr"
+      disabled={disabled}
+      onPointerDown={glass ? event => {
+        if (!event.isPrimary || event.button !== 0 || disabled) return;
+        skipClick.current = false;
+        const button = event.currentTarget;
+        const scale = button.getBoundingClientRect().width / button.offsetWidth || 1;
+        drag.current = { pointerId: event.pointerId, x: event.clientX, start: checked ? 20 : 0, scale, active: false };
+      } : undefined}
+      onPointerMove={glass ? event => {
+        const start = drag.current;
+        if (!start || start.pointerId !== event.pointerId) return;
+        const distance = event.clientX - start.x;
+        if (!start.active && Math.abs(distance) < 5) return;
+        const button = event.currentTarget;
+        if (!start.active) {
+          start.active = true;
+          button.dataset.dragging = '';
+          button.setPointerCapture(event.pointerId);
+        }
+        const position = Math.max(0, Math.min(20, start.start + distance / start.scale));
+        button.style.setProperty('--switch-position', `${position}px`);
+      } : undefined}
+      onPointerUp={glass ? event => finish(event, false) : undefined}
+      onPointerCancel={glass ? event => finish(event, true) : undefined}
+      onLostPointerCapture={glass ? event => {
+        if (event.target === event.currentTarget) finish(event, true);
+      } : undefined}
+      onPointerLeave={glass ? event => { if (!drag.current?.active) finish(event, true); } : undefined}
+      onClick={event => {
+        if (event.detail && skipClick.current) {
+          skipClick.current = false;
+          return;
+        }
+        onChange(!checked);
+      }}
+      className={cx(
+        'relative h-11 !min-h-11 w-[51px] shrink-0 border-transparent !bg-transparent p-0',
+        disabled && 'cursor-not-allowed opacity-40'
+      )}
+    >
+      <span
+        data-switch-track
+        aria-hidden="true"
+        className={cx(
+          'absolute left-0 top-1/2 h-[31px] w-[51px] -translate-y-1/2 rounded-full border transition-colors',
+          checked
+            ? 'border-[var(--sds-accent)] bg-[var(--sds-accent)]'
+            : 'border-[var(--sds-border-strong)] bg-[var(--sds-surface-subtle)]'
+        )}
+      >
+        <span
+          ref={thumb}
+          data-switch-thumb
+          className={cx(
+            'absolute left-px top-px h-[27px] w-[27px] rounded-full shadow-sm transition-[transform,background-color]',
+            checked
+              ? 'translate-x-5 bg-[var(--sds-text-inverse)]'
+              : 'translate-x-0 bg-[var(--sds-text-secondary)]'
+          )}
+        />
+      </span>
+    </ErpPressable>
+  );
+}
+
+export function ErpSegmentedControl<T extends string>({ options, value, onChange, mobileColumns, appearance, mobileDensity }: {
   options: ErpSegmentOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  mobileColumns?: 2;
+  appearance?: 'toolbar';
+  mobileDensity?: 'compact';
 }) {
   if (!options.length) return null;
   return (
-    <div
+    <ErpSelectionTrack
       aria-label="گزینه‌ها"
       role="group"
-      className="flex gap-1 overflow-x-auto rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-1 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:flex-wrap"
+      className={cx('gap-1 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-1 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:flex-wrap',
+        mobileColumns === 2 ? 'sds-segmented-two-column grid grid-cols-2 sm:flex' : 'flex overflow-x-auto',
+        appearance === 'toolbar' && 'sds-segmented-toolbar',
+        mobileDensity === 'compact' && 'sds-segmented-mobile-compact')}
     >
       {options.map((option) => {
         const Icon = option.icon;
@@ -754,7 +962,7 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
                 : 'border-transparent text-[var(--sds-text-primary)] hover:border-[var(--sds-border-strong)] hover:bg-[var(--sds-surface-raised)] disabled:text-[var(--sds-text-secondary)] disabled:hover:border-transparent disabled:hover:bg-transparent'
             )}
           >
-            {Icon && <Icon className="h-4 w-4" />}
+            {Icon && <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />}
             <span>{option.label}</span>
             {option.count != null && option.count > 0 && (
               <ErpBadge tone={option.countTone || 'danger'} variant="solid">
@@ -764,7 +972,7 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
           </button>
         );
       })}
-    </div>
+    </ErpSelectionTrack>
   );
 }
 
@@ -849,56 +1057,96 @@ export function ErpSummaryGrid({ items, columns = 2 }: {
   );
 }
 
-export function ErpPage({ eyebrow, title, description, actions = [], metrics = [], children, backHref, onBack }: WithChildren & {
+// Nested pages use local section headings instead of claiming the shell title.
+export const ErpPageHeadingContext = React.createContext<{
+  target: HTMLElement;
+  detailBackHref?: string;
+} | null | false>(null);
+
+export function ErpPageHeading({ children, className, backHref, onBack, backLabel, backDisabled }: {
+  children: React.ReactNode;
+  className?: string;
+  backHref?: string;
+  onBack?: () => void;
+  backLabel?: string;
+  backDisabled?: boolean;
+}) {
+  const header = React.useContext(ErpPageHeadingContext);
+  if (header === false) return <h2 className={className}>{children}</h2>;
+  if (!header) return <h1 className={className}>{children}</h1>;
+  const destination = backHref ?? header.detailBackHref;
+  return createPortal(
+    <div className="sds-dashboard-topbar-heading">
+      {(onBack || destination) && <ErpWorkspaceBackButton backHref={destination} onBack={onBack} label={backLabel} disabled={backDisabled} />}
+      <h1 className="sds-dashboard-topbar-page-title">{children}</h1>
+    </div>,
+    header.target,
+  );
+}
+
+export function ErpPage({ eyebrow, title, description, actions = [], secondaryActions = [], headerDetails, metrics = [], children, backHref, onBack, backLabel, backDisabled, appearance }: WithChildren & {
   eyebrow?: React.ReactNode;
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: ErpAction[];
+  secondaryActions?: ErpAction[];
+  headerDetails?: React.ReactNode;
   metrics?: ErpMetric[];
   backHref?: string;
   onBack?: () => void;
+  backLabel?: string;
+  backDisabled?: boolean;
+  appearance?: 'glass';
 }) {
-  const handleBack = useWorkspaceBack(backHref);
+  const globalHeading = React.useContext(ErpPageHeadingContext);
+  const hasActions = actions.length > 0 || secondaryActions.length > 0;
+  const hasLocalContext = !globalHeading || Boolean(eyebrow || description);
+  const heading = <ErpPageHeading backHref={backHref} onBack={onBack} backLabel={backLabel} backDisabled={backDisabled}
+    className="mt-1 text-2xl font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)] sm:text-3xl [overflow-wrap:anywhere]">{title}</ErpPageHeading>;
 
   return (
-    <main className="sds-workspace mx-auto w-full max-w-7xl space-y-5">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 items-start gap-3">
-          {(onBack || backHref) && (
-            <ErpIconButton label="بازگشت" onClick={onBack ?? handleBack} icon={FaArrowRight} tone="neutral" />
+    <main className={cx('sds-workspace mx-auto w-full max-w-7xl space-y-5', appearance === 'glass' && 'sds-glass-workflow pb-5')}>
+      {globalHeading && heading}
+      {(hasLocalContext || hasActions || headerDetails) && <header data-erp-glass-field={appearance === 'glass' ? true : undefined} className={cx('flex flex-col gap-4 sm:items-start sm:justify-between',
+        headerDetails ? 'sm:grid sm:grid-cols-[minmax(0,1fr)_auto]' : 'sm:flex-row')}>
+        {hasLocalContext && <div className="flex min-w-0 items-start gap-3">
+          {!globalHeading && (onBack || backHref) && (
+            <ErpWorkspaceBackButton backHref={backHref} onBack={onBack} label={backLabel} disabled={backDisabled} />
           )}
           <div className="min-w-0">
             {eyebrow && <p className="text-xs font-semibold uppercase tracking-wide text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">{eyebrow}</p>}
-            <h1 className="mt-1 text-2xl font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)] sm:text-3xl">{title}</h1>
+            {!globalHeading && heading}
             {description && <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{description}</p>}
           </div>
-        </div>
-        {actions.length > 0 && (
-          <div className="flex flex-wrap gap-2 sm:justify-end">
+        </div>}
+        {hasActions && (
+          <div className={cx('flex flex-wrap gap-2 sm:justify-end', !hasLocalContext && (headerDetails ? 'sm:col-start-2' : 'sm:ms-auto'))}>
             {actions.map((action) => <ErpButton key={action.label} {...action} />)}
+            {secondaryActions.length > 0 && <ErpActionMenu label="اقدامات بیشتر" actions={secondaryActions} portal />}
           </div>
         )}
-      </div>
+        {headerDetails && <div className="min-w-0 sm:col-span-2">{headerDetails}</div>}
+      </header>}
       <ErpMetricGrid items={metrics} />
-      {children}
+      <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
     </main>
   );
 }
 
 export function ErpFilters({ filters, layout = 'default', showLabels = false }: {
   filters: ErpFilter[];
-  layout?: 'default' | 'wide-search';
+  layout?: 'default' | 'wide-search' | 'compact';
   showLabels?: boolean;
 }) {
   const filterGroupId = React.useId();
   if (!filters.length) return null;
-  return (
-    <ErpSection>
-      <div className={cx('grid grid-cols-1 gap-3', layout === 'wide-search' ? 'items-end lg:grid-cols-[minmax(0,2.5fr)_minmax(0,1fr)_minmax(0,1fr)]' : 'md:grid-cols-2 xl:grid-cols-4')}>
+  const compact = layout === 'compact';
+  const controls = (
+      <div className={cx('grid grid-cols-1 gap-3', compact ? 'sds-compact-filters items-end' : layout === 'wide-search' ? 'items-end lg:grid-cols-[minmax(0,2.5fr)_minmax(0,1fr)_minmax(0,1fr)]' : 'md:grid-cols-2 xl:grid-cols-4')}>
         {filters.map((filter) => {
           const controlId = `${filterGroupId}-${filter.id}`;
           return filter.type === 'search' ? (
-            <div key={filter.id} className="block">
+            <div key={filter.id} className={cx('block min-w-0', compact && 'sds-compact-filter-search')}>
               <label htmlFor={controlId} className={showLabels ? erpFieldLabelClassName : 'sr-only'}>{filter.label}</label>
               <div className="flex gap-2">
                 <div className="relative min-w-0 flex-1">
@@ -925,20 +1173,20 @@ export function ErpFilters({ filters, layout = 'default', showLabels = false }: 
                 value={filter.value}
                 onChange={filter.onChange}
                 placeholder={filter.label}
-                options={(filter.options.some((option) => option.value === '')
+                options={(filter.clearable === false || filter.options.some((option) => option.value === '')
                   ? filter.options
                   : [{ value: '', label: `بدون فیلتر ${filter.label}` }, ...filter.options]).map((option) => ({
                   value: option.value,
                   label: `${option.label}${option.count != null ? ` (${option.count})` : ''}`,
                 }))}
-                searchable
+                searchable={compact ? undefined : true}
               />
             </label>
           );
         })}
       </div>
-    </ErpSection>
   );
+  return compact ? controls : <ErpSection>{controls}</ErpSection>;
 }
 
 export function ErpEmptyState({ title, description, action, icon: Icon }: {
@@ -973,14 +1221,14 @@ function ErpListRowActions({ actions, mode }: { actions: ErpAction[]; mode: 'ico
   if (mode === 'icons') return <>{actions.map((action) => <ErpIconButton key={action.label} {...action} />)}</>;
   const [primary, ...additional] = actions;
   return <>
-    {primary && <ErpButton {...primary} variant={primary.variant || 'outline'} />}
+    {primary && <ErpButton {...primary} size="compact" variant={primary.variant || 'outline'} />}
     {additional.length > 0 && <ErpActionMenu label="سایر عملیات" actions={additional} portal />}
   </>;
 }
 
-export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayout = 'default', showFilterLabels = false, sectionNavigation, rowActions, rowActionMode = 'icons', rowClassName, focusedRowKey, preserveFocusedRowPosition, suspendRowActions, emptyState, isLoading, footer, children, mobileLayout = 'cards', ...pageProps }: {
+export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayout = 'default', showFilterLabels = false, sectionNavigation, rowActions, rowActionMode = 'icons', rowClassName, focusedRowKey, preserveFocusedRowPosition, suspendRowActions, emptyState, isLoading, footer, children, mobileLayout = 'cards', density, sortHeaderAppearance, ...pageProps }: {
   filters?: ErpFilter[];
-  filterLayout?: 'default' | 'wide-search';
+  filterLayout?: React.ComponentProps<typeof ErpFilters>['layout'];
   showFilterLabels?: boolean;
   sectionNavigation?: React.ReactNode;
   preserveFocusedRowPosition?: boolean;
@@ -1006,14 +1254,14 @@ export function ErpListPage<T>({ rows, rowKey, columns, filters = [], filterLayo
       {children}
       <ErpListContent rows={rows} rowKey={rowKey} columns={columns} rowActions={rowActions}
         rowActionMode={rowActionMode} suspendRowActions={suspendRowActions} rowClassName={rowClassName} focusedRowKey={focusedRowKey}
-        emptyState={emptyState} isLoading={isLoading} footer={footer} mobileLayout={mobileLayout} />
+        emptyState={emptyState} isLoading={isLoading} footer={footer} mobileLayout={mobileLayout} density={density} sortHeaderAppearance={sortHeaderAppearance} />
     </ErpPage>
   );
 }
 
 export function ErpListContent<T>({
   rows, rowKey, columns, rowActions, rowActionMode = 'icons', suspendRowActions = false, rowClassName,
-  focusedRowKey, emptyState, isLoading, footer, mobileLayout = 'cards',
+  focusedRowKey, emptyState, isLoading, footer, mobileLayout = 'cards', density = 'default', sortHeaderAppearance,
 }: {
   rows: T[];
   rowKey: (row: T) => string;
@@ -1027,6 +1275,8 @@ export function ErpListContent<T>({
   isLoading?: boolean;
   footer?: React.ReactNode;
   mobileLayout?: 'cards' | 'table';
+  density?: 'default' | 'compact';
+  sortHeaderAppearance?: 'plain';
 }) {
   const actionsFor = (row: T) => (rowActions?.(row) ?? []).map(action =>
     suspendRowActions && !action.href ? { ...action, ariaDisabled: true } : action);
@@ -1041,23 +1291,30 @@ export function ErpListContent<T>({
     const compared = typeof a === 'number' && typeof b === 'number' ? a - b : listSortCollator.compare(String(a), String(b));
     return sort.direction === 'ascending' ? compared : -compared;
   }) : rows;
-  return (
-    <ErpSection>
+  const mobileColumns = columns.filter(column => column.priority !== 'hidden-mobile');
+  const mobileHeader = mobileColumns.filter(column => column.mobilePlacement === 'header');
+  const mobileBody = mobileColumns.filter(column => column.mobilePlacement !== 'header');
+  const compact = density === 'compact';
+  const content = (
+    <>
       {isLoading ? (
         <ErpLoading />
       ) : rows.length === 0 ? (
         emptyState
       ) : (
         <>
-          {mobileLayout === "cards" && <div className="space-y-3 lg:hidden">
+          {mobileLayout === "cards" && <div role="list" aria-label="نتایج" className="space-y-3 lg:hidden">
             {orderedRows.map((row) => (
-              <div key={rowKey(row)} data-erp-focused-row={focusedRowKey === rowKey(row) ? 'true' : undefined}>
+              <div role="listitem" key={rowKey(row)} data-erp-focused-row={focusedRowKey === rowKey(row) ? 'true' : undefined}>
               <ErpCard
                 interactive
-                className={cx('scroll-mt-24 p-4', rowClassName?.(row), focusedRowKey === rowKey(row) && 'ring-2 ring-[var(--sds-focus-ring)]')}
+                className={cx('scroll-mt-24', compact ? 'p-3' : 'p-4', rowClassName?.(row), focusedRowKey === rowKey(row) && 'ring-2 ring-[var(--sds-focus-ring)]')}
               >
-                <div className="space-y-3">
-                  {columns.filter((column) => column.priority !== 'hidden-mobile').map((column) => (
+                <div className={compact ? 'space-y-2' : 'space-y-3'}>
+                  {mobileHeader.length > 0 && <div className="flex flex-wrap items-start justify-between gap-2">
+                    {mobileHeader.map(column => <div key={column.id} className="min-w-0 break-words">{column.cell(row)}</div>)}
+                  </div>}
+                  {mobileBody.map((column) => (
                     <div key={column.id} className={column.priority === 'primary' ? '' : 'flex items-start justify-between gap-3 text-sm'}>
                       {column.priority !== 'primary' && <span className="text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{column.mobileLabel || column.header}</span>}
                       <div className={cx('min-w-0 break-words', column.priority === 'primary' ? '' : 'text-left text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]')}>{column.cell(row)}</div>
@@ -1074,7 +1331,7 @@ export function ErpListContent<T>({
             ))}
           </div>}
           <div className={cx("overflow-x-auto", mobileLayout === "cards" && "hidden lg:block")}>
-            <table className="w-full text-sm">
+            <table className={cx('w-full text-sm', compact && 'sds-compact-record-table')}>
               <thead>
                 <tr className="border-b border-[var(--sds-border-default)] dark:border-[var(--sds-border-strong)]">
                   {columns.map((column) => {
@@ -1083,7 +1340,9 @@ export function ErpListContent<T>({
                     const Icon = direction === 'ascending' ? FaSortUp : direction === 'descending' ? FaSortDown : FaSort;
                     return <th key={column.id} scope="col" aria-sort={direction} className={cx('px-3 py-3 text-right text-xs font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]', column.align === 'end' && 'text-left', column.align === 'center' && 'text-center')}>
                       {column.sortValue && label ? <ErpPressable variant="ghost" tone="neutral"
-                        className="inline-flex min-h-11 min-w-11 items-center gap-1.5 px-1 text-start"
+                        className={cx("inline-flex min-h-11 min-w-11 items-center gap-1.5 px-1 text-start",
+                          sortHeaderAppearance === 'plain' && 'sds-record-sort-plain')}
+                        data-sort-active={direction ? 'true' : undefined}
                         aria-label={`مرتب‌سازی ${label} به‌صورت ${direction === 'ascending' ? 'نزولی' : 'صعودی'}`}
                         onClick={() => setSort({ id: column.id, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
                         {column.header}<Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -1113,19 +1372,30 @@ export function ErpListContent<T>({
               </tbody>
             </table>
           </div>
-          {footer && <div className="mt-4 border-t border-[var(--sds-border-default)] pt-4 dark:border-[var(--sds-border-strong)]">{footer}</div>}
+          {footer && <div className={compact ? 'mt-3' : 'mt-4 border-t border-[var(--sds-border-default)] pt-4 dark:border-[var(--sds-border-strong)]'}>{footer}</div>}
         </>
       )}
-    </ErpSection>
+    </>
   );
+  return compact ? <div className="min-w-0">{content}</div> : <ErpSection>{content}</ErpSection>;
 }
 
-export function ErpFieldView({ label, value, hint, tone = 'neutral' }: {
+export function ErpFieldView({ label, value, hint, tone = 'neutral', appearance = 'card' }: {
   label: React.ReactNode;
   value: React.ReactNode;
   hint?: React.ReactNode;
   tone?: ErpTone;
+  appearance?: 'card' | 'row';
 }) {
+  if (appearance === 'row') return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)] items-baseline gap-3 border-b border-[var(--sds-border-subtle)] py-2 last:border-b-0">
+      <p className="sds-text-secondary break-words text-sm">{label}</p>
+      <div className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere] sds-text-primary">
+        {value}
+        {hint && <p className="sds-text-secondary mt-1 text-xs font-normal">{hint}</p>}
+      </div>
+    </div>
+  );
   return (
     <div className={cx('rounded-lg border p-3', toneClasses[tone].metric)}>
       <p className="text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{label}</p>
@@ -1136,6 +1406,7 @@ export function ErpFieldView({ label, value, hint, tone = 'neutral' }: {
 }
 
 export function ErpTwoColumn({ main, aside }: { main: React.ReactNode; aside: React.ReactNode }) {
+  if (!aside) return <div className="min-w-0 space-y-5">{main}</div>;
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
       <div className="space-y-5">{main}</div>
@@ -1181,7 +1452,11 @@ export function ErpWorkspacePage({
   secondaryActions?: ErpAction[];
   backHref?: string;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
+  const globalHeading = React.useContext(ErpPageHeadingContext);
+  const hasActions = Boolean(primaryAction || secondaryActions.length > 0);
+  const hasLocalContext = !globalHeading || Boolean(context);
+  const heading = <ErpPageHeading backHref={backHref} className="sds-text-primary truncate text-2xl font-black tracking-tight">{title}</ErpPageHeading>;
 
   return (
     <motion.main
@@ -1190,22 +1465,23 @@ export function ErpWorkspacePage({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
     >
-      <header className="flex min-h-14 items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          {backHref && <ErpWorkspaceBackButton backHref={backHref} />}
+      {globalHeading && heading}
+      {(hasLocalContext || hasActions) && <header className="flex min-h-14 flex-wrap items-start justify-between gap-3">
+        {hasLocalContext && <div className="flex min-w-0 items-start gap-2.5">
+          {!globalHeading && backHref && <ErpWorkspaceBackButton backHref={backHref} />}
           <div className="min-w-0 py-0.5">
-            <h1 className="sds-text-primary truncate text-2xl font-black tracking-tight">{title}</h1>
+            {!globalHeading && heading}
             {context && <div className="sds-text-secondary mt-1 text-xs font-medium">{context}</div>}
           </div>
-        </div>
-        {(primaryAction || secondaryActions.length > 0) && (
-          <div className="flex flex-shrink-0 items-center gap-2">
+        </div>}
+        {hasActions && (
+          <div className={cx('flex min-w-0 flex-wrap items-center gap-2', !hasLocalContext && 'sm:ms-auto')}>
             {primaryAction && <ErpButton {...primaryAction} className={cx('min-h-11', primaryAction.className)} />}
             {secondaryActions.length > 0 && <ErpActionMenu label="اقدامات بیشتر" actions={secondaryActions} />}
           </div>
         )}
-      </header>
-      {children}
+      </header>}
+      <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
     </motion.main>
   );
 }
@@ -1222,9 +1498,14 @@ function useWorkspaceBack(backHref?: string) {
   }, [backHref, router]);
 }
 
-function ErpWorkspaceBackButton({ backHref }: { backHref: string }) {
+function ErpWorkspaceBackButton({ backHref, onBack, label = 'بازگشت', disabled }: {
+  backHref?: string;
+  onBack?: () => void;
+  label?: string;
+  disabled?: boolean;
+}) {
   const handleBack = useWorkspaceBack(backHref);
-  return <ErpIconButton label="بازگشت" onClick={handleBack} icon={FaArrowRight} tone="neutral" />;
+  return <ErpIconButton label={label} onClick={onBack ?? handleBack} icon={FaArrowRight} tone="neutral" disabled={disabled} />;
 }
 
 export type ErpNeumorphicWorkflowStep = {
@@ -1238,41 +1519,115 @@ export type ErpNeumorphicWorkflowStep = {
 export function ErpNeumorphicWorkflowLayout({
   title,
   context,
+  backHref,
   children,
   className,
+  appearance = 'default',
 }: WithChildren & {
   title: React.ReactNode;
   context?: React.ReactNode;
+  backHref?: string;
   className?: string;
+  appearance?: 'default' | 'glass';
 }) {
   return (
     <ErpWorkspacePage
       title={title}
       context={context}
-      className={cx('sds-neumorphic-workflow-scope relative z-0 py-4 sm:py-8', className)}
+      backHref={backHref}
+      className={cx(
+        'relative z-0',
+        appearance === 'glass' ? 'sds-glass-workflow pb-5' : 'sds-neumorphic-workflow-scope py-4 sm:py-8',
+        className,
+      )}
     >
       {children}
     </ErpWorkspacePage>
   );
 }
 
+export function ErpGlassWorkflowProgress({ currentStep, steps, ariaLabel, onStepClick, disabled }: {
+  currentStep: number;
+  steps: ErpNeumorphicWorkflowStep[];
+  ariaLabel: string;
+  onStepClick: (step: number) => void;
+  disabled?: boolean;
+}) {
+  if (!steps.length) return null;
+  const activeIndex = Math.max(0, steps.findIndex(step => step.id === currentStep));
+  const active = steps[activeIndex];
+  const counter = `مرحلهٔ ${(activeIndex + 1).toLocaleString('fa-IR')} از ${steps.length.toLocaleString('fa-IR')}`;
+
+  return <nav aria-label={ariaLabel} className="mb-4 sm:mb-5">
+    <EnhancedDropdown
+      className="sds-workflow-stage-picker"
+      options={steps.map(step => ({ value: String(step.id), label: step.label, disabled: step.disabled, icon: step.icon }))}
+      value={String(active.id)}
+      onChange={value => onStepClick(Number(value))}
+      aria-label={`انتخاب مرحله، ${counter}، ${active.label}`}
+      triggerContext={counter}
+      maxHeight={steps.length * 46 + 12}
+      disabled={disabled}
+    />
+    <ol className="sds-workflow-step-rail">
+      {steps.map(step => {
+        const Icon = step.icon;
+        const selected = step.id === active.id;
+        return <li key={step.id}>
+          <ErpPressable
+            type="button"
+            className="sds-workflow-step"
+            aria-current={selected ? 'step' : undefined}
+            disabled={disabled || step.disabled}
+            title={step.disabledReason}
+            onClick={() => onStepClick(step.id)}
+          >
+            <span className="sds-workflow-step-icon"><Icon className="size-4" /></span>
+            <span>{step.label}</span>
+          </ErpPressable>
+        </li>;
+      })}
+    </ol>
+  </nav>;
+}
+
 /** A mounted disclosure keeps draft values and opens when a hidden field becomes invalid. */
-export function ErpDisclosure({ title, children, expanded = false, className, hoverEffect = 'default' }: React.PropsWithChildren<{
+export function ErpDisclosure({ title, children, expanded = false, className, hoverEffect = 'default', density = 'default', focusOnOpen = false }: React.PropsWithChildren<{
   title: React.ReactNode;
   expanded?: boolean;
   className?: string;
   hoverEffect?: 'default' | 'shadow';
+  density?: 'default' | 'compact';
+  focusOnOpen?: boolean;
 }>) {
   const [open, setOpen] = React.useState(expanded);
   const panelId = React.useId();
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const panel = React.useRef<HTMLDivElement>(null);
+  const focusRequested = React.useRef(false);
   React.useEffect(() => { if (expanded) setOpen(true); }, [expanded]);
-  return <ErpCard className={cx('p-4 sm:p-5', hoverEffect === 'shadow' && 'sds-disclosure-shadow sds-neumorphic-interactive', className)}>
-    <ErpPressable type="button" variant="ghost" className="flex w-full items-center justify-between gap-4 px-4 py-3 text-right sm:px-5"
-      aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(value => !value)}>
-      <span className="min-w-0 flex-1 break-words font-semibold">{title}</span>
+  React.useEffect(() => {
+    if (!open || !focusRequested.current) return;
+    focusRequested.current = false;
+    panel.current?.focus({ preventScroll: true });
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+    trigger.current?.scrollIntoView({ behavior, block: 'start', inline: 'nearest' });
+  }, [open]);
+  const titleId = focusOnOpen ? `${panelId}-title` : undefined;
+  return <ErpCard className={cx(density === 'compact' ? 'p-1' : 'p-4 sm:p-5', hoverEffect === 'shadow' && 'sds-disclosure-shadow sds-neumorphic-interactive', className)}>
+    <ErpPressable ref={trigger} type="button" variant="ghost" className={cx('flex w-full items-center justify-between gap-4 px-4 py-3 text-right sm:px-5', focusOnOpen && 'scroll-mt-4')}
+      aria-expanded={open} aria-controls={panelId} onClick={event => {
+        focusRequested.current = focusOnOpen && !open;
+        if (focusOnOpen && open) event.currentTarget.focus({ preventScroll: true });
+        setOpen(value => !value);
+      }}>
+      <span id={titleId} className="min-w-0 flex-1 break-words font-semibold">{title}</span>
       <span className="shrink-0 text-xs text-[var(--sds-accent)]">{open ? 'بستن جزئیات' : 'نمایش جزئیات'}</span>
     </ErpPressable>
-    <div id={panelId} hidden={!open} className="pt-5" onInvalidCapture={() => setOpen(true)}>{children}</div>
+    <div ref={panel} id={panelId} hidden={!open}
+      role={focusOnOpen ? 'region' : undefined} aria-labelledby={titleId} tabIndex={focusOnOpen ? -1 : undefined}
+      className={cx(density === 'compact' ? 'px-3 pb-3 pt-2' : 'pt-5', focusOnOpen && 'sds-disclosure-panel')}
+      onInvalidCapture={() => setOpen(true)}>{children}</div>
   </ErpCard>;
 }
 
@@ -1457,6 +1812,7 @@ export function ErpNeumorphicWorkflowNavigation({
   primaryDisabled = false,
   previousDisabled = false,
   pending = false,
+  inline = false,
 }: {
   primaryLabel: React.ReactNode;
   previousLabel: React.ReactNode;
@@ -1468,9 +1824,11 @@ export function ErpNeumorphicWorkflowNavigation({
   primaryDisabled?: boolean;
   previousDisabled?: boolean;
   pending?: boolean;
+  inline?: boolean;
 }) {
   return (
-    <div className="sds-neumorphic-card relative z-0 flex flex-wrap items-center justify-between gap-3 p-3">
+    <div className={cx('relative z-0 flex flex-wrap items-center justify-between gap-3',
+      inline ? 'border-t border-[var(--sds-border-subtle)] px-4 py-2' : 'sds-neumorphic-card p-3')}>
       <ErpPressable
         type="button"
         dir="ltr"
@@ -1479,7 +1837,8 @@ export function ErpNeumorphicWorkflowNavigation({
         aria-busy={pending}
         tone="primary"
         variant="solid"
-        className="inline-flex min-w-32 flex-nowrap items-center justify-center gap-2 whitespace-nowrap px-5"
+        className={cx('inline-flex flex-nowrap items-center justify-center gap-2',
+          inline ? 'min-w-0 max-w-full px-3 text-wrap' : 'min-w-32 whitespace-nowrap px-5')}
       >
         {(pending || PrimaryIcon) && <span className="relative inline-flex h-5 w-5 shrink-0 items-center justify-center">
           {pending ? <span className="absolute h-4 w-4 animate-spin rounded-full border-b-2 border-[var(--sds-text-inverse)] motion-reduce:animate-none" />
@@ -1488,17 +1847,18 @@ export function ErpNeumorphicWorkflowNavigation({
         <span dir="rtl">{primaryLabel}</span>
       </ErpPressable>
 
-      <span className="order-3 w-full text-center text-xs text-[var(--sds-text-secondary)] sm:order-none sm:w-auto">
+      {!inline && <span className="order-3 w-full text-center text-xs text-[var(--sds-text-secondary)] sm:order-none sm:w-auto">
         {counterLabel}
-      </span>
+      </span>}
 
       <ErpPressable
         type="button"
         dir="ltr"
         onClick={onPrevious}
-        disabled={previousDisabled}
+        disabled={previousDisabled || (inline && pending)}
         variant="ghost"
-        className="inline-flex min-w-28 flex-nowrap items-center justify-center gap-2 whitespace-nowrap px-4"
+        className={cx('inline-flex flex-nowrap items-center justify-center gap-2 whitespace-nowrap',
+          inline ? 'px-2' : 'min-w-28 px-4')}
       >
         <span dir="rtl">{previousLabel}</span>
         <PreviousIcon className="h-4 w-4 shrink-0" />
@@ -1508,7 +1868,7 @@ export function ErpNeumorphicWorkflowNavigation({
 }
 
 export function ErpMotionSection({ children, className, delay = 0 }: WithChildren & { delay?: number }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   return (
     <motion.section
       className={className}
@@ -1552,12 +1912,14 @@ export function ErpInlineState({
   action,
   actions = [],
   className,
+  appearance,
 }: {
   kind: 'empty' | 'success' | 'error' | 'stale' | 'permission';
   title: React.ReactNode;
   action?: ErpAction;
   actions?: ErpAction[];
   className?: string;
+  appearance?: 'complement';
 }) {
   const config = {
     empty: { Icon: FaInfoCircle, classes: 'sds-tone-neutral' },
@@ -1568,7 +1930,8 @@ export function ErpInlineState({
   }[kind];
   const Icon = config.Icon;
   return (
-    <div className={cx('sds-tone-surface flex min-h-12 flex-wrap items-center justify-between gap-3 border-y px-3 py-3 text-sm', config.classes, className)} role={kind === 'error' ? 'alert' : 'status'}>
+    <div className={cx('sds-tone-surface flex min-h-12 flex-wrap items-center justify-between gap-3 border-y px-3 py-3 text-sm', config.classes,
+      appearance === 'complement' && 'sds-complement-notice', className)} role={kind === 'error' ? 'alert' : 'status'}>
       <span className="inline-flex min-w-0 flex-[1_1_16rem] items-center gap-2 break-words font-semibold"><Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{title}</span>
       {(action || actions.length > 0) && (
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
@@ -1587,12 +1950,20 @@ export function ErpInlineState({
   );
 }
 
-export function ErpActionMenu({ label, actions, portal = false }: { label: string; actions: ErpAction[]; portal?: boolean }) {
-  return portal ? <ErpFloatingActionMenu label={label} actions={actions} /> : <ErpInlineActionMenu label={label} actions={actions} />;
+export function ErpActionMenu({ label, actions, portal = false, anchor }: {
+  label: string;
+  actions: ErpAction[];
+  portal?: boolean;
+  anchor?: ErpAnchoredActionTrigger;
+}) {
+  return portal || anchor ? <ErpFloatingActionMenu label={label} actions={actions} anchor={anchor} />
+    : <ErpInlineActionMenu label={label} actions={actions} />;
 }
 
 function ErpInlineActionMenu({ label, actions }: { label: string; actions: ErpAction[] }) {
   const [open, setOpen] = React.useState(false);
+  const glass = useErpGlassDropdowns();
+  const reduceMotion = usePrefersReducedMotion();
   const rootRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
     if (!open) return;
@@ -1609,7 +1980,13 @@ function ErpInlineActionMenu({ label, actions }: { label: string; actions: ErpAc
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div initial={{ opacity: 0, scale: 0.97, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: -4 }} transition={{ duration: 0.16 }} className="absolute left-0 z-40 mt-2 min-w-48 overflow-hidden rounded-xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-1.5 shadow-xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]">
+          <motion.div initial={reduceMotion ? false : { opacity: 0, scale: 0.97, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: -4 }}
+            transition={{ duration: reduceMotion ? 0 : 0.16 }}
+            data-erp-dropdown-material={glass ? 'glass' : undefined}
+            className={cx('absolute left-0 z-40 mt-2 min-w-48 overflow-hidden rounded-xl border p-1.5',
+              !glass && 'border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]')}>
+            {glass && <ErpDropdownOptics />}
             {actions.map((action) => (
               <ErpButton
                 {...action}
@@ -1641,7 +2018,7 @@ export function useErpOverlayPortalContainer() {
   return React.useContext(ErpOverlayPortalContext);
 }
 
-export function ErpSheet({ open, onClose, title, children, footer, presentation = 'sheet', size = 'default', scope, dismissible = true, pending = false, returnFocusElement = null }: WithChildren & { open: boolean; onClose: () => void; title: React.ReactNode; footer?: React.ReactNode; presentation?: 'sheet' | 'modal'; size?: 'default' | 'wide'; scope?: 'default' | 'workspace'; dismissible?: boolean; pending?: boolean; returnFocusElement?: HTMLElement | null }) {
+export function ErpSheet({ open, onClose, title, children, footer, presentation = 'sheet', size = 'default', scope, dismissible = true, pending = false, returnFocusElement = null, appearance }: WithChildren & { open: boolean; onClose: () => void; title: React.ReactNode; footer?: React.ReactNode; presentation?: 'sheet' | 'modal'; size?: 'default' | 'wide'; scope?: 'default' | 'workspace'; dismissible?: boolean; pending?: boolean; returnFocusElement?: HTMLElement | null; appearance?: 'form' | 'preview' }) {
   const [viewport, setViewport] = React.useState({ height: '100dvh', width: '100vw', top: '0px', left: '0px' });
   React.useEffect(() => {
     if (!open) return;
@@ -1670,6 +2047,8 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
     };
   }, [open]);
   const inheritedScope = useErpPresentationScope();
+  const complementWarnings = useErpComplementWarnings();
+  const glassMaterial = useErpGlassMaterial();
   const presentationScope = scope ?? inheritedScope;
   const childPresentationScope = inheritedScope === 'workspace' ? presentationScope : 'default';
   const [mounted, setMounted] = React.useState(false);
@@ -1681,7 +2060,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
   const dismissibleRef = React.useRef(dismissible && !pending);
   const returnFocusElementRef = React.useRef(returnFocusElement);
   const titleId = React.useId();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const isModal = presentation === 'modal';
   const effectiveDismissible = dismissible && !pending;
   React.useEffect(() => setMounted(true), []);
@@ -1702,7 +2081,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
     const onKeyDown = (event: KeyboardEvent) => {
       const overlayRoots = document.querySelectorAll<HTMLElement>('[data-erp-overlay-root]');
       if (event.key === 'Escape') {
-        if (overlayRoots.item(overlayRoots.length - 1) === overlayRootRef.current && dismissibleRef.current) onCloseRef.current();
+        if (!event.defaultPrevented && overlayRoots.item(overlayRoots.length - 1) === overlayRootRef.current && dismissibleRef.current) onCloseRef.current();
         return;
       }
       const sheetRoots = document.querySelectorAll<HTMLElement>('[data-erp-sheet-root]');
@@ -1727,9 +2106,14 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
     <AnimatePresence>
       {open && (
         <div ref={overlayRootRef} data-erp-overlay-root data-erp-sheet-root data-erp-presentation={childPresentationScope}
+          data-erp-material={glassMaterial || appearance === 'preview' ? 'glass' : undefined}
+          data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
           style={{ ...viewport, right: 'auto', bottom: 'auto', '--erp-overlay-viewport-height': viewport.height } as React.CSSProperties}
           className={`${presentationScope === 'workspace' ? 'sds-neumorphic-scope ' : ''}${presentationScope === 'workspace' && inheritedScope === 'workspace' ? 'sds-neumorphic-workflow-scope ' : ''}${isModal ? "fixed inset-0 z-[80] !m-0 flex items-center justify-center p-3 sm:p-4" : "fixed inset-0 z-[80] !m-0 flex items-end justify-center sm:items-stretch sm:justify-start"}`} role="presentation">
-          <motion.button type="button" aria-label="بستن" disabled={!effectiveDismissible} onClick={onClose} className="absolute inset-0 bg-[var(--sds-surface-overlay)] backdrop-blur-sm disabled:cursor-wait" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
+          <motion.button type="button" aria-label="بستن" disabled={!effectiveDismissible} onClick={onClose}
+            className="absolute inset-0 bg-[var(--sds-surface-overlay)] backdrop-blur-sm disabled:cursor-wait"
+            initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            transition={reduceMotion ? { duration: 0 } : undefined} />
           <motion.div
             ref={dialogRef}
             role="dialog"
@@ -1741,8 +2125,9 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={isModal ? { opacity: 0, scale: 0.97, y: 8 } : { opacity: 0, y: 24 }}
             transition={{ duration: reduceMotion ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] }}
+            data-erp-sheet-appearance={appearance}
             className={isModal
-              ? `relative z-10 flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] ${size === 'wide' ? 'max-w-6xl' : 'max-w-xl'}`
+              ? `relative z-10 flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] ${size === 'wide' ? (appearance === 'preview' ? 'max-w-3xl' : 'max-w-6xl') : 'max-w-xl'}`
               : "relative flex max-h-[calc(var(--erp-overlay-viewport-height,100dvh)*0.92)] w-full flex-col rounded-t-3xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:mr-auto sm:h-full sm:max-h-[var(--erp-overlay-viewport-height,100dvh)] sm:max-w-lg sm:rounded-none sm:rounded-r-3xl"}
           >
             <ErpOverlayPortalContext.Provider value={dialogRef}>
@@ -1750,7 +2135,9 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
               <h2 id={titleId} className="text-base font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</h2>
               <button ref={closeButtonRef} type="button" disabled={!effectiveDismissible} onClick={onClose} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--sds-text-secondary)] outline-none transition hover:bg-[var(--sds-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--sds-accent)] disabled:cursor-wait disabled:opacity-50 dark:hover:bg-[var(--sds-surface-raised)]" aria-label="بستن"><FaTimes /></button>
             </header>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <ErpPageHeadingContext.Provider value={false}>{children}</ErpPageHeadingContext.Provider>
+            </div>
             {footer && <footer className="shrink-0 border-t border-[var(--sds-border-default)] p-4 dark:border-[var(--sds-border-strong)]">{footer}</footer>}
             </ErpOverlayPortalContext.Provider>
           </motion.div>
@@ -1764,3 +2151,5 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
 
 export * from './DashboardPrimitives';
 export * from './NeumorphicPrimitives';
+export * from './ErpWorkspaceLanding';
+export { ErpDropdownOptics };

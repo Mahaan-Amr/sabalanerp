@@ -1,8 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { ErpButton, ErpDisclosure, ErpFieldView, ErpInlineState, ErpLoading, ErpWorkspacePage } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpDisclosure, ErpFieldView, ErpInlineState, ErpLoading, ErpPage } from '@/components/erp';
 import api from '@/lib/api';
+
+const transferStatus = {
+  PENDING: ['در انتظار بررسی', 'warning'], APPROVED: ['تأییدشده', 'success'],
+  REJECTED: ['ردشده', 'danger'], CANCELLED: ['لغوشده', 'neutral'],
+} as const;
 
 type Transfer = { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'; match: { displayName: string }; requestReason: string; requestedAt: string; decisionReason?: string };
 export function CustomerTransferTracking() {
@@ -19,15 +24,16 @@ export function CustomerTransferTracking() {
     } catch { setError(true); } finally { setPending(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
-  return <ErpWorkspacePage title="درخواست‌های انتقال مشتری من">
+  return <ErpPage appearance="glass" title="درخواست‌های انتقال مشتری من" backHref="/dashboard/sales/partner-customers"
+    actions={[{ label: 'تازه‌سازی درخواست‌ها', variant: 'outline', disabled: pending, onClick: () => void load() }]}>
     <div className="space-y-3">
-      <ErpButton label="تازه‌سازی درخواست‌ها" variant="outline" disabled={pending} onClick={() => void load()} />
       {pending && <ErpLoading />}
       {error && <ErpInlineState kind="error" title="دریافت درخواست‌ها انجام نشد؛ دوباره تلاش کنید." />}
       {!pending && !error && items.length === 0 && <ErpInlineState kind="empty" title="درخواستی ثبت نشده است." />}
-      {items.map(item => <ErpDisclosure key={item.id} title={item.match.displayName}>
+      {items.map(item => <ErpDisclosure key={item.id} density="compact" title={<span className="flex flex-wrap items-center gap-2">
+        {item.match.displayName}<ErpBadge tone={transferStatus[item.status][1]}>{transferStatus[item.status][0]}</ErpBadge>
+      </span>}>
         <div className="space-y-3">
-        <ErpFieldView label="وضعیت" value={{ PENDING: 'در انتظار بررسی', APPROVED: 'تأییدشده', REJECTED: 'ردشده', CANCELLED: 'لغوشده' }[item.status]} />
         <ErpFieldView label="دلیل درخواست" value={item.requestReason} />
         <ErpFieldView label="زمان درخواست" value={new Date(item.requestedAt).toLocaleString('fa-IR')} />
         {item.decisionReason && <ErpFieldView label="دلیل تصمیم" value={item.decisionReason} />}
@@ -36,5 +42,5 @@ export function CustomerTransferTracking() {
       </ErpDisclosure>)}
       {cursor && <ErpButton label="نمایش درخواست‌های بیشتر" disabled={pending} onClick={() => void load(cursor)} />}
     </div>
-  </ErpWorkspacePage>;
+  </ErpPage>;
 }

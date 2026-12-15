@@ -7,7 +7,7 @@ import { FaDownload, FaFilter, FaSyncAlt } from 'react-icons/fa';
 import moment from 'moment-jalaali';
 import {
   ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpInlineState,
-  ErpInput, ErpPage, ErpPagination, ErpPressable, ErpSection, ErpSelect, ErpSheet, ErpSkeleton,
+  ErpInput, ErpPage, ErpPagination, ErpPressable, ErpSection, ErpSearchableSelect, ErpSheet, ErpSkeleton,
 } from '@/components/erp';
 import { RtlTrendChart } from '@/components/reporting/RtlCharts';
 import PersianCalendarPicker from '@/components/PersianCalendar';
@@ -129,7 +129,7 @@ function ServerEvidence({ view, filters }: { view: string; filters: BiFilters })
   return <ErpSection title="شواهد قراردادها">
     <div className="mb-4 grid gap-3 sm:grid-cols-2">
       <ErpInput value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="جستجو در قرارداد یا مشتری" aria-label="جستجو در شواهد" />
-      <ErpSelect value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }} aria-label="مرتب‌سازی شواهد"><option value="createdAt">جدیدترین</option><option value="amount">بیشترین مبلغ</option><option value="contractNumber">شماره قرارداد</option></ErpSelect>
+      <ErpSearchableSelect value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }} aria-label="مرتب‌سازی شواهد"><option value="createdAt">جدیدترین</option><option value="amount">بیشترین مبلغ</option><option value="contractNumber">شماره قرارداد</option></ErpSearchableSelect>
     </div>
     {loading && !result ? <ErpSkeleton lines={5} /> : <EvidenceTable rows={result?.rows || []} />}
     {result && <ErpPagination currentPage={result.page} totalPages={result.totalPages} totalItems={result.totalItems} itemsPerPage={result.pageSize} onPageChange={setPage} itemLabel="قرارداد" />}
@@ -139,19 +139,19 @@ function ServerEvidence({ view, filters }: { view: string; filters: BiFilters })
 function FilterBar({ draft, onDraft, onApply, applying, report, departments }: { draft: BiFilters; onDraft: (next: BiFilters) => void; onApply: () => void; applying: boolean; report: BiSnapshot; departments: Array<{ id: string; name?: string; namePersian?: string }> }) {
   return <ErpSection><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5 xl:items-end">
     <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">بازه
-      <ErpSelect value={draft.period} onChange={(event) => onDraft({ ...draft, period: event.target.value })} className="mt-2">
+      <ErpSearchableSelect aria-label="بازه" value={draft.period} onChange={(event) => onDraft({ ...draft, period: event.target.value })} className="mt-2">
         {periods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </ErpSelect>
+      </ErpSearchableSelect>
     </label>
     {draft.period === 'custom' && <>
       <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">از<PersianCalendarPicker value={draft.from || ''} onChange={(from) => onDraft({ ...draft, from })} /></label>
       <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">تا<PersianCalendarPicker value={draft.to || ''} onChange={(to) => onDraft({ ...draft, to })} /></label>
     </>}
     {report.permissions.canCompany && <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">دپارتمان
-      <ErpSelect value={draft.departmentId} onChange={(event) => onDraft({ ...draft, departmentId: event.target.value, sellerId: '' })} className="mt-2"><option value="">کل شرکت</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.namePersian || department.name}</option>)}</ErpSelect>
+      <ErpSearchableSelect aria-label="دپارتمان" value={draft.departmentId} onChange={(event) => onDraft({ ...draft, departmentId: event.target.value, sellerId: '' })} className="mt-2"><option value="">کل شرکت</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.namePersian || department.name}</option>)}</ErpSearchableSelect>
     </label>}
     {report.permissions.canSelectSeller && <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">فروشنده
-      <ErpSelect value={draft.sellerId} onChange={(event) => onDraft({ ...draft, sellerId: event.target.value })} className="mt-2"><option value="">همه فروشندگان مجاز</option>{report.sellers.filter((seller) => seller.id !== 'legacy-unassigned').map((seller) => <option key={seller.id} value={seller.id}>{seller.name}</option>)}</ErpSelect>
+      <ErpSearchableSelect aria-label="فروشنده" value={draft.sellerId} onChange={(event) => onDraft({ ...draft, sellerId: event.target.value })} className="mt-2"><option value="">همه فروشندگان مجاز</option>{report.sellers.filter((seller) => seller.id !== 'legacy-unassigned').map((seller) => <option key={seller.id} value={seller.id}>{seller.name}</option>)}</ErpSearchableSelect>
     </label>}
     <ErpButton label="اعمال فیلتر" icon={FaFilter} onClick={onApply} disabled={applying} variant="solid" />
   </div></ErpSection>;
@@ -177,7 +177,7 @@ function Overview({ report, filters }: { report: BiSnapshot; filters: BiFilters 
       <MetricLink label="ریسک اجرای تحویل" value={number(report.riskEvidence.overdueDeliveries.count)} meta="تحویل وعده‌داده‌شده و سررسیدگذشته" href={`/dashboard/bi/delivery?${q('delivery-risk')}`} tone="info" />
     </div>
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(320px,.8fr)]">
-      <ErpSection title="روند تجاری" className="min-w-0 overflow-hidden"><RtlTrendChart data={report.trend} valueAxisSide="left" onSelect={(datum) => setSelected({ kind: 'trend', datum })} /><label className="mt-3 block text-xs font-bold text-[var(--sds-text-secondary)]">انتخاب نقطه روند<ErpSelect value="" onChange={(event) => { const datum = report.trend.find((row) => row.key === event.target.value); if (datum) setSelected({ kind: 'trend', datum }); }} className="mt-2"><option value="">انتخاب تاریخ</option>{report.trend.map((datum) => <option key={datum.key} value={datum.key}>{datum.label}</option>)}</ErpSelect></label></ErpSection>
+      <ErpSection title="روند تجاری" className="min-w-0 overflow-hidden"><RtlTrendChart data={report.trend} valueAxisSide="left" onSelect={(datum) => setSelected({ kind: 'trend', datum })} /><label className="mt-3 block text-xs font-bold text-[var(--sds-text-secondary)]">انتخاب نقطه روند<ErpSearchableSelect aria-label="انتخاب نقطه روند" value="" onChange={(event) => { const datum = report.trend.find((row) => row.key === event.target.value); if (datum) setSelected({ kind: 'trend', datum }); }} className="mt-2"><option value="">انتخاب تاریخ</option>{report.trend.map((datum) => <option key={datum.key} value={datum.key}>{datum.label}</option>)}</ErpSearchableSelect></label></ErpSection>
       <ErpSection title="پیشنهادهای مدیریتی" actions={[{ label: 'مشاهده همه', href: `/dashboard/bi/recommendations?${queryFor(filters)}`, variant: 'ghost' }]}>
         {recommendations.length ? <div className="space-y-2">{recommendations.slice(0, 4).map((item) => <ErpPressable key={item.id} onClick={() => setSelected({ kind: 'recommendation', datum: item })} className="sds-card-interactive flex min-h-16 w-full items-center justify-between gap-3 rounded-xl border border-[var(--sds-border-subtle)] p-3 text-right">
           <span><span className="block text-sm font-bold text-[var(--sds-text-primary)]">{item.title}</span><span className="mt-1 block text-xs text-[var(--sds-text-muted)]">{item.evidence}</span></span>
@@ -264,9 +264,10 @@ export default function BiWorkspace({ view = 'overview' }: { view?: BiView }) {
     ] : []),
   ];
   if (!state.data && state.refreshing) return <main className="sds-workspace mx-auto w-full max-w-7xl space-y-4"><ErpSkeleton lines={4} /><ErpSkeleton lines={6} /></main>;
-  if (!state.data) return <ErpPage title={viewNames[view]} actions={actions}><ErpInlineState kind="error" title={state.error || 'داده‌های هوش تجاری در دسترس نیست'} action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} /></ErpPage>;
+  const pageTitle = view === 'overview' ? 'داشبورد هوش تجاری' : viewNames[view];
+  if (!state.data) return <ErpPage title={pageTitle} actions={actions}><ErpInlineState kind="error" title={state.error || 'داده‌های هوش تجاری در دسترس نیست'} action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} /></ErpPage>;
   return <>
-    <ErpPage eyebrow="هوش تجاری" title={viewNames[view]} description={`${state.data.scope.label} · ${state.data.period.label} · به‌روزرسانی ${state.data.generatedAtLabel}`} actions={actions} backHref={view === 'overview' ? undefined : `/dashboard/bi?${queryFor(committed)}`}>
+    <ErpPage title={pageTitle} description={`${state.data.scope.label} · ${state.data.period.label} · به‌روزرسانی ${state.data.generatedAtLabel}`} actions={actions} backHref={view === 'overview' ? undefined : `/dashboard/bi?${queryFor(committed)}`}>
       {state.error && <ErpInlineState kind="stale" title="به‌روزرسانی ناموفق بود؛ آخرین اطلاعات موفق نمایش داده می‌شود." action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} />}
       <SourceHealthStrip sources={state.data.sourceHealth} />
       <FilterBar draft={draft} onDraft={setDraft} onApply={apply} applying={state.refreshing} report={state.data} departments={departments} />

@@ -2,6 +2,7 @@ import { exactQuantityText } from '../../exactQuantity';
 import { Prisma } from '@prisma/client';
 import { PartnerEventSchema, canonicalHash } from '@sabalanerp/partner-sales-contracts';
 import { latestPartnerFinancialApproval, readPartnerOfficialPurchase } from '../accounting/officialPurchase';
+import { readEffectivePartnerInvoiceApproval } from '../accounting/draftApproval';
 import { multiply, sum } from '../reporting/money';
 import type { PartnerLoadingSource } from './repository';
 import type { LockedPartnerApprovedPricingVersion } from '../../pricedAllocationLedger';
@@ -18,10 +19,7 @@ function requirePricing(condition: unknown, message: string): asserts condition 
   if (!condition) throw new PartnerShipmentPricingConflictError(message);
 }
 
-/** Resolves the published whole internal sale approval. No retail contract,
- * item, or mutable catalog row participates in wholesale shipment pricing. */
-export async function readPartnerApprovedShipmentPricing(tx: Prisma.TransactionClient, source: PartnerLoadingSource):
-Promise<LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string }> {
+async function readPublishedShipmentApproval(tx: Prisma.TransactionClient, source: PartnerLoadingSource) {
   const events = await tx.partnerCaseEvent.findMany({ where: { caseId: source.owner.caseId },
     orderBy: [{ sequence: 'asc' }, { id: 'asc' }], select: { evidence: true } });
   const published = events.flatMap(row => {
@@ -29,15 +27,23 @@ Promise<LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string 
     return parsed.success ? [parsed.data] : [];
   });
   const approval = latestPartnerFinancialApproval(published);
+  if (!approval) return;
   const now = (await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`)[0].now;
   const purchase = await readPartnerOfficialPurchase(tx, { internalRecordId: source.internalRecordId,
     approval, cutoff: now, asOf: now, voided: false });
-  requirePricing(approval, 'تأیید مالی رسمی سند فروش عمده برای نهایی‌سازی بارگیری لازم است.');
-  requirePricing(purchase.covered && purchase.official, 'تأیید مالی رسمی سند فروش عمده برای نهایی‌سازی بارگیری لازم است.');
-  const official = purchase.official;
-  const approved = approval;
-  requirePricing(official.invoice.status === 'ISSUED', 'تأیید مالی رسمی سند فروش عمده برای نهایی‌سازی بارگیری لازم است.');
-  const preparation = official.invoice.preparation;
+  if (!purchase.covered || purchase.official?.invoice.status !== 'ISSUED') return;
+  return { approval, invoiceRecordId: purchase.official.invoice.invoiceRecordId, preparation: purchase.official.invoice.preparation };
+}
+
+/** Bind wholesale shipment pricing to the approved invoice and its frozen preparation. */
+export async function readPartnerApprovedShipmentPricing(tx: Prisma.TransactionClient, source: PartnerLoadingSource):
+Promise<LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string }> {
+  const evidence = await readEffectivePartnerInvoiceApproval(tx, {
+    owner: source.owner, internalRecordId: source.internalRecordId, pendingReceivableOnly: true,
+  })
+    ?? await readPublishedShipmentApproval(tx, source);
+  requirePricing(evidence, 'تأیید مالی رسمی سند فروش عمده برای نهایی‌سازی بارگیری لازم است.');
+  const { approval: approved, invoiceRecordId, preparation } = evidence;
   if (preparation.owner.caseId !== source.owner.caseId || preparation.internalRecordId !== source.internalRecordId ||
       preparation.products.length !== new Set(preparation.products.map(row => row.productRowId)).size) {
     throw new PartnerShipmentPricingConflictError('شواهد قیمت مصوب فروش عمده با منبع بارگیری همخوان نیست.');
@@ -69,12 +75,12 @@ Promise<LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string 
   }
   const readinessEvidenceHash = await canonicalHash({ schemaVersion: 1, purpose: 'PARTNER_SHIPMENT_PRICING_READY',
     owner: preparation.owner, internalRecordId: preparation.internalRecordId,
-    invoiceRecordId: official.invoice.invoiceRecordId,
+    invoiceRecordId,
     financialApprovalEvidenceId: approved.financialApprovalEvidenceId,
     preparationEvidenceHash: preparation.evidenceHash });
   const base = { sourceKind: 'PARTNER_CASE' as const, caseId: source.owner.caseId, internalRecordId: source.internalRecordId,
     id: approved.financialApprovalEvidenceId, versionNumber: preparation.owner.revision,
-    sourceFinancialRecordId: official.invoice.invoiceRecordId, approvedAt: approved.recordedAt,
+    sourceFinancialRecordId: invoiceRecordId, approvedAt: approved.recordedAt,
     approvedBy: approved.actorId, schemaVersion: 1, currency: preparation.amount.currency,
     grossAmount: gross, discountAmount: '0.000000000000', netAmount: gross, readinessEvidenceHash, rows };
   const { readinessEvidenceHash: _readiness, ...hashable } = base;

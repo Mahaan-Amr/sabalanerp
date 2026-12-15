@@ -19,9 +19,9 @@ export function PerformanceBadgeRoadmap({ badge }: { badge: PerformanceBadgeSumm
     <div className={styles.journey}>
       {PERFORMANCE_BADGE_ROADMAP.map((stage, index) => {
         const isCurrent = index === current;
-        return <ErpPressable key={stage.code} onClick={() => setSelected(index)} aria-label={`${stage.labelFa}، ${stage.meaningFa}${isCurrent ? '، نشان فعلی' : ''}`} aria-current={isCurrent ? 'step' : undefined} className={`${styles.milestone} ${current >= 0 && index > current ? styles.upcomingMilestone : ''}`}>
-          <FloatingPerformanceStone index={index} current={isCurrent} />
-          <span className={styles.milestoneText}><span className="block text-sm font-bold">{stage.labelFa}</span><bdi dir="ltr" className={`${styles.roman} block text-xs font-serif`}>{stage.romanNumeral}</bdi><span className="mt-1 block text-xs text-[var(--sds-text-secondary)]">{stage.meaningFa}</span></span>
+        return <ErpPressable key={stage.code} onClick={() => setSelected(index)} aria-label={`${stage.labelFa}، ${stage.meaningFa}${isCurrent ? '، نشان فعلی' : ''}`} aria-current={isCurrent ? 'step' : undefined} className={`sds-overlay-row ${styles.milestone} ${current >= 0 && index > current ? styles.upcomingMilestone : ''}`}>
+          <FloatingPerformanceStone index={index} size="list" current={isCurrent} />
+          <span className={styles.milestoneText}><span className="inline-flex items-baseline gap-2 text-sm font-bold">{stage.labelFa}<bdi dir="ltr" className={`${styles.roman} text-xs font-serif`}>{stage.romanNumeral}</bdi></span><span className="block text-xs text-[var(--sds-text-secondary)]">{stage.meaningFa}</span></span>
           {isCurrent && <span className={styles.currentLabel}>نشان فعلی</span>}
         </ErpPressable>;
       })}

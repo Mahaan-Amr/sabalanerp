@@ -72,10 +72,15 @@ echo READY >> events
 test('real mutation boundary revalidates before MUTATION_STARTED and protected targets reach owned cleanup',()=>{
  const index=script.indexOf('\nphase MUTATION_STARTED\n'),start=script.lastIndexOf('if [ "${PREBUILT_RELEASE}" -eq 1 ]; then',index),block=script.slice(start,index)+'\nphase MUTATION_STARTED\n';assert.ok(start>script.indexOf('phase REMOTE_CHECKPOINT_VERIFIED'));
  const result=spawnSync(bash,['-c',`set -eu; PREBUILT_RELEASE=1; verify_prebuilt_release(){ return 17; }; phase(){ echo MUTATION; }; ${block}`],{encoding:'utf8'});assert.equal(result.status,1);assert.doesNotMatch(result.stdout,/MUTATION/);
- const storage=fs.readFileSync(new URL('../../deploy/scripts/storage-preflight.sh',import.meta.url),'utf8').replaceAll('\r\n','\n'),from=storage.indexOf('set --\nif [ -n "${DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:'),to=storage.indexOf('# Both hosts must finish',from);assert.ok(from>0&&to>from);
+ const storage=fs.readFileSync(new URL('../../deploy/scripts/storage-preflight.sh',import.meta.url),'utf8').replaceAll('\r\n','\n');
+ const selection=storage.slice(storage.indexOf('case "$#"'),storage.indexOf('[ "$compose_file"'));
+ const from=storage.indexOf('# Protect the exact installed targets'),to=storage.indexOf('# Both hosts must finish',from);assert.ok(from>0&&to>from);
  const selected=['a','b','c'].map(image),env={...process.env,DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE:selected[0],DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:selected[1],DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:selected[2]};
- const protectedResult=spawnSync(bash,['-c',`set -eu\n${storage.slice(from,to)}\nprintf '%s\\n' "$@"`],{encoding:'utf8',env});assert.equal(protectedResult.status,0,protectedResult.stderr);assert.deepEqual(protectedResult.stdout.trim().split('\n'),selected.flatMap(value=>['--protected-image',value]));
- const invalid=spawnSync(bash,['-c',`set -eu\n${storage.slice(from,to)}\necho READY`],{encoding:'utf8',env:{...env,DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:'mutable:tag'}});assert.equal(invalid.status,1);assert.doesNotMatch(invalid.stdout,/READY/);
+ const body=`set -eu\n${selection}\n${storage.slice(from,to)}\nprintf '%s\\n' "$@"`;
+ const storageArgs=['env','repo','operations','0','0','compose'];
+ const protectedResult=spawnSync(bash,['-c',body,'storage',...storageArgs],{encoding:'utf8',env});assert.equal(protectedResult.status,0,protectedResult.stderr);assert.deepEqual(protectedResult.stdout.trim().split('\n'),selected.flatMap(value=>['--protected-image',value]));
+ const built=spawnSync(bash,['-c',body,'storage',...storageArgs,...selected],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);assert.deepEqual(built.stdout.trim().split('\n'),selected.flatMap(value=>['--protected-image',value]));
+ const invalid=spawnSync(bash,['-c',body,'storage',...storageArgs],{encoding:'utf8',env:{...env,DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:'mutable:tag'}});assert.equal(invalid.status,1);assert.equal(invalid.stdout,'');
 });
 
 test('production prebuilt entry refuses missing scanner selection instead of applying incidental Compose drift',()=>{

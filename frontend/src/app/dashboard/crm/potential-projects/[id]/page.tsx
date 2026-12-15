@@ -7,6 +7,7 @@ import { ErpBadge, ErpButton, ErpEmptyState, ErpFieldView, ErpLoading, ErpPage, 
 import { crmAPI } from '@/lib/api';
 import { crmPersonName, crmUserName, formatToman, isActionOverdue, potentialProjectStatusTone } from '@/lib/crmPipeline';
 import PersianCalendar from '@/lib/persian-calendar';
+import { ReviewFollowUpEvidence } from '@/features/crm/FollowUpEvidence';
 
 export default function PotentialProjectDetailPage() {
   const params = useParams();
@@ -51,7 +52,7 @@ export default function PotentialProjectDetailPage() {
   const { project, followUps, nextActions, timeline } = data;
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       title={project.title}
       eyebrow="پروژه احتمالی CRM"
       description={`${crmPersonName(project.customer)} · ${crmUserName(project.responsibleSeller)}`}
@@ -119,6 +120,9 @@ export default function PotentialProjectDetailPage() {
                         </div>
                         <p className="text-xs text-[var(--sds-text-secondary)]">{PersianCalendar.formatForDisplay(report.happenedAt)}</p>
                       </div>
+                      {report.attachments?.length > 0 && <div className="mt-3">
+                        <ReviewFollowUpEvidence reportId={report.id} attachments={report.attachments} />
+                      </div>}
                     </div>
                   )) : <ErpFieldView label="گزارش" value="هنوز گزارشی برای این پروژه ثبت نشده است" />}
                 </div>

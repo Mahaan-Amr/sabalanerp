@@ -8,7 +8,7 @@ test('Back from driver confirmation returns to the dispatch order list', async (
     route.fulfill({ json: { success: true, data: [] } }));
   await page.goto(dispatchPath);
 
-  const back = page.getByRole('main').getByRole('button', { name: 'بازگشت', exact: true });
+  const back = page.locator('[data-dashboard-topbar]').getByRole('button', { name: 'بازگشت', exact: true });
   await page.getByRole('button', { name: 'تأیید راننده', exact: true }).click();
   await expect(page.getByText('تأیید فعالی وجود ندارد')).toBeVisible();
   await back.click();

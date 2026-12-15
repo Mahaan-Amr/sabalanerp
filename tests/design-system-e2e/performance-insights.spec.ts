@@ -3,6 +3,7 @@ import {
   assertNoHorizontalOverflow,
   assertNoSeriousAxeViolations,
   loginAsAdmin,
+  setTheme,
   setViewportAndZoom,
 } from './support/design-system';
 
@@ -39,11 +40,11 @@ const mockInsightsApi = async (page: Page, capabilities: Record<string, boolean>
   });
 };
 
-test('live performance insights are RTL, responsive, accessible, and disclose no score', async ({ page }) => {
+test('live performance insights are RTL, responsive, accessible, and disclose no score', async ({ page }, testInfo) => {
   await loginAsAdmin(page);
   // This test's personal badge belongs to an explicitly linked fixture person.
   // Keep the authenticated account and every real permission unchanged.
-  await page.route('**/api/auth/me', async route => {
+  await page.route(/\/api\/(?:auth\/me|dashboard\/profile)(?:\?|$)/, async route => {
     const response = await route.fetch();
     const body = await response.json();
     expect(response.status()).toBe(200);
@@ -53,12 +54,28 @@ test('live performance insights are RTL, responsive, accessible, and disclose no
   await mockInsightsApi(page, { VIEW_PERFORMANCE_ANALYTICS: true, VIEW_NAMED_PERFORMANCE_RANKING: true });
   await page.goto('/dashboard/hr/personnel/performance/insights');
   await expect(page.getByRole('heading', { name: 'تحلیل، رتبه‌بندی و خروجی عملکرد' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'نشان رشد: مطابق انتظار' })).toBeVisible();
+  await page.getByRole('button', { name: 'حساب کاربری', exact: true }).click();
+  const account = page.getByRole('menu', { name: 'حساب کاربری' });
+  await expect(account.getByRole('menuitem', { name: 'نشان رشد: مطابق انتظار' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(account).toBeHidden();
   await expect(page.getByText(/امتیاز/)).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
   await expect(page.getByText('روند جمعیت ثابت برای حفاظت از گروه‌های کوچک نمایش داده نمی‌شود.')).toBeVisible();
   await expect(page.getByText('جمعیت 2026-02')).toBeVisible();
   await assertNoSeriousAxeViolations(page);
+  const chart = page.getByRole('group', { name: 'نمودار تعداد پرسنل در هر سطح مصوب' });
+  const bar = chart.locator('.recharts-bar-rectangle path').filter({ visible: true }).first();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(page, theme);
+      await bar.hover();
+      const tooltip = chart.locator('[data-erp-dropdown-material="glass"]');
+      await expect(tooltip).toContainText('تعداد پرسنل');
+      await chart.screenshot({ path: testInfo.outputPath(`distribution-${width}-${theme}.png`) });
+    }
+  }
   await setViewportAndZoom(page, { width: 390, height: 844 }, 2);
   await assertNoHorizontalOverflow(page);
   await page.getByRole('button', { name: 'تحلیل نام‌دار' }).click();

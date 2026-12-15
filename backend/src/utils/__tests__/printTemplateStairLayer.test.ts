@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { planLegacyProductGraphMigration } from '@sabalanerp/contract-product-graph';
 import { renderContractHtml } from '../printTemplate';
 
 const contract = {
@@ -105,5 +106,48 @@ const numberedProductRows = rows(customerHtml)
   .map(row => cellsFor(row, 'کف پله گرانیت')[0])
   .filter(Boolean);
 assert.deepEqual(numberedProductRows, ['1', '2'], 'dependent layers do not consume top-level numbering');
+
+// A signed stair row may retain a legacy billable-cut aggregate alongside the
+// canonical pricing lines that were included in its approved all-in total.
+const pricedStair = {
+  ...contract.contractData.products[0],
+  rowId: 'stair-with-priced-cross-cut',
+  length: 1.14, width: 30, quantity: 8, squareMeters: 2.736, pricePerSquareMeter: 11_000_000,
+  originalTotalPrice: 36_960_000, totalPrice: 44_709_600, mandatoryPercentage: 20,
+  cuttingCost: 273_600,
+  cuttingBreakdown: [
+    { type: 'longitudinal', meters: 9.12, rate: 30_000, cost: 273_600 },
+    { type: 'cross', meters: 2.8, rate: 30_000, cost: 84_000 }
+  ],
+  stairPartPolicyInput: {
+    part: 'tread', stairSystemId: 'priced-stair-system', sourceBatchId: 'priced-stair-source',
+    calculationPolicyVersion: 'calculation-v1', packingPolicyVersion: 'packing-v1',
+    pricingPolicyVersion: 'pricing-precise-prepared-v2', roundingPolicyVersion: 'rounding-v2',
+    lengthMeters: '1.14', lengthDisplayUnit: 'm', crossDimensionMeters: '0.3',
+    crossDimensionDisplayUnit: 'cm', quantity: 8, motherLengthMeters: '1.2',
+    motherLengthDisplayUnit: 'm', motherWidthMeters: '0.35', baseRateToman: '11000000',
+    longitudinalCutRateToman: '30000', crossCutRateToman: '30000',
+    calibrationCutRateToman: '30000', calibrationEnabled: false, calibrationSelection: 'manual',
+    mandatoryEnabled: true, mandatoryPercentage: '20', rememberedMandatoryPercentage: '20',
+    sawKerfEnabled: false, sawKerfMeters: '0'
+  }
+};
+const pricedPlan = planLegacyProductGraphMigration({
+  contractId: 'priced-stair-print', revision: 1, products: [pricedStair],
+  calculationPolicy: { calculation: 'calculation-v1', packing: 'packing-v1',
+    pricing: 'pricing-precise-prepared-v2', rounding: 'rounding-v2' }
+});
+if (!pricedPlan.ok) throw new Error(JSON.stringify(pricedPlan.conflicts));
+const pricedContract = {
+  contractNumber: 'PRICED-STAIR', status: 'SIGNED', currency: 'تومان',
+  totalAmount: pricedStair.totalPrice, contractData: { products: [pricedStair] }
+};
+const pricedAccountingHtml = renderContractHtml(
+  { ...pricedContract, productGraphState: { graph: pricedPlan.graph } }, { variant: 'accounting' }
+);
+assert.deepEqual(cellsFor(pricedAccountingHtml, 'برش عرضی').slice(-2), ['300,000 ریال', '840,000 ریال']);
+assert.equal(cellsFor(pricedAccountingHtml, 'جمع کل فاکتور').at(-1), '447,096,000 ریال');
+const legacyHtml = renderContractHtml(pricedContract, { variant: 'accounting' });
+assert.deepEqual(cellsFor(legacyHtml, 'برش عرضی').slice(-2), ['0 ریال', '0 ریال']);
 
 console.log('printTemplateStairLayer tests passed');

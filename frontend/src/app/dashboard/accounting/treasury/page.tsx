@@ -254,7 +254,7 @@ export default function TreasuryControlPage() {
     finally { setActionPending(false); }
   };
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="خزانه‌داری"
       title="کنترل خزانه‌داری"
       description="دریافت، ردیف بانکی، تطبیق، چک، شمارش صندوق و تنخواه با هویت و سابقه مستقل نمایش داده می‌شوند."
@@ -301,12 +301,12 @@ export default function TreasuryControlPage() {
 
       {data && (
         <>
-          <ErpSegmentedControl value={workspaceTab} onChange={setWorkspaceTab} options={[{ value: "bank", label: "صورتحساب و تطبیق بانک" }, { value: "receipts", label: "دریافت و تخصیص" }, { value: "cash", label: "چک، صندوق و تنخواه" }]} />
+          <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={workspaceTab} onChange={setWorkspaceTab} options={[{ value: "bank", label: "صورتحساب و تطبیق بانک" }, { value: "receipts", label: "دریافت و تخصیص" }, { value: "cash", label: "چک، صندوق و تنخواه" }]} />
           {ledger.error && <ErpInlineState kind="error" title={ledger.error}
             action={{ label: "تلاش دوباره برای دفترکل", onClick: ledger.retry }} />}
           {summary.data && <ErpSection className={workspaceTab === "receipts" ? "" : "hidden"} title="دریافت‌ها و تخصیص‌ها"
             description="وجه تا زمان تخصیص قطعی، بستانکاری تخصیص‌نیافته همان مشتری باقی می‌ماند."
-          ><ErpSegmentedControl value={receiptTab} onChange={setReceiptTab} options={[{"value":"receipt","label":"ثبت دریافت"},{"value":"allocation","label":"تخصیص دریافت"},{"value":"transfer","label":"انتقال داخلی"}]} />
+          ><ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={receiptTab} onChange={setReceiptTab} options={[{"value":"receipt","label":"ثبت دریافت"},{"value":"allocation","label":"تخصیص دریافت"},{"value":"transfer","label":"انتقال داخلی"}]} />
             {data.capabilities?.canManage && (
               <ErpCard className={receiptTab === "receipt" ? "mb-4 p-4" : "hidden"}>
                 <strong>ثبت دریافت مشتری</strong>
@@ -1072,7 +1072,7 @@ export default function TreasuryControlPage() {
           </ErpSection>}
           <ErpSection className={workspaceTab === "bank" ? "" : "hidden"} title="صورتحساب بانکی و تطبیق"
             description="پیشنهاد خودکار تا تأیید صریح اثر قطعی ندارد و برگشت تطبیق در تاریخچه حفظ می‌شود."
-          ><ErpSegmentedControl value={bankTab} onChange={setBankTab} options={[{"value":"import","label":"ورود و تطبیق صورتحساب"},{"value":"mapping","label":"نگاشت منبع بانک"}]} />
+          ><ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={bankTab} onChange={setBankTab} options={[{"value":"import","label":"ورود و تطبیق صورتحساب"},{"value":"mapping","label":"نگاشت منبع بانک"}]} />
             {data.capabilities?.canConfigure && (
               <ErpCard className={bankTab === "mapping" ? "mb-4 p-4" : "hidden"}>
                 <strong>نگاشت نسخه‌دار منبع بانکی</strong>
@@ -1634,7 +1634,7 @@ export default function TreasuryControlPage() {
 </ErpSection>
           {summary.data && <ErpSection className={workspaceTab === "cash" ? "" : "hidden"} title="چک، صندوق و تنخواه"
             description="هویت چک، تحویل‌دار، کسری یا اضافه صندوق و تسویه تنخواه با شاهد و سند مرتبط نگهداری می‌شود."
-          ><ErpSegmentedControl value={cashTab} onChange={setCashTab} options={[{"value":"checks","label":"چک‌ها"},{"value":"count","label":"شمارش صندوق"},{"value":"petty","label":"تنخواه"}]} />
+          ><ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={cashTab} onChange={setCashTab} options={[{"value":"checks","label":"چک‌ها"},{"value":"count","label":"شمارش صندوق"},{"value":"petty","label":"تنخواه"}]} />
             {data.capabilities?.canManage && (
               <ErpCard className={cashTab === "checks" ? "mb-4 p-4" : "hidden"}>
                 <strong>ثبت چک دریافتنی</strong>

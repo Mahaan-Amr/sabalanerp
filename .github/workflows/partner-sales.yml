@@ -5,21 +5,46 @@ permissions:
 
 on:
   pull_request:
-    paths: ['tests/partner-sales/**', 'docs/qa/partner-sales/**', 'scripts/run-partner-sales-tests.mjs', 'playwright.partner-sales.config.ts', 'frontend/src/app/**', 'frontend/src/features/partner-sales/**', 'frontend/src/components/WorkspaceNavigation.tsx', 'apps/sabalan-inquiry', 'apps/sabalan-inquiry/app/**', '.gitmodules', 'backend/src/middleware/feature.ts', 'backend/src/middleware/featureCatalog.ts', 'backend/src/routes/partner-*.ts', 'backend/src/routes/sales.ts', 'backend/src/services/partnerSales/**', 'backend/src/services/workspaceRouteAvailability.ts', 'backend/prisma/schema.prisma', 'packages/partner-sales-contracts/**', 'packages/contract-product-graph/**', 'package*.json', 'frontend/package*.json', 'backend/package*.json', 'scripts/design-system-e2e-preflight.mjs', 'docker-compose.local.yml', '.github/workflows/partner-sales.yml']
+    paths: &inventory
+      # Any app source can declare a server action. Filter the diff before discovery.
+      - 'frontend/src/app/**'
+      - 'backend/src/middleware/featureCatalog.ts'
+      - 'backend/src/services/hrActionPermissionCatalog.ts'
+      - 'backend/prisma/schema.prisma'
+      - 'docs/qa/partner-sales/inventory.md'
+      - 'tests/partner-sales/harness/inventory.mjs'
+      - 'tests/partner-sales/harness/safety.mjs'
+      - 'scripts/check-partner-inventory.mjs'
+      - 'scripts/design-system-e2e-preflight.mjs'
+      - '.github/workflows/partner-sales.yml'
   push:
     branches: [main]
-    paths: ['tests/partner-sales/**', 'docs/qa/partner-sales/**', 'scripts/run-partner-sales-tests.mjs', 'playwright.partner-sales.config.ts', 'frontend/src/app/**', 'frontend/src/features/partner-sales/**', 'frontend/src/components/WorkspaceNavigation.tsx', 'apps/sabalan-inquiry', 'apps/sabalan-inquiry/app/**', '.gitmodules', 'backend/src/middleware/feature.ts', 'backend/src/middleware/featureCatalog.ts', 'backend/src/routes/partner-*.ts', 'backend/src/routes/sales.ts', 'backend/src/services/partnerSales/**', 'backend/src/services/workspaceRouteAvailability.ts', 'backend/prisma/schema.prisma', 'packages/partner-sales-contracts/**', 'packages/contract-product-graph/**', 'package*.json', 'frontend/package*.json', 'backend/package*.json', 'scripts/design-system-e2e-preflight.mjs', 'docker-compose.local.yml', '.github/workflows/partner-sales.yml']
+    paths: *inventory
   workflow_dispatch:
 
 jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-partner-inventory.mjs "$BASE_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+
   contracts:
+    if: github.event_name == 'workflow_dispatch'
+    needs: inventory
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          # Inventory includes Inquiry at the parent commit's gitlink, never its latest branch.
-          submodules: true
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@v4
@@ -42,7 +67,6 @@ jobs:
       - run: node scripts/run-partner-sales-tests.mjs transport
       - run: node scripts/run-partner-sales-tests.mjs foundation
       - run: node scripts/run-partner-sales-tests.mjs typecheck
-      - run: node scripts/run-partner-sales-tests.mjs check-inventory
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,7 +89,6 @@ jobs:
         with:
           clean: false
           persist-credentials: false
-          submodules: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22

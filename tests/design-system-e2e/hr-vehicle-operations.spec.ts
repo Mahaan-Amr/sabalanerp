@@ -1,3 +1,4 @@
+import { captureDialog } from './support/dialog-review';
 import { expect, test } from "@playwright/test";
 import {
   loginAsAdmin,
@@ -175,6 +176,29 @@ for (const [width, theme] of [
       await page.goto("/dashboard/hr/vehicle-operations");
       await setViewportAndZoom(page, { width, height: 1000 });
       await setTheme(page, theme);
+      if (width === 1280) {
+        await page.getByRole("button", { name: "افزودن راننده", exact: true }).click();
+        const newDriver = page.getByRole("dialog", { name: "افزودن راننده داخلی", exact: true });
+        await captureDialog(page, newDriver, testInfo, "driver-create");
+        await page.keyboard.press("Escape");
+        await expect(newDriver).toBeHidden();
+
+        await page.getByRole("button", { name: "خودروهای شرکت", exact: true }).click();
+        await page.getByRole("button", { name: "افزودن خودرو", exact: true }).click();
+        const newVehicle = page.getByRole("dialog", { name: "افزودن خودروی شرکت", exact: true });
+        await captureDialog(page, newVehicle, testInfo, "vehicle-create");
+        await page.keyboard.press("Escape");
+        await expect(newVehicle).toBeHidden();
+
+        await page.getByRole("button", { name: "عملیات خودرو", exact: true }).first().click();
+        await page.getByRole("button", { name: "ثبت پلاک جدید", exact: true }).click();
+        const plate = page.getByRole("dialog", { name: "ثبت پلاک جدید", exact: true });
+        await captureDialog(page, plate, testInfo, "vehicle-plate-replacement");
+        await page.keyboard.press("Escape");
+        await expect(plate).toBeHidden();
+        await page.getByRole("button", { name: "رانندگان داخلی", exact: true }).click();
+      }
+
       await expect(
         page.getByRole("link", { name: "ماهان امیریان", exact: true }),
       ).toHaveAttribute(
@@ -191,6 +215,7 @@ for (const [width, theme] of [
         name: "ویرایش مشخصات رانندگی",
         exact: true,
       });
+      await captureDialog(page, profile, testInfo, 'driver-profile');
       await expect(profile.getByRole("textbox", { name: /دلیل/ })).toHaveCount(
         0,
       );
@@ -229,6 +254,7 @@ for (const [width, theme] of [
         name: "تأیید تخصیص خودرو",
         exact: true,
       });
+      await captureDialog(page, transfer, testInfo, 'vehicle-transfer');
       await expect(
         transfer.getByText("پایان تخصیص قبلی:", { exact: false }),
       ).toBeVisible();
@@ -267,6 +293,7 @@ for (const [width, theme] of [
         name: "بایگانی خودرو",
         exact: true,
       });
+      await captureDialog(page, archive, testInfo, 'vehicle-archive');
       await archive
         .getByRole("button", { name: "تأیید و ثبت", exact: true })
         .click();
@@ -364,6 +391,7 @@ for (const [width, theme] of [
         name: "تعلیق صلاحیت رانندگی",
         exact: true,
       });
+      await captureDialog(page, suspension, testInfo, 'driver-suspension');
       await expect(
         suspension.getByRole("textbox", { name: /دلیل/ }),
       ).toHaveCount(0);

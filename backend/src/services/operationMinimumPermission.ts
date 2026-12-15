@@ -27,10 +27,12 @@ export function parseOperationMinimum(value: unknown): Prisma.Decimal | null {
 }
 
 export async function authorizeOperationMinimumChange(user: { id: string; role: string }, value: unknown,
-  previous: Prisma.Decimal | null = null) {
+  previous: Prisma.Decimal | null = null,
+  authorize = () => canEditOperationMinimum(user),
+) {
   const minimum = parseOperationMinimum(value);
   if (minimum?.eq(previous ?? 0) || (!minimum && (!previous || previous.isZero()))) return minimum;
-  if (!await canEditOperationMinimum(user)) {
+  if (!await authorize()) {
     const error = new Error('مجوز تغییر حداقل مقدار ابزار و فرآوری سنگ برای شما فعال نیست.');
     Object.assign(error, { status: 403 });
     throw error;

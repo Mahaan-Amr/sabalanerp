@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { performanceSourceHash } from './performance-source-identity.mjs';
-import { capturePerformanceRuntimeSourceBinding } from './performance-runtime-source-binding.mjs';
+import { inquirySourceTreeEntry, performanceSourceHash } from './performance-source-identity.mjs';
+import { capturePerformanceRuntimeSourceBinding, performanceApplicationServices } from './performance-runtime-source-binding.mjs';
 import { runPerformanceVerification } from './performance-local-verification.mjs';
 import { canonicalPerformanceEvidence as canonical } from './performance-evidence-canonical.mjs';
 
@@ -55,12 +55,13 @@ const main = async () => {
   const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
   const command = (name, args) => execFileSync(name, args, { cwd: root, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const composeArgs = ['compose', '-f', path.join(root, 'docker-compose.local.yml')];
+  const applicationTopology = inquirySourceTreeEntry() ? undefined : 'erp-only';
   const preflight = () => {
     const output = command('docker', [...composeArgs, 'ps', '--format', 'json']);
     let rows;
     try { const value = JSON.parse(output); rows = Array.isArray(value) ? value : [value]; }
     catch { rows = output.split('\n').filter(Boolean).map((line) => JSON.parse(line)); }
-    for (const service of ['postgres', 'backend', 'frontend', 'inquiry']) {
+    for (const service of ['postgres', ...performanceApplicationServices(applicationTopology)]) {
       if (!rows.some((row) => row.Project === 'sabalanerp-local' && row.Service === service
         && row.Name === `sabalanerp-local-${service}-1` && row.State === 'running' && row.Health === 'healthy')) {
         throw new Error('LOCAL_SERVICES_UNAVAILABLE');
@@ -68,7 +69,8 @@ const main = async () => {
     }
   };
   const captureIdentity = async () => {
-    const identity = { commit: command('git', ['rev-parse', 'HEAD']), sourceHash: await performanceSourceHash() };
+    const identity = { commit: command('git', ['rev-parse', 'HEAD']), sourceHash: await performanceSourceHash(),
+      ...(applicationTopology && { applicationTopology }) };
     if (mode === 'unit') return identity;
     preflight();
     const runtime = capturePerformanceRuntimeSourceBinding({ ...identity, command });

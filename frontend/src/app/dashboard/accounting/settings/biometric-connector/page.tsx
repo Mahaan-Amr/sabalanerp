@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { FaFingerprint, FaRedo } from 'react-icons/fa';
-import { ErpFieldView, ErpInlineState, ErpSection, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
+import { ErpFieldView, ErpInlineState, ErpSection, ErpSkeleton, ErpStatus, ErpPage } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { biometricConnectorClient } from '@/lib/biometricConnector';
 import {
@@ -57,11 +57,11 @@ export default function BiometricConnectorDiagnosticsPage() {
   useEffect(() => { void load(); }, [load]);
 
   return (
-    <ErpWorkspacePage
+    <ErpPage appearance="glass"
       title="وضعیت اسکنر اثر انگشت"
-      context="حسابداری · عیب‌یابی"
+      eyebrow="حسابداری · عیب‌یابی"
       backHref="/dashboard/accounting/settings"
-      secondaryActions={[{ label: 'به‌روزرسانی', icon: FaRedo, onClick: load, disabled: loading }]}
+      actions={[{ label: 'به‌روزرسانی', icon: FaRedo, onClick: load, disabled: loading }]}
     >
       {loading && !diagnostics ? <ErpSkeleton lines={5} /> : error && !diagnostics ? (
         <ErpInlineState kind={error.kind === 'permission' ? 'permission' : 'error'} title={error.message} action={error.kind === 'permission' ? undefined : { label: 'تلاش مجدد', onClick: load }} />
@@ -104,6 +104,6 @@ export default function BiometricConnectorDiagnosticsPage() {
           <p className="text-xs sds-text-muted">آخرین بررسی: {new Date(diagnostics.checkedAt).toLocaleString('fa-IR')}</p>
         </div>
       ) : null}
-    </ErpWorkspacePage>
+    </ErpPage>
   );
 }

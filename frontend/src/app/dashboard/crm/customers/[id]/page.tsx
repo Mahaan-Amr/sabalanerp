@@ -1,14 +1,15 @@
 'use client';
 
-import { contractNavigationStorage } from '@/features/contract-creation/utils/contractNavigationStorage';
 import { CustomerActivityCategoryBadge } from '@/features/crm/customer-workflow/CustomerActivityCategory';
 import { PartnerCustomerSections, type PartnerCrmCustomer } from '@/features/crm/customer-workflow/PartnerCustomerSections';
 import { DirectCustomerTransfer } from '@/features/partner-sales/customers/DirectCustomerTransfer';
-import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField as CustomerWorkflowField, ErpFieldView, ErpInlineState, ErpInput, ErpLoading, ErpPressable, ErpSegmentedControl, ErpSection, ErpSheet, ErpTextarea, useErpPresentationScope } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpField as CustomerWorkflowField, ErpFieldView, ErpInlineState, ErpInput, ErpLoading, ErpPressable, ErpSegmentedControl, ErpSheet, ErpTextarea } from '@/components/erp';
 import { useState, useEffect, useRef } from 'react';
-import { useParams, useRouter, usePathname } from 'next/navigation';
+import { salesCustomerDirectory, salesCustomerHref } from '@/features/sales/salesCustomerNavigation';
+import { useParams, useRouter, usePathname, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
+  FaBoxOpen,
   FaEdit,
   FaTrash,
   FaPhone,
@@ -34,7 +35,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import PersianCalendar from '@/lib/persian-calendar';
 import { formatPrice } from '@/lib/numberFormat';
 import { getCrmPermissions } from '@/lib/permissions';
-import { CustomerProjectFormFields } from '@/features/crm/customer-workflow/CustomerProjectFormFields';
+import { CustomerProjectEditor } from '@/features/crm/customer-workflow/CustomerProjectFormFields';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
 import { CustomerWorkflowPage, CustomerWorkflowSection } from '@/features/crm/customer-workflow/CustomerWorkflowUi';
@@ -141,7 +142,15 @@ interface OwnerOption {
 
 export default function CustomerDetailPage() {
   const params = useParams();
+  const searchParams = useSearchParams();
+  const contractStep = searchParams.get('step');
+  const contractProjectHandoff = searchParams.get('returnTo') === 'contract'
+    && searchParams.get('action') === 'addProject' && Boolean(contractStep);
   const ownerPortal = usePathname().startsWith('/dashboard/sales/partner-customers/');
+  const salesContext = searchParams.get('workspace') === 'sales';
+  const customerDirectory = ownerPortal ? '/dashboard/sales/partner-customers' : salesContext ? salesCustomerDirectory : '/dashboard/crm/customers';
+  const relatedCustomerHref = (path: string) => salesContext ? salesCustomerHref(path) : path;
+  const customerAppearance = salesContext || ownerPortal ? 'glass' as const : undefined;
   const router = useRouter();
   const { hasPermission } = useWorkspace();
   const [customer, setCustomer] = useState<CrmCustomer | null>(null);
@@ -159,9 +168,6 @@ export default function CustomerDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'projects' | 'contacts' | 'leads' | 'contracts'>('overview');
   const [showAddProjectModal, setShowAddProjectModal] = useState(false);
-  const presentationScope = useErpPresentationScope();
-  const DetailFrame = presentationScope === 'workspace' ? 'div' : ErpCard;
-  const DetailSection = presentationScope === 'workspace' ? ErpSection : 'div';
   const [removal, setRemoval] = useState<{ kind: 'project' | 'contact'; id: string } | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removalError, setRemovalError] = useState<string | null>(null);
@@ -367,12 +373,9 @@ export default function CustomerDetailPage() {
 
   const handleDeleteProject = async (projectId: string, confirmed = false) => {
     if (!confirmed) {
-      if (presentationScope === 'workspace') {
-        setRemovalError(null);
-        setRemoval({ kind: 'project', id: projectId });
-        return;
-      }
-      if (!confirm('آیا از حذف این آدرس پروژه اطمینان دارید؟')) return;
+      setRemovalError(null);
+      setRemoval({ kind: 'project', id: projectId });
+      return;
     }
 
     try {
@@ -403,12 +406,9 @@ export default function CustomerDetailPage() {
   const handleDeleteContact = async (contactId: string, confirmed = false) => {
     if (!customer) return;
     if (!confirmed) {
-      if (presentationScope === 'workspace') {
-        setRemovalError(null);
-        setRemoval({ kind: 'contact', id: contactId });
-        return;
-      }
-      if (!confirm('آیا از حذف این مخاطب اطمینان دارید؟')) return;
+      setRemovalError(null);
+      setRemoval({ kind: 'contact', id: contactId });
+      return;
     }
 
     try {
@@ -483,6 +483,16 @@ export default function CustomerDetailPage() {
     }
   };
 
+  const returnFromProject = () => {
+    const query = new URLSearchParams({ returnTo: 'contract', step: contractStep ?? '3' });
+    router.push(`/dashboard/sales/contracts/create?${query}`);
+  };
+
+  const closeProjectForm = () => {
+    setShowAddProjectModal(false);
+    if (contractProjectHandoff && !editingProject) returnFromProject();
+  };
+
   const handleSubmitContact = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customer || contactSaving) return;
@@ -549,17 +559,17 @@ export default function CustomerDetailPage() {
 
   if (error || !customer) {
     return (
-      <CustomerWorkflowPage title="جزئیات مشتری" backHref={ownerPortal ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers'}>
-        <ErpInlineState kind="error" title={error || 'مشتری یافت نشد'} action={{ label: 'بازگشت به لیست', href: '/dashboard/crm/customers' }} />
+      <CustomerWorkflowPage title="جزئیات مشتری" backHref={customerDirectory} appearance={customerAppearance} showGlassBack>
+        <ErpInlineState kind="error" title={error || 'مشتری یافت نشد'} action={{ label: 'بازگشت به لیست', href: customerDirectory }} />
       </CustomerWorkflowPage>
     );
   }
 
-  if ((customer as unknown as PartnerCrmCustomer).partnerCrmSections) return <PartnerCustomerSections customer={customer as unknown as PartnerCrmCustomer} onRefresh={fetchCustomer} />;
+  if ((customer as unknown as PartnerCrmCustomer).partnerCrmSections) return <PartnerCustomerSections customer={customer as unknown as PartnerCrmCustomer} onRefresh={fetchCustomer} fromSales={salesContext} />;
 
-  if (customer.managementReadOnly) return <CustomerWorkflowPage title={`${customer.firstName} ${customer.lastName}`} backHref={ownerPortal ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers'}
+  if (customer.managementReadOnly) return <CustomerWorkflowPage title={`${customer.firstName} ${customer.lastName}`} backHref={customerDirectory} appearance={customerAppearance} showGlassBack
     feedback={error ? { kind: 'error', title: error } : undefined}
-    actions={customer.canManageCustomerCard ? [{ label: 'ویرایش', icon: FaEdit, href: `/dashboard/crm/customers/${customer.id}/edit` }] : []}>
+    actions={customer.canManageCustomerCard ? [{ label: 'ویرایش', icon: FaEdit, href: relatedCustomerHref(`/dashboard/crm/customers/${customer.id}/edit`) }] : []}>
     <DirectCustomerTransfer customerId={customer.id} onTransferred={() => void fetchCustomer()} />
     {customer.canManageCustomerCard && <CustomerWorkflowSection title="مدیریت مشتری">
       <div className="flex flex-wrap gap-3">
@@ -591,46 +601,15 @@ export default function CustomerDetailPage() {
     <CustomerWorkflowPage
       title={`${customer.firstName} ${customer.lastName}`}
       description={<>{customer.companyName && `${customer.companyName} • `}{getCustomerTypeLabel(customer.customerType)}</>}
-      backHref={ownerPortal ? '/dashboard/sales/partner-customers' : '/dashboard/crm/customers'}
-      actions={hasPermission('crm' as any, 'edit' as any) ? [{ label: 'ویرایش', icon: FaEdit, href: `/dashboard/crm/customers/${customer.id}/edit` }] : []}
+      backHref={customerDirectory} appearance={customerAppearance} showGlassBack
+      actions={[
+        { label: 'اقلام خریدار', icon: FaBoxOpen, href: relatedCustomerHref(`/dashboard/crm/customers/${customer.id}/buyer-items`), tone: 'primary', variant: 'soft' },
+        ...(hasPermission('crm' as any, 'edit' as any) ? [{ label: 'ویرایش', icon: FaEdit, href: relatedCustomerHref(`/dashboard/crm/customers/${customer.id}/edit`) }] : []),
+      ]}
     >
       <DirectCustomerTransfer customerId={customer.id} onTransferred={() => void fetchCustomer()} />
-      <div className="flex flex-wrap items-center gap-3">
-          {/* Cancel button - return to contract wizard */}
-          {(() => {
-            const urlParams = new URLSearchParams(window.location.search);
-            const returnTo = urlParams.get('returnTo');
-            const step = urlParams.get('step');
-            const action = urlParams.get('action');
-
-            if (returnTo === 'contract' && step && action === 'addProject') {
-              return (
-                <ErpPressable type="button"
-                  onClick={() => {
-                    // Restore contract wizard state from localStorage
-                    const savedState = contractNavigationStorage.getItem('contractWizardState');
-                    if (savedState) {
-                      const { currentStep, wizardData } = JSON.parse(savedState);
-                      // Navigate back to contract wizard with restored state
-                      router.push(`/dashboard/sales/contracts/create?returnTo=contract&step=${currentStep}`);
-                    } else {
-                      // Fallback to contract creation
-                      router.push('/dashboard/sales/contracts/create');
-                    }
-                  }}
-                  tone="danger"
-                  variant="outline"
-                  className="px-6 py-3"
-                >
-                  <FaTimes className="inline-block ml-2" />
-                  لغو و بازگشت به قرارداد
-                </ErpPressable>
-              );
-            }
-            return null;
-          })()}
-
-      </div>
+      {contractProjectHandoff && <ErpButton label="لغو و بازگشت به قرارداد" icon={FaTimes}
+        onClick={returnFromProject} variant="outline" />}
 
       {/* Status Indicators */}
       <div className="flex flex-wrap items-center gap-3 sm:gap-4">
@@ -653,8 +632,9 @@ export default function CustomerDetailPage() {
       </div>
 
       {/* Tabs */}
-      <DetailFrame>
-        {presentationScope !== 'workspace' && <ErpSegmentedControl
+      <ErpCard>
+        <ErpSegmentedControl
+          appearance="toolbar"
           value={activeTab}
           onChange={setActiveTab}
           options={[
@@ -664,11 +644,11 @@ export default function CustomerDetailPage() {
             { value: 'leads', label: 'سرنخ‌ها', icon: FaHistory },
             { value: 'contracts', label: 'قراردادها', icon: FaFileContract },
           ]}
-        />}
+        />
 
-        <div className={presentationScope === 'workspace' ? "p-4 sm:p-6 space-y-6" : "p-4 sm:p-6"}>
-          {(presentationScope === 'workspace' || activeTab === 'overview') && (
-            <DetailSection className="space-y-6">
+        <div className="p-4 sm:p-6">
+          {(activeTab === 'overview') && (
+            <div className="space-y-6">
               <CustomerCreditPanel customerId={customer.id} onChanged={() => void fetchCustomer()} />
               {/* Basic Information */}
               <div>
@@ -761,11 +741,11 @@ export default function CustomerDetailPage() {
                   <ErpFieldView label="آخرین بروزرسانی" value={<>{formatDate(customer.updatedAt)}</>} />
                 </div>
               </CustomerWorkflowSection>
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'projects') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'projects') && (
+            <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">آدرس‌های پروژه</h3>
                 {hasPermission('crm' as any, 'edit' as any) && (
@@ -879,11 +859,11 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'contacts') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'contacts') && (
+            <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">مخاطبین</h3>
                 {hasPermission('crm' as any, 'edit' as any) && (
@@ -965,11 +945,11 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'leads') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'leads') && (
+            <div className="space-y-6">
               <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">سرنخ‌ها</h3>
 
               {(!customer.leads || customer.leads.length === 0) ? (
@@ -997,11 +977,11 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
 
-          {(presentationScope === 'workspace' || activeTab === 'contracts') && (
-            <DetailSection className="space-y-6">
+          {(activeTab === 'contracts') && (
+            <div className="space-y-6">
               <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">قراردادها</h3>
 
               {(!customer.salesContracts || customer.salesContracts.length === 0) ? (
@@ -1022,7 +1002,7 @@ export default function CustomerDetailPage() {
                           </div>
                         </div>
                         <div className="flex min-w-0 flex-wrap items-center gap-3">
-                          <ErpButton label="مشاهده" icon={FaEye} href={`/dashboard/sales/contracts/${contract.id}`} variant="solid" />
+                          <ErpButton size="compact" label="مشاهده" icon={FaEye} href={`/dashboard/sales/contracts/${contract.id}`} variant="solid" />
                           <ErpBadge tone={contract.status === 'Active' ? 'success' : contract.status === 'Lead' ? 'warning' : 'neutral'}>{contractLifecycleLabel(contract)}</ErpBadge>
                         </div>
                       </div>
@@ -1030,10 +1010,10 @@ export default function CustomerDetailPage() {
                   ))}
                 </div>
               )}
-            </DetailSection>
+            </div>
           )}
         </div>
-      </DetailFrame>
+      </ErpCard>
 
       {/* Admin Actions */}
       {hasPermission('crm' as any, 'admin' as any) && (
@@ -1046,44 +1026,20 @@ export default function CustomerDetailPage() {
       )}
 
       {/* Add/Edit Project Address Modal */}
-      <ErpSheet
+      <CustomerProjectEditor
         open={showAddProjectModal}
         pending={projectSaving}
-        onClose={() => setShowAddProjectModal(false)}
-        title={editingProject ? 'ویرایش آدرس پروژه' : 'افزودن آدرس پروژه'}
-        presentation="modal"
-      >
-            <form onSubmit={handleSubmitProject} className="space-y-4">
-              {projectSubmitError && <ErpInlineState kind="error" title={projectSubmitError} />}
-              <CustomerProjectFormFields value={{
-                ...projectFormData, projectAddress: projectFormData.address, projectCity: projectFormData.city,
-              }} onChange={(field, value) => {
-                const key = field === 'projectAddress' ? 'address' : field === 'projectCity' ? 'city' : field;
-                setProjectFormData(prev => ({ ...prev, [key]: value }));
-              }} />
-              <div className="flex items-center gap-4 pt-4">
-                <ErpPressable
-                  type="submit"
-                  disabled={projectSaving}
-                  tone="primary"
-                  variant="solid"
-                  className="inline-flex items-center gap-2 px-6 py-3"
-                >
-                  <FaSave className="h-4 w-4" />
-                  {projectSaving ? 'در حال ذخیره…' : editingProject ? 'بروزرسانی' : 'افزودن'}
-                </ErpPressable>
-                <ErpPressable
-                  type="button"
-                  disabled={projectSaving}
-                  onClick={() => setShowAddProjectModal(false)}
-                  variant="ghost"
-                  className="px-6 py-3"
-                >
-                  انصراف
-                </ErpPressable>
-              </div>
-            </form>
-      </ErpSheet>
+        onClose={closeProjectForm}
+        onSubmit={handleSubmitProject}
+        editing={Boolean(editingProject)}
+        returnToContract={contractProjectHandoff}
+        error={projectSubmitError}
+        value={{ ...projectFormData, projectAddress: projectFormData.address, projectCity: projectFormData.city }}
+        onChange={(field, value) => {
+          const key = field === 'projectAddress' ? 'address' : field === 'projectCity' ? 'city' : field;
+          setProjectFormData(prev => ({ ...prev, [key]: value }));
+        }}
+      />
 
       {/* Add/Edit Contact Modal */}
       <ErpSheet

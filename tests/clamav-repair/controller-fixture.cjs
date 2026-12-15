@@ -297,6 +297,12 @@ const rollbackEnvironment={PERFORMANCE_RELEASE_COMMIT:'a'.repeat(40),PERFORMANCE
   const {verifyUnit}=await import(require('node:url').pathToFileURL(path.join(repository,'backend/scripts/clamav-checkpoint.mjs')));
   await verifyUnit({unit,id,checkpoint});save('checkpoint.json',checkpoint);return;
  }
+ if(a.includes('dist/scripts/deployment-owned-migrations.js')&&a.includes('--verify-plan')){
+  if(phase()||fs.existsSync(path.join(root,'maintenance.json'))||env('BACKEND_RUNTIME_ROLE')!=='control'){
+   throw Error('Read-only migration planning must run under the control identity before maintenance');
+  }
+  return;
+ }
  if(a.includes('dist/scripts/deployment-owned-migrations.js')&&a.includes('--verify-current')){
   installTsHook();
   const directory=path.join(repository,'backend/prisma/migrations');
@@ -350,9 +356,14 @@ const rollbackEnvironment={PERFORMANCE_RELEASE_COMMIT:'a'.repeat(40),PERFORMANCE
  }
  if(a.includes('exec')&&a.some(value=>value.includes('pg_isready')))return;
  if(a.includes('exec')){
-  const text=a.at(-1);
+  const shellCommand=a.indexOf('-c');
+  const text=shellCommand<0?a.at(-1):a[shellCommand+1];
   if(text.includes('default_transaction_read_only')){
    const sql=fs.readFileSync(0,'utf8');
+   if(sql.includes('customerChequeAdmission')&&sql.includes('AS current_publication')){
+    if(!['true','false'].includes(a.at(-1)))throw Error('Missing cheque publication query mode');
+    console.log(a.at(-1)==='true'?'UNPUBLISHED':'CLOSED');return;
+   }
    if(!sql.includes('public.customer_allocation_release_control'))throw Error('Customer allocation guard must read the release state');
    console.log('ABSENT');return;
   }

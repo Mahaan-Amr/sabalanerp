@@ -1,8 +1,7 @@
 'use client';
 
-import { ErpPressable, ErpTextarea } from '@/components/erp';
+import { ErpButton, ErpField, ErpSearchableSelect, ErpSheet, ErpTextarea } from '@/components/erp';
 import { useEffect, useState } from 'react';
-import EnhancedDropdown from './EnhancedDropdown';
 
 type Notice = { message: string; tone?: 'success' | 'error' };
 type Dialog = {
@@ -47,6 +46,11 @@ export function SecurityNoticeHost() {
     };
   }, []);
 
+  const completeAction = (result: string | null) => {
+    dialog?.resolve(result);
+    setDialog(null);
+  };
+
   return (
     <>
       {notice && (
@@ -55,36 +59,34 @@ export function SecurityNoticeHost() {
         </div>
       )}
 
-      {dialog && (
-        <div className="fixed inset-0 z-[110] grid place-items-center bg-[var(--sds-surface-overlay)] p-4">
-          <div role="dialog" aria-modal="true" aria-labelledby="security-action-title" className="w-full max-w-md rounded-[var(--sds-radius-dialog)] bg-[var(--sds-surface-panel)] p-5 shadow-[var(--sds-shadow-raised)]">
-            <h2 id="security-action-title" className="text-lg font-bold">{dialog.title}</h2>
-            {dialog.description && <p className="mt-2 text-sm sds-text-secondary ">{dialog.description}</p>}
-            {dialog.options ? (
-              <EnhancedDropdown
-                className="mt-4"
-                value={value}
-                onChange={setValue}
-                placeholder="انتخاب کنید"
-                options={dialog.options.map((option) => ({ value: option, label: option }))}
-                searchable
-              />
-            ) : dialog.inputLabel && (
-              <ErpTextarea
-                autoFocus
-                className="mt-4 min-h-24 w-full rounded-lg border p-3"
-                placeholder={dialog.inputLabel}
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-              />
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <ErpPressable className="px-4" onClick={() => { dialog.resolve(null); setDialog(null); }}>انصراف</ErpPressable>
-              <ErpPressable tone="primary" variant="solid" className="px-4 font-semibold" onClick={() => { dialog.resolve(dialog.inputLabel || dialog.options ? value.trim() || null : 'confirmed'); setDialog(null); }}>تأیید</ErpPressable>
-            </div>
+      <ErpSheet
+        open={Boolean(dialog)}
+        presentation="modal"
+        title={dialog?.title}
+        onClose={() => completeAction(null)}
+        footer={dialog && (
+          <div className="flex flex-wrap justify-end gap-2">
+            <ErpButton label="انصراف" variant="ghost" onClick={() => completeAction(null)} />
+            <ErpButton label="تأیید" variant="solid"
+              onClick={() => completeAction(dialog.inputLabel || dialog.options ? value.trim() || null : 'confirmed')} />
           </div>
+        )}
+      >
+        <div className="space-y-4">
+          {dialog?.description && <p className="break-words text-sm sds-text-secondary">{dialog.description}</p>}
+          {dialog?.options ? (
+            <ErpField label={dialog.inputLabel || 'گزینه'}>
+              <ErpSearchableSelect aria-label={dialog.inputLabel || 'گزینه'} value={value} onChange={(event) => setValue(event.target.value)}>
+                {dialog.options.map((option) => <option key={option} value={option}>{option}</option>)}
+              </ErpSearchableSelect>
+            </ErpField>
+          ) : dialog?.inputLabel && (
+            <ErpField label={dialog.inputLabel}>
+              <ErpTextarea className="min-h-24" value={value} onChange={(event) => setValue(event.target.value)} />
+            </ErpField>
+          )}
         </div>
-      )}
+      </ErpSheet>
     </>
   );
 }

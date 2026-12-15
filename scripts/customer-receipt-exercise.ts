@@ -25,6 +25,7 @@ async function main() {
       const profile = (await read()).profile;
       if (!profile) throw new Error('Missing synthetic receipt profile');
       const statements = ['xlsx', 'pdf'].map(format => '/customer-profiles/' + profile.id + '/export.' + format);
+      statements.push('/customer-profiles/' + profile.id + '/statement');
       const user = { id: f.actor.id, firstName: 'حسابدار', lastName: 'آموزشی', role: 'ADMIN', isActive: true };
       await context.route('**/*', async route => {
         const request = route.request();

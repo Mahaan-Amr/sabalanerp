@@ -3,9 +3,15 @@ import { createServer, get } from 'node:http';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import express from 'express';
-import { createAccountingRequestObserver, reportAccountingRequestFailure } from '../accountingRequestObserver';
+import { accountingOperationalRoute, createAccountingRequestObserver, reportAccountingRequestFailure } from '../accountingRequestObserver';
 import { countAccountingReadRows, measureAccountingReadPhase } from '../../services/accountingReadTiming';
 import { asyncRoute } from '../asyncRoute';
+
+test('ordinary and Partner accounting writes have dedicated operational route labels', () => {
+  assert.equal(accountingOperationalRoute('/api/accounting/actions?input=private', 'POST'), '/api/accounting/actions');
+  assert.equal(accountingOperationalRoute('/api/partner/accounting/enqueue?input=private', 'POST'), '/api/partner/accounting/enqueue');
+  assert.equal(accountingOperationalRoute('/api/partner/accounting/enqueue', 'GET'), undefined);
+});
 
 test('Accounting responses and operational records share a server-issued correlation without leaking inputs', async () => {
   const records: unknown[] = [];

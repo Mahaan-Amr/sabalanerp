@@ -8,7 +8,9 @@ import { Prisma } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import { prisma } from '../lib/prisma';
 import { protect } from '../middleware/auth';
-import { requireWorkspaceAccessWithClient, WORKSPACE_PERMISSIONS, WORKSPACES, type WorkspaceRequest } from '../middleware/workspace';
+import { requireWorkspaceAccessWithClient, resolveWorkspacePermission, WORKSPACE_PERMISSIONS, WORKSPACES, type WorkspaceRequest } from '../middleware/workspace';
+import { lockScopedActionRevisionForRead } from '../services/effectiveAuthorization/scopedActions';
+import { parseCookies, readAuthoritativeSession, SESSION_COOKIE } from '../services/identitySessionService';
 import { applyPayrollSettlementAttempt, buildTAccountProjection, calculateAssetDepreciation, createAccountingPeriodEndApplication, type AssetDepreciationMethod, type PeriodEndEvidence } from '../services/accountingPeriodEnd';
 import { advanceCloseRun, buildYearEndTransition, finalizeCloseRun, type CloseCheckInput, type CloseStep } from '../services/accountingPeriodClose';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from '../services/accountingLedgerFoundation';
@@ -71,12 +73,31 @@ const reportTypeFa: Record<string, string> = {
 };
 
 
+class OfficialReportAccessChanged extends Error {}
+
+const withOfficialReportAuthority = <T>(
+  req: WorkspaceRequest, work: (tx: Prisma.TransactionClient, permission: 'admin' | 'edit') => Promise<T>,
+) => prisma.$transaction(async tx => {
+  if (!req.user?.id || !req.sessionId) throw new OfficialReportAccessChanged();
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${req.user.id} FOR SHARE`;
+  await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id = ${req.sessionId} FOR SHARE`;
+  await lockScopedActionRevisionForRead(tx);
+  const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  const session = token && await readAuthoritativeSession(tx, token);
+  if (!session || session.id !== req.sessionId || session.user.id !== req.user.id || session.user.mustChangePassword) {
+    throw new OfficialReportAccessChanged();
+  }
+  const permission = await resolveWorkspacePermission(tx, session.user, WORKSPACES.ACCOUNTING);
+  if (permission !== 'edit' && permission !== 'admin') throw new OfficialReportAccessChanged();
+  return work(tx, permission);
+});
+
 const auditSnapshotExport = async (req: WorkspaceRequest, snapshot: { id: string; datasetHash: string }, kind: 'PDF' | 'EXCEL', artifactHash: string) => {
-  await createAccountingLedgerPrismaRepository(prisma).transaction((tx) => tx.appendAudit({
+  await withOfficialReportAuthority(req, (tx, permission) => createAccountingLedgerPrismaRepository(tx, true).appendAudit({
     action: `OFFICIAL_REPORT_${kind}_EXPORTED`,
     result: 'SUCCEEDED',
     actorId: req.user!.id,
-    effectiveProfile: req.workspacePermission === 'admin' ? 'ACCOUNTING_MANAGER' : req.workspacePermission === 'edit' ? 'ACCOUNTANT' : 'VIEWER',
+    effectiveProfile: permission === 'admin' ? 'ACCOUNTING_MANAGER' : 'ACCOUNTANT',
     entityType: 'OFFICIAL_REPORT_SNAPSHOT',
     entityId: snapshot.id,
     correlationId: String(req.get('X-Correlation-ID') || randomUUID()),
@@ -86,15 +107,31 @@ const auditSnapshotExport = async (req: WorkspaceRequest, snapshot: { id: string
   }));
 };
 
-const frozenExport = (snapshotId: string, format: 'pdf' | 'xlsx', render: () => Promise<Buffer>) => prisma.$transaction(async (tx) => {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'official-report:' + snapshotId + ':' + format}, 0))`;
-  const stored = await tx.accountingOfficialReportSnapshot.findUniqueOrThrow({ where: { id: snapshotId } });
+const frozenExport = (
+  req: WorkspaceRequest,
+  snapshot: { id: string; datasetHash: string; pdfHash: string | null; excelHash: string | null },
+  format: 'pdf' | 'xlsx',
+  render: () => Promise<Buffer>,
+) => {
+  const snapshotId = snapshot.id;
   const field = format === 'pdf' ? 'pdfHash' : 'excelHash';
-  return retainOfficialReportArtifact({ snapshotId, format, existingHash: stored[field],
+  return retainOfficialReportArtifact({ snapshotId, format, existingHash: snapshot[field],
     root: ACCOUNTING_OFFICIAL_REPORT_ROOT, files: versionedAccountingReportFiles(), render,
-    recordHash: async (hash) => { await tx.accountingOfficialReportSnapshot.update({ where: { id: snapshotId }, data: { [field]: hash } }); },
+    recordHash: hash => withOfficialReportAuthority(req, async tx => {
+      const updated = await tx.accountingOfficialReportSnapshot.updateMany({
+        where: { id: snapshotId, datasetHash: snapshot.datasetHash, [field]: null },
+        data: { [field]: hash },
+      });
+      if (updated.count === 1) return hash;
+      const stored = await tx.accountingOfficialReportSnapshot.findUniqueOrThrow({
+        where: { id: snapshotId, datasetHash: snapshot.datasetHash }, select: { pdfHash: true, excelHash: true },
+      });
+      const retained = stored[field];
+      if (!retained) throw new Error('OFFICIAL_REPORT_ARTIFACT_HASH_UNAVAILABLE');
+      return retained;
+    }),
   });
-}, { timeout: 180_000, maxWait: 180_000 });
+};
 
 const run = (handler: (req: WorkspaceRequest) => Promise<unknown>, created = false) => async (req: WorkspaceRequest, res: Response) => {
   try {
@@ -741,12 +778,13 @@ router.get('/report-snapshots/:id/export.xlsx', ...editAccess, async (req: Works
     const workbook = XLSX.utils.book_new();
     workbook.Workbook = { Views: [{ RTL: true }] };
     XLSX.utils.book_append_sheet(workbook, worksheet, 'گزارش رسمی');
-    const { bytes, hash } = await frozenExport(snapshot.id, 'xlsx', async () => XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer);
+    const { bytes, hash } = await frozenExport(req, snapshot, 'xlsx', async () => XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer);
     await auditSnapshotExport(req, snapshot, 'EXCEL', hash);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="accounting-report-${snapshot.id}.xlsx"`);
     res.send(bytes);
   } catch (error) {
+    if (error instanceof OfficialReportAccessChanged) return res.status(403).json({ success: false, error: 'دسترسی حسابداری برای دریافت این گزارش کافی نیست.' });
     console.error('Official Accounting Excel export failed:', error);
     res.status(400).json({ success: false, error: 'ساخت صفحه‌گستردهٔ گزارش رسمی ناموفق بود.' });
   }
@@ -770,12 +808,13 @@ router.get('/report-snapshots/:id/export.pdf', ...editAccess, async (req: Worksp
       <table><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>
       ${(rows.length ? rows : [{ 'وضعیت': 'داده‌ای برای نمایش وجود ندارد.' }]).map((row: any) => `<tr>${headers.map((header) => `<td>${escapeHtml(row[header])}</td>`).join('')}</tr>`).join('')}
       </tbody></table><p class="meta hash">اثر انگشت مجموعه‌داده: ${escapeHtml(snapshot.datasetHash)}</p></body></html>`;
-    const { bytes, hash } = await frozenExport(snapshot.id, 'pdf', () => generatePdfBufferFromHtml({ htmlContent: html, landscape: true, widthMm: pdfPage.widthMm, heightMm: pdfPage.heightMm, assertNoOverflowSelector: 'body, th, td' }));
+    const { bytes, hash } = await frozenExport(req, snapshot, 'pdf', () => generatePdfBufferFromHtml({ htmlContent: html, landscape: true, widthMm: pdfPage.widthMm, heightMm: pdfPage.heightMm, assertNoOverflowSelector: 'body, th, td' }));
     await auditSnapshotExport(req, snapshot, 'PDF', hash);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="accounting-report-${snapshot.id}.pdf"`);
     res.send(bytes);
   } catch (error) {
+    if (error instanceof OfficialReportAccessChanged) return res.status(403).json({ success: false, error: 'دسترسی حسابداری برای دریافت این گزارش کافی نیست.' });
     console.error('Official Accounting PDF export failed:', error);
     res.status(400).json({ success: false, error: error instanceof Error && /فایل منجمد|اثر انگشت/.test(error.message) ? error.message : 'ساخت فایل PDF گزارش رسمی ناموفق بود.' });
   }

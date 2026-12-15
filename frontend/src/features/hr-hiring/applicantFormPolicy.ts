@@ -54,7 +54,7 @@ const personalRequiredFields: Array<[string, string]> = [
 ];
 const contactRequiredFields: Array<[string, string]> = [
   ["address", "نشانی محل سکونت الزامی است."], ["postalCode", "کد پستی الزامی است."],
-  ["mobile", "شماره همراه الزامی است."], ["homePhone", "تلفن منزل یا پاسخ «ندارم» الزامی است."],
+  ["mobile", "شماره همراه الزامی است."], ["homePhone", "شماره تلفن منزل الزامی است."],
   ["socialMedia", "شبکه اجتماعی یا پاسخ «ندارم» الزامی است."],
 ];
 const educationRequiredFields: Array<[string, string]> = [

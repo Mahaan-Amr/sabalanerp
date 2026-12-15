@@ -24,6 +24,9 @@ const isPublicBrowserPath = (pathname: string) => (
   || pathname.startsWith('/apply/')
   || pathname === '/contracts/confirm'
   || pathname.startsWith('/contracts/confirm/')
+  || pathname === '/delivery-receipt'
+  || pathname === '/delivery-receipt/'
+  || pathname.startsWith('/f/')
 );
 
 const containsPersianText = (value: string) => /[\u0600-\u06FF]/.test(value);
@@ -612,7 +615,7 @@ export const ordersAPI = {
 
 // Dashboard API
 export const dashboardAPI = {
-  getStats: () => api.get('/dashboard/stats'),
+  getStats: (request?: Pick<AxiosRequestConfig, 'signal'>) => api.get('/dashboard/stats', request),
   getProfile: (request?: Pick<AxiosRequestConfig, 'signal'>) => api.get('/dashboard/profile', request),
   getRouteAvailability: (path: string, request?: Pick<AxiosRequestConfig, 'signal'>) =>
     api.get('/dashboard/route-availability', { ...request, params: { path } }),
@@ -881,6 +884,34 @@ export type CrmCustomerOption = {
   ownerUserId: string | null;
   ownerUser: { id: string; firstName: string | null; lastName: string | null; username: string } | null;
   phone: string | null;
+  profileReady?: boolean;
+};
+
+export type FirstSaleCustomer = {
+  id: string;
+  name: string;
+  firstName: string;
+  lastName: string;
+  customerType: string;
+  activityCategory: 'BUILDER' | 'ARCHITECT' | 'NONE' | null;
+  phone: string | null;
+  relationshipStage: 'IDENTIFIED' | 'POTENTIAL' | 'NEGOTIATING' | 'READY_TO_BUY' | 'ACTUAL_CUSTOMER' | null;
+  profileReady: boolean;
+};
+
+export type FirstSaleCustomerProfile = {
+  firstName: string;
+  lastName: string;
+  customerType: 'Individual' | 'Company' | 'Government';
+  activityCategory: NonNullable<FirstSaleCustomer['activityCategory']>;
+};
+
+type CrmFollowUpContact = Pick<CrmCustomerOption, 'id' | 'firstName' | 'lastName' | 'companyName'>;
+export type CrmCustomerLookup = CrmFollowUpContact & Pick<CrmCustomerOption, 'phone'>;
+
+const currentContractPotentialProject = () => {
+  if (typeof window === 'undefined' || window.location.pathname.replace(/\/$/, '') !== '/dashboard/sales/contracts/create') return undefined;
+  return new URLSearchParams(window.location.search).get('potentialProjectId') || undefined;
 };
 
 // CRM Workspace API
@@ -889,13 +920,37 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCustomers: (params?: { page?: number; limit?: number; search?: string; status?: string; customerType?: string; trustCategory?: string; ownership?: string; isBlacklisted?: boolean; isLocked?: boolean; view?: 'directory' }, signal?: AbortSignal) =>
     api.get('/crm/customers', { params, signal }),
 
-  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string }, signal?: AbortSignal) =>
-    api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', { params, signal }),
+  getCustomerOptions: (params: { search?: string; id?: string; limit?: number; customerType?: string; purpose?: 'contract' | 'first-sale' }, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: CrmCustomerOption[] }>('/crm/customer-options', {
+      params: { ...params, potentialProjectId: params.id ? currentContractPotentialProject() : undefined }, signal,
+    }),
+
+  getFollowUpContactOptions: (params: { search?: string; id?: string }, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: CrmCustomerLookup[] }>('/crm/customer-options', {
+      params: { ...params, purpose: 'follow-up' }, signal,
+    }),
+
+  getFirstSaleCustomer: (id: string, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, {
+      params: { potentialProjectId: currentContractPotentialProject() }, signal,
+    }),
+
+  completeFirstSaleCustomer: (id: string, profile: FirstSaleCustomerProfile) =>
+    api.put<{ success: boolean; data: FirstSaleCustomer }>(`/crm/first-sale-customers/${encodeURIComponent(id)}`, profile, {
+      params: { potentialProjectId: currentContractPotentialProject() },
+    }),
 
   getCustomerOwners: () => api.get('/crm/customer-owners'),
   getSellers: () => api.get('/crm/sellers'),
   
-  getCustomer: (id: string, signal?: AbortSignal) => api.get(`/crm/customers/${id}`, { signal }),
+  getCustomer: (id: string, signal?: AbortSignal) => api.get(`/crm/customers/${id}`, {
+    params: { potentialProjectId: currentContractPotentialProject() }, signal,
+  }),
+
+  createProspectiveContact: (payload: { name: string; phone: string }) =>
+    api.post<{ success: true; data: { id: string; name: string; phone: string; relationshipStage: 'IDENTIFIED' } }>(
+      '/crm/prospective-contacts', payload,
+    ),
 
   checkDuplicateCustomer: (payload: { nationalCode?: string | null; phoneNumbers?: Array<{ number?: string | null }> }) =>
     api.post('/crm/customers/duplicate-check', payload),
@@ -1009,7 +1064,7 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCrmStats: () => api.get('/crm/dashboard'),
 
   // Potential Projects
-  getPotentialProjects: (params?: any) => api.get('/crm/potential-projects', { params }),
+  getPotentialProjects: (params?: any, signal?: AbortSignal) => api.get('/crm/potential-projects', { params, signal }),
   getPotentialProject: (id: string) => api.get(`/crm/potential-projects/${id}`),
   createPotentialProject: (data: any) => api.post('/crm/potential-projects', data),
   updatePotentialProject: (id: string, data: any) => api.put(`/crm/potential-projects/${id}`, data),
@@ -1017,8 +1072,33 @@ export const createCrmAPI = (api: RequestClient) => ({
     api.put(`/crm/potential-projects/${id}/reassign`, data),
 
   // Follow-up reports and next actions
-  getFollowUps: (params?: any) => api.get('/crm/follow-ups', { params }),
+  getFollowUpContact: (id: string, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: CrmFollowUpContact & Pick<FirstSaleCustomer, 'relationshipStage'> }>(
+      `/crm/follow-up-contacts/${encodeURIComponent(id)}`, { signal }),
+  getCancelledSaleRelationshipReviews: (params: { customerId?: string; page: number; limit: number }, signal?: AbortSignal) =>
+    api.get<{ success: boolean; data: Array<CrmFollowUpContact & { relationshipStageVersion: number }>; pagination: { total: number } }>(
+      '/crm/cancelled-sale-relationship-reviews', { params, signal }),
+  applyCancelledSaleRelationshipReview: (customerId: string, data: {
+    assessedStage: Exclude<FirstSaleCustomer['relationshipStage'], 'ACTUAL_CUSTOMER' | null>;
+    relationshipStageVersion: number;
+  }) => api.post<{ success: boolean }>(`/crm/cancelled-sale-relationship-reviews/${encodeURIComponent(customerId)}`, data),
+  getFollowUps: (params?: { page?: number; limit?: number; customerId?: string; potentialProjectId?: string; review?: 'pending' }, signal?: AbortSignal) =>
+    api.get('/crm/follow-ups', { params, signal }),
+  getFollowUp: (id: string, signal?: AbortSignal) => api.get(`/crm/follow-ups/${encodeURIComponent(id)}`, { signal }),
+  reviewFollowUp: (id: string, input: { revision: number; assessedStage?: import('@/lib/crmPipeline').CrmPreSaleRelationshipStage;
+    applyToRelationship?: boolean; relationshipStageVersion?: number }) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(id)}/reviews`, input),
+  correctFollowUp: (id: string, input: { revision: number; text: string }) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(id)}/corrections`, input),
   createFollowUp: (data: any) => api.post('/crm/follow-ups', data),
+  stageFollowUpAttachment: (file: File) => {
+    const data = new FormData();
+    data.append('file', file);
+    return api.post('/crm/follow-ups/attachments/stage', data, { headers: { 'Content-Type': 'multipart/form-data' } });
+  },
+  discardFollowUpAttachment: (token: string) => api.post('/crm/follow-ups/attachments/discard', { token }),
+  withdrawFollowUpAttachment: (reportId: string, attachmentId: string, reason: string) =>
+    api.post(`/crm/follow-ups/${encodeURIComponent(reportId)}/attachments/${encodeURIComponent(attachmentId)}/withdraw`, { reason }),
   getNextActions: (params?: any) => api.get('/crm/next-actions', { params }),
   completeNextAction: (id: string) => api.put(`/crm/next-actions/${id}/complete`),
 });
@@ -1129,7 +1209,7 @@ export const createAccountingAPI = (api: RequestClient) => ({
   getCustomerAccounts: (params?: { search?: string; asOf?: string }) => api.get('/accounting/ledger/customer-profiles', { params }),
   getCustomerWorkspaceAccounts: (params?: { search?: string; asOf?: string; page?: number }) => api.get('/accounting/ledger/customer-accounts', { params }),
   getCustomerWorkspace: (id: string, params?: { openingBasisAt?: string }) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}`, { params }),
-  getCustomerWorkspaceContext: (id: string) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/context`),
+  getCustomerWorkspaceContext: (id: string, params: { operation: string; supplierPartyId?: string }) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/context`, { params }),
   recordCustomerAccountOperation: (id: string, data: unknown) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/operations`, data),
   recordCustomerWorkspaceTreasury: (id: string, data: unknown, expected?: { userId: string; sessionId: string }) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/treasury`, data,
     expected ? { headers: { 'x-sabalan-expected-user': expected.userId, 'x-sabalan-expected-session': expected.sessionId } } : undefined),
@@ -1288,6 +1368,7 @@ export const createAccountingAPI = (api: RequestClient) => ({
     api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents`, { commandId, recovery }),
   getLoadingDocumentIssueReceipt: (loadingId: string, commandId: string) =>
     api.get(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents/${encodeURIComponent(commandId)}`),
+  returnSellerDispatchDuty: (loadingId: string) => api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/return-seller-duty`),
   reconstructLegacyWaybill: (waybillId: string, reason: string) => api.post(`/accounting/dispatch-waybills/${encodeURIComponent(waybillId)}/reconstruct-legacy`, { reason }),
   decideDispatchCandidate: (id: string, data: { action: 'ACCEPT' | 'REJECT'; reason: string; idempotencyKey: string }) =>
     api.post(`/accounting/dispatch-candidates/${id}/decision`, data),
@@ -1400,6 +1481,11 @@ export const createSalesReportsAPI = (api: RequestClient) => ({
   getOverview: (params?: any) => api.get('/sales/reports/overview', { params }),
   getSummary: (params: Record<string, string>, signal?: AbortSignal) => api.get('/sales/reports/summary', { params, signal }),
   getDetails: (params: Record<string, string | number>, signal?: AbortSignal) => api.get('/sales/reports/details', { params, signal }),
+  getProductPriceOptions: (params: Record<string, string>, signal?: AbortSignal) =>
+    api.get('/sales/reports/product-price-history/products', { params, signal }),
+  getProductPriceHistory: (params: Record<string, string | number>, signal?: AbortSignal) =>
+    api.get('/sales/reports/product-price-history', { params, signal }),
+
   getSellers: (params?: any, signal?: AbortSignal) => api.get('/sales/reports/sellers', { params, signal }),
   getPresets: (signal?: AbortSignal) => api.get('/sales/reports/presets', { signal }),
   createPreset: (data: any) => api.post('/sales/reports/presets', data),
@@ -1423,10 +1509,19 @@ export const logisticsAPI = {
   createLoading: (data: any) => api.post('/logistics/loadings', data),
   getLoading: (id: string) => api.get(`/logistics/loadings/${id}`),
   updateLoading: (id: string, data: any) => api.put(`/logistics/loadings/${id}`, data),
+  savePartnerLoadingDraft: (id: string, data: {
+    expected: import("@/features/logistics/partnerLoadingWizard").PartnerLoadingRevision;
+    rowIds: string[];
+    notes: string;
+    allocations: Array<{ queueTurnId: string; lines: Array<{
+      sourceKind: "PARTNER_CASE"; productRowId: string; unit: string; quantity: string; pieceCount?: string;
+      areaCalculation?: import("@/features/logistics/partnerLoadingWizard").PartnerAreaCalculation;
+    }> }>;
+  }) => api.put(`/logistics/loadings/${encodeURIComponent(id)}/partner-draft`, data),
   deleteLoading: (id: string) => api.delete(`/logistics/loadings/${id}`),
-  finalizeLoading: (id: string) => {
+  finalizeLoading: (id: string, partner?: { expected: unknown; reason: string }) => {
     const request = buildLoadingFinalizeRequest(id);
-    return api.post(request.path, request.body, request.config);
+    return api.post(request.path, partner ?? request.body, request.config);
   },
   requestLoadingCancellation: (id: string, reason: string) =>
     api.post(`/logistics/loadings/${encodeURIComponent(id)}/cancellation-request`, { reason }),
@@ -1434,6 +1529,8 @@ export const logisticsAPI = {
   cancelLoading: (id: string, reason: string, expectedDocumentIds?: string[]) =>
     api.post(`/logistics/loadings/${encodeURIComponent(id)}/cancel`, { reason, expectedDocumentIds }),
   createCorrection: (id: string, data: any) => api.post(`/logistics/loadings/${id}/corrections`, data),
+  correctMeasurement: (id: string, data: { productRowId: string; expectedQuantity: string; reason: string }) =>
+    api.post(`/logistics/loadings/${encodeURIComponent(id)}/measurement-corrections`, data),
   getDrivers: (params?: any) => api.get('/logistics/drivers', { params }),
   selectLoadingTransport: (loadingId: string, mode: 'PERSONAL' | 'DRIVERS', expected?: unknown) =>
     api.put(`/logistics/loadings/${encodeURIComponent(loadingId)}/transport`, { mode, expected }),
@@ -1504,6 +1601,47 @@ const publicApi = axios.create({
   }
 });
 publicApi.interceptors.request.use(config => {bindBrowserBuildRequestIdentity(config.headers); return config;});
+
+export const publicDeliveryReceiptsAPI = {
+  verifyCode: (code: string) => publicApi.post<{ confirmed: boolean }>('/delivery-receipts/verify', { code }),
+};
+
+export interface BuyerInvoiceConfirmationView {
+  invoiceNumber: string;
+  maskedPhone: string;
+  resendAt: string;
+  status: 'PENDING' | 'CONFIRMED' | 'DISCREPANCY';
+}
+
+type BuyerInvoiceFields = [label: string, value: string][];
+type BuyerInvoiceDetail = { title: string; fields?: BuyerInvoiceFields };
+export interface BuyerInvoicePresentation {
+  invoiceNumber: string;
+  date: string;
+  loadingNumber: string;
+  replacesNumber?: string;
+  parties: BuyerInvoiceDetail[];
+  groups: { reference?: string; rows: BuyerInvoiceDetail[] }[];
+  totals: BuyerInvoiceFields;
+  amountInWords?: string;
+  transport?: BuyerInvoiceDetail[];
+  terms?: string[];
+  historicalNotice?: string;
+}
+
+export const publicSalesInvoicesAPI = {
+  getConfirmation: (token: string) =>
+    publicApi.get<BuyerInvoiceConfirmationView>(`/sales-invoices/confirm/${token}`),
+  verifyCode: (token: string, code: string) =>
+    publicApi.post<{ ticket: string }>(`/sales-invoices/confirm/${token}/verify`, { code }),
+  resendCode: (token: string) => publicApi.post(`/sales-invoices/confirm/${token}/resend`),
+  getDetails: (token: string, ticket: string) =>
+    publicApi.post<BuyerInvoicePresentation>(`/sales-invoices/confirm/${token}/details`, { ticket }),
+  getPdf: (token: string, ticket: string) =>
+    publicApi.post<Blob>(`/sales-invoices/confirm/${token}/pdf`, { ticket }, { responseType: 'blob' }),
+  decide: (token: string, ticket: string, decision: 'CONFIRM' | 'DISCREPANCY', discrepancy?: string) =>
+    publicApi.post(`/sales-invoices/confirm/${token}/decision`, { ticket, decision, discrepancy }),
+};
 
 export const publicContractsAPI = {
   lookupConfirmationContract: (contractNumber: string, phoneNumber: string) =>
@@ -1602,6 +1740,24 @@ export const contractsAPI = {
   delete: (id: string) => api.delete(`/contracts/${id}`),
 };
 
+export type GuardAdmissionBlockingExit = {
+  exitId: string;
+  source: 'PHYSICAL' | 'MANUAL_OUTAGE';
+  occurredAt: string;
+};
+
+export type GuardAdmissionOptions = {
+  internalAssignments: {
+    assignmentId: string; driverId: string; driverName: string; fleetCode: string; plate: string;
+    blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;
+  }[];
+  externalDrivers: {
+    id: string; firstName: string; lastName: string; vehicleId: string;
+    blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;
+  }[];
+  externalVehicles: { id: string; vehicleType: string; plate: string }[];
+};
+
 export const createSecurityAPI = (api: RequestClient) => ({
   // Shift management
   getShifts: () => api.get('/security/shifts'),
@@ -1678,13 +1834,27 @@ export const createSecurityAPI = (api: RequestClient) => ({
   getVehiclePairPhoto: (photoId: string) => api.get(`/security/vehicle-pairs/photos/${photoId}`, { responseType: 'blob' }),
   getDriverQueue: (history = false) => api.get('/security/driver-queue', { params: { history } }),
   getCanonicalDriverQueue: () => api.get('/security/canonical-driver-queue'),
-  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal) =>
-    api.get('/security/canonical-driver-queue', { params: { history: true, page }, signal }),
+  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal, receiptManagement?: boolean) =>
+    api.get('/security/canonical-driver-queue', { params: { history: true, page, receiptManagement }, signal }),
   getCanonicalDriverQueueEvents: (id: string, signal?: AbortSignal) =>
     api.get(`/security/canonical-driver-queue/${encodeURIComponent(id)}/events`, { signal }),
-  getCanonicalQueueAdmissionOptions: () => api.get('/security/canonical-driver-queue/admission-options'),
-  admitCanonicalQueueTurn: (data: { source: 'INTERNAL' | 'EXTERNAL'; driverId: string; vehicleId?: string } |
-    { source: 'CUSTOMER_PICKUP'; vehicleType: string; plate: string; phone: string }) => api.post('/security/canonical-driver-queue', data),
+  verifyDeliveryReceipt: (receiptId: string, code: string) =>
+    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/verify`, { code }),
+  resendDeliveryReceiptCode: (receiptId: string) =>
+    api.post<{ data: { status: "PENDING" | "NEEDS_ATTENTION" } }>(
+      `/security/delivery-receipts/${encodeURIComponent(receiptId)}/resend`, {}),
+  changeDeliveryReceipt: (receiptId: string, action: 'return' | 'reopen' | 'override-admission', outcomeVersion: number) =>
+    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion }),
+  getCanonicalQueueAdmissionOptions: () =>
+    api.get<{ success: boolean; data: GuardAdmissionOptions }>('/security/canonical-driver-queue/admission-options'),
+  admitCanonicalQueueTurn: (data: { purpose?: 'PROJECT_RETURN' } & (
+    { source: 'INTERNAL' | 'EXTERNAL'; driverId: string; vehicleId?: string } |
+    { source: 'CUSTOMER_PICKUP'; vehicleType: string; plate: string; phone: string } |
+    { source: 'PERSONAL_PICKUP'; purpose: 'PROJECT_RETURN'; plate: string }
+  )) => api.post('/security/canonical-driver-queue', data),
+  recordProjectReturnExit: (id: string) => api.post(`/security/canonical-driver-queue/${encodeURIComponent(id)}/project-return-exit`),
+  transferProjectReturnToLoading: (id: string) => api.post(`/security/canonical-driver-queue/${encodeURIComponent(id)}/project-return-transfer`),
+  completePersonalProjectReturn: (id: string) => api.post(`/security/canonical-driver-queue/${encodeURIComponent(id)}/project-return-complete`),
   makeCanonicalQueueTurnAvailable: (id: string) => api.post(`/security/canonical-driver-queue/${id}/available`),
   returnCanonicalQueueTurnToWaiting: (id: string, reason: string) => api.post(`/security/canonical-driver-queue/${id}/return-to-waiting`, { reason }),
   closeCanonicalQueueTurnWithoutLoading: (id: string, reason: string) => api.post(`/security/canonical-driver-queue/${id}/close-without-loading`, { reason }),

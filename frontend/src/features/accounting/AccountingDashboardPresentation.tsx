@@ -11,9 +11,9 @@ import {
   FaUserPlus,
 } from 'react-icons/fa';
 import {
-  ErpNeumorphicMetricGrid,
+  ErpShortcutLink,
+  ErpMetricGrid,
   ErpSkeleton,
-  ErpSkeletonBlock,
   type ErpTone,
 } from '@/components/erp';
 import { HR_HIRING_METRIC_VIEWS } from '@/features/hr-hiring/hrHiringMetricViews';
@@ -68,46 +68,28 @@ const accountingMetricDefinitions: AccountingMetricDefinition[] = [
 export function AccountingDashboardSkeleton() {
   return (
     <div className="space-y-5" aria-label="در حال بارگذاری داشبورد حسابداری">
-      <ErpNeumorphicMetricGrid
-        label="در حال بارگذاری شاخص‌های عملیاتی"
-        items={accountingMetricDefinitions.map((item) => ({
-          ...item,
-          value: <ErpSkeletonBlock className="h-8 w-12 rounded-lg" />,
-          href: undefined,
-          hint: undefined,
-        }))}
-      />
-      <div className="grid grid-cols-1 items-stretch gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(20rem,.9fr)]">
-        <ErpSkeleton label="در حال بارگذاری روند مالی" className="h-full overflow-hidden p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-2">
-              <ErpSkeletonBlock className="h-5 w-44 rounded-full" />
-              <ErpSkeletonBlock className="h-4 w-64 max-w-full rounded-full" />
-            </div>
-            <ErpSkeletonBlock className="h-11 w-11" />
-          </div>
-          <ErpSkeletonBlock className="h-12 rounded-lg" />
-          <ErpSkeletonBlock className="h-52" />
-        </ErpSkeleton>
-        <ErpSkeleton label="در حال بارگذاری سررسیدها" className="h-full p-4 sm:p-5">
-          <ErpSkeletonBlock className="h-5 w-24 rounded-full" />
-          <ErpSkeletonBlock className="h-4 w-64 max-w-full rounded-full" />
-          <ErpSkeletonBlock className="h-12 rounded-lg" />
-          <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, index) => (
-              <ErpSkeletonBlock key={index} className="h-48" />
-            ))}
-          </div>
-        </ErpSkeleton>
+      <ErpSkeleton label="در حال بارگذاری روند مالی" lines={3} className="min-h-72 p-5" />
+      <div className="grid gap-5 lg:grid-cols-[3fr_2fr]">
+        <ErpSkeleton label="در حال بارگذاری سررسیدها" lines={4} className="p-5" />
+        <ErpSkeleton label="در حال بارگذاری کارهای امروز" lines={3} className="p-5" />
       </div>
     </div>
   );
 }
 
+const pendingIds = new Set(['reviewable-contracts', 'invoice-candidates', 'corrections']);
+
+export function AccountingPendingLinks({ commandCenter }: Pick<MetricContext, 'commandCenter'>) {
+  return <div>{accountingMetricDefinitions.filter(item => pendingIds.has(item.id)).map(item => (
+    <ErpShortcutLink key={item.id} label={item.label} href={item.href} icon={item.icon}
+      detail={item.value({ commandCenter, hrMetrics: { status: 'unavailable' } })?.toLocaleString('fa-IR')} />
+  ))}</div>;
+}
+
 export function AccountingOperationalMetricGrid({ commandCenter, hrMetrics }: MetricContext) {
   const context = { commandCenter, hrMetrics };
   return (
-    <ErpNeumorphicMetricGrid
+    <ErpMetricGrid
       label="شاخص‌های عملیاتی حسابداری"
       items={accountingMetricDefinitions.map((item) => {
         const value = item.value(context);

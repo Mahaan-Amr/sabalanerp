@@ -120,10 +120,10 @@ export default function PositionHistoryPage() {
   };
 
   if (loading) return <ErpLoading />;
-  if (!data) return <ErpPage title="سوابق جایگاه" backHref={backHref}><ErpEmptyState icon={FaHistory} title="جایگاه پیدا نشد" /></ErpPage>;
+  if (!data) return <ErpPage appearance="glass" title="سوابق جایگاه" backHref={backHref}><ErpEmptyState icon={FaHistory} title="جایگاه پیدا نشد" /></ErpPage>;
 
   return (
-    <ErpPage eyebrow="منابع انسانی" title={data.position.title} backHref={backHref}>
+    <ErpPage appearance="glass" eyebrow="منابع انسانی" title={data.position.title} backHref={backHref}>
       {error && <ErpInlineState kind="error" title={error} />}
       {success && <ErpInlineState kind="success" title={success} />}
       {data.detail?.deleted && <ErpInlineState
@@ -188,7 +188,7 @@ export default function PositionHistoryPage() {
             </div>
           </ErpSection>
           {(data.detail?.linked?.withdrawals || []).length > 0 && <ErpSection title="اصلاحات تخصیص"><div className="space-y-3">{data.detail.linked.withdrawals.map((row: any) => <ErpCard key={row.id} className="p-3"><p className="font-bold">{row.action === "CANCELLED" ? "لغو" : row.action === "VOIDED" ? "ابطال" : "پایان"} تخصیص</p><p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{new Date(row.effectiveAt).toLocaleDateString("fa-IR")} · {row.reason}</p></ErpCard>)}</div></ErpSection>}
-          {(data.detail?.linked?.hiringApplications || []).length > 0 && <ErpSection title="پرونده‌های جذب مرتبط"><div className="space-y-3">{data.detail.linked.hiringApplications.map((row: any) => <ErpCard key={row.id} className="p-3"><div className="flex items-center justify-between gap-2"><p className="font-bold">{hrDisplayLabel(row.stage)} · {row.outcome ? hrDisplayLabel(row.outcome) : "در جریان"}</p><ErpButton label="مشاهده" href={`/dashboard/hr/hiring/${row.id}`} variant="ghost" /></div></ErpCard>)}</div></ErpSection>}
+          {(data.detail?.linked?.hiringApplications || []).length > 0 && <ErpSection title="پرونده‌های جذب مرتبط"><div className="space-y-3">{data.detail.linked.hiringApplications.map((row: any) => <ErpCard key={row.id} className="p-3"><div className="flex items-center justify-between gap-2"><p className="font-bold">{hrDisplayLabel(row.stage)} · {row.outcome ? hrDisplayLabel(row.outcome) : "در جریان"}</p><ErpButton size="compact" label="مشاهده" href={`/dashboard/hr/hiring/${row.id}`} variant="ghost" /></div></ErpCard>)}</div></ErpSection>}
           {(data.recruitmentRequests || []).length > 0 && (
             <ErpSection title="درخواست‌های جذب مرتبط">
               <div className="space-y-3">

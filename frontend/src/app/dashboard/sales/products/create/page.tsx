@@ -1,8 +1,9 @@
 'use client';
 
+import { formatInventoryMeasurement } from '@/features/inventory/master-data/measurement';
+
 import { contractNavigationStorage } from '@/features/contract-creation/utils/contractNavigationStorage';
-import { WizardProgressBar } from '@/features/contract-creation/components/shared/WizardProgressBar';
-import { ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpFieldView, ErpInput, ErpPressable, ErpSelect } from '@/components/erp';
+import { ErpCard, ErpCheckbox, ErpField as SalesAuthoringField, ErpFieldView, ErpGlassWorkflowProgress, ErpInput, ErpPressable, ErpAdaptiveSelect } from '@/components/erp';
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -220,8 +221,8 @@ const SearchableDropdown = ({
                     {item.namePersian}
                   </h4>
                   <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
-                    کد: {item.code}
-                    {item.value && item.unit && ` ⬢ ${item.value} ${item.unit}`}
+                    کد: <bdi dir="ltr">{item.code}</bdi>
+                    {item.value != null && item.unit && <> · <bdi>{formatInventoryMeasurement(item.value, item.unit)}</bdi></>}
                   </p>
                   {item.description && (
                     <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)] mt-1">
@@ -243,8 +244,8 @@ const SearchableDropdown = ({
       <ErpCard tone="primary" className="p-4">
         <h4 className="font-medium text-[var(--sds-accent)] dark:text-[var(--sds-accent)] mb-2">انتخاب شده:</h4>
         <p className="text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">
-          <strong>{selectedItem.namePersian}</strong> ({selectedItem.code})
-          {selectedItem.value && selectedItem.unit && ` - ${selectedItem.value} ${selectedItem.unit}`}
+          <strong>{selectedItem.namePersian}</strong> (<bdi dir="ltr">{selectedItem.code}</bdi>)
+          {selectedItem.value != null && selectedItem.unit && <> · <bdi>{formatInventoryMeasurement(selectedItem.value, selectedItem.unit)}</bdi></>}
         </p>
         {selectedItem.description && (
           <p className="text-sm text-[var(--sds-accent)] dark:text-[var(--sds-accent)] mt-1">
@@ -611,8 +612,8 @@ export default function CreateStoneProductWizard() {
   };
 
   const handleCreateProduct = async () => {
-    if (!validateCurrentStep()) return;
-
+    if (loading || !validateCurrentStep()) return;
+    let created = false;
     try {
       setLoading(true);
 
@@ -667,9 +668,10 @@ export default function CreateStoneProductWizard() {
       const response = await salesAPI.createProduct(productData);
 
       if (response.data.success) {
+        created = true;
         setModalMessage('محصول با موفقیت ایجاد شد!');
         setShowSuccessModal(true);
-        // Auto redirect after modal closes
+        // Keep submit protected while the success dialog hands off to the destination.
         setTimeout(() => {
           // Check if we should return to contract wizard
           const urlParams = new URLSearchParams(window.location.search);
@@ -720,7 +722,7 @@ export default function CreateStoneProductWizard() {
       }));
       setShowErrorModal(true);
     } finally {
-      setLoading(false);
+      if (!created) setLoading(false);
     }
   };
 
@@ -880,16 +882,16 @@ export default function CreateStoneProductWizard() {
             </ErpCard>
             <div className="grid gap-4 md:grid-cols-2">
               <SalesAuthoringField label="واحد فروش محصول آماده">
-                <ErpSelect value={wizardData.preparedSalesUnit}
-                  onChange={event => updateWizardData('preparedSalesUnit', event.target.value as StoneProductWizardData['preparedSalesUnit'])}>
+                <ErpAdaptiveSelect label="واحد فروش محصول آماده" value={wizardData.preparedSalesUnit}
+                  onValueChange={value => updateWizardData('preparedSalesUnit', value as StoneProductWizardData['preparedSalesUnit'])}>
                   <option value="count">عدد</option><option value="squareMeter">مترمربع</option><option value="ton">تن</option>
-                </ErpSelect>
+                </ErpAdaptiveSelect>
               </SalesAuthoringField>
               <SalesAuthoringField label="واحد فروش محصول حجمی">
-                <ErpSelect value={wizardData.volumetricSalesUnit}
-                  onChange={event => updateWizardData('volumetricSalesUnit', event.target.value as StoneProductWizardData['volumetricSalesUnit'])}>
+                <ErpAdaptiveSelect label="واحد فروش محصول حجمی" value={wizardData.volumetricSalesUnit}
+                  onValueChange={value => updateWizardData('volumetricSalesUnit', value as StoneProductWizardData['volumetricSalesUnit'])}>
                   <option value="count">عدد</option><option value="squareMeter">مترمربع</option><option value="ton">تن</option>
-                </ErpSelect>
+                </ErpAdaptiveSelect>
               </SalesAuthoringField>
             </div>
           </div>
@@ -913,10 +915,10 @@ export default function CreateStoneProductWizard() {
 
   return (
     <SalesAuthoringPage
+      appearance="glass"
       title="ایجاد محصول سنگ"
-      description="مشخصات و ساختار محصول را تکمیل کنید."
       backHref="/dashboard/sales/products"
-      actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', onClick: returnToContract }] : []}
+      actions={isReturningToContract ? [{ label: 'لغو و بازگشت به قرارداد', icon: FaTimes, tone: 'danger', variant: 'outline', disabled: loading, onClick: returnToContract }] : []}
       feedback={loadError
         ? { kind: loadErrorKind, title: loadError, action: { label: 'تلاش دوباره', onClick: loadMasterData } }
         : getSalesErrorSummary(errors)
@@ -925,30 +927,28 @@ export default function CreateStoneProductWizard() {
           ? { kind: 'stale', title: 'اطلاعات این محصول تا ثبت نهایی ذخیره نمی‌شوند.' }
           : undefined}
     >
-      <WizardProgressBar currentStep={currentStep} steps={WIZARD_STEPS} ariaLabel="مراحل ایجاد محصول" />
-      <SalesAuthoringSection title={WIZARD_STEPS[currentStep - 1].title} description={WIZARD_STEPS[currentStep - 1].description}>
+      <ErpGlassWorkflowProgress currentStep={currentStep} ariaLabel="مراحل ایجاد محصول" disabled={loading}
+        steps={WIZARD_STEPS.map(({ id, title, icon }) => ({ id, label: `${id.toLocaleString('fa-IR')} · ${title}`, icon, disabled: id > currentStep }))}
+        onStepClick={step => { if (!loading && step < currentStep) setCurrentStep(step); }} />
+      <SalesAuthoringSection title={WIZARD_STEPS[currentStep - 1].title}>
         {renderStepContent()}
+        <WizardNavigation
+          currentStep={currentStep}
+          totalSteps={WIZARD_STEPS.length}
+          onPrevious={goToPreviousStep}
+          onNext={goToNextStep}
+          onSubmit={handleCreateProduct}
+          loading={loading}
+          canGoPrevious={currentStep > 1}
+          inline
+          labels={{
+            previous: 'مرحله قبل',
+            next: 'مرحله بعد',
+            submit: 'ایجاد محصول',
+            submitting: 'در حال ایجاد...'
+          }}
+        />
       </SalesAuthoringSection>
-
-        {/* Navigation */}
-        <div className="mt-8">
-          <WizardNavigation
-            currentStep={currentStep}
-            totalSteps={WIZARD_STEPS.length}
-            onPrevious={goToPreviousStep}
-            onNext={goToNextStep}
-            onSubmit={handleCreateProduct}
-            loading={loading}
-            canGoNext={true}
-            canGoPrevious={currentStep > 1}
-            labels={{
-              previous: 'مرحله قبل',
-              next: 'مرحله بعد',
-              submit: 'ایجاد محصول',
-              submitting: 'در حال ایجاد...'
-            }}
-          />
-        </div>
       {/* Success Modal */}
       <SuccessModal
         isOpen={showSuccessModal}

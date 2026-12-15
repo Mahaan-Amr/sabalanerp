@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { setTheme } from './support/design-system';
 
 type Invoice = { number: string; amountRial: string | null };
 type AuditEntry = {
@@ -29,6 +30,7 @@ const rows = [
 
 async function mockAccounting(page: Page, state: {
   invoices: Invoice[]; history: AuditEntry[]; canManage?: boolean; canView?: boolean; cancelled?: boolean; conflict?: boolean;
+  totalRial?: string;
 }) {
   await page.route('**/api/dispatch-confirmation/capabilities', route => route.fulfill({ json: { success: true,
     data: { canManageAccountingCandidates: true, canManageAccountingConfirmation: true } } }));
@@ -51,7 +53,7 @@ async function mockAccounting(page: Page, state: {
   await page.route('**/api/accounting/loadings/loading-1/sepidar-reference', async route => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ json: { success: true, data: { invoices: state.invoices,
-        expectedVersion: state.history[0]?.id ?? null, totalRial: '100000000' } } });
+        expectedVersion: state.history[0]?.id ?? null, totalRial: state.totalRial ?? '100000000' } } });
       return;
     }
 
@@ -72,30 +74,84 @@ async function mockAccounting(page: Page, state: {
   });
 }
 
+test('Sepidar register and edit dialogs match the Sales form on desktop and mobile', async ({ page }) => {
+  await signIn(page);
+  const state = { invoices: [] as Invoice[], history: [] as AuditEntry[] };
+  await mockAccounting(page, state);
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ['light', 'dark'] as const) {
+      for (const editing of [false, true]) {
+        state.invoices = editing ? [{ number: '00123', amountRial: '100000000' }] : [];
+        await page.goto('/dashboard/accounting/dispatch');
+        await setTheme(page, theme);
+        const row = viewport.width < 600
+          ? page.getByRole('list', { name: 'نتایج', exact: true }).getByRole('listitem')
+              .filter({ hasText: 'راننده الف' }).filter({ has: page.getByRole('button', { name: 'سایر عملیات' }) })
+          : page.getByRole('row').filter({ hasText: 'راننده الف' });
+        await row.getByRole('button', { name: 'سایر عملیات' }).click();
+        const action = editing ? 'اصلاح فاکتورهای سپیدار' : 'ثبت فاکتور سپیدار';
+        await page.getByRole('dialog', { name: 'سایر عملیات' }).getByRole('button', { name: action }).click();
+        const title = editing ? action : 'ثبت فاکتورهای سپیدار';
+        const dialog = page.getByRole('dialog', { name: title, exact: true });
+        await expect(dialog).toHaveAttribute('data-erp-sheet-appearance', 'form');
+        await expect(dialog.locator('xpath=..')).toHaveAttribute('data-erp-material', 'glass');
+        await expect(dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' })).toBeVisible();
+        expect(await dialog.evaluate(element => {
+          const { left, right } = element.getBoundingClientRect();
+          return left >= 0 && right <= innerWidth + 1
+            && getComputedStyle(element).direction === 'rtl';
+        })).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+      }
+    }
+  }
+});
+
 test('registers several Sepidar invoices for the whole loading and finds all driver rows by them', async ({ page }) => {
   await signIn(page);
-  const state = { invoices: [] as Invoice[], history: [] as AuditEntry[], canManage: true, canView: true };
+  const state = { invoices: [] as Invoice[], history: [] as AuditEntry[], canManage: true, canView: true,
+    totalRial: '100000000.1156194219' };
   await mockAccounting(page, state);
   await page.goto('/dashboard/accounting/dispatch');
   const search = page.getByRole('searchbox', { name: 'جست‌وجو در ردیف‌ها' });
   const issuingRow = page.getByRole('row').filter({ hasText: 'راننده الف' });
-  await issuingRow.getByRole('button', { name: 'ثبت فاکتور سپیدار' }).click();
+  await issuingRow.getByRole('button', { name: 'سایر عملیات' }).click();
+  await page.getByRole('dialog', { name: 'سایر عملیات' }).getByRole('button', { name: 'ثبت فاکتور سپیدار' }).click();
 
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('100,000,000', { exact: true })).toBeVisible();
+  const balance = dialog.getByRole('status');
+  await expect(dialog.locator('dl').getByText('100,000,000.116', { exact: true })).toHaveCount(2);
+  await expect(balance).toContainText('مبلغ باقی‌مانده');
+  await expect(balance).toContainText('100,000,000.116');
   await expect(dialog.getByText('C-100، C-101')).toBeVisible();
   await dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' }).fill('۰۰۱۲۳');
   await dialog.getByRole('textbox', { name: 'مبلغ فاکتور (ریال)' }).fill('۶۰٬۰۰۰٬۰۰۰');
   const save = dialog.getByRole('button', { name: 'ذخیره فاکتورها' });
   await expect(save).toBeDisabled();
+  await expect(balance).toContainText('40,000,000.116');
+  await dialog.getByRole('textbox', { name: 'مبلغ فاکتور (ریال)' }).fill('۶۰٬۰۰۰٬۰۰۰٫');
+  await expect(balance).toContainText('40,000,000.116');
   await dialog.getByRole('button', { name: 'افزودن فاکتور' }).click();
   await dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' }).nth(1).fill('۰۰۱۲۳');
-  await dialog.getByRole('textbox', { name: 'مبلغ فاکتور (ریال)' }).nth(1).fill('۴۰٬۰۰۰٬۰۰۰');
+  const amounts = dialog.getByRole('textbox', { name: 'مبلغ فاکتور (ریال)' });
+  await amounts.nth(1).fill('۴۰٬۰۰۰٬۰۰۰٫۱۱۶');
   await expect(save).toBeDisabled();
   await dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' }).nth(1).fill('۰۰۵۶۷');
+  await expect(save).toBeEnabled();
+
+  await dialog.getByRole('button', { name: 'افزودن فاکتور' }).click();
+  await amounts.nth(2).fill('0.001');
+  await expect(balance).toContainText('مبلغ مازاد');
+  await expect(balance).toContainText('0.001');
+  await expect(save).toBeDisabled();
+  await dialog.getByRole('button', { name: 'حذف فاکتور 3' }).click();
+  await expect(balance).toContainText('مبلغ باقی‌مانده');
+  await expect(balance.getByText('0', { exact: true })).toBeVisible();
   await save.click();
   await expect(dialog).toHaveCount(0);
-  expect(state.invoices).toEqual([{ number: '00123', amountRial: '60000000' }, { number: '00567', amountRial: '40000000' }]);
+  expect(state.invoices).toEqual([{ number: '00123', amountRial: '60000000' }, { number: '00567', amountRial: '40000000.116' }]);
   await search.fill('۰۰۵۶۷');
   await expect(page.getByRole('row').filter({ hasText: /راننده [الفب]+/ })).toHaveCount(2);
   await expect(page.getByRole('row').filter({ hasText: 'راننده ج' })).toHaveCount(0);
@@ -143,7 +199,10 @@ test('registers several Sepidar invoices for the whole loading and finds all dri
   state.canManage = false;
   await page.getByRole('button', { name: 'صدور بارنامه', exact: true }).click();
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
+  const more = issuingRow.getByRole('button', { name: 'سایر عملیات' });
+  if (await more.isVisible()) await more.click();
   await expect(page.getByRole('button', { name: /(?:ثبت فاکتور|اصلاح فاکتورهای) سپیدار/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(issuingRow).toContainText('00567');
   state.canView = false;
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
@@ -158,7 +217,8 @@ test('edits a migrated number, protects stale edits, and retains the audit trail
   await mockAccounting(page, state);
   await page.goto('/dashboard/accounting/dispatch');
   const row = page.getByRole('row').filter({ hasText: 'راننده الف' });
-  await row.getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' }).click();
+  await row.getByRole('button', { name: 'سایر عملیات' }).click();
+  await page.getByRole('dialog', { name: 'سایر عملیات' }).getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' }).click();
   const dialog = page.getByRole('dialog');
   const number = dialog.getByRole('textbox', { name: 'شماره فاکتور سپیدار' });
   const amount = dialog.getByRole('textbox', { name: 'مبلغ فاکتور (ریال)' });
@@ -187,5 +247,8 @@ test('edits a migrated number, protects stale edits, and retains the audit trail
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
   await expect(row).toContainText('بارگیری لغوشده');
   await expect(row).toContainText('00043');
-  await expect(row.getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' })).toHaveCount(0);
+  const more = row.getByRole('button', { name: 'سایر عملیات' });
+  if (await more.isVisible()) await more.click();
+  await expect(page.getByRole('button', { name: 'اصلاح فاکتورهای سپیدار' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 });

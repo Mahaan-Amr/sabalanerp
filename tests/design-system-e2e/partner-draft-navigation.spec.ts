@@ -147,6 +147,7 @@ test('Partner draft list tags filter all records before ten-item pagination and 
   await page.getByRole('button', { name: /^(?:بعدی|ادامه:)/ }).click();
   await expect(table.getByRole('row')).toHaveCount(4);
   await page.getByLabel('وضعیت پرونده', { exact: true }).click();
+  await expect(page.getByRole('listbox', { name: 'وضعیت پرونده', exact: true })).toHaveAttribute('data-erp-dropdown-material', 'glass');
   await page.getByRole('option', { name: 'آماده تکمیل', exact: true }).click();
   await expect(table.getByRole('row')).toHaveCount(11);
   await expect(table.getByText('در انتظار استعلام', { exact: true })).toHaveCount(0);

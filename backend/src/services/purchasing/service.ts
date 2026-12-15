@@ -1,4 +1,4 @@
-import { createPurchasingInquiryDuty, closePurchasingInquiryDuty, reassignPurchasingInquiryDuty } from '../crossWorkspaceDutyAdapters/purchasingInquiryDutyAdapter';
+import { createPurchasingInquiryDuties, closePurchasingInquiryDuty, reassignPurchasingInquiryDuty } from '../crossWorkspaceDutyAdapters/purchasingInquiryDutyAdapter';
 import { inquiryCommand, bindInquiryOrder, validateOfferPriceRanges, contractPurchaseSource, offerValid } from './contractEntry';
 import { startInquiryCase } from './inquiryCase';
 import { acceptedPurchaseShares, recordAcceptedCustody, returnedPurchaseShares, mergeAcceptedShares } from './custody';
@@ -9,6 +9,7 @@ import { historicalPurchase } from './historical';
 import crypto from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
+import { measureWriteLock, observeInteractiveWrite } from '../../middleware/writeRequestObserver';
 import { publishNotificationEvent } from '../notificationService';
 import { accessFor, assertCapability, canReadDocument, redact, type Actor, type Access } from './access';
 import { Decimal, PurchasingError, add, sub, gt, min, max, quantity, optionalQuantity, proportionalQuantity, money, text, required, date, label, receiptProgress, exchangeProgress, orderProgress, type Doc, type JsonObject } from './domain';
@@ -323,10 +324,9 @@ export async function executePurchasingInTransaction(tx: Tx, actor: Actor, key: 
   if (!/^[A-Za-z0-9:_-]{16,100}$/.test(key)) throw new PurchasingError('COMMAND_KEY_REQUIRED', 'شناسه ثبت معتبر نیست؛ فرم را باز نگه دارید و دوباره تلاش کنید.', 400);
   const commandHash = hash({ type, input:type==='ATTACHMENT_UPLOAD'?{...input,bytes:undefined}:input });
 
-    // One bounded operational graph lock also protects cross-request allocations.
-    // No locks or transactions escape this module; unrelated ERP workflows remain independent.
     await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sabalan-purchasing-v1'))`;
+    // Serialize retries for this actor and key before touching any operational graph.
+    await measureWriteLock(() => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([actor.id, key])}, 68208143))`);
     const prior = await tx.purchasingCommand.findUnique({ where: { actorId_key: { actorId: actor.id, key } } });
     const a = await accessFor(tx, actor);
     if (!prior && (['ACCEPT', 'REJECT', 'RETURN', 'RETURN_ACCEPTED', 'EXCHANGE', 'ASSIGN', 'QUOTE', 'PRICE', 'CANCEL', 'CLOSE_REMAINDER', 'RESOLVE_CHANGE', 'LINK_EXISTING'].includes(type) || type === 'REQUEST' && input.documentId) && (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1)) throw new PurchasingError('VERSION_REQUIRED', 'نسخه پرونده مشخص نیست؛ اطلاعات تازه را دریافت و دوباره ثبت کنید.', 409);
@@ -342,15 +342,18 @@ export async function executePurchasingInTransaction(tx: Tx, actor: Actor, key: 
       if(result.id)assertCapability(await canReadDocument(tx,a,await document(tx,result.id)));
       return prior.result;
     }
+    // A new case writes its own document graph and takes the existing Sales lock
+    // for its source, if any. Copying an existing inquiry still reads the shared graph.
+    const freshInquiry = type === 'INQUIRY_START' && Array.isArray(input.lines) &&
+      !input.lines.some(line => line?.copyFromInquiryId);
+    if (!freshInquiry) await measureWriteLock(() => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sabalan-purchasing-v1'))`);
     let result: unknown;
     if (type === 'SUPPLIER') result = { supplier: await supplierCommand(tx, actor, a, input) };
     else {
-      const doc = type==='ATTACHMENT_UPLOAD' ? await attachmentCommand(tx,actor,a,input) : type==='STOCK_SURPLUS' ? await transferSurplus(tx,actor,a,input) : type==='HISTORICAL_PURCHASE' ? await historicalPurchase(tx,actor,a,input) : type.startsWith('ACCOUNTING_') ? await purchasingAccountingCommand(tx,actor,a,type,input) : type === 'INQUIRY_START' ? await startInquiryCase(tx, actor, a, input) : type.startsWith('INQUIRY_') ? await inquiryCommand(tx, actor, a, type, input) : type === 'REQUEST' ? await requestCommand(tx, actor, a, input) : type === 'ORDER' ? await orderCommand(tx, actor, a, input) : type === 'RECEIPT' ? await receiptCommand(tx, actor, a, input) : ['ACCEPT', 'REJECT', 'RETURN', 'EXCHANGE', 'RETURN_ACCEPTED'].includes(type) ? await dispositionCommand(tx, actor, a, type, input) : type === 'LINK_EXISTING' ? await existingCommand(tx, actor, a, input) : await miscellaneous(tx, actor, a, type, input);
-      if (type === 'INQUIRY_CREATE') await createPurchasingInquiryDuty(tx, doc, actor.id);
-      if (type === 'INQUIRY_START') {
-        const lines = await tx.purchasingDocument.findMany({ where: { parentId: doc.id, kind: 'INQUIRY' } });
-        for (const line of lines) await createPurchasingInquiryDuty(tx, line, actor.id);
-      }
+      const inquiry = type === 'INQUIRY_START' ? await startInquiryCase(tx, actor, a, input) : null;
+      const doc = inquiry ? inquiry.doc : type==='ATTACHMENT_UPLOAD' ? await attachmentCommand(tx,actor,a,input) : type==='STOCK_SURPLUS' ? await transferSurplus(tx,actor,a,input) : type==='HISTORICAL_PURCHASE' ? await historicalPurchase(tx,actor,a,input) : type.startsWith('ACCOUNTING_') ? await purchasingAccountingCommand(tx,actor,a,type,input) : type.startsWith('INQUIRY_') ? await inquiryCommand(tx, actor, a, type, input) : type === 'REQUEST' ? await requestCommand(tx, actor, a, input) : type === 'ORDER' ? await orderCommand(tx, actor, a, input) : type === 'RECEIPT' ? await receiptCommand(tx, actor, a, input) : ['ACCEPT', 'REJECT', 'RETURN', 'EXCHANGE', 'RETURN_ACCEPTED'].includes(type) ? await dispositionCommand(tx, actor, a, type, input) : type === 'LINK_EXISTING' ? await existingCommand(tx, actor, a, input) : await miscellaneous(tx, actor, a, type, input);
+      if (inquiry) await createPurchasingInquiryDuties(tx, inquiry.lines, actor.id);
+      else if (type === 'INQUIRY_CREATE') await createPurchasingInquiryDuties(tx, [doc], actor.id);
       if (type === 'INQUIRY_OFFER' && (doc.data.offers || []).some(offerValid)) await closePurchasingInquiryDuty(tx, doc.id, actor.id, 'COMPLETED');
       if (type === 'ASSIGN' && doc.kind === 'INQUIRY') await reassignPurchasingInquiryDuty(tx, doc.id, actor.id, doc.ownerId);
       if (type === 'CANCEL' && doc.kind === 'INQUIRY') await closePurchasingInquiryDuty(tx, doc.id, actor.id, 'CANCELLED');
@@ -368,5 +371,6 @@ export async function executePurchasingInTransaction(tx: Tx, actor: Actor, key: 
 }
 
 export async function executePurchasing(actor: Actor, key: string, type: string, input: JsonObject) {
-  return prisma.$transaction(tx => executePurchasingInTransaction(tx, actor, key, type, input), { timeout: 15000, maxWait: 5000 });
+  return observeInteractiveWrite(work => prisma.$transaction(work, { timeout: 15000, maxWait: 5000 }),
+    tx => executePurchasingInTransaction(tx, actor, key, type, input));
 }

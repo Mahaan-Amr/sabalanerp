@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, chromium, webkit, devices } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '../../backend/node_modules/@prisma/client';
 import { createAuthoritativeSession, SESSION_COOKIE } from '../../backend/src/services/identitySessionService';
@@ -100,14 +100,15 @@ test('real purchasing uses shared workspace cards and compact centered Persian f
   expect(violations).toEqual([]);
   await setViewportAndZoom(page, { width: 1440, height: 1000 }, 2); await assertNoHorizontalOverflow(page);
   await page.screenshot({ path: 'test-results/purchasing-request-zoom.png' });
-  await page.keyboard.press('Escape'); await expect(modal).toHaveCount(0);
+  await modal.getByRole('button', { name: 'بستن', exact: true }).last().press('Escape');
+  await expect(modal).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 1000 }); await page.evaluate(() => { document.documentElement.style.zoom = '1'; });
   if(await page.getByRole('button',{name:'بازکردن منو',exact:true}).isVisible())await page.getByRole('button',{name:'بازکردن منو',exact:true}).click();
   const sectionTitles:Record<string,string>={inquiries:'استعلام‌های ثبت‌شده',orders:'سفارش‌های خرید',receipts:'دریافت بار',exchanges:'تعویض‌ها',suppliers:'تأمین‌کنندگان',inventory:'بارهای پذیرفته‌شده',finance:'پیگیری حسابداری',changes:'تغییر و لغو'};
   for (const section of ['inquiries', 'orders', 'receipts', 'exchanges', 'suppliers', 'inventory', 'finance', 'changes']) {
     console.log('Purchasing QA section:',section);
-    if(section!=='inquiries'&&!await page.locator(`nav a[href="/dashboard/purchasing/${section}"]`).isVisible())await page.getByRole('button',{name:/سوابق و جزئیات/}).click();
-    await page.locator(`nav a[href="/dashboard/purchasing/${section}"]`).click();
+    if(section!=='inquiries'&&!await page.locator(`[data-dashboard-sidebar] nav a[href="/dashboard/purchasing/${section}"]`).isVisible())await page.getByRole('button',{name:/سوابق و جزئیات/}).click();
+    await page.locator(`[data-dashboard-sidebar] nav a[href="/dashboard/purchasing/${section}"]`).click();
     await page.waitForURL(`**/dashboard/purchasing/${section}`);
     await expect(page.getByRole('heading',{name:sectionTitles[section],exact:true})).toBeVisible();
     await expect(page.getByRole('button', { name: 'به‌روزرسانی', exact: true })).toBeVisible();
@@ -128,4 +129,75 @@ test('real purchasing uses shared workspace cards and compact centered Persian f
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   expect(failures).toEqual([]);
+});
+
+for (const phone of ['iPhone 13', 'Pixel 7'] as const) {
+  test(`purchasing touch navigation and forms on ${phone}`, async ({ baseURL }, info) => {
+    test.setTimeout(240_000);
+    const browser = phone === 'iPhone 13' ? await webkit.launch({ channel: 'webkit' }) : await chromium.launch({ channel: 'chrome' });
+    try {
+      const context = await browser.newContext({ ...devices[phone], baseURL, reducedMotion: 'no-preference', viewport: { width: 390, height: 844 } });
+      const phoneSession = await createAuthoritativeSession(db, actorId, {userAgent: devices[phone].userAgent});
+      await context.addCookies([{ name: SESSION_COOKIE, value: phoneSession.token, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' }]);
+      const home = '/dashboard/purchasing';
+      for (const section of ['', 'requests', 'inquiries', 'orders', 'receipts', 'exchanges', 'suppliers', 'inventory', 'finance', 'changes', 'duties']) {
+        const page = await context.newPage();
+        await page.goto(section ? `${home}/${section}` : home);
+        await expect(page.locator('[data-dashboard-page-heading] h1'), section || 'dashboard').toBeVisible({timeout:45000});
+        const dock = page.getByRole('navigation', { name: 'ناوبری خرید' });
+        await expect(dock).toBeVisible();
+        for (const theme of ['light', 'dark'] as const) {
+          await setTheme(page, theme);
+          await assertNoHorizontalOverflow(page);
+          await page.screenshot({path: info.outputPath(`${phone}-${section || 'home'}-${theme}.png`)});
+        }
+        await page.close();
+      }
+      const page = await context.newPage();
+      await page.goto(home + '/requests');
+      await page.getByRole('navigation', { name: 'ناوبری خرید' }).getByRole('link', {name:'داشبورد'}).tap();
+      await page.getByRole('button', {name:'بازکردن منوی اصلی'}).first().tap();
+      const drawer = page.locator('[data-dashboard-sidebar]');
+      await drawer.getByRole('button', {name:'سوابق و جزئیات'}).tap();
+      await drawer.getByRole('button', {name:'بستن منوی اصلی'}).first().tap();
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.getByRole('button', {name:'استعلام جدید',exact:true}).tap();
+      const field = page.getByRole('combobox', {name:'نوع کار'});
+      await field.tap();
+      await expect(page.getByRole('option').first()).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(field).toBeFocused();
+    } finally { await browser.close(); }
+  });
+}
+
+test('supplier dialog protects a pending command and returns focus after validation', async ({page}) => {
+  await page.context().addCookies([{name:SESSION_COOKIE,value:token,domain:'localhost',path:'/',httpOnly:true,sameSite:'Lax'}]);
+  await page.goto('/dashboard/purchasing/suppliers');
+  const opener = page.getByRole('button', {name:'تأمین‌کننده جدید',exact:true});
+  await opener.click();
+  const dialog = page.getByRole('dialog',{name:'تأمین‌کننده',exact:true});
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'}]});
+  expect(await page.evaluate(()=>matchMedia('(prefers-reduced-transparency: reduce)').matches)).toBe(true);
+  await dialog.getByRole('combobox').click();
+  await expect(page.locator('[data-erp-dropdown-material="glass"]:visible').last()).toHaveCSS('backdrop-filter','none');
+  await page.keyboard.press('Escape');
+  let respond!: () => void;
+  const gate = new Promise<void>(resolve => { respond = resolve; });
+  await page.route('**/api/purchasing/commands', async route => {
+    await gate;
+    await route.fulfill({status:400,json:{success:false,message:'اطلاعات تأمین‌کننده را بررسی کنید.'}});
+  });
+  const submit = dialog.getByRole('button',{name:'ثبت تأمین‌کننده',exact:true});
+  await submit.click();
+  try {
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally { respond(); }
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
 });

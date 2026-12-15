@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { reportAccountingRequestFailure } from './accountingRequestObserver';
+import { reportWriteRequestFailure } from './writeRequestObserver';
 
 /** Express 4 does not forward rejected async handlers to error middleware. */
 export const asyncRoute = (
@@ -8,6 +9,7 @@ export const asyncRoute = (
   try {
     await handler(req, res, next);
   } catch (error) {
+    reportWriteRequestFailure(res, error);
     reportAccountingRequestFailure(res, error);
     // Prisma messages can contain SQL or protected data. Retain the diagnostic
     // code without disclosing the original message to the client or logs.

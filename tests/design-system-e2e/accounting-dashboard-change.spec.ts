@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { AccountingDeadlines } from '../../frontend/src/features/accounting/AccountingDeadlinesPanel';
+import type { FinancialTrendData } from '../../frontend/src/features/accounting/accountingFinancialTrendState';
 
 async function login(page: Page) {
   await page.goto('/login');
@@ -24,18 +26,49 @@ test('Accounting dashboard keeps its position and only refreshes changed section
   let changed = false;
   let revoked = false;
   let failTrend = false;
-  let initialDashboard: any;
+  let interruptNextDashboardRead = false;
+  const counts = { all: 0, receivable: 0, check: 0 };
+  const deadlines: AccountingDeadlines = {
+    selection: { due: '', deadlineType: 'all' },
+    typeCounts: counts,
+    bucketCounts: { overdue: counts, next7: counts, days8to30: counts, later30: counts },
+    items: [],
+    total: 0,
+  };
+  const trend: FinancialTrendData = {
+    range: '6m',
+    currency: 'RIAL',
+    hasLegacyFallback: false,
+    points: [{
+      periodKey: '1405-09', monthKey: '1405-09', label: 'آذر', marker: true,
+      startsAt: '2026-11-22T00:00:00.000Z', endsAt: '2026-12-13T00:00:00.000Z',
+      invoicedRial: 10_000_000, receivedRial: 4_000_000, outstandingRial: 6_000_000,
+      confidence: 'authoritative',
+      destinations: {
+        invoiced: '/dashboard/accounting/invoice-candidates',
+        received: '/dashboard/accounting/payments',
+        outstanding: '/dashboard/accounting/receivables',
+      },
+    }],
+  };
+  const initialDashboard = {
+    workspace: { deadlines, queues: { contracts: [] }, commandCenter: { reviewableContracts: { count: 12 } } },
+    revisions: { access: 'initial-access', workspace: 'initial-workspace', trend: 'initial-trend' },
+    trend,
+  };
   await page.route('**/api/accounting/dashboard?**', async route => {
     fullReads += 1;
-    const response = await route.fetch();
-    initialDashboard = await response.json();
-    await route.fulfill({ response });
+    if (interruptNextDashboardRead) {
+      interruptNextDashboardRead = false;
+      return route.fulfill({ status: 500, contentType: 'text/plain', body: 'Internal Server Error' });
+    }
+    await route.fulfill({ json: { success: true, data: initialDashboard } });
   });
   await page.route('**/api/accounting/dashboard/change?**', async route => {
     checks += 1;
     if (revoked) return route.fulfill({ status: 403, contentType: 'application/json',
       body: JSON.stringify({ success: false, error: 'دسترسی پایان یافت' }) });
-    const revisions = initialDashboard.data.revisions;
+    const revisions = initialDashboard.revisions;
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
       success: true, data: { accessChanged: false, workspaceChanged: changed, trendChanged: changed,
         revisions: changed ? { access: revisions.access, workspace: 'changed-workspace', trend: 'changed-trend' } : revisions },
@@ -45,9 +78,9 @@ test('Accounting dashboard keeps its position and only refreshes changed section
     workspaceReads += 1;
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
       success: true, data: { workspace: {
-        ...initialDashboard.data.workspace,
-        commandCenter: { ...initialDashboard.data.workspace.commandCenter, reviewableContracts: { count: 91 } },
-      }, revisions: { access: initialDashboard.data.revisions.access,
+        ...initialDashboard.workspace,
+        commandCenter: { ...initialDashboard.workspace.commandCenter, reviewableContracts: { count: 91 } },
+      }, revisions: { access: initialDashboard.revisions.access,
         workspace: 'changed-workspace', trend: 'changed-trend' } },
     }) });
   });
@@ -56,7 +89,7 @@ test('Accounting dashboard keeps its position and only refreshes changed section
     if (failTrend) return route.fulfill({ status: 500, contentType: 'application/json',
       body: JSON.stringify({ success: false, error: 'روند مالی موقتاً در دسترس نیست.' }) });
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-      success: true, data: initialDashboard.data.trend,
+      success: true, data: initialDashboard.trend,
     }) });
   });
 
@@ -66,7 +99,6 @@ test('Accounting dashboard keeps its position and only refreshes changed section
   expect((await initialDashboardResponse).status()).toBe(200);
   await expect(page.getByLabel('در حال بارگذاری داشبورد حسابداری')).toHaveCount(0);
   await expect(page.getByText('قراردادهای قابل بررسی').first()).toBeVisible();
-  expect(initialDashboard?.data?.revisions).toBeTruthy();
   await page.waitForTimeout(250);
   // The local Next development server mounts effects twice under React Strict Mode.
   const initialFullReads = fullReads;
@@ -102,11 +134,12 @@ test('Accounting dashboard keeps its position and only refreshes changed section
   failTrend = false;
   await chart.getByRole('button', { name: 'تلاش دوباره' }).click();
   await expect.poll(() => trendReads).toBe(2);
+  interruptNextDashboardRead = true;
   const explicitRefreshResponse = page.waitForResponse(response =>
-    response.url().includes('/api/accounting/dashboard?'));
+    response.url().includes('/api/accounting/dashboard?') && response.ok(), { timeout: 10_000 });
   await page.getByRole('button', { name: 'به‌روزرسانی', exact: true }).click();
   expect((await explicitRefreshResponse).status()).toBe(200);
-  await expect.poll(() => fullReads).toBe(initialFullReads + 1);
+  await expect.poll(() => fullReads).toBe(initialFullReads + 2);
   await expect(page.getByText('در حال به‌روزرسانی داده‌های حسابداری…')).toHaveCount(0);
 
   revoked = true;

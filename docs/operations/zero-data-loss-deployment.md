@@ -98,6 +98,21 @@ Capacity decisions use measured component sizes and worst-case staging needs rat
 
 Immutable application images are built sequentially before maintenance. The canonical storage preflight performs only its verified, owned cleanup before building. Unknown builder cache remains protected: deployment never runs a global Docker prune. Actual free space is measured again after all image exports; a build failure or insufficient capacity aborts before maintenance while the current release continues serving users. The complete release and all checkpoint gates are still required before promotion.
 
+External image delivery passes its exact incoming archive and sidecar bytes, the archive bytes that Docker still has to
+load, and the total uncompressed layers that still need installation to the same storage preflight before sending
+artifacts. The host checks concurrent allocations on each filesystem and uses that filesystem's largest phase. This
+covers the staging directory, Docker import workspace and native image store, checkpoint work and package directories,
+PostgreSQL staging and WAL, and rollback file copies. The independent backup owner checks the filesystem for the actual
+checkpoint directory. Preflight confirms the two newest retained local checkpoints against their encrypted archives and
+independent backup sidecars before transfer and again before maintenance. It checks paths, sizes and checkpoint
+identities without rereading entire archives. Owned cleanup remeasures both demand and free space. The new checkpoint
+still requires full local restore validation and independent read-back before mutation.
+
+After a successful release, the controller reports the next release estimate from current image and data sizes. A
+shortfall reports the phase, paths, required bytes, available bytes and missing bytes. It is an advisory result for the
+next release. Update the independent host's fixed backup preflight command with the reviewed operations bundle to obtain
+its read-only forecast as well.
+
 Before blocking a deployment, cleanup proceeds in this order:
 
 1. Remove expired incomplete artifacts whose lease is proven stale.
@@ -106,7 +121,7 @@ Before blocking a deployment, cleanup proceeds in this order:
 4. Remove only owned images and containers proven eligible by the canonical storage preflight; retain unknown builder cache.
 5. Recalculate required and available capacity.
 
-The active checkpoint, last known-good local checkpoint, and evidence for an open incident are protected. After each verified capture, retain the two newest complete local checkpoints and retire older local copies only after full checksum and sidecar verification of those two local archives and their independent remote objects. An active or incident-held older local point remains until its hold is resolved and is reported explicitly. At least one verified local rollback checkpoint is mandatory. ADR-0131 supersedes the former ten-release/twelve-month remote count: keep the two newest complete healthy restore-verified independently read-back recovery points. Verify the replacement before pruning the oldest, and preserve incident holds and all required restore dependencies. See `online-deployment.md` for implementation status. Every prune records artifact identity, size, checksum, retention reason, and result. Insufficient capacity after eligible cleanup aborts the deployment; protected recovery evidence is never deleted to force progress.
+The active checkpoint, last known-good local checkpoint, and evidence for an open incident are protected. After each verified capture, retain the two newest complete local checkpoints and retire older local copies only after full checksum and sidecar verification of those two local archives and their independent remote objects. An active or incident-held older local point remains until its hold is resolved and is reported explicitly. At least one verified local rollback checkpoint is mandatory. The [current storage policy](release-storage.md) replaces the former ten-release/twelve-month remote count. Keep the two newest complete healthy restore-verified independently read-back recovery points. Verify the replacement before pruning the oldest, and preserve incident holds and all required restore dependencies. See [ADR-0039](../adr/0039-require-verified-zero-data-loss-deployments.md) for admission. Every prune records artifact identity, size, checksum, retention reason, and result. Insufficient capacity after eligible cleanup aborts the deployment; protected recovery evidence is never deleted to force progress.
 
 ## Deployment state machine
 

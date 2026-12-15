@@ -81,7 +81,7 @@ export default function PotentialProjectsPage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       title={scope === 'pipeline' ? 'پروژه‌های فعال در برآورد' : 'پروژه‌های احتمالی'}
       eyebrow="ارتباط با مشتری"
       actions={[

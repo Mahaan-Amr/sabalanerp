@@ -25,7 +25,7 @@ const staleRuntime = { actorId, inquiryId,
     leaseToken: 'old-lease', baseRevision: 0 },
   saved, configuredRows: [], customerId: oldCustomer.id, projectId: 'old-project', contractDate: '2026-01-01' };
 const runtimeKey = `partner-creation-runtime:${actorId}:${inquiryId}`;
-const workflow = (page: Page) => page.locator('main.sds-workspace.sds-neumorphic-workflow-scope');
+const workflow = (page: Page) => page.locator('main.sds-workspace.sds-glass-workflow');
 const next = (page: Page) => workflow(page).getByRole('button', { name: /^(?:بعدی|ادامه:)/ });
 const previous = (page: Page) => workflow(page).getByRole('button', { name: 'قبلی', exact: true });
 
@@ -593,7 +593,7 @@ test('Partner payments have no discount editor and preserve the full balance thr
   await expect(remaining).toContainText('۲,۰۰۰');
   await workflow(page).getByRole('button', { name: 'افزودن پرداخت', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'افزودن پرداخت', exact: true });
-  await expect(dialog.getByLabel('نوع پرداخت')).toHaveValue('');
+  await expect(dialog.getByRole('combobox', { name: 'نوع پرداخت' })).toContainText('انتخاب روش پرداخت');
   await expect(dialog.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true })).toHaveValue('2,000');
   await expect(dialog.getByText(/مانده قابل پرداخت:/)).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -602,14 +602,15 @@ test('Partner payments have no discount editor and preserve the full balance thr
   await page.setViewportSize({ width: 1280, height: 720 });
   await dialog.getByRole('button', { name: 'ذخیره', exact: true }).click();
   await expect(dialog.getByText('روش پرداخت را انتخاب کنید.', { exact: true })).toBeVisible();
-  await dialog.getByLabel('نوع پرداخت').selectOption('CASH_SHIBA');
+  await dialog.getByRole('combobox', { name: 'نوع پرداخت' }).click();
+  await page.getByRole('listbox', { name: 'نوع پرداخت' }).getByRole('option', { name: 'نقدی (شبا)', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true }).fill('500');
   await dialog.getByRole('button', { name: 'ذخیره', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(remaining).toContainText('۱,۵۰۰');
   await workflow(page).getByRole('button', { name: 'افزودن پرداخت', exact: true }).click();
   await expect(dialog.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true })).toHaveValue('1,500');
-  await expect(dialog.getByLabel('نوع پرداخت')).toHaveValue('');
+  await expect(dialog.getByRole('combobox', { name: 'نوع پرداخت' })).toContainText('انتخاب روش پرداخت');
   await dialog.getByRole('button', { name: 'بستن', exact: true }).click();
   await expect(remaining).toContainText('۱,۵۰۰');
   await workflow(page).getByRole('button', { name: 'ویرایش پرداخت 1', exact: true }).click();
@@ -627,7 +628,8 @@ test('Partner payments have no discount editor and preserve the full balance thr
   await expect(workflow(page).getByText('پرداخت ۱', { exact: true })).toHaveCount(0);
   await expect(workflow(page).getByText('هنوز پرداختی ثبت نشده است', { exact: true })).toBeVisible();
   await workflow(page).getByRole('button', { name: 'ایجاد پرداخت جدید', exact: true }).click();
-  await dialog.getByLabel('نوع پرداخت').selectOption('CASH_SHIBA');
+  await dialog.getByRole('combobox', { name: 'نوع پرداخت' }).click();
+  await page.getByRole('listbox', { name: 'نوع پرداخت' }).getByRole('option', { name: 'نقدی (شبا)', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true }).fill('2100');
   await dialog.getByRole('button', { name: 'ذخیره', exact: true }).click();
   await expect(workflow(page).getByText(/جمع پرداخت‌ها ۱۰۰ تومان بیشتر از مبلغ قرارداد/)).toBeVisible();

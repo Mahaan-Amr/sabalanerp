@@ -26,6 +26,7 @@ async function installReview(page: Page, wrongRecord = false, expectedId = id) {
     if (request.method() !== 'GET') { writes.push(url.pathname); return route.fulfill({ status: 405, json: { success: false } }); }
     let body: unknown = { success: true, data: { items: [], total: 0 }, count: 0, unreadCount: 0 };
     if (url.pathname === '/api/auth/me') body = { success: true, data: user, session: { id: 'review-test-session' } };
+    else if (url.pathname === '/api/dashboard/profile') body = { success: true, data: { ...user, permissions: { features: [], workspaces: [{ workspace: 'accounting', permissionLevel: 'admin' }] } } };
     else if (url.pathname === '/api/workspace-permissions/user-workspaces') body = { success: true, data: [{ workspace: 'accounting', permission: 'admin' }] };
     else if (url.pathname === '/api/dashboard/route-availability') body = { success: true, data: { allowed: true } };
     else if (url.pathname.endsWith('/badge/me')) body = { success: true, badge: null };

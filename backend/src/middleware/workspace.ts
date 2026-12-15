@@ -42,6 +42,17 @@ export const WORKSPACES = {
 
 export type Workspace = typeof WORKSPACES[keyof typeof WORKSPACES];
 
+export async function resolveWorkspacePermission(
+  db: Pick<PrismaClient, 'workspacePermission' | 'roleWorkspacePermission'>,
+  user: { id: string; role: string },
+  workspace: Workspace,
+): Promise<WorkspacePermission | null> {
+  const direct = await db.workspacePermission.findUnique({ where: { userId_workspace: { userId: user.id, workspace } } });
+  if (isPermissionActiveAndNotExpired(direct)) return direct!.permissionLevel as WorkspacePermission;
+  const role = await db.roleWorkspacePermission.findUnique({ where: { role_workspace: { role: user.role, workspace } } });
+  return isPermissionActiveAndNotExpired(role) ? role!.permissionLevel as WorkspacePermission : null;
+}
+
 type WorkspaceAccessDenied = (input: {
   req: WorkspaceRequest;
   workspace: Workspace;
@@ -79,34 +90,7 @@ export const requireWorkspaceAccessWithClient = (
         return next();
       }
 
-      // Check user-specific workspace permissions
-      const userPermission = await prismaClient.workspacePermission.findUnique({
-        where: {
-          userId_workspace: {
-            userId: req.user.id,
-            workspace: workspace
-          }
-        }
-      });
-
-      // Check role-based workspace permissions
-      const rolePermission = await prismaClient.roleWorkspacePermission.findUnique({
-        where: {
-          role_workspace: {
-            role: req.user.role,
-            workspace: workspace
-          }
-        }
-      });
-
-      // Determine effective permission level
-      let effectivePermission: WorkspacePermission | null = null;
-
-      if (isPermissionActiveAndNotExpired(userPermission)) {
-        effectivePermission = userPermission!.permissionLevel as WorkspacePermission;
-      } else if (isPermissionActiveAndNotExpired(rolePermission)) {
-        effectivePermission = rolePermission!.permissionLevel as WorkspacePermission;
-      }
+      const effectivePermission = await resolveWorkspacePermission(prismaClient, req.user, workspace);
 
       if (!effectivePermission) {
         await onDenied?.({ req, workspace, requiredPermission, effectivePermission: null, reason: 'NO_PERMISSION' });

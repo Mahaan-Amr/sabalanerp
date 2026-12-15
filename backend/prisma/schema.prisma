@@ -74,6 +74,16 @@ model EffectiveActionGrant {
 }
 
 model User {
+  sellerCommitmentBulkRequests SellerCommitmentBulkRequest[]
+  sellerCommitmentTargets SellerCommitmentRevision[] @relation("CommitmentSeller")
+  sellerCommitmentChanges SellerCommitmentRevision[] @relation("CommitmentManager")
+  sellerGoals SellerGoal[]
+  salesTeamGoalsCreated SalesTeamGoal[]
+  salesTeamGoalMemberships SalesTeamGoalMember[]
+  salesTeamGoalChanges SalesTeamGoalRevision[]
+  sellerGoalChanges SellerGoalRevision[]
+  sellerGoalIndicatorChanges SellerGoalIndicatorVersion[]
+  archivedSellerGoalIndicators SellerGoalIndicator[]
   sellerCreditAccount                        SellerCreditAccount?
   creditGuarantees                           ContractDispatchAuthority[] @relation("DispatchCreditSeller")
   requestedCreditTransfers                   ContractDispatchAuthority[] @relation("DispatchCreditTargetSeller")
@@ -890,6 +900,12 @@ enum GuardDriverSource {
   PERSONAL_PICKUP
 }
 
+enum GuardProjectReturnStatus {
+  AWAITING_RECEIPT
+  CANCELLED_WITHOUT_DELIVERY
+  RECEIVED
+}
+
 enum GuardDriverQueueTurnStatus {
   WAITING_AT_GATE
   AVAILABLE_FOR_LOADING
@@ -1194,6 +1210,8 @@ model GuardDriverQueueTurn {
   id                    String                        @id @default(cuid())
   driverSource          GuardDriverSource
   status                GuardDriverQueueTurnStatus    @default(WAITING_AT_GATE)
+  projectReturnStatus   GuardProjectReturnStatus?
+  projectReturnReleasedAt DateTime?
   internalDriverId      String?
   externalDriverId      String?
   companyVehicleId      String?
@@ -1235,8 +1253,10 @@ model GuardDriverQueueTurn {
   allocationRevisions   LogisticsAllocationRevision[]
   physicalExit          GuardPhysicalExit?
   manualOutageExit      ManualOutageExit?
+  projectReturnCase     ProjectReturnCase?
 
   @@index([status, admittedAt])
+  @@index([projectReturnStatus, status, admittedAt])
   @@index([internalDriverId, status])
   @@index([externalDriverId, status])
   @@index([companyVehicleId, status])
@@ -1453,6 +1473,8 @@ model Department {
   salesContracts SalesContract[] @relation("SalesContractDepartment")
   users          User[]
   personnel      Personnel[]
+  sellerGoalIndicators SellerGoalIndicator[]
+  salesTeamGoals SalesTeamGoal[]
 
   @@map("departments")
 }
@@ -1999,6 +2021,8 @@ model SalesContract {
   customerAcceptanceMethod          String?
   commercialStartedAt               DateTime?
   commercialExpiresAt               DateTime?
+  commercialExpiryPausedAt           DateTime?
+  commercialExpiryPausedDeadline     DateTime?
   commercialExpiryDays              Int?
   firstFinancialRecordAt            DateTime?
   // NULL preserves existing Standard/Collaboration meaning without classification/backfill.
@@ -2076,6 +2100,7 @@ model SalesContract {
 
   @@index([createdBy, creatorSequenceNumber])
   @@index([responsibleSellerId])
+  @@index([customerId])
   @@index([customerCreditCustomerId])
   @@index([realizedSellerId])
   @@index([realizedAt])
@@ -2193,6 +2218,154 @@ model SalesReportingEvent {
   @@map("sales_reporting_events")
 }
 
+model SellerCommitmentBulkRequest {
+  actorId     String
+  requestId   String
+  payloadHash String
+  actor       User @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@id([actorId, requestId])
+  @@map("seller_commitment_bulk_requests")
+}
+
+// The latest revision is the current target. Earlier values remain part of the same commitment.
+model SellerCommitmentRevision {
+  sellerId    String
+  month       String
+  metric      String
+  revision    Int
+  targetToman Decimal @db.Decimal(18, 2)
+  actorId     String
+  requestId   String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  seller      User @relation("CommitmentSeller", fields: [sellerId], references: [id], onDelete: Restrict)
+  actor       User @relation("CommitmentManager", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([sellerId, month, metric, revision])
+  @@unique([actorId, requestId])
+  @@map("seller_commitment_revisions")
+}
+
+model SellerGoalIndicator {
+  id           String    @id @default(cuid())
+  departmentId String?
+  version      Int       @default(1)
+  archivedAt   DateTime? @db.Timestamptz(3)
+  archivedById String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  archivedBy   User? @relation(fields: [archivedById], references: [id], onDelete: Restrict)
+  versions     SellerGoalIndicatorVersion[]
+
+  @@index([departmentId])
+  @@map("seller_goal_indicators")
+}
+
+model SellerGoalIndicatorVersion {
+  indicatorId String
+  version     Int
+  label       String
+  templateKey String
+  filters     Json
+  unit        String
+  direction   String
+  actorId     String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  indicator   SellerGoalIndicator @relation(fields: [indicatorId], references: [id], onDelete: Restrict)
+  actor       User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  goals       SellerGoal[]
+  teamGoals   SalesTeamGoal[]
+
+  @@id([indicatorId, version])
+  @@index([actorId])
+  @@map("seller_goal_indicator_versions")
+}
+
+model SellerGoal {
+  id               String    @id @default(cuid())
+  sellerId         String
+  indicatorId      String
+  indicatorVersion Int
+  startsOn         DateTime  @db.Date
+  endsOn           DateTime  @db.Date
+  version          Int       @default(1)
+  archivedAt       DateTime? @db.Timestamptz(3)
+  seller           User @relation(fields: [sellerId], references: [id], onDelete: Restrict)
+  definition       SellerGoalIndicatorVersion @relation(fields: [indicatorId, indicatorVersion], references: [indicatorId, version], onDelete: Restrict)
+  revisions        SellerGoalRevision[]
+
+  @@unique([sellerId, indicatorId, startsOn, endsOn], map: "seller_goals_seller_indicator_range_key")
+  @@index([indicatorId, indicatorVersion, startsOn, endsOn], map: "seller_goals_indicator_version_range_idx")
+  @@map("seller_goals")
+}
+
+model SellerGoalRevision {
+  goalId    String
+  version   Int
+  target    Decimal  @db.Decimal(28, 12)
+  actorId   String
+  archived  Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  goal      SellerGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  actor     User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, version])
+  @@index([actorId])
+  @@map("seller_goal_revisions")
+}
+
+model SalesTeamGoal {
+  id               String    @id
+  createdById      String
+  requestHash      String
+  departmentId     String?
+  name             String
+  month            String?
+  monthlyMetric    String?
+  indicatorId      String?
+  indicatorVersion Int?
+  startsOn         DateTime  @db.Date
+  endsOn           DateTime  @db.Date
+  version          Int       @default(1)
+  archivedAt       DateTime? @db.Timestamptz(3)
+  createdBy        User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  department       Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  definition       SellerGoalIndicatorVersion? @relation(fields: [indicatorId, indicatorVersion], references: [indicatorId, version], onDelete: Restrict)
+  members          SalesTeamGoalMember[]
+  revisions        SalesTeamGoalRevision[]
+
+  @@index([month, departmentId, archivedAt])
+  @@index([departmentId, startsOn, endsOn])
+  @@index([indicatorId, indicatorVersion])
+  @@map("sales_team_goals")
+}
+
+model SalesTeamGoalMember {
+  goalId   String
+  sellerId String
+  goal     SalesTeamGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  seller   User @relation(fields: [sellerId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, sellerId])
+  @@index([sellerId])
+  @@map("sales_team_goal_members")
+}
+
+model SalesTeamGoalRevision {
+  goalId    String
+  version   Int
+  target    Decimal  @db.Decimal(28, 12)
+  portions  Json
+  actorId   String
+  archived  Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  goal      SalesTeamGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  actor     User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([goalId, version])
+  @@index([actorId])
+  @@map("sales_team_goal_revisions")
+}
+
 model SalesReportPreset {
   id            String   @id @default(cuid())
   name          String
@@ -2208,6 +2381,14 @@ model SalesReportPreset {
   @@index([ownerId])
   @@index([visibility, departmentId])
   @@map("sales_report_presets")
+}
+
+enum CrmRelationshipStage {
+  IDENTIFIED
+  POTENTIAL
+  NEGOTIATING
+  READY_TO_BUY
+  ACTUAL_CUSTOMER
 }
 
 model CrmCustomer {
@@ -2234,6 +2415,9 @@ model CrmCustomer {
   activityCategory         String?
   industry                 String?
   status                   String                          @default("Active")
+  relationshipStage        CrmRelationshipStage?
+  relationshipStageVersion Int                             @default(0)
+  isProspectiveContact     Boolean                         @default(false)
   primaryContactId         String?                         @unique
   address                  String?
   city                     String?
@@ -2276,6 +2460,9 @@ model CrmCustomer {
   logisticsLoadings        LogisticsLoading[]
   securityVehicleMovements SecurityVehicleMovement[]
 
+  projectReturnCases       ProjectReturnCase[]
+  projectReturnVersions    ProjectReturnVersion[]
+
   @@index([ownerUserId])
   @@index([partnerOwnerProfileId])
   @@index([createdBy])
@@ -2301,6 +2488,8 @@ model ProjectAddress {
   customer                 CrmCustomer               @relation(fields: [customerId], references: [id], onDelete: Cascade)
   logisticsLoadings        LogisticsLoading[]
   securityVehicleMovements SecurityVehicleMovement[]
+
+  projectReturnVersions    ProjectReturnVersionProject[]
 
   @@map("project_addresses")
 }
@@ -2426,7 +2615,7 @@ model CrmFollowUpReport {
   potentialProjectId String?
   sellerId           String
   communicationType  String
-  workType           String
+  workType           String?
   happenedAt         DateTime
   summary            String
   outcome            String
@@ -2438,12 +2627,72 @@ model CrmFollowUpReport {
   potentialProject   CrmPotentialProject? @relation(fields: [potentialProjectId], references: [id], onDelete: SetNull)
   seller             User                 @relation("CrmFollowUpSeller", fields: [sellerId], references: [id], onDelete: Cascade)
   nextAction         CrmNextAction?
+  reviewState        CrmFollowUpReviewState?
+  corrections        CrmFollowUpCorrection[]
+  reviews            CrmFollowUpReview[]
+  attachments        CrmFollowUpAttachment[]
 
   @@index([customerId])
   @@index([potentialProjectId])
   @@index([sellerId])
   @@index([happenedAt])
   @@map("crm_follow_up_reports")
+}
+
+model CrmFollowUpReviewState {
+  reportId  String              @id
+  revision  Int
+  pendingAt DateTime?
+  report    CrmFollowUpReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([pendingAt, reportId])
+  @@map("crm_follow_up_review_states")
+}
+
+model CrmFollowUpCorrection {
+  id        String              @id @default(cuid())
+  reportId  String
+  revision  Int
+  author    Json
+  text      String
+  createdAt DateTime            @default(now())
+  report    CrmFollowUpReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, revision])
+  @@map("crm_follow_up_corrections")
+}
+
+model CrmFollowUpReview {
+  id                    String               @id @default(cuid())
+  reportId              String
+  revision              Int
+  reviewer              Json
+  assessedStage         CrmRelationshipStage?
+  appliedToRelationship Boolean
+  createdAt             DateTime             @default(now())
+  report                CrmFollowUpReport     @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, revision])
+  @@map("crm_follow_up_reviews")
+}
+
+model CrmFollowUpAttachment {
+  id               String            @id @default(cuid())
+  reportId         String
+  storageName      String            @unique
+  name             String
+  mimeType         String
+  size             Int
+  kind             String
+  sha256           String
+  createdAt        DateTime          @default(now())
+  withdrawnAt      DateTime?
+  withdrawnById    String?
+  withdrawalReason String?
+  report           CrmFollowUpReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, createdAt])
+  @@map("crm_follow_up_attachments")
 }
 
 model CrmNextAction {
@@ -2500,6 +2749,7 @@ model CrmTimelineEvent {
 
 model Product {
   stoneReturnReceipts StoneReturnReceipt[]
+  projectReturnItems ProjectReturnVersionItem[]
   id                                String                             @id @default(cuid())
   code                              String                             @unique
   name                              String
@@ -2869,6 +3119,7 @@ model SecurityVehicleMovement {
   project                ProjectAddress?                  @relation(fields: [projectId], references: [id], onDelete: SetNull)
   attachments            SecurityVehicleAttachment[]
   shipmentReturnEvidence ShipmentQuantityEvidence[]
+  historicalBuyerConfirmation HistoricalMovementBuyerConfirmation?
 
   @@index([direction])
   @@index([purpose])
@@ -2879,6 +3130,16 @@ model SecurityVehicleMovement {
   @@index([projectId])
   @@index([occurredAt])
   @@map("security_vehicle_movements")
+}
+
+model HistoricalMovementBuyerConfirmation {
+  movementId  String                  @id
+  cutoffAt    DateTime
+  recordedAt  DateTime                @default(now())
+  recordedBy  String
+  movement    SecurityVehicleMovement @relation(fields: [movementId], references: [id], onDelete: Restrict)
+
+  @@map("historical_movement_buyer_confirmations")
 }
 
 model SecurityVehicleAttachment {
@@ -3083,6 +3344,7 @@ model LogisticsLoading {
   partnerDeliveryId            String?
   partnerSourceSnapshot        Json?
   partnerSourceHash            String?
+  partnerDraftRowIds           Json?
   status                       LogisticsLoadingStatus             @default(DRAFT)
   loadingDate                  DateTime                           @default(now())
   notes                        String?
@@ -3157,10 +3419,34 @@ model SalesDispatchInvoice {
   loading        LogisticsLoading @relation(fields: [loadingId], references: [id], onDelete: Restrict)
   replaces       SalesDispatchInvoice? @relation("SalesInvoiceReplacement", fields: [replacesId], references: [id], onDelete: Restrict)
   replacement    SalesDispatchInvoice? @relation("SalesInvoiceReplacement")
+  buyerConfirmation SalesInvoiceBuyerConfirmation?
+  partnerCustomerInvoice PartnerCustomerDispatchInvoice?
 
   @@unique([loadingId, requestKey])
   @@index([loadingId, issuedAt])
   @@map("sales_dispatch_invoices")
+}
+
+model PartnerDispatchInvoiceSequence {
+  profileId  String         @id
+  lastNumber BigInt
+  profile    PartnerProfile @relation(fields: [profileId], references: [id], onDelete: Restrict)
+
+  @@map("partner_dispatch_invoice_sequences")
+}
+
+model PartnerCustomerDispatchInvoice {
+  invoiceId String               @id
+  profileId String
+  number    BigInt
+  snapshot  Json
+  pdf       Bytes
+  pdfSha256 String
+  invoice   SalesDispatchInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  profile   PartnerProfile       @relation(fields: [profileId], references: [id], onDelete: Restrict)
+
+  @@unique([profileId, number])
+  @@map("partner_customer_dispatch_invoices")
 }
 
 model LogisticsAllocationBatch {
@@ -3251,11 +3537,33 @@ model LogisticsAllocationRevision {
   pricedAllocationEvents  DispatchPricedAllocationEvent[]
   partnerRevision         PartnerCaseRevision?                 @relation(fields: [partnerCaseId, partnerCaseRevision, partnerIntegrityHash], references: [caseId, revision, integrityHash], onDelete: Restrict, onUpdate: NoAction, map: "partner_allocation_revision_owner")
   partnerPricing          PartnerAllocationRevisionPricing?
+  commercialPricing       DispatchCommercialPricing?
 
   @@unique([loadingId, queueTurnId, revisionNumber])
   @@index([loadingId, finalizedAt])
   @@index([queueTurnId])
   @@map("logistics_allocation_revisions")
+}
+
+model DispatchCommercialPricing {
+  revisionId    String                      @id
+  modeRevision  Int
+  sellerId      String
+  content       Json
+  integrityHash String
+  revision      LogisticsAllocationRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+
+  @@map("dispatch_commercial_pricing")
+}
+
+model DispatchFinancialFollowupSource {
+  contractId     String
+  loadingId      String
+  firstExitedAt  DateTime
+
+  @@id([contractId, loadingId])
+  @@index([loadingId])
+  @@map("dispatch_financial_followup_sources")
 }
 
 model LogisticsAllocationRevisionLine {
@@ -3858,6 +4166,7 @@ model DispatchConfirmationSession {
   expiresAt            DateTime
   fallbackEligibleAt   DateTime?
   fallbackFailure      Json?
+  continuityRevision   Int?
   confirmedAt          DateTime?
   failedAt             DateTime?
   cancelledAt          DateTime?
@@ -3979,7 +4288,8 @@ model DispatchExitAuthorization {
 
 model GuardPhysicalExit {
   id                   String                      @id @default(cuid())
-  authorizationId      String                      @unique
+  authorizationId      String?                     @unique
+  method               String                      @default("AUTHORIZED_GUARD")
   waybillId            String                      @unique
   queueTurnId          String                      @unique
   allocationRevisionId String                      @unique
@@ -3988,14 +4298,106 @@ model GuardPhysicalExit {
   recordedBy           String
   snapshot             Json
   integrityHash        String                      @unique
-  authorization        DispatchExitAuthorization   @relation(fields: [authorizationId], references: [id], onDelete: Restrict)
+  authorization        DispatchExitAuthorization?  @relation(fields: [authorizationId], references: [id], onDelete: Restrict)
   waybill              AccountingDispatchWaybill   @relation(fields: [waybillId], references: [id], onDelete: Restrict)
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([occurredAt])
   @@map("guard_physical_exits")
+}
+
+enum DispatchDeliveryReceiptStatus {
+  PENDING
+  CONFIRMED
+  RETURNED
+}
+
+model DispatchDeliveryAdmissionFence {
+  driverKey String @id
+  revision  BigInt @default(0)
+
+  @@map("dispatch_delivery_admission_fences")
+}
+
+model DispatchDeliveryReceiptActivation {
+  id          Int      @id
+  effectiveAt DateTime
+
+  @@map("dispatch_delivery_receipt_activation")
+}
+
+model DispatchDeliveryReceipt {
+  id                    String                        @id @default(cuid())
+  physicalExitId        String?                       @unique
+  manualOutageExitId    String?                       @unique
+  status                DispatchDeliveryReceiptStatus @default(PENDING)
+  outcomeVersion        Int                           @default(0)
+  confirmationPhone     String?
+  deliveryGeneration    Int                           @default(0)
+  confirmedAt           DateTime?
+  confirmedBy           String?
+  historicalConfirmationCutoff DateTime?
+  admissionOverrideAt   DateTime?
+  admissionOverrideBy   String?
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+  physicalExit          GuardPhysicalExit?            @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
+  manualOutageExit      ManualOutageExit?              @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
+
+  codeDeliveries        DispatchDeliveryCodeDelivery[]
+
+  @@map("dispatch_delivery_receipts")
+}
+
+model DispatchDeliveryCodeDelivery {
+  receiptId           String
+  generation          Int
+  outcomeVersion      Int
+  phoneNumber         String?
+  codeSeed            String?
+  codeDigest          String?                    @unique
+  expiresAt           DateTime
+  status              DispatchBuyerSmsStatus
+  attemptCount        Int                        @default(0)
+  availableAt         DateTime
+  lastAttemptAt       DateTime?
+  sentAt              DateTime?
+  providerMessageId   String?
+  lastError           String?
+  createdAt           DateTime
+  receipt             DispatchDeliveryReceipt    @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  recovery           DispatchDeliveryCodeRecovery?
+
+  @@id([receiptId, generation])
+  @@index([status, availableAt])
+  @@map("dispatch_delivery_code_deliveries")
+}
+
+model DispatchDeliveryCodeRecovery {
+  receiptId           String
+  generation          Int
+  actorId             String
+  action              String
+  previousPhone       String?
+  phoneNumber         String?
+  createdAt           DateTime @default(now())
+  delivery            DispatchDeliveryCodeDelivery @relation(fields: [receiptId, generation], references: [receiptId, generation], onDelete: Restrict, map: "dispatch_delivery_code_recoveries_delivery_fkey")
+
+  @@id([receiptId, generation])
+  @@map("dispatch_delivery_code_recoveries")
+}
+
+model DispatchDeliveryCodeAttemptLimit {
+  key          String   @id
+  bucketStart  DateTime
+  attempts     Int
+
+  @@index([bucketStart])
+  @@map("dispatch_delivery_code_attempt_limits")
 }
 
 model DispatchBuyerSmsIntent {
@@ -4020,10 +4422,32 @@ model DispatchBuyerSmsIntent {
   physicalExit       GuardPhysicalExit?           @relation(fields: [physicalExitId], references: [id], onDelete: Restrict)
   manualOutageExit   ManualOutageExit?            @relation(fields: [manualOutageExitId], references: [id], onDelete: Restrict)
   session            DispatchConfirmationSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  invoiceConfirmation SalesInvoiceBuyerConfirmation?
 
   @@index([status, availableAt])
   @@index([sessionId])
   @@map("dispatch_buyer_sms_intents")
+}
+
+// An independent buyer decision for one immutable issued invoice version.
+model SalesInvoiceBuyerConfirmation {
+  id                String   @id
+  invoiceId         String   @unique
+  initialSmsIntentId String  @unique
+  tokenHash         String   @unique
+  phoneNumber       String
+  linkExpiresAt     DateTime
+  codeExpiresAt     DateTime
+  codeGeneration    Int      @default(0)
+  attempts          Int      @default(0)
+  lastRequestedAt   DateTime
+  verifiedAt        DateTime?
+  decidedAt         DateTime?
+  discrepancy       String?
+  invoice           SalesDispatchInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  initialSmsIntent  DispatchBuyerSmsIntent @relation(fields: [initialSmsIntentId], references: [id], onDelete: Restrict)
+
+  @@map("sales_invoice_buyer_confirmations")
 }
 
 model DispatchCorrection {
@@ -4122,8 +4546,10 @@ model ManualOutageExit {
   queueTurn            GuardDriverQueueTurn        @relation(fields: [queueTurnId], references: [id], onDelete: Restrict)
   allocationRevision   LogisticsAllocationRevision @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   smsIntent            DispatchBuyerSmsIntent?
+  deliveryReceipt      DispatchDeliveryReceipt?
 
   @@index([outageId, status])
+  @@index([status, actualOccurredAt])
   @@map("manual_outage_exits")
 }
 
@@ -4612,6 +5038,16 @@ model SalesCommercialSetting {
   updatedBy String?
   updatedAt DateTime @updatedAt
   @@map("sales_commercial_settings")
+}
+
+model AccountingDispatchContinuity {
+  id          String    @id
+  activatedAt DateTime?
+  revision    Int       @default(0)
+  updatedBy   String?
+  updatedAt   DateTime  @updatedAt
+
+  @@map("accounting_dispatch_continuity")
 }
 
 model AccountingSetting {
@@ -7189,6 +7625,7 @@ model AccountingCheckCustodyEvent {
 
 model AccountingInventoryIdentity {
   stoneReturnReceipt StoneReturnReceipt?
+  projectReturnItem ProjectReturnVersionItem?
   id              String                              @id
   kind            AccountingInventoryIdentityKind
   originId        String?
@@ -8847,6 +9284,8 @@ model HrCandidateSmsAttempt {
   attemptNumber         Int
   providerMessageId     String?
   providerDeliveryState String           @default("PENDING")
+  dispatchQueuedAt      DateTime?
+  dispatchStartedAt     DateTime?
   providerDeliveryAt    DateTime?
   providerLastCheckedAt DateTime?
   providerDeliveryCode  Int?
@@ -10806,7 +11245,8 @@ model PerformancePromotionEvidence {
   releaseInfrastructureHash String
   backendImageDigest        String
   frontendImageDigest       String
-  inquiryImageDigest        String
+  inquiryImageDigest        String?
+  applicationTopology       String                  @default("legacy-inquiry")
   targetPhase               PerformanceRolloutPhase
   targetCohortVersionId     String
   targetCohortStage         String
@@ -12033,6 +12473,8 @@ model PartnerProfile {
   inquiries                 PartnerInquiry[]
   responderAssignments      PartnerProfileResponderAssignment[]
   saleCases                 PartnerSaleCase[]
+  dispatchCustomerInvoices  PartnerCustomerDispatchInvoice[]
+  dispatchInvoiceSequence   PartnerDispatchInvoiceSequence?
   customers                 CrmCustomer[]
   duplicateCustomerMatches  PartnerDuplicateCustomerMatch[]
   outgoingCustomerTransfers PartnerCustomerTransfer[]           @relation("PartnerCustomerTransferFromProfile")
@@ -13249,6 +13691,163 @@ model PurchasingExistingEvidence {
   @@map("purchasing_existing_evidence")
 }
 
+enum ProjectReturnOperationStatus {
+  ACTIVE
+  REWORK_REQUESTED
+  RETURNED_TO_LOGISTICS
+  CANCELLED
+}
+
+enum ProjectReturnOperationKind {
+  EDITED
+  CANCELLED
+  REWORK_REQUESTED
+  RETURNED_TO_LOGISTICS
+}
+
+model ProjectReturnCase {
+  id            String                 @id @default(cuid())
+  guardVisitId  String?                @unique
+  legacyFinalizationId String?          @unique
+  customerId    String
+  customerName  String
+  intakeHash    String?
+  createdAt     DateTime               @default(now())
+  guardVisit    GuardDriverQueueTurn?  @relation(fields: [guardVisitId], references: [id], onDelete: Restrict)
+  legacyFinalization StoneReturnFinalization? @relation(fields: [legacyFinalizationId], references: [id], onDelete: Restrict)
+  customer      CrmCustomer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  versions      ProjectReturnVersion[]
+  operationStatus ProjectReturnOperationStatus @default(ACTIVE)
+  operations    ProjectReturnOperation[]
+
+  @@index([createdAt, id])
+  @@map("project_return_cases")
+}
+
+model ProjectReturnVersion {
+  id            String                        @id @default(cuid())
+  caseId        String
+  number        Int
+  baseVersionId String?
+  submittedAt   DateTime?
+  submittedBy   String?
+  assignedAt    DateTime?
+  assignedBy    String?
+  customerId    String
+  customerName  String
+  customer      CrmCustomer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  returnCase    ProjectReturnCase             @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  baseVersion   ProjectReturnVersion?         @relation("ProjectReturnVersionLineage", fields: [caseId, baseVersionId], references: [caseId, id], onDelete: Restrict)
+  revisions     ProjectReturnVersion[]        @relation("ProjectReturnVersionLineage")
+  projects      ProjectReturnVersionProject[]
+  items         ProjectReturnVersionItem[]
+  allocationDrafts ProjectReturnAllocationDraft[]
+  operations       ProjectReturnOperation[]
+
+  @@unique([caseId, number])
+  @@unique([caseId, id])
+  @@index([customerId])
+  @@map("project_return_versions")
+}
+
+model ProjectReturnOperation {
+  id                      String                     @id @default(cuid())
+  caseId                  String
+  versionId               String
+  kind                    ProjectReturnOperationKind
+  actorId                 String
+  occurredAt              DateTime                   @default(now())
+  releasedReservationIds  String[]                   @default([])
+  clearedDraftNumber      Int?
+  returnCase              ProjectReturnCase          @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  version                 ProjectReturnVersion       @relation(fields: [caseId, versionId], references: [caseId, id], onDelete: Restrict)
+
+  @@index([caseId, occurredAt])
+  @@map("project_return_operations")
+}
+
+model ProjectReturnVersionProject {
+  versionId    String
+  projectId    String
+  projectName  String
+  version      ProjectReturnVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  project      ProjectAddress       @relation(fields: [projectId], references: [id], onDelete: Restrict)
+
+  @@id([versionId, projectId])
+  @@index([projectId])
+  @@map("project_return_version_projects")
+}
+
+model ProjectReturnVersionItem {
+  id                  String                       @id @default(cuid())
+  versionId           String
+  productId           String
+  productName         String
+  productCode         String
+  unit                String
+  healthyQuantity     Decimal                      @db.Decimal(65, 30)
+  damagedQuantity     Decimal                      @db.Decimal(65, 30)
+  healthyCalculation  Json?
+  damagedCalculation  Json?
+  effectiveWidthMeters Decimal?                    @db.Decimal(65, 30)
+  healthyAreaSquareMeters Decimal?                 @db.Decimal(65, 30)
+  damagedAreaSquareMeters Decimal?                 @db.Decimal(65, 30)
+  contractSources     Json?
+  configurationKey    String                       @default("")
+  productDetails      Json?
+  inventoryIdentityId String?                      @unique
+  version             ProjectReturnVersion         @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  product             Product                      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  inventoryIdentity   AccountingInventoryIdentity? @relation(fields: [inventoryIdentityId], references: [id], onDelete: Restrict)
+
+  @@unique([versionId, productId, unit, configurationKey], map: "project_return_version_items_configuration_key")
+  @@index([productId])
+  @@map("project_return_version_items")
+}
+
+model ProjectReturnAllocationDraft {
+  id          String               @id @default(cuid())
+  versionId   String
+  number      Int
+  items       Json
+  createdBy   String
+  createdAt   DateTime             @default(now())
+  version     ProjectReturnVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  sepidarRevisions ProjectReturnSepidarRevision[]
+  invoicePdf       ProjectReturnInvoicePdf?
+
+  @@unique([versionId, number])
+  @@map("project_return_allocation_drafts")
+}
+
+model ProjectReturnInvoicePdf {
+  draftId    String                       @id
+  issuedAt   DateTime
+  bytes      Bytes
+  totalRials String?
+  serial     BigInt?                      @unique(map: "project_return_invoice_pdfs_serial_key")
+  draft      ProjectReturnAllocationDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
+
+  @@map("project_return_invoice_pdfs")
+}
+
+model ProjectReturnSepidarRevision {
+  id          String                       @id @default(cuid())
+  draftId     String
+  number      Int
+  invoices    Json
+  totalRial   String
+  actorId     String
+  reason      String?
+  createdAt   DateTime                     @default(now())
+  draft       ProjectReturnAllocationDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
+
+  @@unique([draftId, number])
+  @@map("project_return_sepidar_revisions")
+}
+
+
 model StoneReturnReceipt {
   id                    String                       @id @default(cuid())
   requestId             String
@@ -13335,6 +13934,7 @@ model StoneReturnFinalization {
   summary       Json
   receipt       StoneReturnReceipt         @relation(fields: [receiptId], references: [id], onDelete: Restrict)
   draft         StoneReturnAllocationDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
+  projectCorrection ProjectReturnCase?
 
   @@map("stone_return_finalizations")
 }

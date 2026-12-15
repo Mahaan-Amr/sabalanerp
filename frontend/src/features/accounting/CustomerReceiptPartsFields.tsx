@@ -5,12 +5,15 @@ import { newReceiptPart, type ReceiptPartDraft } from './customerFinanceDraft';
 type CustomerFinancialAccount = { id: string; titlePersian: string; currency: string; kind: string; activeFrom: string; activeTo: string | null };
 export type CustomerFinanceContext = {
   receiptCancellation?: import('./customerAccountModel').OperationAvailability;
+  chequeLifecycleWrites?: CustomerFinanceContext['sourceShareWrites'];
+  chequeReceiptWrites?: CustomerFinanceContext['sourceShareWrites'];
   sourceShareWrites: { status: 'CLOSED'; message: string } | { status: 'AVAILABLE' };
   periods: Array<{ id: string; titlePersian: string; startsAt: string; endsAt: string; fiscalYear: { titlePersian: string } }>;
-  rules: Array<{ id: string; code: string; version: number; effectiveFrom: string; effectiveTo: string | null; bankClearingAccountId: string; receivableAccountId: string; customerAdvanceAccountId: string }>;
+  rules: Array<{ id: string; code: string; version: number; effectiveFrom: string; effectiveTo: string | null; bankClearingAccountId: string; receivableAccountId: string; inventoryAccountId?: string; customerAdvanceAccountId: string }>;
   accounts: Array<{ id: string; code: string; titlePersian: string; financialAccountRequirement: string; partyRequirement: string; statementRole: string; normalSide: string; effectiveFrom: string; effectiveTo: string | null; dimensionRules?: Array<{ id: string }> }>;
   financialAccounts: CustomerFinancialAccount[];
   bankFinancialAccounts?: CustomerFinancialAccount[];
+  chequeFinancialAccounts?: CustomerFinancialAccount[];
   suppliers?: Array<{ id: string; displayName: string }>;
   supplierOpenItems?: Array<{ id: string; supplierPartyId: string; invoiceNumber: string; remainingRials: string }>;
 };

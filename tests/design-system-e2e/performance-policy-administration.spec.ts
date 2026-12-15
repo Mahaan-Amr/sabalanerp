@@ -1,3 +1,4 @@
+import { captureDialog } from './support/dialog-review';
 import { expect, test, type Page } from '@playwright/test';
 import {
   assertNoHorizontalOverflow,
@@ -27,7 +28,7 @@ const representativeCatalogManifest = {
   evidenceDictionary: [], jobs: [], positions: [],
 };
 
-const mockPolicyApi = async (page: Page, canManage = true) => {
+const mockPolicyApi = async (page: Page, canManage = true, includeLifecycle = false) => {
   await page.route('**/api/hr/personnel-performance/**', async (route) => {
     const url = new URL(route.request().url());
     const body = url.pathname.endsWith('/capabilities')
@@ -47,7 +48,11 @@ const mockPolicyApi = async (page: Page, canManage = true) => {
         : url.pathname.endsWith('/criteria') ? { success: true, criteria: [{
             id: 'catalog-criterion-v1', version: 1, lifecycle: 'DRAFT', conceptCode: 'CATALOG_CRITERION',
             content: { titleFa: 'معیار پیشنهادی کاتالوگ', catalogSource: { reviewStatus: 'BUSINESS_REVIEW_PENDING' } },
-          }] }
+          }, ...(includeLifecycle ? [
+            { id: 'qa-draft', version: 1, lifecycle: 'DRAFT', conceptCode: 'QA_DRAFT', content: { titleFa: 'معیار پیشنهادی آزمون' } },
+            { id: 'qa-scheduled', version: 2, lifecycle: 'SCHEDULED', conceptCode: 'QA_SCHEDULED', effectiveFrom: '2027-01-03T00:00:00Z', content: { titleFa: 'معیار زمان‌بندی‌شدهٔ آزمون' } },
+            { id: 'qa-active', version: 3, lifecycle: 'ACTIVE', conceptCode: 'QA_ACTIVE', effectiveFrom: '2026-10-01T00:00:00Z', content: { titleFa: 'معیار فعال آزمون' } },
+          ] : [])] }
         : url.pathname.endsWith('/templates') ? { success: true, templates: [] }
           : url.pathname.endsWith('/policies') ? { success: true, policies: [] }
             : { success: true };
@@ -55,7 +60,7 @@ const mockPolicyApi = async (page: Page, canManage = true) => {
   });
 };
 
-test('performance policy administration sheets are RTL, accessible, responsive, and validation-safe', async ({ page }) => {
+test('performance policy administration sheets are RTL, accessible, responsive, and validation-safe', async ({ page }, testInfo) => {
   await loginAsAdmin(page);
   await mockPolicyApi(page);
   await page.goto('/dashboard/hr/personnel/performance-policies');
@@ -64,14 +69,17 @@ test('performance policy administration sheets are RTL, accessible, responsive, 
 
   await page.getByRole('button', { name: 'معیار جدید' }).click();
   const criterionDialog = page.getByRole('dialog', { name: 'ساخت نسخه معیار' });
+  await captureDialog(page, criterionDialog, testInfo, 'policy-criterion');
   await expect(criterionDialog).toBeVisible();
   await expect(criterionDialog.getByText('عنوان فارسی معیار الزامی است.')).toBeVisible();
   await expect(criterionDialog.getByRole('button', { name: 'ذخیره پیش‌نویس' })).toBeDisabled();
   await criterionDialog.getByRole('combobox', { name: 'واقعیت کنترل‌شده کاربردپذیری' }).selectOption('hasSafetyDuty');
   await expect(criterionDialog.getByRole('combobox', { name: 'مقدار بله/خیر' })).toHaveValue('true');
   await criterionDialog.getByRole('combobox', { name: 'واقعیت کنترل‌شده کاربردپذیری' }).selectOption('jobId');
-  await expect(criterionDialog.getByRole('combobox', { name: 'شغل مجاز' })).toContainText('کارشناس حسابداری');
-  await expect(criterionDialog.getByRole('combobox', { name: 'شغل مجاز' })).toContainText('شغل قدیمی · بازنشسته/غیرفعال');
+  await criterionDialog.getByRole('combobox', { name: 'شغل مجاز' }).click();
+  await expect(page.getByRole('option', { name: /کارشناس حسابداری/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /شغل قدیمی · بازنشسته\/غیرفعال/ })).toBeVisible();
+  await page.keyboard.press('Escape');
   await criterionDialog.getByRole('combobox', { name: 'واقعیت کنترل‌شده کاربردپذیری' }).selectOption('responsibilityCodes');
   await expect(criterionDialog.getByRole('textbox', { name: 'مقادیر مجاز' })).toBeVisible();
   await assertVisibleFocus(criterionDialog.getByRole('textbox', { name: 'عنوان فارسی' }));
@@ -83,6 +91,7 @@ test('performance policy administration sheets are RTL, accessible, responsive, 
   await setViewportAndZoom(page, { width: 1440, height: 900 }, 1);
   await page.getByRole('button', { name: 'ثبت تأیید کسب‌وکاری' }).click();
   const approvalDialog = page.getByRole('dialog', { name: 'تأیید کسب‌وکاری محتوای کاتالوگ' });
+  await captureDialog(page, approvalDialog, testInfo, 'catalog-business-approval');
   await approvalDialog.getByRole('textbox', { name: 'دلیل قابل حسابرسی' }).fill('بازبینی کسب‌وکاری معیار پیشنهادی');
   const approvalRequest = page.waitForRequest((request) => request.method() === 'POST'
     && request.url().endsWith('/api/hr/personnel-performance/catalog-import/criteria/catalog-criterion-v1/approve'));
@@ -93,9 +102,12 @@ test('performance policy administration sheets are RTL, accessible, responsive, 
   await page.getByRole('button', { name: 'الگو و افزوده' }).click();
   await page.getByRole('button', { name: 'الگوی جدید' }).click();
   const templateDialog = page.getByRole('dialog', { name: 'ساخت پیش‌نویس الگو' });
-  await expect(templateDialog.getByRole('combobox', { name: 'شغل' })).toContainText('کارشناس حسابداری');
-  await expect(templateDialog.getByRole('combobox', { name: 'شغل' })).toContainText('شغل قدیمی · بازنشسته/غیرفعال');
-  await templateDialog.getByRole('combobox', { name: 'شغل' }).selectOption('job-safe-1');
+  await captureDialog(page, templateDialog, testInfo, 'policy-template');
+  await templateDialog.getByRole('combobox', { name: 'شغل' }).click();
+  await expect(page.getByRole('option', { name: /کارشناس حسابداری/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /شغل قدیمی · بازنشسته\/غیرفعال/ })).toBeVisible();
+
+  await page.getByRole('option', { name: /کارشناس حسابداری/ }).click();
   await expect(templateDialog.getByText('جمع وزن دسته‌ها: ۱۰۰٪')).toBeVisible();
   await templateDialog.getByRole('button', { name: 'افزودن معیار به دسته اصلی' }).click();
   await expect(templateDialog.getByText('جمع وزن معیارهای دسته اصلی: ۱۰۰٪')).toBeVisible();
@@ -106,6 +118,7 @@ test('performance policy administration sheets are RTL, accessible, responsive, 
   await expect(templateDialog).toBeHidden();
   await page.getByRole('button', { name: 'درون‌ریزی کاتالوگ نقش' }).click();
   const catalogDialog = page.getByRole('dialog', { name: 'پیش‌نمایش و درون‌ریزی کاتالوگ نقش' });
+  await captureDialog(page, catalogDialog, testInfo, 'catalog-import');
   await expect(catalogDialog.getByText('این عملیات فقط DRAFT می‌سازد.')).toBeVisible();
   await catalogDialog.getByRole('textbox', { name: 'manifest نسخه‌دار کاتالوگ' }).fill(JSON.stringify(representativeCatalogManifest));
   const catalogPreviewRequest = page.waitForRequest((request) => request.method() === 'POST'
@@ -128,6 +141,7 @@ test('performance policy administration sheets are RTL, accessible, responsive, 
   await page.getByRole('button', { name: 'سیاست‌های سازمانی' }).click();
   await page.getByRole('button', { name: 'نسخه سیاست جدید' }).click();
   const policyDialog = page.getByRole('dialog', { name: 'ساخت پیش‌نویس سیاست' });
+  await captureDialog(page, policyDialog, testInfo, 'policy-version');
   await expect(policyDialog.getByRole('spinbutton', { name: 'مرز پایین امتیاز' })).toHaveCount(5);
   await expect(policyDialog.getByRole('textbox', { name: 'معنای فارسی سطح' })).toHaveCount(5);
   await policyDialog.getByRole('spinbutton', { name: 'مرز پایین امتیاز' }).nth(1).fill('0');
@@ -173,4 +187,21 @@ test('criteria publication rejects a missing or non-future effective date', asyn
   await review.getByRole('button', { name: 'زمان‌بندی نسخه' }).click();
   await expect(page.getByText('تاریخ اثر باید یک تاریخ معتبر در آینده باشد.')).toBeVisible();
   await expect(review).toBeVisible();
+});
+
+test('criteria version lifecycle confirmations preserve effective date and audit reason controls', async ({ page }, testInfo) => {
+  await loginAsAdmin(page);
+  await mockPolicyApi(page, true, true);
+  await page.goto('/dashboard/hr/personnel/performance-policies');
+  for (const [action, title, artifact] of [
+    ['پیش‌نمایش و انتشار', 'پیش‌نمایش و زمان‌بندی انتشار', 'criterion-schedule'],
+    ['لغو زمان‌بندی', 'لغو نسخه زمان‌بندی‌شده', 'criterion-cancel-schedule'],
+    ['بازنشسته‌کردن', 'بازنشسته‌کردن نسخه فعال', 'criterion-retire'],
+  ]) {
+    await page.getByRole('button', { name: action, exact: true }).click();
+    const modal = page.getByRole('dialog', { name: title, exact: true });
+    await captureDialog(page, modal, testInfo, artifact);
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
+  }
 });

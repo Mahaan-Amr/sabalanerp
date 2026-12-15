@@ -19,7 +19,7 @@ test('each Sales product opens its own authoritative purchasing source with a co
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   await page.context().addCookies([{name:SESSION_COOKIE,value:token,domain:'localhost',path:'/',httpOnly:true,secure:false,sameSite:'Lax'}]);
   await page.goto(`/dashboard/sales/contracts/${contractId}`);
-  await page.getByRole('button',{name:'اقلام و تحویل',exact:true}).click();
+  await page.getByRole('button',{name:/^اقلام و تحویل/}).click();
   const actions=page.getByRole('button',{name:'درخواست خرید',exact:true});
   await expect(actions.nth(rows[1].index)).toBeVisible();
   for(const row of rows){

@@ -1,3 +1,5 @@
+import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
+import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
 import { selectLoadingTransport, retirePersonalLoadingDraft } from '../services/personalLoadingPickup';
 import { latestLoadingCancellationRequest, readLoadingCancellationDocuments, requestLoadingCancellation } from '../services/crossWorkspaceDutyAdapters/loadingCancellationDutyAdapter';
 import { exactQuantityText, ExactQuantityDecimal } from '../services/exactQuantity';
@@ -14,19 +16,27 @@ import { GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCur
 import { cancelFinalizedOrdinaryLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { allocateLoadingNumber } from '../services/logisticsLoadingNumber';
-import { createPartnerCaseLoading, readPartnerCaseLoading, findLoadablePartnerDeliveries, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
+import { correctExitedLoadingMeasurement, createPartnerCaseLoading, isMeasurementManager, readExitedMeasurementRows, readLoadingMeasurementCorrections, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, savePartnerLoadingWizardDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
 import { randomUUID } from 'node:crypto';
 import { partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
-import { ordinaryContractDispatchEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
+import { ordinaryContractDispatchEligible, ordinaryLoadingEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
+import { readAccountingDispatchContinuity } from '../services/accountingDispatchContinuity';
+import { isCommerciallyFinal, commercialDeadlinePassed } from '../services/ordinaryContractLifecycle';
 import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
-import { resolveLogisticsContractRow } from '../services/logisticsContractRow';
+import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
+import { inferLogisticsContractUnit, resolveLogisticsContractRow } from '../services/logisticsContractRow';
 import { readShipmentQuantityProjection } from '../services/shipmentQuantityProjectionStore';
+import { PhysicalGateExitConflictError, PhysicalGateExitService, PhysicalGateExitValidationError } from '../services/physicalGateExit';
 
 import { logisticsStoneReturnsRouter } from './stoneReturns';
+import projectReturnVisitsRouter from './projectReturnVisits';
+import projectReturnReceiptsRouter from './projectReturnReceipts';
 
 const router = express.Router();
 router.use('/stone-returns', logisticsStoneReturnsRouter);
+router.use('/project-return-visits', projectReturnVisitsRouter);
+router.use('/project-returns', projectReturnReceiptsRouter);
 const respondPartnerLoading = (res: Response, result: Result<unknown>, successStatus = 200) => {
   res.setHeader('Cache-Control', 'private, no-store');
   return result.ok ? res.status(successStatus).json({ success: true, data: result.value })
@@ -38,6 +48,11 @@ const EDITABLE_STATUS = 'DRAFT';
 const FINALIZED_STATUS = 'FINALIZED';
 const CANCELLED_STATUS = 'CANCELLED';
 
+function loadingListDriver(turn: { admissionSnapshot: Prisma.JsonValue }) {
+  const { driver } = (turn.admissionSnapshot ?? {}) as { driver?: { firstName?: string; lastName?: string } };
+  return { admissionSnapshot: { driver: { firstName: driver?.firstName, lastName: driver?.lastName } } };
+}
+
 function finalizationPrerequisite(
   loading: Pick<Prisma.LogisticsLoadingGetPayload<object>, 'sourceKind' | 'status'>,
   canonicalDraftCount: number,
@@ -48,18 +63,78 @@ function finalizationPrerequisite(
 
 router.use(protect);
 
-const canEdit = requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.EDIT);
-const canView = requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.VIEW);
+const withinManagerialLoading = (permission: express.RequestHandler): express.RequestHandler => (req: any, res, next) => {
+  if (/^\/loadings(?:\/|$)/.test(req.path) && hasManagerialLoadingAuthority(req.user?.role)) {
+    req.workspace = WORKSPACES.LOGISTICS;
+    req.workspacePermission = WORKSPACE_PERMISSIONS.ADMIN;
+    req.featurePermission = FEATURE_PERMISSIONS.ADMIN;
+    return next();
+  }
+  return permission(req, res, next);
+};
+const canEdit = withinManagerialLoading(requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.EDIT));
+const canView = withinManagerialLoading(requireWorkspaceAccess(WORKSPACES.LOGISTICS, WORKSPACE_PERMISSIONS.VIEW));
 const canViewDashboard = requireFeatureAccess(FEATURES.LOGISTICS_DASHBOARD_VIEW, FEATURE_PERMISSIONS.VIEW);
-const canViewLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_VIEW, FEATURE_PERMISSIONS.VIEW);
+const canViewLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_VIEW, FEATURE_PERMISSIONS.VIEW));
 router.use(createSalesInvoiceRouter({ db: prisma, workspace: 'logistics', view: [canView, canViewLoadings] }));
-const canCreateLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CREATE, FEATURE_PERMISSIONS.EDIT);
-const canEditLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_EDIT, FEATURE_PERMISSIONS.EDIT);
-const canFinalizeLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_FINALIZE, FEATURE_PERMISSIONS.EDIT);
-const canCancelLoadings = requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CANCEL, FEATURE_PERMISSIONS.EDIT);
-const canCreateCorrections = requireFeatureAccess(FEATURES.LOGISTICS_CORRECTIONS_CREATE, FEATURE_PERMISSIONS.EDIT);
+const canCreateLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CREATE, FEATURE_PERMISSIONS.EDIT));
+const canEditLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_EDIT, FEATURE_PERMISSIONS.EDIT));
+const canFinalizeLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_FINALIZE, FEATURE_PERMISSIONS.EDIT));
+const canCancelLoadings = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_LOADINGS_CANCEL, FEATURE_PERMISSIONS.EDIT));
+const canCreateCorrections = withinManagerialLoading(requireFeatureAccess(FEATURES.LOGISTICS_CORRECTIONS_CREATE, FEATURE_PERMISSIONS.EDIT));
 const canViewDrivers = requireFeatureAccess(FEATURES.LOGISTICS_DRIVERS_VIEW, FEATURE_PERMISSIONS.VIEW);
-const canManageDrivers = requireNarrowFeatureAccess(FEATURES.LOGISTICS_DRIVERS_MANAGE, FEATURE_PERMISSIONS.EDIT);
+const canManageDrivers = withinManagerialLoading(requireNarrowFeatureAccess(FEATURES.LOGISTICS_DRIVERS_MANAGE, FEATURE_PERMISSIONS.EDIT));
+const physicalExit = new PhysicalGateExitService(prisma);
+
+const managerPastExitError = (res: Response, error: unknown) => {
+  if (error instanceof PhysicalGateExitValidationError) return res.status(400).json({ success: false, error: error.message });
+  if (error instanceof PilotSafetyPauseError) return res.status(409).json({ success: false, error: 'ثبت خروج در توقف عملیاتی ارسال در دسترس نیست.' });
+  if (error instanceof PhysicalGateExitConflictError || (error instanceof Prisma.PrismaClientKnownRequestError &&
+    ['P2034', 'P2002'].includes(error.code))) {
+    return res.status(409).json({ success: false, error: error instanceof PhysicalGateExitConflictError
+      ? error.message : 'وضعیت بارگیری تغییر کرده است. اطلاعات را به‌روز کنید.' });
+  }
+  console.error('Manager past exit error:', error);
+  return res.status(500).json({ success: false, error: 'ثبت یا بررسی خروج انجام‌شده ممکن نشد.' });
+};
+
+router.get('/loadings/:id/past-exit', async (req: any, res: Response) => {
+  if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
+  try {
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: await physicalExit.listPastExitWaybills(req.params.id) });
+  } catch (error) { return managerPastExitError(res, error); }
+});
+
+router.get('/loadings/:id/current-exit-authorizations', async (req: any, res: Response) => {
+  if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
+  try {
+    const records = await physicalExit.listCurrentlyAuthorized(req.params.id);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: records.map(item => ({ id: item.id, dispatchNumber: item.dispatchNumber })) });
+  } catch (error) { return managerPastExitError(res, error); }
+});
+
+router.post('/loadings/:id/past-exit', async (req: any, res: Response) => {
+  if (!hasManagerialLoadingAuthority(req.user.role)) return res.status(403).json({ success: false, error: 'دسترسی مدیریتی لازم است.' });
+  const { waybillId, occurredAt, explanation, notifyBuyer } = req.body ?? {};
+  if (typeof waybillId !== 'string' || !waybillId.trim() || typeof occurredAt !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(occurredAt) ||
+      typeof notifyBuyer !== 'boolean' || (explanation !== undefined && (typeof explanation !== 'string' || explanation.length > 2000))) {
+    return res.status(400).json({ success: false, error: 'بارنامه، زمان خروج یا تنظیم پیامک نامعتبر است.' });
+  }
+  const canonicalTime = occurredAt.replace(/(\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/,
+    (_match, seconds, fraction = '') => `${seconds}.${fraction.padEnd(3, '0')}Z`);
+  const departure = new Date(canonicalTime);
+  if (!Number.isFinite(departure.getTime()) || departure.toISOString() !== canonicalTime) {
+    return res.status(400).json({ success: false, error: 'زمان واقعی خروج نامعتبر است.' });
+  }
+  try {
+    const data = await physicalExit.recordPastExit({ loadingId: req.params.id, waybillId, occurredAt: departure,
+      explanation, notifyBuyer, actorId: req.user.id, actorRole: req.user.role });
+    return res.status(201).json({ success: true, data: { id: data.id, occurredAt: data.occurredAt, recordedAt: data.recordedAt } });
+  } catch (error) { return managerPastExitError(res, error); }
+});
 
 router.put('/loadings/:id/transport', canEdit, canEditLoadings, canManageDrivers, async (req: any, res: Response) => {
   try {
@@ -130,6 +205,22 @@ router.put('/loadings/:id/canonical-allocations/:queueTurnId', canEdit, canEditL
   }
 });
 
+router.put('/loadings/:id/partner-draft', canEdit, canEditLoadings, async (req: any, res: Response) => {
+  try {
+    return respondPartnerLoading(res, await savePartnerLoadingWizardDraft(prisma, {
+      loadingId: req.params.id, actorId: req.user.id, expected: req.body?.expected, rowIds: req.body?.rowIds,
+      notes: req.body?.notes, allocations: req.body?.allocations, reason: 'ذخیره پیش‌نویس بارگیری',
+      correlationId: req.get('X-Correlation-Id') || randomUUID(),
+    }));
+  } catch (error) {
+    if (error instanceof PilotSafetyPauseError) return respondPartnerLoading(res, { ok: false, error: partnerError('DEPENDENCY_BLOCKED') });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034')
+      return respondPartnerLoading(res, { ok: false, error: partnerError('STATE_CONFLICT') });
+    console.error('Partner loading wizard draft save failed:', error);
+    return res.status(500).json({ success: false, error: 'ذخیره پیش‌نویس بارگیری ناموفق بود.' });
+  }
+});
+
 router.post('/allocation-revisions/:id/successor', canEdit, canFinalizeLoadings, async (req: any, res: Response) => {
   try {
     const batch = await createSuccessorAllocationRevision(prisma, {
@@ -174,22 +265,6 @@ const isLinearUnit = (unit?: string | null) => {
   return ['meter', 'linear_meter', 'linear-meter', 'm'].includes(normalized) || normalized.includes('طول');
 };
 
-const inferUnit = (item: any, snapshot: any) => {
-  const explicitUnit = snapshot?.unit || snapshot?.preparedUnit || snapshot?.meta?.unit;
-  if (explicitUnit) {
-    const unit = String(explicitUnit);
-    if (unit.includes('متر طول') || unit === 'meter') return 'meter';
-    if (unit.includes('متر مربع') || unit === 'squareMeter') return 'squareMeter';
-    if (unit.includes('عدد') || unit === 'count') return 'count';
-    return unit;
-  }
-
-  const productType = String(item?.productType || snapshot?.productType || '').toLowerCase();
-  if (productType.includes('longitudinal') || productType.includes('طولی')) return 'meter';
-  if (productType.includes('slab') || productType.includes('اسلب')) return 'squareMeter';
-  return 'count';
-};
-
 const unitLabel = (unit: string) => {
   if (unit === 'meter') return 'متر طول';
   if (unit === 'squareMeter') return 'متر مربع';
@@ -227,7 +302,7 @@ const getDeliverableQuantity = (item: any, snapshot: any, unit: string) => {
 
 const productSnapshotFor = (contract: any, item: any) => {
   const snapshot = resolveLogisticsContractRow(contract?.contractData, item);
-  const unit = inferUnit(item, snapshot);
+  const unit = inferLogisticsContractUnit(item, snapshot);
   const contractedQuantity = getDeliverableQuantity(item, snapshot, unit);
   return {
     productId: item.productId,
@@ -290,17 +365,20 @@ const getProjectContracts = async (projectId: string, customerId: string) => {
 
   if (!contracts.length) return [];
 
-  const approvedRecords = await prisma.accountingFinancialRecord.findMany({
-    where: {
-      contractId: { in: contracts.map((contract) => contract.id) },
-      financiallyApprovedAt: { not: null }
-    },
-    select: { contractId: true }
-  });
-  const financiallyApprovedContractIds = new Set(approvedRecords.map((record) => record.contractId).filter(Boolean));
-
-  const eligible = await Promise.all(contracts.map(async contract => ((!contract.partnerKind && !contract.partnerCaseId) || financiallyApprovedContractIds.has(contract.id))
-    && await ordinaryContractDispatchEligible(prisma, contract)));
+  const mode = await readAccountingDispatchContinuity(prisma);
+  const records = mode.activatedAt && contracts.every(contract => !contract.partnerKind)
+    ? []
+    : await prisma.accountingFinancialRecord.findMany({
+      where: { contractId: { in: contracts.map(contract => contract.id) }, status: { not: 'VOIDED' }, voidedAt: null },
+      select: { contractId: true, financiallyApprovedAt: true },
+    });
+  const recordedContractIds = new Set(records.map(record => record.contractId));
+  const approvedContractIds = new Set(records.filter(record => record.financiallyApprovedAt).map(record => record.contractId));
+  const eligible = await Promise.all(contracts.map(async contract => {
+    if (contract.partnerKind && !approvedContractIds.has(contract.id)) return false;
+    if (mode.activatedAt) return isCommerciallyFinal(contract) && !commercialDeadlinePassed(contract);
+    return recordedContractIds.has(contract.id) && await ordinaryContractDispatchEligible(prisma, contract);
+  }));
   return contracts.filter((_contract, index) => eligible[index]);
 };
 
@@ -620,17 +698,17 @@ const linePayloadToCreate = async (line: any) => {
   if (!financiallyApprovedRecord && (sourceItem.contract.partnerKind || sourceItem.contract.partnerCaseId)) {
     throw new Error('Contract is not financially approved for logistics loading');
   }
-  if (!await ordinaryContractDispatchEligible(prisma, sourceItem.contract)) {
+  if (!await ordinaryLoadingEligible(prisma, sourceItem.contract)) {
     throw new DispatchAllocationConflictError('قرارداد برای بارگیری باید قطعی و دارای تأیید مالی، مجوز مدیر یا پوشش کامل دریافت و اعتبار باشد.');
   }
 
-  const unit = String(line.unit || inferUnit(sourceItem, null));
+  const unit = String(line.unit || inferLogisticsContractUnit(sourceItem, null));
   const khatRas = line.khatRas === undefined || line.khatRas === null || line.khatRas === '' ? null : decimalInput(line.khatRas);
   const pieceCount = line.pieceCount === undefined || line.pieceCount === null || line.pieceCount === '' ? null : decimalInput(line.pieceCount);
   const plus = decimalInput(line.plus || 0);
   const minus = decimalInput(line.minus || 0);
   const calculated = khatRas !== null && pieceCount !== null
-    ? decimalInput(khatRas.mul(pieceCount).plus(plus).minus(minus))
+    ? calculateLogisticsLinearQuantity(khatRas, pieceCount, plus, minus)
     : decimalInput(line.quantity);
   const productSnapshot = productSnapshotFor(sourceItem.contract, sourceItem);
   const projection = await readShipmentQuantityProjection(prisma, { contractId: sourceItem.contractId });
@@ -738,7 +816,8 @@ const loadLoading = async (id: string) => {
       },
       canonicalAllocationDrafts: { include: { queueTurn: true, lines: true }, orderBy: { createdAt: 'asc' } },
       canonicalAllocationRevisions: {
-        include: { queueTurn: true, lines: true, candidate: { include: { workItem: true, waybills: true } } },
+        include: { queueTurn: true, lines: true, physicalExit: { select: { id: true, method: true, occurredAt: true } },
+          candidate: { include: { workItem: true, waybills: true } } },
         orderBy: { finalizedAt: 'asc' }
       },
       driverRequests: {
@@ -1108,6 +1187,11 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         lines: true,
         corrections: true,
         driverAssignments: { include: { vehiclePair: true, queueTurn: true } },
+        guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
+        canonicalAllocationRevisions: {
+          select: { queueTurnId: true, revisionNumber: true, queueTurn: { select: { admissionSnapshot: true } } },
+          orderBy: { finalizedAt: 'asc' },
+        },
         _count: { select: { canonicalAllocationDrafts: true } }
       },
       orderBy: { updatedAt: 'desc' },
@@ -1131,6 +1215,10 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         lineCount: loading.lines.length,
         correctionCount: loading.corrections.length,
         driverSnapshot: loading.driverSnapshot,
+        guardQueueTurns: loading.guardQueueTurns.map(loadingListDriver),
+        canonicalAllocationRevisions: loading.canonicalAllocationRevisions.map(revision => ({
+          queueTurnId: revision.queueTurnId, revisionNumber: revision.revisionNumber, queueTurn: loadingListDriver(revision.queueTurn),
+        })),
         drivers: loading.driverAssignments.map((assignment) => ({
           id: assignment.id,
           queueTurnId: assignment.queueTurnId,
@@ -1196,17 +1284,55 @@ router.post('/loadings', canEdit, canCreateLoadings, [
 router.get('/loadings/:id', canView, canViewLoadings, async (req: any, res: Response) => {
   try {
     const owner = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id }, select: { sourceKind: true } });
-    if (owner?.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await readPartnerCaseLoading(prisma, {
-      loadingId: req.params.id, actorId: req.user.id, correlationId: req.get('X-Correlation-Id') || randomUUID() }));
+    const measurementDetails = async (status: string) => {
+      if (status !== 'FINALIZED') return {};
+      const [measurementCorrections, candidates] = await Promise.all([
+        readLoadingMeasurementCorrections(prisma, req.params.id),
+        isMeasurementManager(req.user.role) ? readExitedMeasurementRows(prisma, req.params.id) : null,
+      ]);
+      return { measurementCorrections, measurementCorrectableRows: candidates
+        ? [...candidates].filter(([, row]) => row.eligible && row.quantity.gt(0)).map(([id]) => id) : [] };
+    };
+    if (owner?.sourceKind === 'PARTNER_CASE') {
+      const result = await readPartnerCaseLoading(prisma, {
+        loadingId: req.params.id, actorId: req.user.id, correlationId: req.get('X-Correlation-Id') || randomUUID(),
+      });
+      if (!result.ok) return respondPartnerLoading(res, result);
+      return respondPartnerLoading(res, { ok: true, value: { ...result.value, ...await measurementDetails(result.value.status) } });
+    }
     const loading = await loadLoading(req.params.id);
     if (!loading) return res.status(404).json({ success: false, error: 'Loading not found' });
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json({ success: true, data: {
       ...loading,
+      ...await measurementDetails(loading.status),
       finalizationPrerequisite: finalizationPrerequisite(loading, loading.canonicalAllocationDrafts.length),
     } });
   } catch (error) {
     console.error('Get loading error:', error);
     res.status(500).json({ success: false, error: 'Server error' });
+  }
+});
+
+router.post('/loadings/:id/measurement-corrections', canEdit, canCreateCorrections, async (req: any, res: Response) => {
+  try {
+    return respondPartnerLoading(res, await correctExitedLoadingMeasurement(prisma, {
+      loadingId: req.params.id,
+      actorId: req.user.id,
+      correlationId: req.get('X-Correlation-Id') || randomUUID(),
+      productRowId: req.body?.productRowId,
+      expectedQuantity: req.body?.expectedQuantity,
+      reason: req.body?.reason,
+    }));
+  } catch (error) {
+    if (error instanceof DispatchAllocationValidationError) {
+      return res.status(400).json({ success: false, error: error.message });
+    }
+    if (error instanceof DispatchAllocationConflictError) {
+      return res.status(409).json({ success: false, error: error.message });
+    }
+    console.error('Loading measurement correction failed:', error);
+    return res.status(500).json({ success: false, error: 'اصلاح واحد بارگیری ثبت نشد.' });
   }
 });
 
@@ -1242,8 +1368,11 @@ router.put('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Resp
 
 router.delete('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Response) => {
   try {
-    const existing = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id, sourceKind: 'SALES_CONTRACT' } });
+    const existing = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ success: false, error: 'Loading not found' });
+    if (existing.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
+      loadingId: existing.id, actorId: req.user.id, action: 'DELETE_DRAFT', correlationId: req.get('X-Correlation-Id') || randomUUID(),
+    }));
     if (existing.status !== EDITABLE_STATUS) return res.status(400).json({ success: false, error: 'Only draft loadings can be deleted' });
 
     await prisma.$transaction(async (tx) => {
@@ -1299,7 +1428,7 @@ router.post('/loadings/:id/finalize', canEdit, canFinalizeLoadings, async (req: 
   } catch (error: any) {
     if (error instanceof PartnerLoadingCommandError) return respondPartnerLoading(res, { ok: false, error: error.error });
     console.error('Finalize loading error:', error);
-    const status = error instanceof DispatchAllocationConflictError || error instanceof PilotSafetyPauseError ? 409
+    const status = error instanceof DispatchAllocationConflictError || error instanceof DispatchCommercialPricingError || error instanceof PilotSafetyPauseError ? 409
       : error instanceof DispatchAllocationValidationError ? 400 : 400;
     res.status(status).json({ success: false, error: error.message || 'Server error' });
   }
@@ -1337,7 +1466,8 @@ router.post('/loadings/:id/cancellation-request', canEdit, canCancelLoadings, [
 });
 
 router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
-  body('reason').isString().trim().isLength({ min: 1, max: 2000 }).withMessage('دلیل لغو باید بین ۱ تا ۲۰۰۰ نویسه باشد.'),
+  body('reason').if((value, { req }) => !hasManagerialLoadingAuthority(req.user?.role) || value !== undefined)
+    .isString().trim().isLength({ max: 2000 }).withMessage('توضیح لغو باید حداکثر ۲۰۰۰ نویسه باشد.'),
   body('expectedDocumentIds').optional().isArray(),
   body('expectedDocumentIds.*').isString().notEmpty()
 ], async (req: any, res: Response) => {
@@ -1345,12 +1475,16 @@ router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ success: false, error: 'Validation failed', details: errors.array() });
 
-    const loading = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id, sourceKind: 'SALES_CONTRACT' },
+    const loading = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id },
       include: { _count: { select: { canonicalAllocationRevisions: true } } },
     });
     if (!loading) return res.status(404).json({ success: false, error: 'Loading not found' });
-    const reason = String(req.body.reason || '').trim();
+    const reason = String(req.body.reason || '').trim() ||
+      (hasManagerialLoadingAuthority(req.user.role) ? 'لغو بارگیری با اختیار مدیریتی' : '');
     if (!reason) return res.status(400).json({ success: false, error: 'دلیل لغو لازم است.' });
+    if (loading.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
+      loadingId: loading.id, actorId: req.user.id, action: 'CANCEL_DRAFT', reason, correlationId: req.get('X-Correlation-Id') || randomUUID(),
+    }));
     if (loading._count.canonicalAllocationRevisions > 0) {
       const id = await cancelFinalizedOrdinaryLoading(prisma, { loadingId: loading.id, reason, actorId: req.user.id, expectedDocumentIds: req.body.expectedDocumentIds });
       return res.json({ success: true, data: await loadLoading(id) });
@@ -1396,7 +1530,7 @@ router.post('/loadings/:id/corrections', canEdit, canCreateCorrections, [
     const sourceItem = await prisma.contractItem.findUnique({ where: { id: req.body.sourceContractItemId } });
     if (!sourceItem) return res.status(404).json({ success: false, error: 'Source contract item not found' });
     const deltaQuantity = decimalInput(req.body.deltaQuantity);
-    const unit = String(req.body.unit || inferUnit(sourceItem, null));
+    const unit = String(req.body.unit || inferLogisticsContractUnit(sourceItem, null));
 
     if (deltaQuantity.gt(0)) {
       await validateLineRemaining([{ sourceContractItemId: sourceItem.id, quantity: deltaQuantity, unit }]);

@@ -17,6 +17,7 @@ import { registerRealtimePublisher } from './services/realtimePublisher';
 import { authorizeHrUser } from './services/hrAuthorizationService';
 import { normalizeStructuredNumeralsMiddleware } from './middleware/normalizeStructuredNumerals';
 import { accountingOperationalRoute, createAccountingRequestObserver } from './middleware/accountingRequestObserver';
+import { observeWriteRequests } from './middleware/writeRequestObserver';
 import { errorHandler } from './middleware/errorHandler';
 import { notFound } from './middleware/notFound';
 import { getRecoveryRuntimeState, RECOVERY_COORDINATION_DIR, recoveryWriteGuard, withRecoveryBackgroundWrite } from './services/recoveryRuntime';
@@ -64,6 +65,8 @@ import layerTypesRoutes from "./routes/layer-types";
 import stoneFinishingRoutes from "./routes/stone-finishings";
 import catalogExcelRoutes from "./routes/catalog-excel";
 import publicContractsRoutes from "./routes/public-contracts";
+import { createDispatchDeliveryReceiptRouter } from "./routes/public-delivery-receipts";
+import publicSalesInvoiceRoutes from "./routes/public-sales-invoices";
 import uploadsRoutes from "./routes/uploads";
 import testHrHiringSmsRoutes from "./routes/test-hr-hiring-sms";
 import systemRecoveryRoutes from "./routes/system-recovery";
@@ -73,6 +76,7 @@ import dispatchMasterDataRoutes from "./routes/dispatch-master-data";
 import biometricConnectorRoutes from "./routes/biometric-connector";
 import dispatchConfirmationRoutes from "./routes/dispatch-confirmation";
 import shipmentQuantityRoutes from "./routes/shipment-quantities";
+import logisticsReportRoutes from "./routes/logistics-reports";
 import dispatchCaseRoutes from "./routes/dispatch-cases";
 import dispatchCutoverRoutes from "./routes/dispatch-cutover";
 import shipmentStatementOperationsRoutes from "./routes/shipment-statement-operations";
@@ -160,6 +164,7 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   });
 
   // Middleware
+  app.use(observeWriteRequests(process.env.APP_COMMIT));
   app.use(createAccountingRequestObserver(process.env.APP_COMMIT));
   app.use(helmet());
   app.use((req, res, next) => {
@@ -233,6 +238,7 @@ app.use("/api/security", securityRoutes);
   app.use("/api/inventory", inventoryRoutes);
   app.use("/api/accounting", accountingRoutes);
   app.use("/api/bi", biRoutes);
+  app.use("/api/logistics/reports", logisticsReportRoutes);
   app.use("/api/logistics", logisticsRoutes);
   app.use("/api/hr", hrRoutes);
   app.use("/api/purchasing", purchasingRoutes);
@@ -259,6 +265,8 @@ app.use("/api/security", securityRoutes);
   app.use("/api/stone-finishings", stoneFinishingRoutes);
   app.use("/api/uploads", uploadsRoutes);
   app.use("/api/public", publicContractsRoutes);
+  app.use("/api/public", publicSalesInvoiceRoutes);
+  app.use("/api/public", createDispatchDeliveryReceiptRouter(prisma));
   if (process.env.NODE_ENV === "test" && process.env.HR_HIRING_E2E === "true") {
     app.use("/api/test/hr-hiring-sms", testHrHiringSmsRoutes);
   }

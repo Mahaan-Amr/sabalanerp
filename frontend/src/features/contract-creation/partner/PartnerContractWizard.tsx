@@ -139,6 +139,7 @@ export interface PartnerContractWizardProps {
   recovery: PartnerRecoverySurface;
   submission: ReturnType<typeof createPartnerCaseSubmission>;
   now: number;
+  appearance?: 'glass';
   externalError?: string | null;
   mutationBlockReason?: string | null;
   pricingRefresh?: { error: string | null; lastReadAt: number | null; onRefresh: () => void };
@@ -161,7 +162,7 @@ export interface PartnerContractWizardProps {
   onOpenCase: (caseId: string) => Promise<void> | void;
 }
 
-export function PartnerContractWizard({ draft, onChange, recovery, submission, now, externalError, mutationBlockReason, pricingRefresh, correctionReason, correctionDueAt, readCommercialState, mismatchedRowIds = [],
+export function PartnerContractWizard({ draft, onChange, recovery, submission, now, appearance, externalError, mutationBlockReason, pricingRefresh, correctionReason, correctionDueAt, readCommercialState, mismatchedRowIds = [],
   canonicalRetailReady = true, renderSection, validateStep, onReinquire, onEditProducts, onEditProduct,
   onSendConfirmation, onFinalize, onCaseNumbered, onOpenCase, onPreparePricingQuote, onRejectPrice }: PartnerContractWizardProps) {
   const result = useSyncExternalStore(submission.subscribe, submission.getSnapshot, submission.getSnapshot);
@@ -434,6 +435,7 @@ export function PartnerContractWizard({ draft, onChange, recovery, submission, n
     finally { confirmationFlight.current = false; setActionPending(false); }
   };
   return <ContractWizardFrame
+    appearance={appearance}
     title="ایجاد قرارداد همکار"
     currentStep={stepIndex + 1}
     steps={visiblePresentationSteps}

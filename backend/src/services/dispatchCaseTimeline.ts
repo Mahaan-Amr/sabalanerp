@@ -101,6 +101,7 @@ export const getDispatchCaseTimeline = async (prisma: PrismaClient, queueTurnId:
         physicalExit: true, manualOutageExit: true, dispatchCorrections: { include: { lines: true } } } } } }, physicalExit: true, manualOutageExit: true } } } });
   if (!turn) return null;
   const queueEvents = turn.events.filter(event => {
+    if (event.eventType === 'MANAGER_RECORDED_PAST_EXIT') return false;
     const loadingId = (event.payload as { loadingId?: string } | null)?.loadingId;
     return !filters.loadingId || !loadingId || loadingId === filters.loadingId;
   });
@@ -140,7 +141,13 @@ export const getDispatchCaseTimeline = async (prisma: PrismaClient, queueTurnId:
           if (authorization.status === 'EXPIRED' && !authorization.revokedAt && !authorization.consumedAt) events.push({ id: `${authorization.id}:expired`, station: 'SYSTEM', eventType: 'EXIT_AUTHORIZATION_EXPIRED', occurredAt: authorization.validUntil.toISOString(), actorId: null, detail: {} });
         }
       }
-      if (waybill.physicalExit) events.push({ id: waybill.physicalExit.id, station: 'GUARD', eventType: 'PHYSICAL_EXIT_RECORDED', occurredAt: waybill.physicalExit.occurredAt.toISOString(), recordedAt: waybill.physicalExit.recordedAt.toISOString(), actorId: waybill.physicalExit.recordedBy, detail: waybill.physicalExit.snapshot as any });
+      if (waybill.physicalExit) {
+        const managerial = waybill.physicalExit.method === 'MANAGER_RECORDED_PAST_EXIT';
+        events.push({ id: waybill.physicalExit.id, station: managerial ? 'RECOVERY' : 'GUARD',
+          eventType: managerial ? 'MANAGER_RECORDED_PAST_EXIT' : 'PHYSICAL_EXIT_RECORDED',
+          occurredAt: waybill.physicalExit.occurredAt.toISOString(), recordedAt: waybill.physicalExit.recordedAt.toISOString(),
+          actorId: waybill.physicalExit.recordedBy, detail: waybill.physicalExit.snapshot as any });
+      }
       if (waybill.manualOutageExit) events.push({ id: waybill.manualOutageExit.id, station: 'RECOVERY', eventType: `MANUAL_EXIT_${waybill.manualOutageExit.status}`, occurredAt: waybill.manualOutageExit.actualOccurredAt.toISOString(), actorId: waybill.manualOutageExit.recordedBy, detail: { paperNumber: waybill.manualOutageExit.paperNumber } });
       for (const correction of waybill.dispatchCorrections) events.push({ id: correction.id, station: 'RECOVERY', eventType: `CORRECTION_${correction.status}`, occurredAt: correction.postedAt?.toISOString() || correction.createdAt.toISOString(), actorId: correction.postedBy || correction.createdBy, detail: { reason: correction.reason, effectiveAt: correction.effectiveAt } });
     }

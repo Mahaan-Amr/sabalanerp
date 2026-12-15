@@ -12,7 +12,7 @@ import {
 import { CONTRACT_EDIT_LEASE_TTL_MS, CONTRACT_CREATION_DRAFT_TTL_MS } from '../../contractEditSessionService';
 import { PARTNER_TECHNICAL_RECOVERY_KIND } from '../../contractRecoveryProtection';
 import { decodeTechnicalRecovery, decodeTechnicalReceipt, type TechnicalRecoveryRecord } from './technicalRecoveryRecords';
-import { lockPartnerOperationsControl, lockPartnerOperationsControlForRead } from '../authorization/technicalRollout';
+import { lockPartnerOperationsControlForRead } from '../authorization/technicalRollout';
 import { PARTNER_CREATION_TRANSACTION_OPTIONS } from '../creationTransactionBudget';
 import { readPartnerTechnicalSalesPolicy } from './technicalEvidence';
 import { decodeTechnicalSavedSnapshot } from './technicalSavedRecords';
@@ -40,9 +40,8 @@ export function createPrismaPartnerTechnicalRecoveryService(input: {
   database: PrismaClient; actorId: string; authorize: PartnerTechnicalRecoveryDependencies['authorize'];
 }): PartnerTechnicalRecoveryPort {
   return createPartnerTechnicalRecoveryService({ actorId: input.actorId, authorize: input.authorize,
-    transaction: (work, operation) => input.database.$transaction(async tx => {
-      if (operation === 'READ') await lockPartnerOperationsControlForRead(tx);
-      else await lockPartnerOperationsControl(tx);
+    transaction: work => input.database.$transaction(async tx => {
+      await lockPartnerOperationsControlForRead(tx);
       return work(tx);
     }, PARTNER_CREATION_TRANSACTION_OPTIONS) });
 }

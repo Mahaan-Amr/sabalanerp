@@ -90,6 +90,46 @@ test('approves a reconciled older contract with standalone services and no round
   assert.throws(() => buildApprovedPricingVersion(source, 1, 'negative-service'), /cannot be negative/);
 });
 
+test('recovers a stale zero-discount basis when frozen goods and services match the signed payable', () => {
+  const source = approvedPricingSourceFixture();
+  const data = source.contract.contractData as Record<string, any>;
+  data.discount = { enabled: false, baseSubtotal: '2955534000', percent: '0', amount: '0', currency: 'تومان' };
+  data.serviceRows = [{ id: 'service', totalPrice: '1884000' }];
+  data.payment.totalContractAmount = '2119271388';
+  const graph = source.contract.productGraph!;
+  const row = graph.rows[0]!;
+  const goodsTotal = '2117387388';
+  const base = '2117387138';
+  graph.rows = [{ ...row, baseAmountToman: base, totalAmountToman: goodsTotal }];
+  graph.totalAmountToman = goodsTotal;
+  source.contract.items = [{ ...source.contract.items[0]!, totalPrice: goodsTotal }];
+  source.contract.currentItems = structuredClone(source.contract.items);
+  source.leaf.invoiceItems = [{ ...source.leaf.invoiceItems[0]!, totalPrice: '21173873880' }];
+  source.leaf.amount = '21192713880';
+  const before = structuredClone(data);
+
+  const version = buildApprovedPricingVersion(source, 1, 'recover-100812-style-basis');
+  assert.equal(version.discountAmount, '0.000000000000');
+  assert.equal(version.netAmount, '2117387388.000000000000');
+  assert.equal(approvedPricingInvoiceObligation(version), '2119271388.000000000000');
+  assert.equal((version.sourceEvidence.discount as any).rawBaseSubtotal, '2955534000.000000000000');
+  assert.equal((version.sourceEvidence.discount as any).baseSubtotal, '2117387138.000000000000');
+  assert.deepEqual(data, before);
+
+  data.monetaryRounding = roundContractPayableTotal('2119271388', 'تومان');
+  assert.equal(approvedPricingInvoiceObligation(buildApprovedPricingVersion(source, 1, 'recover-with-rounding')),
+    '2119271388.000000000000');
+  delete data.monetaryRounding;
+  data.payment.totalContractAmount = '2119271387';
+  assert.throws(() => buildApprovedPricingVersion(source, 1, 'wrong-payable'), /payable/);
+  data.payment.totalContractAmount = '2119271388';
+  source.leaf.amount = '21173873880';
+  assert.throws(() => buildApprovedPricingVersion(source, 1, 'services-omitted-from-invoice'), /invoice amount conflicts/);
+  source.leaf.amount = '21192713880';
+  data.serviceRows = [{ totalPrice: '1884000', amount: '1' }];
+  assert.throws(() => buildApprovedPricingVersion(source, 1, 'contradictory-service'), /discount base subtotal conflicts/);
+});
+
 test('separates legacy service and an agreed discount without changing either amount', () => {
   const source = approvedPricingSourceFixture();
   const data = source.contract.contractData as Record<string, any>;

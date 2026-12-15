@@ -45,9 +45,9 @@ function observeQaNetworkNamespace() {
   };
 }
 
-export function validateQaRenderedConfig(config, planSha256, { scannerRetained = true } = {}) {
+export function validateQaRenderedConfig(config, planSha256, { scannerRetained = true, inquiryRetained = false } = {}) {
   assert.equal(config.name, 'sabalanerp');
-  const services = scannerRetained ? SERVICE_NAMES : SERVICE_NAMES.filter(name => name !== 'clamav');
+  const services = SERVICE_NAMES.filter(name => (scannerRetained || name !== 'clamav') && (inquiryRetained || name !== 'inquiry'));
   const networks = scannerRetained ? ['app_network', 'clamav_egress', 'qa_ingress'] : ['app_network', 'qa_ingress'];
   assert.deepEqual(keys(config.services), services);
   assert.deepEqual(keys(config.networks), networks);
@@ -103,7 +103,8 @@ const QA_MOUNTS = {
   inquiry: { '/data': 'inquiry_data', '/app/recovery-coordination': 'recovery_coordination' },
   nginx: {
     '/etc/nginx/nginx.conf': 'nginx-conf',
-    '/etc/nginx/conf.d/app.conf.template': 'nginx-app',
+    '/etc/nginx/conf.d/legacy-inquiry.conf.template': 'nginx-legacy-inquiry',
+    '/etc/nginx/conf.d/erp-only.conf.template': 'nginx-erp-only',
     '/etc/nginx/maintenance-check.conf': 'nginx-check',
     '/usr/share/nginx/html/maintenance.html': 'nginx-maintenance',
     '/app/recovery-coordination': 'recovery_coordination',
@@ -112,7 +113,7 @@ const QA_MOUNTS = {
   },
 };
 
-export function validateQaRenderedMounts(config, { qaRoot, repositoryRoot, environment, scannerRetained = true }) {
+export function validateQaRenderedMounts(config, { qaRoot, repositoryRoot, environment, scannerRetained = true, inquiryRetained = false }) {
   assert.equal(fs.realpathSync(qaRoot), qaRoot);
   const binds = {
     'secret-trust': path.join(environment.DEPLOYMENT_SECRET_DIR, 'partner-release-trust-public.der'),
@@ -121,13 +122,21 @@ export function validateQaRenderedMounts(config, { qaRoot, repositoryRoot, envir
     'remote-dir': environment.DEPLOYMENT_REMOTE_MOUNT_HOST,
     'report-dir': environment.DEPLOYMENT_REPORT_DIR_HOST,
     'nginx-conf': path.join(repositoryRoot, 'deploy/nginx/nginx.conf'),
-    'nginx-app': path.join(repositoryRoot, 'deploy/nginx/conf.d/app.conf.template'),
+    'nginx-legacy-inquiry': path.join(repositoryRoot, 'deploy/nginx/conf.d/app.conf.template'),
+    'nginx-erp-only': path.join(repositoryRoot, 'deploy/nginx/conf.d/erp-only.conf.template'),
     'nginx-check': path.join(repositoryRoot, 'deploy/nginx/maintenance-check.conf'),
     'nginx-maintenance': path.join(repositoryRoot, 'deploy/nginx/maintenance.html'),
   };
   const expectedMounts = { ...QA_MOUNTS };
+  if (!inquiryRetained) {
+    const { '/app/recovery-sources/inquiry': _backendInquiry, ...backend } = expectedMounts.backend;
+    const { '/app/recovery-sources/inquiry': _deploymentInquiry, ...deployment } = expectedMounts.deployment;
+    expectedMounts.backend = backend;
+    expectedMounts.deployment = deployment;
+    delete expectedMounts.inquiry;
+  }
   if (!scannerRetained) {
-    const { '/app/recovery-sources/clamav': _scanner, ...deployment } = QA_MOUNTS.deployment;
+    const { '/app/recovery-sources/clamav': _scanner, ...deployment } = expectedMounts.deployment;
     expectedMounts.deployment = deployment;
     delete expectedMounts.clamav;
   }
@@ -166,8 +175,8 @@ export function validateQaRenderedMounts(config, { qaRoot, repositoryRoot, envir
     }
   }
   if (config.volumes) {
-    assert.deepEqual(keys(config.volumes), [...new Set(Object.values(expectedMounts).flatMap(Object.values)
-      .filter(name => !Object.hasOwn(binds, name)))].sort());
+    const mountedVolumes = Object.values(expectedMounts).flatMap(Object.values).filter(name => !Object.hasOwn(binds, name));
+    assert.deepEqual(keys(config.volumes), [...new Set(mountedVolumes)].sort());
     for (const [name, definition] of Object.entries(config.volumes)) {
       assert.notEqual(definition.external, true);
       assert.ok(definition.name === undefined || definition.name === `sabalanerp_${name}`);
@@ -186,11 +195,11 @@ export function validateQaRuntimeEnvironment(environment, inherited) {
     'BIOMETRIC_CONNECTOR_MODE', 'BIOMETRIC_WORKSTATIONS_JSON',
   ]) assert.ok(Object.hasOwn(environment, name));
   for (const name of keys(inherited)) {
-    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT');
+    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT' && name !== 'DOCKER_CONFIG');
     if (Object.hasOwn(environment, name)) assert.equal(inherited[name], environment[name]);
   }
   for (const name of keys(environment)) {
-    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT');
+    assert.ok(!name.startsWith('COMPOSE_') && name !== 'DOCKER_HOST' && name !== 'DOCKER_CONTEXT' && name !== 'DOCKER_CONFIG');
   }
 }
 
@@ -315,6 +324,7 @@ async function main() {
   const environment = environmentValues(envRaw);
   validateQaRuntimeEnvironment(environment, process.env);
   const composePath = path.join(repositoryRoot, COMPOSE_FILE);
+  assert.equal(execFileSync('docker', ['context', 'show'], { encoding: 'utf8' }).trim(), 'default');
   const dockerInfo = JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { encoding: 'utf8' }));
   const observed = {
     platform: process.platform, uid: process.getuid(), repositoryRoot: fs.realpathSync(repositoryRoot),
@@ -341,20 +351,22 @@ async function main() {
   ]) {
     assert.equal(fs.realpathSync(environment[name]), environment[name]);
   }
-  const render = compose => JSON.parse(execFileSync('docker', ['compose', '--profile', 'deployment', '-p', 'sabalanerp',
-    '--env-file', environmentFile, '-f', compose, 'config', '--format', 'json'], {
-    cwd: repositoryRoot,
-    env: { ...process.env, ...environment },
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }));
-  const rendered = render(composePath);
-  validateQaRenderedConfig(rendered, planSha256);
-  validateQaRenderedMounts(rendered, { qaRoot: plan.qaRoot, repositoryRoot, environment });
-  // The sealed application tree authenticates the second Compose file too.
-  const scannerFree = render(path.join(repositoryRoot, SCANNER_FREE_COMPOSE_FILE));
-  validateQaRenderedConfig(scannerFree, planSha256, { scannerRetained: false });
-  validateQaRenderedMounts(scannerFree, { qaRoot: plan.qaRoot, repositoryRoot, environment, scannerRetained: false });
+  for (const [compose, scannerRetained] of [[composePath, true], [path.join(repositoryRoot, SCANNER_FREE_COMPOSE_FILE), false]]) {
+    for (const inquiryRetained of [false, true]) {
+      const inquiryFiles = inquiryRetained ? ['--profile', 'legacy-inquiry',
+        '-f', path.join(repositoryRoot, 'docker-compose.inquiry-legacy.yml'),
+        '-f', path.join(repositoryRoot, 'docker-compose.inquiry-control.yml')] : [];
+      const rendered = JSON.parse(execFileSync('docker', ['compose', '--profile', 'deployment', '-p', 'sabalanerp',
+        '--env-file', environmentFile, '-f', compose, ...inquiryFiles, 'config', '--format', 'json'], {
+        cwd: repositoryRoot,
+        env: { ...process.env, ...environment, DEPLOYMENT_APPLICATION_TOPOLOGY: inquiryRetained ? 'legacy-inquiry' : 'erp-only' },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }));
+      validateQaRenderedConfig(rendered, planSha256, { scannerRetained, inquiryRetained });
+      validateQaRenderedMounts(rendered, { qaRoot: plan.qaRoot, repositoryRoot, environment, scannerRetained, inquiryRetained });
+    }
+  }
   process.stdout.write(`${COMPOSE_FILE}\n`);
 }
 

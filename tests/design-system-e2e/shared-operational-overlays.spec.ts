@@ -16,9 +16,11 @@ test('Catalog Excel Sync is responsive, accessible, and cannot dismiss or repeat
   await setViewportAndZoom(page, { width: 390, height: 844 });
   await setTheme(page, 'dark');
 
+  let exportRequests = 0;
   let releaseExport!: () => void;
   const exportGate = new Promise<void>((resolve) => { releaseExport = resolve; });
   await page.route('**/api/catalog-excel/services/export*', async (route) => {
+    exportRequests++;
     await exportGate;
     await route.fulfill({
       status: 200,
@@ -28,7 +30,8 @@ test('Catalog Excel Sync is responsive, accessible, and cannot dismiss or repeat
   });
 
   await page.goto('/dashboard/inventory/services');
-  await page.getByRole('button', { name: 'اکسل', exact: true }).click();
+  const openSync = page.getByRole('button', { name: 'اکسل', exact: true });
+  await openSync.click();
   const dialog = page.getByRole('dialog', { name: /ورود و خروج اکسل/ });
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute('aria-modal', 'true');
@@ -37,7 +40,7 @@ test('Catalog Excel Sync is responsive, accessible, and cannot dismiss or repeat
   await assertSemanticSurfaceVisuals(dialog);
 
   await dialog.getByRole('button', { name: 'خروج اطلاعات' }).click();
-  await dialog.getByRole('button', { name: 'دانلود خروجی' }).click();
+  await dialog.getByRole('button', { name: 'دانلود خروجی' }).dblclick();
   await expect(dialog).toHaveAttribute('aria-busy', 'true');
   await expect(dialog.getByRole('button', { name: 'در حال آماده‌سازی...' })).toBeDisabled();
   await expect(dialog.getByRole('button', { name: 'بستن' }).first()).toBeDisabled();
@@ -51,6 +54,8 @@ test('Catalog Excel Sync is responsive, accessible, and cannot dismiss or repeat
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+  await expect(openSync).toBeFocused();
+  expect(exportRequests).toBe(1);
   await setViewportAndZoom(page, { width: 1280, height: 900 });
   await page.route('**/api/accounting/receivables**', async (route) => {
     await route.fulfill({

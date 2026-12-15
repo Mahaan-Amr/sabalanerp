@@ -366,7 +366,7 @@ export default function AccountingDispatchDocuments({
           main={selectedFirst}
           aside={
             <ErpCard className="min-w-0 p-4">
-              <ErpSegmentedControl
+              <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
                 options={(
                   Object.keys(filterLabels) as DispatchDocumentFilter[]
                 ).map((value) => ({
@@ -420,7 +420,7 @@ export default function AccountingDispatchDocuments({
           }
         />
       </div>
-      <ErpSheet
+      <ErpSheet appearance="form"
         presentation="modal"
         open={Boolean(sheet)}
         pending={pending}

@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { prisma } from '../lib/prisma';
 import express, { Response } from 'express';
 import { PrismaClient } from '@prisma/client';
@@ -20,6 +21,10 @@ const requiredFeature: Record<string, string> = {
 const accessFor = async (req: AuthRequest) => {
   const requested = String(req.query.workspace || '').trim();
   if (!allowed.has(requested)) return null;
+  if (typeof req.query.loadingId === 'string' && req.query.loadingId.trim() &&
+      (requested === 'logistics' || requested === 'accounting') && hasManagerialLoadingAuthority(req.user!.role)) {
+    return { workspace: requested, permission: 'admin' };
+  }
   const actual = requested === 'vehicle-operations' ? 'hr' : requested;
   const grants = await getUserWorkspaces(req.user!.id, req.user!.role);
   const grant = grants.find((item) => item.workspace === actual);

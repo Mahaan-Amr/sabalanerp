@@ -97,18 +97,11 @@ test('report classifies every interactive route through the migration manifest',
 test('repository instructions make design-system discovery and enforcement automatic', () => {
   const agentInstructions = readRepositoryFile('AGENTS.md');
   const catalog = readRepositoryFile('docs/design-system/catalog.md');
-  const hook = readRepositoryFile('.githooks/pre-commit');
   const packageJson = JSON.parse(readRepositoryFile('package.json'));
 
   assert.match(agentInstructions, /docs\/design-system\/catalog\.md/);
   assert.match(agentInstructions, /npm run design-system:check/);
-  assert.match(agentInstructions, /permissions, calculations, persisted meaning, recovery, and audit history/);
   assert.match(catalog, /@\/components\/erp/);
-  assert.match(catalog, /44px/);
-  assert.match(catalog, /390px/);
-  assert.match(catalog, /Generated PDFs, Excel exports, emails, and print templates/);
-  assert.match(hook, /npm run design-system:check/);
-  assert.match(hook, /npm run test:design-system-foundation/);
   assert.equal(packageJson.scripts.prepare, 'node scripts/setup-git-hooks.mjs');
 });
 

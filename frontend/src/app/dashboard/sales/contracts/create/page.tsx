@@ -5,7 +5,7 @@ import { ErpLoading, ErpInlineState } from '@/components/erp';
 import { PartnerCreationRuntime } from '@/features/contract-creation/partner/PartnerCreationRuntime';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { salesAPI } from '@/lib/api';
+import { crmAPI, salesAPI, type FirstSaleCustomer } from '@/lib/api';
 import { buildReplacementWizardData } from '@/features/contract-creation/services/contractReplacement';
 import type { ContractWizardData } from '@/features/contract-creation/types/contract.types';
 import { assertSuccessfulSalesResponse, getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
@@ -23,7 +23,21 @@ const CreateContractWizardClient = nextDynamic(
 export default function CreateContractPage() {
   const params = useSearchParams();
   const sourceId = params.get('copyFrom');
+  const firstSaleCustomerId = sourceId ? null : params.get('customerId');
   const [replacement, setReplacement] = useState<{ sourceId: string; data?: ContractWizardData; error?: string } | null>(null);
+  const [firstSale, setFirstSale] = useState<{ id: string; customer?: FirstSaleCustomer; error?: string }>();
+  useEffect(() => {
+    if (!firstSaleCustomerId) return;
+    const controller = new AbortController();
+    void crmAPI.getFirstSaleCustomer(firstSaleCustomerId, controller.signal).then(response => {
+      assertSuccessfulSalesResponse(response);
+      if (!controller.signal.aborted) setFirstSale({ id: firstSaleCustomerId, customer: response.data.data });
+    }).catch(failure => {
+      if (!controller.signal.aborted) setFirstSale({ id: firstSaleCustomerId, error: getSalesOperationalErrorMessage(failure,
+        { failedAction: 'دریافت اطلاعات مخاطب', nextStep: 'دسترسی به مخاطب را بررسی و دوباره تلاش کنید.' }) });
+    });
+    return () => controller.abort();
+  }, [firstSaleCustomerId]);
   useEffect(() => {
     if (!sourceId) return;
     let current = true;
@@ -43,6 +57,9 @@ export default function CreateContractPage() {
   }, [sourceId]);
   if (sourceId && replacement?.sourceId !== sourceId) return <ErpLoading />;
   if (sourceId && replacement?.error) return <ErpInlineState kind="error" title={replacement.error} />;
-  return <PartnerCreationRuntime ordinary={<CreateContractWizardClient key={sourceId || 'ordinary'}
-    replacementWizardData={sourceId ? replacement?.data : undefined} />} />;
+  if (firstSaleCustomerId && firstSale?.id !== firstSaleCustomerId) return <ErpLoading />;
+  if (firstSaleCustomerId && firstSale?.error) return <ErpInlineState kind="error" title={firstSale.error} />;
+  return <PartnerCreationRuntime ordinary={<CreateContractWizardClient key={sourceId || firstSaleCustomerId || 'ordinary'}
+    replacementWizardData={sourceId ? replacement?.data : undefined}
+    firstSaleCustomer={firstSaleCustomerId ? firstSale?.customer : undefined} />} />;
 }

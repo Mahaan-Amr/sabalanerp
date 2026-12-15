@@ -39,9 +39,7 @@
   .profile .currentBadge { flex-direction: row; text-align: right; }
   .profile .journey { grid-template-columns: 1fr; }
   .journey { grid-template-columns: 1fr; }
-  .milestone:global(.sds-action) { flex-direction: row; padding: 6px 12px; text-align: right; gap: 12px; border-color: var(--sds-border-default); background: var(--sds-surface-panel); }
-  .milestone .stoneStage { width: 64px; height: 87px; }
-  .milestone .plate { width: 52px; }
+  .milestone:global(.sds-action) { flex-direction: row; padding: 3px 8px; text-align: right; gap: 8px; }
   .milestoneText { flex: 1; }
   .currentLabel { margin-top: 0; }
 }
@@ -75,7 +73,6 @@
 .rowBadge { position: relative; }
 @media(max-width: 1023px) {
   .milestone:global(.sds-action) { direction: rtl; }
-  .milestone .plate { width: 52px; height: 52px; bottom: -20.28px; }
 }
 
 .current.compact .stone, .current.headerStone .stone { transform: translateX(-50%); }
@@ -83,4 +80,3 @@
 .current:not(.compact):not(.headerStone) .groundShadow { width: 48px; height: 14px; bottom: 0; opacity: .75; filter: blur(1.2px); }
 
 .upcomingMilestone .stone { opacity: .55; filter: brightness(.78); }
-.upcomingMilestone .milestoneText { opacity: .6; }

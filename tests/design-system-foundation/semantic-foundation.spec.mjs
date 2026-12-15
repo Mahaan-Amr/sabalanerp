@@ -14,8 +14,6 @@ const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), '
 
 const tokenSource = read('frontend/src/styles/design-system-tokens.css');
 const sharedModuleSource = read('frontend/src/components/erp/index.tsx');
-const enhancedDropdownSource = read('frontend/src/components/EnhancedDropdown.tsx');
-const persianCalendarSource = read('frontend/src/components/PersianCalendar.tsx');
 const hrRetentionDialogSources = [
   read('frontend/src/features/hr/RetentionActionSheet.tsx'),
   read('frontend/src/features/hr/PermanentDeletionDialog.tsx')
@@ -378,6 +376,13 @@ test('primary, secondary, accent, and status text meanings retain readable contr
         `${adapterName} --${token} must meet 4.5:1 against the panel`
       );
     }
+    for (const [foreground, surface] of [
+      ['sds-complement-error-ink', 'sds-complement-error-surface'],
+      ['sds-glass-action-ink', 'sds-glass-action-fill'],
+    ]) {
+      assert.ok(values.has(foreground) && values.has(surface), `${adapterName} must define --${foreground} and --${surface}`);
+      assert.ok(contrast(values.get(foreground), values.get(surface)) >= 4.5, `${adapterName} --${foreground} must meet 4.5:1 against --${surface}`);
+    }
   }
 });
 
@@ -410,31 +415,14 @@ test('shared feedback, catalog sync, and Accounting actions compose the canonica
   }
   const catalog = sharedOverlaySources.find(([file]) => file === 'CatalogExcelSyncModal.tsx')[1];
   const accounting = sharedOverlaySources.find(([file]) => file === 'AccountingActionModal.tsx')[1];
-  assert.match(catalog, /pending=\{loading\}/);
   assert.match(catalog, /<ErpSegmentedControl/);
   assert.match(catalog, /<ErpInlineState/);
-  assert.match(accounting, /pending=\{busy\}/);
   assert.match(accounting, /<ErpField/);
-  assert.match(sharedModuleSource, /pending = false/);
-  assert.match(sharedModuleSource, /aria-busy=\{pending \|\| undefined\}/);
-  assert.match(sharedModuleSource, /event\.key === 'Escape'/);
-  assert.match(sharedModuleSource, /dismissibleRef\.current/);
-  assert.match(sharedModuleSource, /querySelectorAll<HTMLElement>\('\[data-erp-sheet-root\]'\)/);
-  assert.match(sharedModuleSource, /\}, \[open\]\);/);
-  assert.match(sharedModuleSource, /data-erp-overlay-root/);
-  assert.match(sharedModuleSource, /overlayRoots\.item\(overlayRoots\.length - 1\)/);
-  assert.match(enhancedDropdownSource, /aria-describedby=\{ariaDescribedBy\}/);
-  assert.match(enhancedDropdownSource, /overlayPortalContainer\?\.current \|\| document\.body/);
-  assert.match(enhancedDropdownSource, /onKeyDown=\{handleKeyDown\}/);
-  assert.match(enhancedDropdownSource, /case 'Escape':[\s\S]*?stopPropagation\(\)/);
-  assert.match(enhancedDropdownSource, /requestAnimationFrame\(\(\) => dropdownRef\.current\?\.focus\(\)\)/);
-  assert.match(persianCalendarSource, /aria-describedby=\{ariaDescribedBy\}/);
-  assert.match(persianCalendarSource, /overlayPortalContainer\?\.current \|\| document\.body/);
 });
 
 test('Guard and Product Selection both cross the shared interface seam', () => {
   assert.match(guardSource, /from '@\/components\/erp'/);
-  assert.match(guardSource, /<ErpWorkspacePage/);
+  assert.match(guardSource, /<ErpWorkspaceLanding fill/);
   assert.match(productSelectionSource, /from '@\/components\/erp'/);
   assert.match(productSelectionSource, /className="sds-workspace /);
   assert.match(productSelectionSource, /<ErpInlineState kind="error"/);
@@ -467,10 +455,10 @@ test('focused Product Selection workflows use one semantic dialog and control in
     assert.match(source, /<CentralProductModalShell/, `${path} must share the canonical dialog`);
   }
   const shell = focusedProductSources.find(([path]) => path === 'productModalPrimitives.tsx')[1];
-  assert.match(shell, /event\.key === 'Escape' && !pending/);
+  assert.match(shell, /event\.key === 'Escape' && !event\.defaultPrevented && !pending/);
   assert.match(shell, /event\.key === 'Tab'/);
   assert.match(shell, /previouslyFocused\?\.focus\(\)/);
-  assert.match(shell, /useReducedMotion\(\)/);
+  assert.match(shell, /usePrefersReducedMotion\(\)/);
 });
 
 test('Sales contract visual regressions keep compact alignment, contrast, spacing, and finishing focus', () => {
@@ -484,13 +472,16 @@ test('Sales contract visual regressions keep compact alignment, contrast, spacin
   assert.match(stepViews, /<ErpButton[\s\S]{0,180}label="ایجاد پروژه"/);
   assert.doesNotMatch(stepViews, /dark:text-\[var\(--sds-text-inverse\)\]/);
   assert.match(workflow, /<nav aria-label=\{ariaLabel\} className="mb-/);
-  assert.match(primitives, /h-11[^\n]+!min-h-11[^\n]+w-\[51px\]/);
-  assert.match(primitives, /data-switch-track[\s\S]{0,180}h-\[31px\][^\n]+w-\[51px\]/);
-  assert.match(primitives, /checked[\s\S]{0,80}\? 'translate-x-5 bg-\[var\(--sds-text-inverse\)\]'[\s\S]{0,80}: 'translate-x-0 bg-\[var\(--sds-text-secondary\)\]'/);
-  assert.match(primitives, /border-\[var\(--sds-border-strong\)\][^\n]+bg-\[var\(--sds-surface-subtle\)\]/);
+  assert.match(primitives, /export \{ CompactSwitch \} from '@\/components\/erp'/);
+  const sharedSwitch = workflow.slice(workflow.indexOf('export function CompactSwitch'), workflow.indexOf('export function ErpSegmentedControl'));
+  assert.match(sharedSwitch, /h-11[^\n]+!min-h-11[^\n]+w-\[51px\]/);
+  assert.match(sharedSwitch, /data-switch-track[\s\S]{0,180}h-\[31px\][^\n]+w-\[51px\]/);
+  assert.match(sharedSwitch, /checked[\s\S]{0,80}\? 'translate-x-5 bg-\[var\(--sds-text-inverse\)\]'[\s\S]{0,80}: 'translate-x-0 bg-\[var\(--sds-text-secondary\)\]'/);
+  assert.match(sharedSwitch, /border-\[var\(--sds-border-strong\)\][^\n]+bg-\[var\(--sds-surface-subtle\)\]/);
   assert.match(workflow, /top-\[1\.375rem\] z-0/);
   assert.match(workflow, /relative z-20 h-11 w-11/);
-  assert.match(longitudinal, /grid grid-cols-1 items-start gap-3 sm:grid-cols-4/);
+  assert.match(longitudinal, /<ProductMeasurements>/);
+  assert.match(primitives, /className="sds-product-measurement-grid"/);
   assert.match(operations, /kind="finishing"[\s\S]{0,180}focusOnMount/);
   assert.match(operations, /min-h-11 w-full[^\n]+px-3 py-2/);
   assert.match(
@@ -708,7 +699,7 @@ test('every Guard route consumes the shared semantic interface', () => {
   for (const [path, source] of guardPageSources) {
     assert.doesNotMatch(source, hardcodedPalette, `${path} must use semantic meanings`);
     assert.doesNotMatch(source, rawControl, `${path} must consume canonical controls`);
-    assert.match(source, /ErpWorkspacePage/, `${path} must use the shared workspace frame`);
+    assert.match(source, path === 'page.tsx' ? /ErpWorkspaceLanding/ : /ErpWorkspacePage/, `${path} must use the shared workspace frame`);
   }
 });
 

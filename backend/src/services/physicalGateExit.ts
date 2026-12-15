@@ -1,17 +1,30 @@
+import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
+import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
+import { assertDispatchCommercialPricingCurrent } from './dispatchCommercialPricing';
 import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 import { exactQuantityText } from './exactQuantity';
 import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
+import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
 import { assertPartnerCommercialDispatchEligible } from './partnerSales/fulfillment/commercialSettlement';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertOrdinaryContractsDispatchEligible, ordinaryDispatchSourcesEligible } from './ordinaryContractDispatchEligibility';
 import { AccountingDispatchWaybillStatus, DispatchBuyerSmsStatus, GuardDriverQueueTurnStatus, Prisma, PrismaClient } from '@prisma/client';
 import { isGuardQueueTurnCurrentlyReady, queueTurnDriverIdentity } from './guardDriverQueue';
 import { lockHrVehicleOperations } from './hrVehicleOperations';
-import { refreshProjectionContracts } from './dispatchAllocation';
+import { isRetryableDispatchTransactionError, refreshProjectionContracts } from './dispatchAllocation';
 import { appendQueueEvent } from './guardDriverQueue';
-import { shipmentQuantityEvidenceIntegrityHash } from './shipmentQuantityProjectionStore';
+import { lockShipmentTruth, persistShipmentQuantityProjection, readShipmentQuantityProjection, shipmentQuantityEvidenceIntegrityHash } from './shipmentQuantityProjectionStore';
 import { shipmentSourceForAllocationLine } from './allocationSource';
+import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
+import { readPartnerShipmentQuantityProjection } from './partnerSales/fulfillment/quantityStore';
+import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
+import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt,
+  isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
+
+const exitDeliverySelect = { smsIntent: true, deliveryReceipt: { select: {
+  id: true, codeDeliveries: { select: { status: true }, orderBy: { generation: 'desc' }, take: 1 },
+} } } satisfies Prisma.GuardPhysicalExitInclude;
 
 type Tx = Prisma.TransactionClient;
 export class PhysicalGateExitValidationError extends Error {}
@@ -56,7 +69,7 @@ const serializable = async <T>(prisma: PrismaClient, work: (tx: Tx) => Promise<T
     try { return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); }
     catch (error) {
       lastError = error;
-      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error;
+      if (!isRetryableDispatchTransactionError(error)) throw error;
     }
   }
   throw lastError;
@@ -67,22 +80,242 @@ type SmsResult = { outcome: 'SENT'; providerMessageId: string } | { outcome: 'UN
 export class PhysicalGateExitService {
   constructor(private readonly prisma: PrismaClient, private readonly dependencies: {
     now?: () => Date;
-    sendBuyerSms?: (message: { phoneNumber: string; dispatchNumber: string; vehiclePlate: string; idempotencyKey: string }) => Promise<SmsResult>;
+    sendBuyerSms?: (message: { intentId: string; phoneNumber: string; dispatchNumber: string; vehiclePlate: string; idempotencyKey: string }) => Promise<SmsResult>;
   } = {}) {}
 
   private now() { return this.dependencies.now?.() || new Date(); }
 
-  async listCurrentlyAuthorized() {
+  async listPastExitWaybills(loadingId: string) {
+    const records = await this.prisma.accountingDispatchWaybill.findMany({
+      where: { status: { in: ['ISSUED', 'VOIDED'] }, candidate: { allocationRevision: {
+        loadingId, sealedAt: { not: null }, physicalExit: null, manualOutageExit: null,
+        loading: { status: { in: ['FINALIZED', 'CANCELLED'] } },
+      } } },
+      select: { id: true, number: true, issuedAt: true, voidedAt: true, candidate: { select: {
+        allocationRevision: { select: { snapshot: true, queueTurn: { select: { driverSource: true } } } },
+      } } },
+      orderBy: [{ issuedAt: 'desc' }, { id: 'asc' }],
+    });
+    const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(this.prisma, this.now());
+    return records.map(({ candidate, number, ...record }) => ({ ...record, number: String(number),
+      deliveryReceiptsEffectiveAt: effectiveAt?.toISOString() ?? null,
+      pickup: isDispatchDeliveryReceiptExempt(candidate.allocationRevision.queueTurn.driverSource),
+      driverName: projectAccountingDispatchCandidateSummary(candidate.allocationRevision.snapshot).driverName }));
+  }
+
+  async recordPastExit(input: { loadingId: string; waybillId: string; actorId: string; actorRole: string;
+    occurredAt: Date; explanation?: string; notifyBuyer: boolean }) {
+    if (!hasManagerialLoadingAuthority(input.actorRole)) {
+      throw new PhysicalGateExitValidationError('فقط مدیر یا ادمین می‌تواند خروج انجام‌شده را ثبت کند.');
+    }
+    if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > this.now()) {
+      throw new PhysicalGateExitValidationError('زمان واقعی خروج باید گذشته باشد.');
+    }
+    const method = MANAGER_RECORDED_PAST_EXIT_SOURCE;
+    return serializable(this.prisma, async tx => {
+      const [actor] = await tx.$queryRaw<{ role: string; isActive: boolean }[]>`
+        SELECT role, "isActive" FROM users WHERE id = ${input.actorId} FOR SHARE
+      `;
+      if (!actor?.isActive || !hasManagerialLoadingAuthority(actor.role)) {
+        throw new PhysicalGateExitConflictError('اختیار مدیریتی ثبت خروج دیگر فعال نیست.');
+      }
+      await assertCanonicalDispatchCommandAllowed(tx);
+      const readWaybill = () => tx.accountingDispatchWaybill.findUnique({
+        where: { id: input.waybillId }, include: { physicalExit: true, manualOutageExit: true, candidate: { include: {
+          allocationRevision: { include: { loading: true, queueTurn: true, lines: true } },
+        } } },
+      });
+      // Take the loading and invoice locks before the dispatch document locks, as cancellation does.
+      for (const key of [`LOGISTICS_LOADING:${input.loadingId}`, `SALES_INVOICE:${input.loadingId}`]) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+      }
+      const initial = await readWaybill();
+      if (!initial || initial.candidate.allocationRevision.loadingId !== input.loadingId) {
+        throw new PhysicalGateExitValidationError('بارنامه متعلق به این بارگیری نیست.');
+      }
+      const lockRevision = initial.candidate.allocationRevision;
+      const relatedWaybills = await tx.accountingDispatchWaybill.findMany({
+        where: { candidateId: initial.candidateId }, select: { id: true, status: true },
+      });
+      const authorizationIds = await tx.dispatchExitAuthorization.findMany({
+        where: { waybillId: { in: relatedWaybills.map(waybill => waybill.id) }, status: 'ACTIVE' },
+        select: { id: true, waybillId: true },
+      });
+      for (const key of [...new Set([...relatedWaybills.map(waybill => `ACCOUNTING_DISPATCH_WAYBILL:${waybill.id}`),
+        `GUARD_QUEUE:${lockRevision.queueTurnId}`,
+        `LOGISTICS_ALLOCATION_REVISION:${lockRevision.id}`,
+        ...authorizationIds.map(({ id }) => `DISPATCH_EXIT_AUTHORIZATION:${id}`),
+        ...lockRevision.lines.flatMap(line => line.partnerLineageId ? [`PARTNER_SHIPMENT_LINEAGE:${line.partnerLineageId}`] : []),
+      ])].sort()) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+      }
+      const waybill = (await readWaybill())!;
+      const revision = waybill.candidate.allocationRevision;
+      const { loading, queueTurn: turn } = revision;
+      const cancelled = loading.status === 'CANCELLED';
+      const explanation = input.explanation?.trim() || null;
+      if (waybill.physicalExit?.method === method && waybill.physicalExit.occurredAt.getTime() === input.occurredAt.getTime()) {
+        return waybill.physicalExit;
+      }
+      if (await tx.guardPhysicalExit.count({ where: { queueTurnId: turn.id } }) ||
+          await tx.manualOutageExit.count({ where: { queueTurnId: turn.id, status: { not: 'SPOILED' } } })) {
+        throw new PhysicalGateExitConflictError('برای این نوبت، خروج یا پروندهٔ خروج هنگام قطعی ثبت شده است.');
+      }
+      if (!revision.sealedAt || !revision.lines.length || !['FINALIZED', 'CANCELLED'].includes(loading.status) ||
+          !['ISSUED', 'VOIDED'].includes(waybill.status) ||
+          input.occurredAt < waybill.issuedAt || input.occurredAt < revision.sealedAt ||
+          (waybill.voidedAt && input.occurredAt >= waybill.voidedAt) ||
+          (loading.cancelledAt && input.occurredAt >= loading.cancelledAt)) {
+        throw new PhysicalGateExitConflictError('در زمان واردشده، بارنامه و تخصیص معتبر نبوده‌اند.');
+      }
+      if ((!cancelled && (waybill.candidate.status !== 'ACCEPTED' ||
+          turn.status !== 'LOADING_FINALIZED' || turn.loadingId !== loading.id)) ||
+          (cancelled && !loading.cancelledAt)) {
+        throw new PhysicalGateExitConflictError('وضعیت فعلی بارگیری با ثبت این خروج سازگار نیست.');
+      }
+      if (turn.loadingId && turn.loadingId !== loading.id) {
+        const other = await tx.logisticsLoading.findUnique({ where: { id: turn.loadingId }, select: { loadingNumber: true } });
+        throw new PhysicalGateExitConflictError(`این نوبت در بارگیری ${other?.loadingNumber ?? turn.loadingId} استفاده شده است.`);
+      }
+      const driverId = queueTurnDriverIdentity(turn);
+      const admission = asRecord(turn.admissionSnapshot);
+      const plate = String(asRecord(admission.plate).plate || asRecord(admission.vehicle).plate || '').trim();
+      if (!driverId || (!plate && turn.driverSource !== 'PERSONAL_PICKUP')) {
+        throw new PhysicalGateExitConflictError('اطلاعات راننده یا خودرو در بارنامه کامل نیست.');
+      }
+      const itemIds = revision.lines.flatMap(line => line.sourceContractItemId ? [line.sourceContractItemId] : []);
+      await lockShipmentTruth(tx, itemIds);
+      const releases = cancelled ? await tx.shipmentQuantityEvidence.findMany({ where: { kind: 'ALLOCATION_RELEASED',
+        sourceType: 'FINALIZED_LOADING_CANCELLATION', sourceId: { in: revision.lines.map(line => line.id) } } }) : [];
+      const releaseByLine = new Map(releases.map(release => [release.sourceId, release]));
+      if (cancelled && revision.lines.some(line => {
+        const release = releaseByLine.get(line.id);
+        return !release || !release.quantity.equals(line.quantity) || release.effectiveAt <= input.occurredAt ||
+          asRecord(release.metadata).revisionId !== revision.id || asRecord(release.metadata).loadingId !== loading.id;
+      })) {
+        throw new PhysicalGateExitConflictError('سابقهٔ آزادسازی اقلام این بارگیری کامل نیست.');
+      }
+      const at = this.now();
+      const exitId = randomUUID();
+      const historicalInvoice = await tx.salesDispatchInvoice.findFirst({
+        where: { loadingId: loading.id, issuedAt: { lte: input.occurredAt },
+          OR: [{ voidedAt: null }, { voidedAt: { gt: input.occurredAt } }] },
+        select: { id: true, snapshot: true }, orderBy: { issuedAt: 'desc' },
+      });
+      const invoiceEvidence = asRecord(historicalInvoice?.snapshot).evidence;
+      const invoiceId = historicalInvoice && Array.isArray(invoiceEvidence)
+        && invoiceEvidence.some(item => asRecord(item).waybillId === waybill.id) ? historicalInvoice.id : null;
+      const snapshot = { schemaVersion: 1, method, loadingId: loading.id, waybillId: waybill.id,
+        ...(invoiceId ? { salesInvoiceId: invoiceId } : {}),
+        dispatchNumber: String(waybill.number), waybillIntegrityHash: waybill.integrityHash, allocationRevisionId: revision.id,
+        allocationIntegrityHash: revision.integrityHash, queueTurnId: turn.id, admissionIntegrityHash: turn.integrityHash,
+        driverSource: turn.driverSource, driverId, vehiclePlate: plate, occurredAt: input.occurredAt, recordedAt: at,
+        recordedBy: input.actorId, actorRole: actor.role, explanation, notifyBuyer: input.notifyBuyer };
+      const exit = await tx.guardPhysicalExit.create({ data: { id: exitId, method, waybillId: waybill.id,
+        queueTurnId: turn.id, allocationRevisionId: revision.id, occurredAt: input.occurredAt, recordedAt: at,
+        recordedBy: input.actorId, snapshot: json(snapshot), integrityHash: digest(snapshot) } });
+      for (const line of revision.lines) {
+        const evidence = { id: `${exitId}:${line.id}`, ...shipmentSourceForAllocationLine(line), productRowId: line.productRowId,
+          unit: line.unit, kind: 'PHYSICAL_EXIT' as const, quantity: exactQuantityText(line.quantity),
+          effectiveAt: input.occurredAt.toISOString(), recordedAt: at.toISOString(), sourceType: method,
+          sourceId: `${exitId}:${line.id}`, sourceVersion: 1, integrityHash: '', metadata: { loadingId: loading.id,
+            waybillId: waybill.id, physicalExitId: exitId, allocationLineId: line.id, allocationRevisionId: revision.id,
+            ...(cancelled ? { cancellationReleaseId: releaseByLine.get(line.id)!.id } : {}) } };
+        evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
+        await tx.shipmentQuantityEvidence.create({ data: { ...evidence, quantity: line.quantity,
+          effectiveAt: input.occurredAt, recordedAt: at, metadata: evidence.metadata } });
+      }
+      const projections = await Promise.all([...new Set(revision.lines.flatMap(line => line.sourceContractId ? [line.sourceContractId] : []))]
+        .map(contractId => readShipmentQuantityProjection(tx, { contractId }, { cutoff: at.toISOString() })));
+      const partnerProjection = revision.partnerCaseId
+        ? await readPartnerShipmentQuantityProjection(tx, revision.partnerCaseId, { cutoff: at.toISOString() }) : null;
+      const lineageIds = new Set(revision.lines.map(line => line.partnerLineageId));
+      const affectedRows = [...projections.flatMap(projection => projection.rows.filter(row => itemIds.includes(row.contractItemId))),
+        ...(partnerProjection?.rows.filter(row => lineageIds.has(row.lineageId)) ?? [])];
+      if (affectedRows.length !== new Set(revision.lines.map(line => line.sourceContractItemId ?? line.partnerLineageId)).size ||
+          affectedRows.some(row => row.health !== 'CURRENT' || !row.quantities)) {
+        throw new PhysicalGateExitConflictError('ماندهٔ اقلام بارگیری قابل تأیید نیست.');
+      }
+      if (affectedRows.some(row => row.hasNegativeAvailability)) {
+        const other = await tx.logisticsLoading.findMany({ where: { id: { not: loading.id }, status: 'FINALIZED',
+          canonicalAllocationRevisions: { some: { lines: { some: { OR: [
+            { sourceContractItemId: { in: itemIds } },
+            { partnerLineageId: { in: [...lineageIds].filter((id): id is string => Boolean(id)) } },
+          ] } } } } }, select: { loadingNumber: true }, orderBy: { loadingDate: 'desc' } });
+        throw new PhysicalGateExitConflictError(other.length
+          ? `ماندهٔ کالا با بارگیری‌های ${other.map(row => row.loadingNumber).join('، ')} تعارض دارد.`
+          : 'مقدار خروج با ماندهٔ فعلی اقلام تعارض دارد.');
+      }
+      for (const projection of projections) await persistShipmentQuantityProjection(tx, projection);
+      for (const { id, waybillId } of authorizationIds) {
+        await tx.dispatchExitAuthorization.updateMany({ where: { id, status: 'ACTIVE' }, data: { status: 'REVOKED',
+          revokedAt: at, revokedBy: input.actorId, revocationReason: method } });
+        await appendAudit(tx, { aggregateType: 'DISPATCH_EXIT_AUTHORIZATION', aggregateId: id,
+          eventType: 'REVOKED_BY_MANAGER_RECORDED_PAST_EXIT', payload: { physicalExitId: exitId, waybillId },
+          actorId: input.actorId, at });
+      }
+      if (waybill.status === 'ISSUED') {
+        await tx.accountingDispatchWaybill.update({ where: { id: waybill.id }, data: { status: 'EXIT_RECORDED' } });
+      }
+      for (const successor of relatedWaybills.filter(item => item.id !== waybill.id && item.status === 'ISSUED')) {
+        await tx.accountingDispatchWaybill.update({ where: { id: successor.id }, data: { status: 'VOIDED',
+          voidedAt: at, voidedBy: input.actorId, voidReason: 'خروج پیش از صدور این بارنامه انجام شده است.' } });
+        await appendAudit(tx, { aggregateType: 'ACCOUNTING_DISPATCH_WAYBILL', aggregateId: successor.id,
+          eventType: 'VOIDED_AFTER_MANAGER_RECORDED_PAST_EXIT', payload: { physicalExitId: exitId, historicalWaybillId: waybill.id },
+          actorId: input.actorId, at });
+      }
+      const closeTurn = !cancelled || turn.status === 'AVAILABLE_FOR_LOADING';
+      if (closeTurn) {
+        await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: { status: 'EXIT_RECORDED',
+          exitedAt: input.occurredAt, exitedBy: input.actorId } });
+      }
+      await appendQueueEvent(tx, { turnId: turn.id, eventType: method, fromStatus: turn.status,
+        toStatus: closeTurn ? 'EXIT_RECORDED' : turn.status, actorId: input.actorId, reason: explanation, payload: snapshot });
+      await appendAudit(tx, { aggregateType: 'GUARD_PHYSICAL_EXIT', aggregateId: exitId, eventType: method,
+        payload: { ...snapshot, integrityHash: exit.integrityHash }, actorId: input.actorId, at });
+      await registerDispatchFinancialFollowup(tx, revision.id, loading.id, input.occurredAt);
+      const phoneNumber = String(asRecord(asRecord(revision.snapshot).notification).confirmationPhone || '').trim() || null;
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+      const buyerLinksRetired = effectiveAt !== null && at >= effectiveAt;
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, input.occurredAt, effectiveAt)) {
+        await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber,
+          now: at, sendCode: input.notifyBuyer });
+      } else if (input.notifyBuyer && (!buyerLinksRetired || isDispatchDeliveryReceiptExempt(turn.driverSource))) {
+        const vehiclePlate = turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate;
+        const intent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId,
+          idempotencyKey: `BUYER_EXIT:${exitId}`, phoneNumber, dispatchNumber: String(waybill.number), vehiclePlate,
+          payload: { dispatchNumber: String(waybill.number), vehiclePlate }, status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+        if (!buyerLinksRetired) {
+          const confirmation = invoiceId && await registerBuyerConfirmationAtExit(tx, {
+            invoiceId, smsIntentId: intent.id, phoneNumber, at, pastExitAt: input.occurredAt,
+          });
+          if (!confirmation) await tx.dispatchBuyerSmsIntent.update({ where: { id: intent.id },
+            data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
+        }
+      }
+      return exit;
+    });
+  }
+
+  async listCurrentlyAuthorized(loadingId?: string) {
     const at = this.now();
     const authorizations = await this.prisma.dispatchExitAuthorization.findMany({ where: {
       status: 'ACTIVE', validUntil: { gt: at }, waybill: { status: AccountingDispatchWaybillStatus.ISSUED,
-        candidate: { allocationRevision: { sealedAt: { not: null }, queueTurn: { status: GuardDriverQueueTurnStatus.LOADING_FINALIZED } } } },
-    }, include: { waybill: { include: { candidate: { include: { allocationRevision: { include: { queueTurn: true, lines: true } } } } } } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }] });
-    const eligible = await Promise.all(authorizations.map(authorization => ordinaryDispatchSourcesEligible(this.prisma,
-      authorization.waybill.candidate.allocationRevision.lines.map(line => line.sourceContractId))));
+        candidate: { allocationRevision: { ...(loadingId ? { loadingId } : {}), sealedAt: { not: null },
+          queueTurn: { status: GuardDriverQueueTurnStatus.LOADING_FINALIZED } } } },
+    }, include: { waybill: { include: { candidate: { include: { allocationRevision: { include: {
+      queueTurn: true, lines: true,
+      loading: { select: { sepidarInvoices: { select: { number: true }, orderBy: { number: 'asc' } } } },
+    } } } } } } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }] });
+    const eligible = await Promise.all(authorizations.map(async authorization => {
+      const revision = authorization.waybill.candidate.allocationRevision;
+      if (await this.prisma.dispatchCommercialPricing.findUnique({ where: { revisionId: revision.id }, select: { revisionId: true } })) return true;
+      return ordinaryDispatchSourcesEligible(this.prisma, revision.lines.map(line => line.sourceContractId));
+    }));
     return authorizations.filter((_authorization, index) => eligible[index]).map((authorization) => ({ id: authorization.id, waybillId: authorization.waybillId,
       dispatchNumber: authorization.waybill.number.toString(), validUntil: authorization.validUntil,
       method: authorization.method, queueTurnId: authorization.waybill.candidate.allocationRevision.queueTurnId,
+      sepidarInvoiceNumbers: authorization.waybill.candidate.allocationRevision.loading.sepidarInvoices.map(({ number }) => number),
       ...(authorization.driverSource === 'PERSONAL_PICKUP' ? {
         summary: projectAccountingDispatchCandidateSummary(authorization.waybill.candidate.allocationRevision.snapshot),
       } : {}),
@@ -94,7 +327,7 @@ export class PhysicalGateExitService {
     const idempotencyKey = required(input.idempotencyKey, 'idempotencyKey'); const correlationId = required(input.correlationId, 'correlationId');
     const authorizationId = required(input.authorizationId, 'authorizationId');
     const actorId = required(input.actorId, 'actorId');
-    const initial = await this.prisma.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: { physicalExit: { include: { smsIntent: true } }, waybill: { include: { candidate: { include: { allocationRevision: true } } } } } });
+    const initial = await this.prisma.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: { physicalExit: { include: exitDeliverySelect }, waybill: { include: { candidate: { include: { allocationRevision: true } } } } } });
     if (!initial) throw new PhysicalGateExitValidationError('Exit authorization was not found.');
     if (initial.physicalExit) return initial.physicalExit;
     const revisionId = initial.waybill.candidate.allocationRevisionId;
@@ -105,7 +338,7 @@ export class PhysicalGateExitService {
         await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', key);
       }
       const authorization = await tx.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: {
-        physicalExit: { include: { smsIntent: true } },
+        physicalExit: { include: exitDeliverySelect },
         waybill: { include: { candidate: { include: { allocationRevision: { include: { lines: true, queueTurn: true } } } } } },
       } });
       if (!authorization) throw new PhysicalGateExitValidationError('Exit authorization was not found.');
@@ -126,8 +359,10 @@ export class PhysicalGateExitService {
       let salesInvoiceId: string;
       try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId); }
       catch (error) { if (error instanceof SalesInvoiceError) throw new PhysicalGateExitConflictError(error.message); throw error; }
-      await assertOrdinaryContractsDispatchEligible(tx, revision.lines.map(line => line.sourceContractId), PhysicalGateExitConflictError);
-      await assertPartnerCommercialDispatchEligible(tx, [revision.partnerCaseId, ...revision.lines.map(line => line.partnerCaseId)], PhysicalGateExitConflictError);
+      if (!await assertDispatchCommercialPricingCurrent(tx, revision.id, PhysicalGateExitConflictError)) {
+        await assertOrdinaryContractsDispatchEligible(tx, revision.lines.map(line => line.sourceContractId), PhysicalGateExitConflictError);
+        await assertPartnerCommercialDispatchEligible(tx, [revision.partnerCaseId, ...revision.lines.map(line => line.partnerCaseId)], PhysicalGateExitConflictError);
+      }
       const turn = revision.queueTurn;
       {
         await lockHrVehicleOperations(tx);
@@ -179,13 +414,20 @@ export class PhysicalGateExitService {
       if (closed.count !== 1) throw new PhysicalGateExitConflictError('The queue turn changed during physical exit.');
       await appendQueueEvent(tx, { turnId: turn.id, eventType: 'PHYSICAL_EXIT_RECORDED', fromStatus: GuardDriverQueueTurnStatus.LOADING_FINALIZED,
         toStatus: GuardDriverQueueTurnStatus.EXIT_RECORDED, actorId, payload: { physicalExitId: exitId, authorizationId: authorization.id, waybillId: waybill.id } });
-      const smsIntent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId, idempotencyKey: `BUYER_EXIT:${exitId}`,
-        sessionId: authorization.sessionId,
-        phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate,
-        payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate }), status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
-      if (!phoneNumber) await tx.dispatchConfirmationAlert.create({ data: { sessionId: authorization.sessionId,
-        alertType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION', payload: json({ physicalExitId: exitId, smsIntentId: smsIntent.id,
-          dispatchNumber: waybill.number.toString(), status: 'NEEDS_ATTENTION', detail: 'No confirmed buyer notification phone was snapshotted.' }) } });
+      const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
+      if (isDispatchDeliveryReceiptEligible(turn.driverSource, at, effectiveAt)) {
+        await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber, now: at, sendCode: true });
+      } else {
+        const smsIntent = await tx.dispatchBuyerSmsIntent.create({ data: { physicalExitId: exitId, idempotencyKey: `BUYER_EXIT:${exitId}`,
+          sessionId: authorization.sessionId,
+          phoneNumber, dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate,
+          payload: json({ dispatchNumber: waybill.number.toString(), vehiclePlate: turn.driverSource === 'PERSONAL_PICKUP' ? 'سواری شخصی' : plate }), status: phoneNumber ? 'PENDING' : 'NEEDS_ATTENTION', availableAt: at } });
+        await registerBuyerConfirmationAtExit(tx, { invoiceId: salesInvoiceId, smsIntentId: smsIntent.id, phoneNumber, at });
+        if (!phoneNumber) await tx.dispatchConfirmationAlert.create({ data: { sessionId: authorization.sessionId,
+          alertType: 'BUYER_EXIT_SMS_NEEDS_ATTENTION', payload: json({ physicalExitId: exitId, smsIntentId: smsIntent.id,
+            dispatchNumber: waybill.number.toString(), status: 'NEEDS_ATTENTION', detail: 'No confirmed buyer notification phone was snapshotted.' }) } });
+      }
+      await registerDispatchFinancialFollowup(tx, revisionId, revision.loadingId, at);
       await appendAudit(tx, { aggregateType: 'GUARD_PHYSICAL_EXIT', aggregateId: exitId, eventType: 'PHYSICAL_EXIT_RECORDED',
         payload: { workspace: 'security', effectiveAuthority: input.effectiveAuthority,
           ...guardPhysicalExitReasonEvidence(input.reasonDetail),
@@ -202,7 +444,7 @@ export class PhysicalGateExitService {
           authorizationIntegrityHash: authorization.integrityHash, correlationId: exitId }, actorId, at });
       await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
-        return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: { smsIntent: true } });
+        return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: exitDeliverySelect });
       });
       if ('expired' in result) throw new PhysicalGateExitConflictError('The exit authorization expired before physical exit.');
       return result;
@@ -227,17 +469,22 @@ export class PhysicalGateExitService {
   async deliverBuyerSms(intentId: string) {
     if (!this.dependencies.sendBuyerSms) throw new PhysicalGateExitValidationError('The buyer SMS gateway is not configured.');
     const at = this.now();
-    const intent = await this.prisma.$transaction(async (tx) => {
+    const { intent, phoneNumber } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `DISPATCH_BUYER_SMS:${intentId}`);
-      const current = await tx.dispatchBuyerSmsIntent.findUnique({ where: { id: intentId } });
+      const current = await tx.dispatchBuyerSmsIntent.findUnique({ where: { id: intentId },
+        include: { invoiceConfirmation: { select: { phoneNumber: true, codeExpiresAt: true, decidedAt: true, invoice: { select: { voidedAt: true } } } } } });
+      const confirmation = current?.invoiceConfirmation;
+      const phoneNumber = current?.phoneNumber ?? (confirmation && !confirmation.decidedAt &&
+        !confirmation.invoice.voidedAt && confirmation.codeExpiresAt > at ? confirmation.phoneNumber : null);
       if (!current || (current.status !== DispatchBuyerSmsStatus.PENDING && current.status !== DispatchBuyerSmsStatus.RETRY)
-        || current.availableAt > at || !current.phoneNumber) {
+        || current.availableAt > at || !phoneNumber) {
         throw new PhysicalGateExitConflictError('The buyer SMS intent is not ready for delivery.');
       }
-      return tx.dispatchBuyerSmsIntent.update({ where: { id: current.id }, data: { status: DispatchBuyerSmsStatus.SENDING, attemptCount: { increment: 1 }, lastAttemptAt: at } });
+      const intent = await tx.dispatchBuyerSmsIntent.update({ where: { id: current.id }, data: { status: DispatchBuyerSmsStatus.SENDING, attemptCount: { increment: 1 }, lastAttemptAt: at } });
+      return { intent, phoneNumber };
     });
     let result: SmsResult;
-    try { result = await this.dependencies.sendBuyerSms({ phoneNumber: intent.phoneNumber!, dispatchNumber: intent.dispatchNumber,
+    try { result = await this.dependencies.sendBuyerSms({ intentId: intent.id, phoneNumber, dispatchNumber: intent.dispatchNumber,
       vehiclePlate: intent.vehiclePlate, idempotencyKey: intent.idempotencyKey }); }
     catch (error) { result = { outcome: 'FAILED', retryable: true, detail: error instanceof Error ? error.message : 'SMS gateway failure' }; }
     const completedAt = this.now();

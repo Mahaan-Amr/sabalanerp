@@ -72,7 +72,9 @@ test('Partner sidebar opens a separate transfer page with all tracking informati
   const expandSidebar = page.getByRole('button', { name: 'بازکردن منو', exact: true });
   if (await expandSidebar.isVisible()) await expandSidebar.click();
   const navigation = page.getByRole('navigation', { name: 'ناوبری فضای کاری' });
-  await navigation.getByRole('button', { name: 'مشتریان', exact: true }).click();
+  await expect(navigation.getByRole('link', { name: 'استعلام‌های من', exact: true })).toBeVisible();
+  const customerGroup = navigation.getByRole('button', { name: 'مشتریان', exact: true });
+  if (await customerGroup.getAttribute('aria-expanded') === 'false') await customerGroup.click();
   await expect(navigation.getByRole('link', { name: 'مشتریان من', exact: true })).toBeVisible();
   await navigation.getByRole('link', { name: 'درخواست‌های انتقال مشتری من', exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/sales\/partner-customers\/transfers$/);

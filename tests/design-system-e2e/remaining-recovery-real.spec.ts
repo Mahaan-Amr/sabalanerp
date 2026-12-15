@@ -93,8 +93,10 @@ test('real remaining-chain draft saves, reloads, edits and reaches accounting wi
       await page.screenshot({ path: testInfo.outputPath(`saved-${width}-${theme}-viewport.png`) });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole('button', { name: /خروجی قرارداد/ }).click();
     for (const variant of ['original', 'summary']) {
-      await page.getByRole('combobox', { name: 'نسخه چاپ' }).selectOption(variant);
+      await page.getByRole('combobox', { name: 'نسخه چاپ' }).click();
+      await page.getByRole('option', { name: variant === 'original' ? 'قرارداد با جزئیات کامل' : 'خلاصه قرارداد', exact: true }).click();
       // A cold PDF render can take close to one minute in the constrained local
       // Compose runtime; keep the record alive until that real render completes.
       const downloadPromise = page.waitForEvent('download', { timeout: 90_000 });
@@ -104,7 +106,9 @@ test('real remaining-chain draft saves, reloads, edits and reaches accounting wi
       await download.saveAs(pdfPath);
       expect(readFileSync(pdfPath).subarray(0, 4).toString()).toBe('%PDF');
     }
-    await page.getByRole('link', { name: 'ویرایش', exact: true }).click();
+    const edit = page.getByRole('link', { name: 'ویرایش', exact: true });
+    if (!await edit.isVisible()) await page.getByRole('button', { name: 'اقدامات بیشتر', exact: true }).click();
+    await edit.click();
     await expect(page.getByRole('heading', { name: 'ویرایش قرارداد', exact: true })).toBeVisible({ timeout: 60_000 });
     await page.getByRole('navigation', { name: 'مراحل ویرایش قرارداد' }).getByRole('button', { name: 'انتخاب محصولات' }).click();
     await page.screenshot({ path: testInfo.outputPath('edit-products.png'), fullPage: true });

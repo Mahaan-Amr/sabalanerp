@@ -5,7 +5,8 @@ import { appendAuthorizationDecision, readAuthorizationDecisions, type Authoriza
 import type { AuthorizationBinding, AuthorizationEvidence, AuthorizationRoot, AuthorizationSource } from './contracts';
 import { prismaAuthorizationSource } from './prisma';
 import type { PartnerAuthorizationTarget } from './prisma';
-import { readResponderScopedAuthority, resolvePartnerAccountingScopedAuthority, resolvePartnerScopedAuthority } from './centralAuthority';
+import { readResponderScopedAuthority, resolvePartnerAccountingScopedAuthority, resolvePartnerScopedAuthority,
+  resolvePartnerTechnicalRecoveryAuthority } from './centralAuthority';
 import { createPartnerAuthorizationV2 } from './service';
 import { readActions } from './capabilities';
 
@@ -20,6 +21,12 @@ export function createAuditedPartnerAuthorization(tx: Prisma.TransactionClient, 
   const source = evidenceSource ?? prismaAuthorizationSource(tx, binding.purpose === 'ACCOUNTING'
     ? accountingAuthority : resolvePartnerScopedAuthority, target);
   return auditedPartnerPolicy(tx, binding, audit, source, recordDecision);
+}
+
+export function createAuditedPartnerTechnicalRecoveryAuthorization(tx: Prisma.TransactionClient, actorId: string,
+  correlationId: string) {
+  const source = prismaAuthorizationSource(tx, resolvePartnerTechnicalRecoveryAuthority);
+  return auditedPartnerPolicy(tx, { actorId, purpose: 'PARTNER', channel: 'API' }, { correlationId }, source);
 }
 
 /** The workspace runs this projection in a repeatable-read transaction.

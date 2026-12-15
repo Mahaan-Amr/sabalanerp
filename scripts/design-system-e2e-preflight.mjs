@@ -50,6 +50,16 @@ export const inspectLocalComposeProject = (repositoryRoot) => {
   return services;
 };
 
+export const localBackendReadinessUrl = (services) => {
+  const backend = services.find((service) => service.Service === 'backend');
+  const binding = backend?.Publishers?.find(({ URL, TargetPort, PublishedPort, Protocol }) =>
+    URL === '127.0.0.1' && TargetPort === 5000 && Protocol === 'tcp'
+    && Number.isInteger(PublishedPort) && PublishedPort > 0 && PublishedPort <= 65535
+  );
+  if (!binding) throw new Error('sabalanerp-local backend TCP port 5000 must be published on IPv4 loopback.');
+  return `http://127.0.0.1:${binding.PublishedPort}/api/ready`;
+};
+
 export const assertHttpReady = async (url, label) => {
   try {
     const response = await fetch(url, { headers: { 'cache-control': 'no-cache' } });

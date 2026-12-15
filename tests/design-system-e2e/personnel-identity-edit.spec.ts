@@ -1,3 +1,4 @@
+import { captureDialog } from './support/dialog-review';
 import { expect, test, type Page } from '@playwright/test';
 import { loginAsAdmin, setViewportAndZoom, assertNoHorizontalOverflow, setTheme } from './support/design-system';
 
@@ -38,7 +39,7 @@ test('identity form saves only the intended homonym, protects existing identifie
   await expect(editor).toBeHidden();
   expect(writes).toEqual([{ firstName: 'شهرام', lastName: 'قاسمی راننده', nationalCode: '', employeeNumber: 'EMP-42', expectedIdentityVersion: 'version-1' }]);
   await expect(profile.getByRole('heading', { name: 'شهرام قاسمی راننده', exact: true })).toBeVisible();
-  await expect(page.locator('[data-personnel-id="other-identity"]')).toContainText('شهرام قاسمی');
+  await expect(page.locator('[data-personnel-id="other-identity"]:visible')).toContainText('شهرام قاسمی');
   await profile.getByRole('button', { name: 'تاریخچهٔ مشخصات' }).click();
   const history = page.getByRole('dialog', { name: 'تاریخچهٔ مشخصات پرسنل', exact: true });
   await expect(history).toContainText('ویرایش‌کننده');
@@ -55,6 +56,7 @@ test('stale editor requires explicit latest-data review and dirty close preserve
   await page.keyboard.press('Escape');
   const discard = page.getByRole('dialog', { name: 'کنارگذاشتن تغییرات مشخصات؟', exact: true });
   await expect(discard).toBeVisible();
+  await captureDialog(page, discard, testInfo, 'personnel-identity-discard');
   await discard.getByRole('button', { name: 'ادامهٔ ویرایش', exact: true }).click();
   await expect(editor.getByRole('textbox', { name: 'نام خانوادگی', exact: true })).toHaveValue('پیش‌نویس');
   state.setConflict(true); state.setLatest();

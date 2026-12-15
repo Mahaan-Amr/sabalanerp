@@ -12,30 +12,30 @@ const environment = Object.fromEntries(releaseEnvironmentKeys.map((key) => [key,
 assert.deepEqual(validateReleaseEnvironment(environment), environment);
 assert.throws(() => validateReleaseEnvironment({ ...environment, JWT_SECRET: 'never journal secrets' }));
 assert.throws(() => validateReleaseEnvironment({ ...environment, PERFORMANCE_RELEASE_COMMIT: "'; touch /tmp/injected; '" }));
+const priorRelease = '20261206T084500Z-123456789abc-release';
 const captured = spawnSync(process.execPath, ['scripts/performance-deployment-environment.mjs', 'capture'], {
   input: JSON.stringify([{ Config: { Env: [...Object.entries(environment).map(([key,value]) => `${key}=${value}`),
-    'PERFORMANCE_PROMOTION_ATTESTATION_KEY_BASE64=private-secret', 'JWT_SECRET=another-secret', `APP_COMMIT=${'d'.repeat(40)}`] } }]), encoding: 'utf8',
+    'DEPLOYMENT_RELEASE_ID=' + priorRelease, 'PERFORMANCE_PROMOTION_ATTESTATION_KEY_BASE64=private-secret', 'JWT_SECRET=another-secret', `APP_COMMIT=${'d'.repeat(40)}`] } }]), encoding: 'utf8',
 });
 assert.equal(captured.status, 0, captured.stderr);
-assert.deepEqual(JSON.parse(captured.stdout), environment);
+assert.deepEqual(JSON.parse(captured.stdout), { ...environment, DEPLOYMENT_RELEASE_ID: priorRelease });
 assert.ok(!captured.stdout.includes('secret'));
 process.env.APP_COMMIT = 'd'.repeat(40);
 const directory = mkdtempSync(path.join(os.tmpdir(), 'sabalan-runtime-rollback-'));
 try {
   const session = path.join(directory, 'session.json');
-  writeFileSync(session, JSON.stringify({ rollbackPerformanceEnvironment: environment }));
+  writeFileSync(session, JSON.stringify({ rollbackPerformanceEnvironment: JSON.parse(captured.stdout) }));
   const restored = spawnSync(process.execPath, ['scripts/performance-deployment-environment.mjs', 'restore', session], { encoding: 'utf8' });
   assert.equal(restored.status, 0, restored.stderr);
-  const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/sh';
-  const result = spawnSync(bash, ['-c', `${restored.stdout}\nprintf '%s' "$PERFORMANCE_RELEASE_COMMIT:$PERFORMANCE_RELEASE_BACKEND_IMAGE:$APP_COMMIT"`], { encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, `${environment.PERFORMANCE_RELEASE_COMMIT}:${environment.PERFORMANCE_RELEASE_BACKEND_IMAGE}:${environment.PERFORMANCE_RELEASE_COMMIT}`);
+  assert.ok(restored.stdout.includes("export APP_COMMIT='" + environment.PERFORMANCE_RELEASE_COMMIT + "'\n"));
+  assert.ok(restored.stdout.includes("export DEPLOYMENT_RUNTIME_RELEASE_ID='" + priorRelease + "'\n"));
+  assert.ok(!restored.stdout.includes('export DEPLOYMENT_RELEASE_ID='));
   writeFileSync(session, JSON.stringify({ rollbackPerformanceEnvironment: { PERFORMANCE_RELEASE_COMMIT: 'invalid' } }));
   const rejected = spawnSync(process.execPath, ['scripts/performance-deployment-environment.mjs', 'restore', session], { encoding: 'utf8' });
   assert.notEqual(rejected.status, 0);
   assert.equal(rejected.stdout, '');
 } finally { rmSync(directory, { recursive: true, force: true }); }
 const deploy = readFileSync('deploy/scripts/deploy.sh', 'utf8');
-assert.ok(deploy.indexOf('DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT=') < deploy.indexOf('\ncontrol prepare\n'));
+assert.ok(deploy.indexOf('DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT=') < deploy.indexOf(' control prepare\n'));
 assert.match(deploy, /phase RELEASE_STARTED\s+refresh_performance_database_identity\s+remaining=/);
 console.log('performance deployment environment tests passed');

@@ -13,7 +13,7 @@ import { technicalRecoveryLease, technicalRecoveryJson as json, technicalDraftCo
 import { encodeTechnicalSavedSnapshot, decodeTechnicalSavedSnapshot, decodeTechnicalSaveOutcome, type TechnicalSavedSnapshot } from './technicalSavedRecords';
 
 import { resolvePartnerTechnicalServices } from './technicalServices';
-import { lockPartnerOperationsControl, lockPartnerOperationsControlForRead } from '../authorization/technicalRollout';
+import { lockPartnerOperationsControlForRead } from '../authorization/technicalRollout';
 
 const SAVE_OPERATION = 'PARTNER_TECHNICAL_SAVE_V1';
 
@@ -30,9 +30,8 @@ export function createPrismaPartnerTechnicalSaveService(input: {
   database: PrismaClient; actorId: string; authorize: PartnerTechnicalSaveDependencies['authorize'];
   resolveEvidence: PartnerTechnicalSaveDependencies['resolveEvidence'];
 }): PartnerTechnicalSavePort {
-  return createPartnerTechnicalSaveService({ ...input, transaction: (work, operation) => input.database.$transaction(async tx => {
-    if (operation === 'READ') await lockPartnerOperationsControlForRead(tx);
-    else await lockPartnerOperationsControl(tx);
+  return createPartnerTechnicalSaveService({ ...input, transaction: work => input.database.$transaction(async tx => {
+    await lockPartnerOperationsControlForRead(tx);
     return work(tx);
   }, { timeout: 20_000 }) });
 }
@@ -64,15 +63,17 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
       return underLease(command, 'SAVE', async (tx, session, recovery, now) => {
         const history = recovery?.validatedSnapshots ?? [];
         if (!Array.isArray(history)) return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
-        const snapshots: TechnicalSavedSnapshot[] = [];
+        const snapshots = new Map<number, TechnicalSavedSnapshot>();
+        let previous: TechnicalSavedSnapshot | null = null;
         for (const record of history) {
           const snapshot = await decodeTechnicalSavedSnapshot(record);
           if (!snapshot || snapshot.sessionId !== session.id || snapshot.view.recoveryId !== session.draftId ||
               snapshot.view.recoveryRevision > (recovery?.recoveryRevision ?? 0) ||
-              snapshot.view.recoveryRevision <= (snapshots.at(-1)?.view.recoveryRevision ?? 0)) {
+              snapshot.view.recoveryRevision <= (previous?.view.recoveryRevision ?? 0)) {
             return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
           }
-          snapshots.push(snapshot);
+          snapshots.set(snapshot.view.recoveryRevision, snapshot);
+          previous = snapshot;
         }
         const identity = { actorId: dependencies.actorId, operation: SAVE_OPERATION,
           targetScope: session.draftId, key: command.idempotencyKey };
@@ -80,7 +81,7 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
         if (priorOutcome) {
           if (priorOutcome.payloadHash !== payloadHash) return { ok: false, error: partnerError('IDEMPOTENCY_CONFLICT') };
           const outcome = decodeTechnicalSaveOutcome(priorOutcome.outcome);
-          const snapshot = snapshots.find(item => item.view.recoveryRevision === outcome?.recoveryRevision);
+          const snapshot = outcome && snapshots.get(outcome.recoveryRevision);
           if (outcome?.sessionId !== session.id || !snapshot) {
             return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
           }
@@ -100,7 +101,6 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
         }
         if (highestRevision === Number.MAX_SAFE_INTEGER) return { ok: false, error: partnerError('ROW_STALE') };
         const savedRevision = highestRevision + 1;
-        const previous = snapshots.at(-1) ?? null;
         const evidence = await dependencies.resolveEvidence(tx, { actorId: dependencies.actorId, recoveryId: session.draftId,
           draft: command.draft, previous });
         if (!evidence.ok) return evidence;
@@ -109,25 +109,32 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
         const compiled = compileOrReuseTechnicalSavedGraph(command.draft, evidence.value.context, previous);
         if (!compiled.ok) return compiled;
         const graph = compiled.value.graph;
-        if (services.value.some(service => graph.rows.some(row => row.productRowId === service.serviceRowId))) return { ok: false, error: partnerError('INVALID_PAYLOAD') };
+        const graphRows = new Map<string, typeof graph.rows[number]>(graph.rows.map(row => [row.productRowId, row]));
+        if (services.value.some(service => graphRows.has(service.serviceRowId))) return { ok: false, error: partnerError('INVALID_PAYLOAD') };
         const graphHash = await canonicalHash({ purpose: 'PARTNER_CASE_GRAPH', schemaVersion: 1, graph });
         const identities = evidence.value.identities;
-        if (identities.length < graph.rows.length || new Set(identities.map(item => item.productRowId)).size !== identities.length ||
-            graph.rows.some(row => !identities.some(item => item.productRowId === row.productRowId))) {
+        const identityByRow = new Map(identities.map(item => [item.productRowId, item.identity]));
+        if (identities.length < graph.rows.length || identityByRow.size !== identities.length ||
+            graph.rows.some(row => !identityByRow.has(row.productRowId))) {
           return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
         }
-        const rows: PartnerTechnicalSavedView['rows'] = [];
-        for (const row of graph.rows) {
-          for (const saved of snapshots) {
-            const original = saved.graph.rows.find(item => item.productRowId === row.productRowId);
-            if (original && (!previous?.graph.rows.some(item => item.productRowId === row.productRowId) ||
+        const previousRowIds = new Set(previous?.graph.rows.map(row => row.productRowId));
+        for (const saved of snapshots.values()) {
+          for (const original of saved.graph.rows) {
+            const row = graphRows.get(original.productRowId);
+            if (row && (!previousRowIds.has(row.productRowId) ||
                 original.productType !== row.productType || original.catalogProductId !== row.catalogProductId ||
                 original.parentProductRowId !== row.parentProductRowId || original.sourceProductRowId !== row.sourceProductRowId ||
                 original.stairPart?.part !== row.stairPart?.part || original.stairPart?.stairSystemId !== row.stairPart?.stairSystemId)) {
               return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
             }
           }
-          const inquiry = InquiryIdentitySchema.safeParse(identities.find(item => item.productRowId === row.productRowId)?.identity);
+        }
+        const measures = new Map(compiled.value.measures.map(item => [item.productRowId, item]));
+        const previousIdentities = new Map(previous?.identities.map(item => [item.productRowId, item.identity]));
+        const rows: PartnerTechnicalSavedView['rows'] = [];
+        for (const row of graph.rows) {
+          const inquiry = InquiryIdentitySchema.safeParse(identityByRow.get(row.productRowId));
           const mainStoneRate = inquiry.success && inquiry.data.configuration.some(item => item.key === 'pricingSubjectHash') &&
             inquiry.data.calculationPolicyVersion === 'partner-main-stone-rate-v2' &&
             inquiry.data.roundingPolicyVersion === 'partner-main-stone-rate-v2';
@@ -137,12 +144,12 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
                  inquiry.data.roundingPolicyVersion !== graph.calculationPolicy.rounding))) return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
           // Canonical compiler owns the quantity; the evidence producer cannot
           // replace it with a quantity inferred from a price or catalog match.
-          const measure = compiled.value.measures.find(item => item.productRowId === row.productRowId);
+          const measure = measures.get(row.productRowId);
           if (!measure || (!mainStoneRate && measure.unit !== inquiry.data.unit)) {
             return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
           }
-          const old = previous?.identities.find(item => item.productRowId === row.productRowId);
-          const configurationChange = !old ? 'NEW' : await canonicalHash(json(old.identity)) === await canonicalHash(json(inquiry.data)) ? 'UNCHANGED' : 'CHANGED';
+          const old = previousIdentities.get(row.productRowId);
+          const configurationChange = !old ? 'NEW' : await canonicalHash(json(old)) === await canonicalHash(json(inquiry.data)) ? 'UNCHANGED' : 'CHANGED';
           rows.push({ configurationRef: { recoveryId: session.draftId, recoveryRevision: savedRevision, productRowId: row.productRowId },
             quantity: measure.quantity, unit: measure.unit, configurationChange });
         }
@@ -150,7 +157,7 @@ export function createPartnerTechnicalSaveService(dependencies: PartnerTechnical
         const paidChildren = new Set((command.draft.dependents ?? []).flatMap(row => row.kind === 'remainder' ? [row.productRowId] : []));
         const pricingSubjects = identities.filter(identity => !paidChildren.has(identity.productRowId)).map(identity => ({ configurationRef: { recoveryId: session.draftId,
           recoveryRevision: savedRevision, productRowId: identity.productRowId },
-          role: graph.rows.some(row => row.productRowId === identity.productRowId) ? 'PRIMARY' as const : 'ADDITIONAL_MATERIAL' as const }));
+          role: graphRows.has(identity.productRowId) ? 'PRIMARY' as const : 'ADDITIONAL_MATERIAL' as const }));
         const view = PartnerTechnicalSavedViewSchema.safeParse({ schemaVersion: 1, recoveryId: session.draftId,
           recoveryRevision: savedRevision, inputRevision: command.draft.inputRevision, graphHash,
           updatedAt: new Date(updatedAt).toISOString(), rows, pricingSubjects,

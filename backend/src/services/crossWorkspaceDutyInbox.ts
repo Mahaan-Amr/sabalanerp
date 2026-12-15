@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { mayManageSellerDispatch, sellerDispatchAction } from './sellerDispatchWork';
 import {
   CROSS_WORKSPACE_DUTY_DEFINITIONS,
   canClaimCrossWorkspaceDuty,
@@ -305,7 +306,9 @@ const resolveLoadedDutyAccess = async (
     duty,
     actorUserId,
     requestedWorkspaceCode,
-    isDestinationManager: knownManager ?? await isManager(database, actorUserId, requestedWorkspaceCode, now),
+    isDestinationManager: duty.sourceActionCode === sellerDispatchAction
+      ? await mayManageSellerDispatch(database, actorUserId)
+      : knownManager ?? await isManager(database, actorUserId, requestedWorkspaceCode, now),
     envelopeIsCurrent: envelopeIsCurrent(duty),
     // Source-version currency gates mutable work. A completed duty is immutable
     // history and remains readable after its successful transition advances the source.
@@ -361,15 +364,16 @@ const sharedDecisionActionCodes = Object.values(CROSS_WORKSPACE_DUTY_DEFINITIONS
   .filter(definition => definition.accountabilityModel === 'SHARED_DECISION')
   .map(definition => definition.sourceActionCode);
 
-const activeCandidateWhere = (actorUserId: string, manager: boolean, view?: DutyView): Prisma.CrossWorkspaceDutyWhereInput => {
+const activeCandidateWhere = (actorUserId: string, manager: boolean, managesSellerDispatch: boolean, view?: DutyView): Prisma.CrossWorkspaceDutyWhereInput => {
   const shared = { sourceActionCode: { in: sharedDecisionActionCodes } };
   const individual = { sourceActionCode: { notIn: sharedDecisionActionCodes } };
   const assigned = { currentAssigneeUserId: actorUserId };
   const unassigned = { currentAssigneeUserId: null };
-  if (view === 'assigned') return { OR: [assigned, shared] };
+  const sellerDispatch = managesSellerDispatch ? [{ sourceActionCode: sellerDispatchAction }] : [];
+  if (view === 'assigned') return { OR: [assigned, shared, ...sellerDispatch] };
   if (view === 'available') return { ...unassigned, ...individual };
   if (view === 'triage') return individual;
-  return manager ? {} : { OR: [assigned, unassigned, shared] };
+  return manager ? {} : { OR: [assigned, unassigned, shared, ...sellerDispatch] };
 };
 
 const closedStatuses = ['COMPLETED', 'WAIVED', 'CANCELLED'] as const;
@@ -393,6 +397,7 @@ const readInbox = async (database: Database, input: DutyReadInput) => {
   const now = input.now ?? new Date();
   const workspaceCode = crossWorkspaceDutyDestinationCode(input.workspaceCode);
   const manager = await isManager(database, input.actorUserId, workspaceCode, now);
+  const managesSellerDispatch = workspaceCode === 'SALES' && await mayManageSellerDispatch(database, input.actorUserId);
   const loadSource = createCrossWorkspaceDutySourceProjectionReader();
   const correction = createSalesCorrectionInboxReader(database, input.actorUserId, now);
   const readSource: typeof loadSource = (db, source) => {
@@ -420,7 +425,7 @@ const readInbox = async (database: Database, input: DutyReadInput) => {
       ...(options.updatedAfter || options.updatedThrough ? {
         updatedAt: { gt: options.updatedAfter, lte: options.updatedThrough },
       } : {}),
-      ...(!history ? activeCandidateWhere(input.actorUserId, manager, options.view) : {}),
+      ...(!history ? activeCandidateWhere(input.actorUserId, manager, managesSellerDispatch, options.view) : {}),
     };
     // Only the requesting actor's former assignments can affect the redacted history fallback.
     const relations = {
@@ -449,7 +454,9 @@ const readInbox = async (database: Database, input: DutyReadInput) => {
           database, duty, input.actorUserId, workspaceCode, now, manager, options.summaryOnly, readSource, options.view,
           duty.sourceType === 'SALES_CONTRACT_CORRECTION' ? correction : undefined,
         );
-        if (options.view && options.view !== 'history' && !matchesActiveView(authorized.access, options.view)) return null;
+        const managedSellerDispatch = options.view === 'assigned' && managesSellerDispatch &&
+          duty.sourceActionCode === sellerDispatchAction && authorized.access === 'MANAGER_TRIAGE';
+        if (options.view && options.view !== 'history' && !managedSellerDispatch && !matchesActiveView(authorized.access, options.view)) return null;
         return { duty, access: authorized.access, authorized };
       } catch {
         if (!history || definitionFor(duty.sourceActionCode)?.accountabilityModel === 'SHARED_DECISION') return null;

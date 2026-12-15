@@ -12,7 +12,7 @@ import {
   FaUserPlus,
   FaUsers,
 } from 'react-icons/fa';
-import { ErpNeumorphicActionGrid, ErpCard, ErpMetricGrid, ErpBadge, ErpEmptyState, ErpFieldView, ErpLoading, ErpPage, ErpSection, type ErpMetric } from '@/components/erp';
+import { ErpShortcutGroup, ErpCard, ErpMetricGrid, ErpBadge, ErpEmptyState, ErpFieldView, ErpLoading, ErpWorkspaceLanding, ErpWorkspaceLandingHeader, ErpSection, type ErpMetric } from '@/components/erp';
 import { crmAPI } from '@/lib/api';
 import { crmPersonName, crmUserName, formatToman, isActionOverdue, potentialProjectStatusTone } from '@/lib/crmPipeline';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -95,11 +95,10 @@ export default function CrmWorkspacePage() {
   );
 
   return (
-    <ErpPage
-      eyebrow="ارتباط با مشتری"
-      title="مدیریت ارتباط و پیگیری مشتری"
-      actions={[{ label: 'مشتری جدید', href: '/dashboard/crm/customers/create', icon: FaUserPlus, tone: 'primary', variant: 'solid' }]}
-    >
+    <ErpWorkspaceLanding fill>
+      <ErpWorkspaceLandingHeader title="مدیریت ارتباط و پیگیری مشتری"
+        primaryAction={{ label: 'مشتری جدید', href: '/dashboard/crm/customers/create', icon: FaUserPlus, tone: 'primary' }} />
+      <div className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-24 sm:px-6 lg:pb-6">
       <div>
         <ErpSection title={data.permissions.canManage ? 'صف پیگیری تیم' : 'صف پیگیری من'}>
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -123,14 +122,13 @@ export default function CrmWorkspacePage() {
 
 
       <div>
-        <ErpNeumorphicActionGrid
+        <ErpShortcutGroup
           title="دسترسی سریع"
-          showTitle={false}
           items={[
-            { id: 'new-project', title: 'ثبت پروژه احتمالی', href: '/dashboard/crm/potential-projects/create', icon: FaProjectDiagram },
-            { id: 'new-follow-up', title: 'ثبت گزارش پیگیری', href: '/dashboard/crm/follow-ups/create', icon: FaTasks },
-            { id: 'projects', title: 'فهرست پروژه‌ها', href: '/dashboard/crm/potential-projects', icon: FaChartLine },
-            { id: 'customers', title: 'مشتریان', href: '/dashboard/crm/customers', icon: FaUsers },
+            { label: 'ثبت پروژه احتمالی', href: '/dashboard/crm/potential-projects/create', icon: FaProjectDiagram },
+            { label: 'ثبت گزارش پیگیری', href: '/dashboard/crm/follow-ups/create', icon: FaTasks },
+            { label: 'فهرست پروژه‌ها', href: '/dashboard/crm/potential-projects', icon: FaChartLine },
+            { label: 'مشتریان', href: '/dashboard/crm/customers', icon: FaUsers },
           ]}
         />
       </div>
@@ -178,6 +176,7 @@ export default function CrmWorkspacePage() {
               </div>
             </ErpSection>
       </div>
-    </ErpPage>
+      </div>
+    </ErpWorkspaceLanding>
   );
 }

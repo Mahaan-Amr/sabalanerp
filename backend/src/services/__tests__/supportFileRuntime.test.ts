@@ -4,8 +4,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import express from 'express';
-import { configurePrivateVersionedSupportFiles, createSupportDurableUpload, prepareSupportTicketStorage } from '../supportFileRuntime';
+import { configurePrivateVersionedSupportFiles, createSupportDurableUpload, prepareSupportTicketStorage, verifySupportStoredArtifact } from '../supportFileRuntime';
 import { runtimeHttpRequests, bindRuntimeHttpWriteAdmission } from '../httpRequestLifecycle';
 
 test('original rejected Support uploads are removed but uncertain SQL references are retained', async () => {
@@ -44,5 +45,25 @@ test('original rejected Support uploads are removed but uncertain SQL references
     await runtimeHttpRequests.waitForDrain(2000);
     if (old === undefined) delete process.env.SUPPORT_TICKET_STORAGE_DIR; else process.env.SUPPORT_TICKET_STORAGE_DIR = old;
     await fs.rm(root, { recursive: true });
+  }
+});
+
+test('ticket attachment verification rejects a same-size file replacement before commit', async () => {
+  const old = process.env.SUPPORT_TICKET_STORAGE_DIR;
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sabalan-support-verify-'));
+  process.env.SUPPORT_TICKET_STORAGE_DIR = root;
+  try {
+    const original = Buffer.from('staged');
+    const file = path.join(root, 'fixture.txt');
+    await fs.writeFile(file, original);
+    const recheck = await verifySupportStoredArtifact('fixture.txt', createHash('sha256').update(original).digest('hex'), original.length);
+    await recheck();
+    await fs.writeFile(path.join(root, 'replacement.txt'), 'forged');
+    await fs.rename(path.join(root, 'replacement.txt'), file);
+    await assert.rejects(recheck, /SUPPORT_STAGED_ARTIFACT_UNPROVEN/);
+  } finally {
+    if (old === undefined) delete process.env.SUPPORT_TICKET_STORAGE_DIR;
+    else process.env.SUPPORT_TICKET_STORAGE_DIR = old;
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

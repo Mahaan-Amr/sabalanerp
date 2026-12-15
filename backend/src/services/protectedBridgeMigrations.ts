@@ -4,6 +4,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { configuredProtectedDatabaseRoleRecovery } from './protectedDatabaseRoleRecovery';
 import { assertRuntimeControlOwnership } from './runtimeControlOwnership';
+import {
+  type CatalogDatabaseIdentity, type CatalogProjection, type ProtectedCatalogSource,
+  LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT, catalogHash,
+  isCatalogDatabaseIdentity, legacyRestoredCatalogHash, logicalCatalogHash, physicalColumnMap,
+  readProtectedCatalogRestore, sameCatalogDatabase,
+} from './protectedCatalogPortability';
 
 const known = {
   '20261014120000_hr_vehicle_assignment_plans': {
@@ -32,11 +38,50 @@ const stoneDraftName = '20261123111000_stone_return_allocation_drafts';
 const sepidarInvoiceName = '20261123130000_sepidar_dispatch_invoices';
 const excessShipmentName = '20261123130000_stone_excess_shipment_return';
 const stoneFinalizationName = '20261123140000_stone_return_finalizations';
-const accountingNeutralName = '20261125110000_accounting_neutral_normal_side';
+const neutralNormalSideName = '20261125110000_accounting_neutral_normal_side';
+const projectReturnGuardAdmissionName = '20261125110000_project_return_guard_admission';
 const sepidarOpeningAdmissionName = '20261125112000_sepidar_customer_opening_admission';
+const projectReturnGuardReleaseName = '20261125140000_project_return_guard_release';
+const sepidarChequeAnchorsName = '20261125142000_sepidar_opening_cheque_anchors';
+const projectReturnVersionImmutabilityName = '20261125180000_project_return_version_immutability';
 const sepidarChequeRuntimeName = '20261127121000_sepidar_cheque_anchor_runtime_permissions';
 const sepidarChequeBatchName = '20261127120000_sepidar_cheque_batch_admission';
-const sepidarChequeAnchorsName = '20261125142000_sepidar_opening_cheque_anchors';
+const projectReturnInvoicePdfName = '20261129090000_project_return_invoice_pdf';
+const dashboardInvoiceLineBatchName = '20261129120000_accounting_dashboard_invoice_line_insert_batch';
+const dashboardContractChildBatchName = '20261129121000_accounting_dashboard_contract_child_insert_batch';
+const dashboardContractChildUpdateDeleteName = '20261129122000_accounting_dashboard_contract_child_update_delete_batch';
+const partnerServicePairIdentityName = '20261129122000_partner_service_pair_identity_join';
+const performanceRetentionScheduleName = '20261129123000_performance_retention_assessment_schedule';
+const queueHiringInvitationSmsName = '20261129123000_queue_hiring_invitation_sms';
+const invoiceBuyerConfirmationName = '20261128143000_sales_invoice_buyer_confirmation';
+const dispatchContinuityName = '20261129100000_accounting_dispatch_continuity';
+const partnerCustomerDispatchInvoiceName = '20261129101000_partner_customer_dispatch_invoice';
+const dispatchCommercialPricingName = '20261129102000_dispatch_commercial_pricing';
+const sellerDispatchDeadlineName = '20261129103000_seller_dispatch_duty_deadline';
+const partnerLoadingWizardName = '20261129104000_partner_loading_wizard';
+const partnerSellerDispatchGuardName = '20261129105000_partner_seller_dispatch_duty_guard';
+const sellerCommitmentRevisionsName = '20261201090000_seller_commitment_revisions';
+const sellerCommitmentBulkRequestsName = '20261201100000_seller_commitment_bulk_requests';
+const sellerCommitmentPermissionsName = '20261201101000_seller_commitment_runtime_permissions';
+const customerChequeAdmissionName = '20261206100000_customer_cheque_runtime_admission';
+const configurableSellerGoalsName = '20261207120000_configurable_seller_goals';
+const managerPastExitName = '20261209110000_manager_recorded_past_exit';
+const salesTeamGoalsName = '20261210130000_sales_team_goals';
+const deliveryReceiptsName = '20261213100000_dispatch_delivery_receipts';
+const deliveryCodesName = '20261213101000_dispatch_delivery_codes';
+const deliveryCodeRecoveryName = '20261213102000_dispatch_delivery_code_recovery';
+const deliveryFenceName = '20261213103000_dispatch_delivery_admission_fence';
+const deliveryActivationName = '20261213104000_dispatch_delivery_receipt_activation';
+const crmProspectiveContactsName = '20261213105000_crm_prospective_contacts';
+const crmFollowUpMediaName = '20261213106000_crm_follow_up_media';
+const crmFollowUpReviewsName = '20261213107000_crm_follow_up_reviews';
+const crmFirstSaleName = '20261213108000_crm_first_sale_profile';
+const deliveryAndTeamRuntimeName = '20261213109000_dispatch_and_team_goal_runtime_permissions';
+const performanceErpReleaseIdentityName = '20261214090000_performance_erp_release_identity';
+const historicalBuyerConfirmationName = '20261214120000_historical_buyer_confirmation';
+const historicalBuyerConfirmationRuntimeName = '20261214121000_historical_buyer_confirmation_runtime_read';
+const historicalBuyerConfirmationTable = 'historical_movement_buyer_confirmations';
+const sellerCommitmentTables = ['seller_commitment_revisions', 'seller_commitment_bulk_requests'];
 const sepidarAdmissionTables = ['sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions'];
 const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission', 'sepidar_customer_opening_lock',
   'sepidar_customer_opening_register_manifest', 'sepidar_customer_opening_runtime_admitted',
@@ -44,20 +89,74 @@ const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission',
 const sepidarChequeBatchTables = ['sepidar_cheque_batch_admissions'];
 const sepidarChequeBatchFunctions = ['sepidar_cheque_batch_register', 'sepidar_opening_cheques_runtime_admitted'];
 const nextReleaseCatalog = {
+  // The native catalog receipt binds both identity columns and the topology constraint.
+  [performanceErpReleaseIdentityName]: { tables: ['performance_promotion_evidence'], functions: [] },
+  [historicalBuyerConfirmationName]: { tables: ['dispatch_delivery_receipts', historicalBuyerConfirmationTable], functions: [] },
+  [historicalBuyerConfirmationRuntimeName]: { tables: [historicalBuyerConfirmationTable], functions: [] },
+  [crmProspectiveContactsName]: {
+    tables: ['crm_customers', 'sales_contracts'], functions: ['require_completed_prospective_contract_customer'],
+  },
+  [deliveryFenceName]: {
+    tables: ['dispatch_delivery_admission_fences', 'dispatch_delivery_receipts'], functions: ['mark_dispatch_delivery_admission_block'],
+  },
+  [configurableSellerGoalsName]: {
+    tables: ['seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions'],
+    functions: [],
+  },
+  [customerChequeAdmissionName]: { tables: ['deployment_operations'], functions: ['customer_cheque_scope_runtime_admitted',
+    'customer_cheque_receipt_runtime_admitted', 'customer_cheque_lifecycle_runtime_admitted'] },
+  [projectReturnInvoicePdfName]: { tables: ['project_return_invoice_pdfs'], functions: [] },
+  [dashboardInvoiceLineBatchName]: {
+    tables: ['accounting_invoice_candidate_items', 'accounting_dashboard_change_versions'],
+    functions: ['mark_accounting_dashboard_invoice_item_batch'],
+  },
+  [dashboardContractChildBatchName]: {
+    tables: ['contract_items', 'payments', 'payment_installments', 'accounting_dashboard_change_versions'],
+    functions: ['mark_accounting_dashboard_contract_child_inserts', 'mark_accounting_dashboard_installment_inserts'],
+  },
+  [dashboardContractChildUpdateDeleteName]: {
+    tables: ['contract_items', 'payments', 'payment_installments', 'accounting_dashboard_change_versions'],
+    functions: ['accounting_dashboard_contract_child_owner', 'mark_accounting_dashboard_contract_child_updates',
+      'mark_accounting_dashboard_contract_child_deletes'],
+  },
+  [partnerServicePairIdentityName]: { tables: [], functions: ['partner_check_pair'] },
+  [performanceRetentionScheduleName]: { tables: ['performance_retention_assessment_schedule'], functions: [] },
+  [queueHiringInvitationSmsName]: { tables: ['hr_candidate_sms_attempts'], functions: [] },
+  [invoiceBuyerConfirmationName]: { tables: ['sales_invoice_buyer_confirmations'], functions: [] },
+  [dispatchContinuityName]: {
+    tables: ['accounting_dispatch_continuity', 'dispatch_confirmation_sessions', 'sales_contracts'],
+    functions: ['suspend_new_financial_registration_deadline'],
+  },
+  [partnerCustomerDispatchInvoiceName]: {
+    tables: ['partner_dispatch_invoice_sequences', 'partner_customer_dispatch_invoices'], functions: [],
+  },
+  [dispatchCommercialPricingName]: {
+    tables: ['dispatch_commercial_pricing', 'dispatch_financial_followup_sources'], functions: [],
+  },
+  [sellerDispatchDeadlineName]: { tables: ['hr_duties'], functions: [] },
+  [partnerLoadingWizardName]: { tables: ['logistics_loadings'], functions: [] },
+  [partnerSellerDispatchGuardName]: { tables: [], functions: ['partner_reject_incompatible_persona'] },
+  [sellerCommitmentPermissionsName]: { tables: sellerCommitmentTables, functions: [] },
   [sepidarChequeRuntimeName]: { tables: ['accounting_sepidar_opening_cheques'], functions: [] },
   [sepidarChequeBatchName]: { tables: sepidarChequeBatchTables, functions: sepidarChequeBatchFunctions },
-  [stoneReceiptName]: { tables: ['stone_return_receipts'], functions: ['accounting_guard_supply_chain_append_only'] },
-  [stoneDraftName]: { tables: ['stone_return_allocation_drafts', 'stone_return_allocation_draft_rows'], functions: [] },
-  [sepidarInvoiceName]: { tables: ['sepidar_dispatch_invoices', 'logistics_loadings'], functions: [] },
-  [excessShipmentName]: { tables: ['shipment_quantity_evidence', 'shipment_quantity_projections'], functions: [] },
-  [stoneFinalizationName]: { tables: ['stone_return_finalizations'], functions: [] },
-  [accountingNeutralName]: { tables: [], functions: [] },
+  [neutralNormalSideName]: { tables: [], functions: [] },
+  [projectReturnGuardAdmissionName]: { tables: ['guard_driver_queue_turns'], functions: [] },
   [sepidarOpeningAdmissionName]: {
     tables: [...sepidarAdmissionTables, 'accounting_customer_opening_reviews'], functions: sepidarAdmissionFunctions,
   },
   [sepidarChequeAnchorsName]: {
     tables: ['accounting_sepidar_opening_cheques'], functions: ['sepidar_opening_cheques_runtime_admitted'],
   },
+  [projectReturnVersionImmutabilityName]: {
+    tables: ['project_return_cases', 'project_return_versions', 'project_return_version_projects',
+      'project_return_version_items', 'project_return_operations'],
+    functions: ['project_return_preserve_case_origin', 'accounting_reject_immutable_change'],
+  },
+  [stoneReceiptName]: { tables: ['stone_return_receipts'], functions: ['accounting_guard_supply_chain_append_only'] },
+  [stoneDraftName]: { tables: ['stone_return_allocation_drafts', 'stone_return_allocation_draft_rows'], functions: [] },
+  [sepidarInvoiceName]: { tables: ['sepidar_dispatch_invoices', 'logistics_loadings'], functions: [] },
+  [excessShipmentName]: { tables: ['shipment_quantity_evidence', 'shipment_quantity_projections'], functions: [] },
+  [stoneFinalizationName]: { tables: ['stone_return_finalizations'], functions: [] },
   '20261116120000_customer_allocation_intents': {
     tables: ['accounting_customer_allocation_intents'],
     functions: ['protect_allocation_intent_evidence'],
@@ -200,15 +299,71 @@ const currentRelease = {
   [sepidarInvoiceName]: ['25baa74bd56d1eb91ca61762f3bc1adb3b80c777227c11274cbfe48ad55770b7', 4],
   [excessShipmentName]: ['7ecdf5832b9fff8ebfbf75efc50d99e2c8f09bccb56a0d6d472d902318d8c7d1', 3],
   [stoneFinalizationName]: ['bbfc6766644d09496ba4c7d3863678bd3b25099f152add64e777ef9458467749', 5],
-  [accountingNeutralName]: ['34bceddc44844c0d9fafd04283443b8760eff45b04352c6cb541b2412f43017c', 1],
-  [sepidarOpeningAdmissionName]: ['70db589f5bf8892879c76ed95cb57e3f680dfd27a773b241f79faabf1b045834', 22],
+  [neutralNormalSideName]: ['34bceddc44844c0d9fafd04283443b8760eff45b04352c6cb541b2412f43017c', 1],
+  [projectReturnGuardAdmissionName]: ['171b85f08d2c108a4f92f26db55a9ab4a7e5c9f314ad3456845b0e9321a36368', 6],
+  [sepidarOpeningAdmissionName]: ['0a2af7b9a23bb3cc59317a217e7a0ac70c5f1fb31d6d5874637e06238090d02c', 22],
+  '20261125120000_project_return_receipts': ['a038e89a2de227dae5618127442b3021c0fb5086f598b9e788515830e42887c5', 21],
+  '20261125130000_project_return_item_intake': ['ecb28278ed9d81207c4431dae18c4d8e882664ab65cc13f1c334f65adad460f5', 2],
+  [projectReturnGuardReleaseName]: ['b866c9423f4bbad519039752934a1b99efc2e93a10c027e99757a1c16bd46fa9', 3],
   [sepidarChequeAnchorsName]: ['22df33edac5450c16418e9cb172ba2dda02a30cf6d80af99b98ee6f15431c0f5', 5],
-  [sepidarChequeBatchName]: ['ea8f9800bb8d102b2d0ad3e1fa0c00a14fb9b281ac8ed043ede85f5a7b8229db', 10],
+  '20261125150000_project_return_allocation_draft': ['b836609df21d5e56e8db516ea5a95aabc9a7cdccb91aa4c7d74b958935403fde', 3],
+  '20261125160000_project_return_operational_rework': ['fe2004b04ac269cd139c89f6ecb0f441fda7c61ab56b771976136be545234f84', 5],
+  '20261125170000_project_return_finalized_correction': ['18a57ef4b04b5f102cf3fce199a9f4e1551f958b8e57b5427219042d43f64285', 3],
+  [projectReturnVersionImmutabilityName]: ['7f4969f2669c87e127b0604b09a4a2cad0623335abfab9649283b35eface7176', 10],
+  '20261126090000_project_return_item_area': ['0d56e8b36ca807c5d07cc65ad10aded838c0a20aa47d0ab352e5624c62a9bc96', 1],
+  '20261126100000_project_return_sepidar_revisions': ['085560fc59159493457236ac7822a70880fc08ccf99ccb31dac3456003e8a8a3', 2],
+  [sepidarChequeBatchName]: ['a8749d73a0a48d272a7c47fb663c0b3580f59fc9ff1f9a895e9a335423972185', 10],
   [sepidarChequeRuntimeName]: ['4d7ded44bbb6319e9df0fa8bfae431ab8cb13f4f24ab961a1c9efac886b48e5c', 2],
+  [projectReturnInvoicePdfName]: ['b356bff6c02634336a037d6a5347ed6bf00567947ff55e77df5c0c17446089fa', 1],
+  [dashboardInvoiceLineBatchName]: ['36a546a005749b03713965e8db4ab813310a23cd4d3f6e2ab69e98fa0626a497', 2],
+  [dashboardContractChildBatchName]: ['eca95f5733e8ff5fb3a9dab53a85f7a6aeba8591949e43e71ad041dc6827af21', 3],
+  [dashboardContractChildUpdateDeleteName]: ['ef99bda07f903dee4abcfa82638954b282022fcdcf587891a794a2ae327b2c28', 7],
+  [partnerServicePairIdentityName]: ['463dfc050f817e7a8dafec117dbc44c916ced05c3ee84b56a2637db63caac052', 1],
+  [performanceRetentionScheduleName]: ['34f66a225dbfa203ec2494568fc31369e77a184bc25aa70d2c83930c32412244', 4],
+  [queueHiringInvitationSmsName]: ['6cfc22e5c557b30b4f2245dc4ff1f650c1c7d61bc57126e216a3895b156062d8', 2],
+  // These source timestamps predate the last deployment. Append them to preserve its receipts.
+  [invoiceBuyerConfirmationName]: ['f4d2d48da29dbb91b6e8af234ad119b71389f1a68d4d25f1d935cd3d7612da3a', 6],
+  [dispatchContinuityName]: ['32e93f1e41d10d4565c9bfec8658889e4917a9e7c80faff2dca9760ed0cfad16', 6],
+  [partnerCustomerDispatchInvoiceName]: ['54656aaaa656e003724581b2ced46e6bbf05968ef104db8cc76a9eda0ef9e823', 3],
+  [dispatchCommercialPricingName]: ['5682e91518b1a255ed441fd4daa0b287106f193e7a7b6707d6ceca4db399d192', 5],
+  [sellerDispatchDeadlineName]: ['6fa6bb56a7f3eff1abe5e6ef5c89c882e53f016b969a52b68b17c652d711bd54', 3],
+  [partnerLoadingWizardName]: ['793b236fcbdf3b46a0c5542b0971d632e715a91c48291ce76d2f615af8332b65', 1],
+  [partnerSellerDispatchGuardName]: ['88b94543e237711e76d8b66323bcc47743dd0b8ff2aa601bd1d366113fe4e0ff', 1],
+  [sellerCommitmentRevisionsName]: ['72b6e7fcc220317c6120bb86ca28fa6550cbb9d774ac1ee327f4a442ee9f0579', 2],
+  [sellerCommitmentBulkRequestsName]: ['3e2b23dab88ca718371f8800269d146db81f3454d37ea2f9be0fad10e45a8880', 1],
+  [sellerCommitmentPermissionsName]: ['ebbc8b30c057857da3612171fa526eb57d520a35eecbf9913aae7d4867f239d5', 2],
+  '20261201120000_project_return_product_details': ['2e3d869e4a8c844fd5bdc6b374d6730e5f099e029299a58d7b24101a5cdaf967', 3],
+  '20261202100000_project_return_invoice_total': ['bf18a8af0fdaae373c8c0b6eecfecffd9c1dba755d37b5cd58ab8d5962773009', 1],
+  '20261202113000_project_return_invoice_serial': ['41e726a857027ca34480708873554fc47e4e80a2375a0bc7fa674e6ca1432363', 4],
+  '20261202114000_project_return_invoice_serial_runtime_permission': ['6bb2e2adf8df730ec9a6d5c23da91b4df3f88efdc480c2911f2bbe2f6c122447', 1],
+  [customerChequeAdmissionName]: ['a18e34e5ac17025d5708d10e20a640d68ec605681126be4a196d23c88c196fb5', 9],
+  [configurableSellerGoalsName]: ['9c3b900514c7a7c13d216f030889f81da7c4a2a6968f2de67cea536a8b6175d4', 23],
+  [managerPastExitName]: ['62b47cd9de9706d08ba52bcd831f328b3ce669731adeb24939a40cfe4abf707a', 1],
+  [salesTeamGoalsName]: ['b28dcc2070f5a00d6fd48078f126715c058dd4cd1b9116f44db1143388354b91', 15],
+  [deliveryReceiptsName]: ['a9937398745029f9d7fac340be27e4ac264c96e58996b76bb89e42292d90a95b', 5],
+  [deliveryCodesName]: ['9b7d509d0f9620346832df6e756f9b92875bc424c50a372d9e023cb715365c97', 6],
+  [deliveryCodeRecoveryName]: ['712106baad31483b41a944c395912a3fdc55f4f4f149ae7d07a85e4e1ad88203', 2],
+  [deliveryFenceName]: ['262e6d2ee7e002e025d01777c088705c52f0a0d2353f5127a6b87752167f05b4', 3],
+  [deliveryActivationName]: ['38be4dddb1229004d68530271ab1530a8f5f493f72ef33487c4d54efb3748c77', 1],
+  [crmProspectiveContactsName]: ['f474a463ff47214fc6a0a5b98ee390989494bbe11873a5c83114476e156b31d4', 4],
+  [crmFollowUpMediaName]: ['23d7eae7ee6b2e87e962779e69888cf6e0f4f7d138e006179d98b221336ecd2f', 7],
+  [crmFollowUpReviewsName]: ['b22fb943372445ee12d6aa8aa48522d2fb44c5ba965fb01d18f5c9474adce0c3', 12],
+  [crmFirstSaleName]: ['85a44f5f4a43cc882cdec044429e7a9a6957ec85cba44f2b8849801b85459c6b', 4],
+  [deliveryAndTeamRuntimeName]: ['1d5b386a0c973386d04b59aeab0ea66cb4f965524a4d85977a14b82fd4823ac4', 1],
+  [performanceErpReleaseIdentityName]: ['ea1761bf05e1f96e8d7a3a9f74f9e7b54ffdaafda10b35b59da03e2a89fab56a', 1],
+  [historicalBuyerConfirmationName]: ['7000c420306d80b4fe8a4f180348659e0e0cd2e8c9475c6212f5897f78aea7f9', 2],
+  [historicalBuyerConfirmationRuntimeName]: ['314b7253d339126dc097d03672c198fb2a2e509d058bdc0dd0b0cd42a657f5b1', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 57, 58, 59]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105, 107]);
+const wrappedCurrentReleaseMigrations = new Set([
+  '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
+  protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,
+  projectReturnGuardReleaseName, projectReturnVersionImmutabilityName,
+  deliveryReceiptsName, deliveryCodesName, deliveryFenceName, crmProspectiveContactsName,
+  crmFollowUpReviewsName, crmFirstSaleName,
+]);
 const releaseSetSha256 = (files: CurrentFile[], index: number) => sha(files.slice(0,
   protectedReleaseEpochEnds.find(end => index < end)!).map(file => file.sha256).join('\n'));
 
@@ -247,8 +402,7 @@ export function compileProtectedCurrentRelease(files: ReadonlyArray<readonly [st
     if (!Buffer.isBuffer(bytes) || sha(bytes) !== sha256) failure('PROTECTED_CURRENT_RELEASE_SQL_IDENTITY_MISMATCH');
     const sql = bytes.toString('utf8');
     let statements = splitCurrentReleaseSql(sql);
-    if (name === '20261108000100_start_new_waybill_numbers_at_one'
-      || name === retireAttachmentScanStatusName || name === protectPartnerNumberReservationName || name === sepidarInvoiceName) {
+    if (wrappedCurrentReleaseMigrations.has(name)) {
       const opening = statements[0]?.replace(/^(?:--[^\r\n]*\r?\n\s*)+/, '');
       if (statements.length !== expectedCount + 2 || opening !== 'BEGIN;' || statements.at(-1) !== 'COMMIT;') {
         failure('PROTECTED_CURRENT_RELEASE_TRANSACTION_WRAPPER_UNPROVEN');
@@ -272,6 +426,18 @@ export function compileProtectedCurrentRelease(files: ReadonlyArray<readonly [st
     return { name, sha256, statements, tables, functions };
   });
 }
+
+export function planProtectedCurrentRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const pending = [...files.keys()].filter(name => !applied.has(name)).sort((a, b) => a.localeCompare(b));
+  if (pending.some(name => !protectedCurrentReleaseNames.includes(name))) failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
+  const release = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name => {
+    const bytes = files.get(name);
+    if (!bytes) failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
+    return [name, bytes] as const;
+  }));
+  return { pending, release };
+}
+
 function failure(code: string): never { throw Object.assign(new Error(code), { code }); }
 const sha = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
@@ -351,11 +517,11 @@ async function assertLease(tx: Prisma.TransactionClient, owner: Owner, shareLock
   }
 }
 
-async function catalog(tx: Prisma.TransactionClient, input: {
+export async function catalogProjection(tx: Prisma.TransactionClient, input: {
   tables: string[]; functions: string[]; pickupSource?: boolean; personalPickupSource?: boolean; partnerReadinessProjection?: boolean;
   appliedNames?: ReadonlySet<string>;
-}) {
-  const tables = await tx.$queryRaw<Array<{ name: string; details: unknown }>>(Prisma.sql`
+}, environment = process.env): Promise<CatalogProjection> {
+  const tables = await tx.$queryRaw<CatalogProjection['tables']>(Prisma.sql`
     SELECT c.relname AS name, jsonb_build_object('kind',c.relkind,'persistence',c.relpersistence,'owner',pg_get_userbyid(c.relowner),
       'rls',c.relrowsecurity,'forceRls',c.relforcerowsecurity,'replicaIdentity',c.relreplident,
       'columns',(SELECT jsonb_agg(jsonb_build_object('name',a.attname,'number',a.attnum,'type',format_type(a.atttypid,a.atttypmod),
@@ -393,15 +559,93 @@ async function catalog(tx: Prisma.TransactionClient, input: {
     ? { pickupSource: await pickupSourceProof(tx, input.personalPickupSource ? 'PERSONAL_PICKUP' : 'CUSTOMER_PICKUP') } : {};
   const partnerReadinessProjection = input.partnerReadinessProjection
     ? { partnerReadinessProjection: await partnerReadinessProjectionProof(tx) } : {};
-  const runtimeAcl = input.appliedNames ? await protectedCurrentReleaseRuntimeAclProof(tx, input.appliedNames) : undefined;
+  const runtimeAcl = input.appliedNames ? await protectedCurrentReleaseRuntimeAclProof(tx, input.appliedNames, environment) : undefined;
   const shipmentEvidence = input.appliedNames?.has(excessShipmentName)
     ? { shipmentEvidenceKinds: await shipmentEvidenceKinds(tx) } : {};
-  const sepidarOpening = await protectedSepidarOpeningProof(tx, input.appliedNames);
-  return sha(JSON.stringify(canonical({ tables, functions, ...pickupSource, ...partnerReadinessProjection, ...runtimeAcl, ...shipmentEvidence, ...sepidarOpening })));
+  const newEnums = {
+    ...(input.appliedNames?.has(deliveryReceiptsName) && {
+      deliveryReceiptStatus: await proveReleaseEnum(tx, 'DispatchDeliveryReceiptStatus', ['PENDING', 'CONFIRMED', 'RETURNED']),
+    }),
+    ...(input.appliedNames?.has(crmProspectiveContactsName) && {
+      crmRelationshipStage: await proveReleaseEnum(tx, 'CrmRelationshipStage',
+        ['IDENTIFIED', 'POTENTIAL', 'NEGOTIATING', 'READY_TO_BUY', 'ACTUAL_CUSTOMER']),
+    }),
+    ...(input.appliedNames?.has(neutralNormalSideName) && {
+      normalSide: await proveReleaseEnum(tx, 'AccountingNormalSide', ['DEBIT', 'CREDIT', 'NEUTRAL']),
+    }),
+    ...(input.appliedNames?.has(projectReturnGuardAdmissionName) && {
+      guardProjectReturnStatus: await proveReleaseEnum(tx, 'GuardProjectReturnStatus',
+        ['AWAITING_RECEIPT', 'CANCELLED_WITHOUT_DELIVERY', 'RECEIVED']),
+    }),
+    ...(input.appliedNames?.has('20261125160000_project_return_operational_rework') && {
+      projectReturnOperationStatus: await proveReleaseEnum(tx, 'ProjectReturnOperationStatus',
+        ['ACTIVE', 'REWORK_REQUESTED', 'RETURNED_TO_LOGISTICS', 'CANCELLED']),
+      projectReturnOperationKind: await proveReleaseEnum(tx, 'ProjectReturnOperationKind',
+        ['EDITED', 'CANCELLED', 'REWORK_REQUESTED', 'RETURNED_TO_LOGISTICS']),
+    }),
+  };
+  // Existing receipts bind the original catalog proof. Extend it only after the new migration.
+  const sepidarOpening = input.appliedNames?.has(sepidarChequeBatchName)
+    ? await protectedSepidarOpeningProof(tx, input.appliedNames)
+    : input.appliedNames?.has(sepidarOpeningAdmissionName)
+      ? { sepidarOpening: await proveClosedSepidarOpening(tx) } : {};
+  return { tables, functions, ...pickupSource, ...partnerReadinessProjection,
+    ...runtimeAcl, ...shipmentEvidence, ...newEnums, ...sepidarOpening };
+}
+
+async function catalog(tx: Prisma.TransactionClient, input: Parameters<typeof catalogProjection>[1]) {
+  return catalogHash(await catalogProjection(tx, input));
+}
+
+async function proveReleaseEnum(tx: Prisma.TransactionClient, name: string, expected: string[]) {
+  const rows = await tx.$queryRaw<Array<{ label: string }>>`
+    SELECT enumlabel::text AS label FROM pg_enum
+    WHERE enumtypid = to_regtype(format('public.%I', ${name}::text)) ORDER BY enumsortorder`;
+  const labels = rows.map(row => row.label);
+  if (JSON.stringify(labels) !== JSON.stringify(expected)) failure('PROTECTED_CURRENT_RELEASE_ENUM_DRIFT');
+  return labels;
+}
+
+async function proveClosedSepidarOpening(tx: Prisma.TransactionClient) {
+  const [proof] = await tx.$queryRaw<Array<{ closed: boolean; routines: bigint; grants: bigint }>>`
+    WITH controller AS (
+      SELECT r.oid FROM pg_roles r JOIN pg_authid a USING (oid)
+      WHERE r.rolname = 'sabalan_sepidar_opening_controller'
+        AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+          OR r.rolinherit OR r.rolreplication OR r.rolbypassrls)
+        AND a.rolpassword IS NULL AND r.rolconfig IS NULL
+        AND NOT EXISTS (SELECT FROM pg_auth_members WHERE roleid = r.oid OR member = r.oid)
+        AND NOT EXISTS (SELECT FROM pg_db_role_setting WHERE setrole = r.oid)
+        AND NOT EXISTS (SELECT FROM pg_shdepend
+          WHERE refclassid = 'pg_authid'::regclass AND refobjid = r.oid AND deptype = 'o')
+    ), expected(name, grantee) AS (VALUES
+      ('protect_sepidar_customer_opening_admission', NULL),
+      ('sepidar_customer_opening_lock', 'sabalan_sepidar_opening_controller'),
+      ('sepidar_customer_opening_register_manifest', 'sabalan_sepidar_opening_controller'),
+      ('sepidar_customer_opening_runtime_admitted', 'sabalan_application_runtime'),
+      ('verify_sepidar_customer_opening_review', NULL)
+    ), routines AS (
+      SELECT p.*, expected.grantee FROM pg_proc p JOIN expected ON name = p.proname
+      WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = current_user::regrole
+    ), grants AS (
+      SELECT r.grantee AS expected, a.*, pg_get_userbyid(a.grantee) AS recipient
+      FROM routines r CROSS JOIN LATERAL aclexplode(COALESCE(r.proacl, acldefault('f', r.proowner))) a
+      WHERE a.grantee <> r.proowner OR a.grantor <> r.proowner OR a.is_grantable
+    )
+    SELECT EXISTS (SELECT FROM controller)
+      AND NOT EXISTS (SELECT FROM public.sepidar_customer_opening_manifests)
+      AND NOT EXISTS (SELECT FROM public.sepidar_customer_opening_admissions)
+      AND NOT EXISTS (SELECT FROM grants WHERE grantee = 0 OR recipient IS DISTINCT FROM expected
+        OR privilege_type <> 'EXECUTE' OR grantor <> current_user::regrole OR is_grantable) AS closed,
+      (SELECT count(*) FROM routines) AS routines, (SELECT count(*) FROM grants) AS grants`;
+  if (!proof?.closed || proof.routines !== 5n || proof.grants !== 3n) {
+    failure('PROTECTED_CURRENT_RELEASE_SEPIDAR_OPENING_CLOSED_UNPROVEN');
+  }
+  return 'CLOSED';
 }
 
 export async function protectedSepidarOpeningProof(tx: Prisma.TransactionClient, applied?: ReadonlySet<string>) {
-  if (!applied?.has(accountingNeutralName)) return {};
+  if (!applied?.has(neutralNormalSideName)) return {};
   const enumRows = await tx.$queryRaw<Array<{ label: string }>>`
     SELECT enumlabel::text AS label FROM pg_catalog.pg_enum
     WHERE enumtypid = 'public."AccountingNormalSide"'::regtype ORDER BY enumsortorder
@@ -531,6 +775,132 @@ function currentCatalogScope(files: CurrentFile[], through: number) {
     partnerReadinessProjection: applied.some(file => file.name === partnerReadinessProjectionName) };
 }
 
+type ReceiptOwner = Pick<Owner, 'deploymentId' | 'releaseId'>;
+type CatalogReceipt = ReceiptOwner & { catalogSha256: string } & (
+  { format: typeof LEGACY_CATALOG_RECEIPT; catalogDatabase?: undefined } |
+  { format: typeof LOGICAL_CATALOG_RECEIPT; catalogDatabase: CatalogDatabaseIdentity }
+);
+type CatalogReceiptRow = { checksum: string; finished: boolean | Date | null; logs: string | null };
+type LatestCatalogReceipt = { migrationName: string; logs: string; receipt: CatalogReceipt; index: number; files: CurrentFile[] };
+
+function hasReceiptOwner(value: Partial<ReceiptOwner> | null | undefined): value is ReceiptOwner {
+  return typeof value?.deploymentId === 'string' && value.deploymentId.length > 0
+    && typeof value.releaseId === 'string' && value.releaseId.length > 0;
+}
+
+export function parseProtectedCurrentReleaseReceipt(row: CatalogReceiptRow | undefined, files: CurrentFile[], index: number) {
+  const file = files[index];
+  if (!file || !row?.finished || row.checksum !== file.sha256 || !row.logs) {
+    failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  }
+  const logs = row.logs;
+  let receipt: any;
+  try { receipt = JSON.parse(logs); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
+  if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format)
+    || receipt.sqlSha256 !== file.sha256 || receipt.order !== index || receipt.releaseSetSha256 !== releaseSetSha256(files, index)
+    || typeof receipt.catalogSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.catalogSha256)
+    || (receipt.format === LOGICAL_CATALOG_RECEIPT && !isCatalogDatabaseIdentity(receipt.catalogDatabase))
+    || (file.name === sepidarInvoiceName && (typeof receipt.sepidarSeedSha256 !== 'string'
+      || !/^[a-f0-9]{64}$/.test(receipt.sepidarSeedSha256)))
+    || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
+      || !/^\d+:\d+$/.test(receipt.pickupDispatchRows)))
+    || (file.name === personalPickupDispatchName && (typeof receipt.personalPickupDispatchRows !== 'string'
+      || !/^\d+:\d+$/.test(receipt.personalPickupDispatchRows)))
+    || !hasReceiptOwner(receipt)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  return { logs, receipt: receipt as CatalogReceipt & Partial<RetryProof> };
+}
+
+async function catalogDatabaseIdentity(tx: Prisma.TransactionClient) {
+  const rows = await tx.$queryRaw<CatalogDatabaseIdentity[]>`SELECT current_database() AS name,
+    (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
+    (SELECT system_identifier::text FROM pg_control_system()) AS "systemIdentifier"`;
+  if (rows.length !== 1) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+  return rows[0];
+}
+
+async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promise<LatestCatalogReceipt | undefined> {
+  const rows = await tx.$queryRaw<Array<CatalogReceiptRow & { migrationName: string }>>(Prisma.sql`
+    SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
+    FROM public._prisma_migrations WHERE rolled_back_at IS NULL
+      AND migration_name IN (${Prisma.join(protectedCurrentReleaseNames)})`);
+  if (!rows.length) return undefined;
+  const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name => [
+    name, fs.readFileSync(path.resolve(__dirname, '../../prisma/migrations', name, 'migration.sql')),
+  ]));
+  const index = rows.length - 1;
+  const readback = new Map(rows.map(row => [row.migrationName, row]));
+  if (readback.size !== rows.length || !files[index]) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  let latest: LatestCatalogReceipt | undefined;
+  for (const [position, file] of files.slice(0, rows.length).entries()) {
+    const parsed = parseProtectedCurrentReleaseReceipt(readback.get(file.name), files, position);
+    if (position === index) latest = { migrationName: file.name, ...parsed, index, files };
+  }
+  return latest;
+}
+
+async function verifyCatalogReceipt(tx: Prisma.TransactionClient, input: Parameters<typeof catalogProjection>[1],
+  receipt: CatalogReceipt, migrationName: string, logs: string) {
+  await tx.$queryRaw`SELECT set_config('search_path','public',true)`;
+  const projection = await catalogProjection(tx, input);
+  if (receipt.format === LOGICAL_CATALOG_RECEIPT) {
+    if (!isCatalogDatabaseIdentity(receipt.catalogDatabase) || logicalCatalogHash(projection) !== receipt.catalogSha256) {
+      failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+    }
+    if (sameCatalogDatabase(receipt.catalogDatabase, await catalogDatabaseIdentity(tx))) return null;
+  } else if (catalogHash(projection) === receipt.catalogSha256) {
+    return physicalColumnMap(projection);
+  }
+  const restored = readProtectedCatalogRestore(process.env.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination');
+  const source = restored?.source;
+  if (!restored || !source || source.migrationName !== migrationName || source.receiptSha256 !== catalogHash(logs)
+    || !sameCatalogDatabase(restored.database, await catalogDatabaseIdentity(tx))) {
+    failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+  }
+  if (receipt.format === LEGACY_CATALOG_RECEIPT
+    ? !source.physicalColumns || legacyRestoredCatalogHash(projection, source.physicalColumns) !== receipt.catalogSha256
+    : source.physicalColumns !== null || restored.database.systemIdentifier !== receipt.catalogDatabase?.systemIdentifier) {
+    failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+  }
+  const finalized = await tx.recoveryOperation.findUnique({
+    where: { id: restored.operationId }, select: { source: true, status: true, encryptedSha256: true },
+  });
+  if (finalized?.source !== 'RESTORED' || finalized.status !== 'COMPLETED'
+    || finalized.encryptedSha256 !== restored.checkpointSha256) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+  return source.physicalColumns;
+}
+
+export async function captureProtectedCatalogSource(database: PrismaClient, deploymentId: string): Promise<ProtectedCatalogSource | undefined> {
+  return database.$transaction(async tx => {
+    const latest = await reviewedLatestCatalogReceipt(tx);
+    if (!latest) return undefined;
+    const physicalColumns = await verifyCatalogReceipt(tx, currentCatalogScope(latest.files, latest.index),
+      latest.receipt, latest.migrationName, latest.logs);
+    return { format: 'sabalan-protected-catalog-source/v1', deploymentId, database: await catalogDatabaseIdentity(tx),
+      migrationName: latest.migrationName, receiptSha256: catalogHash(latest.logs), physicalColumns };
+  }, { maxWait: 1000, timeout: 30000 });
+}
+
+export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaClient, source: ProtectedCatalogSource,
+  environment: NodeJS.ProcessEnv, options: { independentDrill?: boolean } = {}): Promise<CatalogDatabaseIdentity> {
+  return database.$transaction(async tx => {
+    const latest = await reviewedLatestCatalogReceipt(tx);
+    if (!latest || latest.migrationName !== source.migrationName || catalogHash(latest.logs) !== source.receiptSha256) {
+      failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    }
+    await tx.$queryRaw`SELECT set_config('search_path','public',true)`;
+    const projection = await catalogProjection(tx, currentCatalogScope(latest.files, latest.index), environment);
+    const actual = latest.receipt.format === LEGACY_CATALOG_RECEIPT && source.physicalColumns
+      ? legacyRestoredCatalogHash(projection, source.physicalColumns)
+      : latest.receipt.format === LOGICAL_CATALOG_RECEIPT && source.physicalColumns === null
+        && latest.receipt.catalogDatabase?.systemIdentifier === source.database.systemIdentifier
+        ? logicalCatalogHash(projection) : failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    if (actual !== latest.receipt.catalogSha256) failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+    const identity = await catalogDatabaseIdentity(tx);
+    if (!options.independentDrill && identity.systemIdentifier !== source.database.systemIdentifier) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    return identity;
+  }, { maxWait: 1000, timeout: 30000 });
+}
+
 type CatalogGrant = { grantee: string; privilege: string; grantable: boolean; grantor: string };
 type RuntimeAclObject = {
   kind: 'table' | 'function'; name: string; owner: string; securityDefiner: boolean;
@@ -610,13 +980,20 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
     routineDefiners.protect_runtime_reference_row = false;
   }
 
-  // The stone migrations grant these privileges even when the verified role is dormant.
-  const stoneTables = [
+  // These migrations grant privileges even when the verified role is dormant.
+  const appendOnlyTables = [
     ...(appliedNames.has(stoneReceiptName) ? ['stone_return_receipts'] : []),
     ...(appliedNames.has(stoneDraftName) ? ['stone_return_allocation_drafts', 'stone_return_allocation_draft_rows'] : []),
     ...(appliedNames.has(stoneFinalizationName) ? ['stone_return_finalizations'] : []),
+    ...(appliedNames.has(sellerCommitmentPermissionsName) ? sellerCommitmentTables : []),
   ];
-  for (const table of stoneTables) tableGrants[table] = ['INSERT', 'SELECT'];
+  for (const table of appendOnlyTables) tableGrants[table] = ['INSERT', 'SELECT'];
+  const dormantGrantTables = new Set(appendOnlyTables);
+  if (appliedNames.has(historicalBuyerConfirmationName)) {
+    const runtimeRead = appliedNames.has(historicalBuyerConfirmationRuntimeName);
+    tableGrants[historicalBuyerConfirmationTable] = runtimeRead ? ['SELECT'] : [];
+    if (runtimeRead) dormantGrantTables.add(historicalBuyerConfirmationTable);
+  }
   if (appliedNames.has(sepidarInvoiceName)) tableGrants.sepidar_dispatch_invoices = ['DELETE', 'INSERT', 'SELECT'];
   const split = configuredProtectedDatabaseRoleRecovery(env);
   const runtime = split?.roles.runtime ?? 'sabalan_application_runtime';
@@ -667,7 +1044,7 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
   for (const object of objects) {
     const expected: CatalogGrant[] = object.ownerPrivileges.map(privilege =>
       ({ grantee: identity.owner, privilege, grantable: false, grantor: identity.owner }));
-    if (object.kind === 'table' && (split || stoneTables.includes(object.name))) {
+    if (object.kind === 'table' && (split || dormantGrantTables.has(object.name))) {
       expected.push(...tableGrants[object.name].map(privilege =>
         ({ grantee: runtime, privilege, grantable: false, grantor: identity.owner })));
     }
@@ -811,67 +1188,70 @@ async function sequenceProof(tx: Prisma.TransactionClient, after: boolean) {
 
 type RetryProof = { quantityProofSha256: string | null; dutyRows: string | null; sequenceProofSha256: string | null;
   pickupDispatchRows?: string; personalPickupDispatchRows?: string; sepidarSeedSha256?: string };
-export function assertProtectedCurrentReleaseRetryEvidence(receipt: any, owner: Owner, observed: RetryProof) {
-  if (typeof receipt?.deploymentId !== 'string' || !receipt.deploymentId
-    || typeof receipt.releaseId !== 'string' || !receipt.releaseId) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-  if (receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId) return;
+export function assertProtectedCurrentReleaseRetryEvidence(receipt: Partial<ReceiptOwner & RetryProof> | null | undefined,
+  owner: Owner | null, observed: RetryProof) {
+  if (!hasReceiptOwner(receipt)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+  if (!owner || receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId) return;
   for (const key of ['quantityProofSha256', 'dutyRows', 'sequenceProofSha256', 'pickupDispatchRows', 'personalPickupDispatchRows', 'sepidarSeedSha256'] as const) {
     if (receipt[key] !== observed[key]) failure('PROTECTED_CURRENT_RELEASE_RETRY_DATA_DRIFT');
   }
+}
+
+function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<string>) {
+  if (files.length !== protectedCurrentReleaseNames.length || files.some((file, index) => file.name !== protectedCurrentReleaseNames[index])) {
+    failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
+  }
+  const firstPending = files.findIndex(file => !applied.has(file.name));
+  const completed = firstPending < 0 ? files.length : firstPending;
+  if (files.slice(completed).some(file => applied.has(file.name))) failure('PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY');
+  return completed;
+}
+
+async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number, owner: Owner | null) {
+  for (const [index, file] of files.slice(0, completed).entries()) {
+    const history = await tx.$queryRaw<CatalogReceiptRow[]>`
+      SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
+      WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
+    if (history.length !== 1) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    const { logs, receipt } = parseProtectedCurrentReleaseReceipt(history[0], files, index);
+    const sameOperation = owner !== null && receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
+    const observed: RetryProof = {
+      ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
+      quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
+      dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
+      sequenceProofSha256: sameOperation && file.name === waybillName ? await sequenceProof(tx, true) : null,
+    };
+    if (sameOperation && file.name === pickupDispatchName) {
+      observed.pickupDispatchRows = await pickupDispatchRows(tx);
+      await assertPickupDispatchSchema(tx);
+    }
+    if (sameOperation && file.name === personalPickupDispatchName) {
+      observed.personalPickupDispatchRows = await pickupDispatchRows(tx);
+    }
+    assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
+    if (index === completed - 1) await verifyCatalogReceipt(tx, currentCatalogScope(files, index), receipt, file.name, logs);
+  }
+}
+
+/** Observe the same committed prefix while the serving application is still online. */
+export async function preflightProtectedCurrentRelease(database: PrismaClient, files: CurrentFile[], applied: ReadonlySet<string>) {
+  const completed = completedReleasePrefix(files, applied);
+  if (completed) await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await verifyReleasePrefix(tx, files, completed, null);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 30000 });
 }
 
 /** Each file's DDL and native history commit together. The last committed
  * receipt covers the complete cumulative catalog, including later changes to
  * an earlier table, so an interrupted retry cannot adopt partial schema. */
 export async function applyProtectedCurrentRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>) {
-  if (files.length !== protectedCurrentReleaseNames.length || files.some((file, index) => file.name !== protectedCurrentReleaseNames[index])) {
-    failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
-  }
+  const completed = completedReleasePrefix(files, applied);
   const owner = Object.freeze({ ...inputOwner }), assertBoundary = protectedBoundary(owner);
-  const firstPending = files.findIndex(file => !applied.has(file.name));
-  const completed = firstPending < 0 ? files.length : firstPending;
-  if (files.slice(completed).some(file => applied.has(file.name))) failure('PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY');
   assertBoundary();
-  // A retry must prove every owned receipt, and the latest receipt's complete
-  // schema. Earlier snapshots are superseded by later reviewed DDL.
   if (completed) await database.$transaction(async tx => {
     await assertLease(tx, owner, false); assertBoundary();
-    for (const file of files.slice(0, completed)) {
-      const history = await tx.$queryRaw<Array<{ checksum: string; finished: Date | null; logs: string | null }>>`
-        SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
-        WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
-      if (history.length !== 1 || !history[0].finished || history[0].checksum !== file.sha256 || !history[0].logs) {
-        failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-      }
-      let receipt: any; try { receipt = JSON.parse(history[0].logs!); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
-      if (receipt?.format !== 'sabalan-protected-current-release/v1' || receipt.sqlSha256 !== file.sha256
-        || receipt.order !== files.indexOf(file) || receipt.releaseSetSha256 !== releaseSetSha256(files, files.indexOf(file))
-        || (file.name === sepidarInvoiceName && !/^[0-9a-f]{64}$/.test(receipt.sepidarSeedSha256 ?? ''))
-        || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
-          || !/^\d+:\d+$/.test(receipt.pickupDispatchRows)))
-        || (file.name === personalPickupDispatchName && (typeof receipt.personalPickupDispatchRows !== 'string'
-          || !/^\d+:\d+$/.test(receipt.personalPickupDispatchRows)))) {
-        failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
-      }
-      const sameOperation = receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
-      const observed: RetryProof = {
-        ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
-        quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
-        dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
-        sequenceProofSha256: sameOperation && file.name === waybillName ? await sequenceProof(tx, true) : null,
-      };
-      if (sameOperation && file.name === pickupDispatchName) {
-        observed.pickupDispatchRows = await pickupDispatchRows(tx);
-        await assertPickupDispatchSchema(tx);
-      }
-      if (sameOperation && file.name === personalPickupDispatchName) {
-        observed.personalPickupDispatchRows = await pickupDispatchRows(tx);
-      }
-      assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
-      if (file === files[completed - 1] && receipt.catalogSha256 !== await catalog(tx, currentCatalogScope(files, completed - 1))) {
-        failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
-      }
-    }
+    await verifyReleasePrefix(tx, files, completed, owner);
     await assertLease(tx, owner, false); assertBoundary();
   }, { maxWait: 1000, timeout: 30000 });
   for (let index = completed; index < files.length; index++) {
@@ -908,10 +1288,11 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
         if (pickupDispatch) await assertPickupDispatchSchema(tx);
       }
       const sequenceProofSha256 = file.name === waybillName ? await sequenceProof(tx, true) : null;
-      const catalogSha256 = await catalog(tx, currentCatalogScope(files, index));
+      const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
+      const catalogDatabase = await catalogDatabaseIdentity(tx);
       await assertLease(tx, owner, false); assertBoundary();
-      const receipt = JSON.stringify({ format: 'sabalan-protected-current-release/v1', sqlSha256: file.sha256,
-        releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256,
+      const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: file.sha256,
+        releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
         deploymentId: owner.deploymentId, releaseId: owner.releaseId,
         quantityProofSha256: beforeQuantity, dutyRows: beforeDuty, sequenceProofSha256,
         ...(pickupDispatch && { pickupDispatchRows: beforePickup }),

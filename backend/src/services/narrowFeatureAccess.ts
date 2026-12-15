@@ -1,3 +1,4 @@
+import { hasManagerialLoadingAuthority, isManagerialLoadingFeature } from './managerialLoadingAuthority';
 export type NarrowPermissionLevel = 'view' | 'edit' | 'admin';
 
 export type NarrowPermissionRecord = {
@@ -48,6 +49,9 @@ type NarrowAuthorityPrisma = NarrowAccessPrisma & Pick<PrismaClient, 'user'>;
 export const resolveNarrowFeatureAccess = async (prisma: NarrowAccessPrisma, input: {
   userId: string; role: string; workspace: string; feature: string; requiredPermission: NarrowPermissionLevel;
 }, at = new Date()) => {
+  if (hasManagerialLoadingAuthority(input.role) && isManagerialLoadingFeature(input.workspace, input.feature)) {
+    return { allowed: true, permissionLevel: 'admin' as const };
+  }
   const [userFeature, roleFeature, userWorkspace, roleWorkspace] = await Promise.all([
     prisma.featurePermission.findUnique({ where: { userId_workspace_feature: { userId: input.userId, workspace: input.workspace, feature: input.feature } } }),
     prisma.roleFeaturePermission.findUnique({ where: { role_workspace_feature: { role: input.role, workspace: input.workspace, feature: input.feature } } }),

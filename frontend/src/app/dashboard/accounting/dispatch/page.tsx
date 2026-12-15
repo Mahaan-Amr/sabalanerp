@@ -1,6 +1,9 @@
 "use client";
 
+import DispatchFinancialFollowups from '@/features/accounting/DispatchFinancialFollowups';
+import DriverDistribution from '@/features/accounting/DriverDistribution';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { FaBan, FaEye, FaFileAlt, FaFileInvoiceDollar, FaFingerprint, FaListAlt, FaTruck, FaRedo, FaReply, FaSync, FaWrench } from "react-icons/fa";
 import {
   type ErpAction,
@@ -57,7 +60,7 @@ const lostDispatchIdentity = (error: unknown) => errorStatus(error) === 401 || e
 const dispatchAccessDenied = (error: unknown) => lostDispatchIdentity(error) || errorStatus(error) === 403;
 const dispatchDeniedNotice = { kind: "error", text: "دسترسی به اطلاعات ارسال مجاز نیست." } as const;
 const loadingIssueKey = (actorId: string, loadingId: string) => JSON.stringify([actorId, loadingId]);
-type DispatchSection = "candidates" | "confirmation" | "cases";
+type DispatchSection = "candidates" | "confirmation" | "cases" | "financial" | "driver-distribution";
 type ReasonAction = {
   type: "reject" | "void" | "replace" | "revoke" | "reconstruct";
   id: string;
@@ -82,10 +85,12 @@ export default function AccountingDispatchPage() {
   if (authLoading || !user) return null;
   if (!permissionsReady) return <ErpLoading />;
   const permission = getWorkspacePermission(WORKSPACES.ACCOUNTING);
-  return <AccountingDispatchWorkspace key={JSON.stringify([user.id, user.role, permission])} actorId={user.id} />;
+  return <AccountingDispatchWorkspace key={JSON.stringify([user.id, user.role, permission])} actorId={user.id}
+    managerial={user.role === "ADMIN" || user.role === "MANAGER"} />;
 }
 
-function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
+function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string; managerial: boolean }) {
+  const searchParams = useSearchParams();
   const api = useActorScopedHttp(actorId);
   const accountingAPI = useMemo(() => createAccountingAPI(api), [api]);
   const dispatchConfirmationAPI = useMemo(() => createDispatchConfirmationAPI(api), [api]);
@@ -97,7 +102,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
   const [loadingIssues, setLoadingIssues] = useState<Record<string, LoadingIssueState>>({});
   const groupReads = useRef(new Set<string>());
   const [section, setSection] = useState<DispatchSection>("candidates");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("loading") ?? "");
   const [statusFilter, setStatusFilter] = useState("");
   const [invoiceFilter, setInvoiceFilter] = useState("");
   const [caseRefresh, setCaseRefresh] = useState(0);
@@ -367,7 +372,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
   };
 
   const runReasonAction = async () => {
-    if (!reasonAction || !dispatchReason.trim() || reasonAction.voidBlocked) return;
+    if (!reasonAction || (!managerial && !dispatchReason.trim()) || reasonAction.voidBlocked) return;
     const reason = dispatchReason.trim();
     let succeeded = false;
     if (reasonAction.type === "reject")
@@ -440,7 +445,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
   const filteredCandidateRows = candidateRows.filter(candidateMatches);
   const visibleFilters = (rows: DispatchTableRow[]) => dispatchTableFilters(rows,
     { id: "dispatch-search", type: "search", label: "جست‌وجو در ردیف‌ها", value: search, onChange: value => { setSearch(value); setPage(1); },
-      placeholder: "بارگیری، فاکتور سپیدار، راننده، مشتری یا بارنامه" },
+      placeholder: "بارگیری، فاکتور فروش، فاکتور سپیدار، راننده، مشتری یا بارنامه" },
     { id: "dispatch-status", label: "وضعیت", value: statusFilter, onChange: value => { setStatusFilter(value); setPage(1); } },
     { id: "dispatch-sepidar", label: "فاکتور سپیدار", value: invoiceFilter, onChange: value => { setInvoiceFilter(value); setPage(1); } },
   );
@@ -710,6 +715,15 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
       { label: "جزئیات اقلام و اسناد بارگیری", icon: FaFileAlt, onClick: () => showCandidate(candidate.id) },
       ...referenceAction(candidate),
     ];
+    if (candidate.sellerDelegated && canManage) {
+      actions.push({ label: "بازگرداندن به صف حسابداری", icon: FaReply, disabled: actionsBlocked,
+        onClick: () => void runDispatch(
+          () => accountingAPI.returnSellerDispatchDuty(candidate.loadingId),
+          "رسیدگی به بارگیری به حسابداری برگشت.",
+          { loadingId: candidate.loadingId },
+        ) });
+      return actions;
+    }
     if (["REJECTED", "RETURNED"].includes(candidate.status) && candidate.loadingId) {
       actions.push({ label: "پیگیری بارگیری در لجستیک", icon: FaTruck, href: `/dashboard/logistics/loadings/${encodeURIComponent(candidate.loadingId)}` });
     }
@@ -774,30 +788,34 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
   const visibleCandidates = candidatePage ? filteredCandidateRows
     : filteredCandidateRows.slice((currentPage - 1) * dispatchPageSize, currentPage * dispatchPageSize);
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="حسابداری"
       title="فرمان‌های ارسال"
       backHref="/dashboard/accounting"
       onBack={section === "confirmation" ? () => setSection("candidates") : undefined}
       actions={[{ label: "به‌روزرسانی", icon: FaSync, onClick: () => {
-        void loadDispatch();
+        if (section !== "driver-distribution") void loadDispatch();
         setCaseRefresh(current => current + 1);
       }, tone: "neutral" }]}
     >
-        <ErpSegmentedControl
+        <ErpSegmentedControl appearance="toolbar" mobileColumns={2}
           value={section}
           onChange={value => { setStatusFilter(""); setPage(1); setSection(value); }}
           options={[
             { value: "candidates", label: "صدور بارنامه" },
             { value: "confirmation", label: "تأیید راننده" },
             { value: "cases", label: "پرونده‌های ارسال" },
+            { value: "financial", label: "ثبت مالی معوق" },
+            { value: "driver-distribution", label: "توزیع رانندگان" },
           ]}
         />
       {dispatchNotice && <ErpInlineState kind={dispatchNotice.kind} title={dispatchNotice.text} />}
+      {section === "financial" && <DispatchFinancialFollowups refreshKey={caseRefresh} />}
+      {section === "driver-distribution" && <DriverDistribution refreshKey={caseRefresh} api={api} />}
       {section === "candidates" && <>
-        <ErpFilters layout="wide-search" showLabels filters={visibleFilters(candidateRows)} />
-        <ErpListContent rows={visibleCandidates} rowKey={row => row.id} mobileLayout="table"
-          columns={dispatchTableColumns(false)} isLoading={loading && !candidateRows.length}
+        <ErpFilters layout="compact" showLabels filters={visibleFilters(candidateRows)} />
+        <ErpListContent rows={visibleCandidates} rowKey={row => row.id} density="compact"
+          rowActionMode="menu" columns={dispatchTableColumns(false)} sortHeaderAppearance="plain" isLoading={loading && !candidateRows.length}
           emptyState={noRows("پرونده‌ای برای صدور بارنامه وجود ندارد")}
           rowActions={row => rowActions(row.owner)}
           footer={totalPages > 1 && <ErpPagination currentPage={currentPage} totalPages={totalPages}
@@ -972,9 +990,9 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
                 : Array.from(new Set(members.map(member => activeWaybillFor(member)?.status === "EXIT_RECORDED" ? "EXIT_RECORDED" : member.status))) };
             });
             return <>
-              <ErpFilters layout="wide-search" showLabels filters={visibleFilters(rows)} />
-              <ErpListContent rows={rows.filter(candidateMatches)} rowKey={row => row.id} mobileLayout="table"
-                columns={dispatchTableColumns(true)} rowActionMode="menu" isLoading={loading && !rows.length}
+              <ErpFilters layout="compact" showLabels filters={visibleFilters(rows)} />
+              <ErpListContent rows={rows.filter(candidateMatches)} rowKey={row => row.id} density="compact"
+                columns={dispatchTableColumns(true)} rowActionMode="menu" sortHeaderAppearance="plain" isLoading={loading && !rows.length}
                 emptyState={noRows("پرونده ارسالی در این دامنه وجود ندارد")}
                 rowActions={row => [
                   ...row.members.flatMap((member, index): ErpAction[] => {
@@ -997,7 +1015,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
             </>;
           }}
         />}
-      <ErpSheet open={Boolean(selectedCandidate)} onClose={() => setDetailCandidateId(null)}
+      <ErpSheet appearance="form" open={Boolean(selectedCandidate)} onClose={() => setDetailCandidateId(null)}
         title="جزئیات اقلام و اسناد بارگیری" presentation="modal" size="wide" pending={dispatchPending}>
         {selectedCandidate && <div className="space-y-4">
           <div className="space-y-1">
@@ -1136,7 +1154,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
           await loadDispatch();
           setDispatchNotice({ kind: "success", text: "فاکتور فروش با حفظ سابقه باطل شد." });
         }} />}
-      <ErpSheet
+      <ErpSheet appearance="form"
         open={Boolean(reasonAction)}
         onClose={() => {
           if (!dispatchPending) {
@@ -1175,7 +1193,7 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
                 dispatchTimelineStale ||
                 dispatchPending ||
                 reasonAction?.voidBlocked ||
-                (reasonAction?.type === "void" ? dispatchReason.trim().length < 3 : !dispatchReason.trim())
+                (!managerial && (reasonAction?.type === "void" ? dispatchReason.trim().length < 3 : !dispatchReason.trim()))
               }
               onClick={() => void runReasonAction()}
             />
@@ -1222,8 +1240,8 @@ function AccountingDispatchWorkspace({ actorId }: { actorId: string }) {
             </div>
           )}
           <ErpInput
-            aria-label="دلیل تصمیم"
-            placeholder={reasonAction?.type === "void" ? "دلیل ابطال (حداقل ۳ حرف)" : undefined}
+            aria-label={managerial ? "توضیح تصمیم (اختیاری)" : "دلیل تصمیم"}
+            placeholder={managerial ? "توضیح اختیاری" : reasonAction?.type === "void" ? "دلیل ابطال (حداقل ۳ حرف)" : undefined}
             value={dispatchReason}
             onChange={(event) => setDispatchReason(event.target.value)}
           />

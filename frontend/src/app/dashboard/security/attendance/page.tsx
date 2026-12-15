@@ -16,7 +16,7 @@ import {
   FaUserTimes,
   FaUsers,
 } from 'react-icons/fa';
-import { ErpButton, ErpCheckbox, ErpEmptyState, ErpInlineState, ErpInput, ErpPressable, ErpSection, ErpSelect, ErpSheet, ErpSkeleton, ErpStatus, ErpTextarea, ErpWorkspacePage, erpFieldLabelClassName } from '@/components/erp';
+import { ErpButton, ErpCheckbox, ErpEmptyState, ErpInlineState, ErpMetricGrid, ErpInput, ErpPressable, ErpSection, ErpSelect, ErpSheet, ErpSkeleton, ErpStatus, ErpTextarea, ErpWorkspacePage, erpFieldLabelClassName } from '@/components/erp';
 import { notifySecurity } from '@/components/SecurityNoticeHost';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -389,13 +389,14 @@ export default function AttendancePage() {
 
       {loading && attendanceRecords.length === 0 ? <ErpSkeleton lines={6} /> : error && attendanceRecords.length === 0 ? <ErpInlineState kind="error" title={error} action={{ label: 'تلاش مجدد', onClick: fetchAttendanceData }} /> : <>
       {error && attendanceRecords.length > 0 && <ErpInlineState kind="stale" title="آخرین به‌روزرسانی ناموفق بود؛ اطلاعات قبلی نمایش داده می‌شود." action={{ label: 'تلاش مجدد', onClick: fetchAttendanceData }} />}
-      <div className="sds-neumorphic-card overflow-hidden">
-        <div className="grid grid-cols-2 divide-x divide-x-reverse divide-y divide-[var(--sds-border-subtle)] sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
-          {[
-            ['کل کارکنان', stats?.totalEmployees || 0, 'neutral'], ['حاضر', stats?.present || 0, 'success'], ['غایب', stats?.absent || 0, 'danger'], ['تأخیر', stats?.late || 0, 'warning'], ['مأموریت', stats?.mission || 0, 'info'], ['مرخصی', stats?.leave || 0, 'purple'],
-          ].map(([label, value, tone]) => <div key={String(label)} className="p-3 sm:p-4"><p className="text-xs font-semibold sds-text-muted">{label}</p><div className="mt-2 flex items-center justify-between gap-2"><strong className="text-xl sds-text-primary">{Number(value).toLocaleString('fa-IR')}</strong><ErpStatus label={String(label)} tone={tone as any} /></div></div>)}
-        </div>
-      </div>
+      {stats && <ErpMetricGrid density="compact" label="وضعیت روز انتخاب‌شده" items={[
+        { label: 'کل کارکنان', value: stats.totalEmployees.toLocaleString('fa-IR') },
+        { label: 'حاضر', value: stats.present.toLocaleString('fa-IR'), tone: 'success' },
+        { label: 'غایب', value: stats.absent.toLocaleString('fa-IR'), tone: 'danger' },
+        { label: 'تأخیر', value: stats.late.toLocaleString('fa-IR'), tone: 'warning' },
+        { label: 'مأموریت', value: stats.mission.toLocaleString('fa-IR'), tone: 'info' },
+        { label: 'مرخصی', value: stats.leave.toLocaleString('fa-IR'), tone: 'purple' },
+      ]} />}
 
       <ErpSection>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">

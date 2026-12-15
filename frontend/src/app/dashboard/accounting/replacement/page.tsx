@@ -36,7 +36,7 @@ export default function AccountingReplacementPage() {
   const onDenied = useCallback(() => setAccessDenied(true), []);
   if (book.data && !accessDenied) return <ReplacementWorkspace key={book.data} bookId={book.data} refreshBook={book.retry} onDenied={onDenied} />;
   const permissionFailure = accessDenied || denied(book.status);
-  return <ErpPage title={title} backHref="/dashboard/accounting" actions={[{
+  return <ErpPage appearance="glass" title={title} backHref="/dashboard/accounting" actions={[{
     label: 'به‌روزرسانی', icon: FaSync, onClick: () => { setAccessDenied(false); book.retry(); }, disabled: book.pending,
   }]}>
     {permissionFailure ? <ErpInlineState kind="permission" title="دسترسی به جایگزینی حسابداری تأیید نشد." />
@@ -179,7 +179,7 @@ function ReplacementWorkspace({ bookId, refreshBook, onDenied }: { bookId: strin
     setSourceDenied(false);
     setRefresh(value => value + 1);
   };
-  return <ErpPage eyebrow="حسابداری" title={title} description="کنترل یکپارچهٔ انتقال از سپیدار، اجرای موازی، مرجعیت نهایی و بازیابی اثبات‌شده." backHref="/dashboard/accounting"
+  return <ErpPage appearance="glass" eyebrow="حسابداری" title={title} description="کنترل یکپارچهٔ انتقال از سپیدار، اجرای موازی، مرجعیت نهایی و بازیابی اثبات‌شده." backHref="/dashboard/accounting"
     actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: refreshWorkspace, disabled: overview.pending }]}>
     {overview.error && <ErpInlineState kind="error" title={overview.error} />}
     {overview.pending && !data && <ErpLoading />}

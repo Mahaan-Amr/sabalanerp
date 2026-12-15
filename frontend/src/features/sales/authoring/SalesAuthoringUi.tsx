@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ErpCard, ErpInlineState, ErpPage, ErpSection, type ErpAction } from '@/components/erp';
+import { ErpCard, ErpGlassDropdowns, ErpInlineState, ErpPage, ErpSection, type ErpAction } from '@/components/erp';
 
 type SalesAuthoringProgress = { current: number; total: number; label: React.ReactNode };
 type SalesAuthoringFeedback = {
@@ -50,20 +50,25 @@ export function SalesAuthoringProgress({ current, total, label }: SalesAuthoring
   );
 }
 
-export function SalesAuthoringPage({ title, description, backHref, actions, progress, feedback, children }: React.PropsWithChildren<{
+export function SalesAuthoringPage({ title, description, backHref, actions, headerDetails, appearance, progress, feedback, children }: React.PropsWithChildren<{
   title: React.ReactNode;
   description?: React.ReactNode;
   backHref: string;
   actions?: ErpAction[];
+  headerDetails?: React.ReactNode;
+  appearance?: 'glass';
   progress?: SalesAuthoringProgress;
   feedback?: SalesAuthoringFeedback;
 }>) {
+  const Presentation = appearance === 'glass' ? ErpGlassDropdowns : React.Fragment;
   return (
-    <ErpPage title={title} description={description} backHref={backHref} actions={actions}>
+    <Presentation>
+    <ErpPage title={title} description={description} backHref={backHref} actions={actions} headerDetails={headerDetails} appearance={appearance}>
       {feedback && <SalesAuthoringFeedback feedback={feedback} />}
       {progress && <SalesAuthoringProgress {...progress} />}
       {children}
     </ErpPage>
+    </Presentation>
   );
 }
 

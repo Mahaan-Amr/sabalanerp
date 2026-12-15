@@ -1,8 +1,8 @@
 'use client';
-import { ErpInlineState, ErpInput, ErpSelect } from '@/components/erp';
+import { ErpField, ErpInlineState, ErpInput, ErpSearchableSelect, ErpSheet } from '@/components/erp';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { FaBuilding, FaCog, FaDownload, FaEdit, FaEye, FaPlus, FaShieldAlt, FaTimes, FaTrash, FaUserCheck, FaUserTimes, FaUsers } from 'react-icons/fa';
+import { FaBuilding, FaCog, FaDownload, FaEdit, FaEye, FaPlus, FaShieldAlt, FaTrash, FaUserCheck, FaUserTimes, FaUsers } from 'react-icons/fa';
 import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpListPage, ErpLoading, ErpSection, type ErpColumn, type ErpMetric, type ErpTone } from '@/components/erp';
 import { authAPI, departmentsAPI, hrAuthorizationAPI, usersAPI, workspacePermissionsAPI } from '@/lib/api';
 import { WORKSPACE_CONFIG } from '@/contexts/WorkspaceContext';
@@ -417,6 +417,9 @@ export default function UsersManagementPage() {
   return (
     <>
       <ErpListPage
+        filterLayout={pathname.startsWith("/dashboard/hr/") ? "compact" : undefined}
+        density={pathname.startsWith("/dashboard/hr/") ? "compact" : undefined}
+        rowActionMode={pathname.startsWith("/dashboard/hr/") ? "menu" : "icons"}
         eyebrow="مدیریت سیستم"
         title="مدیریت کاربران"
         metrics={metrics}
@@ -509,12 +512,12 @@ export default function UsersManagementPage() {
       >
         <ErpSection title="عملیات گروهی کاربران" description="اجرای نهایی فقط پس از پیش‌نمایش و بررسی تعارض‌ها انجام می‌شود.">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-            <ErpSelect className="min-h-12 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] px-3" value={bulkOperation} onChange={(e) => { setBulkOperation(e.target.value); setBulkValue(''); setBulkPreview(null); setBulkResult(null); }}><option value="ACTIVATE">فعال‌سازی</option><option value="DEACTIVATE">غیرفعال‌سازی</option><option value="ASSIGN_DEPARTMENT">تخصیص بخش</option>{currentUserRole === 'ADMIN' && <><option value="ASSIGN_ROLE">تخصیص نقش</option><option value="APPLY_WORKSPACE_PERMISSIONS">اعمال دسترسی فضاهای کاری</option></>}</ErpSelect>
-            {bulkOperation === 'ASSIGN_DEPARTMENT' && <ErpSelect className="min-h-12 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] px-3" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}><option value="">بدون بخش</option>{departments.map((item) => <option key={item.id} value={item.id}>{item.namePersian}</option>)}</ErpSelect>}
-            {bulkOperation === 'ASSIGN_ROLE' && <ErpSelect className="min-h-12 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] px-3" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}><option value="USER">کاربر</option><option value="SALES">فروش</option><option value="MODERATOR">ناظر</option><option value="MANAGER">مدیر</option><option value="ADMIN">مدیر سیستم</option></ErpSelect>}
+            <ErpSearchableSelect searchable={false} aria-label="نوع عملیات گروهی" value={bulkOperation} onChange={(e) => { setBulkOperation(e.target.value); setBulkValue(''); setBulkPreview(null); setBulkResult(null); }}><option value="ACTIVATE">فعال‌سازی</option><option value="DEACTIVATE">غیرفعال‌سازی</option><option value="ASSIGN_DEPARTMENT">تخصیص بخش</option>{currentUserRole === 'ADMIN' && <><option value="ASSIGN_ROLE">تخصیص نقش</option><option value="APPLY_WORKSPACE_PERMISSIONS">اعمال دسترسی فضاهای کاری</option></>}</ErpSearchableSelect>
+            {bulkOperation === 'ASSIGN_DEPARTMENT' && <ErpSearchableSelect aria-label="دپارتمان مقصد" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}><option value="">بدون بخش</option>{departments.map((item) => <option key={item.id} value={item.id}>{item.namePersian}</option>)}</ErpSearchableSelect>}
+            {bulkOperation === 'ASSIGN_ROLE' && <ErpSearchableSelect searchable={false} aria-label="نقش مقصد" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}><option value="USER">کاربر</option><option value="SALES">فروش</option><option value="MODERATOR">ناظر</option><option value="MANAGER">مدیر</option><option value="ADMIN">مدیر سیستم</option></ErpSearchableSelect>}
             <div className="flex flex-wrap items-center gap-2 md:col-span-2"><ErpBadge tone="info">{selectedIds.length.toLocaleString('fa-IR')} انتخاب</ErpBadge><ErpButton label="پیش‌نمایش" disabled={!selectedIds.length} onClick={async () => { const workspacePermissions = Object.entries(bulkWorkspacePermissions).filter(([, level]) => level).map(([workspace, permissionLevel]) => ({ workspace, permissionLevel })); const response = await usersAPI.previewBulk({ ids: selectedIds, operation: bulkOperation, departmentId: bulkOperation === 'ASSIGN_DEPARTMENT' ? bulkValue || null : undefined, role: bulkOperation === 'ASSIGN_ROLE' ? bulkValue || 'USER' : undefined, workspacePermissions: bulkOperation === 'APPLY_WORKSPACE_PERMISSIONS' ? workspacePermissions : undefined }); setBulkPreview(response.data.data); setBulkResult(null); }} /></div>
           </div>
-          {bulkOperation === 'APPLY_WORKSPACE_PERMISSIONS' && <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">{Object.values(WORKSPACE_CONFIG).map((workspace) => <label key={workspace.id} className="flex items-center justify-between gap-3 rounded-lg border p-3"><span>{workspace.namePersian}</span><ErpSelect className="rounded-lg border px-2 py-1" value={bulkWorkspacePermissions[workspace.id] || ''} onChange={(event) => setBulkWorkspacePermissions((current) => ({ ...current, [workspace.id]: event.target.value }))}><option value="">بدون دسترسی مستقیم</option><option value="view">مشاهده</option><option value="edit">ویرایش</option><option value="admin">مدیریت</option></ErpSelect></label>)}</div>}
+          {bulkOperation === 'APPLY_WORKSPACE_PERMISSIONS' && <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">{Object.values(WORKSPACE_CONFIG).map((workspace) => <label key={workspace.id} className="flex items-center justify-between gap-3 rounded-lg border p-3"><span>{workspace.namePersian}</span><ErpSearchableSelect searchable={false} aria-label={workspace.namePersian} value={bulkWorkspacePermissions[workspace.id] || ''} onChange={(event) => setBulkWorkspacePermissions((current) => ({ ...current, [workspace.id]: event.target.value }))}><option value="">بدون دسترسی مستقیم</option><option value="view">مشاهده</option><option value="edit">ویرایش</option><option value="admin">مدیریت</option></ErpSearchableSelect></label>)}</div>}
           {bulkPreview && <div className="mt-4 rounded-xl border p-4"><div className="flex flex-wrap gap-2"><ErpBadge tone="success">قابل اجرا: {bulkPreview.eligible.length.toLocaleString('fa-IR')}</ErpBadge><ErpBadge tone="neutral">ردشده: {bulkPreview.skipped.length.toLocaleString('fa-IR')}</ErpBadge><ErpBadge tone="danger">متعارض: {bulkPreview.conflicting.length.toLocaleString('fa-IR')}</ErpBadge></div><div className="mt-3"><ErpButton label="تایید و اجرا" tone="success" disabled={!bulkPreview.eligible.length} onClick={async () => { const response = await usersAPI.executeBulk({ previewToken: bulkPreview.previewToken }); setBulkResult(response.data.data); setBulkPreview(null); setSelectedIds([]); await fetchData(); }} /></div></div>}
           {bulkResult && <div className="mt-4 rounded-xl border border-[var(--sds-success-border)] bg-[var(--sds-success-surface)] p-4"><div className="flex flex-wrap gap-2"><ErpBadge tone="success">اعمال‌شده: {bulkResult.applied.length.toLocaleString('fa-IR')}</ErpBadge><ErpBadge tone="neutral">ردشده: {bulkResult.skipped.length.toLocaleString('fa-IR')}</ErpBadge><ErpBadge tone="danger">متعارض: {bulkResult.conflicting.length.toLocaleString('fa-IR')}</ErpBadge></div><div className="mt-3"><ErpButton label="دانلود نتیجه" icon={FaDownload} variant="outline" onClick={() => { const blob = new Blob([JSON.stringify(bulkResult, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `user-bulk-${Date.now()}.json`; anchor.click(); URL.revokeObjectURL(url); }} /></div></div>}
         </ErpSection>
@@ -538,34 +541,28 @@ export default function UsersManagementPage() {
         )}
       </ErpListPage>
 
-      {showDeleteModal && userToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--sds-surface-raised)] p-4 backdrop-blur-sm">
-          <ErpSection className="w-full max-w-md">
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="text-lg font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">تأیید حذف حساب استفاده‌نشده</h2>
-              <ErpButton label="بستن" onClick={() => setShowDeleteModal(false)} icon={FaTimes} variant="ghost" tone="neutral" disabled={deleting} />
-            </div>
+      <ErpSheet open={showDeleteModal && Boolean(userToDelete)} onClose={() => setShowDeleteModal(false)}
+        title="تأیید حذف حساب استفاده‌نشده" presentation="modal" pending={deleting}>
+        {userToDelete && <div className="space-y-4">
             <p className="text-sm leading-6 text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
               حساب <span className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{userToDelete.firstName} {userToDelete.lastName}</span> فقط در صورتی حذف می‌شود که هیچ سابقه عملیاتی نداشته باشد. برای حساب‌های استفاده‌شده، از صفحه جزئیات و جریان حذف هویت ممیزی‌شده استفاده کنید.
             </p>
-            <label className="mt-4 block text-sm font-medium text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
-              برای تأیید، نام کاربری <span dir="ltr" className="font-bold">{userToDelete.username}</span> را وارد کنید.
+            <ErpField label="نام کاربری" hint={<>برای تأیید، <bdi>{userToDelete.username}</bdi> را وارد کنید.</>}>
               <ErpInput
                 dir="ltr"
                 autoComplete="off"
                 value={deleteConfirmation}
                 onChange={(event) => setDeleteConfirmation(event.target.value)}
-                className="mt-2 w-full rounded-xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-left text-sm outline-none focus:border-[var(--sds-danger-border)] focus:ring-2 focus:ring-[var(--sds-focus-ring)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]"
+                disabled={deleting}
               />
-            </label>
+            </ErpField>
             {deleteError && <ErpInlineState className="mt-3" kind="error" title={deleteError} />}
             <div className="mt-6 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <ErpButton label={deleting ? 'در حال حذف...' : 'حذف قطعی حساب'} onClick={confirmDeleteUser} tone="danger" variant="solid" disabled={deleting || deleteConfirmation !== userToDelete.username} />
               <ErpButton label="لغو" onClick={() => setShowDeleteModal(false)} tone="neutral" variant="outline" disabled={deleting} />
             </div>
-          </ErpSection>
-        </div>
-      )}
+        </div>}
+      </ErpSheet>
     </>
   );
 }

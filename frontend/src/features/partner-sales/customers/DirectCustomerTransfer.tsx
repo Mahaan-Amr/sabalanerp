@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { canonicalHash } from '@sabalanerp/partner-sales-contracts';
-import { ErpButton, ErpField, ErpInlineState, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
+import { ErpButton, ErpField, ErpInlineState, ErpAdaptiveSelect, ErpSheet, ErpTextarea } from '@/components/erp';
 import api from '@/lib/api';
 import { partnerSalesActionFeedback } from '../partnerSalesErrorMessage';
 
@@ -48,9 +48,9 @@ export function DirectCustomerTransfer({ customerId, onTransferred }: { customer
     <ErpButton label="انتقال به همکار" variant="outline" onClick={() => { setOpen(true); setError(undefined); }} />
     <ErpSheet open={open} onClose={() => setOpen(false)} title="انتقال مشتری به فروشنده همکار" presentation="modal" pending={pending}>
       <div className="space-y-4">
-        <ErpField label="فروشنده مقصد" required><ErpSelect value={profileId} disabled={pending} onChange={event => setProfileId(event.target.value)}>
+        <ErpField label="فروشنده مقصد" required><ErpAdaptiveSelect label="فروشنده مقصد" value={profileId} disabled={pending} onValueChange={setProfileId}>
           <option value="">انتخاب کنید</option>{options.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}
-        </ErpSelect></ErpField>
+        </ErpAdaptiveSelect></ErpField>
         <ErpField label="دلیل انتقال" required><ErpTextarea value={reason} disabled={pending} onChange={event => setReason(event.target.value)} /></ErpField>
         <ErpInlineState kind="stale" title="مالکیت جاری مشتری منتقل می‌شود؛ سوابق قراردادها، مسئولیت پروژه‌ها و اعتبار فروش قبلی حفظ می‌شوند." />
         {options.blockers?.map(blocker => <div key={blocker.href} className="space-y-2"><ErpInlineState kind="stale" title={blocker.label} /><ErpButton label="رسیدگی به پرونده" href={blocker.href} variant="outline" /></div>)}

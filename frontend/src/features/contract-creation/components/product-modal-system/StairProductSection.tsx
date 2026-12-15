@@ -250,7 +250,7 @@ export function StairPartSubsection({
           <ErpPressable
             type="button"
             onClick={onCopyFromTread}
-            className="text-xs font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+            size="compact" tone="primary" className="text-xs font-semibold"
           >
             کپی از کف پله
           </ErpPressable>

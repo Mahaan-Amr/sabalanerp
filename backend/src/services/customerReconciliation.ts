@@ -9,7 +9,7 @@ type Account = {
     adjustments: { ledgerVoucherId: string; deltaRials: bigint }[]; allocations: Allocation[];
   })[];
   creditAllocations: (Allocation & { creditItemId: string })[];
-  refunds: (MoneySource & { refundOfId: string | null })[];
+  refunds: (MoneySource & { refundOfId: string | null; reversalVoucherId?: string | null })[];
 };
 type Ledger = { netRials: bigint | null; flows: { voucherId: string; financialAccountId: string; amountRials: bigint }[] };
 type Check = { id: string; status: string; amountRials: bigint; clearedRials: bigint; unpaidRials: bigint; settlementIds: string[] };
@@ -42,6 +42,10 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
   let refundedRials = 0n;
   for (const row of account.refunds) {
     expectFlow(row, -row.amountRials);
+    if (row.reversalVoucherId) {
+      expectFlow(row, row.amountRials, row.reversalVoucherId);
+      continue;
+    }
     refundedRials += row.amountRials;
     refunds.set(row.refundOfId, (refunds.get(row.refundOfId) ?? 0n) + row.amountRials);
   }
@@ -120,7 +124,7 @@ export async function readCustomerReconciliation(
   const controlIds = [...new Set(rules.flatMap(rule => [rule.receivableAccountId, rule.customerAdvanceAccountId]))];
   const vouchers = new Set([
     ...account.receipts.flatMap(row => [row.postedVoucherId, ...row.adjustments.map(change => change.ledgerVoucherId)]),
-    ...account.refunds.map(row => row.postedVoucherId), ...checks.flatMap(check => check.settlementIds),
+    ...account.refunds.flatMap(row => [row.postedVoucherId, row.reversalVoucherId]), ...checks.flatMap(check => check.settlementIds),
   ].filter((id): id is string => !!id));
   // Original and reversing entries both contribute at their respective cutoffs.
   const posted: import('@prisma/client').Prisma.AccountingLedgerVoucherWhereInput = {

@@ -43,7 +43,7 @@ export default function PerformanceConsequenceHandoff() {
     finally { setPending(false); }
   };
   if (loading) return <ErpLoading />;
-  return <ErpPage eyebrow="منابع انسانی · عملکرد محرمانه" title="ارجاع پیامد عملکرد" description="این ارجاع فقط یک بازبینی مستقل می‌سازد و هیچ تغییر خودکار حقوقی، استخدامی یا انضباطی انجام نمی‌دهد." backHref="/dashboard/hr/personnel">
+  return <ErpPage appearance="glass" eyebrow="منابع انسانی · عملکرد محرمانه" title="ارجاع پیامد عملکرد" description="این ارجاع فقط یک بازبینی مستقل می‌سازد و هیچ تغییر خودکار حقوقی، استخدامی یا انضباطی انجام نمی‌دهد." backHref="/dashboard/hr/personnel">
     {error && <ErpInlineState kind="error" title={error} />}
     {!results.length ? <ErpEmptyState title="نتیجه مصوبی برای ارجاع وجود ندارد" /> : <div className="space-y-4">
       <ErpCard className="space-y-3 p-4"><h2 className="font-bold">نتیجه‌های مبنا</h2>{results.map((result) => {

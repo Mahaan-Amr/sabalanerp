@@ -125,6 +125,7 @@ const eventOrder = (left: Pick<ShipmentQuantityEvidence, 'effectiveAt' | 'record
   || left.id.localeCompare(right.id);
 
 export const EXCESS_SHIPMENT_RETURN_SOURCE = 'STONE_EXCESS_RETURN_ALLOCATION';
+export const MANAGER_RECORDED_PAST_EXIT_SOURCE = 'MANAGER_RECORDED_PAST_EXIT';
 
 export const isPhysicalDispatchEvidence = (item: Pick<ShipmentQuantityEvidence, 'kind'>) =>
   item.kind === 'PHYSICAL_EXIT' || item.kind === 'MANUAL_OUTAGE_EXIT';
@@ -191,6 +192,10 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
     let grossContracted: bigint | null = null;
     let excessRetired = 0n;
     const dispatchById = new Map(events.filter(isPhysicalDispatchEvidence).map((item) => [item.id, item]));
+    const managerialExitsByReleaseId = new Map(events
+      .filter(item => item.kind === 'PHYSICAL_EXIT' && item.sourceType === MANAGER_RECORDED_PAST_EXIT_SOURCE
+        && typeof item.metadata?.cancellationReleaseId === 'string')
+      .map(item => [item.metadata!.cancellationReleaseId, item]));
     const returnedByDispatch = new Map<string, bigint>();
     let reserved = 0n;
     let dispatched = 0n;
@@ -213,7 +218,17 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
       switch (item.kind) {
         case 'CONTRACTED_SET': grossContracted = quantity; break;
         case 'ALLOCATION_FINALIZED': reserved += quantity; break;
-        case 'ALLOCATION_RELEASED': reserved -= quantity; break;
+        case 'ALLOCATION_RELEASED': {
+          const exit = managerialExitsByReleaseId.get(item.id);
+          if (item.sourceType !== 'FINALIZED_LOADING_CANCELLATION' || !exit) {
+            reserved -= quantity;
+          } else if (exit.effectiveAt >= item.effectiveAt || exit.metadata?.allocationRevisionId !== item.metadata?.revisionId ||
+              exit.metadata?.allocationLineId !== item.metadata?.revisionLineId || exit.metadata?.loadingId !== item.metadata?.loadingId ||
+              parseShipmentQuantityToScaledInteger(exit.quantity) !== quantity) {
+            worsenHealth('EVIDENCE_CONFLICT', 'Past exit does not match the cancellation release');
+          }
+          break;
+        }
         case 'PHYSICAL_EXIT':
         case 'MANUAL_OUTAGE_EXIT': reserved -= quantity; dispatched += quantity; break;
         case 'DISPATCH_CORRECTION_POSTED':

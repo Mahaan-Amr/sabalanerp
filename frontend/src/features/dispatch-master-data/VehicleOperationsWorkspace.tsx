@@ -535,10 +535,10 @@ function VehicleOperationsRuntime({ external, workspace, onSourceChange }: {exte
           onClick={() => setSection("dispatch")}
         />
       )}
-      <ErpSegmentedControl value={(external ? "EXTERNAL" : "INTERNAL") as RegistrySource} onChange={onSourceChange} options={[
+      <ErpSegmentedControl appearance="toolbar" value={(external ? "EXTERNAL" : "INTERNAL") as RegistrySource} onChange={onSourceChange} options={[
         { value: "ALL", label: "همه" }, { value: "INTERNAL", label: "داخلی / شرکتی" }, { value: "EXTERNAL", label: "بیرونی" },
       ]} />
-      <ErpSegmentedControl
+      <ErpSegmentedControl appearance="toolbar"
         value={section}
         onChange={setSection}
         options={[
@@ -1001,7 +1001,7 @@ function VehicleOperationsRuntime({ external, workspace, onSourceChange }: {exte
                   </ErpSearchableSelect>
                 </label>
                 <div className="md:col-span-2">
-                  <ErpSegmentedControl
+                  <ErpSegmentedControl appearance="toolbar"
                     value={assignmentForm.mode}
                     onChange={(mode) =>
                       setAssignmentForm({ ...assignmentForm, mode })

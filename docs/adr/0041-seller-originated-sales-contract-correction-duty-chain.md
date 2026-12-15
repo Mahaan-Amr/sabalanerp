@@ -1,5 +1,7 @@
 # Seller-Originated Sales Contract Correction Duty Chain
 
+> Historical record. See [the replacement decision](0044-centralize-authorization-and-accounting-originated-corrections.md).
+
 ## Status
 
 Superseded by ADR-0044

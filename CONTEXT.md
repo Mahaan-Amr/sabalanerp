@@ -1,6 +1,99 @@
 # Sabalan ERP
 
+[Find a topic and search terms](docs/domain/README.md) · [Sales](docs/domain/sales.md) · [Partners and CRM](docs/domain/partners.md) · [Dispatch](docs/domain/dispatch.md) · [People](docs/domain/people.md) · [Accounting and Purchasing](docs/domain/accounting.md)
+
 Sabalan ERP manages stone inventory, sales contracts, and related pricing data for Sabalan Stone. This glossary defines project-specific business terms so the product and code use the same language.
+
+**دریافت قطعی چک مشتری**:
+ثبت مالی یک چک تحویل‌گرفته‌شده در حساب همان مشتری است که مبلغ معتبر آن را برای تخصیص به بدهی مشتری در دسترس می‌گذارد. همان چک یک هویت در خزانه دارد و ثبت مالی آن فقط یک‌بار انجام می‌شود. تاریخ تحویل، سررسید و تاریخ وصول سه رویداد جدا هستند.
+_Avoid_: یکی‌دانستن ثبت تحویل در خزانه با ثبت مالی دریافت، ساخت چک تکراری هنگام ثبت مالی، یا ثبت دریافت جدید هنگام وصول
+
+**تعهد ماهانه فروشنده**:
+هدف عملیاتی مدیر برای یک فروشنده و یک شاخص در یک ماه کامل شمسی به وقت تهران است؛ عملکرد از ابتدای همان ماه سنجیده می‌شود، حتی اگر مدیر هدف را در میانه ماه تعیین کند. با تعیین هم‌زمان هدف برای چند فروشنده، هر نفر تعهد مستقلی با همان مقدار دارد.
+برای هر ترکیب فروشنده، ماه و شاخص یک هدف وجود دارد. مدیر هنگام تغییر، مقدار فعلی را می‌بیند و همان هدف را با حفظ سابقه مقدار قبلی ویرایش می‌کند.
+در تعیین گروهی، تغییر هدف موجود هر فروشنده به انتخاب صریح مدیر برای همان فروشنده نیاز دارد.
+با پایان ماه، مقدار هدف قفل می‌شود. عملکرد واقعی همچنان طبق اسناد معتبر و قواعد انتساب هر شاخص به‌روز می‌شود.
+_Avoid_: هدف مشترک گروه، بازه شناور سی‌روزه، یا یکی‌دانستن تعهد عملیاتی با هدف رسمی ارزیابی پرسنل
+
+**شاخص قابل‌تنظیم تعهد فروش**:
+معیار نام‌گذاری‌شده‌ای است که مدیر مجاز در دامنه فروش خود از یک مبنای سنجش تأییدشده و فیلترهای مجاز آن تعریف می‌کند. عملکرد واقعی آن از شواهد عملیاتی دارای واحد، تاریخ و انتساب معتبر به دست می‌آید و مقدار هدف برای هر فروشنده جداگانه تعیین می‌شود؛ مدیر واجد شرایط می‌تواند فروشندهٔ همان تعهد نیز باشد.
+_Avoid_: تغییر واحد یا معنای مبنای سنجش، ورود دستی عملکرد، یا یکی‌دانستن تعریف شاخص با مقدار هدف فروشنده
+
+**تعهد فروش با بازهٔ دلخواه**:
+هدف عملیاتی یک فروشنده برای یک شاخص با تاریخ شروع و پایان مشخص است که هر دو روز را به وقت تهران در بر می‌گیرد. تعهدها می‌توانند هم‌پوشانی داشته باشند؛ یک رویداد واجد شرایط در هر تعهد مستقل سنجیده می‌شود.
+مدیر می‌تواند هدف را در بازهٔ جاری یا آینده تعیین کند. با پایان بازه، مقدار هدف قفل می‌شود و عملکرد فقط طبق شواهد معتبر و قواعد همان شاخص به‌روز می‌ماند.
+_Avoid_: جابه‌جایی خودکار بازه با گذر زمان، ثبت هدف برای بازهٔ پایان‌یافته، ادغام هدف‌های هم‌پوشان، یا استفاده از تاریخ ثبت هدف به‌عنوان تاریخ شروع سنجش
+
+**درصد تحقق تعهد ماهانه فروشنده**:
+نسبت عملکرد واقعی همان فروشنده در شاخص و ماه تعهد به مقدار هدف، به درصد است. عملکرد بالاتر از هدف با درصد واقعی آن نمایش داده می‌شود؛ برای نمونه، وصول ۲۴ میلیارد تومان از هدف ۲۰ میلیارد تومانی معادل تحقق ۱۲۰ درصد است.
+
+**هدف تیمی فروش**:
+هدف عملیاتی مشترک برای دست‌کم دو فروشنده و یک شاخص در یک ماه کامل شمسی یا یک بازهٔ دلخواه به وقت تهران. تحقق هدف به عملکرد کل تیم بستگی دارد. یک فروشنده می‌تواند هم‌زمان عضو چند هدف تیمی باشد و تعهد فردی هم داشته باشد. عضویت ثبت‌شده ثابت است و با پایان دوره، هدف و سهم‌های تعیین‌شده قفل می‌شوند.
+_Avoid_: تکثیر هدف تیمی به تعداد اعضا، وابسته‌کردن تحقق تیم به تحقق هدف‌های فردی، یا تقسیم خودکار هدف میان اعضا
+
+**سهم فروشنده در هدف تیمی**:
+عملکرد واقعی منتسب به یک عضو طبق شواهد و قواعد شاخص. برای شاخص جمع‌پذیر، سهم به همراه نسبت آن به عملکرد کل تیم نمایش داده می‌شود. در شاخص‌هایی مانند نرخ و رشد، نتیجهٔ خود فروشنده گزارش می‌شود. مشتری مشترک در عملکرد تیم یک بار شمارش می‌شود، حتی اگر در عملکرد فردی چند عضو حضور داشته باشد.
+
+**هدف فردی در هدف تیمی**:
+مقدار اختیاری تعیین‌شده برای یک عضو در شاخص هدف تیمی. در شاخص مبلغی، تعدادی یا مقداری، مجموع هدف‌های فردی حداکثر برابر هدف تیم است و می‌تواند بخشی از هدف را پوشش دهد. هدف نرخ یا رشد هر عضو مقدار مستقلی است.
+
+**تعهد ماهانه وصول نقدی فروشنده**:
+تعهد ماهانه فروشنده برای مبلغ وصولی از مشتریان از طریق پوز و واریز بانکی است. هر مبلغ قابل انتساب در ماه دریافت واقعی به فروشنده قطعی همان قرارداد تعلق می‌گیرد، حتی اگر پیگیری دریافتنی بعداً به شخص دیگری واگذار شود.
+در واریز مشترک بین قراردادها، سهم هر فروشنده برابر مبلغ تخصیص‌یافته حسابداری به قراردادهای اوست. سهمی که بعداً تعیین تکلیف می‌شود، در ماه دریافت اصلی به عملکرد فروشنده مربوط اضافه می‌شود.
+_Avoid_: انتساب وصول به ثبت‌کننده رسید یا مسئول جدید پیگیری
+
+**دریافت ترکیبی در تعهدهای ماهانه فروشنده**:
+دریافت مشتری که مبلغ پوز و واریز آن در تعهد وصول نقدی و مبلغ چک آن در تعهد دریافت چک شمرده می‌شود. پاس‌شدن همان چک، مبلغ تعهد وصول نقدی را افزایش نمی‌دهد.
+
+**تعهد ماهانه دریافت چک فروشنده**:
+هدف مبلغ چک‌های تحویل‌گرفته‌شده از مشتری در ماه تحویل ثبت‌شده در حسابداری است. برگشت بانکی در جزئیات همان چک دیده می‌شود و مبلغ دریافت‌شده را تغییر نمی‌دهد؛ ابطال رسید اشتباه، مبلغ آن را از عملکرد ماه دریافت کم می‌کند.
+_Avoid_: شمارش چک در ماه سررسید یا ماه وصول بانکی
+
+**تعهد ماهانه ارزش بار خروجی فروشنده**:
+هدف ارزش تومانی بار خارج‌شده از مجموعه است. سهم بار هر خودرو در ماه خروج واقعی همان خودرو، بر مبنای ثبت نگهبانی، منظور می‌شود؛ یک بارگیری چندخودرویی می‌تواند در دو ماه سهم داشته باشد.
+در خودروی حامل بار چند فروشنده، سهم هر فروشنده مجموع مبلغ خالص ردیف‌های فاکتور خروج همان خودرو است که به قراردادهای او تعلق دارند.
+_Avoid_: انتساب کل بارگیری به ماه صدور فاکتور یا ماه خروج آخرین خودرو
+
+**تعهد ماهانه مبلغ قراردادهای قطعی فروشنده**:
+هدف مبلغ توافق‌های فروش فروشنده در ماه قطعی‌شدن توافق است. در قرارداد فروش عادی، ملاک تأیید فروش و پذیرش مشتری برای همان نسخه قرارداد است.
+_Avoid_: شمارش دوباره همان توافق به نام طی‌نامه و قرارداد، یا انتقال مبلغ به ماه اولین ثبت مالی صرفاً به دلیل زمان ثبت حسابداری
+
+**تعهد ماهانه مبلغ فاکتورهای صادرشده فروشنده**:
+هدف تومانی مستقلی برای مبلغ فاکتورهای خروج فروش در ماه صدور آن‌هاست. صدور فاکتور و خروج واقعی خودرو می‌توانند در دو ماه متفاوت به تعهد مربوط به خود منظور شوند.
+ابطال فاکتور، سهم آن را از عملکرد ماه صدورش کسر می‌کند. فاکتور جایگزین در ماه صدور خودش شمرده می‌شود و سابقه هر دو سند و علت تغییر در ریز عملکرد قابل پیگیری است.
+_Avoid_: تعداد فاکتورها به‌جای مبلغ، یا جمع‌کردن مبلغ فاکتور و ارزش بار خروجی به‌عنوان فروش بیشتر
+
+**سهم فروش همکار در تعهد ماهانه فروشنده**:
+سهم مستند فروشنده سبلان از معامله سبلان با همکار است و طبق رویداد و بازه همان شاخص منظور می‌شود. مبنای ارزش فروش، مبلغ توافق سبلان با همکار است.
+_Avoid_: استفاده از مبلغ فروش همکار به مشتری نهایی، یا نسبت‌دادن مبلغ به فروشنده بدون سند معتبر
+
+**اقلام خریدار**:
+ردیف‌های جداگانهٔ محصول در قراردادهای یک مشتری، در هر وضعیت قرارداد. هر قلم به قرارداد مبدأ خود تعلق دارد و نام محصول، مقدارهای ثبت‌شدهٔ آن به مترمربع، مترطول یا تعداد، و مبلغ همان ردیف را دارد.
+_Avoid_: یکی‌دانستن قلم خریدار با قرارداد قطعی یا کالای تحویل‌شده، یا ادغام خریدهای تکراری یک محصول
+
+**مبلغ سنگ پیش و پس از حکمی**:
+مبلغ اصل سنگ برای مقدار ثبت‌شدهٔ قلم، پیش و پس از اعمال افزایش حکمی همان قلم. هزینه‌های برش و پرداخت سنگ و تخفیف کل قرارداد جزو این مقایسه نیستند.
+_Avoid_: مقایسهٔ مبلغ اصل سنگ با مبلغ شامل خدمات یا استفاده از نرخ روز
+
+**نرخ سنگ پس از حکمی در مرجع فروش مرجوعی**:
+نرخ واحد اصل سنگ پس از اعمال درصد حکمی، بر حسب واحد همان ردیف تأییدشدهٔ حسابداری. درصد حکمی و مبلغ افزایش حکمی همان ردیف، هرکدام مقدار مستقلی هستند.
+_Avoid_: یکی‌دانستن نرخ فروش پس از حکمی با مبلغ افزایش حکمی یا نرخ توافقی مرجوعی
+
+**ردیف خط رأس مرجوعی**:
+گروهی از قطعات مرجوعی با طول یکسان که طول هر قطعه و تعداد قطعات آن ثبت می‌شود. متر طول مرجوعی از جمع حاصل‌ضرب طول در تعداد ردیف‌ها به دست می‌آید.
+_Avoid_: یکی‌دانستن طول هر قطعه با مجموع طول گروه، فرض یکسان‌بودن طول همهٔ قطعات، یا افزودن و کسر مستقیم از جمع متراژ
+
+**ردیف فروش مرجع قلم مرجوعی**:
+ردیف فروش مستندی از قرارداد و پروژهٔ مشتری که حسابداری هنگام تخصیص قلم مرجوعی انتخاب می‌کند. لجستیک مشخصات کالای دریافتی، از جمله نوع سنگ، ابزار و پرداخت، را ثبت می‌کند.
+_Avoid_: نمایش شمارهٔ قرارداد در انتخاب لجستیک یا یکی‌دانستن انتخاب مشخصات کالا با تخصیص به قرارداد
+
+**سقف تخصیص قلم مرجوعی پروژه**:
+حداکثر مقداری از یک قلم که حسابداری می‌تواند در مجموع به مراجع فروش تخصیص دهد، برابر با مقدار سالم ثبت‌شدهٔ همان قلم در رسید.
+_Avoid_: محدودکردن تخصیص به ماندهٔ فروش ردیف مرجع یا تخصیص مقدار آسیب‌دیده
+
+**عرض مادر در مرجوعی**:
+عرض سنگ منبع برای قلم فروش، پیش از برش به عرض سفارش. اگر عرض مادر در مرجع فروش ثبت نشده باشد، لجستیک آن را دستی وارد می‌کند. برای سنگ طولی، مساحت مبنای مرجوعی از حاصل‌ضرب متر طول مرجوعی در عرض مادر به دست می‌آید و مبلغ بر اساس همین مساحت محاسبه می‌شود.
+_Avoid_: یکی‌دانستن عرض مادر با عرض سفارش یا استنباط آن صرفاً از نام محصول کاتالوگ
 
 **متراژ دقیق اسلب در حسابداری و ارسال**:
 مساحت نهایی اسلب که با همان مقدار دقیق توافق‌شده در تأیید مالی، رزرو بارگیری و کنترل ماندهٔ ارسال استفاده می‌شود؛ دقت نمایش، تعداد قطعات و مساحت مصرف سنگ مادر مفاهیم مستقلی هستند و مبلغ توافق‌شده با تغییر نمایش متراژ تغییر نمی‌کند.
@@ -272,7 +365,7 @@ The quantity of an active, immutable finalized Logistics Allocation Revision tha
 _Avoid_: releasing a reservation because a document changed, counting the same allocation as both reserved and dispatched, retaining a disposed allocation in available-load calculations, or deriving this bucket from scheduled Delivery records
 
 **Physically Dispatched Quantity**:
-The quantity proven to have crossed the gate by a Guard Physical Exit Record or honestly registered Manual Outage Exit, adjusted only by posted append-only Dispatch Corrections. A verified return changes this quantity only after Accounting posts its linked negative correction.
+The quantity recorded as having crossed the gate by a Guard Physical Exit Record, a registered Manual Outage Exit, or a Manager-Recorded Past Exit, adjusted only by posted append-only Dispatch Corrections. A verified return changes this quantity only after Accounting posts its linked negative correction.
 _Avoid_: calling Logistics finalization dispatch, treating a waybill or driver confirmation as physical exit, applying draft corrections, or deleting prior exit evidence
 
 **Available-to-Load Quantity**:
@@ -282,6 +375,19 @@ _Avoid_: using a cached value to authorize loading, presenting an uncertain row 
 **Shipment Projection Health**:
 The evidence condition attached to each Shipment Quantity Reconciliation: `CURRENT`, `STALE`, `LEGACY_UNRECONCILED`, or `EVIDENCE_CONFLICT`. Non-current rows retain their last verified truth when available and block new loading authorization; aggregates label known subtotals and affected-row counts instead of claiming completeness.
 _Avoid_: converting missing or conflicting evidence to zero, presenting a partial subtotal as complete, or allowing stale projection cache to authorize a reservation
+
+**گزارش‌های لجستیک**:
+نمای مدیریتی مقدار ارسال‌شده و تعهد ارسال‌نشده به تفکیک قرارداد، نوع سنگ، معدن و شمارهٔ محصول، با جمع مستقل برای هر واحد. در فروش همکار، تعهد فیزیکی سبلان یک‌بار به پروندهٔ فروش همکار نسبت داده می‌شود و گزارش با مشخصات همکار، مشتری نهایی و پروژه قابل جست‌وجو است.
+دسترسی به این گزارش مختص مدیریت مجموعه و ادمین است.
+_Avoid_: گزارش بارگیری عملیاتی، یکی‌گرفتن دسترسی مدیریت مجموعه با دسترسی مدیر لجستیک، یا نمایش تعهد سنگ به‌عنوان طلب مالی
+
+**تعهد ارسال‌نشده**:
+ماندهٔ مثبت تعهد جاری هر قلم سنگ یک قرارداد تجاری قطعی پس از کسر مقدار ارسال‌شدهٔ همان قلم بر مبنای خروج واقعی و اصلاحات قطعی. تعهد قرارداد قطعی در انتظار تأیید مالی در مانده می‌آید؛ قرارداد لغوشده فقط سابقهٔ ارسال دارد.
+_Avoid_: ماندهٔ قابل بارگیری، کسر بارگیری نهایی‌شده به‌عنوان ارسال، تهاتر ارسال مازاد با ماندهٔ قلم یا قرارداد دیگر، یا واردکردن پیش‌نویس به جمع تعهد جاری
+
+**تفکیک تعهد ارسال‌نشده**:
+«بارگیری نهایی‌شده، بدون خروج» بخش رزروشدهٔ تعهد ارسال‌نشده است که هنوز خروج واقعی ندارد. «بدون بارگیری نهایی» بخش باقیماندهٔ همان تعهد است و اقلام دارای بارگیری پیش‌نویس را هم دربرمی‌گیرد.
+_Avoid_: تعبیر بارگیری نهایی‌شده به‌عنوان مجوز خروج یا تحویل به مشتری
 
 **Displayed Monetary Amount**:
 A monetary value presented to a user in Sabalan ERP, including interactive screens, print/PDF output, and Excel exports. Contract product unit prices and row amounts retain their commercial precision; the final payable Contract total follows Contract Monetary Rounding. Other monetary presentation uses the nearest whole unit of its stated currency, and display formatting alone never changes a commercial obligation.
@@ -696,6 +802,30 @@ _Avoid_: جایگزینی نرخ فروش اولیه با نرخ توافقی
 **مرجوعی سنگ اضافهٔ پروژه**:
 برگشت سنگ تحویل‌شده‌ای که پس از پایان نیاز مشتری اضافه مانده است. مقدار پذیرفته‌شده مبنای بستانکاری مشتری است و تعهد ارسال سنگ جایگزین برای آن مقدار ایجاد نمی‌کند. توافق سبلان و مشتری برای پذیرش کالای مشمول بند عدم مرجوعی قرارداد نیز در همین گردش عادی انجام می‌شود و پیام یا دلیل پذیرش جداگانه‌ای ندارد.
 _Avoid_: یکی‌گرفتن مرجوعی سنگ اضافه با تعویض یا بازکردن دوبارهٔ تعهد ارسال
+
+**ورود برای مرجوعی**:
+حضور راننده و خودرو در محوطه برای تحویل کالای مرجوعی، با ثبت گارد. انتقال راننده به صف بارگیری پس از پایان مرجوعی می‌تواند در همان حضور انجام شود.
+_Avoid_: ثبت خروج یا ورود صوری هنگام انتقال به صف
+
+**نرخ توافقی محصول مرجوعی**:
+مبلغ توافقی هر واحد از یک محصول در پروندهٔ مرجوعی که بر تمام مقدار سالمِ تخصیص‌یافتهٔ آن محصول اعمال می‌شود. برای سنگ طولی، واحد نرخ مترمربع سالم و واحد تخصیص متر طول است. هر محصول می‌تواند نرخ خودش را داشته باشد.
+_Avoid_: نرخ مشترک برای همهٔ محصولات، نرخ جداگانه برای هر قرارداد یا استفاده از متر طول به‌عنوان مبنای نرخ برگشت سنگ طولی
+
+**مساحت سنگ مرجوعی**:
+متراژ واقعی سنگ برگشتی که برای بخش سالم و آسیب‌دیده جداگانه مشخص می‌شود. برای سنگ طولی از حاصل‌ضرب متر طول نهایی در عرض معتبر به دست می‌آید. اگر عرض معتبر در سوابق موجود نباشد، لجستیک عرض واقعی سنگ برگشتی را ثبت می‌کند.
+_Avoid_: حدس عرض از عنوان محصول یا استفاده از متراژ آسیب‌دیده در بستانکاری
+
+**مرجع فروش قابل تخصیص مرجوعی**:
+ردیف فروش دارای پشتوانهٔ مالی معتبر و ماندهٔ قابل برگشت برای همان مشتری، پروژه، محصول و واحد. اگر ردیف فروش به رکورد مالی معتبر متصل باشد، نبود شاهد تحویل یا پیوند به صورتحساب تجاری در سبلان مانع انتخاب و ثبت قطعی مرجوعی نیست.
+_Avoid_: اتکا به وضعیت قرارداد، استفاده از رکورد مالی نامرتبط با ردیف فروش یا احتساب تحویل برنامه‌ریزی‌شده به‌عنوان تحویل واقعی
+
+**صورتحساب برگشت از فروش پروندهٔ مرجوعی**:
+صورتحساب سبلان برای کل نسخهٔ قطعی یک پروندهٔ مرجوعی، شامل اقلام و ارجاع‌های فروش آن. شماره‌های فاکتور سپیدار به همان صورتحساب پیوند دارند و هویت جداگانهٔ خود را حفظ می‌کنند.
+_Avoid_: صدور صورتحساب جدا به‌ازای هر قرارداد فروش یا استفاده از شمارهٔ سپیدار به‌عنوان سریال صورتحساب سبلان
+
+**نسخهٔ اصلاحی مرجوعی قطعی**:
+نسخهٔ قابل بازبینی پرونده‌ای که بستانکاری آن قبلاً قطعی شده است. بستانکاری نسخهٔ قبلی تا ثبت قطعی اصلاح معتبر می‌ماند.
+_Avoid_: بی‌اثر کردن بستانکاری هنگام بازکردن اصلاح
 
 **پذیرش سنگ مرجوعی**:
 تصمیم لجستیک دربارهٔ مقدار قابل قبول از سنگ دریافتی. مقدار پذیرفته‌شدهٔ سالم و قابل فروش با همین تصمیم برای فروش در دسترس قرار می‌گیرد؛ حسابداری مستقلاً تخصیص و مبلغ آن را بررسی می‌کند و مقدار ردشده همراه با دلیل در پرونده می‌ماند.
@@ -1422,6 +1552,26 @@ _Avoid_: limiting CRM to customer CRUD only, or moving pre-contract sales pipeli
 A person or organization recorded in CRM because Sabalan sellers are pursuing possible work with them, even when they have not made a final purchase or signed a sales contract.
 _Avoid_: treating every CRM person as a finalized buyer, or requiring a sales contract before seller follow-up can be recorded.
 
+**ثبت سریع مخاطب**:
+The initial capture of a CRM contact by name and phone number, subject to the CRM duplicate-warning policy.
+_Avoid_: collecting the full Customer profile before the seller can record a follow-up.
+
+**سطح رابطه با مخاطب**:
+The current CRM assessment of purchase readiness: شناسایی‌شده for a recorded contact with no confirmed need, بالقوه for a confirmed possible need, در حال مذاکره for an active commercial discussion, آماده خرید for stated intent to proceed, and مشتری بالفعل after the first qualifying sale and completion of Customer conversion.
+_Avoid_: using project outcomes as relationship levels, treating a verbal commitment as a completed sale, or treating the level as a credit or account-status decision.
+
+**ارزیابی‌نشده در CRM**:
+The review state of an existing contact with no linked qualifying finalized sale and no recorded relationship assessment.
+_Avoid_: treating this review state as a sixth relationship level or guessing a level from legacy Customer or project status.
+
+**تبدیل مخاطب به مشتری**:
+The first-sale transition on the same CRM identity, supported by Sales approval and Customer acceptance for the current ordinary Sales Contract revision. Sales completes missing required Customer information when starting the first Contract; project details and follow-up history stay with their existing identities.
+_Avoid_: opening a duplicate Customer record, promoting a contact on the strength of a review alone, or treating an incomplete Customer profile as a completed conversion.
+
+**بازبینی سطح پس از لغو فروش**:
+When cancellation leaves an ordinary Customer with no qualifying finalized sale, CRM restores the last valid pre-sale relationship level or marks the relationship for review when none exists. The Customer identity and all sales and cancellation history remain available.
+_Avoid_: deleting Customer history, revoking the level while another qualifying sale remains, or inventing a prior level.
+
 **هشدار تکراری CRM**:
 When a seller tries to create a CRM person/customer that matches an existing record, the system warns them and shows a limited summary such as name, matched phone, active potential-project count, and responsible seller or managed-by-CRM-team indicator. Creating a duplicate despite the match requires CRM manager or admin approval.
 _Avoid_: silently creating duplicate CRM people, or exposing detailed follow-up history during duplicate checking.
@@ -1470,9 +1620,29 @@ _Avoid_: hiding prior project context from the new seller, rewriting authorship,
 A dated record of a seller's follow-up activity for a CRM contact, customer, or possible project, such as a call, office visit, message, meeting, or other communication attempt and its outcome.
 _Avoid_: storing follow-up history only as free-text customer fields, or mixing pre-contract follow-up reports with approved sales contract events.
 
+**ثبت سریع پیگیری CRM**:
+A dated follow-up evidenced by a short written note or the seller's recorded voice summary, with an interaction type and optional photo or video. The follow-up takes its work type from its Potential Project when linked; a general follow-up may omit it. An active pursuit records what should happen next and when. A completed interaction with no next step can be recorded as اقدام بعدی ندارد.
+_Avoid_: requiring the seller to repeat a voice summary in writing, or treating audio uploaded as evidence as a recording of the original conversation by default.
+
+**ارزیابی گزارش پیگیری CRM**:
+An authorized CRM manager's or Admin's dated assessment of the contact's relationship level based on the report and its written, audio, photo, or video evidence. Applying that assessment to the contact's current level is a deliberate action, and access to the supporting media follows access to the report.
+_Avoid_: rewriting the seller's report, automatically overwriting the current level while reviewing past evidence, or allowing an assessment to stand in for proof of a first sale.
+
+**صف بررسی پیگیری‌های CRM**:
+The authorized CRM review queue for new ordinary follow-ups and submitted corrections. A reviewer can complete review without changing the relationship level. Scheduled next actions can proceed during review, and historical follow-ups remain available for review from the contact's history.
+_Avoid_: treating review as approval required before the seller can follow up.
+
+**اصلاحیه گزارش پیگیری CRM**:
+An author-attributed correction appended to an ordinary follow-up report and submitted for renewed review. The original report and previous assessments remain part of the history.
+_Avoid_: silently changing a submitted report or losing the evidence behind an earlier assessment.
+
+**قطع دسترسی به پیوست پیگیری CRM**:
+The reasoned action of an authorized CRM reviewer to remove access to a submitted follow-up attachment while keeping the report and the action's audit history. Before submission, the author can discard attachments from their own draft.
+_Avoid_: leaving a withdrawn attachment playable, or deleting a submitted report to correct one attachment.
+
 **فیلدهای گزارش پیگیری CRM**:
-A CRM follow-up report requires the related customer/person, seller/reporter, communication type, work/deal type, follow-up date/time, summary of what happened, and outcome. A related potential project is optional when the follow-up is a general customer-level follow-up rather than project-specific.
-_Avoid_: recording follow-up reports without a clear event summary, outcome, author, date/time, communication type, or business context.
+A CRM follow-up identifies its contact, author, interaction type, and event time. The quick ordinary workflow captures written or recorded evidence, and a linked Potential Project supplies the work type. The full report workflow retains its explicit work type, written summary and outcome fields, and a general follow-up may omit its project.
+_Avoid_: requiring the full report fields for a quick ordinary follow-up, or recording evidence without its author, time, interaction, and subject.
 
 **نوع ارتباط پیگیری CRM**:
 The Persian-first communication type recorded on a CRM follow-up report or next action. V1 types are تماس تلفنی, پیامک / پیام‌رسان, مراجعه حضوری به دفتر سبلان, بازدید از پروژه, جلسه حضوری, ارسال پیش‌فاکتور / پیشنهاد, پیگیری مالی, and سایر.
@@ -1487,8 +1657,8 @@ The next required action created from a CRM follow-up report, including a due da
 _Avoid_: recording follow-up history without an actionable next step when the pursuit is still active, or leaving the next step as vague free text without date and action type.
 
 **فیلدهای اقدام بعدی پیگیری CRM**:
-When a CRM follow-up report needs a next action, the next action requires title or action type, due date, next communication type, and clear Persian instructions.
-_Avoid_: creating vague reminders that only say follow up without explaining what the seller should do next.
+A next action records what should happen and when. A quick ordinary follow-up can carry forward the interaction and work context when recording the action, while the full report workflow can supply the next interaction and instructions explicitly.
+_Avoid_: creating vague reminders that omit the next step or its due time.
 
 **نمای پیگیری‌های سررسیدشده CRM**:
 Sellers see their own overdue and upcoming CRM next actions, while CRM managers and admins see team-level overdue and upcoming follow-ups for oversight.
@@ -1507,7 +1677,7 @@ The CRM manager/admin dashboard shows team overdue follow-ups, follow-ups due to
 _Avoid_: giving managers only individual task lists without team-level pipeline and follow-up oversight.
 
 **دسترسی گزارش پیگیری CRM**:
-Project-level CRM follow-up reports are visible by default to the responsible seller, CRM manager, and admins. Other sellers can see enough customer and potential-project summary to avoid duplicate pursuit, but not detailed follow-up reports unless assigned to that project or explicitly granted access.
+Ordinary project follow-ups and their media are visible to the responsible seller and authorized CRM reviewers. General follow-ups and their media are visible to the seller who recorded them and authorized CRM reviewers; other participating sellers may see the permitted shared contact summary and current relationship level.
 _Avoid_: making all seller follow-up details globally visible, or hiding potential project existence so completely that sellers unknowingly pursue the same work twice.
 
 **راهنمای بخش CRM**:
@@ -1579,7 +1749,7 @@ The catalog a standalone service row is selected from, such as ابزار, بر�
 _Avoid_: merging the source catalogs just because contract rows share one shape
 
 **تفکیک جمع محصولات و خدمات وابسته قرارداد**:
-The customer-facing confirmation and print summary show the non-service product subtotal separately from billable cutting, tools, finishing, and standalone service rows, while the persisted product `totalPrice` remains the canonical all-in product amount. The final payable total counts every billable fact exactly once.
+The customer-facing confirmation and print summary show the non-service product subtotal separately from billable cutting, tools, finishing, and standalone service rows, while the persisted product `totalPrice` remains the canonical all-in product amount. The final payable total counts every billable fact exactly once. For an ordinary stair row with a saved canonical cross-cut charge, contract print uses that charge even when the row has mandatory material pricing.
 _Avoid_: omitting a priced operation from the final payable amount, adding a displayed dependent service on top of an already all-in product total, presenting non-billable حکمی cross-cutting as a customer charge, or silently rewriting a finalized historical contract
 
 **شواهد اجزای قیمت برای تأیید مالی**:
@@ -2292,6 +2462,9 @@ _Avoid_: wording like `قرارداد قبلا تایید شده است` when th
 The comprehensive reporting surface inside the Sales workspace for analyzing sales contracts, pipeline, customers, products, payments, delivery commitments, and seller performance according to the viewer's permissions. Shared sales reporting is available to authorized sales users, while sensitive cross-seller and company-wide analysis is limited to managers and admins.
 _Avoid_: treating it as a placeholder dashboard, maintaining separate reporting truths for Sales and BI, or exposing manager-only comparisons to ordinary sales users
 
+**دریافت نقدی از مشتریان**:
+A ranged Sales Goal in Toman measuring the seller’s net realized customer collections. The manager’s date range includes both Tehran calendar dates. Cash, bank transfers and card payments count on their evidenced receipt date, and each bank-cleared portion of a cheque counts on its own evidenced clearance date. Legacy Accounting movements require their original audit witness. A retrospectively reconciled instrument requires its original dated bank posting for historical proceeds. The sale may predate the range. Allocation and verified realization identify the eligible seller share while preserving the original movement date. A confirmed refund or reversal reduces previously credited cash on its effective date. Accounting corrections fix the original evidence. Authorized Sabalan wholesale collections may qualify. The same receipt counted through Treasury and legacy evidence represents one movement. A shared receipt with an unprovable seller share is unavailable for that movement’s range.
+
 **بخش‌های گزارش فروش**:
 One comprehensive role-gated reporting page with persistent shared filters across نمای کلی، قراردادها، مشتریان و پروژه‌ها، محصولات و خدمات، پرداخت و وصول، تحویل و بارگیری، عملکرد فروشندگان, and خروجی گزارش. عملکرد فروشندگان is visible only within authorized Sales management scope, while every other section still obeys the viewer's contract-level reporting scope.
 _Avoid_: separate pages that silently use different filters, exposing an inaccessible section through exports, or letting a tab change the permitted data scope
@@ -2360,6 +2533,20 @@ _Avoid_: treating a payment plan as received money, a promised delivery as physi
 A permission-scoped Sales report for one seller, with ordinary Sales users fixed to themselves, Sales workspace admins able to select sellers in their management scope, and global admins able to select departments and sellers company-wide.
 _Avoid_: giving ordinary Sales users a selector for other sellers, or calculating seller performance from contracts outside the viewer's permitted scope
 
+**تحلیل بارگیری فروشندگان**:
+نمای دوره‌ای تعداد بارگیری یکتا، تعداد خروج خودرو و مقدار اقلام به تفکیک فروشنده، نوع سنگ و شمارهٔ محصول. نمای پیش‌فرض بر پایهٔ تاریخ خروج واقعی و نمای بارگیری نهایی‌شده بر پایهٔ تاریخ نهایی‌سازی است.
+انتساب هر قلم به فروشندهٔ قطعی قرارداد یا همکار مالک پرونده است؛ فروشندهٔ نامشخص جدا دیده می‌شود. در لجستیک، این تحلیل برای مدیریت مجموعه و ادمین است و در فروش تابع دامنهٔ مجاز گزارش فروش است.
+بارگیری نهایی‌شده‌ای که پیش از هر خروج لغو شده، در نمای نهایی‌سازی با فیلتر «لغوشده» دیده می‌شود و در جمع پیش‌فرض بارگیری‌های معتبر سهمی ندارد.
+_Avoid_: یکی‌گرفتن مقدار بارگیری با مبلغ فروش، نسبت‌دادن همهٔ مقدار یک بارگیری مشترک به تک‌تک فروشنده‌ها، یا جمع‌زدن تعداد فروشنده‌ها برای به دست آوردن تعداد یکتای کل
+
+**مرجوعی در تحلیل بارگیری فروشندگان**:
+تعداد پرونده‌های مرجوعی قطعی و مقدار مرجوعی، به تفکیک نوع سنگ و شمارهٔ محصول و با واحدهای مستقل در همان تحلیل بارگیری‌ها. هر پرونده برای فروشندهٔ ارسال اصلی یک‌بار شمرده می‌شود و مقدار آن در دورهٔ قطعی‌شدن مرجوعی ثبت می‌شود.
+_Avoid_: گزارش‌کردن صرفِ مقدار خالص به جای نمایش تعداد و مقدار مرجوعی
+
+**تعداد بارگیری یکتا**:
+تعداد شماره‌های متمایز بارگیری دارای دست‌کم یک قلم منطبق با محدودهٔ گزارش. یک بارگیری مشترک برای هر فروشندهٔ دارای قلم منطبق یک‌بار به حساب می‌آید و در جمع کلی همان گزارش نیز یک‌بار شمرده می‌شود. در نمای خروج، بارگیری‌ای که در دو ماه خروج داشته، در هر ماه با خروج‌های همان ماه و در بازهٔ مشترک یک‌بار شمرده می‌شود.
+_Avoid_: شمارش ردیف محصول، قرارداد، بارنامه یا خودرو به جای شمارهٔ بارگیری
+
 **مسئول فروش قرارداد**:
 The seller commercially responsible for a Sales Contract, distinct from the user who entered it. A contract converted from a potential project defaults to that project's responsible seller; otherwise it defaults to its creator, and authorized reassignment records an audit trail without requiring a written reason. A system administrator may assign an ordinary contract across departments; the current responsible seller can access that contract under their existing Sales permissions, while both departments and historical realized credit remain unchanged.
 _Avoid_: treating technical data entry as sales ownership, silently changing ownership, or losing the CRM project owner during conversion
@@ -2383,6 +2570,10 @@ _Avoid_: treating a mutable current CRM owner as historical proof, silently cred
 **شاخص‌های عملکرد فروشنده**:
 Seller performance is a transparent set of contract creation, pipeline, realized sales, realization time, lost outcomes, customer mix, product/service mix, and period-comparison metrics rather than one composite score. Seller discount behavior and cross-seller comparison are restricted to manager/admin reporting, while accounting and delivery outcomes remain contextual unless Sales responsibility is defined separately.
 _Avoid_: an opaque performance score, penalizing sellers for downstream work they do not own, or exposing sensitive comparisons to ordinary Sales users
+
+**تعهد ماهانه فروشنده**:
+A Toman target assigned to one seller for one Sales metric in one Jalali month. Achievement compares the seller’s recorded performance for that metric and month with the assigned target. The remaining amount is the shortfall to the target, with zero remaining once it is met.
+_Avoid_: combining targets across metrics, treating an unassigned target as zero progress, or using another seller’s target as personal progress
 
 **نرخ موفقیت قراردادهای تعیین‌تکلیف‌شده**:
 The share of contracts reaching `SIGNED` or `PRINTED` among contracts that reached either a realized outcome or `CANCELLED`/`EXPIRED` during the selected period. Draft and active pipeline contracts are excluded, CRM potential-project conversion remains a separately labeled metric, and a period with no decided outcomes has no percentage.
@@ -2718,6 +2909,14 @@ _Avoid_: تخصیص شماره تازه به هر دانلود، یا بازنو
 نسخهٔ قابل دانلود یا چاپ با قالب جاری، از مقدارهای بارگیری و اطلاعات زمان صدور همان فاکتور. شماره، تاریخ، وضعیت و مبالغ فاکتور حفظ می‌شوند و اصل صادرشده در سابقه می‌ماند.
 _Avoid_: تغییر مقدار ثبت‌شدهٔ بارگیری یا استفاده از تعداد و متراژ کل قرارداد برای نمایش مقدار این بار
 
+**حالت نبود حسابدار**:
+وضعیت موقت واگذاری رسیدگی به بارگیری قراردادهای قطعی به فروشندهٔ مسئول، با امکان ارسال پیش از تکمیل ثبت مالی. پیگیری و تکمیل ثبت مالی ارسال‌های این دوره با حسابداری است.
+_Avoid_: معافیت دائمی از ثبت مالی، یا رسیدگی فروشنده به قرارداد فروشندهٔ دیگر
+
+**فاکتور ارسالی همکار به مشتری**:
+سند قابل تأیید مشتری برای اقلام و مقدار واقعی بارگیری فروش همکار، بر پایهٔ قیمت توافق‌شدهٔ همکار با مشتری و متناظر با فاکتور داخلی همان بارگیری.
+_Avoid_: نمایش فاکتور یا قیمت فروش سبلان به همکار به مشتری نهایی
+
 **آمادگی خروج بارگیری دارای فاکتور فروش ارسالی**:
 خروج هر راننده یک بارگیری، علاوه بر مجوزهای معتبر خروج خودش، به تکمیل تأیید حسابداری همه بخش‌های بارگیری و صدور فاکتور معتبر برای کل آن وابسته است. تا آماده‌شدن کل بارگیری و صدور فاکتور، تأیید مستقل بار یک راننده برای خروج او کافی نیست.
 _Avoid_: خروج بخشی از بارگیری پیش از صدور فاکتور کل، یا جایگزین‌کردن مجوزهای گارد با فاکتور فروش
@@ -2769,6 +2968,9 @@ _Avoid_: treating بارگیری as the customer-facing برنامه تحویل,
 **شماره فاکتور سپیدار**:
 The external Sepidar invoice number recorded by Accounting for a whole بارگیری, with its invoice amount in rials. A loading can have multiple Sepidar invoice numbers shared by all its drivers, and each invoice can be recorded without assigning it to an individual contract.
 _Avoid_: شماره بارگیری سپیدار, assigning invoices to individual drivers, or using the Sabalan loading number, waybill number, numbered sales dispatch invoice, or financial record's system invoice number as a Sepidar invoice number
+
+**مبلغ باقی‌مانده فاکتورهای سپیدار**:
+The rounded approved net loading total in rials minus the rounded sum of entered Sepidar invoice amounts. A positive difference is مبلغ باقی‌مانده and an amount above the loading total is مبلغ مازاد. Each total is rounded to three decimal places after its amounts are added.
 
 **محدوده بارگیری**:
 Each بارگیری belongs to exactly one customer project and may include deliverable rows from multiple sales contracts for that same project.
@@ -5322,6 +5524,10 @@ _Avoid_: equating access with self-approval, bypassing actor separation for priv
 The three-level authority model in which workspace `view` exposes ordinary redacted dispatch status, `edit` permits routine commands owned by that workspace, and `admin` additionally permits its supervisory, exception, reversal, and protected-evidence review commands. Narrow feature grants may authorize individual commands but cannot override Dispatch Dual Control or expose biometric templates, OTP secrets, or cryptographic keys.
 _Avoid_: treating workspace access as unrestricted evidence access, requiring workspace administration for every routine command, or using a feature grant to bypass transaction invariants
 
+**Managerial Loading Authority**:
+The authority of a global Manager or Admin to carry out Logistics, Guard, and dispatch Accounting actions for the same loading across workspace boundaries. Managerial actions record the actor, time, and change automatically, with an optional explanation.
+_Avoid_: granting authority over unrelated accounting work, claiming another user's confirmation, or treating workspace ownership as a transaction requirement
+
 **External Driver Waybill Confirmation**:
 The confirmation of one exact Accounting Dispatch Waybill by an External Driver Identity through the same live biometric workflow as an internal driver, using an independent non-personnel biometric enrollment. A qualifying biometric failure permits the same controlled OTP and separate Guard approval fallback, with its mandatory exception reason; admission-time evidence alone grants no confirmation authority.
 _Avoid_: reusing Guard admission as confirmation, accepting OTP without qualifying biometric failure and separate Guard approval, creating Personnel for biometric enrollment, or combining evidence from different sessions
@@ -5330,6 +5536,10 @@ _Avoid_: reusing Guard admission as confirmation, accepting OTP without qualifyi
 The single-use authority created by a successful driver confirmation for one Accounting Dispatch Waybill, valid for 12 hours by default, with lifecycle `ACTIVE` to terminal `CONSUMED`, `EXPIRED`, or `REVOKED`; every reconfirmation creates a new authorization. Accounting or Guard may revoke it for a recorded operational or identity concern without changing a correct waybill, while incorrect waybill facts require voiding and replacement.
 _Avoid_: treating confirmation as permanent exit permission, extending an authorization in place, allowing exit after expiry or revocation, voiding a correct waybill for a temporary concern, or reissuing solely because authorization expired
 
+**Reconfirmation for a Vehicle Still on Site**:
+The new driver confirmation that a Manager or Admin may start against the same valid waybill when the previous exit authorization has expired and the vehicle is still on site. Successful confirmation issues a fresh authorization for ordinary physical exit.
+_Avoid_: claiming the vehicle has already departed, reviving the expired authorization, or replacing a correct waybill solely because authorization expired
+
 **Guard Physical Exit Record**:
 The immutable fact created when Guard atomically verifies and consumes an active Dispatch Exit Authorization and closes the corresponding queue turn as `EXIT_RECORDED`; retries of the same exit command are idempotent. Exit requires no checkout or long-lived user lock but competes transactionally with authorization revocation and waybill voiding: the first valid command committed wins, and an already-recorded exit permits only a separate audited correction.
 _Avoid_: recording exit from a stale pre-check, consuming one authorization twice, blocking routine work with an editing lock, duplicating exit on retry, voiding an exited waybill, or rewriting the physical-exit fact
@@ -5337,6 +5547,30 @@ _Avoid_: recording exit from a stale pre-check, consuming one authorization twic
 **Manual Outage Exit**:
 The explicit two-person exception that permits physical exit during a verified ERP-wide outage using a pre-numbered emergency record containing the waybill, driver, vehicle, load, outage window, reason, driver acknowledgment, and distinct Accounting and Guard-supervisor approvals. Registration creates parallel permission-scoped duties whose order does not matter, but one User—including a global administrator or User with both grants—may complete only one side; Guard registers the actual exit and evidence after recovery only after both approvals, without fabricating normal fingerprint, OTP, or digital-authorization success.
 _Avoid_: using the manual path for an ordinary device failure, allowing one-person approval, serializing independent approvals unnecessarily, inventing a normal confirmation retrospectively, losing the actual exit time, or leaving the exception unregistered after recovery
+
+**Manager-Recorded Past Exit**:
+The retrospective record of a physical departure that already happened, entered directly by a global Manager or Admin when the shipment quantities do not conflict with another loading, against the waybill valid at the actual departure time and identifying the driver, vehicle, and goods, even if no exit authorization was issued. It records the actual departure time separately from the registration time and records the registering user, with an optional explanation and no second approval.
+_Avoid_: authorizing a future departure, fabricating driver confirmation, overwriting an existing exit, erasing a cancellation, or ignoring a conflicting allocation
+
+**Past Exit Buyer Notification**:
+The optional buyer receipt-confirmation SMS selected by the Manager or Admin when registering a past exit, sent at most once for the same departure.
+_Avoid_: sending automatically without the operator's choice or repeating a notification that was already sent
+
+**رسید تحویل محموله**:
+شاهد تحویل محمولهٔ یک خروج واقعی به خریدار. برای رانندهٔ داخلی و بیرونی، راننده با کدی که هنگام تحویل از خریدار می‌گیرد رسید را ثبت می‌کند یا همان کد را به گارد می‌دهد تا گارد رسید را ثبت کند.
+_Avoid_: مجوز خروج، ثبت خروج، تأیید فاکتور فروش
+
+**تأیید تاریخی خریدار به اعلام مدیریت**:
+تأیید تحویل در سطح خروج واقعی ثبت‌شده، بر اساس اعلام مدیریت برای خروج‌هایی که تا لحظهٔ تثبیت فهرست تاریخی واقع شده‌اند. منشأ تأیید به همان اعلام مدیریت نسبت داده می‌شود و تأییدهای قبلی و نتیجه‌های ثبت‌شدهٔ برگشت کامل در سابقه حفظ می‌شوند.
+_Avoid_: انتساب تأیید تاریخی به کد خریدار، تأیید بارگیری بدون خروج واقعی، یا بازنویسی نتیجهٔ ثبت‌شدهٔ برگشت کامل
+
+**برگشت کامل محموله**:
+نتیجهٔ بازگشت همهٔ کالای یک خروج تعیین‌تکلیف‌نشده، با ثبت گارد در سوابق همان خروج و پیش از پذیرش راننده برای مرجوعی. در برگشت جزئی، بخش پذیرفته‌شده با رسید تحویل محموله و بخش برگشتی با سابقهٔ مرجوعی مستند می‌شود.
+_Avoid_: ثبت برگشت کامل برای مرجوعی جزئی یا تغییر نتیجهٔ تحویل تأییدشده به‌دلیل مرجوعی بعدی
+
+**رفع قفل پذیرش راننده**:
+مجوز مدیر یا ادمین برای برداشتن دائمی مانع پذیرش ناشی از یک خروج تعیین‌تکلیف‌نشده، بدون الزام به ارائهٔ دلیل. وضعیت محموله همچنان تابع شواهد تحویل یا برگشت آن است.
+_Avoid_: ثبت تأیید خریدار یا برگشت کامل به‌عنوان نتیجهٔ رفع قفل
 
 **Dispatch Correction**:
 An append-only Accounting delta record linked to an exited Accounting Dispatch Waybill that adjusts downstream quantity or accounting projections without changing the original allocation, waybill, confirmation, authorization, or Guard exit. Its lifecycle is `DRAFT` to immutable `POSTED`: drafts affect no projection, while posting atomically makes the delta effective. Each correction states the change from the previously effective quantity; projections equal the original exited quantity plus every posted correction delta in recorded order. A mistaken posted correction is countered by a new opposite posted delta rather than edited, voided, or silently replaced. A physical return is a separate linked Guard inbound movement rather than a reversal of exit, and a return-related negative correction must reference verified Guard inbound evidence. Who may post and whether maker-checker approval is required are separate authorization decisions that do not change projection semantics.

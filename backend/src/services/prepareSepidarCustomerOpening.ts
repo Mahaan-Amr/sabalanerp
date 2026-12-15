@@ -133,7 +133,7 @@ export function prepareSepidarCustomerOpening(source: SourceOpening, destination
 
 /** Read a new destination snapshot under the caller's read-only preparation transaction. */
 export async function readSepidarCustomerOpeningPreparation(
-  database: Prisma.TransactionClient, source: SourceOpening, target: ApprovedTarget,
+  database: Prisma.TransactionClient, source: SourceOpening, target: ApprovedTarget, approvedSepidarSnapshotHash?: string,
 ) {
   const resolved = await resolveCustomerWorkspace(database, source.targetWorkspaceKey);
   if (resolved.book?.id !== target.bookId || (!resolved.profile && (!resolved.customer || resolved.customer.cardDeletedAt))) {
@@ -142,7 +142,7 @@ export async function readSepidarCustomerOpeningPreparation(
   const basisAt = target.basisAt;
   const profileId = resolved.profile?.id;
   const [snapshot, priorOpeningReview, period, rule, counter] = await Promise.all([
-    customerOpeningSnapshot(database, { bookId: target.bookId, customerId: resolved.customerId, profileId, basisAt }),
+    customerOpeningSnapshot(database, { bookId: target.bookId, customerId: resolved.customerId, profileId, basisAt, approvedSepidarSnapshotHash }),
     profileId ? database.accountingCustomerOpeningReview.findUnique({ where: { profileId }, select: { id: true } }) : null,
     database.accountingPostingPeriod.findUnique({ where: { id: target.periodId }, include: { fiscalYear: true } }),
     database.accountingCustomerPostingRule.findUnique({ where: { id: target.postingRuleId } }),

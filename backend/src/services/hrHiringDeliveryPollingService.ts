@@ -1,14 +1,107 @@
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import type { PrismaClient } from '@prisma/client';
-import hrHiringSmsGateway from './hrHiringSmsGateway';
+import hrHiringSmsGateway, { type HiringSmsResult } from './hrHiringSmsGateway';
 import { getRecoveryRuntimeState } from './recoveryRuntime';
 import { publishNotificationEvent } from './notificationService';
 import { activeHrActionPermissionsForUser } from './hrAuthorizationService';
-import { mapSmsIrDeliveryState } from './hrCandidateSmsDelivery';
+import { finalizeCandidateSmsAttempt, mapSmsIrDeliveryState } from './hrCandidateSmsDelivery';
+import { applicantSubjectHash, decryptApplicantOtp } from './hrCandidateAccess';
+import { databaseWriteFailure } from '../middleware/writeRequestObserver';
+import { setTimeout as delay } from 'node:timers/promises';
 export { mapSmsIrDeliveryState } from './hrCandidateSmsDelivery';
 
 const POLL_INTERVAL_MS = 5 * 60_000;
 const REPORT_WINDOW_MS = 24 * 60 * 60_000;
+
+export async function dispatchQueuedHiringInvitation(
+  prisma: PrismaClient,
+  send = (message: { phoneNumber: string; code: string }) => hrHiringSmsGateway.sendInvitation(message),
+) {
+  const attempt = await prisma.hrCandidateSmsAttempt.findFirst({
+    where: { purpose: 'INVITATION', dispatchQueuedAt: { not: null }, providerDeliveryState: 'PENDING' },
+    orderBy: [{ dispatchQueuedAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, referenceId: true, applicationId: true, initiatedByUserId: true },
+  });
+  if (!attempt) return;
+  const invitation = await prisma.hrCandidateInvitation.findFirst({
+    where: { id: attempt.referenceId, applicationId: attempt.applicationId, revokedAt: null,
+      expiresAt: { gt: new Date() }, overlapExpiresAt: null,
+      application: { stage: { not: 'CLOSED' }, archivedAt: null } },
+    select: { id: true, mobileSnapshot: true, otpCiphertext: true },
+  });
+  const code = invitation && decryptApplicantOtp(invitation.mobileSnapshot, invitation.otpCiphertext);
+  // A claimed attempt is never sent automatically again. If the process stops
+  // around the provider call, the existing uncertain-delivery policy applies.
+  const claimed = await prisma.hrCandidateSmsAttempt.updateMany({
+    where: { id: attempt.id, dispatchQueuedAt: { not: null }, providerDeliveryState: 'PENDING' },
+    data: { dispatchQueuedAt: null, dispatchStartedAt: new Date() },
+  });
+  if (!claimed.count) return;
+
+  let result: HiringSmsResult;
+  if (!invitation || !code) {
+    result = { success: false, failureKind: 'PROVIDER_REJECTION', error: 'دعوت‌نامه دیگر قابل ارسال نیست.' };
+  } else {
+    try {
+      result = await send({ phoneNumber: invitation.mobileSnapshot, code });
+    } catch {
+      result = { success: false, failureKind: 'NETWORK', error: 'نتیجه ارسال پیامک مشخص نیست.' };
+    }
+  }
+
+  const now = new Date();
+  const storeOutcome = () => prisma.$transaction(async tx => {
+    // The provider result can be persisted again after an uncertain commit.
+    // Only the transaction that closes the pending attempt writes the audit.
+    const pending = await tx.hrCandidateSmsAttempt.updateMany({
+      where: { id: attempt.id, providerDeliveryState: 'PENDING', providerLastCheckedAt: null },
+      data: { providerLastCheckedAt: now },
+    });
+    if (!pending.count) return;
+    const finalized = await finalizeCandidateSmsAttempt({ prisma: tx, attemptId: attempt.id, ...result, now });
+    if (invitation) {
+      await tx.hrCandidateInvitation.updateMany({
+        where: { id: invitation.id, revokedAt: null },
+        data: { providerMessageId: finalized.providerMessageId,
+          providerDeliveryState: finalized.providerDeliveryState, providerLastCheckedAt: now },
+      });
+      if (result.success) {
+        await tx.hrCandidateInvitation.updateMany({
+          // Do not shorten the life of an invitation issued while the call was in flight.
+          where: { applicationId: attempt.applicationId, id: { not: invitation.id }, revokedAt: null,
+            overlapExpiresAt: null, expiresAt: { gt: now }, createdAt: { lt: finalized.createdAt } },
+          data: { overlapExpiresAt: new Date(now.getTime() + 30 * 60_000) },
+        });
+        await tx.hrCandidateAccessThrottle.deleteMany({
+          where: { subjectKind: 'PHONE', subjectHash: applicantSubjectHash('PHONE', invitation.mobileSnapshot) },
+        });
+      }
+    }
+    const outcome = finalized.providerDeliveryState === 'ACCEPTED' ? 'SENT'
+      : finalized.providerDeliveryState === 'FAILED' ? 'FAILED' : 'UNKNOWN';
+    await tx.hrHiringAudit.create({
+      data: { applicationId: attempt.applicationId, actorKind: 'SYSTEM', eventType: `CANDIDATE_INVITATION_${outcome}`,
+        payloadJson: { invitationId: attempt.referenceId, attemptId: attempt.id, initiatedByUserId: attempt.initiatedByUserId } },
+    });
+  });
+  for (const pause of [0, 100, 400]) {
+    if (pause) await delay(pause);
+    try {
+      await storeOutcome();
+      return;
+    } catch (error) {
+      if (pause === 400 || !databaseWriteFailure(error)) throw error;
+    }
+  }
+}
+
+export const startQueuedHiringInvitations = (prisma: PrismaClient) => startBackgroundJob({
+  name: 'startQueuedHiringInvitations',
+  intervalMs: 2_000,
+  run: () => getRecoveryRuntimeState().mode === 'NORMAL'
+    ? dispatchQueuedHiringInvitation(prisma)
+    : Promise.resolve(),
+});
 
 const actionPermissionRecipientIds = async (prisma: PrismaClient, permissionCode: string, at: Date) => {
   const users = await prisma.user.findMany({ where: { isActive: true }, select: { id: true } });
@@ -17,11 +110,13 @@ const actionPermissionRecipientIds = async (prisma: PrismaClient, permissionCode
 };
 
 export const pollHiringInvitationDelivery = async (prisma: PrismaClient, now = new Date()) => {
+  const windowStart = new Date(now.getTime() - REPORT_WINDOW_MS);
   await prisma.hrCandidateSmsAttempt.updateMany({
     where: {
       providerDeliveryState: 'PENDING',
       providerMessageId: null,
-      createdAt: { lt: new Date(now.getTime() - REPORT_WINDOW_MS) },
+      dispatchQueuedAt: null,
+      OR: [{ dispatchStartedAt: { lt: windowStart } }, { dispatchStartedAt: null, createdAt: { lt: windowStart } }],
     },
     data: { providerDeliveryState: 'UNKNOWN', providerLastCheckedAt: now },
   });
@@ -29,7 +124,7 @@ export const pollHiringInvitationDelivery = async (prisma: PrismaClient, now = n
     where: {
       providerMessageId: { not: null },
       providerDeliveryState: { notIn: ['DELIVERED', 'FAILED'] },
-      createdAt: { gte: new Date(now.getTime() - REPORT_WINDOW_MS) },
+      AND: [{ OR: [{ dispatchStartedAt: { gte: windowStart } }, { dispatchStartedAt: null, createdAt: { gte: windowStart } }] }],
       OR: [
         { providerLastCheckedAt: null },
         { providerLastCheckedAt: { lte: new Date(now.getTime() - POLL_INTERVAL_MS) } }

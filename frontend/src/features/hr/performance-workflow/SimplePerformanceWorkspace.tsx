@@ -14,7 +14,7 @@ import {
   ErpPage,
   ErpSection,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect, ErpSelect,
   ErpSheet,
   ErpTextarea,
 } from "@/components/erp";
@@ -354,7 +354,7 @@ export default function SimplePerformanceWorkspace() {
   }, "نسخه اصلاحی ساخته شد.");
 
   if (!workspace && !error) return <ErpLoading />;
-  return <ErpPage
+  return <ErpPage appearance="glass"
     eyebrow="منابع انسانی"
     title="ارزیابی عملکرد"
     description="مقدار واقعی را وارد کنید. امتیاز خودکار محاسبه می‌شود."
@@ -373,9 +373,9 @@ export default function SimplePerformanceWorkspace() {
       {tab === "evaluate" && <div className="space-y-4">
         <ErpSection title="انتخاب پرسنل">
           <div className="grid gap-3 md:grid-cols-2">
-            <ErpField label="پرسنل"><ErpSelect value={personnelId} onChange={(event) => { setPersonnelId(event.target.value); setEvaluationId(""); setNewEvaluationOpen(false); setValues({}); setValueMetadata({}); setSavedValuesSignature("{}"); }}>
+            <ErpField label="پرسنل"><ErpSearchableSelect aria-label="پرسنل" value={personnelId} onChange={(event) => { setPersonnelId(event.target.value); setEvaluationId(""); setNewEvaluationOpen(false); setValues({}); setValueMetadata({}); setSavedValuesSignature("{}"); }}>
               {workspace.personnel.map((person) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}</option>)}
-            </ErpSelect></ErpField>
+            </ErpSearchableSelect></ErpField>
             <ErpField label="تاریخ ارزیابی"><ErpInput type="date" max={todayInTehran()} value={evaluationDate} onChange={(event) => setEvaluationDate(event.target.value)} /></ErpField>
           </div>
           {selectedPersonnel && <p className="mt-3 text-sm text-[var(--sds-text-secondary)]">فرم: {assignment?.profile.nameFa || "آماده نیست"}</p>}
@@ -442,7 +442,7 @@ export default function SimplePerformanceWorkspace() {
       {tab === "surveys" && canManageSurveys && <BehaviorSurveyAdministration personnel={workspace.personnel} currentPeriodKey={workspace.currentPeriodKey} />}
 
       {tab === "history" && canViewHistory && <ErpSection title="سابقه ارزیابی">
-        <ErpField label="پرسنل"><ErpSelect value={personnelId} onChange={(event) => setPersonnelId(event.target.value)}>{workspace.historyPersonnel.map((person) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}</option>)}</ErpSelect></ErpField>
+        <ErpField label="پرسنل"><ErpSearchableSelect aria-label="پرسنل" value={personnelId} onChange={(event) => setPersonnelId(event.target.value)}>{workspace.historyPersonnel.map((person) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}</option>)}</ErpSearchableSelect></ErpField>
         <div className="mt-4 space-y-5">{!historyGroups.length && <ErpInlineState kind="empty" title="ارزیابی نهایی ثبت نشده است." />}
           {historyGroups.map(([month, evaluations]) => <div key={month} className="space-y-3">
             <p className="font-semibold">{month}</p>

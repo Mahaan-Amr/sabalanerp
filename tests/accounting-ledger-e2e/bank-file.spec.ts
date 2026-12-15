@@ -11,9 +11,9 @@ test('bank file upload preserves bytes, prevents duplicate submission and reache
   await page.route('**/api/accounting/ledger/**', async (route) => {
     const url = new URL(route.request().url());
     let data: any = [];
-    if (url.pathname.endsWith('/context')) data = { books: [], financialAccounts: [{ id: 'bank-1', titlePersian: 'بانک آزمایشی' }] };
-    if (url.pathname.endsWith('/treasury/overview')) {
-      const current = Number(url.searchParams.get('bankLinePage') || 1);
+    if (url.pathname.endsWith('/context')) data = { configured: true, books: [], financialAccounts: [{ id: 'bank-1', titlePersian: 'بانک آزمایشی' }] };
+    if (url.pathname.endsWith('/treasury/summary') || url.pathname.endsWith('/treasury/bank-lines')) {
+      const current = Number(url.searchParams.get('page') || 1);
       data = { transactions: [], checks: [], cashCounts: [], pettyCash: [], bankExceptions: [], bankFileImports: [], bankFileChoices: [],
         bankLineCount: 101, bankLinePage: current, bankLinesHasMore: current === 1,
         bankMappings: [{ id: 'mapping-1', financialAccountId: 'bank-1', adapterType: 'CSV', version: 1 }],

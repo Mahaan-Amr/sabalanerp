@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { accountingOperationalRoute, reportAccountingRequestFailure } from './accountingRequestObserver';
+import { reportWriteRequestFailure } from './writeRequestObserver';
 
 export interface AppError extends Error {
   statusCode?: number;
@@ -14,6 +15,7 @@ export const errorHandler = (
 ) => {
   let error = { ...err };
   error.message = err.message;
+  reportWriteRequestFailure(res, err);
 
   if (accountingOperationalRoute(req.originalUrl, req.method)) reportAccountingRequestFailure(res, err);
   else console.error(err);

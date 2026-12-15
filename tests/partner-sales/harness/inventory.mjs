@@ -26,7 +26,7 @@ const responsibilities = {
   logistics: ['Logistics operator', 'Logistics manager', 'ADMIN'], purchasing: ['Purchasing operator', 'Purchasing manager', 'ADMIN'], bi: ['Scoped reporting user', 'ADMIN'],
   admin: ['ADMIN', 'explicitly authorized manager'], personal: ['Authenticated User'],
   support: ['Reporter', 'Handler', 'Scoped support manager'], public: ['Anonymous customer/applicant'],
-  core: ['Authenticated User', 'ADMIN'], inquiry: ['Inquiry user', 'Inquiry admin'],
+  core: ['Authenticated User', 'ADMIN'],
 };
 
 export function extractFeatureActions(source) {
@@ -64,31 +64,35 @@ export function extractFeatureActions(source) {
   });
 }
 
+export const isRouteFile = file => /^(page|route)\.(tsx|ts|jsx|js)$/.test(path.basename(file));
+export const isActionSource = file => /\.[tj]sx?$/.test(file);
+export const hasServerDirective = source => /^\s*['"]use server['"];/.test(source);
+
 export async function buildInventory() {
   const routes = [];
   const serverActions = [];
-  for (const [app, folder] of [['erp', 'frontend/src/app'], ['inquiry', 'apps/sabalan-inquiry/app']]) {
-    const files = await listFiles(path.join(repositoryRoot, folder));
-    for (const file of files.filter((entry) => /^(page|route)\.(tsx|ts|jsx|js)$/.test(path.basename(entry)))) {
-      const route = routePath(file);
-      const kind = path.basename(file).startsWith('route.') ? 'http-handler' : 'page';
-      const segment = route.split('/')[2];
-      const workspace = app === 'inquiry' ? 'inquiry' : route.startsWith('/dashboard')
-        ? (responsibilities[segment] ? segment : 'core') : 'public';
-      const prototype = route.includes('prototype');
-      routes.push({ app, route, kind, workspace, owner: `${workspace} acceptance owner (#335)`, roles: responsibilities[workspace],
-        actions: ['navigate', 'permission/deep-link', 'primary workflow', 'keyboard/RTL/responsive'],
-        status: prototype ? 'not-applicable' : 'blocked',
-        reason: prototype ? 'Prototype route; not a production acceptance surface.' : 'Inventoried only; role-specific runtime acceptance not executed by #314.' });
-    }
-    for (const file of files.filter((entry) => /\.[tj]sx?$/.test(entry))) {
-      const source = await readFile(path.join(repositoryRoot, folder, file), 'utf8');
-      if (!/^\s*['"]use server['"];/.test(source)) continue;
-      for (const [, name] of source.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) {
-        serverActions.push({ action: `${app}:${file.replaceAll('\\', '/')}#${name}`, workspace: app === 'inquiry' ? 'inquiry' : 'core',
-          roles: responsibilities[app === 'inquiry' ? 'inquiry' : 'core'], owner: `${app} server-action owner (#335)`, status: 'blocked',
-          reason: 'Server action inventoried; authentication, authorization and persistence behavior not exercised by #314.' });
-      }
+  const folder = 'frontend/src/app';
+  const files = await listFiles(path.join(repositoryRoot, folder));
+  for (const file of files.filter(isRouteFile)) {
+    const route = routePath(file);
+    const kind = path.basename(file).startsWith('route.') ? 'http-handler' : 'page';
+    const segment = route.split('/')[2];
+    const workspace = route.startsWith('/dashboard')
+      ? (responsibilities[segment] ? segment : 'core') : 'public';
+    const prototype = route.includes('prototype');
+    const roles = route === '/dashboard/delivery-receipt-management' ? ['MANAGER', 'ADMIN'] : responsibilities[workspace];
+    routes.push({ app: 'erp', route, kind, workspace, owner: `${workspace} acceptance owner (#335)`, roles,
+      actions: ['navigate', 'permission/deep-link', 'primary workflow', 'keyboard/RTL/responsive'],
+      status: prototype ? 'not-applicable' : 'blocked',
+      reason: prototype ? 'Prototype route; not a production acceptance surface.' : 'Inventoried only; role-specific runtime acceptance not executed by #314.' });
+  }
+  for (const file of files.filter(isActionSource)) {
+    const source = await readFile(path.join(repositoryRoot, folder, file), 'utf8');
+    if (!hasServerDirective(source)) continue;
+    for (const [, name] of source.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) {
+      serverActions.push({ action: `erp:${file.replaceAll('\\', '/')}#${name}`, workspace: 'core',
+        roles: responsibilities.core, owner: 'erp server-action owner (#335)', status: 'blocked',
+        reason: 'Server action inventoried; authentication, authorization and persistence behavior not exercised by #314.' });
     }
   }
   const source = await readFile(path.join(repositoryRoot, 'backend/src/middleware/featureCatalog.ts'), 'utf8');

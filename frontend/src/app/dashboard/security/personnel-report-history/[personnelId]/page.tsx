@@ -216,7 +216,7 @@ export default function PersonnelReportHistoryPage(
 
   if (loading && !personnel)
     return (
-      <ErpPage
+      <ErpPage appearance="glass"
         title="گزارش‌های مرتبط با پرسنل"
         backHref="/dashboard/security/personnel-report-history"
       >
@@ -225,7 +225,7 @@ export default function PersonnelReportHistoryPage(
     );
   if (error && !personnel)
     return (
-      <ErpPage
+      <ErpPage appearance="glass"
         title="گزارش‌های مرتبط با پرسنل"
         backHref="/dashboard/security/personnel-report-history"
       >
@@ -239,7 +239,7 @@ export default function PersonnelReportHistoryPage(
   const personnelName =
     `${personnel?.firstName || ""} ${personnel?.lastName || ""}`.trim();
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="سوابق گزارش پرسنل"
       title={`گزارش‌های مرتبط با ${personnelName}`}
       description={`${personnel?.employeeNumber || "بدون شماره پرسنلی"} · ${personnel?.department?.namePersian || personnel?.department?.name || "بدون واحد"}`}
@@ -276,7 +276,7 @@ export default function PersonnelReportHistoryPage(
         },
       ]}
     >
-      <ErpFilters
+      <ErpFilters layout="compact" showLabels
         filters={[
           {
             id: "q",
@@ -433,6 +433,7 @@ export default function PersonnelReportHistoryPage(
       </ErpSection>
 
       <ErpSheet
+        presentation="modal" size="wide"
         open={Boolean(selected) && previewIndex === null}
         onClose={() => {
           setSelected(null);
@@ -630,7 +631,7 @@ export default function PersonnelReportHistoryPage(
         onClose={() => !exporting && setExportOpen(false)}
         title="خروجی PDF سوابق گزارش"
         presentation="modal"
-        dismissible={!exporting}
+        pending={exporting}
         footer={
           <div className="flex justify-end gap-2">
             <ErpButton

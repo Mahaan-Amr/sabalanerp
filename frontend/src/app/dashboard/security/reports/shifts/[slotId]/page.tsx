@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import { FaChevronLeft, FaChevronRight, FaRedo, FaSearchMinus, FaSearchPlus, FaUndo } from 'react-icons/fa';
 import {
   ErpButton,
+  ErpFieldView,
   ErpInlineState,
   ErpSection,
   ErpSheet,
@@ -95,11 +96,11 @@ export default function SecurityShiftReportDetailPage() {
                 {report.isManagerCorrected && <ErpStatus label="اصلاح‌شده توسط مدیر" tone="warning" emphasis="strong" />}
               </div>
             </div>
-            <dl className="mt-5 grid gap-4 border-t border-[var(--sds-border-subtle)] pt-4 text-sm dark:border-[var(--sds-border-subtle)] sm:grid-cols-3">
-              <div><dt className="text-xs sds-text-muted">شروع واقعی</dt><dd className="mt-1 font-semibold">{dateTime(report.startedAt)}</dd></div>
-              <div><dt className="text-xs sds-text-muted">پایان واقعی</dt><dd className="mt-1 font-semibold">{dateTime(report.endedAt)}</dd></div>
-              <div><dt className="text-xs sds-text-muted">شناسه شیفت</dt><dd className="mt-1 break-all font-mono text-xs">{report.id}</dd></div>
-            </dl>
+            <div className="mt-4 grid min-w-0 gap-2 sm:grid-cols-3">
+              <ErpFieldView label="شروع واقعی" value={dateTime(report.startedAt)} />
+              <ErpFieldView label="پایان واقعی" value={dateTime(report.endedAt)} />
+              <ErpFieldView label="شناسه شیفت" value={<bdi dir="ltr" className="break-all">{report.id}</bdi>} />
+            </div>
             {(report.closureSummary || report.forceCloseReason) && (
               <div className="mt-4 border-t border-[var(--sds-border-subtle)] pt-4 text-sm leading-6 sds-text-secondary dark:border-[var(--sds-border-subtle)] ">
                 {report.closureSummary || report.forceCloseReason}

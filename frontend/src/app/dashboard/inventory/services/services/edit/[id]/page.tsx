@@ -1,9 +1,9 @@
 'use client';
-import { ErpLoading } from '@/components/erp';
+import { ErpLoading, ErpInlineState } from '@/components/erp';
 import React, { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const EditServicePage: React.FC = () => {
   const router = useRouter();
@@ -11,6 +11,8 @@ const EditServicePage: React.FC = () => {
   const serviceId = params.id as string;
 
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
   const [formData, setFormData] = useState({
     code: '',
@@ -23,8 +25,10 @@ const EditServicePage: React.FC = () => {
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    setLoadError('');
+    setInitialLoading(true);
     loadService();
-  }, [serviceId]);
+  }, [serviceId, loadAttempt]);
 
   const loadService = async () => {
     try {
@@ -42,11 +46,11 @@ const EditServicePage: React.FC = () => {
           isActive: service.isActive
         });
       } else {
-        setErrors({ general: 'خطا در دریافت اطلاعات خدمت' });
+        setLoadError('خطا در دریافت اطلاعات خدمت');
       }
     } catch (error) {
       console.error('Error loading service:', error);
-      setErrors({ general: 'خطا در دریافت اطلاعات خدمت' });
+      setLoadError('خطا در دریافت اطلاعات خدمت');
     } finally {
       setInitialLoading(false);
     }
@@ -88,20 +92,23 @@ const EditServicePage: React.FC = () => {
   };
 
   if (initialLoading) return <ErpLoading />;
+  if (loadError) return <ErpInlineState kind="error" title={loadError} actions={[
+    { label: 'تلاش مجدد', onClick: () => setLoadAttempt(n => n + 1) },
+    { label: 'بازگشت به خدمات', href: '/dashboard/inventory/services' },
+  ]} />;
 
   return (
-    <InventoryMasterDataPage title="ویرایش خدمت" description="اطلاعات خدمت اصلی و وضعیت آن را به‌روزرسانی کنید" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
-        kind="service"
-        values={formData}
-        errors={errors}
-        pending={loading}
-        submitLabel="ذخیره خدمت"
-        onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
-        onSubmit={handleSubmit}
-        onCancel={handleCancel}
-      />
-    </InventoryMasterDataPage>
+    <InventoryMasterDataForm
+      title="ویرایش خدمت"
+      kind="service"
+      values={formData}
+      errors={errors}
+      pending={loading}
+      submitLabel="ذخیره خدمت"
+      onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
+      onSubmit={handleSubmit}
+      onCancel={handleCancel}
+    />
   );
 };
 

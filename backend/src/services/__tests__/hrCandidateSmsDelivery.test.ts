@@ -80,3 +80,11 @@ assert.deepEqual(candidateSmsRetryEligibility([
 });
 
 console.log('HR Candidate SMS delivery policy tests passed.');
+
+const delayed = attempt('queued', 'PENDING', '2026-08-24T08:00:00.000Z');
+assert.deepEqual(candidateSmsRetryEligibility([{ ...delayed, dispatchQueuedAt: delayed.createdAt }], now), {
+  allowed: false, reason: 'PENDING', availableAt: null,
+});
+assert.deepEqual(candidateSmsRetryEligibility([{ ...delayed, dispatchStartedAt: new Date('2026-08-26T07:30:00.000Z') }], now), {
+  allowed: false, reason: 'PENDING', availableAt: new Date('2026-08-27T07:30:00.000Z'),
+});

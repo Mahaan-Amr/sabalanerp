@@ -29,8 +29,8 @@ async function prepareReceiptExercise(url: string) {
     const moduleEntry = require.cache[path]!;
     let admitted = false;
     let training = false;
-    moduleEntry.exports = { ...policy, async requireCustomerSourceSharesWithin(tx: Prisma.TransactionClient, op?: import('../customerSemanticCompatibility').CustomerSourceShareOperation) {
-      if (!(admitted && op === 'receipt-cancellation') && !(training && (op === undefined || op === 'other'))) return policy.requireCustomerSourceSharesWithin(tx, op);
+    moduleEntry.exports = { ...policy, hasCustomerSemanticReleaseIdentity: () => training, async requireCustomerSourceSharesWithin(tx: Prisma.TransactionClient, op?: import('../customerSemanticCompatibility').CustomerSourceShareOperation) {
+      if (!(admitted && op === 'receipt-cancellation') && !(training && (op === undefined || op === 'other' || op === 'single-cheque-receipt' || op === 'single-cheque-lifecycle'))) return policy.requireCustomerSourceSharesWithin(tx, op);
       const [row] = await tx.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
       assert.equal(row.name, name);
     } };

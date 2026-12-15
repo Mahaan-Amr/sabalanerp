@@ -1,3 +1,4 @@
+import { captureDialog } from './support/dialog-review';
 import { expect, test, type Page } from '@playwright/test';
 import { loginAsAdmin, setTheme, setViewportAndZoom, assertNoHorizontalOverflow } from './support/design-system';
 
@@ -20,9 +21,9 @@ async function fixture(page: Page, historyAllowed: boolean) {
   return () => historyRequests;
 }
 
-test('Personnel profile preserves independent disclosure and schedule draft confirmation', async ({ page }) => {
+test('Personnel profile preserves independent disclosure and schedule draft confirmation', async ({ page }, testInfo) => {
   const historyRequests = await fixture(page, false);
-  const row = page.locator('[data-personnel-id="badge-profile-qa"]');
+  const row = page.locator('tr:visible:has([data-personnel-id="badge-profile-qa"]), [role="listitem"]:visible:has([data-personnel-id="badge-profile-qa"])');
   const opener = row.getByRole('button', { name: 'مشاهده پروندهٔ پرسنل آزمایشی' });
   const box = await opener.boundingBox();
   await opener.click({ position: { x: box!.width * .6, y: 20 } });
@@ -36,7 +37,7 @@ test('Personnel profile preserves independent disclosure and schedule draft conf
   await profile.getByRole('button', { name: 'برنامهٔ کاری', exact: true }).click();
   await profile.getByRole('button', { name: 'نمای کلی', exact: true }).click();
   const confirm = page.getByRole('dialog', { name: 'بستن برنامه کاری بدون ذخیره؟' });
-  await expect(confirm).toBeVisible();
+  await captureDialog(page, confirm, testInfo, 'personnel-schedule-discard');
   await confirm.getByRole('button', { name: 'ادامه ویرایش' }).click();
   await expect(profile.getByRole('button', { name: 'همه روزها', exact: true })).toBeVisible();
   await profile.getByRole('button', { name: 'نمای کلی', exact: true }).click();
@@ -59,12 +60,13 @@ test('Personnel profile preserves independent disclosure and schedule draft conf
   await expect(opener).toBeFocused();
 });
 
-test('Seven floating stones preserve roadmap order, current emphasis and responsive profiles', async ({ page }) => {
+test('Seven floating stones preserve roadmap order, current emphasis and responsive profiles', async ({ page }, testInfo) => {
   await fixture(page, true);
-  const row = page.locator('[data-personnel-id="badge-profile-qa"]');
+  const row = page.locator('tr:visible:has([data-personnel-id="badge-profile-qa"]), [role="listitem"]:visible:has([data-personnel-id="badge-profile-qa"])');
   await expect(row.getByRole('button', { name: 'نشان رشد: ستون' })).toBeVisible();
   await row.getByRole('button', { name: 'نشان رشد: ستون' }).click();
   const roadmapDialog = page.getByRole('dialog', { name: 'خلاصه نشان رشد' });
+  await captureDialog(page, roadmapDialog, testInfo, 'personnel-growth-badge');
   await expect(roadmapDialog.getByRole('button')).toHaveCount(8); // seven stages and canonical close
   await expect(roadmapDialog.locator('[aria-current="step"]')).toHaveCount(1);
   await page.keyboard.press('Escape');

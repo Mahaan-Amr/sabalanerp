@@ -35,6 +35,7 @@ import { validatePartnerSharedAccountingEffect, stagePartnerAccountingReplacemen
 import { buildCaseProjections, type CaseRevisionProjectionEvidence } from '../partnerSales/cases/projections';
 import { subtract } from '../partnerSales/reporting/money';
 import { createPartnerLifecycleDatabase } from './partnerCaseLifecycleDatabase';
+import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
 import { createPrismaPartnerFinancialCorrectionComposition } from '../partnerSales/corrections/prismaFinancialComposition';
 import type { PartnerCorrectionDependencyInput } from '../partnerSales/corrections/dependencyChecks';
 import { prepareRetailSuccessor } from '../partnerSales/corrections/retailSuccessor';
@@ -42,6 +43,10 @@ import { readPartnerOutstandingHistory, readPartnerAccountingTrend } from '../pa
 import { createPartnerCaseLoading, findLoadablePartnerDeliveries, readPartnerCaseLoading } from '../dispatchAllocation';
 import { shipmentQuantityEvidenceIntegrityHash } from '../shipmentQuantityProjectionStore';
 import { dryRunLegacyContractProductGraphMigration } from '../contractProductGraphMigration';
+import { projectReturnCustomerScope, searchProjectReturnPartnerContracts, searchProjectReturnProducts, submitProjectReturnReceipt } from '../projectReturnReceipts';
+import { readProjectReturnAllocationReview } from '../projectReturnAllocations';
+import { admitGuardDriverQueueTurn } from '../guardDriverQueue';
+import { searchStoneReturnCustomers } from '../stoneReturnReceipts';
 
 function databaseUrl(schemaOnly = true) {
   const url = new URL((schemaOnly ? process.env.PARTNER_LIFECYCLE_SCHEMA_SOURCE_URL : undefined) ??
@@ -322,7 +327,8 @@ const idsFor = (prefix: string) => ({ caseId: `${prefix}-case`, partnerId: `${pr
   internalId: `${prefix}-internal`, contractId: `${prefix}-contract`, rowId: `${prefix}-row`, cohortId: `${prefix}-cohort` });
 
 async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting = false, passThrough = false,
-  deliveryPlan?: partnerContracts.FulfillmentView['deliveries'], loss = false) {
+  deliveryPlan?: partnerContracts.FulfillmentView['deliveries'], loss = false, returnProject?: { id: string; productId: string },
+  areaWidthMeters?: string) {
   const base = createPartnerFixtures();
   if (loss) {
     base.partner.products[0].retailUnitPrice = '700';
@@ -348,7 +354,7 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
   const deliveries = (deliveryPlan ?? base.customer.deliveries).map(delivery => ({ ...delivery,
     items: delivery.items.map(item => ({ ...item, productRowId: ids.rowId })) }));
   const product = { productRowId: ids.rowId, description: base.partner.products[0].description,
-    quantity: base.partner.products[0].quantity, unit: base.partner.products[0].unit,
+    quantity: base.partner.products[0].quantity, unit: areaWidthMeters ? 'squareMeter' : base.partner.products[0].unit,
     wholesaleUnitPrice: base.partner.products[0].wholesaleUnitPrice,
     retailUnitPrice: base.partner.products[0].retailUnitPrice,
     approvalEvidenceId: base.accounting.products[0].approvalEvidenceId, configurationHash: hash };
@@ -362,14 +368,17 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
     retailUnitPrice: product.retailUnitPrice }], totals: base.partner.retailTotals, belowCostConfirmed: false };
   const paymentEvidence = { customerPaymentPlan: base.customer.customerPaymentPlan,
     sabalanPaymentPlan: base.accounting.sabalanPaymentPlan };
+  const catalogProductId = returnProject?.productId ?? 'fixture-stone';
   const revisionCustomerContent = { contractDate: base.customer.contractDate, legalText: base.customer.legalText,
+    ...(returnProject ? { projectId: returnProject.id } : {}),
     deliveries, confirmation: 'NOT_SENT', signatures: [] };
   const graph = parseCanonicalProductGraph({ schemaVersion: 1, revision: 1,
     calculationPolicy: { calculation: 'calculation-v1', packing: 'packing-v1', pricing: 'pricing-v1', rounding: 'rounding-v1' },
-    catalogSnapshots: [{ catalogProductId: 'fixture-stone', snapshotVersion: 'catalog-v1', facts: {} }],
-    rows: [{ productRowId: ids.rowId, catalogProductId: 'fixture-stone', catalogSnapshotVersion: 'catalog-v1',
+    catalogSnapshots: [{ catalogProductId, snapshotVersion: 'catalog-v1', facts: {} }],
+    rows: [{ productRowId: ids.rowId, catalogProductId, catalogSnapshotVersion: 'catalog-v1',
       productType: 'longitudinal', contractualTitle: product.description, commercial: { requestedLengthMeters: '1',
-        requestedQuantity: '2', requestedAreaSquareMeters: '1', totalAmountToman: '200',
+        requestedQuantity: '2', requestedAreaSquareMeters: areaWidthMeters ? '2' : '1', totalAmountToman: '200',
+        ...(areaWidthMeters ? { requestedWidthMeters: areaWidthMeters } : {}),
         calculationSnapshot: { quantityMode: 'piece-count' } } }], stairSystems: [], layerConfigurations: [], sourceBatches: [],
     remainingStones: [], allocations: [], operationGroups: [], toolSelections: [], finishingSelections: [] });
   const graphHash = await canonicalHash({ purpose: 'PARTNER_CASE_GRAPH', schemaVersion: 1, graph });
@@ -411,8 +420,13 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
   update: { cohortId: ids.cohortId, enrollmentPaused: false, operationalPaused: false } });
   await tx.partnerCohortMembership.create({ data: { id: `${ids.cohortId}-membership`, profileId: ids.profileId,
     cohortId: ids.cohortId, actorId: ids.partnerId, eligibilityEvidence: { fixture: true } } });
-  await tx.crmCustomer.create({ data: { id: ids.customerId, firstName: 'Customer', lastName: 'Lifecycle',
+  if (returnProject) await tx.$executeRaw`SELECT set_config('sabalan.partner_crm_profile', ${ids.profileId}, true)`;
+  await tx.crmCustomer.create({ data: { id: ids.customerId, firstName: 'Customer', lastName: returnProject ? ids.customerId : 'Lifecycle',
+    ...(returnProject ? { partnerOwnerProfileId: ids.profileId, partnerRevision: 1 } : {}),
     ownerUserId: ids.partnerId, createdBy: ids.partnerId } });
+  if (returnProject) {
+    await tx.projectAddress.create({ data: { id: returnProject.id, customerId: ids.customerId, address: 'نشانی آزمون' } });
+  }
   const [tracking] = await tx.$queryRaw<Array<{ number: bigint }>>`SELECT nextval('partner_case_tracking_number_seq') AS number`;
   await tx.partnerSaleCase.create({ data: { id: ids.caseId, caseNumber: partner.caseNumber,
     profileId: ids.profileId,
@@ -432,7 +446,7 @@ async function seedCase(tx: Prisma.TransactionClient, ids: Ids, tamperAccounting
     partnerRevision: 1, partnerIntegrityHash: integrityHash, totalAmount: base.customer.totals.payable, currency: 'IRR', contractData: customer } });
   await tx.partnerProductRow.create({ data: { id: ids.rowId, caseId: ids.caseId } });
   await tx.partnerCaseRowBinding.create({ data: { caseId: ids.caseId, revision: 1, productRowId: ids.rowId,
-    configurationHash: hash, quantity: '2', unit: 'm', precisionPolicyVersion: 'measured-v1' } });
+    configurationHash: hash, quantity: '2', unit: product.unit, precisionPolicyVersion: 'measured-v1' } });
   const inquiryId = `${ids.caseId}-inquiry`, inquiryRowId = `${ids.caseId}-inquiry-row`;
   const assignmentId = `${ids.caseId}-assignment`, approvalId = `${ids.caseId}-approval`;
   await tx.$executeRawUnsafe("SET LOCAL session_replication_role = 'replica'");
@@ -566,6 +580,98 @@ const migrationAuditInFixture = (tx: Prisma.TransactionClient) =>
   dryRunLegacyContractProductGraphMigration({ salesContract: tx.salesContract,
     $transaction: (read: (snapshot: Prisma.TransactionClient) => Promise<unknown>) => read(tx),
   } as unknown as PrismaClient);
+
+test('project returns find a committed Partner sale and require a verified wholesale financial reference', async () => {
+  const isolated = await createTemporaryConcurrencyDatabase({ repositoryRoot: path.resolve(__dirname, '../../../..'),
+    sourceDatabaseUrl: databaseUrl(false), migrateEmptySchema: true });
+  const database = isolated.client();
+  const rollback = new Error('rollback Partner project return fixture');
+  try {
+    await database.$transaction(async tx => {
+      const ids = idsFor(`partner-return-${randomUUID()}`);
+      const productId = `${ids.caseId}-stone`, projectId = `${ids.caseId}-project`;
+      await tx.product.create({ data: {
+        id: productId, code: productId, name: 'Partner return stone', namePersian: 'سنگ مرجوعی همکار',
+        cuttingDimensionCode: '1', cuttingDimensionName: 'Cut', cuttingDimensionNamePersian: 'برش',
+        stoneTypeCode: '1', stoneTypeName: 'Stone', stoneTypeNamePersian: 'سنگ', widthCode: '1',
+        widthValue: 1, widthName: 'Width', thicknessCode: '1', thicknessValue: 1, thicknessName: 'Thickness',
+        mineCode: '1', mineName: 'Mine', mineNamePersian: 'معدن', finishCode: '1', finishName: 'Finish',
+        finishNamePersian: 'پرداخت', colorCode: '1', colorName: 'Color', colorNamePersian: 'رنگ',
+        qualityCode: '1', qualityName: 'Quality', qualityNamePersian: 'کیفیت', images: [],
+      } });
+      const owner = await seedCase(tx, ids, false, false, undefined, false, { id: projectId, productId });
+      assert.deepEqual(await searchStoneReturnCustomers(tx, ids.customerId, projectReturnCustomerScope), []);
+      const lifecycle = createPartnerCaseLifecycleService(dependencies(tx, ids));
+      await lifecycle.markAwaitingCustomerConfirmation({ expected: owner, commandId: `${ids.caseId}-send`,
+        correlationId: `${ids.caseId}-send`, snapshotId: `${ids.caseId}-snapshot` });
+      const committed = await lifecycle.execute(await commitCommand(ids, owner, 'SIGNED', 'signed', 'AWAITING_CUSTOMER_CONFIRMATION'));
+      assert.equal(committed.ok, true, JSON.stringify(committed));
+      assert.equal((await searchStoneReturnCustomers(tx, ids.customerId, projectReturnCustomerScope))[0]?.id, ids.customerId);
+      assert.deepEqual(await searchStoneReturnCustomers(tx, ids.customerId), []);
+      const contracts = await searchProjectReturnPartnerContracts(tx, ids.customerId, [projectId], ids.contractId);
+      assert.equal(contracts[0]?.id, ids.contractId);
+      const partnerProducts = await searchProjectReturnProducts(tx, ids.customerId, [projectId], 'همکار');
+      assert.equal(partnerProducts.length, 1);
+      assert.equal(partnerProducts[0].productId, productId);
+      assert.match(partnerProducts[0].configurationKey ?? '', /^[a-f0-9]{64}$/);
+      assert.ok(!JSON.stringify(partnerProducts).includes(ids.contractId));
+      const otherProject = await tx.projectAddress.create({ data: { address: 'Other', customerId: ids.customerId } });
+      assert.deepEqual(await searchProjectReturnPartnerContracts(tx, ids.customerId, [otherProject.id], ''), []);
+      assert.deepEqual(await searchProjectReturnProducts(tx, ids.customerId, [otherProject.id], '', ids.contractId), []);
+
+      const projections = await readPartnerRevisionProjections(tx, owner);
+      assert.ok(projections?.accounting);
+      const prepared = await preparePartnerFinancialSource({ view: { ...projections.accounting, state: 'COMMITTED' },
+        partnerSellerId: ids.partnerId }, owner);
+      assert.ok(prepared.ok);
+      const { value: preparation } = prepared;
+      const partnerMetadata = { partnerCaseId: ids.caseId };
+      const draftInvoice = await tx.accountingFinancialRecord.create({ data: {
+        sourceId: ids.internalId, sourceKind: PARTNER_INTERNAL_ACCOUNTING_SOURCE, kind: 'INVOICE_CANDIDATE',
+        amount: preparation.amount.amount, currency: preparation.amount.currency, createdBy: ids.partnerId,
+        sourceSnapshot: { partnerPreparation: preparation }, metadata: partnerMetadata,
+      } });
+      const approvedAt = new Date();
+      const recordedAt = approvedAt.toISOString();
+      const pendingApproval = { eventId: `${ids.caseId}-finance-event`, actorId: ids.partnerId, recordedAt,
+        effectiveDate: recordedAt.slice(0, 10), financialApprovalEvidenceId: 'unverified' };
+      await tx.accountingFinancialRecord.update({ where: { id: draftInvoice.id }, data: {
+        status: 'ISSUED', systemInvoiceNumber: `${ids.caseId}-issued`, systemInvoiceDate: approvedAt,
+        financiallyApprovedAt: approvedAt, financiallyApprovedBy: ids.partnerId, postedAt: approvedAt,
+        metadata: { ...partnerMetadata, partnerApproval: pendingApproval, partnerReceivablePending: true },
+      } });
+      const inFixture = { $transaction: <T>(run: (snapshot: Prisma.TransactionClient) => Promise<T>) => run(tx) } as PrismaClient;
+      const visit = await admitGuardDriverQueueTurn(inFixture, { source: 'PERSONAL_PICKUP', purpose: 'PROJECT_RETURN',
+        actorId: ids.partnerId, plate: '55 ب 515 ایران 67' });
+      const { receipt } = await submitProjectReturnReceipt(inFixture, ids.partnerId, {
+        visitId: visit.id, customerId: ids.customerId, projectIds: [projectId],
+        items: [{ productId, unit: 'meter', healthyQuantity: '1', damagedQuantity: '0',
+          partnerContractId: ids.contractId, effectiveWidthMeters: '0.4' }],
+      });
+      assert.deepEqual((await readProjectReturnAllocationReview(tx, receipt.id)).items[0].candidates, [],
+        'Partner retail contract and a broken wholesale seal cannot supply a return reference');
+      const financialApprovalEvidenceId = `partner-financial-approval:${(await canonicalHash({
+        invoiceRecordId: draftInvoice.id, evidenceHash: preparation.evidenceHash,
+        actorId: ids.partnerId, approvedAt: recordedAt,
+      })).slice(10)}`;
+      await tx.accountingFinancialRecord.update({ where: { id: draftInvoice.id }, data: {
+        metadata: { ...partnerMetadata, partnerReceivablePending: true,
+          partnerApproval: { ...pendingApproval, financialApprovalEvidenceId } },
+      } });
+      const [partnerCandidate] = (await readProjectReturnAllocationReview(tx, receipt.id)).items[0].candidates;
+      assert.ok(partnerCandidate && 'financialRecordId' in partnerCandidate);
+      assert.equal(partnerCandidate.financialRecordId, draftInvoice.id);
+      assert.equal(partnerCandidate.contractId, ids.contractId);
+      assert.deepEqual(partnerCandidate.financialParty, { kind: 'PARTNER', id: ids.accountId });
+      assert.equal(partnerCandidate.remainingQuantity, '2.000');
+      throw rollback;
+    }, { timeout: 30_000 });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  } finally {
+    try { await database.$disconnect(); } finally { await isolated.cleanup(); }
+  }
+});
 
 test('release product graph audit verifies Partner ownership instead of migrating its customer projection', () =>
   fixture(async (tx, ids) => {
@@ -1311,6 +1417,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
   const ids = idsFor(`partner-delivery-source-${temporary.runId}`);
   const actorId = `${ids.caseId}-manager`;
   try {
+    await database.accountingDispatchContinuity.create({ data: { id: 'company' } });
     if (process.env.PERSONAL_PICKUP_ACCEPTANCE === '1') {
       const types = await database.$queryRaw<Array<{ enumlabel: string }>>`SELECT enumlabel FROM pg_enum WHERE enumtypid = '"GuardDriverSource"'::regtype`;
       if (!types.some(row => row.enumlabel === 'PERSONAL_PICKUP')) {
@@ -1485,7 +1592,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
       const loadingProbe = await promisify(execFile)(process.execPath, ['backend/node_modules/tsx/dist/cli.mjs',
         'backend/src/services/__tests__/partnerLoadingHttpProbe.ts'], { timeout: 120_000, env: { ...process.env,
           DATABASE_URL: temporary.databaseUrl, PARTNER_TEST_ACTOR_ID: actorId, PARTNER_TEST_OWNER: JSON.stringify(expected) } });
-      if (lockOrderOnly) {
+      if (lockOrderOnly || process.env.PARTNER_LOADING_HTTP_ONLY === '1') {
         console.log(loadingProbe.stdout.trim());
         return;
       }
@@ -1934,12 +2041,12 @@ test('Partner customer SMS uses the customer recipient, immutable public details
   } finally { await database.$disconnect(); await temporary.cleanup(); }
 });
 
-async function seedCommittedDraftCase(database: PrismaClient, ids: Ids, includeRetailPlan = false) {
+async function seedCommittedDraftCase(database: PrismaClient, ids: Ids, includeRetailPlan = false, areaWidthMeters?: string) {
   return database.$transaction(async tx => {
     const seeded = await seedCase(tx, ids, false, false, [
       { deliveryId: 'first-delivery', date: '2026-09-05', destination: 'محل نخست مشتری', items: [{ productRowId: ids.rowId, quantity: '1.00' }] },
       { deliveryId: 'separate-delivery', date: '2026-09-10', destination: 'محل دوم مشتری', items: [{ productRowId: ids.rowId, quantity: '0.75' }] },
-    ]);
+    ], false, undefined, areaWidthMeters);
     const lifecycle = createPartnerCaseLifecycleService(dependencies(tx, ids));
     await lifecycle.markAwaitingCustomerConfirmation({ expected: seeded, commandId: `${ids.caseId}-send`,
       correlationId: `${ids.caseId}-send`, snapshotId: `${ids.caseId}-snapshot` });
@@ -2101,14 +2208,14 @@ test('existing approved Partner Contract returns to the Logistics picker after t
   } finally { await database.$disconnect(); await temporary.cleanup(); }
 });
 
-test('effective Partner financial approval opens Logistics selection and draft creation', async () => {
+test('effective Partner financial approval allows Logistics finalization without a receivable', async () => {
   const temporary = await createPartnerLifecycleDatabase({ repositoryRoot: path.resolve(process.cwd()), sourceDatabaseUrl: databaseUrl() });
   const database = temporary.client();
   const ids = idsFor(`partner-financial-loading-${temporary.runId}`);
   const accountantId = `${ids.caseId}-accountant`;
   try {
     await database.effectiveAuthorizationState.create({ data: { id: 1, revision: 1 } });
-    await seedCommittedDraftCase(database, ids);
+    await seedCommittedDraftCase(database, ids, false, '0.15');
     const logisticsId = await seedDraftLogisticsActor(database, ids);
     const invoice = await seedDraftInvoice(database, ids, accountantId);
     const directCustomer = await database.crmCustomer.create({ data: { firstName: 'Direct', lastName: 'Logistics' } });
@@ -2161,6 +2268,7 @@ test('Partner independent financial void removes new Logistics selection and pre
   const ids = idsFor(`partner-independent-void-${temporary.runId}`);
   const accountantId = `${ids.caseId}-accountant`;
   try {
+    await database.accountingDispatchContinuity.create({ data: { id: 'company' } });
     await database.effectiveAuthorizationState.create({ data: { id: 1, revision: 1 } });
     const owner = await seedCommittedDraftCase(database, ids);
     const logisticsId = await seedDraftLogisticsActor(database, ids);

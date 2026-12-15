@@ -126,6 +126,46 @@ export function readPartnerShipmentQuantityProjection(tx: Prisma.TransactionClie
   return readQuantityProjection(tx, caseId, options);
 }
 
+const quantityEvidenceInclude = { partnerLineage: true, guardReturnMovement: true, dispatchEvidence: true } as const;
+const commitmentInclude = { revision: { include: { rowBindings: true } }, case: {
+  select: { internalRecordId: true, committedAt: true, committedRevision: true },
+} } as const;
+const commitmentTypes = ['CASE_COMMITTED', 'CORRECTION_EFFECTIVE', 'CASE_RECOMMITTED'] as const;
+type QuantityInputs = {
+  rows: Prisma.ShipmentQuantityEvidenceGetPayload<{ include: typeof quantityEvidenceInclude }>[];
+  candidates: Prisma.PartnerCaseEventGetPayload<{ include: typeof commitmentInclude }>[];
+  lineages: Prisma.PartnerFulfillmentLineageGetPayload<{}>[];
+};
+
+export async function readLogisticsReportPartnerQuantities(tx: Prisma.TransactionClient, caseIds: string[], cutoff: string) {
+  const results = new Map<string, Awaited<ReturnType<typeof readQuantityFacts>>>();
+  const ids = { in: caseIds };
+  if (!caseIds.length) return results;
+  const [rows, candidates, lineages] = await Promise.all([
+    tx.shipmentQuantityEvidence.findMany({ where: { sourceKind: 'PARTNER_CASE', partnerCaseId: ids },
+      include: quantityEvidenceInclude, orderBy: [{ effectiveAt: 'asc' }, { recordedAt: 'asc' }, { id: 'asc' }] }),
+    tx.partnerCaseEvent.findMany({ where: { caseId: ids, type: { in: [...commitmentTypes] } },
+      include: commitmentInclude, orderBy: [{ caseRevision: 'desc' }, { sequence: 'desc' }] }),
+    tx.partnerFulfillmentLineage.findMany({ where: { caseId: ids } }),
+  ]);
+  const inputs = new Map(caseIds.map(id => [id, { rows: [], candidates: [], lineages: [] } as QuantityInputs]));
+  for (const row of rows) inputs.get(row.partnerCaseId!)?.rows.push(row);
+  for (const event of candidates) inputs.get(event.caseId)?.candidates.push(event);
+  for (const lineage of lineages) inputs.get(lineage.caseId)?.lineages.push(lineage);
+  for (const [caseId, input] of inputs) {
+    try { results.set(caseId, await readQuantityFacts(tx, caseId, { cutoff }, undefined, input)); }
+    catch (error) {
+      if (!(error instanceof PartnerQuantityEvidenceConflictError)) throw error;
+      const event = input.candidates.find(event => commitmentEffectiveAt(event) <= Date.parse(cutoff));
+      results.set(caseId, { projection: projectPartnerShipmentQuantities([], { cutoff }), evidence: [], revision: event?.revision });
+    }
+  }
+  return results;
+}
+
+const commitmentEffectiveAt = (event: QuantityInputs['candidates'][number]) =>
+  (event.type === 'CASE_COMMITTED' ? event.case.committedAt : event.recordedAt)?.getTime() ?? Infinity;
+
 /** Corrections may use the effective Case binding to assess the physical floor
  * when its shipment baseline is absent. All physical movements still come from
  * the immutable ledger, and normal shipment readers still require a baseline. */
@@ -141,9 +181,14 @@ export function readPartnerRepairQuantityProjection(tx: Prisma.TransactionClient
 
 async function readQuantityProjection(tx: Prisma.TransactionClient, caseId: string,
   options: QuantityReadOptions, missingBaselineSource?: 'CORRECTION' | FulfillmentView) {
+  return (await readQuantityFacts(tx, caseId, options, missingBaselineSource)).projection;
+}
+
+async function readQuantityFacts(tx: Prisma.TransactionClient, caseId: string,
+  options: QuantityReadOptions, missingBaselineSource?: 'CORRECTION' | FulfillmentView, inputs?: QuantityInputs) {
   const repairView = typeof missingBaselineSource === 'object' ? missingBaselineSource : undefined;
-  const rows = await tx.shipmentQuantityEvidence.findMany({ where: { sourceKind: 'PARTNER_CASE', partnerCaseId: caseId },
-    include: { partnerLineage: true, guardReturnMovement: true, dispatchEvidence: true },
+  const rows = inputs?.rows ?? await tx.shipmentQuantityEvidence.findMany({ where: { sourceKind: 'PARTNER_CASE', partnerCaseId: caseId },
+    include: quantityEvidenceInclude,
     orderBy: [{ effectiveAt: 'asc' }, { recordedAt: 'asc' }, { id: 'asc' }] });
   const evidence: PartnerShipmentQuantityEvidence[] = [];
   for (const row of rows) {
@@ -168,21 +213,22 @@ async function readQuantityProjection(tx: Prisma.TransactionClient, caseId: stri
       ...(invalid ? { kind: 'EVIDENCE_CONFLICT' as const, metadata: { reason: returnFailure || 'Shipment evidence hash conflicts' } } : {}) });
   }
   const cutoff = options.cutoff ?? (await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`)[0].now.toISOString();
-  const candidates = await tx.partnerCaseEvent.findMany({ where: { caseId,
-    type: { in: ['CASE_COMMITTED', 'CORRECTION_EFFECTIVE', 'CASE_RECOMMITTED'] },
+  const candidates = inputs?.candidates ?? await tx.partnerCaseEvent.findMany({ where: { caseId,
+    type: { in: [...commitmentTypes] },
     ...(options.mode === 'AUDIT_KNOWN_AT' ? { recordedAt: { lte: new Date(cutoff) } } : {}) },
     orderBy: [{ caseRevision: 'desc' }, { sequence: 'desc' }],
-    include: { revision: { include: { rowBindings: true } }, case: { select: { internalRecordId: true, committedAt: true, committedRevision: true } } } });
+    include: commitmentInclude });
   // Operational quantities become effective at the same instant used by the
   // contracted ledger writer, not at midnight of the commercial reporting day.
-  const effective = candidates.find(event =>
-    (event.type === 'CASE_COMMITTED' ? event.case.committedAt : event.recordedAt)?.getTime()! <= Date.parse(cutoff));
+  const effective = candidates.find(event => commitmentEffectiveAt(event) <= Date.parse(cutoff));
   if (repairView && (effective?.caseRevision !== repairView.owner.revision || effective.integrityHash !== repairView.owner.integrityHash)) return conflict();
   if (effective?.case.internalRecordId) {
     const contractedAt = (repairView
       ? effective.case.committedRevision === effective.caseRevision
       : effective.type === 'CASE_COMMITTED') ? effective.case.committedAt! : effective.recordedAt;
-    const lineages = await tx.partnerFulfillmentLineage.findMany({ where: { caseId, caseRevision: { lte: effective.caseRevision } } });
+    const lineages = inputs
+      ? inputs.lineages.filter(lineage => lineage.caseRevision <= effective.caseRevision)
+      : await tx.partnerFulfillmentLineage.findMany({ where: { caseId, caseRevision: { lte: effective.caseRevision } } });
     const expected = [...effective.revision.rowBindings.map(row => ({ productRowId: row.productRowId, unit: row.unit, quantity: row.quantity })),
       ...lineages.filter(lineage => !effective.revision.rowBindings.some(row => row.productRowId === lineage.productRowId))
         .map(row => ({ productRowId: row.productRowId, unit: row.unit, quantity: new Prisma.Decimal(0) }))];
@@ -249,5 +295,5 @@ async function readQuantityProjection(tx: Prisma.TransactionClient, caseId: stri
         metadata: { reason: 'Effective Case row lacks its exact immutable contracted-quantity baseline' } });
     }
   }
-  return projectPartnerShipmentQuantities(evidence, { ...options, cutoff });
+  return { projection: projectPartnerShipmentQuantities(evidence, { ...options, cutoff }), evidence, revision: effective?.revision };
 }

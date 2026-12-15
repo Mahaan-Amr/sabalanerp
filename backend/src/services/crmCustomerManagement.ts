@@ -1,3 +1,4 @@
+import { lockPartnerProfiles, lockPartnerUsers } from './partnerSales/authorization/locks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { activeHrAuthoritiesForUser } from './hrAuthorizationService';
@@ -90,8 +91,11 @@ export async function deleteCustomerInTransaction(tx: Prisma.TransactionClient, 
   if (input.confirmed !== true || reason.length < 3 || reason.length > 1000 || !input.previewToken) {
     throw new CustomerManagementError(400, 'CUSTOMER_DELETE_CONFIRMATION_REQUIRED', 'پیش‌نمایش، دلیل حذف و تأیید نهایی لازم است.');
   }
-  await tx.$queryRaw`SELECT id FROM users WHERE id = ${input.actorId} FOR UPDATE`;
-  // Freeze the authority sources while the command waits on its Customer.
+  const initialOwner = await tx.crmCustomer.findUnique({ where: { id: input.customerId }, select: { partnerOwnerProfileId: true } });
+  if (initialOwner?.partnerOwnerProfileId) await lockPartnerProfiles(tx, [initialOwner.partnerOwnerProfileId]);
+  await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${input.customerId} FOR UPDATE`;
+  await lockPartnerUsers(tx, [input.actorId]);
+  // Resolve and freeze authority while the command owns the Customer lock.
   // Company Manager authority may be canonical HR grants or legacy effective access.
   const actor = await tx.user.findUniqueOrThrow({ where: { id: input.actorId }, select: { role: true } });
   await tx.$queryRaw`SELECT id FROM workspace_permissions WHERE "userId" = ${input.actorId} FOR UPDATE`;
@@ -102,9 +106,6 @@ export async function deleteCustomerInTransaction(tx: Prisma.TransactionClient, 
   await tx.$queryRaw`SELECT id FROM hr_feature_access_grants WHERE "userId" = ${input.actorId} FOR UPDATE`;
   const capabilities = await customerManagementCapabilities(tx, input.actorId);
   if (!capabilities.canDeleteCustomers) throw new CustomerManagementError(403, 'CUSTOMER_DELETE_FORBIDDEN', 'مجوز حذف دائمی مشتری ندارید.');
-  const initialOwner = await tx.crmCustomer.findUnique({ where: { id: input.customerId }, select: { partnerOwnerProfileId: true } });
-  if (initialOwner?.partnerOwnerProfileId) await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${initialOwner.partnerOwnerProfileId} FOR UPDATE`;
-  await tx.$queryRaw`SELECT id FROM crm_customers WHERE id = ${input.customerId} FOR UPDATE`;
   const { customer, preview } = await inspectCustomer(tx, input.customerId);
   if (customer.partnerOwnerProfileId !== initialOwner?.partnerOwnerProfileId) throw new CustomerManagementError(409, 'CUSTOMER_DELETE_PREVIEW_STALE', 'مالک مشتری همزمان تغییر کرده است؛ پیش‌نمایش را دوباره دریافت کنید.');
   if (preview.previewToken !== input.previewToken) throw new CustomerManagementError(409, 'CUSTOMER_DELETE_PREVIEW_STALE', 'اطلاعات مشتری تغییر کرده است؛ پیش‌نمایش را دوباره بررسی کنید.');

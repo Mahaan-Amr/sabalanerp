@@ -20,8 +20,10 @@ import {
   ErpDashboardSkeleton,
   ErpInlineError,
   ErpInlineState,
-  ErpWorkspacePage,
-  ErpQuickAccessGrid,
+  ErpWorkspaceLanding,
+  ErpWorkspaceLandingHeader,
+  ErpWorkspaceLandingGroups,
+  ErpShortcutGroup,
   ErpShiftTimeline,
   ErpStatusSummary,
 } from '@/components/erp';
@@ -186,83 +188,96 @@ export default function SecurityDashboardPage() {
       ? 'پوشش موقت'
       : null;
 
+  const primaryAction = shiftAwareness?.access === 'operator' && overview?.state === 'ACTIVE'
+    ? { label: 'گزارش شیفت من', href: '/dashboard/security/supervisor-reports', icon: FaFileAlt }
+    : { label: 'مشاهده شیفت‌ها', href: '/dashboard/security/shifts', icon: FaCalendarDay };
+  const shortcuts = quickAccessItems.map(item => ({ ...item, label: item.title }));
+  const managementIds = new Set(['reports', 'personnel-report-history', 'personnel']);
+  const managementLinks = shortcuts.filter(item => managementIds.has(item.id));
+
   return (
-    <ErpWorkspacePage
-      className="guard-workspace"
-      title="گارد"
-      context={PersianCalendar.formatForDisplay(today)}
-      primaryAction={{ label: 'به‌روزرسانی', icon: FaRedo, onClick: () => loadDashboard({ refresh: true }), disabled: refreshing, variant: 'soft', tone: 'neutral' }}
-    >
-      {loading && !hasUsableData ? <ErpDashboardSkeleton variant="panel" /> : dashboardError && !hasUsableData ? (
-        <ErpInlineError message={dashboardError} onRetry={() => loadDashboard()} />
-      ) : dashboardError ? (
-        <ErpInlineState kind="stale" title={`${dashboardError} آخرین اطلاعات موفق نمایش داده می‌شود.`} action={{ label: 'تلاش مجدد', onClick: () => loadDashboard({ refresh: true }) }} />
-      ) : null}
+    <ErpWorkspaceLanding fill>
+      <ErpWorkspaceLandingHeader title="داشبورد گارد" primaryAction={primaryAction}
+        secondaryActions={[{ label: 'به‌روزرسانی', icon: FaRedo, onClick: () => loadDashboard({ refresh: true }), disabled: refreshing }]} />
+      <ErpWorkspaceLandingGroups>
+        <div className="min-w-0 space-y-4 sm:col-span-2">
+          <p className="text-sm sds-text-secondary">{PersianCalendar.formatForDisplay(today)}</p>
+          {loading && !hasUsableData ? <ErpDashboardSkeleton variant="panel" /> : dashboardError && !hasUsableData ? (
+            <ErpInlineError message={dashboardError} onRetry={() => loadDashboard()} />
+          ) : dashboardError ? (
+            <ErpInlineState kind="stale" title={`${dashboardError} آخرین اطلاعات موفق نمایش داده می‌شود.`} action={{ label: 'تلاش مجدد', onClick: () => loadDashboard({ refresh: true }) }} />
+          ) : null}
 
-      {shiftAwareness?.authorized && overview && (
-        <ErpCurrentShiftPanel
-          state={overview.state}
-          personnelName={overview.effectivePersonnel?.name}
-          personnelPosition={overview.effectivePersonnel?.position}
-          plannedPersonnelName={overview.plannedPersonnel?.name}
-          coverageLabel={coverageLabel}
-          scheduleLabel={overview.startsAt && overview.endsAt ? `${formatShiftTimestamp(overview.startsAt)} تا ${formatShiftTimestamp(overview.endsAt)}` : null}
-          startedLabel={formatShiftTimestamp(overview.startedAt)}
-          overdue={overview.overdue}
-          updatedLabel={shiftUpdatedAt ? PersianCalendar.toPersian(shiftUpdatedAt, 'HH:mm:ss') : null}
-          refreshing={shiftRefreshing}
-          refreshFailed={Boolean(shiftError)}
-        />
-      )}
+          {shiftAwareness?.authorized && overview && (
+            <ErpCurrentShiftPanel
+              state={overview.state}
+              personnelName={overview.effectivePersonnel?.name}
+              personnelPosition={overview.effectivePersonnel?.position}
+              plannedPersonnelName={overview.plannedPersonnel?.name}
+              coverageLabel={coverageLabel}
+              scheduleLabel={overview.startsAt && overview.endsAt ? `${formatShiftTimestamp(overview.startsAt)} تا ${formatShiftTimestamp(overview.endsAt)}` : null}
+              startedLabel={formatShiftTimestamp(overview.startedAt)}
+              overdue={overview.overdue}
+              updatedLabel={shiftUpdatedAt ? PersianCalendar.toPersian(shiftUpdatedAt, 'HH:mm:ss') : null}
+              refreshing={shiftRefreshing}
+              refreshFailed={Boolean(shiftError)}
+            />
+          )}
 
-      {!loading && hasUsableData && (
-        <ErpStatusSummary title="وضعیت امروز" items={statusItems} />
-      )}
+          {(attendance?.stats || stats?.todayStats) && (
+            <ErpStatusSummary title="وضعیت امروز" items={statusItems} />
+          )}
 
-      {!loading && hasUsableData && (
-        <ErpAttentionList
-          title="نیازمند پیگیری"
-          groups={[
-            {
-              id: 'absent',
-              label: 'غایب',
-              count: attention.absentTotal,
-              href: absentHref,
-              tone: 'danger',
-              items: attention.absent.map((record) => ({
-                id: record.employee.id,
-                title: `${record.employee.firstName} ${record.employee.lastName}`,
-                meta: record.employee.username ? `@${record.employee.username}` : undefined,
-              })),
-            },
-            {
-              id: 'late',
-              label: 'تأخیر',
-              count: attention.lateTotal,
-              href: lateHref,
-              tone: 'warning',
-              items: attention.late.map((record) => ({
-                id: record.employee.id,
-                title: `${record.employee.firstName} ${record.employee.lastName}`,
-                meta: `${(record.delayMinutes || 0).toLocaleString('fa-IR')} دقیقه تأخیر`,
-              })),
-            },
-          ]}
-        />
-      )}
+          {attendance && (
+            <ErpAttentionList
+              title="نیازمند پیگیری"
+              groups={[
+                {
+                  id: 'absent',
+                  label: 'غایب',
+                  count: attention.absentTotal,
+                  href: absentHref,
+                  tone: 'danger',
+                  items: attention.absent.map((record) => ({
+                    id: record.employee.id,
+                    title: `${record.employee.firstName} ${record.employee.lastName}`,
+                    meta: record.employee.username ? `@${record.employee.username}` : undefined,
+                  })),
+                },
+                {
+                  id: 'late',
+                  label: 'تأخیر',
+                  count: attention.lateTotal,
+                  href: lateHref,
+                  tone: 'warning',
+                  items: attention.late.map((record) => ({
+                    id: record.employee.id,
+                    title: `${record.employee.firstName} ${record.employee.lastName}`,
+                    meta: `${(record.delayMinutes || 0).toLocaleString('fa-IR')} دقیقه تأخیر`,
+                  })),
+                },
+              ]}
+            />
+          )}
 
-      <AttendanceDeviceBanner />
-      {permissionsLoading ? <ErpDashboardSkeleton variant="summary" /> : <ErpQuickAccessGrid title="دسترسی سریع" items={quickAccessItems} />}
+          <AttendanceDeviceBanner />
 
-      {shiftAwareness?.authorized && overview?.state === 'ACTIVE' && (
-        <ErpShiftTimeline
-          title="گزارش‌های لحظه‌ای شیفت فعال"
-          entries={shiftAwareness.recentReports || []}
-          formatTimestamp={(value) => formatShiftTimestamp(value) || '-'}
-          action={{ label: 'مشاهده گزارش کامل', href: '/dashboard/security/supervisor-reports' }}
-          compact
-        />
-      )}
-    </ErpWorkspacePage>
+
+          {shiftAwareness?.authorized && overview?.state === 'ACTIVE' && (
+            <ErpShiftTimeline
+              title="گزارش‌های لحظه‌ای شیفت فعال"
+              entries={shiftAwareness.recentReports || []}
+              formatTimestamp={(value) => formatShiftTimestamp(value) || '-'}
+              action={{ label: 'مشاهده گزارش کامل', href: '/dashboard/security/supervisor-reports' }}
+              compact
+            />
+          )}
+        </div>
+        {permissionsLoading ? <ErpDashboardSkeleton variant="summary" /> : <>
+          <ErpShortcutGroup title="عملیات گارد" items={shortcuts.filter(item => !managementIds.has(item.id))} />
+          {managementLinks.length > 0 && <ErpShortcutGroup title="پرسنل و گزارش‌ها" items={managementLinks} />}
+        </>}
+      </ErpWorkspaceLandingGroups>
+    </ErpWorkspaceLanding>
   );
 }

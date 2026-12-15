@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { indexedPaths, readIndex, stagedPaths } from './staged-files.mjs';
+
+const staged = process.argv.includes('--staged');
 const repositoryRoot = process.cwd();
 const canonicalClient = 'backend/src/lib/prisma.ts';
 const recoveryClient = 'backend/src/services/systemRecoveryEngine.ts';
@@ -27,10 +30,16 @@ const walk = (directory) => {
 const failures = [];
 const constructionSites = [];
 
+// Each file is checked independently. Always include both required construction
+// sites so a deletion or move is also checked against the exact site counts.
+const targets = staged ? new Set([...stagedPaths(), canonicalClient, recoveryClient]) : null;
+const readSource = file => staged ? readIndex(file) : fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
 for (const root of scannedRoots) {
-  for (const absolutePath of walk(path.join(repositoryRoot, root))) {
-    const relativePath = normalize(path.relative(repositoryRoot, absolutePath));
-    const source = fs.readFileSync(absolutePath, 'utf8');
+  const files = staged
+    ? indexedPaths(root).filter(file => targets.has(file) && sourceExtensions.has(path.extname(file)))
+    : walk(path.join(repositoryRoot, root)).map(file => normalize(path.relative(repositoryRoot, file)));
+  for (const relativePath of files) {
+    const source = readSource(relativePath);
     const isTest = relativePath.includes('/__tests__/') || /\.test\.[cm]?[jt]s$/.test(relativePath);
     const isStandalone = isTest || standaloneRoots.some((allowedRoot) => relativePath.startsWith(allowedRoot));
     if (relativePath !== canonicalClient && relativePath !== recoveryClient && !isStandalone && /\bprisma\.\$disconnect\s*\(/.test(source)) {
@@ -86,7 +95,7 @@ for (const [expectedPath, expectedCount] of expectedRuntimeSites) {
 }
 
 for (const composePath of ['docker-compose.local.yml', 'docker-compose.prod.yml']) {
-  const source = fs.readFileSync(path.join(repositoryRoot, composePath), 'utf8');
+  const source = readSource(composePath);
   const backendDatabaseUrl = source.match(/DATABASE_URL:\s*postgresql:[^\r\n]+/)?.[0] ?? '';
   if (!backendDatabaseUrl.includes('connection_limit=')) {
     failures.push(`${composePath} must set an explicit backend Prisma connection_limit.`);

@@ -40,6 +40,8 @@ const nextConfig = {
   },
   experimental: {
     cpus: 1,
+    // The development API rewrite must proxy a 50 MiB upload plus its multipart envelope.
+    ...(process.env.BACKEND_API_ORIGIN && { middlewareClientMaxBodySize: '51mb' }),
   },
   // The release-critical visual suite intentionally visits nearly every ERP
   // route. Dispose inactive development entries promptly so that this broad

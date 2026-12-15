@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
-import { ErpBadge, ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpRialInput, ErpSelect, ErpSheet, ErpSummaryGrid, ErpTextarea } from '@/components/erp';
+import { ErpBadge, ErpButton, ErpCard, ErpField, ErpInlineState, ErpLoading, ErpRialInput, ErpAdaptiveSelect, ErpSheet, ErpSummaryGrid, ErpTextarea } from '@/components/erp';
 import { crmAPI } from '@/lib/api';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { formatCustomerCreditRials as amount } from './customerCreditPresentation';
@@ -44,10 +44,10 @@ export default function CustomerCreditPanel({ customerId, onChanged }: { custome
     {error && !open && <ErpInlineState kind="error" title={error} action={{ label: 'تازه‌سازی', onClick: () => void load() }} />}
     <ErpSheet open={open} onClose={() => setOpen(false)} pending={pending} presentation="modal" title="تنظیم اعتبار مشتری"
       footer={<ErpButton label="ثبت" disabled={pending || reason.trim().length < 3 || (!unlimited && !/^\d{1,18}$/.test(limit))} onClick={() => void save()} />}>
-      <div className="space-y-3"><ErpField label="دسته مشتری"><ErpSelect value={category} disabled={pending} onChange={event => setCategory(event.target.value as 'NORMAL' | 'SPECIAL')}>
-        <option value="NORMAL">مشتری عادی</option><option value="SPECIAL">مشتری خاص</option></ErpSelect></ErpField>
-        <ErpField label="نوع سقف"><ErpSelect value={unlimited ? 'UNLIMITED' : 'LIMITED'} disabled={pending} onChange={event => setUnlimited(event.target.value === 'UNLIMITED')}>
-          <option value="UNLIMITED">نامحدود</option><option value="LIMITED">محدود</option></ErpSelect></ErpField>
+      <div className="space-y-3"><ErpField label="دسته مشتری"><ErpAdaptiveSelect label="دسته مشتری" value={category} disabled={pending} onValueChange={value => setCategory(value as 'NORMAL' | 'SPECIAL')}>
+        <option value="NORMAL">مشتری عادی</option><option value="SPECIAL">مشتری خاص</option></ErpAdaptiveSelect></ErpField>
+        <ErpField label="نوع سقف"><ErpAdaptiveSelect label="نوع سقف" value={unlimited ? 'UNLIMITED' : 'LIMITED'} disabled={pending} onValueChange={value => setUnlimited(value === 'UNLIMITED')}>
+          <option value="UNLIMITED">نامحدود</option><option value="LIMITED">محدود</option></ErpAdaptiveSelect></ErpField>
         {!unlimited && <ErpField label="سقف اعتبار (ریال)"><ErpRialInput value={limit} disabled={pending} onValueChange={setLimit} /></ErpField>}
         <ErpField label="دلیل تغییر"><ErpTextarea value={reason} disabled={pending} onChange={event => setReason(event.target.value)} /></ErpField>
         {error && <ErpInlineState kind="error" title={error} />}</div>

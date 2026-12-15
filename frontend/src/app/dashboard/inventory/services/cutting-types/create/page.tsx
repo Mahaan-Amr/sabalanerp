@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { servicesAPI } from '@/lib/api';
-import { InventoryMasterDataForm, InventoryMasterDataPage } from '@/features/inventory/master-data/InventoryMasterDataUi';
+import { InventoryMasterDataForm } from '@/features/inventory/master-data/InventoryMasterDataUi';
 
 const CreateCuttingTypePage: React.FC = () => {
   const router = useRouter();
@@ -57,20 +57,19 @@ const CreateCuttingTypePage: React.FC = () => {
   };
 
   return (
-    <InventoryMasterDataPage title="ایجاد نوع ابزار جدید" description="تعریف نوع ابزار و قیمت پایه برای خدمات برش و ابزار سنگ" backHref="/dashboard/inventory/services" error={errors.general}>
-      <InventoryMasterDataForm
-        kind="cuttingType"
-        values={formData}
-        errors={errors}
-        pending={loading}
-        submissionUncertain={submissionUncertain}
-        draftScope={{route:'/dashboard/inventory/services/cutting-types/create',record:'new',baseVersion:'new'}}
-        submitLabel="ایجاد نوع ابزار"
-        onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
-        onSubmit={handleSubmit}
-        onCancel={handleCancel}
-      />
-    </InventoryMasterDataPage>
+    <InventoryMasterDataForm
+      title="ایجاد نوع ابزار جدید"
+      kind="cuttingType"
+      values={formData}
+      errors={errors}
+      pending={loading}
+      submissionUncertain={submissionUncertain}
+      draftScope={{route:'/dashboard/inventory/services/cutting-types/create',record:'new',baseVersion:'new'}}
+      submitLabel="ایجاد نوع ابزار"
+      onChange={(patch) => setFormData((previous) => ({ ...previous, ...patch }))}
+      onSubmit={handleSubmit}
+      onCancel={handleCancel}
+    />
   );
 };
 

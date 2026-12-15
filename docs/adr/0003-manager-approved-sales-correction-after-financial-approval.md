@@ -1,5 +1,7 @@
 # Manager-Approved Sales Correction After Financial Approval
 
+> Historical record. See [the replacement decision](0041-seller-originated-sales-contract-correction-duty-chain.md).
+
 ## Status
 
 Superseded by ADR-0041

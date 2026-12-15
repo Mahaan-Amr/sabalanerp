@@ -12,18 +12,19 @@ import {
   FaTruck,
 } from "react-icons/fa";
 import {
-  ErpButton,
+  ErpWorkspaceLanding,
+  ErpWorkspaceLandingHeader,
+  ErpWorkspaceLandingGroups,
+  ErpShortcutGroup,
   ErpEmptyState,
   ErpInlineState,
   ErpLoading,
-  ErpNeumorphicActionGrid,
-  ErpNeumorphicMetricGrid,
+  ErpMetricGrid,
   ErpProgressRingCard,
-  ErpWorkspacePage,
   ErpWorkList,
 } from "@/components/erp";
 import { apiError } from "@/features/hr/hrUi";
-import { dashboardAPI, hrAPI } from "@/lib/api";
+import api, { dashboardAPI, hrAPI } from "@/lib/api";
 import { hiringAPI } from "@/lib/hiringApi";
 import { hasHrFeature, projectHrWorkspaceLanding } from '@/features/hr/hrAccessNavigation';
 import {
@@ -41,13 +42,16 @@ const actionIconById = {
   users: FaUsers,
 } as const;
 
+const emptyWorkSummary = {
+  progress: { completed: 0, remaining: 0, total: 0, percentage: null },
+  items: [],
+};
+
 export default function HrDashboardPage() {
   const [data, setData] = useState<any>(null);
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [workSummary, setWorkSummary] = useState<any>({
-    progress: { completed: 0, remaining: 0, total: 0, percentage: null },
-    items: [],
-  });
+  const [workSummary, setWorkSummary] = useState<any>(emptyWorkSummary);
+  const [operationalLinks, setOperationalLinks] = useState<{ label: string; href: string; icon: typeof FaTruck }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -58,14 +62,11 @@ export default function HrDashboardPage() {
       const currentUserResponse = await dashboardAPI.getProfile();
       const profile = currentUserResponse.data.data;
       const features = profile.permissions?.features || [];
-      const workspaces = profile.permissions?.workspaces || [];
       setCurrentUser(profile);
-      if (hasHrWorkspaceAccess(workspaces)) {
-        void hiringAPI.workItemSummary()
-          .then((work) => setWorkSummary(work.data.data))
-          .catch(() => setWorkSummary({ progress: { completed: 0, remaining: 0, total: 0, percentage: null }, items: [] }));
+      if (!hasHrFeature(features, 'DASHBOARD')) {
+        setData(null);
+        return;
       }
-      if (!hasHrFeature(features, 'DASHBOARD')) return;
 
       const dashboard = await hrAPI.getDashboard();
       setData(dashboard.data.data);
@@ -80,6 +81,37 @@ export default function HrDashboardPage() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    let active = true;
+    setOperationalLinks([]);
+    setWorkSummary(emptyWorkSummary);
+    if (!currentUser) return;
+    const permissions = currentUser.permissions;
+    if (hasHrWorkspaceAccess(permissions?.workspaces || [])) {
+      void hiringAPI.workItemSummary().then(response => {
+        if (active) setWorkSummary(response.data.data);
+      }).catch(() => { if (active) setWorkSummary(emptyWorkSummary); });
+    }
+    if (!hasHrWorkspaceAccess(permissions?.workspaces || []) && !hasHrFeature(permissions?.features || [], 'DASHBOARD')) return;
+    const destinations = [
+      { label: 'اتصال دستگاه حضور و غیاب', href: '/dashboard/hr/attendance-devices', icon: FaClipboardCheck },
+      ...(['ADMIN', 'MANAGER'].includes(currentUser.role)
+        ? [{ label: 'رانندگان و خودروهای شرکت', href: '/dashboard/hr/vehicle-operations', icon: FaTruck }]
+        : []),
+    ];
+    void Promise.all(destinations.map(async link => {
+      try {
+        const response = await dashboardAPI.getRouteAvailability(link.href);
+        if (!response.data.data.allowed) return [];
+        if (link.href === '/dashboard/hr/attendance-devices') await api.get('/attendance-device/summary');
+        return [link];
+      } catch {
+        return [];
+      }
+    })).then(results => { if (active) setOperationalLinks(results.flat()); });
+    return () => { active = false; };
+  }, [currentUser]);
+
   if (loading) return <ErpLoading />;
 
   if (!currentUser) {
@@ -89,31 +121,26 @@ export default function HrDashboardPage() {
   const features = currentUser.permissions?.features || [];
   const workspaces = currentUser.permissions?.workspaces || [];
   const landing = projectHrWorkspaceLanding(features, currentUser.role);
+  const shortcuts = landing.links.map(link => ({
+    ...link, icon: actionIconById[link.id as keyof typeof actionIconById],
+  }));
+  const refresh = { label: 'به‌روزرسانی', icon: FaSync, onClick: load };
   if (!shouldShowHrPersonalDashboard(workspaces, landing.kind)) {
     return (
-      <ErpWorkspacePage
-        title="فضای کاری منابع انسانی"
-        className="sds-neumorphic-scope pb-24 lg:pb-2"
-      >
-        {landing.kind === 'limited' ? (
-          <ErpNeumorphicActionGrid
-            title="بخش‌های در دسترس"
-            showTitle={false}
-            items={landing.links.map((link) => ({
-              id: link.id,
-              title: link.label,
-              href: link.href,
-              icon: actionIconById[link.id as keyof typeof actionIconById],
-            }))}
-          />
-        ) : (
-          <ErpEmptyState
-            icon={FaClipboardCheck}
-            title="دسترسی فضای کاری وجود دارد، اما هیچ مجوزی برای بخش‌های منابع انسانی به حساب شما داده نشده است"
-            description="برای مشاهده یک بخش، مدیر سامانه باید مجوز پایه همان بخش را ثبت کند."
-          />
-        )}
-      </ErpWorkspacePage>
+      <ErpWorkspaceLanding fill>
+        <ErpWorkspaceLandingHeader title="فضای کاری منابع انسانی" primaryAction={refresh} />
+        <ErpWorkspaceLandingGroups>
+          {landing.kind === 'limited' ? (
+            <ErpShortcutGroup title="بخش‌های در دسترس" items={shortcuts} />
+          ) : (
+            <ErpEmptyState
+              icon={FaClipboardCheck}
+              title="دسترسی فضای کاری وجود دارد، اما هیچ مجوزی برای بخش‌های منابع انسانی به حساب شما داده نشده است"
+              description="برای مشاهده یک بخش، مدیر سامانه باید مجوز پایه همان بخش را ثبت کند."
+            />
+          )}
+        </ErpWorkspaceLandingGroups>
+      </ErpWorkspaceLanding>
     );
   }
 
@@ -177,107 +204,66 @@ export default function HrDashboardPage() {
   )) : [];
 
   return (
-    <main
-      dir="rtl"
-      lang="fa"
-      className="sds-workspace sds-neumorphic-scope mx-auto w-full max-w-7xl space-y-6 pb-24 lg:pb-2"
-    >
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <h1 className="text-2xl font-black tracking-tight text-[var(--sds-text-primary)] sm:text-3xl">
-          داشبورد منابع انسانی
-        </h1>
-        <ErpButton
-          label="به‌روزرسانی"
-          icon={FaSync}
-          onClick={load}
-          tone="neutral"
-          variant="soft"
+    <ErpWorkspaceLanding fill>
+      <ErpWorkspaceLandingHeader title="داشبورد منابع انسانی" primaryAction={refresh} />
+      <ErpWorkspaceLandingGroups>
+        {error && <div className="col-span-full"><ErpInlineState kind="error" title={error} /></div>}
+
+        {data && <div className="col-span-full"><ErpMetricGrid
+          items={[
+            {
+              label: "پرسنل ثبت‌شده",
+              value: Number(metrics.personnel || 0).toLocaleString("fa-IR"),
+              icon: FaUsers,
+              tone: "primary",
+              href: hasHrFeature(features, 'PERSONNEL') ? "/dashboard/hr/personnel" : undefined,
+            },
+            {
+              label: "سرانه فعال",
+              value: Number(metrics.activeHeadcount || 0).toLocaleString("fa-IR"),
+              icon: FaUserTie,
+              tone: "success",
+              href: hasHrFeature(features, 'PERSONNEL') ? "/dashboard/hr/personnel?relationshipStatus=ACTIVE" : undefined,
+            },
+            {
+              label: "ظرفیت متعهد آینده",
+              value: Number(metrics.committedCapacity || 0).toLocaleString(
+                "fa-IR",
+              ),
+              icon: FaClipboardCheck,
+              tone: "info",
+              href: hasHrFeature(features, 'ORGANIZATIONAL_STRUCTURE') ? "/dashboard/hr/structure/positions?filter=committed" : undefined,
+            },
+            {
+              label: "ظرفیت خالی",
+              value: Number(metrics.vacancies || 0).toLocaleString("fa-IR"),
+              icon: FaBuilding,
+              tone: "warning",
+              href: hasHrFeature(features, 'ORGANIZATIONAL_STRUCTURE') ? "/dashboard/hr/structure/positions?filter=vacant" : undefined,
+            },
+          ]}
+        /></div>}
+
+        {shortcuts.length > 0 && <ErpShortcutGroup title="دسترسی سریع" items={shortcuts} />}
+        {operationalLinks.length > 0 && <ErpShortcutGroup title="عملیات منابع انسانی" items={operationalLinks} />}
+        <ErpWorkList
+          title="وظایف و موارد نیازمند پیگیری"
+          items={[...personalWorkItems, ...verificationWorkItems]}
         />
-      </header>
 
-      {error && <ErpInlineState kind="error" title={error} />}
-
-      {data && <ErpNeumorphicMetricGrid
-        items={[
-          {
-            id: "personnel",
-            label: "پرسنل ثبت‌شده",
-            value: Number(metrics.personnel || 0).toLocaleString("fa-IR"),
-            icon: FaUsers,
-            tone: "primary",
-            href: hasHrFeature(features, 'PERSONNEL') ? "/dashboard/hr/personnel" : undefined,
-          },
-          {
-            id: "active-headcount",
-            label: "سرانه فعال",
-            value: Number(metrics.activeHeadcount || 0).toLocaleString("fa-IR"),
-            icon: FaUserTie,
-            tone: "success",
-            href: hasHrFeature(features, 'PERSONNEL') ? "/dashboard/hr/personnel?relationshipStatus=ACTIVE" : undefined,
-          },
-          {
-            id: "committed-capacity",
-            label: "ظرفیت متعهد آینده",
-            value: Number(metrics.committedCapacity || 0).toLocaleString(
-              "fa-IR",
-            ),
-            icon: FaClipboardCheck,
-            tone: "info",
-            href: hasHrFeature(features, 'ORGANIZATIONAL_STRUCTURE') ? "/dashboard/hr/structure/positions?filter=committed" : undefined,
-          },
-          {
-            id: "vacancies",
-            label: "ظرفیت خالی",
-            value: Number(metrics.vacancies || 0).toLocaleString("fa-IR"),
-            icon: FaBuilding,
-            tone: "warning",
-            href: hasHrFeature(features, 'ORGANIZATIONAL_STRUCTURE') ? "/dashboard/hr/structure/positions?filter=vacant" : undefined,
-          },
-        ]}
-      />}
-
-      {landing.links.length > 0 && <ErpNeumorphicActionGrid
-        title="دسترسی سریع"
-        items={[
-          { id: "attendance-devices", title: "اتصال دستگاه حضور و غیاب", href: "/dashboard/hr/attendance-devices", icon: FaClipboardCheck },
-          ...landing.links.map((link) => ({
-            id: link.id,
-            title: link.label,
-            href: link.href,
-            icon: actionIconById[link.id as keyof typeof actionIconById],
-          })),
-          ...(['ADMIN', 'MANAGER'].includes(currentUser.role) ? [{
-            id: "vehicle-operations",
-            title: "رانندگان و خودروهای شرکت",
-            href: "/dashboard/hr/vehicle-operations",
-            icon: FaTruck,
-          }] : []),
-        ]}
-      />}
-
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-        <div className="xl:col-span-1">
-          <ErpWorkList
-            title="وظایف و موارد نیازمند پیگیری"
-            items={[...personalWorkItems, ...verificationWorkItems]}
-          />
-        </div>
-
-        <div className="xl:col-span-2">
-          <ErpProgressRingCard
-            title="پیشرفت وظایف من"
-            label="کارهای محول‌شده"
-            percentage={progress.percentage}
-            emptyLabel="بدون وظیفه"
-            detail={
-              progress.total === 0
-                ? "وظیفه‌ای به شما محول نشده است"
-                : `${Number(progress.completed).toLocaleString("fa-IR")} انجام‌شده · ${Number(progress.remaining).toLocaleString("fa-IR")} باقی‌مانده`
-            }
-            href={hasHrFeature(features, 'HR_WORK_MANAGEMENT') ? "/dashboard/hr/tasks?scope=mine" : undefined}
-          />
-        </div>
-      </div>
-    </main>
+        <ErpProgressRingCard
+          title="پیشرفت وظایف من"
+          label="کارهای محول‌شده"
+          percentage={progress.percentage}
+          emptyLabel="بدون وظیفه"
+          detail={
+            progress.total === 0
+              ? "وظیفه‌ای به شما محول نشده است"
+              : `${Number(progress.completed).toLocaleString("fa-IR")} انجام‌شده · ${Number(progress.remaining).toLocaleString("fa-IR")} باقی‌مانده`
+          }
+          href={hasHrFeature(features, 'HR_WORK_MANAGEMENT') ? "/dashboard/hr/tasks?scope=mine" : undefined}
+        />
+      </ErpWorkspaceLandingGroups>
+    </ErpWorkspaceLanding>
   );
 }

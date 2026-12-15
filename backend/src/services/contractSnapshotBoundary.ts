@@ -112,9 +112,8 @@ export const sanitizeContractDataCustomerSnapshot = (contractData: unknown): unk
 };
 
 /**
- * Freezes the accounting source contract without embedding unrelated CRM
- * history. Contract items, deliveries, payments and commercial evidence stay
- * intact for financial approval and audit reconciliation.
+ * Freezes the current contract evidence for Accounting. Graph writer history
+ * remains in SalesContractProductGraphAudit, keyed by contract and revision.
  */
 export const buildAccountingContractSourceSnapshot = <T extends SnapshotRecord>(contract: T) => {
   const contractData = sanitizeContractDataCustomerSnapshot(contract.contractData);
@@ -127,8 +126,9 @@ export const buildAccountingContractSourceSnapshot = <T extends SnapshotRecord>(
   // Prisma returns nullable Partner ownership columns on every SalesContract.
   // A null owner is ordinary relational shape and must not be frozen as private
   // Partner provenance in the Accounting source snapshot.
-  const { partnerCaseId, ...withoutNullPartnerOwner } = contract;
-  const source = partnerCaseId === null ? withoutNullPartnerOwner : contract;
+  const { productGraphAudits: _graphAuditHistory, ...withoutGraphAuditHistory } = contract;
+  const { partnerCaseId, ...withoutNullPartnerOwner } = withoutGraphAuditHistory;
+  const source = partnerCaseId === null ? withoutNullPartnerOwner : withoutGraphAuditHistory;
 
   return { ...source, customer: frozenCustomer, contractData };
 };

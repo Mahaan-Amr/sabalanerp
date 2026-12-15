@@ -39,7 +39,7 @@ import {
   FaChevronUp,
   FaTools
 } from 'react-icons/fa';
-import { salesAPI, crmAPI, dashboardAPI, servicesAPI } from '@/lib/api';
+import { salesAPI, crmAPI, dashboardAPI, servicesAPI, type FirstSaleCustomer } from '@/lib/api';
 import PersianCalendar from '@/lib/persian-calendar';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import { downloadBlobResponse } from '@/lib/downloadFile';
@@ -50,11 +50,12 @@ import StoneCanvas from '@/components/StoneCanvas';
 import {
   ErpInput,
   ErpButton,
+  ErpDropdownOptics,
+  ErpGlassDropdowns,
   ErpInlineState,
   ErpNeumorphicDialog,
   ErpNeumorphicWorkflowLayout,
   ErpPressable,
-  ErpSelect,
   ErpSkeleton,
   ErpTextarea
 } from '@/components/erp';
@@ -127,6 +128,7 @@ import { useContractProductCartController } from '@/features/contract-creation/h
 import { useSellerProductHistory } from '@/features/contract-creation/hooks/useSellerProductHistory';
 import {
   activateContractDraftId,
+  clearActiveContractDraftId,
   createFreshContractDraftId,
   getOrCreateContractDraftId,
   useContractEditRecovery
@@ -162,7 +164,6 @@ import {
   sanitizeRemainingStoneEntry
 } from '@/features/contract-creation/utils/remainingStoneGuards';
 import { validatePartitions, calculateRemainingAreasAfterPartitions } from '@/features/contract-creation/services/stoneCuttingService';
-import { calculatePartitionPositions } from '@/features/contract-creation/services/partitionPositioningService';
 import {
   resolveLayerBulkOperationView,
   selectNewLayerStone
@@ -627,8 +628,11 @@ interface CreateContractWizardProps {
   contractId?: string;
   initialWizardData?: ContractWizardData | null;
   replacementWizardData?: ContractWizardData;
+  firstSaleCustomer?: FirstSaleCustomer;
   initialContractStatus?: string | null;
   correctionExpiresAt?: string | null;
+  glassEdit?: boolean;
+  editNotice?: React.ReactNode;
 }
 
 const sumRemainingStoneArea = (stones: RemainingStone[] | undefined): number =>
@@ -657,13 +661,18 @@ export default function CreateContractWizard({
   contractId,
   initialWizardData,
   replacementWizardData,
+  firstSaleCustomer,
   initialContractStatus = null,
   correctionExpiresAt = null,
+  glassEdit = false,
+  editNotice,
 }: CreateContractWizardProps = {}) {
   const smsSuccess = useSmsSuccess();
   const router = useRouter();
   const [reactivationTarget, setReactivationTarget] = useState<ContractReactivationTarget | null>(null);
   const replacementInitialized = useRef(false);
+  const firstSaleInitialized = useRef(false);
+  const [firstSaleProfileToComplete, setFirstSaleProfileToComplete] = useState(firstSaleCustomer?.profileReady ? undefined : firstSaleCustomer);
   const isContractEditMode = mode === 'edit';
   const applyContractMonetaryRounding = !isContractEditMode || initialContractStatus === 'DRAFT' ||
     Boolean(initialWizardData?.monetaryRounding);
@@ -875,7 +884,7 @@ export default function CreateContractWizard({
   useEffect(() => {
     if (currentStep <= 2 || isContractEditMode || !customerKey || customerSelectionAuthorized || !capabilities.canLoadCustomers) return;
     const controller = new AbortController();
-    crmAPI.getCustomerOptions({ id: customerId, limit: 1, customerType }, controller.signal).then(response => {
+    crmAPI.getCustomerOptions({ id: customerId, limit: 1, customerType, purpose: 'contract' }, controller.signal).then(response => {
       assertSuccessfulSalesResponse(response);
       if (!controller.signal.aborted && response.data.data.some(row => row.id === customerId)) {
         setAuthorizedCustomerKey(customerKey);
@@ -1916,6 +1925,13 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   }, [isContractEditMode, replacementWizardData, setWizardData, setCurrentStep]);
 
   useEffect(() => {
+    if (isContractEditMode || !firstSaleCustomer || firstSaleInitialized.current) return;
+    firstSaleInitialized.current = true;
+    if (firstSaleCustomer.profileReady) updateWizardData({ customerId: firstSaleCustomer.id });
+    setCurrentStep(2);
+  }, [firstSaleCustomer, isContractEditMode, setCurrentStep, updateWizardData]);
+
+  useEffect(() => {
     if (!isContractEditMode || !initialWizardData) return;
     setWizardData(normalizeWizardFinishingProducts({
       ...initialWizardData,
@@ -2189,7 +2205,6 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     wizardData,
     updateWizardData,
     getCuttingTypePricePerMeter: productCalculations.getCuttingTypePricePerMeter,
-    calculatePartitionPositions,
     setErrors,
     handleSmartCalculation: productCalculations.handleSmartCalculation,
     getEffectiveQuantity: productCalculations.getEffectiveQuantity,
@@ -2498,9 +2513,15 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   ]);
 
   const recoveryUserId = currentUser?.id || null;
+  const firstSaleDraftScope = firstSaleCustomer && !isContractEditMode
+    ? JSON.stringify(['first-sale', firstSaleCustomer.id,
+      typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('potentialProjectId')])
+    : undefined;
+  const startsNewDraft = Boolean(replacementWizardData);
   const freshEntryRequestedRef = useRef(
-    !!replacementWizardData || typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1'
+    startsNewDraft || typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1'
   );
+  const restoredNavigationHandoff = useRef(false);
   const replacementDraftIdRef = useRef<string | null>(null);
   const recoveryBaseRevision = Number(
     (initialWizardData as any)?.productGraphRevision ??
@@ -2512,11 +2533,12 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   const [discoveredRecoveryDraftId, setDiscoveredRecoveryDraftId] = useState<string | null>(null);
   const recoveryDraftId = useMemo(
     () => recoveryUserId
-      ? replacementWizardData && !isContractEditMode
+      ? startsNewDraft && !isContractEditMode
         ? replacementDraftIdRef.current ?? (replacementDraftIdRef.current = createFreshContractDraftId(recoveryUserId))
-        : discoveredRecoveryDraftId ?? getOrCreateContractDraftId(recoveryUserId, isContractEditMode ? contractId : null)
+        : discoveredRecoveryDraftId ?? getOrCreateContractDraftId(recoveryUserId,
+          isContractEditMode ? contractId : null, firstSaleDraftScope)
       : null,
-    [contractId, discoveredRecoveryDraftId, isContractEditMode, recoveryUserId, replacementWizardData]
+    [contractId, discoveredRecoveryDraftId, firstSaleDraftScope, isContractEditMode, recoveryUserId, startsNewDraft]
   );
   const recoveryScope = useMemo<ContractRecoveryScope | null>(
     () => recoveryUserId && recoveryDraftId
@@ -2534,13 +2556,13 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     [recoveryDraftId]
   );
   const handleRecoveredDraft = useCallback((draft: ContractAutosaveDraft) => {
-    if (freshEntryRequestedRef.current && !isContractEditMode) return;
+    if (!isContractEditMode && (freshEntryRequestedRef.current || restoredNavigationHandoff.current)) return;
     applyContractAutosaveDraft(draft);
     setRecoverableDraftOffer(null);
     setDraftRecoveryActivated(true);
   }, [applyContractAutosaveDraft, isContractEditMode]);
   const handleRecoveryAvailable = useCallback((draft: ContractAutosaveDraft) => {
-    if (freshEntryRequestedRef.current || isContractEditMode) return;
+    if (freshEntryRequestedRef.current || restoredNavigationHandoff.current || isContractEditMode) return;
     setRecoverableDraftOffer(draft);
   }, [isContractEditMode]);
   const handleDraftDiscovered = useCallback((draftId: string) => {
@@ -2549,22 +2571,33 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   }, [recoveryUserId]);
   const handleCreationDraftUnavailable = useCallback(() => {
     if (!recoveryUserId) return;
-    const freshDraftId = createFreshContractDraftId(recoveryUserId);
-    activateContractDraftId(recoveryUserId, freshDraftId);
+    const freshDraftId = createFreshContractDraftId(recoveryUserId, firstSaleDraftScope);
+    activateContractDraftId(recoveryUserId, freshDraftId, firstSaleDraftScope);
     setDiscoveredRecoveryDraftId(freshDraftId);
-  }, [recoveryUserId]);
+  }, [firstSaleDraftScope, recoveryUserId]);
   const editRecovery = useContractEditRecovery({
     captureDraft: (capturedAt) => buildContractAutosaveDraft(capturedAt),
     correctionExpiresAt,
     scope: recoveryScope,
     contractId: isContractEditMode ? contractId : null,
-    enabled: isContractEditMode || hasMeaningfulDraftProgress || draftRecoveryActivated,
-    discoverCreationDraft: !isContractEditMode && !freshEntryRequestedRef.current,
+    enabled: isContractEditMode || Boolean(firstSaleDraftScope) || hasMeaningfulDraftProgress || draftRecoveryActivated,
+    discoverCreationDraft: !isContractEditMode && !firstSaleDraftScope && !freshEntryRequestedRef.current,
     onDraftDiscovered: handleDraftDiscovered,
     onCreationDraftUnavailable: handleCreationDraftUnavailable,
     onRecoveryAvailable: handleRecoveryAvailable,
     onRestore: handleRecoveredDraft
   });
+  useEffect(() => {
+    if (firstSaleDraftScope && recoveryUserId && recoveryDraftId) {
+      activateContractDraftId(recoveryUserId, recoveryDraftId, firstSaleDraftScope);
+    }
+  }, [firstSaleDraftScope, recoveryDraftId, recoveryUserId]);
+
+  const clearFirstSaleDraft = useCallback(() => {
+    if (!firstSaleDraftScope || !recoveryUserId || !recoveryDraftId) return;
+    clearActiveContractDraftId(recoveryUserId, recoveryDraftId, firstSaleDraftScope);
+    clearActiveContractDraftId(recoveryUserId, recoveryDraftId);
+  }, [firstSaleDraftScope, recoveryDraftId, recoveryUserId]);
   const creationRecoverySurface = contractCreationRecoverySurface({
     blockReason: editRecovery.blockReason,
     hasRecoverableDraft: Boolean(recoverableDraftOffer)
@@ -2622,9 +2655,9 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   );
   const takeoverEditRecovery = editRecovery.takeover;
   useEffect(() => {
-    if (!hasMeaningfulDraftProgress || !recoveryUserId || !recoveryDraftId) return;
+    if (!hasMeaningfulDraftProgress || !recoveryUserId || !recoveryDraftId || (firstSaleDraftScope && !autosaveHydrated)) return;
     activateContractDraftId(recoveryUserId, recoveryDraftId);
-  }, [hasMeaningfulDraftProgress, recoveryDraftId, recoveryUserId]);
+  }, [autosaveHydrated, firstSaleDraftScope, hasMeaningfulDraftProgress, recoveryDraftId, recoveryUserId]);
   const [editRecoverySuccessMessage, setEditRecoverySuccessMessage] = useState<string | null>(null);
   useEffect(() => {
     if (!editRecoverySuccessMessage) return;
@@ -2681,11 +2714,16 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       contractAutosaveStorage.removeItem(contractDraftStorageKey);
       contractNavigationStorage.removeItem('contractWizardState');
     }
+    if (firstSaleDraftScope) {
+      clearFirstSaleDraft();
+      window.location.reload();
+      return;
+    }
     if (recoveryUserId) {
       createFreshContractDraftId(recoveryUserId);
     }
     window.location.assign('/dashboard/sales/contracts/create?fresh=1');
-  }, [closeProductModal, contractDraftStorageKey, editRecovery, isContractEditMode, recoveryUserId]);
+  }, [clearFirstSaleDraft, closeProductModal, contractDraftStorageKey, editRecovery, firstSaleDraftScope, isContractEditMode, recoveryUserId]);
 
   // Product filtering hook provides all filtered lists
   const productFiltering = useProductFiltering({
@@ -2710,6 +2748,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       return;
     }
     if (!recoveryDraftId || autosaveHydrated) return;
+    if (firstSaleDraftScope && !editRecovery.ready) return;
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('returnTo') === 'contract') {
       if (!urlParams.get('step')) {
@@ -2718,13 +2757,18 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       return;
     }
 
-    const freshRequested = !!replacementWizardData || urlParams.get('fresh') === '1';
+    const freshRequested = startsNewDraft || urlParams.get('fresh') === '1';
     if (freshRequested) {
       setAutosaveHydrated(true);
       return;
     }
     const scopedRaw = contractAutosaveStorage.getItem(contractDraftStorageKey);
     const draft = parseContractAutosaveDraft(scopedRaw);
+    if (firstSaleDraftScope && (draftRecoveryActivated || draft)) {
+      if (draft && !draftRecoveryActivated) applyContractAutosaveDraft(draft);
+      setAutosaveHydrated(true);
+      return;
+    }
     if (!draft) {
       if (scopedRaw) {
         setGeneralErrorKind('error');
@@ -2745,9 +2789,12 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     applyContractAutosaveDraft,
     autosaveHydrated,
     contractDraftStorageKey,
+    draftRecoveryActivated,
+    editRecovery.ready,
+    firstSaleDraftScope,
     isContractEditMode,
     recoveryDraftId,
-    replacementWizardData
+    startsNewDraft
   ]);
 
   const buildContractAutosaveDraft = useCallback((capturedAt = Date.now()) => {
@@ -2884,16 +2931,18 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   ]);
 
   useEffect(() => {
-    if (!editRecovery.ready || editRecovery.blocked) return;
+    if (!editRecovery.ready || editRecovery.blocked || (firstSaleDraftScope && !autosaveHydrated)) return;
     if (!isContractEditMode && wizardData.signature?.contractId) return;
     const draft = buildContractAutosaveDraft();
     if (!draft) return;
     editRecovery.queueRecovery(draft);
   }, [
+    autosaveHydrated,
     buildContractAutosaveDraft,
     editRecovery.blocked,
     editRecovery.queueRecovery,
     editRecovery.ready,
+    firstSaleDraftScope,
     isContractEditMode,
     wizardData.signature?.contractId
   ]);
@@ -2957,9 +3006,12 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
             const { currentStep: savedStep, wizardData: savedWizardData } = JSON.parse(savedState);
             const returnSelection = consumeContractReturnSelection();
 
-            // Use the saved step instead of URL step parameter
+            const restoredWizardData = normalizeWizardFinishingProducts(savedWizardData);
+            // The owner-scoped navigation snapshot includes changes newer than the last background checkpoint.
+            restoredNavigationHandoff.current = true;
+            setRecoverableDraftOffer(null);
             setCurrentStep(normalizeWizardStep(savedStep));
-            setWizardData(normalizeWizardFinishingProducts(savedWizardData));
+            setWizardData(restoredWizardData);
             setDiscountAmountInput(Math.round(toFiniteNumber(savedWizardData.discount?.amount)));
             setDiscountPercentInput(toFiniteNumber(savedWizardData.discount?.percent));
             setDiscountEntryMode(savedWizardData.discount?.entryMode
@@ -5804,6 +5856,21 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     setErrors({});
   };
 
+  const goToWizardStep = (target: number) => {
+    const targetIndex = visibleWizardSteps.findIndex(step => step.id === target);
+    if (targetIndex < 0 || target === currentStep) return;
+    if (!isContractEditMode && targetIndex >= visibleCurrentStep) {
+      for (const step of visibleWizardSteps.slice(0, targetIndex)) {
+        if (!validateCurrentStep(step.id)) {
+          setCurrentStep(step.id);
+          return;
+        }
+      }
+    }
+    setCurrentStep(target);
+    setErrors({});
+  };
+
   const updateContractDateWizardData = useCallback((updates: Partial<ContractWizardData>) => {
     if (Object.prototype.hasOwnProperty.call(updates, 'contractDate')) {
       setContractDateChanged(updates.contractDate !== initialContractDateRef.current);
@@ -5820,6 +5887,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
             updateWizardData={updateContractDateWizardData}
             errors={errors}
             currentUser={currentUser || undefined}
+            split={!isContractEditMode}
           />
         );
 
@@ -5834,6 +5902,9 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
             canLoadCustomers={capabilities.canLoadCustomers}
             customerScopeId={customerScopeId}
             customerType={customerType}
+            allowFirstSale={!isContractEditMode && !isCollaborationContract}
+            firstSaleCustomer={firstSaleProfileToComplete}
+            onFirstSaleCustomerHandled={() => setFirstSaleProfileToComplete(undefined)}
             onSelectionPending={setCustomerSelectionPending}
             onSelectionAccess={applyCustomerSelectionAccess}
             currentStep={currentStep}
@@ -6164,7 +6235,10 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       leaseToken: editRecovery.leaseToken,
       baseRevision: recoveryScope.baseRevision
     } : null,
-    onCommitted: editRecovery.finalizeCommitted,
+    onCommitted: () => {
+      editRecovery.finalizeCommitted();
+      clearFirstSaleDraft();
+    },
     onEditSessionFailure: editRecovery.reportMutationFailure,
     draftStorageKey: contractDraftStorageKey
   });
@@ -6273,10 +6347,21 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     setShowProductModal(false);
   };
 
+  const navigationPending = contractCreationPrimaryPending({
+    creationComplete: isContractCreationComplete,
+    mutationPending: loading || wizardLoading || contractSubmission.isSubmitting || customerSelectionPending,
+    recoveryReady: editRecovery.ready
+  });
+  const appearance = !isContractEditMode || glassEdit ? 'glass' : 'default';
+  const DropdownPresentation = appearance === 'glass' ? ErpGlassDropdowns : React.Fragment;
   return (
     <OperationMinimumContext.Provider value={operationMinimumState}>
+    <DropdownPresentation>
     <ErpNeumorphicWorkflowLayout
-      context={`مرحله ${visibleCurrentStep.toLocaleString('fa-IR')} از ${visibleWizardSteps.length.toLocaleString('fa-IR')} · ${visibleWizardSteps.find(step => step.id === currentStep)?.title || ''}`}
+      appearance={appearance}
+      context={isContractEditMode
+        ? `مرحله ${visibleCurrentStep.toLocaleString('fa-IR')} از ${visibleWizardSteps.length.toLocaleString('fa-IR')} · ${visibleWizardSteps.find(step => step.id === currentStep)?.title || ''}`
+        : <span className="hidden md:inline" aria-live="polite">{`مرحلهٔ ${visibleCurrentStep.toLocaleString('fa-IR')} از ${visibleWizardSteps.length.toLocaleString('fa-IR')}`}</span>}
       title={isContractEditMode
         ? 'ویرایش قرارداد'
         : isCollaborationContract
@@ -6285,6 +6370,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     >
       <ContractReactivation target={reactivationTarget} onClose={() => setReactivationTarget(null)}
         onReactivated={() => window.location.assign(`/dashboard/sales/contracts/${wizardData.signature?.contractId}/edit`)} />
+      {editNotice}
       {smsSuccess.feedback}
       <ContractDraftArchives userId={recoveryUserId} draftId={recoveryDraftId} />
 
@@ -6342,6 +6428,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
         {!isContractEditMode && creationRecoverySurface === 'DRAFT' && recoverableDraftOffer && (
           <ContractCreationDraftPrompt
             className="mb-4"
+            appearance="complement"
             pending={editRecovery.takeoverPending}
             onResume={() => {
               const offeredDraft = recoverableDraftOffer;
@@ -6359,26 +6446,22 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
           />
         )}
 
-        <div {...contractEditRecoveryBoundaryProps(editRecovery.blocked && !isContractCreationComplete)}>
+        <div {...contractEditRecoveryBoundaryProps((editRecovery.blocked || Boolean(firstSaleDraftScope && !autosaveHydrated)) &&
+          !isContractCreationComplete)}>
 
         <ContractWizardStage
+          appearance={appearance}
+          progressLabel={isContractEditMode ? 'مراحل ویرایش قرارداد' : undefined}
           currentStep={currentStep}
           navigationStep={visibleCurrentStep}
           steps={visibleWizardSteps as WizardStep[]}
-          clickableSteps={isContractEditMode && !customerSelectionPending}
-          onStepClick={(step) => {
-            setCurrentStep(step);
-            setErrors({});
-          }}
+          clickableSteps={isContractEditMode ? !customerSelectionPending : !navigationPending && !isContractCreationComplete}
+          onStepClick={goToWizardStep}
           navigation={{
             onPrevious: goToPreviousStep,
             onNext: goToNextStep,
             onSubmit: handleWizardSubmit,
-            loading: contractCreationPrimaryPending({
-              creationComplete: isContractCreationComplete,
-              mutationPending: loading || wizardLoading || contractSubmission.isSubmitting || customerSelectionPending,
-              recoveryReady: editRecovery.ready
-            }),
+            loading: navigationPending,
             canGoNext: currentStep !== 2 || !customerId || customerSelectionAuthorized,
             canGoPrevious: visibleCurrentStep > 1,
             showSubmitOnEveryStep: isContractEditMode,
@@ -7381,7 +7464,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                           {(draft.numberOfLayersPerStair || 0) > 0 && (
                             <ErpPressable
                               type="button"
-                              className="text-xs font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+                              size="compact" tone="primary"
                               onClick={() => {
                                 const layerErrors: StairDraftFieldErrors = {};
                                 if (!draft.layerTypeId || !(Number(draft.layerTypePrice) > 0)) {
@@ -7450,7 +7533,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                                 <span className="flex items-center gap-3">
                                   <ErpPressable
                                     type="button"
-                                    className="font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+                                    size="compact" tone="primary"
                                     onClick={() => {
                                       const configurationId =
                                         configuration.layerConfigurationDraftId;
@@ -7467,7 +7550,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                                   </ErpPressable>
                                   <ErpPressable
                                     type="button"
-                                    className="font-semibold text-[var(--sds-danger)] hover:underline"
+                                    size="compact" tone="danger"
                                     onClick={() => {
                                       const configurationId =
                                         configuration.layerConfigurationDraftId;
@@ -7664,7 +7747,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                                       <span>{stairSystemV2.layerTypesError}</span>
                                       <ErpPressable
                                         type="button"
-                                        className="font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
+                                        size="compact" tone="primary"
                                         onClick={() => void stairSystemV2.reloadLayerTypes()}
                                       >
                                         تلاش مجدد
@@ -7839,7 +7922,11 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                                               onBlur={() => setTimeout(() => stairSystemV2.setLayerStoneDropdownOpen(false), 150)}
                                             />
                                             {stairSystemV2.layerStoneDropdownOpen && (
-                                              <div className="mt-2 max-h-48 overflow-auto rounded-lg border border-[var(--sds-border-default)] dark:border-[var(--sds-border-subtle)] bg-[var(--sds-surface-raised)] dark:bg-[var(--sds-surface-subtle)] shadow-lg">
+                                              <div
+                                                data-erp-dropdown-material={appearance === 'glass' ? 'glass' : undefined}
+                                                className={`relative mt-2 max-h-48 overflow-auto rounded-[var(--sds-radius-control)] border ${appearance === 'glass' ? 'enhanced-dropdown-portal' : 'border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-[var(--sds-shadow-raised)]'}`}
+                                              >
+                                                {appearance === 'glass' && <ErpDropdownOptics />}
                                                 {layerStoneSearch.loading && (
                                                   <div className="p-3 text-center text-sm text-[var(--sds-text-muted)] dark:text-[var(--sds-text-muted)]">
                                                     <span className="animate-pulse">در حال جستجو...</span>
@@ -8960,7 +9047,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                               ? `لایه ${it.stairPartType === 'tread' ? 'کف پله' : it.stairPartType === 'riser' ? 'خیز پله' : 'پاگرد'}`
                               : (it.stairPartType === 'tread' ? 'کف پله' : it.stairPartType === 'riser' ? 'خیز پله' : 'پاگرد');
                             const partTypeColor = isLayer
-                              ? 'orange'
+                              ? 'warning'
                               : (it.stairPartType === 'tread' ? 'teal' : it.stairPartType === 'riser' ? 'blue' : 'indigo');
                             const lengthDisplay = it.lengthUnit === 'm' ? `${formatDisplayNumber(it.length)} m` : `${formatDisplayNumber(it.length)} cm`;
                             const widthDisplay = `${formatDisplayNumber(it.width)} cm`;
@@ -8982,7 +9069,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                                   <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${
                                     partTypeColor === 'teal' ? 'bg-[var(--sds-accent-soft)] text-[var(--sds-accent)] dark:bg-[var(--sds-accent-soft)] dark:text-[var(--sds-accent)]' :
                                     partTypeColor === 'blue' ? 'bg-[var(--sds-info-surface)] dark:bg-[var(--sds-info-surface)] text-[var(--sds-info)] dark:text-[var(--sds-info)]' :
-                                    partTypeColor === 'orange' ? 'bg-[var(--sds-warning-surface)] text-[var(--sds-warning)]' :
+                                    partTypeColor === 'warning' ? 'bg-[var(--sds-warning-surface)] text-[var(--sds-warning)]' :
                                     'bg-[var(--sds-purple-surface)] dark:bg-[var(--sds-purple-surface)] text-[var(--sds-purple)] dark:text-[var(--sds-purple)]'
                                   }`}>
                                     {partTypeLabel}
@@ -9117,28 +9204,18 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                   <span className="font-semibold">
                     تغییرات این پیکربندی پله ذخیره نشده است
                   </span>
-                  <span className="flex items-center gap-3">
-                    <ErpPressable
-                      type="button"
-                      className="font-semibold text-[var(--sds-accent)] hover:underline dark:text-[var(--sds-accent)]"
-                      onClick={() =>
-                        setStairDiscardConfirmationVisible(false)}
-                    >
-                      ادامه ویرایش
-                    </ErpPressable>
-                    <ErpPressable
-                      type="button"
-                      className="font-semibold text-[var(--sds-danger)] hover:underline dark:text-[var(--sds-danger)]"
-                      onClick={discardStairConfiguration}
-                    >
-                      دور ریختن کل پیش‌نویس
-                    </ErpPressable>
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ErpButton label="ادامه ویرایش" tone="primary" variant="soft"
+                      onClick={() => setStairDiscardConfirmationVisible(false)} />
+                    <ErpButton label="دور ریختن کل پیش‌نویس" tone="danger" variant="outline"
+                      onClick={discardStairConfiguration} />
+                  </div>
                 </div>
               )}
-              <div className="stair-v2-footer flex min-h-16 flex-shrink-0 items-center justify-end gap-2 border-t border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-4 dark:border-[var(--sds-border-subtle)] dark:bg-[var(--sds-surface-subtle)]">
-                <ErpPressable type="button" className="min-h-10 rounded-lg px-4 text-sm font-semibold text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-secondary)]" onClick={requestCloseStairConfiguration}>انصراف</ErpPressable>
-                <ErpPressable ref={stairStageButtonRef} type="button" className={`min-h-10 min-w-28 rounded-lg bg-[var(--sds-accent-soft)] px-4 text-sm font-bold text-[var(--sds-text-inverse)] transition hover:bg-[var(--sds-accent-soft)] ${isEditMode ? 'hidden' : ''}`} onClick={() => {
+              <div className="stair-v2-footer flex min-h-16 flex-shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-4 py-2 dark:border-[var(--sds-border-subtle)] dark:bg-[var(--sds-surface-subtle)]">
+                <ErpPressable type="button" variant="outline" className="px-4 text-sm font-semibold" onClick={requestCloseStairConfiguration}>انصراف</ErpPressable>
+                <ErpPressable ref={stairStageButtonRef} type="button" tone="primary" variant="soft"
+                  className={`min-w-28 px-4 text-sm font-semibold ${isEditMode ? 'hidden' : ''}`} onClick={() => {
                   const requestedFooterAction =
                     requestedStairFooterActionRef.current;
                   requestedStairFooterActionRef.current = 'stage';
@@ -10737,7 +10814,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
                     });
                   }
                 }}>افزودن این بخش</ErpPressable>
-                <ErpPressable ref={stairFinishButtonRef} type="button" className="min-h-11 rounded-lg bg-gradient-to-r from-[var(--sds-accent)] to-[var(--sds-accent-hover)] px-4 py-2 text-sm font-semibold text-[var(--sds-text-inverse)] shadow-sm transition hover:from-[var(--sds-accent)] hover:to-[var(--sds-accent-hover)]" onClick={() => {
+                <ErpPressable ref={stairFinishButtonRef} type="button" tone="primary" variant="solid" className="px-4 py-2 text-sm font-semibold" onClick={() => {
                   const [activeDraft] = getActiveDraft();
                   const commitStagedSession =
                     commitStagedStairSessionRef.current;
@@ -11038,6 +11115,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
           {(currentStep === 5 || currentStep === 8) && <OperationMinimumSummary />}
         </div>
     </ErpNeumorphicWorkflowLayout>
+    </DropdownPresentation>
     </OperationMinimumContext.Provider>
   );
 }

@@ -52,7 +52,13 @@ export const assertOrdinaryAccountingCommercialGate = async (
   const identity = await tx.salesContract.findUnique({ where: { id: contractId }, select: { partnerCaseId: true } });
   if (identity?.partnerCaseId) await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${identity.partnerCaseId} FOR UPDATE`;
   await tx.$queryRaw(Prisma.sql`SELECT id FROM sales_contracts WHERE id = ${contractId} FOR UPDATE`);
-  const contract = await tx.salesContract.findUnique({ where: { id: contractId } });
+  const contract = await tx.salesContract.findUnique({ where: { id: contractId }, select: {
+    id: true, customerId: true, customerCreditCustomerId: true, customerCreditRevision: true,
+    customerCreditAmountRials: true, commercialFlowVersion: true, commercialRevision: true,
+    salesApprovalRevision: true, customerAcceptanceRevision: true, commercialExpiresAt: true,
+    firstFinancialRecordAt: true, dispatchExpiryExempt: true, status: true, isInactive: true,
+    partnerCaseId: true, partnerKind: true, totalAmount: true, currency: true,
+  } });
   if (!contract) throw new OrdinaryAccountingCommercialError('قرارداد پیدا نشد.');
   if (contract.customerCreditCustomerId) await lockCustomerCredit(tx, contract.customerCreditCustomerId);
   if (contract.commercialFlowVersion === 2 && contract.partnerCaseId && !correctionContinuation.has(action)) await assertPartnerFinancialFinality(tx as Prisma.TransactionClient, contract.partnerCaseId);

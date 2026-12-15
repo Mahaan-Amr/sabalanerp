@@ -98,4 +98,33 @@ const partnerOwnedSource = buildAccountingContractSourceSnapshot({
 });
 assert.equal((partnerOwnedSource as any).partnerCaseId, 'partner-case-1', 'non-null Partner ownership must remain visible');
 
-console.log('contract and accounting snapshots exclude recursive CRM navigation data: ok');
+const productGraphState = {
+  schemaVersion: 1,
+  revision: 12,
+  graph: { rows: [{ productRowId: 'row-1', pricing: { totalAmountToman: '100' } }] },
+  policySnapshot: { rounding: 'rounding-v2' },
+  inputHash: 'input-12',
+  resultHash: 'result-12',
+};
+const productGraphAudits = Array.from({ length: 12 }, (_, index) => ({
+  commandId: `writer-${index + 1}`,
+  command: { kind: 'canonical-wizard-save', writerVersion: 1 },
+  resultRevision: index + 1,
+  inputHash: `input-${index + 1}`,
+  resultHash: `result-${index + 1}`,
+  resultGraph: { supportingEvidence: 'x'.repeat(1_000_000) },
+}));
+const auditHeavyContract = {
+  ...source,
+  productGraphState,
+  productGraphAudits,
+};
+const snapshotWithCurrentGraph = buildAccountingContractSourceSnapshot(auditHeavyContract);
+
+assert.deepEqual(snapshotWithCurrentGraph.productGraphState, productGraphState);
+assert.equal(Object.prototype.hasOwnProperty.call(snapshotWithCurrentGraph, 'productGraphAudits'), false);
+assert(Buffer.byteLength(JSON.stringify(snapshotWithCurrentGraph), 'utf8') < 10_000);
+assert.equal(auditHeavyContract.productGraphAudits.length, 12);
+assert.equal(auditHeavyContract.productGraphAudits[11].commandId, 'writer-12');
+
+console.log('contract and accounting snapshots exclude recursive CRM navigation data and graph audit history: ok');

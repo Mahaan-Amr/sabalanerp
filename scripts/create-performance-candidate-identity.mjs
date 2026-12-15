@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { performanceCandidateSignerFromEnvironment } from './performance-acceptance-artifact.mjs';
 import { canonicalPerformanceEvidence as canonical } from './performance-evidence-canonical.mjs';
-import { performanceSourceHash } from './performance-source-identity.mjs';
+import { inquirySourceTreeEntry, performanceSourceHash } from './performance-source-identity.mjs';
 import { verifyPerformanceRuntimeSourceBinding } from './performance-runtime-source-binding.mjs';
 
 const args = process.argv.slice(2);
@@ -27,6 +27,7 @@ try {
   const current = {
     commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     sourceHash: await performanceSourceHash(),
+    ...(!inquirySourceTreeEntry() && { applicationTopology: 'erp-only' }),
   };
   if (source.commit !== current.commit || source.sourceHash !== current.sourceHash) {
     throw new Error('REPORT_SOURCE_CHANGED');
@@ -39,6 +40,7 @@ try {
     policyHash: source.policyMetadataHash,
     infrastructureHash: source.composeSourceHash,
     images: source.images,
+    ...(source.applicationTopology && { applicationTopology: source.applicationTopology }),
   };
   const signer = performanceCandidateSignerFromEnvironment();
   if (!signer) throw new Error('CANDIDATE_SIGNER_UNAVAILABLE');

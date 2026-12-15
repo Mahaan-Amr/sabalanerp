@@ -277,13 +277,29 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
     assert.equal(new Set([...firstPage.bankLines, ...secondPage.bankLines].map((line) => line.id)).size,
       await database.accountingBankStatementLine.count());
     await assert.rejects(() => listTreasuryOverviewPrisma(database, { bankLinePage: 0 }), /شماره صفحه/);
+    const bankHeader = 'reference,date,amount,direction,description';
+    const cleanRows = Array.from({ length: 1_000 }, (_, index) =>
+      ['concurrent-file-' + index, '2026-09-25T08:00:00Z', '1200', 'credit', 'ورود هم‌زمان'].join(','));
     const concurrentInput = { financialAccountId: financial.id, adapterType: 'CSV' as const,
       mappingVersion: 1, actorId: actor.id,
-      fileBase64: Buffer.from('reference,date,amount,direction,description\nconcurrent-file,2026-09-25T08:00:00Z,1200,credit,ورود هم‌زمان\n').toString('base64') };
+      fileBase64: Buffer.from([bankHeader, ...cleanRows].join('\n')).toString('base64') };
     const concurrentRuns = await Promise.all([importBankStatementFilePrisma(database, concurrentInput),
       importBankStatementFilePrisma(database, concurrentInput)]);
-    assert.equal(concurrentRuns[0].id, concurrentRuns[1].id);
+    assert.deepEqual(concurrentRuns[0], concurrentRuns[1]);
+    assert.equal(concurrentRuns[0].imported, 1_000);
+    assert.equal(concurrentRuns[0].rejected, 0);
     assert.equal(await database.accountingLedgerAuditEntry.count({ where: { action: 'BANK_FILE_IMPORTED', entityId: concurrentRuns[0].id } }), 1);
+
+    const duplicateRow = 'duplicate-in-one-file,2026-09-25T08:00:00Z,1200,credit,تکرار در فایل';
+    const mixedRun = await importBankStatementFilePrisma(database, { ...concurrentInput,
+      fileBase64: Buffer.from([bankHeader, duplicateRow, duplicateRow, duplicateRow.replace(',1200,', ',1300,'),
+        cleanRows[0], cleanRows[0].replace(',1200,', ',1300,'), ',invalid,0,credit,invalid'].join('\n')).toString('base64') });
+    const mixedResults = mixedRun.results as Array<{ status: string; lineId?: string }>;
+    assert.deepEqual(mixedResults.map(row => row.status), ['IMPORTED', 'IMPORTED', 'REJECTED', 'IMPORTED', 'REJECTED', 'REJECTED']);
+    assert.equal(mixedResults[0].lineId, mixedResults[1].lineId);
+    assert.equal(mixedResults[3].lineId, (concurrentRuns[0].results as Array<{ lineId: string }>)[0].lineId);
+    const originalBankLine = await database.accountingBankStatementLine.findUniqueOrThrow({ where: { id: mixedResults[0].lineId } });
+    assert.equal((originalBankLine.evidence as { rowNumber: number }).rowNumber, 2);
     assert.equal((await verifyLedgerAuditChain(database)).valid, true);
     const allocation = await allocateCustomerReceiptPrisma(database, { treasuryTransactionId: receipt.id, allocations: [{ openItemId: sale.openItem.id, amountRials: 1_100n }],
       bookId: book.id, fiscalYearId: year.id, periodId: year.periods[0].id, customerAdvanceLedgerId: advance.id,

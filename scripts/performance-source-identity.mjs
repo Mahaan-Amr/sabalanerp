@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 
+export const inquirySourceTreeEntry = () => execFileSync(
+  'git', ['ls-tree', 'HEAD', '--', 'apps/sabalan-inquiry'], { encoding: 'utf8' },
+).trim();
+
 export const assertInquiryCheckoutMatchesGitlink = ({ recordedCommit, checkoutCommit, checkoutStatus }) => {
   if (!/^[a-f0-9]{40}$/.test(recordedCommit) || !/^[a-f0-9]{40}$/.test(checkoutCommit)) {
     throw new Error('INQUIRY_SOURCE_IDENTITY_UNAVAILABLE');
@@ -20,13 +24,18 @@ export const performanceSourceHash = async () => {
     ':(exclude)**/node_modules',
   ], { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }).split('\0').filter(Boolean).sort();
   const hash = createHash('sha256');
-  const inquiryCommit = assertInquiryCheckoutMatchesGitlink({
-    recordedCommit: execFileSync('git', ['rev-parse', 'HEAD:apps/sabalan-inquiry'], { encoding: 'utf8' }).trim(),
-    checkoutCommit: execFileSync('git', ['-C', 'apps/sabalan-inquiry', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    checkoutStatus: execFileSync('git', ['-C', 'apps/sabalan-inquiry', 'status', '--porcelain', '--untracked-files=all'],
-      { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }),
-  });
-  hash.update(JSON.stringify(['apps/sabalan-inquiry', 'GITLINK', inquiryCommit]));
+  const row = inquirySourceTreeEntry();
+  if (row) {
+    const inquiryCommit = assertInquiryCheckoutMatchesGitlink({
+      recordedCommit: /^160000 commit ([a-f0-9]{40})\tapps\/sabalan-inquiry$/.exec(row)?.[1],
+      checkoutCommit: execFileSync('git', ['-C', 'apps/sabalan-inquiry', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      checkoutStatus: execFileSync('git', ['-C', 'apps/sabalan-inquiry', 'status', '--porcelain', '--untracked-files=all'],
+        { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }),
+    });
+    hash.update(JSON.stringify(['apps/sabalan-inquiry', 'GITLINK', inquiryCommit]));
+  } else {
+    hash.update(JSON.stringify(['apps/sabalan-inquiry', 'RETIRED']));
+  }
   hash.update('\0');
   for (const file of [...new Set(files)]) {
     try {

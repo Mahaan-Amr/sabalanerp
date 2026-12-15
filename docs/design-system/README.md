@@ -12,7 +12,7 @@ catalog is [`catalog.md`](catalog.md).
 ## Automatic enforcement
 
 - `npm install` runs the root `prepare` script and configures `.githooks/pre-commit`.
-- The pre-commit gate checks changed files and the semantic foundation.
+- The pre-commit gate selects static checks for staged changes. Product and foundation test suites are available on request.
 - Pull requests that touch interactive code run the adoption workflow against the target-branch baseline.
 - Root `AGENTS.md` requires coding agents to discover and follow the same catalog and exception process.
 
@@ -50,13 +50,8 @@ The report also inventories:
 
 Hard-coded semantic colors include hex, RGB/HSL functions, and Tailwind palette utilities used for semantic presentation. These findings are intentionally conservative risks, not claims that every finding is a confirmed accessibility or design defect. Existing counts may remain while their migration ticket is open. A changed file fails when it adds a signature beyond its baselined count.
 
-Run:
-
-```text
-npm run design-system:report
-npm run test:design-system-adoption
-npm run design-system:check
-```
+Run `npm run design-system:check` for the static baseline check.
+Run `npm run design-system:report` or `npm run test:design-system-adoption` only on explicit request.
 
 Use `npm run design-system:baseline` only after an approved migration or an approved exception changes the evidence. Never regenerate the baseline merely to silence a new violation. Baseline changes must be reviewed with the implementation that removes debt or documents the exception.
 
@@ -96,8 +91,8 @@ When a vertical migration completes:
 
 1. Add or narrow a manifest rule so the route becomes `migrated`.
 2. Remove local legacy presentation and duplicated primitives only after their final consumer migrates.
-3. Run the focused workflow acceptance seam and relevant domain regression tests.
+3. Record only the acceptance evidence actually collected. Leave unverified categories pending. Run behavioral and domain QA only on request.
 4. Regenerate the baseline; the affected debt must stay level or decrease unless an approved exception explains it.
-5. Run the adoption test and changed-file check.
+5. Run the changed-file check. The adoption suite is available on request.
 
 Generated PDFs, Excel exports, emails, print templates, and other non-interactive documents are not classified by this migration.

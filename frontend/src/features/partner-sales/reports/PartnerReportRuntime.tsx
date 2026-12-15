@@ -5,11 +5,11 @@ import PersianCalendarComponent from '@/components/PersianCalendar';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import moment from 'moment-jalaali';
-import { ErpEmptyState, ErpField, ErpInlineState, ErpLoading, ErpSegmentedControl, ErpSelect, ErpToolbar } from '@/components/erp';
-import { FaChartLine } from 'react-icons/fa';
+import { ErpEmptyState, ErpField, ErpInlineState, ErpLoading, ErpSegmentedControl, ErpPage, ErpButton, ErpAdaptiveSelect, ErpToolbar } from '@/components/erp';
+import { FaChartLine, FaDownload } from 'react-icons/fa';
 import api from '@/lib/api';
 import { downloadBlobResponse } from '@/lib/downloadFile';
-import { PartnerReportView, type PartnerReportPresentation } from './PartnerReportView';
+import { PartnerReportContent, type PartnerReportPresentation } from './PartnerReportView';
 import { PartnerAccountRuntime } from '../account/PartnerAccountRuntime';
 
 const tehranDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
@@ -63,11 +63,11 @@ function parseReport(value: unknown): PartnerReportPresentation | null {
 
 export function PartnerReportRuntime() {
   const [section, setSection] = useState<'reports' | 'account'>('reports');
-  return <div className="space-y-4">
-    <ErpSegmentedControl value={section} onChange={setSection}
+  return <ErpPage appearance="glass" title="گزارش و حساب" backHref="/dashboard/sales">
+    <ErpSegmentedControl appearance="toolbar" value={section} onChange={setSection}
       options={[{ value: 'reports', label: 'گزارش فروش' }, { value: 'account', label: 'حساب من با سبلان' }]} />
     {section === 'account' ? <PartnerAccountRuntime /> : <PartnerSalesReportRuntime />}
-  </div>;
+  </ErpPage>;
 }
 
 function PartnerSalesReportRuntime() {
@@ -113,15 +113,21 @@ function PartnerSalesReportRuntime() {
     options={[{ value: '3', label: '۳ ماه' }, { value: '6', label: '۶ ماه' }, { value: '12', label: '۱۲ ماه' }, { value: 'custom', label: 'بازه دلخواه' }]} />
     {periodPreset === 'custom' && <div className="grid gap-4 sm:grid-cols-2"><ErpField label="از"><PersianCalendarComponent valueFormat="gregorian" value={from} onChange={setFrom} className="w-full" /></ErpField><ErpField label="تا"><PersianCalendarComponent valueFormat="gregorian" value={to} onChange={setTo} className="w-full" /></ErpField></div>}</div>;
   const filters = <ErpToolbar search={{ value: search, placeholder: 'شماره پرونده یا قرارداد مشتری', onChange: setSearch }}
-    filters={<ErpSelect aria-label="وضعیت" value={state} onChange={event => setState(event.target.value as StateFilter)}>
+    filters={<ErpAdaptiveSelect label="وضعیت" value={state} onValueChange={value => setState(value as StateFilter)}>
       <option value="">همه وضعیت‌ها</option><option value="DRAFT">پیش‌نویس</option><option value="AWAITING_CUSTOMER_CONFIRMATION">در انتظار تأیید مشتری</option>
       <option value="CUSTOMER_APPROVED">تأیید مشتری</option><option value="COMMITTED">قطعی</option><option value="CANCELLED">لغو شده</option><option value="VOIDED">لغو شده</option>
-    </ErpSelect>} actions={[]} />;
-  if (pending && !report) return <>{periodControl}{filters}<ErpLoading /></>;
-  if (!report) return <ErpInlineState kind="error" title={error || 'گزارش در دسترس نیست.'} action={{ label: 'تلاش مجدد', onClick: () => void load() }} />;
+    </ErpAdaptiveSelect>} actions={[]} />;
   return <div className="space-y-4">{periodControl}{filters}
-    {error && <ErpInlineState kind="error" title={error} />}
-    {report.rows.length ? <PartnerReportView report={report} canExport={!exporting} onExport={() => void exportReport()}
-      onOpenCase={row => router.push(`/dashboard/sales/contracts?caseId=${encodeURIComponent(row.caseId)}`)} />
-      : <ErpEmptyState icon={FaChartLine} title="در این محدوده گزارشی وجود ندارد" description="بازه تاریخ، وضعیت یا عبارت جست‌وجو را تغییر دهید." />}</div>;
+    {error && <ErpInlineState kind={report ? 'stale' : 'error'} title={error}
+      action={{ label: 'تلاش مجدد', onClick: () => void load() }} />}
+    {!report && pending && <ErpLoading />}
+    {report && (report.rows.length ? <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="sds-text-secondary text-sm"><bdi>{report.from}</bdi> تا <bdi>{report.effectiveThrough}</bdi> · {report.scopeLabel}</p>
+        <ErpButton label="خروجی همین محدوده" icon={FaDownload} variant="outline" disabled={exporting || pending}
+          onClick={() => void exportReport()} />
+      </div>
+      <PartnerReportContent report={report} onOpenCase={row => router.push(`/dashboard/sales/contracts?caseId=${encodeURIComponent(row.caseId)}`)} />
+    </> : <ErpEmptyState icon={FaChartLine} title="در این محدوده گزارشی وجود ندارد" description="بازه تاریخ، وضعیت یا عبارت جست‌وجو را تغییر دهید." />)}
+  </div>;
 }

@@ -47,7 +47,7 @@ for (const outcome of ['APPROVE', 'DECLINE', 'DIRECT'] as const) {
     const dialog = page.getByRole('dialog', { name: 'لغو بارگیری نهایی‌شده پیش از خروج' });
     await expect(dialog.getByText('فاکتور فروش شمارهٔ ۳')).toBeVisible();
     await expect(dialog.getByText('بارنامه شمارهٔ ۰')).toBeVisible();
-    await dialog.getByRole('textbox', { name: 'دلیل لغو' }).fill(reason);
+    await dialog.getByRole('textbox', { name: outcome === 'DIRECT' ? 'توضیح لغو (اختیاری)' : 'دلیل لغو' }).fill(reason);
     if (outcome === 'DIRECT') {
       await dialog.getByRole('button', { name: 'ابطال اسناد و تأیید لغو' }).click();
       await expect(dialog).toBeHidden();

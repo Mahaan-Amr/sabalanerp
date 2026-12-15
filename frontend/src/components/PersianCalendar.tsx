@@ -1,10 +1,11 @@
 'use client';
 
-import { ErpButton, ErpPressable, ErpSelect, useErpOverlayPortalContainer, useErpPresentationScope } from '@/components/erp';
+import { ErpAdaptiveSelect, ErpButton, ErpPressable, useErpOverlayPortalContainer, useErpPresentationScope } from '@/components/erp';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaCalendarAlt, FaCheck, FaChevronLeft, FaChevronRight, FaTimes } from 'react-icons/fa';
 import moment from 'moment-jalaali';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -12,6 +13,8 @@ import PersianTimePicker from './PersianTimePicker';
 import { isCalendarOwnedInteraction } from './calendarOverlayPolicy';
 import { resolveDateTimeSelection } from './persianCalendarCommitPolicy';
 import { persianCalendarLayout } from './persianCalendarLayout';
+import { useErpComplementWarnings, useErpGlassDropdowns } from './erp/ErpPresentation';
+import { ErpDropdownOptics } from './erp/ErpDropdownOptics';
 import { normalizeYearOnlyValue, yearOnlyOptions } from './persianCalendarYearPolicy';
 
 import { calendarDisplayDate, calendarStoredDate, type CalendarValueFormat } from './persianCalendarValueFormat';
@@ -67,6 +70,8 @@ export default function PersianCalendarComponent({
 }: PersianCalendarProps) {
   const overlayPortalContainer = useErpOverlayPortalContainer();
   const presentationScope = useErpPresentationScope();
+  const glass = useErpGlassDropdowns();
+  const complementWarnings = useErpComplementWarnings();
   const pickerValue = yearOnly ? value : calendarDisplayDate(value || '', valueFormat);
   const initial = yearOnly
     ? { date: normalizeYearOnlyValue(value, minYear, maxYear), time: '' }
@@ -83,7 +88,7 @@ export default function PersianCalendarComponent({
   const [position, setPosition] = useState({ top: 0, left: 0, width: 344, maxHeight: 520 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
 
   const monthNames = PersianCalendar.getMonthNames();
   const dayNames = PersianCalendar.getDayNames();
@@ -109,16 +114,19 @@ export default function PersianCalendarComponent({
   }, [maxYear, minYear, open, pickerValue, value, yearOnly]);
 
   const updateLayout = useCallback(() => {
-    const isMobile = window.matchMedia('(max-width: 639px)').matches;
+    const isMobile = !glass && window.matchMedia('(max-width: 639px)').matches;
     setMobile(isMobile);
     if (isMobile || !triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const height = yearOnly ? 360 : showTime ? 510 : 440;
     setPosition(persianCalendarLayout(rect, { width: window.innerWidth, height: window.innerHeight }, height));
-  }, [showTime, yearOnly]);
+  }, [glass, showTime, yearOnly]);
 
   useEffect(() => {
     if (!open) return;
+    // A glass sheet clips fixed-position descendants. The top layer keeps the
+    // calendar interactive while its DOM stays inside the sheet's focus scope.
+    if (panelRef.current?.popover === 'manual') panelRef.current.showPopover();
     const trigger = triggerRef.current;
     updateLayout();
     const onPointerDown = (event: MouseEvent) => {
@@ -129,7 +137,13 @@ export default function PersianCalendarComponent({
         panelContains: Boolean(panelRef.current?.contains(target)),
       })) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const overlays = document.querySelectorAll('[data-erp-overlay-root]');
+      if (overlays.item(overlays.length - 1) !== panelRef.current) return;
+      event.preventDefault();
+      setOpen(false);
+    };
     window.addEventListener('resize', updateLayout);
     window.addEventListener('scroll', updateLayout, true);
     document.addEventListener('mousedown', onPointerDown);
@@ -224,9 +238,14 @@ export default function PersianCalendarComponent({
     <motion.div
       data-erp-overlay-root
       data-erp-presentation={presentationScope}
+      data-erp-dropdown-material={glass ? 'glass' : undefined}
+      data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
       ref={panelRef}
-      className={`persian-calendar-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border border-[var(--sds-border-default)] bg-[var(--sds-surface-panel)] shadow-[var(--sds-shadow-raised)] ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
-      style={mobile ? { inset: 'auto 0 0 0', maxHeight: '92dvh' } : { top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}
+      popover={overlayPortalContainer ? 'manual' : undefined}
+      className={`persian-calendar-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border ${glass ? '' : 'border-[var(--sds-border-default)] bg-[var(--sds-surface-panel)] shadow-[var(--sds-shadow-raised)]'} ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
+      style={mobile
+        ? { inset: 'auto 0 0 0', margin: 0, maxHeight: '92dvh' }
+        : { inset: 'auto', top: position.top, left: position.left, margin: 0, width: position.width, maxHeight: position.maxHeight }}
       initial={reduceMotion ? false : mobile ? { opacity: 0, y: 28 } : { opacity: 0, y: -6, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={reduceMotion ? { opacity: 0 } : mobile ? { opacity: 0, y: 20 } : { opacity: 0, y: -4, scale: 0.98 }}
@@ -236,6 +255,7 @@ export default function PersianCalendarComponent({
       aria-label={yearOnly ? "انتخاب سال شمسی" : "انتخاب تاریخ شمسی"}
       dir="rtl"
     >
+      {glass && <ErpDropdownOptics />}
       <div className="overflow-y-auto overscroll-contain p-4" style={{ maxHeight: mobile ? '92dvh' : position.maxHeight }}>
         {mobile && <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--sds-border-default)] dark:bg-[var(--sds-surface-subtle)]" />}
         {yearOnly ? (
@@ -265,9 +285,9 @@ export default function PersianCalendarComponent({
         <div className="mb-4 flex items-center justify-between gap-2">
           <ErpPressable type="button" onClick={() => moveMonth(-1)} className="h-11 w-11 p-0" disabled={year <= minYear && month === 1} aria-label="ماه قبل"><FaChevronRight /></ErpPressable>
           <div className="flex min-w-0 items-center justify-center gap-2">
-            <ErpSelect value={month} onChange={(event) => setCurrentMonth(`${year}/${String(event.target.value).padStart(2, '0')}`)} className="h-11 px-2 font-bold" aria-label="ماه">
+            <ErpAdaptiveSelect value={month} onValueChange={value => setCurrentMonth(`${year}/${value.padStart(2, '0')}`)} className="h-11 font-bold" label="ماه" calendarOwned>
               {monthNames.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}
-            </ErpSelect>
+            </ErpAdaptiveSelect>
             {enableYearSelection ? <ErpPressable type="button" onClick={() => setShowYearSelector((current) => !current)} variant="outline" className="h-11 px-3 font-bold" aria-expanded={showYearSelector}>{year.toLocaleString('fa-IR')}</ErpPressable> : <span className="px-2 text-sm font-bold sds-text-primary">{year.toLocaleString('fa-IR')}</span>}
           </div>
           <ErpPressable type="button" onClick={() => moveMonth(1)} className="h-11 w-11 p-0" disabled={year >= maxYear && month === 12} aria-label="ماه بعد"><FaChevronLeft /></ErpPressable>
@@ -347,7 +367,7 @@ export default function PersianCalendarComponent({
     <div className={`relative ${className}`}>
       <ErpPressable id={id} ref={triggerRef} type="button" disabled={disabled} onClick={openCalendar} aria-haspopup="dialog" aria-expanded={open} aria-describedby={ariaDescribedBy} aria-invalid={ariaInvalid} className="sds-field flex min-h-12 w-full items-center justify-between gap-3 px-3 text-right">
         <span className="flex min-w-0 items-center gap-2"><FaCalendarAlt className="h-4 w-4 flex-shrink-0 text-[var(--sds-accent)] " /><span className={`truncate ${draftDate ? 'font-semibold sds-text-primary ' : 'sds-text-muted'}`}>{draftDate ? displayValue : placeholder}</span></span>
-        <FaChevronLeft className={`h-3.5 w-3.5 flex-shrink-0 sds-text-muted transition-transform ${open ? '-rotate-90' : ''}`} />
+        <FaChevronLeft className={`h-3.5 w-3.5 flex-shrink-0 sds-text-muted motion-safe:transition-transform ${open ? '-rotate-90' : ''}`} />
       </ErpPressable>
       {typeof document !== 'undefined' && createPortal(<AnimatePresence>{open && panel}</AnimatePresence>, overlayPortalContainer?.current || document.body)}
     </div>

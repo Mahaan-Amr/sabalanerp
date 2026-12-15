@@ -55,7 +55,10 @@ test('QA selector precedes content selection and full maintenance, signed activa
  let cursor=0;for(const token of ordered){const next=script.indexOf(token,cursor);assert.ok(next>=cursor,token);cursor=next+token.length;}
  const verify=script.slice(script.indexOf('verify_prebuilt_release() {'),script.indexOf('customer_allocation_retention_path() {'));
  assert.match(verify,/maintenance-image-selection.mjs/);assert.match(verify,/"\$\{COMPOSE_FILE\}"/);
- const signed=script.slice(script.indexOf('  echo "Waiting for an independent customer allocation decision'),script.indexOf('phase RELEASE_STARTED'));
+ const signedStart=script.indexOf('  echo "Waiting for an independent customer allocation decision');
+ const signedEnd=script.indexOf('phase RELEASE_STARTED',signedStart);
+ assert.ok(signedStart>=0&&signedEnd>signedStart);
+ const signed=script.slice(signedStart,signedEnd);
  assert.match(signed,/wait_for_cutover_approval/);assert.match(signed,/verify_public_maintenance/);assert.match(signed,/assert_original_legacy_still_stopped/);assert.match(signed,/retain/);
 });
 test('the same content selector supports a scanner-retaining predecessor only with its exact source graph',()=>{
@@ -89,4 +92,23 @@ test('readonly maintenance verification needs no session path while binding requ
   const code=`set -eu\nunset SESSION_HOST_PATH DEPLOYMENT_MAINTENANCE_REPORT_DIR\nMAINTENANCE_IMAGE_SELECTION=1; DB_LEASE_ACQUIRED=${lease}; OPERATIONS_ROOT=/operations; PREBUILT_RELEASE_PLAN=/private/plan; PREBUILT_RELEASE_SHA256=hash; REPO_ROOT=/repository; COMPOSE_FILE=docker-compose.prod.yml; ENV_FILE=/private/env\n${session?"SESSION_HOST_PATH='"+session+"'":''}\nnode(){ printf 'NODE:%s:%s:%s' "$2" "${'$'}{DEPLOYMENT_MAINTENANCE_REPORT_DIR-unset}" "$DEPLOYMENT_PREBUILT_ENV_FILE"; }\nrun_original_owned_with_heartbeat(){ printf 'OWNED;'; "$@"; }\n${verifier}\nverify_prebuilt_release ${mode}\n`;
   const result=spawnSync(shell,['-c',code],{encoding:'utf8'});if(status===0)assert.equal(result.status,0,result.stderr);else assert.notEqual(result.status,0);assert.equal(result.stdout,expected);
  }
+});
+
+test('ERP-only selection contains two qualified images and requires a retired Inquiry source',()=>{
+ const {plan,actual}=fixture();
+ plan.format='sabalan-maintenance-image-selection/v2';
+ plan.inquirySourceCommit=null;
+ delete plan.images.inquiry;
+ delete actual.images.inquiry;
+ delete actual.archiveReceipts.inquiry;
+ delete actual.browsers.inquiry;
+ actual.inquiryHead=actual.inquiryGitlink=null;
+ actual.applicationSourceHash=plan.applicationSourceHash;
+ actual.inquiryRetained=false;
+ actual.images.backend.Config.Labels['io.sabalan.release.application-topology']='erp-only';
+ const selected=validateMaintenanceSelection(plan,actual);
+ assert.deepEqual(selected.images,{backend:id('5'),frontend:id('6')});
+ assert.equal(selected.releaseAdmission,false);
+ actual.inquiryGitlink='d'.repeat(40);
+ assert.throws(()=>validateMaintenanceSelection(plan,actual));
 });

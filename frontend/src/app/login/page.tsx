@@ -1,9 +1,8 @@
 'use client';
-import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpIconButton, ErpInlineState, ErpInput } from '@/components/erp';
+import { ErpButton, ErpCard, ErpField, ErpIconButton, ErpInlineState, ErpInput } from '@/components/erp';
 import { useState } from 'react';
-import Link from 'next/link';
-import { FaEye, FaEyeSlash, FaUser, FaArrowRight } from 'react-icons/fa';
-import { ThemeToggle } from '@/components/ThemeToggle';
+import { FaArrowLeft, FaEye, FaEyeSlash } from 'react-icons/fa';
+import { ErpPublicPage } from '@/components/erp/ErpPublicPage';
 import { authAPI } from '@/lib/api';
 
 export default function LoginPage() {
@@ -72,11 +71,6 @@ export default function LoginPage() {
         setErrors({ general: data.error || 'ورود ناموفق بود' });
       }
     } catch (error: any) {
-      console.error('Login error:', error);
-      console.error('Error response:', error.response?.data);
-      console.error('Error status:', error.response?.status);
-      console.error('Error message:', error.message);
-
       if (error.response?.data?.error) {
         setErrors({ general: error.response.data.error });
       } else if (error.code === 'ECONNREFUSED' || error.message.includes('Network Error')) {
@@ -90,81 +84,52 @@ export default function LoginPage() {
   };
 
   return (
-    <main className="sds-workspace flex min-h-screen items-center justify-center bg-[var(--sds-surface-canvas)] p-6">
-      <div className="w-full max-w-md">
-        {/* Header */}
-        <div className="text-center mb-8">
-          <div className="flex items-center justify-center mb-4">
-            <ErpCard className="p-4">
-              <FaUser className="h-12 w-12 text-[var(--sds-accent)]" />
-            </ErpCard>
-          </div>
-          <h1 className="text-3xl font-bold text-[var(--sds-text-primary)] mb-2">ورود به حساب</h1>
-          <p className="text-[var(--sds-text-muted)]">برای استفاده از سامانه ERP وارد شوید</p>
-        </div>
-
-        {/* Login Form */}
-        <ErpCard className="p-8">
-          <form onSubmit={handleSubmit} className="space-y-6">
-            {/* General Error */}
-            {errors.general && <ErpInlineState kind="error" title={errors.general} />}
-
-            {/* Login Identifier Field */}
-            <ErpField label="ایمیل، نام کاربری یا شماره تماس" error={errors.identifier}>
-              <ErpInput
-                type="text"
-                name="identifier"
-                value={formData.identifier}
-                onChange={handleInputChange}
-                placeholder="ایمیل، نام کاربری یا شماره تماس"
-                dir="ltr"
-              />
-            </ErpField>
-
-            {/* Password Field */}
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
-              <ErpField label="رمز عبور" error={errors.password}>
-                <ErpInput
-                  type={showPassword ? 'text' : 'password'}
-                  name="password"
-                  value={formData.password}
-                  onChange={handleInputChange}
-                  placeholder="رمز عبور خود را وارد کنید"
-                />
-              </ErpField>
-              <ErpIconButton
-                label={showPassword ? 'پنهان‌کردن رمز' : 'نمایش رمز'}
-                icon={showPassword ? FaEyeSlash : FaEye}
-                onClick={() => setShowPassword(!showPassword)}
-              />
-            </div>
-
-            {/* Remember Me & Forgot Password */}
-            <div className="flex items-center justify-between">
-              <ErpCheckbox label="مرا به خاطر بسپار" />
-              <Link href="/forgot-password" className="inline-flex min-h-11 items-center text-sm text-[var(--sds-accent)] hover:text-[var(--sds-accent)]">
-                فراموشی رمز عبور
-              </Link>
-            </div>
-
-            {/* Submit Button */}
-            <ErpButton type="submit" label={loading ? 'در حال ورود...' : 'ورود'} icon={FaArrowRight} disabled={loading} variant="solid" className="w-full" />
-          </form>
-        </ErpCard>
-
-        {/* Register Link */}
-        <div className="text-center mt-6">
-          <p className="text-[var(--sds-text-secondary)]">
-            حساب کاربری ندارید؟{' '}
-            <span>ساخت حساب توسط مدیر سیستم انجام می‌شود</span>
-          </p>
-        </div>
-
-        {/* Theme Toggle */}
-        <div className="flex justify-center mt-6">
-          <ThemeToggle />
-        </div>
-      </div>
-    </main>
+    <ErpPublicPage title="ورود به حساب" compact>
+      <ErpCard className="mx-auto max-w-md p-5 sm:p-8">
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {errors.general && <ErpInlineState kind="error" title={errors.general} />}
+          <ErpField label="ایمیل، نام کاربری یا شماره تماس" error={errors.identifier}>
+            <ErpInput
+              name="identifier"
+              value={formData.identifier}
+              onChange={handleInputChange}
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              dir="auto"
+            />
+          </ErpField>
+          <ErpField
+            label="رمز عبور"
+            error={errors.password}
+            action={<ErpIconButton
+              label={showPassword ? 'پنهان‌کردن رمز' : 'نمایش رمز'}
+              icon={showPassword ? FaEyeSlash : FaEye}
+              onClick={() => setShowPassword(current => !current)}
+            />}
+          >
+            <ErpInput
+              type={showPassword ? 'text' : 'password'}
+              name="password"
+              value={formData.password}
+              onChange={handleInputChange}
+              autoComplete="current-password"
+              dir="ltr"
+            />
+          </ErpField>
+          <ErpButton
+            type="submit"
+            label={loading ? 'در حال ورود…' : 'ورود'}
+            icon={FaArrowLeft}
+            disabled={loading}
+            variant="solid"
+            className="w-full"
+          />
+        </form>
+        <p className="sds-text-secondary mt-5 text-sm leading-6">
+          برای ایجاد حساب یا بازیابی رمز با مدیر سیستم تماس بگیرید.
+        </p>
+      </ErpCard>
+    </ErpPublicPage>
   );
 }

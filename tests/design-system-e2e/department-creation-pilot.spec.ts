@@ -15,7 +15,7 @@ test('Department Creation is a stable RTL, responsive, themed, and accessible pi
   await page.goto('/dashboard/departments/create');
 
   const topbar = page.locator('[data-dashboard-topbar]');
-  const welcome = topbar.getByText(/^خوش آمدید/);
+  const title = topbar.getByRole('heading', { name: 'ایجاد دپارتمان جدید', exact: true });
   for (const label of ['تأیید ورود همین حساب', 'حفظ پیش‌نویس', 'نسخه‌های محفوظ همین فرم', 'حفظ و تازه‌سازی']) {
     const control = page.getByRole('button', { name: label, exact: true });
     await expect(control).toBeVisible();
@@ -29,21 +29,18 @@ test('Department Creation is a stable RTL, responsive, themed, and accessible pi
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(page, theme);
     await setViewportAndZoom(page, { width: 1280, height: 900 });
-    await expect(welcome).toBeVisible();
+    await expect(title).toBeVisible();
     await assertNoHorizontalOverflow(page);
     await expect.soft(page).toHaveScreenshot(`department-create-desktop-${theme}.png`, {
-      animations: 'disabled', caret: 'hide', mask: [...deterministicScreenshotMasks(page), welcome], fullPage: true, maxDiffPixelRatio: 0.002
+      animations: 'disabled', caret: 'hide', mask: deterministicScreenshotMasks(page), fullPage: true, maxDiffPixelRatio: 0.002
     });
 
     await setViewportAndZoom(page, { width: 390, height: 844 });
     await assertNoHorizontalOverflow(page);
-    // Main's platform alignment (128bb009) moved the compact mobile title
-    // below the controls and hid the welcome subtitle; verify that contract.
-    await expect(topbar.getByRole('heading', { name: 'داشبورد اصلی', exact: true })).toBeVisible();
-    await expect(welcome).toBeHidden();
+    await expect(title).toBeVisible();
     await expect(topbar.getByRole('button', { name: 'بازکردن منوی اصلی' })).toBeVisible();
     await expect.soft(page).toHaveScreenshot(`department-create-mobile-${theme}.png`, {
-      animations: 'disabled', caret: 'hide', mask: [...deterministicScreenshotMasks(page), welcome], fullPage: true, maxDiffPixelRatio: 0.002
+      animations: 'disabled', caret: 'hide', mask: deterministicScreenshotMasks(page), fullPage: true, maxDiffPixelRatio: 0.002
     });
   }
 

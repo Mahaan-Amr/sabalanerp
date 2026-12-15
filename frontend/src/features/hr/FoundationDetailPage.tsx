@@ -40,11 +40,11 @@ export default function FoundationDetailPage({ id, entityType }: { id: string; e
   useEffect(() => { void load(); }, [load]);
   if (loading) return <ErpLoading />;
   const entity = data?.entity;
-  if (!entity) return <ErpPage title={`جزئیات ${entityLabels[entityType]}`} backHref="/dashboard/hr/structure"><ErpInlineState kind="error" title={error || "رکورد پیدا نشد."} /></ErpPage>;
+  if (!entity) return <ErpPage appearance="glass" title={`جزئیات ${entityLabels[entityType]}`} backHref="/dashboard/hr/structure"><ErpInlineState kind="error" title={error || "رکورد پیدا نشد."} /></ErpPage>;
   const name = entity.name || entity.title || "تعریف حذف‌شده";
   const linked = data.linked || {};
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow={`منابع انسانی · ${entityLabels[entityType]}`}
       title={name}
       description={data.deleted ? "این تعریف حذف شده و فقط snapshot ممیزی آن نمایش داده می‌شود." : entity.description || "جزئیات تعریف و تمام پیوندهای قابل مشاهده"}

@@ -126,7 +126,7 @@ export default function AccountingFinancialRecordDetailPage({ params }: { params
   };
 
   const visibleReview = review?.owner === owner && review.record.id === recordId ? review : null;
-  return <ErpPage eyebrow="حسابداری" title={visibleReview?.record.partnerContext
+  return <ErpPage appearance="glass" eyebrow="حسابداری" title={visibleReview?.record.partnerContext
     ? `پرونده مالی ${visibleReview.record.partnerContext.caseNumber}` : 'بررسی رکورد مالی'}
     backHref={backHref}
     actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: load, disabled: loading || busy, tone: 'neutral' }]}>
@@ -134,7 +134,7 @@ export default function AccountingFinancialRecordDetailPage({ params }: { params
     {error && <ErpInlineState kind="error" title={error}
       action={reviewActionUrl ? { label: 'پرونده بررسی شواهد', href: reviewActionUrl } : { label: 'تلاش دوباره', onClick: load }} />}
     {visibleReview && !loading && <>
-      <ErpSegmentedControl value={showAccountingDetails ? 'details' : 'daily'}
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={showAccountingDetails ? 'details' : 'daily'}
         onChange={(value) => setShowAccountingDetails(value === 'details')}
         options={[{ value: 'daily', label: 'کار روزمره' }, { value: 'details', label: 'جزئیات حسابداری' }]} />
       <AccountingFinancialRecordReview record={visibleReview.record} auditRows={visibleReview.auditRows}

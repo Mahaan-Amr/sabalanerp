@@ -1,10 +1,11 @@
-import { performanceSourceHash } from './performance-source-identity.mjs';
+import { inquirySourceTreeEntry, performanceSourceHash } from './performance-source-identity.mjs';
 import { validatePromotionMeasurements } from './performance-promotion-measurements.mjs';
 import { createHash, createHmac, createPublicKey, verify } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { canonicalPerformanceEvidence as canonical } from './performance-evidence-canonical.mjs';
+import { validPerformanceApplicationImages } from './performance-runtime-source-binding.mjs';
 
 const gateChecks = [
   ['SCHEMA_PROTECTION', ['additive-migration', 'permission-matrix', 'encryption', 'audit-lineage', 'retention', 'legal-hold', 'erasure', 'backup-restore']],
@@ -21,7 +22,7 @@ const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const digest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const validRelease = (release) => release && /^[a-f0-9]{40}$/.test(release.commit)
   && ['sourceHash', 'schemaHash', 'policyHash', 'infrastructureHash'].every((key) => digest(release[key]))
-  && ['backend', 'frontend', 'inquiry'].every((key) => /^sha256:[a-f0-9]{64}$/.test(release.images?.[key]));
+  && validPerformanceApplicationImages(release);
 const phases = gateChecks.map(([name]) => name);
 const stages = ['PILOT', 'TEN_PERCENT', 'TWENTY_FIVE_PERCENT', 'FIFTY_PERCENT', 'ALL'];
 const MAX_EVIDENCE_AGE_MS = 24 * 60 * 60 * 1000;
@@ -72,6 +73,7 @@ try {
   if (input.schemaVersion !== 1) blockers.push('MANIFEST_VERSION_UNSUPPORTED');
   if (!validRelease(input.release)) blockers.push('RELEASE_IDENTITY_MISSING');
   else if (execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== input.release.commit) blockers.push('RELEASE_COMMIT_MISMATCH');
+  else if (Boolean(inquirySourceTreeEntry()) === (input.release.applicationTopology === 'erp-only')) blockers.push('RELEASE_TOPOLOGY_MISMATCH');
   if (validRelease(input.release) && await performanceSourceHash() !== input.release.sourceHash) blockers.push('RELEASE_SOURCE_MISMATCH');
   const checks = Array.isArray(input.checks) ? input.checks : [];
   const measurementKey = measurementVerifier();

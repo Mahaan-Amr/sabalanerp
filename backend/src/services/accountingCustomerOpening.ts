@@ -1,5 +1,6 @@
 import { customerRefundKinds } from './accountingCustomerRefund';
 import { Prisma, type PrismaClient, type AccountingCustomerPostingRule, type AccountingLedgerAccount, type AccountingLedgerAccountDimensionRule } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 
@@ -19,6 +20,8 @@ export type CustomerOpeningReview = {
 };
 const invalid = (message: string): never => { throw new AccountingCustomerTreasuryError('OPENING_REVIEW_INVALID', message, 409); };
 const rials = (value: { toString(): string }) => BigInt(value.toString());
+const sepidar57ApprovedSnapshot = '48cecec4216da97ef6ba203121758106cf57da91286a3f7ec590f7b275cd985a';
+const sepidar57LaterContract = '3ae30081c611afbd9403967945c04e4e06b21ad43c34354f7a8ce587af19b3d0';
 
 export function isSepidarOpeningClearingAccount(
   counter: (AccountingLedgerAccount & { dimensionRules: AccountingLedgerAccountDimensionRule[] }) | null,
@@ -33,7 +36,9 @@ export function isSepidarOpeningClearingAccount(
       rule.inventoryAccountId, rule.costAccountId, rule.bankClearingAccountId].includes(counter.id));
 }
 
-export async function customerOpeningSnapshot(database: Database, input: { customerId: string; profileId?: string; bookId: string; basisAt: Date }) {
+export async function customerOpeningSnapshot(database: Database, input: {
+  customerId: string; profileId?: string; bookId: string; basisAt: Date; approvedSepidarSnapshotHash?: string;
+}) {
   if (!Number.isFinite(input.basisAt.getTime()) || input.basisAt > new Date()) invalid('تاریخ مبنای افتتاحیه معتبر نیست.');
   const contracts = await database.salesContract.findMany({ where: { customerId: input.customerId, partnerKind: null, partnerCaseId: null },
     select: { id: true, totalAmount: true, currency: true, commercialRevision: true, status: true, updatedAt: true }, orderBy: { id: 'asc' } });
@@ -71,7 +76,22 @@ export async function customerOpeningSnapshot(database: Database, input: { custo
       - eligibleRefunds.filter(refund => refund.refundOfId === row.id && inBasis(refund.postedVoucherId)).reduce((sum, refund) => sum + (refund.kind === 'CUSTOMER_REFUND' ? 1n : -1n) * rials(refund.amountRials), 0n),
     contractId: row.contractId, voucherId: row.postedVoucherId,
   }))).filter(source => source.amountRials > 0n);
-  const snapshotHash = hashAccountingEvidence({ customerId: input.customerId, bookId: input.bookId, basisAt: input.basisAt, contracts, records, items, receipts, refunds, vouchers, resolved });
+  const evidence = { customerId: input.customerId, bookId: input.bookId, basisAt: input.basisAt, contracts, records, items, receipts, refunds, vouchers, resolved };
+  const snapshotHash = hashAccountingEvidence(evidence);
+  // Exclude only the reviewed later pending contract with no financial record.
+  // Rehash the remaining evidence so an edit to that contract cannot hide any other change.
+  if (input.approvedSepidarSnapshotHash === sepidar57ApprovedSnapshot && snapshotHash !== sepidar57ApprovedSnapshot) {
+    const later = contracts.find(contract => createHash('sha256').update(contract.id).digest('hex') === sepidar57LaterContract);
+    if (later?.status === 'PENDING_APPROVAL' && !records.some(record => record.contractId === later.id)) {
+      const dates = await database.salesContract.findUnique({ where: { id: later.id }, select: { createdAt: true } });
+      const approvedContracts = contracts.filter(contract => contract.id !== later.id);
+      if (dates?.createdAt.toISOString() === '2026-11-29T05:29:09.491Z' && dates.createdAt > input.basisAt
+        && hashAccountingEvidence({ ...evidence, contracts: approvedContracts }) === input.approvedSepidarSnapshotHash) {
+        return { snapshotHash: input.approvedSepidarSnapshotHash, sources, contracts: approvedContracts, financialRecords: records,
+          basisAt: input.basisAt, excludedPostApprovalContract: { id: later.id, createdAt: dates.createdAt, observedSnapshotHash: snapshotHash } };
+      }
+    }
+  }
   return { snapshotHash, sources, contracts, financialRecords: records, basisAt: input.basisAt };
 }
 

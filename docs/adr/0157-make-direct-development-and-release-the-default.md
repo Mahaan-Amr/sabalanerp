@@ -1,0 +1,9 @@
+# Make direct development and release the default
+
+The owner accepted this direction on December 15, 2026. Extend ADR-0144 to routine implementation and release preparation. Run product QA, browser journeys, integration suites and rehearsals only on request, accepting that more product defects may reach users. Keep code review, required build and architecture checks and protected release checks. Reconcile conflicting repository instructions and automated checks explicitly before retiring them.
+
+On the fixed 64 GiB host, build externally and let the release controller measure both hosts, reclaim only proven unreferenced eligible artifacts and measure again. Preserve the active and preceding healthy application releases, supported browser assets, two independently verified healthy recovery points and all retained dependencies and holds. If the current operation still cannot fit, report the measured shortfall and protected allocations before transfer or maintenance. Forecast the next update separately.
+
+Prioritize Docker reliability and same-release recovery, then the protected ERP-only update. Extend Blue–Green to compatible API and schema changes with a shared database and one worker owner. Qualify the mechanism with focused evidence for cutover, interrupted publication, preservation of new writes through code rollback and prevention of duplicate effects. Repeat qualification when those guarantees change. Incompatible changes use protected maintenance.
+
+Direct development applies now. The runtime changes above remain a roadmap. [Protected release requirements](0039-require-verified-zero-data-loss-deployments.md) remain in force. This decision does not authorize production changes, online mutations or switching, or waive ADR-0039 and the existing admission and independent recovery requirements.

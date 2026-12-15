@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PrismaClient, Prisma } from '@prisma/client';
@@ -1165,6 +1166,46 @@ test('deferred pair guard keeps rejecting missing stone bindings even with a ser
   });
 });
 
+test('deferred service pairing matches reordered frozen economies and rejects mismatched identities and quantities', async () => {
+  const migration = readFileSync(path.resolve(__dirname,
+    '../../../prisma/migrations/20261129122000_partner_service_pair_identity_join/migration.sql'), 'utf8');
+  await fixture(async (tx, ids) => {
+    await tx.$executeRawUnsafe(migration);
+    const graph = parseCanonicalProductGraph({ ...graphFor('unused'), rows: [], catalogSnapshots: [] });
+    const retail = Array.from({ length: 400 }, (_, index) => ({
+      productRowId: `service-${index}`, productType: 'service', quantity: '2.5', unit: 'meter', retailUnitPrice: '150',
+    }));
+    const wholesale = retail.map(({ productRowId, productType, quantity, unit }) => ({
+      productRowId, productType, quantity, unit, wholesaleUnitPrice: '100', configurationHash,
+    })).reverse();
+    for (const scenario of ['reordered', 'wrong-quantity', 'duplicate-id'] as const) {
+      await tx.$executeRaw`SAVEPOINT service_pair_scenario`;
+      try {
+        const caseId = `${ids.caseId}-${scenario}`;
+        await tx.partnerSaleCase.create({ data: { id: caseId, caseNumber: caseId, profileId: ids.profileId,
+          customerId: ids.customerId, headRevision: 1, integrityHash: configurationHash, state: 'DRAFT',
+          pricingState: 'READY_TO_FINALIZE' } });
+        const products = wholesale.map((product, index) => index !== 0 ? product : {
+          ...product,
+          ...(scenario === 'wrong-quantity' ? { quantity: '3' } : {}),
+          ...(scenario === 'duplicate-id' ? { productRowId: wholesale[1].productRowId } : {}),
+        });
+        await tx.partnerCaseRevision.create({ data: { caseId, revision: 1, integrityHash: configurationHash,
+          graphHash: configurationHash, graph: JSON.parse(JSON.stringify(graph)), partySnapshots: {},
+          wholesaleEnvelope: { status: 'PRICED', products }, retailEnvelope: { products: retail },
+          paymentEvidence: {}, customerContent: {}, internalProjection: {}, customerProjection: {},
+          actorId: ids.partnerId, commandId: caseId } });
+        const check = () => tx.$executeRaw`SET CONSTRAINTS partner_exact_pair IMMEDIATE`;
+        if (scenario === 'reordered') await check();
+        else await assert.rejects(check, scenario === 'wrong-quantity' ? /valid catalog rate evidence/ : /match unique frozen economics/);
+      } finally {
+        await tx.$executeRaw`ROLLBACK TO SAVEPOINT service_pair_scenario`;
+        await tx.$executeRaw`RELEASE SAVEPOINT service_pair_scenario`;
+      }
+    }
+  });
+});
+
 
 test('new commercial flow permits customer acceptance before prices and resets both approvals after rejection edit', async () => {
   const { approvePartnerCommercialSales, acceptPartnerCustomer, rejectPartnerCustomer, resetPartnerCommercialApprovals, readPartnerCommercialState } = await import('../partnerSales/cases/commercialLifecycle');
@@ -1710,6 +1751,17 @@ test('Partner preparation lists preserve amounts and advisory audit with one bou
     assert.equal(revisionQueries.length, 1, 'preparation evidence is loaded once for the selected Case population');
     assert.ok(!revisionQueries.some(query => query.includes('"graph"') || query.includes('"customerProjection"')),
       'preparation list reads no graph or customer output snapshot');
+    const { listAccountingContracts } = await import('../accountingService');
+    const reviewable = await withAccountingReadScope(database, { userId: actorId }, scope =>
+      listAccountingContracts({ view: 'reviewable', sourceKind: 'PARTNER_INTERNAL_RECORD' }, { userId: actorId }, scope));
+    const awaitingSignature = reviewable.items.find(row => row.partnerContext?.caseId === draft.caseId);
+    assert.ok(awaitingSignature, 'the Accounting workspace can open a prepared contract before customer acceptance');
+    assert.equal(awaitingSignature.preparationOnly, true);
+    assert.equal(awaitingSignature.accounting.eligibleForFinancialRecords, false);
+    const { readPartnerPreparationDocument } = await import('../partnerSales/accounting/preFinancialDocument');
+    const detail = await database.$transaction(tx => readPartnerPreparationDocument(tx, actorId, draft.caseId));
+    assert.equal(detail?.customerSignature?.canRecordPaperSignature, true);
+    assert.equal(detail?.canRegister, false);
     await database.salesContractEditSession.createMany({ data: [draft, finished].map(ids => ({
       draftId: ids.caseId, ownerUserId: ids.partnerId, purpose: 'PARTNER_TECHNICAL',
       browserSessionId: randomUUID(), leaseToken: randomUUID(), schemaVersion: 1, baseRevision: 1,

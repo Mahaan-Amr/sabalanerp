@@ -122,6 +122,7 @@ export default function PersonnelReportDirectoryPage() {
     }));
   return (
     <ErpListPage<PersonnelRow>
+      density="compact" filterLayout="compact" rowActionMode="menu" showFilterLabels
       title="سوابق گزارش‌های گارد پرسنل"
       description="گزارش‌های لحظه‌ای گارد بر اساس افراد مرتبط؛ ارتباط با گزارش به معنی تخلف یا قضاوت انضباطی نیست."
       actions={[
@@ -134,7 +135,7 @@ export default function PersonnelReportDirectoryPage() {
       ]}
       rows={rows}
       rowKey={(row) => row.id}
-      isLoading={loading}
+      isLoading={loading && !rows.length}
       filters={[
         {
           id: "q",

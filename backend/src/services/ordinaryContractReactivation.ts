@@ -71,7 +71,7 @@ export const reactivateOrdinaryContract = (database: Database, input: {
   const revision = contract.commercialRevision + 1;
   const before = JSON.parse(JSON.stringify(contract));
   const updated = await tx.salesContract.update({ where: { id: contract.id }, data: {
-    ...(!contract.commercialExpiresAt && !financialAt ? await commercialStartFields(tx, now) : {}),
+    ...(!contract.commercialExpiresAt && !contract.commercialExpiryPausedAt && !financialAt ? await commercialStartFields(tx, now) : {}),
     ...(contract.commercialExpiresAt ? { commercialExpiresAt: contract.commercialExpiresAt,
       commercialExpiryDays: contract.commercialExpiryDays } : {}),
     firstFinancialRecordAt: financialAt, commercialFlowVersion: 1, commercialRevision: revision,

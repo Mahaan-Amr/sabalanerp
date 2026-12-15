@@ -74,7 +74,7 @@ const browserDatabasePattern = /^sabalanerp_partner_browser_[a-f0-9]{16}$/;
 function compose(args, environment = {}) {
   // Every action rechecks the existing project, including cleanup after failures.
   if (args[0] !== 'ps') compose(['ps']);
-  const result = spawnSync('docker', ['compose', '-f', path.join(repositoryRoot, 'docker-compose.local.yml'), ...args], {
+  const result = spawnSync('docker', [...localCompose, ...args], {
     cwd: repositoryRoot, env: { ...process.env, ...environment }, encoding: 'utf8', timeout: 10 * 60_000,
     maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   });

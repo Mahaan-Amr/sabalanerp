@@ -10,6 +10,6 @@ const queries = createPartnerWorkspaceHttpPort();
 const commands = createPartnerRuntimeCommandPort();
 const management = createPartnerManagementHttpPort();
 
-export function PartnerManagementRuntime() {
-  return <ErpPresentationProvider scope="workspace"><ManagementWorkspace queryPort={queries} commandPort={commands} managementPort={management} /></ErpPresentationProvider>;
+export function PartnerManagementRuntime({ backHref }: { backHref?: string } = {}) {
+  return <ErpPresentationProvider scope="workspace"><ManagementWorkspace backHref={backHref} queryPort={queries} commandPort={commands} managementPort={management} /></ErpPresentationProvider>;
 }

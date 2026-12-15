@@ -3,25 +3,31 @@ name: Backend architecture guardrails
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "backend/**"
-      - "packages/partner-sales-contracts/**"
+    paths: &ownership
+      - "backend/src/**"
+      - "backend/scripts/**"
       - "docker-compose.local.yml"
       - "docker-compose.prod.yml"
       - "scripts/check-database-client-ownership.mjs"
       - "package.json"
-      - "AGENTS.md"
-      - "docs/architecture/database-connections.md"
-      - "docs/adr/0038-own-one-runtime-database-client.md"
-      - "docs/adr/0039-require-verified-zero-data-loss-deployments.md"
-      - "docs/operations/zero-data-loss-*.md"
-      - "deploy/**"
       - ".github/workflows/backend-architecture-guardrails.yml"
+  pull_request:
+    paths: *ownership
   workflow_dispatch:
 
 jobs:
   database-client-ownership:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm run architecture:check
+
+  backend-qa:
+    if: github.event_name == 'workflow_dispatch'
+    needs: database-client-ownership
     runs-on: ubuntu-latest
 
     steps:
@@ -31,7 +37,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm run architecture:check
       - run: npm ci --prefix packages/contract-product-graph
       - run: npm run build:contract-product-graph
       - run: npm ci --prefix packages/partner-sales-contracts

@@ -54,6 +54,12 @@ const run = async () => {
     userId: 'user', role: 'USER', path: '/dashboard/profile',
   });
   assert.equal(unrelated.allowed, true);
+  for (const path of ['/dashboard/accounting/dispatch', '/dashboard/logistics/loadings', '/dashboard/logistics/loadings/loading-1']) {
+    const managerial = await resolveWorkspaceRouteAvailability(emptyClient as never, { userId: 'manager', role: 'MANAGER', path });
+    const ordinary = await resolveWorkspaceRouteAvailability(emptyClient as never, { userId: 'user', role: 'USER', path });
+    assert.equal(managerial.allowed, true);
+    assert.equal(ordinary.allowed, false);
+  }
   for (const featureCode of [
     'EVALUATE_DIRECT_REPORTS',
     'VIEW_PERFORMANCE_EVALUATIONS',

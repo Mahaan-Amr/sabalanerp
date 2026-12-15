@@ -20,6 +20,10 @@ const run = async () => {
     for (const name of ['20261118120000_personal_pickup_source', '20261118120100_personal_pickup_dispatch']) {
       assert.ok(migrations.some(row => row.migration_name === name), `Missing pickup migration ${name}`);
     }
+    // The schema-only clone omits the singleton seeded by the continuity migration.
+    await client.accountingDispatchContinuity.upsert({
+      where: { id: 'company' }, create: { id: 'company' }, update: {},
+    });
     for (const scenario of ['personalLoadingPickup.integration.test.ts', 'dispatchPickupVerification.integration.test.ts']) {
       execFileSync(process.execPath, [require.resolve('tsx/cli'), `src/services/__tests__/${scenario}`], {
         cwd: path.join(repositoryRoot, 'backend'), env: { ...process.env, DATABASE_URL: database.databaseUrl },

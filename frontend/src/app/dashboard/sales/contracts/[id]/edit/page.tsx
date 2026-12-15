@@ -196,35 +196,34 @@ export default function SalesContractEditPage() {
       action={{ label: 'مشاهده قرارداد', href: `/dashboard/sales/contracts/${contractId}` }} /></ErpCard>;
   }
 
+  const correction = contract.canOpenCorrectionEdit ? contract.activeCorrectionRequest : null;
+
   return (
-    <div className="sds-workspace space-y-4" dir="rtl">
-      {contract.canOpenCorrectionEdit && contract.activeCorrectionRequest && (
+    <CreateContractWizardClient
+      mode="edit"
+      glassEdit
+      editNotice={correction && (
         <ErpInlineState
           kind="stale"
-          title={
-            <span>
-              {contractCorrectionBannerTitle(contract.activeCorrectionRequest.accountantNote)}
-              <span className="mr-2 text-xs opacity-80">
-                دسته: {contractCorrectionCategoryLabel(contract.activeCorrectionRequest.category)}
-              </span>
+          title={<>
+            {contractCorrectionBannerTitle(correction.accountantNote)}
+            <span className="ms-2 text-sm sds-text-secondary">
+              دسته: {contractCorrectionCategoryLabel(correction.category)}
             </span>
-          }
+          </>}
         />
       )}
-      <CreateContractWizardClient
-        mode="edit"
-        contractId={contract.id}
-        initialContractStatus={contract.status}
-        correctionExpiresAt={contract.activeCorrectionRequest?.dueAt}
-        initialWizardData={{
-          ...contract.contractData,
-          payment: { ...contract.contractData.payment, payments: contract.contractData.payment.payments.map(payment => {
-            const liveDate = ['SELLER_CREDIT', 'SPECIAL_CUSTOMER_CREDIT'].includes(payment.method) ? contract.payments?.find(row => row.paymentMethod === payment.method)?.paymentDate : null;
-            return liveDate ? { ...payment, paymentDate: PersianCalendar.toPersian(liveDate, 'jYYYY/jMM/jDD') } : payment;
-          }) },
-          productGraphRevision: contract.productGraphProjection?.revision ?? 0
-        }}
-      />
-    </div>
+      contractId={contract.id}
+      initialContractStatus={contract.status}
+      correctionExpiresAt={contract.activeCorrectionRequest?.dueAt}
+      initialWizardData={{
+        ...contract.contractData,
+        payment: { ...contract.contractData.payment, payments: contract.contractData.payment.payments.map(payment => {
+          const liveDate = ['SELLER_CREDIT', 'SPECIAL_CUSTOMER_CREDIT'].includes(payment.method) ? contract.payments?.find(row => row.paymentMethod === payment.method)?.paymentDate : null;
+          return liveDate ? { ...payment, paymentDate: PersianCalendar.toPersian(liveDate, 'jYYYY/jMM/jDD') } : payment;
+        }) },
+        productGraphRevision: contract.productGraphProjection?.revision ?? 0
+      }}
+    />
   );
 }

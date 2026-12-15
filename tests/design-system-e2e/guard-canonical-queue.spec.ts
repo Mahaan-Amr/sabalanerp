@@ -9,6 +9,7 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   let failedExits = 0;
   const legacyQueueQueries: string[] = [];
   let authorizedExits: any[] = [{ id: 'authorization-1', waybillId: 'waybill-1', dispatchNumber: '1000000001',
+    sepidarInvoiceNumbers: ['003658', '3659'],
     validUntil: '2026-08-08T08:00:00.000Z', admissionSnapshot: { driver: { firstName: 'راننده', lastName: 'مجاز' }, plate: { plate: '44ه444ایران44' } } }];
   await page.route('**/api/security/exit-desk/authorizations**', async (route) => {
     if (route.request().method() === 'POST') {
@@ -69,7 +70,7 @@ test('Guard admits a canonical visit and advances it while legacy history remain
       if (external) expect(request.postDataJSON()).toMatchObject({ source: 'EXTERNAL', driverId: 'external-driver-1', vehicleId: 'external-vehicle-1' });
       canonicalTurns = [{
         id: external ? 'turn-2' : 'turn-1', status: 'WAITING_AT_GATE', driverSource: external ? 'EXTERNAL' : 'INTERNAL', admittedAt: '2026-08-07T08:00:00.000Z',
-        admissionSnapshot: { driver: { firstName: 'راننده', lastName: external ? 'متفرقه' : 'داخلی' }, vehicle: { vehicleType: 'کامیون' }, plate: { plate: external ? '22ج222ایران22' : '11ب111ایران11' } },
+        admissionSnapshot: { driver: { firstName: 'راننده', lastName: external ? 'متفرقه' : 'داخلی', phone: '09120000000' }, vehicle: { vehicleType: 'کامیون' }, plate: { plate: external ? '22ج222ایران22' : '11ب111ایران11' } },
       }];
       await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: canonicalTurns[0] }) });
       return;
@@ -95,10 +96,18 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await expect(workspace.getByRole('heading', { name: 'رانندگان حاضر', exact: true })).toBeVisible();
   await workspace.getByRole('button', { name: 'پذیرش راننده', exact: true }).last().click();
   const admission = page.getByRole('dialog', { name: 'پذیرش راننده و خودرو' });
-  await admission.getByRole('combobox', { name: 'راننده و خودروی آماده' }).selectOption('internal-1');
+  await admission.getByRole('combobox', { name: 'راننده و خودروی آماده' }).click();
+  await page.getByRole('option', { name: /راننده داخلی.*F-101/ }).click();
   await admission.getByRole('button', { name: 'ثبت پذیرش', exact: true }).click();
   await expect.poll(() => admissions).toBe(1);
-  await expect(workspace.getByText(/راننده داخلی/)).toBeVisible();
+  const search = workspace.getByRole('searchbox', { name: 'جستجو در صف' });
+  await search.fill('۰۹۱۲۰۰۰۰۰۰۰');
+  const identity = workspace.getByText(/راننده داخلی · 11ب111ایران11/);
+  await expect(identity).toBeVisible();
+  await search.fill('بدون نتیجه');
+  await expect(identity).toBeHidden();
+  await expect(workspace.getByText('راننده‌ای مطابق جستجو پیدا نشد')).toBeVisible();
+  await search.fill('');
   await workspace.getByRole('button', { name: 'ورود برای بارگیری', exact: true }).click();
   await expect(workspace.getByText('آماده بارگیری', { exact: true })).toBeVisible();
   await workspace.getByRole('button', { name: 'خروج بدون بارگیری', exact: true }).click();
@@ -108,10 +117,11 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await workspace.getByRole('button', { name: 'پذیرش راننده', exact: true }).last().click();
   const externalAdmission = page.getByRole('dialog', { name: 'پذیرش راننده و خودرو' });
   await externalAdmission.getByRole('button', { name: 'راننده بیرونی', exact: true }).click();
-  await externalAdmission.getByRole('combobox', { name: 'راننده' }).selectOption('external-driver-1');
+  await externalAdmission.getByRole('combobox', { name: 'راننده', exact: true }).click();
+  await page.getByRole('option', { name: 'راننده متفرقه', exact: true }).click();
   const assignedVehicle = externalAdmission.getByRole('combobox', { name: 'خودرو' });
   await expect(assignedVehicle).toBeDisabled();
-  await expect(assignedVehicle).toHaveValue('external-vehicle-1');
+  await expect(assignedVehicle).toContainText('22ج222ایران22');
   await externalAdmission.getByRole('button', { name: 'ثبت پذیرش', exact: true }).click();
   await expect.poll(() => admissions).toBe(2);
   await workspace.getByRole('button', { name: 'ابطال پذیرش', exact: true }).click();
@@ -123,14 +133,17 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await expect.poll(() => voids).toBe(1);
   await workspace.getByRole('button', { name: 'پذیرش راننده', exact: true }).last().click();
   await admission.getByRole('button', { name: 'راننده متفرقه', exact: true }).click();
-  await expect(admission.getByRole('combobox')).toHaveCount(2);
+  await expect(admission.getByRole('combobox', { name: 'هدف ورود' })).toHaveText('بارگیری');
+  await expect(admission.getByRole('combobox')).toHaveCount(3);
   await expect(admission.getByRole('textbox')).toHaveCount(4);
   const vehicleType = admission.getByRole('combobox', { name: 'نوع خودرو' });
-  await expect(vehicleType.locator('option')).toHaveText(['انتخاب کنید', 'کامیون', 'وانت']);
-  await vehicleType.selectOption('وانت');
+  await vehicleType.click();
+  await expect(page.getByRole('option')).toHaveText(['انتخاب کنید', 'کامیون', 'وانت']);
+  await page.getByRole('option', { name: 'وانت', exact: true }).click();
   const plate = admission.getByRole('group', { name: 'شماره پلاک', exact: true });
   await plate.getByRole('textbox', { name: 'شماره پلاک: دو رقم سمت چپ' }).fill('۱۲');
-  await plate.getByRole('combobox', { name: 'شماره پلاک: حرف' }).selectOption('ب');
+  await plate.getByRole('combobox', { name: 'شماره پلاک: حرف' }).click();
+  await page.getByRole('option', { name: 'ب', exact: true }).click();
   await plate.getByRole('textbox', { name: 'شماره پلاک: سه رقم' }).fill('۳۴۵');
   await expect(admission.getByRole('button', { name: 'ثبت پذیرش', exact: true })).toBeDisabled();
   await admission.getByRole('textbox', { name: 'شماره همراه مشتری یا راننده' }).fill('۰۹۱۲۳۴۵۶۷۸۹');
@@ -144,6 +157,9 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await workspace.getByRole('button', { name: 'خروج مجاز', exact: true }).click();
   await expect(workspace.getByRole('heading', { name: 'خروج مجاز گیت', exact: true })).toBeVisible();
   await expect(workspace.getByText('بارنامه 1000000001', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('شماره فاکتور سپیدار', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('003658', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('3659', { exact: true })).toBeVisible();
   await expect(workspace.getByText('راننده مجاز · 44ه444ایران44', { exact: true })).toBeVisible();
   await expect(workspace.getByText('مجوز معتبر', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('button', { name: 'ثبت خروج', exact: true })).toBeEnabled();
@@ -238,15 +254,23 @@ test('Guard reads historical pages and visit evidence only on demand and restore
       const currentPage = url.searchParams.get('page') || '';
       historyPages.push(currentPage);
       return route.fulfill({ json: { success: true,
-        data: [currentPage === '2' ? visit('old-visit', 'سابقه دوم', 'VOIDED') : visit('recent-visit', 'سابقه اول', 'EXIT_RECORDED')],
+        data: [currentPage === '2' ? { ...visit('old-visit', 'سابقه دوم', 'VOIDED'), driverPhone: null } : {
+          ...visit('recent-visit', 'سابقه اول', 'EXIT_RECORDED'), sepidarInvoiceNumbers: ['001234', '56789'],
+          driverPhone: '09120000001',
+        }],
         pagination: { page: Number(currentPage), pageSize: 10, total: 11 },
       } });
     }
     return route.fulfill({ json: { success: true, data: [visit('active-visit', 'حاضر', 'WAITING_AT_GATE')] } });
   });
   await page.route('**/api/security/{driver-queue,vehicle-pairs,vehicle-movements}**', route => {
-    secondaryReads.push(new URL(route.request().url()).pathname);
-    return route.fulfill({ json: { success: true, data: [] } });
+    const path = new URL(route.request().url()).pathname;
+    secondaryReads.push(path);
+    return route.fulfill({ json: { success: true, data: path.endsWith('/vehicle-movements') ? [{
+      id: 'legacy-exit', movementNumber: 'LEGACY-001', purpose: 'SALES_EXIT', direction: 'OUTBOUND', status: 'EXITED',
+      sepidarInvoiceNumbers: ['006543'],
+      driverPhone: '09120000003',
+    }] : [] } });
   });
   await page.route('**/api/security/exit-desk/authorizations**', route =>
     route.fulfill({ json: { success: true, data: [] } }));
@@ -263,11 +287,18 @@ test('Guard reads historical pages and visit evidence only on demand and restore
 
   await workspace.getByRole('button', { name: 'سوابق تردد', exact: true }).click();
   await expect(workspace.getByText(/راننده سابقه اول/)).toBeVisible();
+  await expect(workspace.getByText('001234', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('56789', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('006543', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('09120000001', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('09120000003', { exact: true })).toBeVisible();
   expect(historyPages).toEqual(['1']);
   expect(eventTurns).toEqual([]);
 
   await workspace.getByRole('button', { name: 'بعدی', exact: true }).click();
   await expect(workspace.getByText(/راننده سابقه دوم/)).toBeVisible();
+  await expect(workspace.getByText('شماره تماس راننده ثبت نشده', { exact: true })).toBeVisible();
+  await expect(workspace.getByText('001234', { exact: true })).toHaveCount(0);
   const openEvents = workspace.getByRole('button', { name: 'رویدادهای نوبت', exact: true });
   await openEvents.click();
   const dialog = page.getByRole('dialog', { name: 'رویدادهای نوبت' });

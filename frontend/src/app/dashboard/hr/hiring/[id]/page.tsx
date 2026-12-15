@@ -7,7 +7,7 @@ import {
   ErpInlineState,
   ErpPressable,
   ErpSegmentedControl,
-  ErpSelect,
+  ErpSearchableSelect, ErpSelect,
   ErpTextarea,
 } from "@/components/erp";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -667,7 +667,7 @@ export default function HiringCasePage() {
   };
   const returnHref = validateHiringQueueReturnHref(searchParams.get("returnTo"));
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       title={`${data.candidate.firstName} ${data.candidate.lastName}`}
       description={`${data.position.title} · ${data.candidate.mobile}`}
       backHref={returnHref}
@@ -2689,7 +2689,7 @@ function CompanyEvaluationPlan({ applicationId, actionPermissions, busy, run, on
     {canPlan && <ErpCard className="mb-4 space-y-3 p-4">
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <ErpField label="نوع ارزیابی"><ErpSelect value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value })}>{types.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</ErpSelect></ErpField>
-        {!isExternal ? <ErpField label="Personnel ارزیاب" required><ErpSelect value={draft.evaluatorPersonnelId} onChange={(event) => setDraft({ ...draft, evaluatorPersonnelId: event.target.value })}><option value="">انتخاب کنید</option>{personnel.map((person: any) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}{person.position?.title ? ` · ${person.position.title}` : ""}</option>)}</ErpSelect></ErpField> : <ErpField label="نام شخص یا مرکز" required><ErpInput value={draft.externalProviderName} onChange={(event) => setDraft({ ...draft, externalProviderName: event.target.value })} /></ErpField>}
+        {!isExternal ? <ErpField label="پرسنل ارزیاب" required><ErpSearchableSelect aria-label="پرسنل ارزیاب" value={draft.evaluatorPersonnelId} onChange={(event) => setDraft({ ...draft, evaluatorPersonnelId: event.target.value })}><option value="">انتخاب کنید</option>{personnel.map((person: any) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}{person.position?.title ? ` · ${person.position.title}` : ""}</option>)}</ErpSearchableSelect></ErpField> : <ErpField label="نام شخص یا مرکز" required><ErpInput value={draft.externalProviderName} onChange={(event) => setDraft({ ...draft, externalProviderName: event.target.value })} /></ErpField>}
         <ErpField label="سیاست امتیاز"><ErpSelect value={draft.scorePolicy} onChange={(event) => setDraft({ ...draft, scorePolicy: event.target.value })}><option value="REQUIRED">اجباری</option><option value="OPTIONAL">اختیاری</option><option value="NONE">بدون امتیاز</option></ErpSelect></ErpField>
         <ErpField label="شواهد"><ErpSelect value={draft.evidencePolicy} onChange={(event) => setDraft({ ...draft, evidencePolicy: event.target.value })}><option value="EXPLANATION_REQUIRED">توضیح الزامی</option><option value="FILE_REQUIRED">فایل الزامی</option><option value="FILE_OPTIONAL">فایل اختیاری</option><option value="NO_FILE">بدون فایل</option></ErpSelect></ErpField>
         <ErpField label="تاریخ برنامه‌ریزی‌شده"><HrPersianCalendar value={draft.plannedAt} onChange={(plannedAt) => setDraft({ ...draft, plannedAt })} clearable /></ErpField>
@@ -2708,7 +2708,7 @@ function CompanyEvaluationPlan({ applicationId, actionPermissions, busy, run, on
       const resultBlocked = busy || (item.scorePolicy === "REQUIRED" && !result.score) || (item.evidencePolicy === "EXPLANATION_REQUIRED" && !result.explanation.trim()) || (item.evidencePolicy === "FILE_REQUIRED" && !result.file);
       return <ErpCard key={item.id} className="p-4">
         <div className="flex flex-wrap items-start justify-between gap-2"><div><b>{label} · نوبت {Number(item.occurrenceNumber).toLocaleString("fa-IR")}</b><p className="text-sm text-[var(--sds-text-secondary)]">منبع گزارش: {item.evaluatorPersonnel ? `${item.evaluatorPersonnel.firstName} ${item.evaluatorPersonnel.lastName}` : item.externalProviderName || "—"}</p>{item.assignmentHistory?.length > 1 && <p className="text-xs text-[var(--sds-text-muted)]">سابقه مسئولان: {item.assignmentHistory.map((entry: any) => `${entry.evaluatorPersonnel.firstName} ${entry.evaluatorPersonnel.lastName}`).join(" ← ")}</p>}</div><div className="flex gap-2"><ErpBadge tone={late ? "danger" : item.status === "COMPLETED" ? "success" : item.status === "CANCELLED" ? "neutral" : "warning"}>{late ? "گزارش دیرکرد دارد" : item.status === "COMPLETED" ? "تکمیل‌شده" : item.status === "CANCELLED" ? "لغوشده" : "در انتظار نتیجه"}</ErpBadge></div></div>
-        {item.status === "PLANNED" && canPlan && item.evaluatorPersonnelId && <ErpField className="mt-3 max-w-md" label="تغییر مسئول"><ErpSelect value={item.evaluatorPersonnelId} onChange={(event) => void run(() => hiringAPI.reassignCompanyEvaluation(applicationId, item.id, event.target.value), "مسئول ارزیابی تغییر کرد.").then(refresh)}>{itemPersonnel.map((person: any) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}{person.position?.title ? ` · ${person.position.title}` : ""}</option>)}</ErpSelect></ErpField>}
+        {item.status === "PLANNED" && canPlan && item.evaluatorPersonnelId && <ErpField className="mt-3 max-w-md" label="تغییر مسئول"><ErpSearchableSelect aria-label="تغییر مسئول" value={item.evaluatorPersonnelId} onChange={(event) => void run(() => hiringAPI.reassignCompanyEvaluation(applicationId, item.id, event.target.value), "مسئول ارزیابی تغییر کرد.").then(refresh)}>{itemPersonnel.map((person: any) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName}{person.position?.title ? ` · ${person.position.title}` : ""}</option>)}</ErpSearchableSelect></ErpField>}
         {item.status === "PLANNED" && canResult && <div className="mt-3 grid gap-2 md:grid-cols-4"><ErpSelect value={result.effect} onChange={(event) => setResults({ ...results, [item.id]: { ...result, effect: event.target.value } })}><option value="POSITIVE">مثبت</option><option value="NEUTRAL">خنثی</option><option value="NEGATIVE">منفی</option></ErpSelect>{item.scorePolicy !== "NONE" && <ErpSelect value={result.score} onChange={(event) => setResults({ ...results, [item.id]: { ...result, score: event.target.value } })}><option value="">{item.scorePolicy === "REQUIRED" ? "امتیاز اجباری" : "بدون امتیاز"}</option><option value="1">۱ — خیلی ضعیف</option><option value="2">۲ — ضعیف</option><option value="3">۳ — متوسط</option><option value="4">۴ — خوب</option><option value="5">۵ — خیلی خوب</option></ErpSelect>}<ErpInput placeholder={item.evidencePolicy === "EXPLANATION_REQUIRED" ? "توضیح الزامی" : "توضیح اختیاری"} value={result.explanation} onChange={(event) => setResults({ ...results, [item.id]: { ...result, explanation: event.target.value } })} />{item.evidencePolicy !== "NO_FILE" && <ErpInput type="file" onChange={(event) => setResults({ ...results, [item.id]: { ...result, file: event.target.files?.[0] } })} />}<ErpButton label="ثبت نتیجه" disabled={resultBlocked} onClick={() => { const data = new FormData(); data.append("effect", result.effect); data.append("score", result.score); data.append("explanation", result.explanation); if (result.file) data.append("file", result.file); void run(() => hiringAPI.recordCompanyEvaluationResult(applicationId, item.id, data), "نتیجه ارزیابی ثبت شد.").then(refresh); }} /></div>}
         {item.status === "PLANNED" && canPlan && <div className="mt-3"><ErpButton label="لغو ارزیابی" tone="danger" variant="ghost" disabled={busy} onClick={() => setCancelTarget(item)} /></div>}
         {item.status === "COMPLETED" && <div className="mt-3 flex flex-wrap items-center gap-3 text-sm"><span><b>اثر: </b>{item.resultEffect === "POSITIVE" ? "مثبت" : item.resultEffect === "NEGATIVE" ? "منفی" : "خنثی"} · <b>امتیاز: </b>{item.resultScore ? `${item.resultScore} از ۵` : item.legacyWithoutScore ? "نسخه قدیمی — بدون امتیاز" : "بدون امتیاز"}{item.resultExplanation && ` · ${item.resultExplanation}`}</span>{item.resultOriginalName && canViewResults && <ErpButton label="دریافت مدرک نتیجه" variant="ghost" onClick={() => void downloadEvidence(item)} />}</div>}
@@ -2773,6 +2773,20 @@ function PreIdentitySection({
           version={latestInterview.version}
           outcome={latestInterview.outcome}
           explanation={latestInterview.explanation}
+          onReviseAnswer={phase === "INITIAL_HR_REVIEW" && hasAction("RECORD_INITIAL_INTERVIEW")
+            && !application.initialInterviewDraft && !editingInterviewRevision
+            ? async (criterionId, answer, expectedVersion) => {
+              await run(
+                () => hiringAPI.recordDecision(applicationId, "HR_INTERVIEW", {
+                  outcome: latestInterview.outcome,
+                  explanation: latestInterview.explanation,
+                  changeReason: "اصلاح پاسخ ثبت‌شدهٔ مصاحبه",
+                  answerRevision: { criterionId, answer, expectedVersion },
+                }),
+                "اصلاح پاسخ مصاحبه ذخیره شد.",
+                { propagateActionError: true },
+              );
+            } : undefined}
           history={decisions.filter((item: any) => item.kind === "HR_INTERVIEW" && item.version !== latestInterview.version)}
         />
       )}
@@ -2783,7 +2797,7 @@ function PreIdentitySection({
         </ErpCard>
       )}
       {phase === "INITIAL_HR_REVIEW" && latestInterview && hasAction("RECORD_INITIAL_INTERVIEW") && !editingInterviewRevision && (
-        <div className="flex justify-end"><ErpButton label="ثبت نسخه اصلاحی مصاحبه" variant="ghost" onClick={() => setEditingInterviewRevision(true)} /></div>
+        <div className="flex justify-end"><ErpButton label={application.initialInterviewDraft ? "ادامه پیش‌نویس مصاحبه" : "بازبینی کامل مصاحبه"} variant="ghost" onClick={() => setEditingInterviewRevision(true)} /></div>
       )}
       {phase === "INITIAL_HR_REVIEW" && hasAction("RECORD_INITIAL_INTERVIEW") && (!latestInterview || editingInterviewRevision) && (
         <ProductionHrInterview

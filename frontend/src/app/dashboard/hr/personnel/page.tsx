@@ -7,10 +7,10 @@ import {
   ErpCheckbox,
   ErpField,
   ErpPressable,
-  ErpSelect,
+  ErpSearchableSelect, ErpSelect,
   ErpSheet,
   ErpTextarea,
-  ErpNeumorphicInteractiveCard,
+  ErpListContent,
   ErpSegmentedControl,
 } from "@/components/erp";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -362,7 +362,7 @@ export default function HrPersonnelPage() {
       return;
     }
     if (loading || restoredFocus.current === expanded) return;
-    const control = document.querySelector<HTMLElement>(`[data-personnel-id="${CSS.escape(expanded)}"] button`);
+    const control = Array.from(document.querySelectorAll<HTMLElement>(`[data-personnel-id="${CSS.escape(expanded)}"] button`)).find(button => button.getClientRects().length > 0);
     if (!control) return;
     control.focus({ preventScroll: true });
     control.scrollIntoView({ block: "center" });
@@ -582,7 +582,7 @@ export default function HrPersonnelPage() {
   if (loading && !rows.length) return <ErpLoading />;
   if (!loading && error && !lastSuccessfulView.current) {
     return (
-      <ErpPage
+      <ErpPage appearance="glass"
         eyebrow="منابع انسانی · پرسنل"
         title="فهرست پرسنل"
         actions={[{ label: "بازگشت", href: originHref, icon: FaArrowRight, tone: "neutral" }]}
@@ -598,7 +598,7 @@ export default function HrPersonnelPage() {
   }
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="منابع انسانی · پرسنل"
       title="پرسنل و روابط استخدامی"
       description="هویت فرد از دسترسی سامانه جداست؛ رابطه استخدامی و تخصیص جایگاه تاریخ خود را حفظ می‌کنند."
@@ -709,7 +709,7 @@ export default function HrPersonnelPage() {
                 />
               </ErpField>
               <ErpField label="جایگاه اصلی" required>
-                <ErpSelect
+                <ErpSearchableSelect aria-label="جایگاه اصلی"
 
                   value={form.positionId}
                   onChange={(e) =>
@@ -728,13 +728,13 @@ export default function HrPersonnelPage() {
                         جای خالی
                       </option>
                     ))}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               {canLinkUserAccounts && <ErpField
                 label="کاربر سامانه"
                 hint="اختیاری؛ تنها برای دسترسی ERP."
               >
-                <ErpSelect
+                <ErpSearchableSelect aria-label="کاربر سامانه"
 
                   value={form.userId}
                   onChange={(e) => setForm({ ...form, userId: e.target.value })}
@@ -745,7 +745,7 @@ export default function HrPersonnelPage() {
                       {item.firstName} {item.lastName} · {item.username}
                     </option>
                   ))}
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>}
               <ErpCheckbox
                   className="self-end rounded-xl border border-[var(--sds-border-default)] px-3 py-2.5 dark:border-[var(--sds-border-strong)]"
@@ -862,6 +862,7 @@ export default function HrPersonnelPage() {
         <div className="min-w-0 max-w-full overflow-x-auto" aria-label="فیلتر واحدهای پرسنل" data-testid="personnel-unit-tabs">
           <div className="w-max min-w-full">
             <ErpSegmentedControl
+              appearance="toolbar"
               value={organizationalUnitId}
               options={[
                 { value: "", label: "همهٔ واحدها" },
@@ -896,9 +897,37 @@ export default function HrPersonnelPage() {
             <ErpButton label="حذف فیلتر" href="/dashboard/hr/personnel" tone="neutral" variant="ghost" />
           </ErpCard>
         )}
-        <div className="space-y-3">
-          {rows.map((person) => (
-            <PersonnelCard
+        <ErpListContent
+          rows={rows}
+          rowKey={person => person.id}
+          density="compact"
+          focusedRowKey={expanded ?? undefined}
+          columns={[
+            { id: 'identity', header: 'نام و شمارهٔ پرسنلی', mobilePlacement: 'header', cell: person => (
+              <div data-personnel-id={person.id}>
+                <ErpPressable variant="ghost" aria-label={`مشاهده پروندهٔ ${person.firstName} ${person.lastName}`}
+                  onClick={() => replaceListState({ focus: person.id, panel: '' })}>
+                  {person.firstName} {person.lastName}
+                </ErpPressable>
+                <p className="sds-text-secondary text-xs">{person.employeeNumber || 'بدون شماره پرسنلی'}</p>
+              </div>
+            ) },
+            { id: 'assignment', header: 'سمت و واحد', cell: person => {
+              const primary = primaryAssignment(person);
+              return primary ? `${primary.position.title} · ${primary.position.organizationalUnit.name}` : 'فاقد تخصیص اصلی جاری';
+            } },
+            { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: person => {
+              const relationship = person.hrEmploymentRelationships?.[0];
+              return <ErpBadge tone={relationship?.status === 'ACTIVE' ? 'success' : relationship?.status === 'SUSPENDED' ? 'warning' : 'neutral'}>
+                {person.archivedAt ? 'بایگانی‌شده' : relationship ? employmentStatusLabel[relationship.status] : 'فاقد رابطه استخدامی'}
+              </ErpBadge>;
+            } },
+            { id: 'badge', header: 'نشان رشد', cell: person => person.performanceBadge ? <PerformanceBadge badge={person.performanceBadge} compact={false} /> : '—' },
+          ]}
+          emptyState={<ErpEmptyState icon={FaUsers} title="پرسنلی برای نمایش وجود ندارد" />}
+        />
+        {rows.map(person => (
+            <PersonnelProfile
               key={person.id}
               person={person}
               open={expanded === person.id}
@@ -941,13 +970,6 @@ export default function HrPersonnelPage() {
               canCreatePerformanceConsequence={actionPermissions.includes('CREATE_PERFORMANCE_CONSEQUENCE_HANDOFF')}
             />
           ))}
-          {!rows.length && (
-            <ErpEmptyState
-              icon={FaUsers}
-              title="پرسنلی برای نمایش وجود ندارد"
-            />
-          )}
-        </div>
         <div className="mt-4 flex items-center justify-between gap-3 text-xs text-[var(--sds-text-secondary)]">
           <span>
             صفحه {meta.page.toLocaleString("fa-IR")} از{" "}
@@ -1030,7 +1052,13 @@ export default function HrPersonnelPage() {
   );
 }
 
-function PersonnelCard(props: any) {
+function primaryAssignment(person: any) {
+  return person.hrEmploymentRelationships?.[0]?.assignments?.find(
+    (item: any) => item.type === "PRIMARY" && !item.effectiveTo,
+  );
+}
+
+function PersonnelProfile(props: any) {
   const {
     person,
     open,
@@ -1053,9 +1081,7 @@ function PersonnelCard(props: any) {
     canCreatePerformanceConsequence,
   } = props;
   const relationship = person.hrEmploymentRelationships?.[0];
-  const primary = relationship?.assignments?.find(
-    (item: any) => item.type === "PRIMARY" && !item.effectiveTo,
-  );
+  const primary = primaryAssignment(person);
   const [tab, setTab] = useState('overview');
   const [requestedTab, setRequestedTab] = useState('overview');
   useEffect(() => { if (!open) { setTab('overview'); setRequestedTab('overview'); } }, [open]);
@@ -1069,19 +1095,13 @@ function PersonnelCard(props: any) {
   };
   const name = `${person.firstName} ${person.lastName}`;
   const index = person.performanceBadge ? performanceStoneIndex(person.performanceBadge) : -1;
-  return <div data-personnel-id={person.id}>
-    <div className={profileStyles.personRow}>
-      <ErpNeumorphicInteractiveCard className={profileStyles.cardHit} onClick={onToggle} aria-label={`مشاهده پروندهٔ ${name}`} />
-      <div className={profileStyles.personName}><span className={`${profileStyles.avatar} rounded-full`}>{person.firstName?.[0]}</span><div><p className="font-bold">{name}</p><p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{primary ? `${primary.position.title} · ${primary.position.organizationalUnit.name}` : 'فاقد تخصیص اصلی جاری'}</p><p className="mt-1 text-xs text-[var(--sds-text-muted)]">{person.employeeNumber || 'بدون شماره پرسنلی'}</p></div></div>
-      <span className={profileStyles.personStatus}><ErpBadge tone={relationship?.status === 'ACTIVE' ? 'success' : relationship?.status === 'SUSPENDED' ? 'warning' : 'neutral'}>{person.archivedAt ? 'بایگانی‌شده' : relationship ? employmentStatusLabel[relationship.status] : 'فاقد رابطه استخدامی'}</ErpBadge></span>
-      {person.performanceBadge && <span className={profileStyles.rowBadge}><PerformanceBadge badge={person.performanceBadge} compact={false} /></span>}
-    </div>
-    <ErpSheet open={open} onClose={() => props.scheduleActive ? props.onCloseSchedule(true) : onToggle()} title="پروندهٔ پرسنل" presentation="modal" size="wide" scope="workspace" pending={saving}>
+  return (
+    <ErpSheet open={open} onClose={() => props.scheduleActive ? props.onCloseSchedule(true) : onToggle()} title="پروندهٔ پرسنل" presentation="modal" appearance="preview" size="wide" pending={saving}>
       <div className={`${profileStyles.modal} ${profileStyles.profile}`} dir="rtl">
         <div className={profileStyles.identity}><span className={`${profileStyles.avatar} rounded-full`}>{person.firstName?.[0]}</span><div><h2 className="text-xl font-black">{name}</h2><p className="mt-1 text-sm text-[var(--sds-text-secondary)]">{primary ? `${primary.position.title} · ${primary.position.organizationalUnit.name}` : 'فاقد تخصیص اصلی جاری'}</p><div className="mt-2 flex flex-wrap gap-2"><ErpBadge>{relationship ? employmentStatusLabel[relationship.status] : 'فاقد رابطه استخدامی'}</ErpBadge><ErpBadge>{person.employeeNumber || 'بدون شماره پرسنلی'}</ErpBadge>{person.user && <ErpBadge tone={person.user.isActive ? 'primary' : 'neutral'}>ERP: {person.user.username}</ErpBadge>}</div></div></div>
         <div className={profileStyles.heroBadge}>{person.performanceBadge && <ErpCard className={`${profileStyles.currentBadge} p-4`}><FloatingPerformanceStone index={index} current /><div><p className="text-xs text-[var(--sds-text-secondary)]">{index >= 0 ? 'نشان فعلی' : 'وضعیت عملکرد'}</p><p className="mt-1 text-xl font-black">{person.performanceBadge.labelFa} <bdi dir="ltr" className={`${profileStyles.roman} font-serif text-base`}>{index >= 0 ? PERFORMANCE_BADGE_ROADMAP[index].romanNumeral : ''}</bdi></p><p className="mt-1 text-xs">{person.performanceBadge.meaningFa}</p>{person.performanceBadge.officialResult === false && <ErpBadge>بدون نتیجه رسمی</ErpBadge>}</div></ErpCard>}</div>
         <div className={profileStyles.modalContent}>
-          <ErpSegmentedControl value={tab} onChange={selectTab} options={[{value:'overview',label:'نمای کلی'},{value:'employment',label:'روابط و مسئولیت‌ها'},{value:'performance',label:'عملکرد و سوابق'},...(!person.archivedAt ? [{value:'schedule',label:'برنامهٔ کاری'}] : [])]} />
+          <ErpSegmentedControl appearance="toolbar" value={tab} onChange={selectTab} options={[{value:'overview',label:'نمای کلی'},{value:'employment',label:'روابط و مسئولیت‌ها'},{value:'performance',label:'عملکرد و سوابق'},...(!person.archivedAt ? [{value:'schedule',label:'برنامهٔ کاری'}] : [])]} />
           <div className="mt-5 space-y-5">
             {tab === 'overview' && <>{open && <PersonnelIdentityPanel personnelId={person.id} canEdit={canEditPersonnel && !person.archivedAt} onSaved={props.onIdentitySaved} />}<div className="grid grid-cols-2 gap-4 lg:grid-cols-4"><Info label="کد ملی" value={person.nationalCode || 'ثبت نشده'} /><Info label="شروع رابطه استخدامی" value={dateFa(relationship?.effectiveFrom)} /><Info label="شماره پرسنلی" value={person.employeeNumber || 'ثبت نشده'} /><Info label="حساب سامانه" value={person.user ? person.user.isActive ? 'فعال' : 'غیرفعال' : 'فاقد حساب'} /></div><PersonnelPerformanceHistory personnelId={person.id} allowed={props.canViewPerformance} summary />{person.performanceBadge && <PerformanceBadgeRoadmap badge={person.performanceBadge} />}
             <div className="flex flex-wrap gap-2">
@@ -1251,7 +1271,7 @@ function PersonnelCard(props: any) {
         </div>
       </div>
     </ErpSheet>
-  </div>;
+  );
 }
 
 function PersonnelScheduleEditor({ person, saving, run, onDirtyChange, userId }: any) {
@@ -1390,7 +1410,7 @@ function AssignmentForm({
           </ErpSelect>
         </ErpField>
         <ErpField label="جایگاه" required>
-          <ErpSelect
+          <ErpSearchableSelect aria-label="جایگاه"
 
             value={assignment.positionId}
             onChange={(e) =>
@@ -1412,7 +1432,7 @@ function AssignmentForm({
                   {item.title}
                 </option>
               ))}
-          </ErpSelect>
+          </ErpSearchableSelect>
         </ErpField>
         <ErpField label="شروع" required>
           <HrPersianCalendar

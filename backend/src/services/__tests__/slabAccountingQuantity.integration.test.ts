@@ -26,6 +26,11 @@ const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.Inp
 const object = (value: unknown) => value as Record<string, any>;
 const withService = process.argv.includes('--with-service');
 const legacyService = process.argv.includes('--legacy-service');
+const recheckBrowser = process.argv.includes('--recheck-browser');
+const staleZeroDiscountBase = process.argv.includes('--stale-zero-discount-base');
+assert(!staleZeroDiscountBase || withService, 'Stale zero-discount regression requires a standalone service');
+assert(!recheckBrowser || (staleZeroDiscountBase && !process.argv.includes('--direct-accounting')),
+  'Browser recheck requires the stale zero-discount HTTP scenario');
 const directAccounting = process.argv.includes('--direct-accounting');
 const replacement = process.argv.includes('--replacement');
 const draftPermission = process.argv.includes('--draft-permission');
@@ -139,7 +144,7 @@ async function run() {
     meta: { isLayer: false } };
   const data = { contractKind: 'collaboration', projectId, project: { id: projectId, address: project.address, projectName: runId }, customerId: template.customerId,
     customer: { id: template.customerId, firstName: template.customer.firstName, lastName: template.customer.lastName },
-    products: [product], serviceRows: withService ? [{ id: 'qa-independent-cut', title: 'برش توافقی', totalPrice: '1500000' }] : [], discount: { enabled: false, baseSubtotal: '350460000',
+    products: [product], serviceRows: withService ? [{ id: 'qa-independent-cut', title: 'برش توافقی', totalPrice: '1500000' }] : [], discount: { enabled: false, baseSubtotal: staleZeroDiscountBase ? '351000000' : '350460000',
       amount: '0', percent: '0', currency: 'تومان' },
     payment: { currency: 'تومان', totalContractAmount: payable },
     ...(withService && !legacyService ? { monetaryRounding: roundContractPayableTotal(String(payable), 'تومان') } : {}) };
@@ -257,6 +262,83 @@ async function run() {
   }
   const before = await db.salesContract.findUniqueOrThrow({ where: { id: contractId }, include: { items: true, productGraphState: true } });
   const draft = await db.accountingFinancialRecord.findUniqueOrThrow({ where: { id: invoiceId }, include: { invoiceItems: true } });
+  if (staleZeroDiscountBase) {
+    const flag = await db.accountingContractFlag.create({ data: {
+      contractId, sourceFinancialRecordId: invoiceId, category: 'AMOUNT_PRICING', severity: 'BLOCKER',
+      title: 'نیازمند بررسی شواهد مالی', trackingCode: `financial-evidence:${invoiceId}`, createdBy: actorId,
+      evidence: { code: 'FINANCIAL_EVIDENCE_CONFLICT', remediationKind: 'TECHNICAL_SUPPORT',
+        technicalDetail: 'Contract discount base subtotal conflicts with canonical eligible rows' },
+    } });
+    const recheckCommand = { kind: 'RECHECK_FINANCIAL_EVIDENCE_REVIEW', contractId, reviewCaseId: flag.id };
+    if (!directAccounting) {
+      const user = await db.user.create({ data: {
+        username: `${runId}-draft-auth`, email: `${runId}-recheck@example.invalid`,
+        password: 'non-login-fixture', firstName: 'QA', lastName: 'Evidence review', role: 'USER',
+        isActive: true, mustChangePassword: false,
+      } });
+      const workspace = 'accounting';
+      await db.workspacePermission.create({ data: { userId: user.id, workspace, permissionLevel: 'edit' } });
+      await db.featurePermission.createMany({ data: ['accounting_actions_manage', 'accounting_contracts_view']
+        .map(feature => ({ userId: user.id, workspace, feature, permissionLevel: 'edit' })) });
+      const userSession = await createAuthoritativeSession(db, user.id, { userAgent: 'financial-recheck-test', ipAddress: '127.0.0.1' });
+      const headers = { cookie: `${SESSION_COOKIE}=${userSession.token}` };
+      const api = 'http://127.0.0.1:5000/api/accounting';
+      const getReview = async () => {
+        const response = await fetch(`${api}/contracts/${contractId}`, { headers });
+        assert.equal(response.status, 200);
+        const result = await response.json() as any;
+        return result.data.financialEvidenceReviewCases.find((item: any) => item.id === flag.id);
+      };
+      assert.equal((await getReview()).canRetryReconciliation, false);
+      const denied = await fetch(`${api}/actions`, { method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(recheckCommand) });
+      assert.equal(denied.status, 403, await denied.text());
+      assert.equal((await db.accountingContractFlag.findUniqueOrThrow({ where: { id: flag.id } })).status, 'OPEN');
+      await db.workspacePermission.update({
+        where: { userId_workspace: { userId: user.id, workspace } }, data: { permissionLevel: 'admin' },
+      });
+      assert.equal((await getReview()).canRetryReconciliation, true);
+      if (recheckBrowser) {
+        const { chromium, expect } = await import('@playwright/test');
+        const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL });
+        try {
+          const origin = 'http://localhost:3000';
+          const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+          await context.addCookies([{ name: SESSION_COOKIE, value: userSession.token, url: origin }]);
+          const page = await context.newPage();
+          await page.goto(`${origin}/dashboard/accounting/contracts/${contractId}/financial-evidence-reviews/${flag.id}`);
+          const [response] = await Promise.all([
+            page.waitForResponse(result => result.url().endsWith('/api/accounting/actions') &&
+              result.request().method() === 'POST'),
+            page.getByRole('button', { name: 'بازآزمایی شواهد' }).click(),
+          ]);
+          assert.equal(response.status(), 200);
+          await expect(page.getByRole('link', { name: 'ادامه تأیید مالی' })).toBeVisible();
+          await expect(page.getByText('آماده ادامه تأیید مالی', { exact: true })).toBeVisible();
+          await expect(page.getByRole('button', { name: 'بازآزمایی شواهد' })).toHaveCount(0);
+        } finally {
+          await browser.close();
+        }
+      } else {
+        const response = await fetch(`${api}/actions`, { method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(recheckCommand) });
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.equal((await response.json() as any).data.status, 'APPLIED');
+      }
+      const rechecked = await getReview();
+      assert.equal(rechecked.canRetryReconciliation, false);
+      assert.equal(rechecked.readyForFinancialApproval, true);
+      assert.equal(rechecked.audit.lastRecheckedBy, 'QA Evidence review');
+    } else {
+      await action(recheckCommand);
+    }
+    const resolved = await db.accountingContractFlag.findUniqueOrThrow({ where: { id: flag.id } });
+    assert.equal(resolved.status, 'RESOLVED');
+    assert.equal(object(resolved.evidence).resolutionMode, 'RECONCILED_BY_EVIDENCE_RECHECK');
+    assert.deepEqual(await db.accountingFinancialRecord.findUniqueOrThrow({
+      where: { id: invoiceId }, include: { invoiceItems: true },
+    }), draft);
+  }
   await action({ kind: 'APPROVE_FINANCIAL_INVOICE', invoiceId,
     systemInvoiceNumber: `QA-SLAB-${randomUUID()}`, systemInvoiceDate: new Date().toISOString().slice(0, 10),
     sepidarAmount: String(payable * 10), idempotencyKey: `${runId}:approve`, correlationId: `${runId}:approve` });
@@ -281,6 +363,12 @@ async function run() {
     assert.equal(version.netAmount.toString(), '358203750');
     assert.equal(object(version.sourceEvidence).financialApproval.payable.serviceAmount, '1500000.000000000000');
     assert.equal(object(version.sourceEvidence).financialApproval.payable.amount, '359703750.000000000000');
+  }
+  if (staleZeroDiscountBase) {
+    const discount = object(version.sourceEvidence).discount;
+    assert.equal(discount.rawBaseSubtotal, '351000000.000000000000');
+    assert.equal(discount.baseSubtotal, '350460000.000000000000');
+    assert.equal(version.discountAmount.toString(), '0');
   }
   const normalization = object(version.sourceEvidence).quantityPrecisionEvidence[0];
   assert.equal(normalization.rawSnapshotAreaSquareMeters, '15.4875');

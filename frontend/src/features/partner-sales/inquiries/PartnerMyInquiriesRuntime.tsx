@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { PartnerCreationContextSchema, type PartnerInquiryViewV2 } from '@sabalanerp/partner-sales-contracts';
-import { ErpButton, ErpEmptyState, ErpInlineState, ErpLoading, ErpWorkspacePage } from '@/components/erp';
+import { ErpButton, ErpEmptyState, ErpInlineState, ErpLoading, ErpPage } from '@/components/erp';
 import { FaClipboardList, FaPlus } from 'react-icons/fa';
 import api from '@/lib/api';
 import { createPartnerInquiryHttpPorts } from './partnerInquiryHttpPorts';
@@ -32,8 +32,8 @@ export function PartnerMyInquiriesRuntime() {
     finally { setPending(false); }
   }, [selectedId]);
   useEffect(() => { void load(); }, [load]);
-  return <ErpWorkspacePage title="استعلام‌های من" context="قیمت‌های دریافتی از سبلان برای محصولات انتخاب‌شده"
-    primaryAction={{ label: 'استعلام جدید', icon: FaPlus, onClick: () => router.push('/dashboard/sales/partner-inquiries?newInquiry=1') }}>
+  return <ErpPage appearance="glass" title="استعلام‌های من" backHref="/dashboard/sales"
+    actions={[{ label: 'استعلام جدید', icon: FaPlus, href: '/dashboard/sales/partner-inquiries?newInquiry=1', tone: 'primary', variant: 'glass' }]}>
     {pending && !rows.length ? <ErpLoading /> : error ? <ErpInlineState kind="error" title={error} action={{ label: 'تلاش مجدد', onClick: () => void load() }} />
       : !rows.length ? <ErpEmptyState icon={FaClipboardList} title="هنوز استعلامی ثبت نشده است" action={{ label: 'ایجاد استعلام', onClick: () => router.push('/dashboard/sales/partner-inquiries?newInquiry=1') }} />
         : <div className="space-y-8">{rows.map(inquiry => { const recoveryId = inquiry.rows[0]?.configurationRef.recoveryId;
@@ -42,5 +42,5 @@ export function PartnerMyInquiriesRuntime() {
           onRefresh={() => void load()} onReinquire={() => router.push(saleHref)}
           onOpenInquiry={inquiryId => router.push(`/dashboard/sales/partner-inquiries?inquiryId=${encodeURIComponent(inquiryId)}`)} />; })}</div>}
     {error && rows.length > 0 && <ErpInlineState kind="error" title={error} />}
-  </ErpWorkspacePage>;
+  </ErpPage>;
 }

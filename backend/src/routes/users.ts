@@ -9,7 +9,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
 import { FEATURE_PERMISSIONS, FEATURE_WORKSPACE_MAP, FEATURES } from '../middleware/feature';
-import { newOpaqueToken, revokeSessions, serializeSession } from '../services/identitySessionService';
+import { newOpaqueToken, revokeSessions, revokeUsersSessions, serializeSession } from '../services/identitySessionService';
 import { selectionVersionHash } from '../services/personnelBulkPolicy';
 import { resolveExistingPersonnelLink } from '../services/hrPersonnelBoundary';
 import { assertUserCanBeDeleted, collectUserDeletionBlockers, UserDeletionPolicyError } from '../services/userDeletionPolicy';
@@ -499,7 +499,7 @@ router.post('/bulk/execute', protect, authorize('ADMIN', 'MANAGER'), [body('prev
       if (stored.operation === 'ACTIVATE') await tx.user.updateMany({ where: { id: { in: eligibleIds } }, data: { isActive: true } });
       if (stored.operation === 'DEACTIVATE') {
         await tx.user.updateMany({ where: { id: { in: eligibleIds } }, data: { isActive: false } });
-        for (const id of eligibleIds) await revokeSessions(tx, { userId: id, actorId: req.user!.id, reason: 'USER_BULK_DEACTIVATION' });
+        await revokeUsersSessions(tx, { userIds: eligibleIds, actorId: req.user!.id, reason: 'USER_BULK_DEACTIVATION' });
       }
       if (stored.operation === 'ASSIGN_ROLE') {
         if (!['USER', 'MODERATOR', 'ADMIN', 'SALES', 'MANAGER'].includes(requested.role)) throw new Error('Invalid role');

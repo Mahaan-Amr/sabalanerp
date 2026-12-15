@@ -429,7 +429,7 @@ export const presentFinancialEvidenceReviewCase = (
         ? 'این مورد با حدس قابل حل نیست. سامانه بازیابی و بازآزمایی نسخه‌دار را خودکار انجام می‌دهد و فقط مورد واقعاً غیرقابل‌بازیابی را به پشتیبانی فنی می‌فرستد.'
         : 'این مورد یک خرابی فنی است و نباید به‌عنوان تصمیم تجاری بسته شود. سامانه آن را خودکار برای پشتیبانی فنی ثبت و پیگیری می‌کند.',
     primaryAction,
-    canRetryReconciliation: false,
+    canRetryReconciliation: status === 'OPEN' && Boolean(flag.sourceFinancialRecordId),
     checklist,
     audit: {
       createdBy: createdActorId ? actorLabel(createdActorId) : 'ثبت سیستمی',

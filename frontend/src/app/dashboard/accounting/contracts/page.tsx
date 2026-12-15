@@ -357,7 +357,7 @@ export default function AccountingContractsPage() {
     {
       id: 'contract',
       header: 'قرارداد',
-      priority: 'primary',
+      priority: 'primary', mobilePlacement: 'header',
       cell: (contract) => (
         <div className="min-w-0">
           <p className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{contract.contractNumber}</p>
@@ -370,6 +370,7 @@ export default function AccountingContractsPage() {
     },
     {
       id: 'status',
+      mobilePlacement: 'header',
       header: 'وضعیت قرارداد',
       mobileLabel: 'وضعیت قرارداد',
       priority: 'secondary',
@@ -508,7 +509,7 @@ export default function AccountingContractsPage() {
   ];
 
   return (
-    <ErpListPage
+    <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu"
       eyebrow="حسابداری"
       title="قراردادهای قابل بررسی"
       description="قراردادهای همکار از یادداشت نمایش داده می‌شوند؛ اقدامات مالی آن‌ها پس از قطعی‌شدن فعال است."

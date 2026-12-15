@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
+  localBackendReadinessUrl,
   parseComposeStatus,
   validateRequiredServices
 } from '../../scripts/design-system-e2e-preflight.mjs';
@@ -45,6 +46,13 @@ test('Compose preflight accepts healthy required services and rejects missing or
     () => validateRequiredServices(unhealthy),
     /sabalanerp-local.*backend.*unhealthy/s
   );
+});
+
+test('backend readiness follows the Compose loopback binding on hosts where port 5000 is occupied', () => {
+  const binding = { URL: '127.0.0.1', TargetPort: 5000, PublishedPort: 5001, Protocol: 'tcp' };
+  const services = (publisher) => [{ Service: 'backend', Publishers: [publisher] }];
+  assert.equal(localBackendReadinessUrl(services(binding)), 'http://127.0.0.1:5001/api/ready');
+  assert.throws(() => localBackendReadinessUrl(services({ ...binding, URL: '0.0.0.0' })), /loopback/);
 });
 
 test('shared browser helpers cover the required acceptance dimensions', () => {

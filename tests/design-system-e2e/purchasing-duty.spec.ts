@@ -33,6 +33,14 @@ test('assigned supplier inquiry appears in purchasing duties and opens the reque
   await page.context().addCookies([{ name: SESSION_COOKIE, value: buyerToken, domain: 'localhost', path: '/', httpOnly: true, secure: false, sameSite: 'Lax' }]);
   await page.goto('/dashboard/purchasing/duties');
   await expect(page.getByText(`استعلام ${stone}`, { exact: true })).toBeVisible();
+  const assigned = await page.request.get('/api/duties/workspaces/purchasing/duties?view=assigned');
+  expect(assigned.ok()).toBe(true);
+  const duty = (await assigned.json()).data.find((item: {destinationHref?:string}) =>
+    item.destinationHref?.includes(inquiry.id));
+  expect(duty).toBeTruthy();
+  await page.goto(`/dashboard/purchasing/duties/${duty.id}`);
+  await expect(page.getByRole('heading', {name:'اطلاعات لازم',exact:true})).toBeVisible();
+  await page.goto('/dashboard/purchasing/duties');
   const destination = page.locator(`a[href="/dashboard/purchasing/inquiries?document=${inquiry.id}"]`);
   await expect(destination).toBeVisible();
   await destination.click();

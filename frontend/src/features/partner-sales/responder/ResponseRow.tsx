@@ -50,11 +50,13 @@ export function ResponseRow({ row, number, canRespond, status, draft, pending, e
         <ErpRialInput dir="ltr" value={draft.amount} maxDigits={18} disabled={pending}
           onValueChange={amount => onChange({ ...draft, amount })} />
       </ErpField>}
-      {draft.outcome === 'APPROVED' && <div className="flex flex-wrap items-center gap-4">
-        <span className="text-sm font-semibold">حکمی سبلان</span>
-        <CompactSwitch label="حکمی سبلان" checked={draft.mandatoryEnabled ?? false} disabled={pending}
-          onChange={mandatoryEnabled => onChange({ ...draft, mandatoryEnabled, mandatoryPercentage: draft.mandatoryPercentage ?? WHOLESALE_MANDATORY_DEFAULT_PERCENTAGE })} />
-        {draft.mandatoryEnabled && <ErpField label="درصد حکمی سبلان" required>
+      {draft.outcome === 'APPROVED' && <div className="flex items-end gap-3">
+        <div className="flex min-h-[var(--sds-control-height)] shrink-0 items-center gap-2">
+          <span className="whitespace-nowrap text-sm font-semibold">حکمی سبلان</span>
+          <CompactSwitch label="حکمی سبلان" checked={draft.mandatoryEnabled ?? false} disabled={pending}
+            onChange={mandatoryEnabled => onChange({ ...draft, mandatoryEnabled, mandatoryPercentage: draft.mandatoryPercentage ?? WHOLESALE_MANDATORY_DEFAULT_PERCENTAGE })} />
+        </div>
+        {draft.mandatoryEnabled && <ErpField className="min-w-0 flex-1" label="درصد حکمی سبلان" required>
           <ErpInput dir="ltr" inputMode="decimal" value={draft.mandatoryPercentage ?? WHOLESALE_MANDATORY_DEFAULT_PERCENTAGE} maxLength={80} disabled={pending}
             onChange={event => onChange({ ...draft, mandatoryPercentage: event.target.value })} />
         </ErpField>}

@@ -145,7 +145,7 @@ export default function PartnerInternalAccountingContractPage() {
       pending={pending} error={action ? undefined : error} onRefresh={() => void load()} onPdf={print => void pdf(print)}
       onFlag={() => openAction('flag')} onCorrection={() => openAction('correction')}
       onResolve={flag => { setFlagTarget(flag); setResolutionReason(''); }} />
-    <ErpSheet open={receivableOpen} onClose={() => { if (!pending) setReceivableOpen(false); }}
+    <ErpSheet appearance="form" open={receivableOpen} onClose={() => { if (!pending) setReceivableOpen(false); }}
       title="ایجاد دریافتنی" presentation="modal" pending={pending}
       footer={<ErpButton label="تأیید و ایجاد دریافتنی" disabled={pending} onClick={() => void createReceivable()} />}>
       <ErpSummaryGrid items={[
@@ -162,7 +162,7 @@ export default function PartnerInternalAccountingContractPage() {
         { id: 'title', label: 'عنوان', type: 'text', required: true },
         { id: 'reason', label: 'توضیح و دلیل', type: 'textarea', required: true }]}
       busy={pending} error={error} onClose={() => { if (!pending) setAction(undefined); }} onSubmit={submitAction} />
-    <ErpSheet open={Boolean(flagTarget)} onClose={() => { if (!pending) setFlagTarget(undefined); }}
+    <ErpSheet appearance="form" open={Boolean(flagTarget)} onClose={() => { if (!pending) setFlagTarget(undefined); }}
       title="رفع پرچم حسابداری" presentation="modal" pending={pending}
       footer={<ErpButton label="ثبت رفع پرچم" disabled={pending || resolutionReason.trim().length < 3}
         onClick={() => void resolveFlag()} />}>

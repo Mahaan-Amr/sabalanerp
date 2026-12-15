@@ -132,6 +132,7 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
   const [auditHealth, setAuditHealth] = useState<{ valid: boolean; checkedEntries: number; failedSequence: string | null }>();
   const [evidenceDetail, setEvidenceDetail] = useState<any>();
   const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const evidenceReturnFocus = useRef<HTMLElement | null>(null);
 
   const loadContext = useCallback(async (background = false) => {
     const request = ++contextRead.current;
@@ -261,6 +262,7 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
 
   const openEvidence = async (voucherId: string) => {
     const generation = contextRead.current;
+    evidenceReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setEvidenceLoading(true); setMessage(undefined);
     try {
       const response = await accountingAPI.getLedgerVoucherEvidence(voucherId, 'بازبینی شواهد قطعی سند در دفتر روزنامه');
@@ -273,13 +275,13 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
   if (loading) return <ErpLoading />;
 
   if (ledgerAccessDenied) return (
-    <ErpPage eyebrow="حسابداری" title="دفترکل و کدینگ" backHref="/dashboard/accounting">
+    <ErpPage appearance="glass" eyebrow="حسابداری" title="دفترکل و کدینگ" backHref="/dashboard/accounting">
       <ErpInlineState kind="permission" title={deniedRead?.error || "دسترسی به گزارش دفترکل نیاز به بررسی دارد."} action={{ label: "تلاش دوباره", onClick: () => loadContext() }} />
     </ErpPage>
   );
 
   if (!context?.configured) return (
-    <ErpPage eyebrow="حسابداری" title="راه‌اندازی دفترکل" description="واحد گزارشگر، دفتر اصلی و نسخه نخست کدینگ را ثبت کنید." backHref="/dashboard/accounting">
+    <ErpPage appearance="glass" eyebrow="حسابداری" title="راه‌اندازی دفترکل" description="واحد گزارشگر، دفتر اصلی و نسخه نخست کدینگ را ثبت کنید." backHref="/dashboard/accounting">
       {message && <ErpInlineState kind={message.kind} title={message.title} />}
       {!canManage ? <ErpEmptyState title="راه‌اندازی دفترکل فقط برای مدیر حسابداری مجاز است." description="برای ادامه با مدیر حسابداری یا مدیر سامانه تماس بگیرید." /> : <>
       <ErpSection title="واحد گزارشگر و دفتر اصلی">
@@ -299,7 +301,7 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
   );
 
   return (
-    <ErpPage eyebrow="حسابداری" title="دفترکل و کدینگ" description={`${context.namePersian} · ارز قانونی: ریال`} backHref="/dashboard/accounting" actions={[{ label: 'به‌روزرسانی', onClick: tab === 'journal' || tab === 'balance' ? refreshReports : () => loadContext(true), tone: 'neutral' }]}>
+    <ErpPage appearance="glass" eyebrow="حسابداری" title="دفترکل و کدینگ" description={`${context.namePersian} · ارز قانونی: ریال`} backHref="/dashboard/accounting" actions={[{ label: 'به‌روزرسانی', onClick: tab === 'journal' || tab === 'balance' ? refreshReports : () => loadContext(true), tone: 'neutral' }]}>
       {message && <ErpInlineState kind={message.kind} title={message.title} />}
       {year?.code === '1404' && <ErpInlineState kind="stale" title="گزارش این سال تنها اسناد موجود در پشتیبان سپیدار را پوشش می‌دهد؛ ریزگردش ۱۴۰۴ پیش از ۲۰۲۵/۱۲/۲۲ موجود نیست." />}
       {year?.code === '1405' && <ErpInlineState kind="stale" title="بهای خروج و موجودی منفی انبار ۱۴۰۵ هنوز تطبیق نشده است؛ گردش دفترکل به‌تنهایی وضعیت انبار را تأیید نمی‌کند." />}
@@ -311,7 +313,7 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
           <ErpCard className="p-3"><span className="text-xs text-[var(--sds-text-muted)]">کدینگ فعال</span><strong className="mt-2 block">نسخه {Number(scheme?.version || 0).toLocaleString('fa-IR')}</strong></ErpCard>
         </div>
       </ErpSection>
-      <ErpSegmentedControl value={tab} onChange={setTab} options={[
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={setTab} options={[
         { value: 'journal', label: 'دفتر روزنامه' }, { value: 'balance', label: 'تراز آزمایشی' },
         ...(canWrite ? [{ value: 'identities' as const, label: 'طرف‌ها و حساب‌های مالی' }] : []),
         ...(canManage ? [{ value: 'chart' as const, label: 'کدینگ حساب‌ها' }, { value: 'settings' as const, label: 'تنظیمات دفتر' }] : []),
@@ -375,16 +377,16 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
                 setMessage({ kind: 'success', title: 'پیش‌نویس متوازن ثبت شد.' });
               } catch (error: any) { setMessage({ kind: 'error', title: error.response?.data?.error || 'ثبت پیش‌نویس ناموفق بود.' }); }
               finally { setSaving(false); }
-            }} />{canPostCreated && <ErpButton label="قطعی‌سازی سند" disabled={saving} tone="success" onClick={() => { setPostError(''); setPostTarget(createdVoucher); }} />}</div>
+            }} />{canPostCreated && <ErpButton label="قطعی‌سازی سند" opensDialog disabled={saving} tone="success" onClick={() => { setPostError(''); setPostTarget(createdVoucher); }} />}</div>
           </>}
         </ErpSection>}
         <ErpSection title="پیش‌نمایش پیش‌نویس‌ها" description="این ارقام رسمی نیستند و در مانده‌ها و دفاتر قانونی محاسبه نمی‌شوند.">
           <LedgerReportStatus read={draftRead} />
-          {drafts.length === 0 ? (draftRead.loading || draftRead.error ? null : <ErpEmptyState title="پیش‌نویس تعیین‌تکلیف‌نشده‌ای وجود ندارد." />) : <div className="grid gap-2 md:grid-cols-2">{drafts.map((item) => <ErpCard key={item.id} className="p-3"><div className="flex flex-wrap items-center justify-between gap-3"><div><strong>{item.description}</strong><span className="mt-1 block text-sm text-[var(--sds-text-muted)]">{dateFa(item.documentDate)} · {digits(item.debitTotalRials)} ریال</span></div>{item.postingBlockedReason ? <ErpBadge tone="warning">در انتظار انتقال مرجعیت</ErpBadge> : canWrite && <ErpButton label="قطعی‌سازی" disabled={saving || !freshDrafts} tone="success" variant="outline" onClick={() => { setPostError(''); setPostTarget(item); }} />}</div>{item.postingBlockedReason && <p className="mt-2 text-sm text-[var(--sds-text-muted)]">{item.postingBlockedReason}</p>}</ErpCard>)}</div>}
+          {drafts.length === 0 ? (draftRead.loading || draftRead.error ? null : <ErpEmptyState title="پیش‌نویس تعیین‌تکلیف‌نشده‌ای وجود ندارد." />) : <div className="grid gap-2 md:grid-cols-2">{drafts.map((item) => <ErpCard key={item.id} className="p-3"><div className="flex flex-wrap items-center justify-between gap-3"><div><strong>{item.description}</strong><span className="mt-1 block text-sm text-[var(--sds-text-muted)]">{dateFa(item.documentDate)} · {digits(item.debitTotalRials)} ریال</span></div>{item.postingBlockedReason ? <ErpBadge tone="warning">در انتظار انتقال مرجعیت</ErpBadge> : canWrite && <ErpButton label="قطعی‌سازی" opensDialog disabled={saving || !freshDrafts} tone="success" variant="outline" onClick={() => { setPostError(''); setPostTarget(item); }} />}</div>{item.postingBlockedReason && <p className="mt-2 text-sm text-[var(--sds-text-muted)]">{item.postingBlockedReason}</p>}</ErpCard>)}</div>}
         </ErpSection>
         <ErpSection title="دفتر روزنامه قطعی">
           <LedgerReportStatus read={journalRead} />
-          {journal.length === 0 ? (journalRead.loading || journalRead.error ? null : <ErpEmptyState title="سند قطعی در این محدوده وجود ندارد." />) : <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b border-[var(--sds-border-default)]"><th className="p-3 text-right">شماره سند</th><th className="p-3 text-right">تاریخ</th><th className="p-3 text-right">شرح و آرتیکل‌ها</th><th className="p-3 text-right">وضعیت</th><th className="p-3 text-left">بدهکار</th><th className="p-3 text-left">بستانکار</th>{(canManage || canOverride) && <th className="p-3 text-right">عملیات</th>}</tr></thead><tbody>{journal.map((item) => <tr key={item.id} className="border-b border-[var(--sds-border-default)] align-top"><td className="p-3">{Number(item.statutoryNumber).toLocaleString('fa-IR')}</td><td className="p-3">{dateFa(item.documentDate)}</td><td className="p-3"><strong>{item.description}</strong><div className="mt-2 space-y-1 text-xs text-[var(--sds-text-muted)]">{item.lines?.map((line: any) => <div key={line.id}>{line.account?.code} · {line.account?.titlePersian} · بدهکار {digits(line.debitRials)} · بستانکار {digits(line.creditRials)}{line.description ? ` · ${line.description}` : ''}</div>)}</div></td><td className="p-3"><ErpBadge tone={item.status === 'POSTED' ? 'success' : 'warning'}>{statusFa[item.status]}</ErpBadge></td><td className="p-3 text-left">{digits(item.debitTotalRials)}</td><td className="p-3 text-left">{digits(item.creditTotalRials)}</td>{(canManage || canOverride) && <td className="p-3"><div className="flex flex-wrap gap-2">{canManage && <ErpButton label="مشاهده شواهد" variant="outline" disabled={evidenceLoading || !freshJournal} onClick={() => void openEvidence(item.id)} />}{canOverride && item.status === 'POSTED' && <ErpButton label="برگشت سند" tone="danger" variant="outline" disabled={!freshJournal} onClick={() => setReverseTarget(item)} />}</div></td>}</tr>)}</tbody></table></div>}
+          {journal.length === 0 ? (journalRead.loading || journalRead.error ? null : <ErpEmptyState title="سند قطعی در این محدوده وجود ندارد." />) : <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b border-[var(--sds-border-default)]"><th className="p-3 text-right">شماره سند</th><th className="p-3 text-right">تاریخ</th><th className="p-3 text-right">شرح و آرتیکل‌ها</th><th className="p-3 text-right">وضعیت</th><th className="p-3 text-left">بدهکار</th><th className="p-3 text-left">بستانکار</th>{(canManage || canOverride) && <th className="p-3 text-right">عملیات</th>}</tr></thead><tbody>{journal.map((item) => <tr key={item.id} className="border-b border-[var(--sds-border-default)] align-top"><td className="p-3">{Number(item.statutoryNumber).toLocaleString('fa-IR')}</td><td className="p-3">{dateFa(item.documentDate)}</td><td className="p-3"><strong>{item.description}</strong><div className="mt-2 space-y-1 text-xs text-[var(--sds-text-muted)]">{item.lines?.map((line: any) => <div key={line.id}>{line.account?.code} · {line.account?.titlePersian} · بدهکار {digits(line.debitRials)} · بستانکار {digits(line.creditRials)}{line.description ? ` · ${line.description}` : ''}</div>)}</div></td><td className="p-3"><ErpBadge tone={item.status === 'POSTED' ? 'success' : 'warning'}>{statusFa[item.status]}</ErpBadge></td><td className="p-3 text-left">{digits(item.debitTotalRials)}</td><td className="p-3 text-left">{digits(item.creditTotalRials)}</td>{(canManage || canOverride) && <td className="p-3"><div className="flex flex-wrap gap-2">{canManage && <ErpButton label="مشاهده شواهد" opensDialog variant="outline" disabled={evidenceLoading || !freshJournal} onClick={() => void openEvidence(item.id)} />}{canOverride && item.status === 'POSTED' && <ErpButton label="برگشت سند" opensDialog tone="danger" variant="outline" disabled={!freshJournal} onClick={() => setReverseTarget(item)} />}</div></td>}</tr>)}</tbody></table></div>}
         </ErpSection>
       </>}
 
@@ -394,7 +396,7 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
       </ErpSection>}
 
       {tab === 'identities' && canWrite && <>
-        <ErpSegmentedControl value={identityTab} onChange={setIdentityTab} options={[{ value: 'financial', label: 'حساب‌های مالی' }, { value: 'party', label: 'طرف‌های حساب' }]} />
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={identityTab} onChange={setIdentityTab} options={[{ value: 'financial', label: 'حساب‌های مالی' }, { value: 'party', label: 'طرف‌های حساب' }]} />
         {identityTab === 'party' && <ErpSection title="طرف‌های حساب" description="نقش تازه، هویت تاریخی طرف حساب را تغییر نمی‌دهد.">
           <AccountingIdentityList items={context.parties || []} kind="party" />
         </ErpSection>}
@@ -480,10 +482,10 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
         </ErpSection>}
         <ErpSection title="مدیریت دسترسی حسابداری" description="اعطا، انقضا و لغو سه سطح حسابداری فقط از مرجع واحد مدیریت دسترسی‌ها انجام می‌شود."><div className="flex justify-end"><ErpButton label="رفتن به مدیریت دسترسی‌ها" variant="outline" onClick={() => { window.location.href = '/dashboard/hr/permissions'; }} /></div></ErpSection>
       </>}
-      <ErpSheet open={canManage && Boolean(evidenceDetail)} onClose={() => setEvidenceDetail(undefined)} title="شواهد و منشأ سند" presentation="modal" footer={<div className="flex justify-end"><ErpButton label="بستن" variant="outline" onClick={() => setEvidenceDetail(undefined)} /></div>}>
+      <ErpSheet appearance="form" open={canManage && Boolean(evidenceDetail)} returnFocusElement={evidenceReturnFocus.current} onClose={() => setEvidenceDetail(undefined)} title="شواهد و منشأ سند" presentation="modal" footer={<div className="flex justify-end"><ErpButton label="بستن" variant="outline" onClick={() => setEvidenceDetail(undefined)} /></div>}>
         {canManage && evidenceDetail && <AccountingLedgerEvidence evidence={evidenceDetail} />}
       </ErpSheet>
-      <ErpSheet open={canWrite && Boolean(postTarget)} onClose={() => { if (!saving) { setPostTarget(undefined); setPostReason(''); setPostOverride(false); setOverrideReason(''); setPostError(''); } }} title="تأیید قطعی‌سازی سند" presentation="modal" pending={saving} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => { setPostTarget(undefined); setPostError(''); }} /><ErpButton label="قطعی‌سازی" tone="success" disabled={saving || !canPostTarget || postReason.trim().length < 3 || (postOverride && overrideReason.trim().length < 8)} onClick={submitPost} /></div>}>
+      <ErpSheet appearance="form" open={canWrite && Boolean(postTarget)} onClose={() => { if (!saving) { setPostTarget(undefined); setPostReason(''); setPostOverride(false); setOverrideReason(''); setPostError(''); } }} title="تأیید قطعی‌سازی سند" presentation="modal" pending={saving} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => { setPostTarget(undefined); setPostError(''); }} /><ErpButton label="قطعی‌سازی" tone="success" disabled={saving || !canPostTarget || postReason.trim().length < 3 || (postOverride && overrideReason.trim().length < 8)} onClick={submitPost} /></div>}>
         {postError && <ErpInlineState kind="error" title={postError} />}
         {postTarget?.postingBlockedReason && <ErpInlineState kind="permission" title={postTarget.postingBlockedReason} />}
         <p className="text-sm text-[var(--sds-text-secondary)]">پس از قطعی‌سازی، سند قابل ویرایش یا حذف نیست و اصلاح فقط با سند برگشت انجام می‌شود.</p>
@@ -491,7 +493,7 @@ function AccountingLedgerWorkspace({ actorId }: { actorId: string }) {
         {canOverride && <div className="mt-4"><ErpCheckbox label="ثبت استثنایی در دوره بسته موقت" checked={postOverride} onChange={(event) => setPostOverride(event.target.checked)} />{postOverride && <label className="mt-3 block"><span className="mb-2 block text-sm">دلیل استثنا و تأیید دوباره</span><ErpInput value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} /></label>}</div>}
       {commandFeedback?.scope === "ledger-7" && <ErpInlineState kind={commandFeedback.kind} title={commandFeedback.title} />}
 </ErpSheet>
-      <ErpSheet open={canOverride && Boolean(reverseTarget)} onClose={() => { if (!saving) { setReverseTarget(undefined); setReverseReason(''); setReverseDate(''); setEmergencyReverseConfirmed(false); } }} title="برگشت سند قطعی" presentation="modal" pending={saving} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => setReverseTarget(undefined)} /><ErpButton label="ایجاد سند برگشت" tone="danger" disabled={saving || !freshJournal || reverseReason.trim().length < 8 || !reverseDate || !year?.id || !periodId || (context?.isGlobalAdmin === true && !canManage && !emergencyReverseConfirmed)} onClick={() => run(async () => { const emergency = context?.isGlobalAdmin === true && !canManage; await accountingAPI.reverseLedgerVoucher(reverseTarget.id, { reason: reverseReason.trim(), idempotencyKey: crypto.randomUUID(), targetFiscalYearId: year.id, targetPeriodId: periodId, documentDate: reverseDate, ...(emergency ? { override: { confirmed: emergencyReverseConfirmed, reason: reverseReason.trim() } } : {}) }); setReverseTarget(undefined); setReverseReason(''); setReverseDate(''); setEmergencyReverseConfirmed(false); await refreshReports(); }, 'سند برگشت مستقل و قطعی در دوره انتخاب‌شده ایجاد شد.', undefined, "ledger-8")} /></div>}>
+      <ErpSheet appearance="form" open={canOverride && Boolean(reverseTarget)} onClose={() => { if (!saving) { setReverseTarget(undefined); setReverseReason(''); setReverseDate(''); setEmergencyReverseConfirmed(false); } }} title="برگشت سند قطعی" presentation="modal" pending={saving} footer={<div className="flex justify-end gap-2"><ErpButton label="انصراف" variant="ghost" disabled={saving} onClick={() => setReverseTarget(undefined)} /><ErpButton label="ایجاد سند برگشت" tone="danger" disabled={saving || !freshJournal || reverseReason.trim().length < 8 || !reverseDate || !year?.id || !periodId || (context?.isGlobalAdmin === true && !canManage && !emergencyReverseConfirmed)} onClick={() => run(async () => { const emergency = context?.isGlobalAdmin === true && !canManage; await accountingAPI.reverseLedgerVoucher(reverseTarget.id, { reason: reverseReason.trim(), idempotencyKey: crypto.randomUUID(), targetFiscalYearId: year.id, targetPeriodId: periodId, documentDate: reverseDate, ...(emergency ? { override: { confirmed: emergencyReverseConfirmed, reason: reverseReason.trim() } } : {}) }); setReverseTarget(undefined); setReverseReason(''); setReverseDate(''); setEmergencyReverseConfirmed(false); await refreshReports(); }, 'سند برگشت مستقل و قطعی در دوره انتخاب‌شده ایجاد شد.', undefined, "ledger-8")} /></div>}>
         <p className="text-sm text-[var(--sds-text-secondary)]">سند اصلی دست‌نخورده می‌ماند و سند معکوس در سال و دوره انتخاب‌شده بالای صفحه ثبت می‌شود؛ بنابراین اصلاح دوره بسته قطعی نیز وارد یک دوره باز می‌شود.</p>
         <label className="mt-4 block"><span className="mb-2 block text-sm">دلیل برگشت</span><ErpInput value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} /></label>
         <label className="mt-4 block"><span className="mb-2 block text-sm">تاریخ سند برگشت</span><ErpPersianDateField valueFormat="iso-date" value={reverseDate} onChange={(value) => setReverseDate(value)} /></label>

@@ -80,8 +80,9 @@ async function run() {
     assert(reviewer, 'An active local accounting reviewer is required');
     const reviewablePartner = await listAccountingContracts({ view: 'reviewable', sourceKind: 'PARTNER_INTERNAL_RECORD', pageSize: 100 },
       { userId: reviewer.id });
-    assert(reviewablePartner.items.every(row => row.partnerContext?.caseState === 'COMMITTED'),
-      'Financial review excludes numbered Partner cases that were never committed');
+    assert(reviewablePartner.items.every(row => row.partnerContext?.caseState === 'COMMITTED' ||
+      (row.preparationOnly && !row.accounting.eligibleForFinancialRecords)),
+      'Uncommitted Partner cases may be opened for paper acceptance but are ineligible for financial registration');
     const exactPartner = await listAccountingContracts({ view: 'reviewable', sourceKind: 'PARTNER_INTERNAL_RECORD',
       pageSize: 100, dateFrom: 'unfiltered' }, { userId: reviewer.id });
     assert.deepEqual(reviewablePartner, exactPartner,

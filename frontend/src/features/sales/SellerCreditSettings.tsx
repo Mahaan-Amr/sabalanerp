@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { ErpButton, ErpField, ErpInlineState, ErpLoading, ErpRialInput, ErpSection } from '@/components/erp';
+import { ErpField, ErpInlineState, ErpListContent, ErpRialInput, ErpSection, type ErpColumn } from '@/components/erp';
 import { dispatchCreditApi, type SellerCreditBalance } from './dispatchCreditApi';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 type Row = SellerCreditBalance & { id: string; firstName: string; lastName: string; username: string };
@@ -24,22 +24,33 @@ export default function SellerCreditSettings() {
     } catch (failure) { setError(userFacingError(failure, 'سقف اعتبار ذخیره نشد.')); }
     finally { setPending(null); }
   };
+  const columns: ErpColumn<Row>[] = [
+    { id: 'seller', header: 'فروشنده', priority: 'primary', cell: row => <div>
+      <p className="font-semibold sds-text-primary">{row.firstName} {row.lastName}</p>
+      <bdi className="text-xs sds-text-secondary">{row.username}</bdi>
+    </div> },
+    { id: 'used', header: 'مصرف‌شده (ریال)', cell: row => <bdi>{money(row.usedRials)}</bdi> },
+    { id: 'available', header: 'قابل‌مصرف (ریال)', cell: row => <>
+      <bdi>{money(row.availableRials)}</bdi>
+      {BigInt(row.balanceRials) < BigInt(0) && <span className="block sds-text-danger">کسری <bdi>{money(String(-BigInt(row.balanceRials)))}</bdi></span>}
+    </> },
+    { id: 'limit', header: 'سقف اعتبار (ریال)', priority: 'primary', cell: row =>
+      <ErpField label={`سقف اعتبار ${row.firstName} ${row.lastName}`}>
+        <ErpRialInput value={limits[row.id] ?? ''} disabled={Boolean(pending)}
+          onValueChange={value => { setLimits(previous => ({ ...previous, [row.id]: value })); setSaved(null); }} />
+      </ErpField> },
+  ];
+
   return <ErpSection title="اعتبار فروشندگان">
     {error && <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: () => void load() }} />}
-    {!rows && !error && <ErpLoading />}
-    {rows && <div className="overflow-x-auto"><table className="w-full text-right text-sm">
-      <caption className="sr-only">سقف و مانده اعتبار فروشندگان به ریال</caption>
-      <thead><tr>{['فروشنده / حساب', 'سقف اعتبار (ریال)', 'مصرف‌شده', 'قابل‌مصرف', 'ثبت'].map(label => <th key={label} scope="col" className="p-3 sds-text-secondary">{label}</th>)}</tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id} className="border-t border-[var(--sds-border-default)]">
-        <td className="p-3"><span className="block">{row.firstName} {row.lastName}</span><span className="sds-text-muted">{row.username}</span></td>
-        <td className="p-3"><ErpField label={`سقف اعتبار ${row.firstName} ${row.lastName}`}><ErpRialInput value={limits[row.id] ?? ''} disabled={!!pending}
-          onValueChange={value => { setLimits(previous => ({ ...previous, [row.id]: value })); setSaved(null); }} /></ErpField></td>
-        <td className="p-3">{money(row.usedRials)}</td><td className="p-3">{money(row.availableRials)}
-          {BigInt(row.balanceRials) < BigInt(0) && <span className="block sds-text-danger">کسری: {money(String(-BigInt(row.balanceRials)))}</span>}</td>
-        <td className="p-3"><ErpButton label={saved === row.id ? 'ذخیره شد' : 'ذخیره اعتبار'} disabled={!!pending || !/^\d+$/.test(limits[row.id] ?? '')}
-          onClick={() => void save(row)} /></td>
-      </tr>)}</tbody>
-    </table></div>}
-    {rows?.length === 0 && <ErpInlineState kind="empty" title="فروشنده دارای دسترسی فعال یافت نشد." />}
+    <ErpListContent density="compact" rows={rows ?? []} rowKey={row => row.id} columns={columns}
+      isLoading={!rows && !error}
+      emptyState={!error && <ErpInlineState kind="empty" title="فروشنده دارای دسترسی فعال یافت نشد." />}
+      rowActionMode="menu"
+      rowActions={row => [{
+        label: saved === row.id ? 'ذخیره شد' : 'ذخیره اعتبار',
+        disabled: Boolean(pending) || !/^\d+$/.test(limits[row.id] ?? ''),
+        onClick: () => void save(row),
+      }]} />
   </ErpSection>;
 }

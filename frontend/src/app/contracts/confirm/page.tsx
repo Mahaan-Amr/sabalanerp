@@ -1,6 +1,8 @@
 'use client';
+import { ErpPublicPage } from '@/components/erp/ErpPublicPage';
 import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpInput } from '@/components/erp';
 import { useState } from 'react';
+import { normalizeDigits } from '@/lib/numberFormat';
 import { publicContractsAPI } from '@/lib/api';
 import ConfirmationContractView, { ConfirmationData } from './ConfirmationContractView';
 
@@ -63,9 +65,16 @@ export default function ManualContractConfirmationPage() {
         setError(response.data.error || 'کد تایید صحیح نیست');
         return;
       }
-      setSuccess('قرارداد با موفقیت تایید شد');
-      await lookupContract({ preserveMessages: true });
-      setSuccess('قرارداد با موفقیت تایید شد');
+      const receipt = response.data.data;
+      if (data && receipt?.verifiedAt && ('readOnly' in data ? receipt.status === 'APPROVED' : receipt.contractId === data.contract.id)) {
+        setData('readOnly' in data
+          ? { ...data, verifiedAt: receipt.verifiedAt, decision: 'APPROVED', contract: { ...data.contract, confirmation: 'VERIFIED' } }
+          : { ...data, verifiedAt: receipt.verifiedAt, status: 'VERIFIED', contractStatus: receipt.status });
+        setCode('');
+      } else {
+        await lookupContract({ preserveMessages: true });
+      }
+      setSuccess(response.data.message || 'قرارداد با موفقیت تایید شد');
     } catch (err: any) {
       setError(err.response?.data?.error || 'خطا در تایید قرارداد');
     } finally {
@@ -88,7 +97,6 @@ export default function ManualContractConfirmationPage() {
       }
       setSuccess('کد تایید دوباره ارسال شد');
       await lookupContract({ preserveMessages: true });
-      setSuccess('کد تایید دوباره ارسال شد');
     } catch (err: any) {
       setError(err.response?.data?.error || 'خطا در ارسال مجدد');
     } finally {
@@ -113,23 +121,28 @@ export default function ManualContractConfirmationPage() {
   }
 
   return (
-    <main className="sds-workspace flex min-h-screen items-center justify-center px-4 py-10 text-primary">
+    <ErpPublicPage title="تایید قرارداد سبلان ERP" compact>
       <ErpCard className="w-full max-w-xl p-6">
-        <h1 className="mb-2 text-2xl font-bold">تایید قرارداد سبلان ERP</h1>
+        <h2 className="mb-2 text-lg font-bold">جست‌وجوی قرارداد</h2>
         <p className="mb-6 text-sm text-secondary">
           برای مشاهده قرارداد، شماره قرارداد و شماره تماس دریافت‌کننده پیامک را وارد کنید.
         </p>
 
-        <div className="space-y-4">
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!loading) void lookupContract(); }}>
           <ErpField label="شماره قرارداد">
             <ErpInput
+              disabled={loading}
+              dir="ltr"
               value={contractNumber}
-              onChange={(event) => setContractNumber(event.target.value)}
+              onChange={(event) => setContractNumber(normalizeDigits(event.target.value))}
               placeholder="مثلا SAL-000001"
             />
           </ErpField>
           <ErpField label="شماره تماس">
             <ErpInput
+              disabled={loading}
+              dir="ltr"
+              autoComplete="tel"
               value={phoneNumber}
               onChange={(event) => setPhoneNumber(event.target.value)}
               inputMode="tel"
@@ -139,14 +152,14 @@ export default function ManualContractConfirmationPage() {
           <ErpButton
             label={loading ? 'در حال بررسی...' : 'مشاهده قرارداد'}
             disabled={loading}
-            onClick={() => lookupContract()}
+            type="submit"
             variant="solid"
             className="w-full"
           />
           {error && <ErpInlineState kind="error" title={error} />}
           {success && <ErpInlineState kind="success" title={success} />}
-        </div>
+        </form>
       </ErpCard>
-    </main>
+    </ErpPublicPage>
   );
 }

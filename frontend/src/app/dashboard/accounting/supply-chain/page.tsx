@@ -100,7 +100,7 @@ export default function SupplyChainAccountingPage() {
   };
 
   return (
-    <ErpPage
+    <ErpPage appearance="glass"
       eyebrow="حسابداری"
       title="خرید، موجودی و بهای تمام‌شده"
       description="بدهی تأمین‌کنندگان، موجودی فیزیکی و جریان بهای واقعی از اسناد قطعی دفترکل بازسازی می‌شوند."

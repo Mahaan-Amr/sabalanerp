@@ -68,6 +68,42 @@ async function setup(page: Page) {
   return state;
 }
 
+test('mobile notification sheet follows changes to the device motion preference', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await setup(page);
+  const bell = page.getByRole('button', { name: /^اعلان‌ها،/ });
+  const sheet = page.getByRole('dialog', { name: 'اعلان‌ها', exact: true });
+
+  const openAndMeasure = async () => {
+    const motion = await bell.evaluate(trigger => new Promise<{ panel: boolean; backdrop: boolean }>(resolve => {
+      const observed = { panel: false, backdrop: false };
+      trigger.click();
+      const end = performance.now() + 400;
+      function sample() {
+        const root = document.querySelector('[data-erp-sheet-root]');
+        const panel = root?.querySelector('[role="dialog"]');
+        const backdrop = root?.firstElementChild;
+        if (panel) observed.panel ||= Number(getComputedStyle(panel).opacity) < 1;
+        if (backdrop) observed.backdrop ||= Number(getComputedStyle(backdrop).opacity) < 1;
+        if (performance.now() < end) requestAnimationFrame(sample);
+        else resolve(observed);
+      }
+      requestAnimationFrame(sample);
+    }));
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole('button', { name: 'بستن', exact: true }).click();
+    await expect(sheet).toBeHidden();
+    return motion;
+  };
+
+  expect(await openAndMeasure()).toEqual({ panel: true, backdrop: true });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await openAndMeasure()).toEqual({ panel: false, backdrop: false });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  expect(await openAndMeasure()).toEqual({ panel: true, backdrop: true });
+});
+
 test('the closed notification header refreshes only its badge and loads both lists when opened', async ({ page }) => {
   const state = await setup(page);
   const bell = page.getByRole('button', { name: /^اعلان‌ها،/ });
@@ -82,6 +118,8 @@ test('the closed notification header refreshes only its badge and loads both lis
   await bell.click();
   const sheet = page.getByRole('dialog', { name: 'اعلان‌ها', exact: true });
   await expect(sheet.getByText('اعلان خصوصی 1', { exact: true })).toBeVisible();
+  await expect(sheet.getByRole('region', { name: 'خوانده‌نشده' }).getByRole('list')).toBeVisible();
+  await expect(sheet.locator('.sds-overlay-list button').first()).not.toHaveCSS('border-radius', '9999px');
   expect(state.previewReads.sort()).toEqual(['READ', 'UNREAD']);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
@@ -204,8 +242,12 @@ for (const operation of ['read-all', 'read-one'] as const) test(`changed account
   await page.getByRole('button', { name: /^اعلان‌ها/ }).click();
   const dialog = page.getByRole('dialog', { name: 'اعلان‌ها', exact: true });
   await expect(dialog.getByText('اعلان خصوصی 1', { exact: true })).toBeVisible();
-  const desktopSheet = await dialog.boundingBox();
-  expect(Math.abs(desktopSheet!.height - page.viewportSize()!.height)).toBeLessThanOrEqual(2);
+  const viewport = page.viewportSize()!;
+  expect((await dialog.boundingBox())!.height).toBeLessThan(viewport.height);
+  await expect.poll(async () => {
+    const box = (await dialog.boundingBox())!;
+    return Math.abs(box.y + box.height / 2 - viewport.height / 2);
+  }).toBeLessThanOrEqual(2);
   const action = operation === 'read-all'
     ? dialog.getByRole('button', { name: 'خواندن همه', exact: true })
     : dialog.getByRole('button').filter({ hasText: 'اعلان خصوصی 1' });

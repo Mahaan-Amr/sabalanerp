@@ -172,7 +172,8 @@ export const createDispatchDocuments = (dependencies: Dependencies) => {
     const fingerprint = intentFingerprint({ command, candidateId, action: input.action, reason: input.reason?.trim() || null });
     const correlationId = input.correlationId?.trim() || id();
     const prior = await dependencies.repository.findCommandResult({ scope: 'CANDIDATE', scopeId: candidateId, idempotencyKey,
-      command, intentFingerprint: fingerprint, actorId, correlationId });
+      command, intentFingerprint: fingerprint, actorId, correlationId,
+      sellerDelegation: (input.authority as { sellerDelegation?: boolean } | undefined)?.sellerDelegation === true });
     if (prior) return prior as CandidateDecisionResult;
     if (input.action !== 'ACCEPT') {
       if (!['REJECT', 'RETURN'].includes(input.action)) throw new DispatchDocumentValidationError('Unsupported candidate action.');
@@ -185,6 +186,7 @@ export const createDispatchDocuments = (dependencies: Dependencies) => {
       source = await dependencies.sourceReader.readPrimaryBundle({ candidateId, waybill: root });
     } catch (error) {
       if (!(error instanceof DispatchDocumentEvidenceConflictError)) throw error;
+      if ((input.authority as { sellerDelegation?: boolean } | undefined)?.sellerDelegation) throw error;
       return dependencies.repository.recordEvidenceConflict({ candidateId, reason: error.message, idempotencyKey,
         actorId, correlationId, intentFingerprint: fingerprint });
     }

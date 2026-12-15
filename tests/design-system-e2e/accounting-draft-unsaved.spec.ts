@@ -3,7 +3,10 @@ import { loginAsAdmin } from './support/design-system';
 
 for (const legacy of [false, true]) {
   test(`unsaved invoice changes can be kept or discarded (${legacy ? 'without Navigation API' : 'with Navigation API'})`, async ({ page }) => {
-    if (legacy) await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined }));
+    if (legacy) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined }));
+    }
     await loginAsAdmin(page);
     const id = 'draft-guard-qa';
     const record = { id: 'invoice-qa', kind: 'INVOICE_CANDIDATE', status: 'DRAFT', amount: 100, currency: 'IRR', createdAt: '2026-08-20T08:00:00Z', draftDetails: { systemInvoiceNumber: 'saved' } };
@@ -25,7 +28,23 @@ for (const legacy of [false, true]) {
     });
     await expect.poll(() => page.evaluate(() => history.state.draftTestEntry)).toBe('middle');
     const invoice = page.getByRole('textbox', { name: 'شماره فاکتور سیستمی' });
+    if (legacy) {
+      const fields = page.locator('[data-invoice-draft-editor]').getByRole('textbox');
+      await expect(fields).toHaveCount(2);
+      const number = await fields.first().boundingBox();
+      const amount = await fields.last().boundingBox();
+      expect(number).not.toBeNull();
+      expect(amount).not.toBeNull();
+      expect(amount!.y).toBeGreaterThan(number!.y + number!.height);
+      expect(amount!.x + amount!.width).toBeLessThanOrEqual(390);
+    }
     await invoice.fill('changed');
+    await page.getByRole('button', { name: /تاریخ فاکتور سیستمی/ }).click();
+    const calendar = page.getByRole('dialog', { name: 'انتخاب تاریخ شمسی' });
+    await calendar.getByRole('button', { name: 'امروز', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'تغییرات ذخیره‌نشده' })).toHaveCount(0);
+    await expect(calendar).toBeHidden();
+    await expect(invoice).toHaveValue('changed');
     // Model an unrelated portal dialog whose action would otherwise bypass the guard.
     await page.evaluate(() => {
       const otherDialog = document.createElement('div');

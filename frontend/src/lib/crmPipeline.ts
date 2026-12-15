@@ -32,6 +32,21 @@ export const CRM_WORK_TYPES = [
   'سایر',
 ] as const;
 
+export const CRM_PRE_SALE_RELATIONSHIP_STAGES = ['IDENTIFIED', 'POTENTIAL', 'NEGOTIATING', 'READY_TO_BUY'] as const;
+export type CrmPreSaleRelationshipStage = typeof CRM_PRE_SALE_RELATIONSHIP_STAGES[number];
+export type CrmRelationshipStage = CrmPreSaleRelationshipStage | 'ACTUAL_CUSTOMER';
+
+const relationshipStageLabels: Record<CrmRelationshipStage, string> = {
+  IDENTIFIED: 'شناسایی‌شده',
+  POTENTIAL: 'بالقوه',
+  NEGOTIATING: 'در حال مذاکره',
+  READY_TO_BUY: 'آماده خرید',
+  ACTUAL_CUSTOMER: 'مشتری بالفعل',
+};
+
+export const crmRelationshipStageLabel = (value?: CrmRelationshipStage | null) =>
+  value ? relationshipStageLabels[value] : 'ارزیابی‌نشده';
+
 export const NEXT_ACTION_OPEN_STATUS = 'باز';
 export const NEXT_ACTION_DONE_STATUS = 'انجام شده';
 
@@ -62,7 +77,7 @@ export const formatToman = (value: unknown) => {
   return formatPrice(numeric);
 };
 
-export const crmPersonName = (customer?: { firstName?: string | null; lastName?: string | null; companyName?: string | null }) => {
+export const crmPersonName = (customer?: { firstName?: string | null; lastName?: string | null; companyName?: string | null } | null) => {
   if (!customer) return 'مخاطب نامشخص';
   const personal = [customer.firstName, customer.lastName].filter(Boolean).join(' ').trim();
   return personal || customer.companyName || 'مخاطب نامشخص';

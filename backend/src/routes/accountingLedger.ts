@@ -13,6 +13,7 @@ import { attributeCustomerOpening } from '../services/accountingCustomerOpeningA
 import { importBankStatementFilePrisma, resolveBankFileExceptionPrisma } from '../services/accountingBankFileImport';
 import { resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
 import { resolveCustomerWorkspace, listCustomerWorkspaceAccounts, readCustomerWorkspace, readCustomerWorkspaceContext, readCustomerAllocationCommandStatus, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../services/accountingCustomerWorkspace';
+import { customerCommandArray, parseCustomerAccountOperation, signedRials, validDate, wholeRials } from '../services/parseCustomerAccountOperation';
 import { cancelCustomerAllocationIntent, prepareAdmittedCustomerAllocationIntent, readCustomerAllocationIntent, readCustomerAllocationIntentByCommand, reconcileCustomerAllocationIntent } from '../services/accountingCustomerAllocationIntent';
 import { requireCustomerSourceSharesWithin } from '../services/customerSemanticCompatibility';
 import {
@@ -111,34 +112,6 @@ const serialize = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, it
   typeof item === 'bigint' ? item.toString() : item
 )));
 
-const normalizeDigits = (value: unknown) => String(value ?? '')
-  .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-  .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
-
-const wholeRials = (value: unknown) => {
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ بزرگ را به‌صورت رشته عدد صحیح ارسال کنید.', 400);
-  const normalized = normalizeDigits(value).trim();
-  if (!/^\d+$/.test(normalized)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ ریال باید عدد صحیح و بدون اعشار باشد.', 400);
-  return BigInt(normalized);
-};
-const signedRials = (value: unknown) => {
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ بزرگ را به‌صورت رشته عدد صحیح ارسال کنید.', 400);
-  const normalized = normalizeDigits(value).trim();
-  if (!/^-?\d+$/.test(normalized)) throw new AccountingLedgerError('INVALID_RIAL_AMOUNT', 'مبلغ اصلاح ریال باید عدد صحیح باشد.', 400);
-  return BigInt(normalized);
-};
-
-const customerCommandArray = (value: unknown, label: string): any[] => {
-  if (!Array.isArray(value) || value.some(item => item == null)) throw new AccountingLedgerError('INVALID_CUSTOMER_COMMAND', `${label} باید فهرست معتبر باشد.`, 400);
-  return value;
-};
-
-const validDate = (value: unknown, label: string) => {
-  const date = new Date(String(value ?? ''));
-  if (Number.isNaN(date.getTime())) throw new AccountingLedgerError('INVALID_DATE', `${label} معتبر نیست.`, 400);
-  return date;
-};
-
 const run = (handler: (req: WorkspaceRequest) => Promise<unknown>) => async (req: WorkspaceRequest, res: Response) => {
   try {
     res.json({ success: true, data: serialize(await handler(req)) });
@@ -235,31 +208,34 @@ router.get('/customer-accounts/:id', ...viewAccess, run(async req => {
   return { ...data, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
-router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id)));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, {
-  kind: req.body.kind, refundId: req.body.refundId, amountRials: signedRials(req.body.amountRials), expectedBalanceRials: req.body.expectedBalanceRials == null ? undefined : signedRials(req.body.expectedBalanceRials),
-  periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), counterAccountId: req.body.counterAccountId,
-  financialAccountId: req.body.financialAccountId, bankLedgerId: req.body.bankLedgerId, receiptId: req.body.receiptId, creditItemId: req.body.creditItemId,
-  occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'), reason: String(req.body.reason || ''), reference: String(req.body.reference || ''),
-  confirmed: req.body.confirmed === true, idempotencyKey: String(req.body.idempotencyKey || ''), actor: actorOf(req),
-  openingReview: req.body.openingReview == null ? undefined : {
-    expectedSnapshotHash: String(req.body.openingReview.expectedSnapshotHash || ''), identityConfirmed: req.body.openingReview.identityConfirmed === true,
-    sepidarEvidence: req.body.openingReview.sepidarEvidence == null ? undefined : {
-      sourcePackageHash: String(req.body.openingReview.sepidarEvidence.sourcePackageHash ?? ''),
-      sourceCustomerId: String(req.body.openingReview.sepidarEvidence.sourceCustomerId ?? ''),
-      sourceVoucherItemId: String(req.body.openingReview.sepidarEvidence.sourceVoucherItemId ?? ''),
-    },
-    totalConfirmed: req.body.openingReview.totalConfirmed === true, lines: customerCommandArray(req.body.openingReview.lines, 'ریز افتتاحیه').map(line => ({
-      key: String(line.key || ''), kind: line.kind, amountRials: wholeRials(line.amountRials), reference: String(line.reference || ''),
-      financialRecordId: line.financialRecordId, contractId: line.contractId,
-      existingSourceIds: customerCommandArray(line.existingSourceIds, 'منشأ موجود').map(id => String(id)),
-    })),
-  },
-})));
+router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,
+  req.query.operation === undefined && req.query.supplierPartyId === undefined ? undefined : {
+    operation: String(req.query.operation ?? ''),
+    supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
+  })));
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
+function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
+  if (!value || Array.isArray(value) || typeof value !== 'object') {
+    throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
+  }
+  const cheque = Object.fromEntries(Object.entries(value));
+  const assetLedgerId = typeof cheque.assetLedgerId === 'string' ? cheque.assetLedgerId.trim() : '';
+  const hasExisting = Object.prototype.hasOwnProperty.call(cheque, 'existingCheckId');
+  const keys = hasExisting ? ['assetLedgerId', 'existingCheckId'] : ['assetLedgerId', 'serialNumber', 'bankName', 'dueAt'];
+  if (!assetLedgerId || Object.keys(cheque).some(key => !keys.includes(key) && (hasExisting || key !== 'sayadId'))
+    || keys.some(key => typeof cheque[key] !== 'string') || (cheque.sayadId !== undefined && typeof cheque.sayadId !== 'string')) {
+    throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'اطلاعات ثبت یک چک معتبر نیست.', 400);
+  }
+  if (hasExisting) return { assetLedgerId, existingCheckId: cheque.existingCheckId.trim() };
+  return { assetLedgerId, serialNumber: cheque.serialNumber.trim(), bankName: cheque.bankName.trim(), sayadId: cheque.sayadId?.trim() || undefined,
+    dueAt: validDate(cheque.dueAt, 'سررسید چک') };
+}
+
 const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordCustomerWorkspaceTreasury>[2] => ({
   kind: req.body.kind, amountRials: wholeRials(req.body.amountRials || '0'), occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'),
   periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), financialAccountId: req.body.financialAccountId,
   bankLedgerId: req.body.bankLedgerId, receiptId: req.body.receiptId, creditItemId: req.body.creditItemId, allocationId: req.body.allocationId, supplierPartyId: req.body.supplierPartyId,
+  ...(req.body.cheque === undefined ? {} : { cheque: parseCustomerChequeReceipt(req.body.cheque) }),
   allocations: customerCommandArray(req.body.allocations || [], 'ریز تخصیص').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
   sourceAllocations: req.body.sourceAllocations == null ? undefined : customerCommandArray(req.body.sourceAllocations, 'سهم منابع').map(row => ({
     receiptId: row.receiptId, creditItemId: row.creditItemId,
@@ -285,7 +261,12 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
       dueAt: validDate(part.check.dueAt, 'سررسید چک') },
   })),
 });
-router.post('/customer-accounts/:id/treasury', ...treasuryCommandAccess, run(req => recordCustomerWorkspaceTreasury(prisma, req.params.id, customerTreasuryInput(req))));
+const customerChequeAccess = requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
+const customerTreasuryAccess = requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
+router.post('/customer-accounts/:id/treasury', ...editAccess, (req, res, next) => {
+  const authorize = req.body?.cheque === undefined ? customerTreasuryAccess : customerChequeAccess;
+  return authorize(req, res, next);
+}, run(req => recordCustomerWorkspaceTreasury(prisma, req.params.id, customerTreasuryInput(req))));
 const readCustomerAllocationStatus = run(req => readCustomerAllocationCommandStatus(prisma, req.params.id, customerTreasuryInput(req)));
 router.post('/customer-accounts/:id/treasury/status', ...treasuryCommandAccess, (req: WorkspaceRequest, res: Response) => {
   res.set('Cache-Control', 'private, no-store');

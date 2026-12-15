@@ -9,6 +9,12 @@ import { encryptPerformanceExportArtifact, performanceExportKeyFromEnvironment }
 const applicationRoot = path.join(path.sep, 'srv', 'sabalanerp');
 const recoveryRoot = path.join(applicationRoot, 'storage', 'recovery');
 
+assert.throws(
+  () => recoveryEngineInternals.sanitizedDatabaseSql('sabalanerp', 'disabled-password', 'test-key'),
+  /dedicated recovery clone/,
+  'CRM redaction statements may only be prepared for an isolated sanitized clone',
+);
+
 assert.deepEqual(
   recoveryEngineInternals.liveStoredFileReferenceCandidates(
     'recovery_operations',
@@ -63,7 +69,37 @@ assert.deepEqual(
   [path.join(applicationRoot, 'storage', 'support-tickets', 'evidence.pdf')],
 );
 
+assert.deepEqual(
+  recoveryEngineInternals.liveStoredFileReferenceCandidates(
+    'crm_follow_up_attachments',
+    'staged-crm-attachment',
+    applicationRoot,
+    recoveryRoot,
+  ),
+  [path.join(applicationRoot, 'storage', 'support-tickets', 'staged-crm-attachment')],
+);
+
 const referencedStagedAttachments = new Set(['staged-referenced-evidence.jpg']);
+const crmMediaStorageName = 'staged-crm-8a61703a-ab93-444a-b95d-71d77cf8e5fb';
+assert.deepEqual(
+  recoveryEngineInternals.liveStoredFileReferenceCandidates(
+    'crm_follow_up_attachments',
+    crmMediaStorageName,
+    applicationRoot,
+    recoveryRoot,
+  ),
+  [path.join(applicationRoot, 'storage', 'support-tickets', crmMediaStorageName)],
+);
+assert.equal(
+  recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(crmMediaStorageName, new Set([crmMediaStorageName])),
+  false,
+  'referenced CRM evidence stays in a complete checkpoint, even after access is withdrawn',
+);
+assert.equal(
+  recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(crmMediaStorageName, new Set()),
+  true,
+  'an unsubmitted CRM upload is not a checkpoint dependency',
+);
 assert.equal(
   recoveryEngineInternals.shouldExcludeSupportTicketCheckpointFile(
     'staged-referenced-evidence.jpg',

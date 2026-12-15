@@ -1104,8 +1104,9 @@ const normalizeProducts = (
 ): NormalizedProduct[] => {
   const contractDataProducts = Array.isArray(contract.contractData?.products) ? contract.contractData.products : [];
   const relationItems = Array.isArray(contract.items) ? contract.items : [];
-  const consumption = contract.productGraphState
-    ? projectCanonicalRemainderConsumption(parseCanonicalProductGraph(contract.productGraphState.graph)) : [];
+  const graph = contract.productGraphState ? parseCanonicalProductGraph(contract.productGraphState.graph) : undefined;
+  const consumption = graph ? projectCanonicalRemainderConsumption(graph) : [];
+  const canonicalRows = new Map(graph?.rows.map(row => [String(row.productRowId), row]));
 
   if (contractDataProducts.length > 0) {
     return contractDataProducts.map((savedProduct: any, index: number) => {
@@ -1133,16 +1134,30 @@ const normalizeProducts = (
       const mandatoryCuttingPolicy = (
         Boolean(product?.isMandatory) && toNumber(product?.mandatoryPercentage) > 0
       ) || Boolean(product?.meta?.layerSourcePlan?.mandatoryCuttingPolicy);
-      const cutsFromBreakdown: NormalizedCut[] = Array.isArray(product?.cuttingBreakdown)
-        ? product.cuttingBreakdown.map((cut: any) => ({
-          type: cut?.type === 'cross' ? 'برش عرضی' : 'برش طولی',
+      const savedRow = canonicalRows.get(rowId);
+      const pricingLines = savedRow?.commercial.calculationSnapshot?.pricingLines;
+      // The breakdown also stores physical costs. For an ordinary primary
+      // stair, the saved pricing line establishes whether the cut was billed.
+      const billedCrossCut = mandatoryCuttingPolicy && !layer && !contract.partnerKind && !contract.partnerCaseId &&
+        savedRow?.productType === 'stair' && Array.isArray(pricingLines)
+        ? pricingLines.find(line => line?.lineId === 'crossCutRateToman' && toNumber(line.amountToman) > 0)
+        : undefined;
+      const breakdown = Array.isArray(product?.cuttingBreakdown) ? product.cuttingBreakdown : [];
+      const firstCrossIndex = billedCrossCut ? breakdown.findIndex((cut: any) => cut?.type === 'cross') : -1;
+      const cutsFromBreakdown: NormalizedCut[] = breakdown.flatMap((cut: any, index: number) => {
+        const cross = cut?.type === 'cross';
+        if (billedCrossCut && cross && index !== firstCrossIndex) return [];
+        const savedCharge = cross ? billedCrossCut : undefined;
+        const waiveCharge = mandatoryCuttingPolicy && cross && !savedCharge;
+        return [{
+          type: cross ? 'برش عرضی' : 'برش طولی',
           dispatchHistoricalRate: cut?.dispatchHistoricalRate,
           code: firstText(cut?.code, cut?.sourceCode),
-          meters: toNumber(cut?.meters),
-          rate: mandatoryCuttingPolicy && cut?.type === 'cross' ? 0 : toNumber(cut?.rate),
-          cost: mandatoryCuttingPolicy && cut?.type === 'cross' ? 0 : toNumber(cut?.cost)
-          }))
-        : [];
+          meters: toNumber(savedCharge?.quantity ?? cut?.meters),
+          rate: waiveCharge ? 0 : toNumber(savedCharge?.rateToman ?? cut?.rate),
+          cost: waiveCharge ? 0 : toNumber(savedCharge?.amountToman ?? cut?.cost)
+        }];
+      });
 
       const canonicalUncut = product?.productType === 'longitudinal' &&
         product?.isCut === false && toNumber(product?.cuttingCost) === 0 &&

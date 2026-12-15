@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { FaChevronDown, FaChevronUp, FaHistory, FaRedo } from 'react-icons/fa';
 import PersianCalendarComponent from '@/components/PersianCalendar';
-import { ErpButton, ErpInlineState, ErpSection, ErpShiftTimeline, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
+import { ErpButton, ErpField, ErpInlineState, ErpSection, ErpShiftTimeline, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
 import { ErpPressable } from '@/components/erp';
 import { securityAPI } from '@/lib/api';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -47,8 +47,8 @@ export default function SecurityPersonnelHistoryPage() {
     >
       <ErpSection title="بازه اختیاری">
         <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto]">
-          <PersianCalendarComponent value={range?.startDate || ''} onChange={(startDate) => setRange((current) => ({ startDate, endDate: current?.endDate || startDate }))} placeholder="از تاریخ" clearable />
-          <PersianCalendarComponent value={range?.endDate || ''} onChange={(endDate) => setRange((current) => ({ startDate: current?.startDate || endDate, endDate }))} placeholder="تا تاریخ" clearable />
+          <ErpField label="از تاریخ"><PersianCalendarComponent value={range?.startDate || ''} onChange={(startDate) => setRange((current) => ({ startDate, endDate: current?.endDate || startDate }))} placeholder="از تاریخ" clearable /></ErpField>
+          <ErpField label="تا تاریخ"><PersianCalendarComponent value={range?.endDate || ''} onChange={(endDate) => setRange((current) => ({ startDate: current?.startDate || endDate, endDate }))} placeholder="تا تاریخ" clearable /></ErpField>
           {range && <ErpButton label="پاک‌کردن بازه" variant="ghost" onClick={() => setRange(null)} />}
         </div>
       </ErpSection>

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { assertNoHorizontalOverflow, assertNoSeriousAxeViolations, loginAsAdmin, setViewportAndZoom, waitForStableState } from './support/design-system';
+import { assertNoHorizontalOverflow, assertNoSeriousAxeViolations, loginAsAdmin, setTheme, setViewportAndZoom, waitForStableState } from './support/design-system';
 
 test('Partner receipt time is selected without typing and retains seconds', async ({ page }) => {
   await loginAsAdmin(page);
@@ -16,6 +16,18 @@ test('Partner receipt time is selected without typing and retains seconds', asyn
   await waitForStableState(page);
   await page.getByRole('button', { name: 'ثبت دریافت', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'ثبت دریافت' });
+  const amount = dialog.getByRole('textbox', { name: 'مبلغ دریافت' });
+  await expect(amount).toHaveClass(/\bsds-field\b/);
+  await expect(amount).not.toHaveClass(/rounded-lg/);
+  for (const viewport of [{ width: 1366, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(page, theme);
+      await assertNoHorizontalOverflow(page);
+      await expect(dialog).toBeVisible();
+      await expect(amount).toBeVisible();
+    }
+  }
   await dialog.getByRole('combobox', { name: 'زمان رخداد' }).click();
   await page.getByRole('option', { name: 'تاریخ و ساعت مشخص' }).click();
   await expect(dialog.getByRole('textbox', { name: 'ساعت رخداد به وقت تهران' })).toHaveCount(0);

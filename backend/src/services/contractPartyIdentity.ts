@@ -1,3 +1,5 @@
+import { isContractCustomerProfileReady } from './crmContractCustomerProfile';
+
 export class ContractPartyIdentityValidationError extends Error {
   readonly code = 'contract-party-identity-invalid';
 }
@@ -26,6 +28,8 @@ interface ContractPartyIdentityLookup {
     firstName: string;
     lastName: string;
     companyName: string | null;
+    isProspectiveContact: boolean;
+    activityCategory: string | null;
   } | null>;
   findProject(id: string): Promise<{ id: string; customerId: string } | null>;
 }
@@ -62,6 +66,9 @@ export const validateContractPartyIdentity = async (
 ): Promise<void> => {
   const customer = await lookup.findCustomer(input.customerId);
   if (!customer) throw new ContractPartyIdentityValidationError('مشتری انتخاب‌شده در CRM پیدا نشد.');
+  if (!isContractCustomerProfileReady(customer)) {
+    throw new ContractPartyIdentityValidationError('پیش از انتخاب این مخاطب برای قرارداد، اطلاعات مشتری را در CRM تکمیل کنید.');
+  }
 
   if (!input.contractData) {
     throw new ContractPartyIdentityValidationError('اطلاعات مشتری و پروژه قرارداد باید به‌صورت کامل ارسال شود.');

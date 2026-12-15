@@ -185,32 +185,11 @@ Run `npm run test:hr-hiring:e2e` with the local project running. See the
 
 ## Production Deployment
 
-1. Build the application: `npm run build`
-2. Set production environment variables
-3. Start the application: `npm run start`
-
-### Docker Production (VPS)
-
-Use the production stack in `docker-compose.prod.yml` with nginx reverse proxy and Let's Encrypt:
-
-1. Copy `deploy/.env.prod.template` to `deploy/.env.prod` and fill all values.
-2. Deploy:
-   ```bash
-   sh deploy/scripts/deploy.sh deploy/.env.prod
-   ```
-3. Issue TLS certificate:
-   ```bash
-   sh deploy/scripts/issue-cert.sh <domain> <email>
-   ```
-4. Full runbook: `deploy/README.md`
+Use the [developer handoff](docs/operations/developer-release-handoff.md) and [protected update procedure](docs/operations/protected-maintenance-next-update.md). Build the exact ERP candidate externally. Initial host provisioning and predecessor recovery are separate operations.
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
+Follow the [direct development workflow](docs/development/workflow.md) for branch synchronization, local hook setup and scoped static checks. Product QA is available on request.
 
 ## License
 

@@ -1,6 +1,6 @@
 # Qualified ERP artifacts
 
-Freeze one clean, published application and operations commit through the [developer handoff](developer-release-handoff.md). The external builder and the production checkout must contain that commit. Follow the [protected update contract](protected-maintenance-next-update.md) and complete the owner's product QA choice before running the update.
+Freeze one clean, published application and operations commit through the [developer handoff](developer-release-handoff.md). The external builder and the production checkout must contain that commit. Follow the [protected update contract](protected-maintenance-next-update.md) and default to direct preparation. Run product QA only when explicitly requested.
 
 Use an existing, trusted Linux Buildx builder outside production. It must support the OCI exporter and have access to the Docker base images, Debian and npm dependencies. Install Node.js, Python 3, Git, the Docker CLI with Buildx, and OpenSSH on the operator or builder machine. Use the existing trusted SSH host key and a production SSH identity authorized to run the root-owned protected controller. The production checkout must already have the canonical deployment lock from the serving release.
 

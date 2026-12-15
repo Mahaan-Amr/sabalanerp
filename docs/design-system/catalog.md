@@ -96,19 +96,12 @@ UX may combine redundant steps, improve defaults, and focus a workflow. It must 
 
 Generated PDFs, Excel exports, emails, and print templates are outside this interactive system and require a separate document-design effort.
 
-## Required acceptance
+## Routine changes
 
-Run the smallest relevant behavioral suite plus:
+Use only shared controls and semantic tokens. Avoid raw semantic palette classes, legacy glass styles, native feature controls, clickable non-interactive elements and local copies of canonical components. Preserve permissions, calculations, persisted meaning, recovery and audit history. Remove guidance only when it does not prevent a likely mistake.
 
-```text
-npm run design-system:check
-npm run test:design-system-foundation
-npm run test:design-system-adoption
-npm run build:frontend
-```
+Review the affected interaction and run `npm run design-system:check`. Keep the [narrow exception process](README.md) and never regenerate a baseline to silence violations. A routine edit does not certify a full migration.
 
-Run `npm run test:design-system:e2e` when a reference surface, shell, shared interaction, responsive behavior, or focused overlay changes. Update `migration-manifest.json` and regenerate the baseline only after an accepted migration removes debt or an approved exception changes evidence.
+## Requested QA
 
-The browser command requires the existing `sabalanerp-local` Compose project to be healthy. It never starts services or creates another database. Start the approved project with `npm run docker:local:up`, verify it with `npm run docker:verify`, and then run the suite. Domain lanes add isolated specs and namespaced snapshots under `tests/design-system-e2e`; CI retains traces and failure images and does not accept missing or changed baselines automatically.
-
-The exception schema and evidence requirements are in `docs/design-system/README.md`.
+When requested, select the relevant behavioral checks, `npm run test:design-system-foundation`, `npm run test:design-system-adoption` or `npm run test:design-system:e2e`. For browser work follow the [local environment rules](../development/local.md) and verify the existing project. Do not start a parallel stack. The frontend build belongs to packaging or a specific build request. Record acceptance evidence only for checks actually run.

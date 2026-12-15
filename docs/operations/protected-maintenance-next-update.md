@@ -1,5 +1,7 @@
 # Next protected production update
 
+> For an authorized routine update use the [frozen candidate](developer-release-handoff.md), [external ERP artifacts](qualified-erp-artifacts.md) and [two-host storage policy](release-storage.md). Product QA runs only on explicit request. Select legacy, transition and incident procedures only when the serving topology or recorded operation requires them. All applicable controller gates remain mandatory.
+
 The first resumed protected release completed on `10f3862e76f859a71b50d29583ac2df770c651c2`. Its [release evidence](../../reports/qa/production-protected-release-20261115.md) and the [controller contract](zero-data-loss-deployment.md) are the reference for the next update.
 
 1. Freeze and review the exact candidate commit, migration catalog, immutable application images, and retained release inventory. Follow the owner's [product QA choice](developer-release-handoff.md) and honor separately governed feature activation gates. Missing, failed, or overdue periodic restore or rehearsal evidence does not block ordinary deployment under [ADR-0144](../adr/0144-make-product-qa-and-periodic-drills-independent-of-release.md). Before the first ERP-only release, complete the [independent backup and drill host rollout](phase-one-independent-backup-rollout.md) and record both installed capabilities.

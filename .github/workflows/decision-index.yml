@@ -1,0 +1,15 @@
+name: Decision index
+on:
+  push:
+    branches: [main]
+    paths: ['docs/adr/**', 'scripts/decision-index.mjs', '.github/workflows/decision-index.yml']
+  pull_request:
+    paths: ['docs/adr/**', 'scripts/decision-index.mjs', '.github/workflows/decision-index.yml']
+permissions:
+  contents: read
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/decision-index.mjs

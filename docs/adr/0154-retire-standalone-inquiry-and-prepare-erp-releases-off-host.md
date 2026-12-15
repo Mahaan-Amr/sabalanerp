@@ -14,9 +14,10 @@ Keep the serving application and the immediately preceding healthy immutable rel
 
 Protected checkpoints capture the original column positions bound by legacy v1 migration receipts and the approved database grants, including grants to dormant roles. After a logical restore compacts dropped-column positions, the protected rollback owner verifies the restored catalog against the unchanged receipt and records the verified database identity. An older archive without the original proof cannot supply it retroactively. A database created by an uploaded application recovery requires separate protected admission before future migrations can rely on its restored history.
 
-## Second release
+## Initial online scope pending qualification
+
+The later [ADR-0157 roadmap](0157-make-direct-development-and-release-the-default.md) includes compatible APIs and schema evolution. It grants no expansion of this scope. Follow the [storage policy](../operations/release-storage.md) independently of the one-time Inquiry transition.
 
 The first online scope is a frontend update with the same verified backend, database and single worker owner. An immutable source comparison identifies candidates for private qualification. Switching requires actual capacity for overlap, qualified images, observed slot health, current-data rollback and durable ownership of routing. Existing supported browsers keep their immutable asset and request bindings across both promotion and rollback. Changes to the backend, shared inputs, migration catalog or other unqualified runtime behavior travel through protected maintenance.
 
 Implement and exercise this as a second release after the ERP-only protected baseline is serving. Qualification must cover a write observed after promotion and after code rollback, worker effects and interrupted publication. Preserve the original protected deployment and independent recovery gates. The implementation and evidence for a new runtime determine online admission. [Protected deployment contract](0039-require-verified-zero-data-loss-deployments.md) · [Release admission](0144-make-product-qa-and-periodic-drills-independent-of-release.md)
-

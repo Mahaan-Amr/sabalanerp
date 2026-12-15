@@ -1,5 +1,7 @@
 # Partner sales release and activation handoff
 
+> Scope this handoff to the governed Partner activation and cutover. Ordinary code edits follow [direct development](../development/workflow.md) and grant no activation or rollout authority.
+
 ## Authority and boundary
 
 This runbook implements issue #336 under `CONTEXT.md`, ADR-0039, ADR-0046,

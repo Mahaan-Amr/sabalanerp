@@ -1,5 +1,7 @@
 # Production Deployment (Single VPS + Docker Compose)
 
+> Use this for initial provisioning and legacy topology reference only. For an existing installation use the [protected update procedure](../docs/operations/protected-maintenance-next-update.md). Check the actual topology before applying any Inquiry or scanner instruction.
+
 ## Prerequisites
 - Docker Engine + Docker Compose plugin
 - Domain A record pointing to your VPS public IP

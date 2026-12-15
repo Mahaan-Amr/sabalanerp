@@ -1,5 +1,7 @@
 # Personnel performance operations and evidence
 
+> These gates govern performance activation, evidence and retention. Ordinary development follows [the direct workflow](../development/workflow.md) and does not activate this feature.
+
 Status: integrated implementation remains incomplete under #356 despite closure of #358–#362. Production activation and compatibility retirement remain prohibited. A successful software test run is not the nine-gate promotion decision.
 
 ## Retention boundary

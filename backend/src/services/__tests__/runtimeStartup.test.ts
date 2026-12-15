@@ -82,3 +82,22 @@ test('private split startup refuses production, missing grants and mismatched wo
   }
   assert.throws(() => privateRuntimePurpose('production', grant), /PRIVATE_RUNTIME_SCOPE_REQUIRED/);
 });
+
+test('private HTTP and jobs require sandbox providers even before native ownership is checked', async () => {
+  const { assertPrivateRuntimeOwner } = await import('../privateRuntimeOwner');
+  const saved = process.env;
+  try {
+    for (const purpose of ['http', 'jobs'] as const) {
+      process.env = { SMS_IR_ENVIRONMENT: 'sandbox', HR_HIRING_SMS_ADAPTER: 'memory' };
+      assert.throws(() => assertPrivateRuntimeOwner(purpose), /PRIVATE_RUNTIME_OWNER_UNPROVEN/);
+      for (const key of ['SMS_IR_ENVIRONMENT', 'SMS_IR_API_KEY', 'SMS_IR_API_URL', 'HR_HIRING_SMS_ADAPTER',
+        'WEB_PUSH_VAPID_PRIVATE_KEY', 'TAXPAYER_DELIVERY_BROKER_ENDPOINT', 'TAXPAYER_BROKER_URL',
+        'TAXPAYER_BROKER_TOKEN', 'TAXPAYER_API_KEY', 'ACCOUNTING_RECONCILIATION_URL']) {
+        process.env = { SMS_IR_ENVIRONMENT: 'sandbox', [key]: 'production' };
+        assert.throws(() => assertPrivateRuntimeOwner(purpose), /PRIVATE_RUNTIME_UNSAFE_PROVIDER/, key);
+      }
+      process.env = {};
+      assert.throws(() => assertPrivateRuntimeOwner(purpose), /PRIVATE_RUNTIME_UNSAFE_PROVIDER/);
+    }
+  } finally { process.env = saved; }
+});

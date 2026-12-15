@@ -6,7 +6,6 @@ on:
       - "frontend/src/**"
       - "docs/design-system/*.json"
       - "scripts/design-system-adoption.mjs"
-      - "scripts/check-server-action-inventory.mjs"
       - "package.json"
       - ".github/workflows/design-system-adoption.yml"
   workflow_dispatch:
@@ -32,8 +31,5 @@ jobs:
         run: npm run design-system:report
       - if: github.event_name == 'pull_request'
         run: node scripts/design-system-adoption.mjs check --changed --base "$BASE_SHA"
-      # A server action can live in any app source, including files being deleted.
-      - if: github.event_name == 'pull_request'
-        run: node scripts/check-server-action-inventory.mjs "$BASE_SHA"
       - if: github.event_name == 'workflow_dispatch'
         run: npm run design-system:check

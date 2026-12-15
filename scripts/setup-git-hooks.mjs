@@ -11,6 +11,19 @@ if (!fs.existsSync(gitDirectory)) {
   process.exit(0);
 }
 
+const current = spawnSync('git', ['config', '--get', 'core.hooksPath'],
+  { cwd: repositoryRoot, encoding: 'utf8' });
+if (current.status === 0) {
+  if (current.stdout.trimEnd() !== '.githooks') {
+    console.warn('Preserved custom core.hooksPath. Run .githooks/pre-commit from your existing pre-commit hook to enable repository checks.');
+  }
+  process.exit(0);
+}
+if (current.status !== 1) {
+  console.error(current.stderr || 'Unable to inspect Git hook configuration.');
+  process.exit(current.status ?? 1);
+}
+
 const result = spawnSync(
   'git',
   ['config', '--local', 'core.hooksPath', '.githooks'],

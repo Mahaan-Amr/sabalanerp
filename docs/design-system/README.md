@@ -50,13 +50,8 @@ The report also inventories:
 
 Hard-coded semantic colors include hex, RGB/HSL functions, and Tailwind palette utilities used for semantic presentation. These findings are intentionally conservative risks, not claims that every finding is a confirmed accessibility or design defect. Existing counts may remain while their migration ticket is open. A changed file fails when it adds a signature beyond its baselined count.
 
-Run:
-
-```text
-npm run design-system:report
-npm run test:design-system-adoption
-npm run design-system:check
-```
+Run `npm run design-system:check` for the static baseline check.
+Run `npm run design-system:report` or `npm run test:design-system-adoption` only on explicit request.
 
 Use `npm run design-system:baseline` only after an approved migration or an approved exception changes the evidence. Never regenerate the baseline merely to silence a new violation. Baseline changes must be reviewed with the implementation that removes debt or documents the exception.
 

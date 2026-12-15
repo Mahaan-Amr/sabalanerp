@@ -35,7 +35,7 @@ function fixture(t) {
   git('commit', '-qm', 'seed');
   const prepare = run(process.execPath, 'scripts/setup-git-hooks.mjs');
   assert.equal(prepare.status, 0, prepare.stderr);
-  return { write, git, commit: () => run('git', 'commit', '-qm', 'change') };
+  return { run, write, git, commit: () => run('git', 'commit', '-qm', 'change') };
 }
 
 test('prepared hooks skip unrelated commits despite unstaged violations', t => {
@@ -93,4 +93,13 @@ test('ownership checks enforce staged Prisma sites, moves and pool settings', t 
   git('add', compose);
   git('mv', canonical, 'client.txt');
   assert.match(commit().stderr, /expected 1 PrismaClient/);
+});
+
+test('prepare preserves custom hooks and explains how to chain the repository gate', t => {
+  const { run, git } = fixture(t);
+  git('config', 'core.hooksPath', 'custom hooks');
+  const prepared = run(process.execPath, 'scripts/setup-git-hooks.mjs');
+  assert.equal(prepared.status, 0);
+  assert.equal(run('git', 'config', '--get', 'core.hooksPath').stdout.trim(), 'custom hooks');
+  assert.match(prepared.stderr, /\.githooks\/pre-commit/);
 });

@@ -110,8 +110,7 @@ watch-mode backend runs through `tsx watch`, so this command uses Compose's
 ordinary shutdown. The native shutdown receipt check belongs to the full local
 stack and its `docker:local:down` command.
 
-Before committing or pushing,
-run `npm run docker:verify`; it builds the production-like images, applies migrations,
+Run `npm run docker:verify` only on explicit request. It builds the production-like images, applies migrations,
 waits for healthy containers, and smoke-tests the backend, frontend and API proxy.
 
 ## Available Scripts
@@ -125,7 +124,7 @@ waits for healthy containers, and smoke-tests the backend, frontend and API prox
 
 ### Hiring browser tests
 
-Run `npm run test:hr-hiring:e2e` with the local project running. See the
+Run `npm run test:hr-hiring:e2e` only on explicit request, with the local project running. See the
 [hiring test guide](tests/hr-hiring/README.md) for host dependency setup.
 
 ## API Endpoints

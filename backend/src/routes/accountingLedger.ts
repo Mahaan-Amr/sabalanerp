@@ -12,7 +12,7 @@ import { AccountingCustomerTreasuryError } from '../services/accountingCustomerT
 import { attributeCustomerOpening } from '../services/accountingCustomerOpeningAttribution';
 import { importBankStatementFilePrisma, resolveBankFileExceptionPrisma } from '../services/accountingBankFileImport';
 import { resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
-import { listCustomerWorkspaceAccounts, readCustomerWorkspace, readCustomerWorkspaceContext, readCustomerAllocationCommandStatus, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../services/accountingCustomerWorkspace';
+import { resolveCustomerWorkspace, listCustomerWorkspaceAccounts, readCustomerWorkspace, readCustomerWorkspaceContext, readCustomerAllocationCommandStatus, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../services/accountingCustomerWorkspace';
 import { cancelCustomerAllocationIntent, prepareAdmittedCustomerAllocationIntent, readCustomerAllocationIntent, readCustomerAllocationIntentByCommand, reconcileCustomerAllocationIntent } from '../services/accountingCustomerAllocationIntent';
 import { requireCustomerSourceSharesWithin } from '../services/customerSemanticCompatibility';
 import {
@@ -27,7 +27,7 @@ import {
   createControlTransferPolicyPrisma,
   createCustomerPostingRulePrisma,
   createReceivableCheckPrisma,
-  exportCustomerStatementPrisma,
+  readCustomerStatement, exportCustomerStatementPrisma,
   importBankStatementLinePrisma,
   issuePettyCashAdvancePrisma,
   listCustomerAccountsPrisma,
@@ -342,12 +342,24 @@ router.get('/customer-profiles/:id/projection', ...viewAccess, run(async (req) =
     capabilities: { canExport: exportCapability.allowed },
   };
 }));
+const statementDates = (req: WorkspaceRequest) => ({
+  asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
+  from: req.query.from == null ? undefined : validDate(req.query.from, 'شروع دوره'),
+  through: req.query.through == null ? undefined : validDate(req.query.through, 'پایان دوره'),
+});
+
+router.get('/customer-profiles/:id/statement', ...treasuryReadAccess, run(async req => {
+  const resolved = await resolveCustomerWorkspace(prisma, req.params.id);
+  if (!resolved.profile) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
+  const profileId = resolved.profile.id;
+  return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
+}));
 router.get('/customer-profiles/:id/export.:format', ...exportAccess, async (req: WorkspaceRequest, res: Response) => {
   try {
     const format = req.params.format;
     if (format !== 'xlsx' && format !== 'pdf') throw new AccountingCustomerTreasuryError('INVALID_EXPORT_FORMAT', 'قالب خروجی باید PDF یا Excel باشد.', 400);
     const artifact = await exportCustomerStatementPrisma(prisma, { profileId: req.params.id,
-      asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'), format, actorId: req.user?.id || 'ناشناس' });
+      ...statementDates(req), format, actorId: req.user?.id || 'ناشناس' });
     res.setHeader('Content-Type', artifact.mimeType);
     res.setHeader('Content-Disposition', `attachment; filename="customer-statement-${req.params.id}.${artifact.extension}"`);
     res.send(artifact.bytes);

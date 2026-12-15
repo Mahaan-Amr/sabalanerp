@@ -6,7 +6,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
   const ids = [...new Set(items.map(item => item.contractId).filter((id): id is string => Boolean(id)))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
-import * as XLSX from 'xlsx';
+import { customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
   hashCustomerTreasuryEvidence,
@@ -23,7 +23,7 @@ import { excessShipmentReturnEvidenceFailure } from './shipmentQuantityProjectio
 import { allocateOriginalReturnAmounts, calculateStoneReturnTaxProvenance } from './stoneReturnOriginalAmounts';
 import { stoneReturnRatesDiffer } from './stoneReturnNegotiatedAmounts';
 import { generatePdfBufferFromHtml } from '../utils/pdf';
-import { collectedCustomerCheckRials, effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
+import { collectedCustomerCheckRials, effectiveCustomerReceiptRials, customerCheckAt } from './accountingCustomerReceiptBalance';
 import { requireNewCustomerSaleAfterOpening } from './accountingCustomerSaleOpeningGuard';
 import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSource';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
@@ -1481,51 +1481,79 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
   return invoice;
 };
 
-const exportCell = (value: unknown) => {
-  const text = String(value ?? '');
-  return /^[=+\-@]/.test(text) ? `'${text}` : text;
-};
-const exportHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[character]!));
+type StatementQuery = { profileId: string; asOf: Date; from?: Date; through?: Date };
 
-export const exportCustomerStatementPrisma = async (database: PrismaClient, input: {
-  profileId: string; asOf: Date; format: 'xlsx' | 'pdf'; actorId: string;
-}) => {
-  const projection = await projectCustomerAccountPrisma(database, { profileId: input.profileId, asOf: input.asOf });
+export async function readCustomerStatement(database: Database, input: StatementQuery) {
+  const projection = await projectCustomerAccountPrisma(database, input);
+  const end = input.through ?? input.asOf;
   const movements = customerStatementMovements(projection);
-  const [contracts, vouchers] = await Promise.all([
-    database.salesContract.findMany({ where: { id: { in: movements.flatMap(row => row.contractId ? [row.contractId] : []) } }, select: { id: true, contractNumber: true } }),
-    database.accountingLedgerVoucher.findMany({ where: { id: { in: movements.flatMap(row => row.voucherId ? [row.voucherId] : []) } }, select: { id: true, referenceNumber: true } }),
+  const [contracts, vouchers, checks] = await Promise.all([
+    database.salesContract.findMany({ where: { customerId: projection.profile.partySourceId, partnerKind: null, partnerCaseId: null,
+      id: { in: movements.flatMap(row => row.contractId ? [row.contractId] : []) } },
+      select: { id: true, contractNumber: true, contractData: true } }),
+    database.accountingLedgerVoucher.findMany({ where: { id: { in: movements.flatMap(row => row.voucherId ? [row.voucherId] : []) } },
+      select: { id: true, referenceNumber: true } }),
+    database.accountingCheckInstrument.findMany({ where: { profileId: input.profileId },
+      select: { id: true, serialNumber: true, bankName: true, amountRials: true, dueAt: true,
+        events: { where: { occurredAt: { lte: end } }, select: { sequence: true, eventType: true, occurredAt: true, evidence: true } } } }),
   ]);
-  const rows = movements.map(row => Object.fromEntries(Object.entries({
-    شرح: row.label, تاریخ: row.at.slice(0, 10), قرارداد: contracts.find(contract => contract.id === row.contractId)?.contractNumber ?? '',
-    بدهکار: row.debit, بستانکار: row.credit, مانده: row.balance, سند: vouchers.find(voucher => voucher.id === row.voucherId)?.referenceNumber ?? '',
-  }).map(([key, value]) => [key, exportCell(value)])));
-  const sourceHash = hashCustomerTreasuryEvidence({ profileId: input.profileId, asOf: input.asOf, rows });
+  const contractById = new Map(contracts.map(row => [row.id, row]));
+  const voucherById = new Map(vouchers.map(row => [row.id, row.referenceNumber]));
+  const checkById = new Map(checks.map(row => [row.id, row]));
+  const status: Record<string, string> = { RECEIVED: 'دریافت‌شده', DEPOSITED: 'واگذار به بانک', BOUNCED: 'برگشتی',
+    CLEARED: 'وصول‌شده', CANCELLED: 'باطل', REPLACED: 'جایگزین', RETURNED: 'عودت', ENDORSED: 'پشت‌نویسی', ASSIGNED: 'واگذار شده' };
+  const receipts = [...projection.receipts, ...projection.receiptHistory];
+  const receiptByMovement = new Map<string, typeof receipts[number]>();
+  const contractsByAllocation = new Map<string, string[]>();
+  const itemContracts = new Map(projection.activityItems.map(item => [item.id, item.contractId]));
+  for (const receipt of receipts) {
+    receiptByMovement.set(receipt.id, receipt);
+    for (const adjustment of receipt.adjustments) receiptByMovement.set(adjustment.id, receipt);
+    for (const allocation of receipt.allocations) receiptByMovement.set(allocation.id, receipt);
+  }
+  for (const allocation of [...receipts.flatMap(row => row.allocations), ...projection.creditAllocations]) {
+    contractsByAllocation.set(allocation.id, allocation.lines.flatMap(line => itemContracts.get(line.openItemId) ?? []));
+  }
+  const receiptById = new Map(receipts.map(row => [row.id, row]));
+  for (const refund of projection.refunds) {
+    const source = refund.refundOfId && receiptById.get(refund.refundOfId);
+    if (source) receiptByMovement.set(refund.id, source);
+  }
+  const details = movements.map(row => {
+    const id = row.id.replace(/:reverse$/, '');
+    const receipt = receiptByMovement.get(id);
+    const receiptVoucherId = receipt?.postedVoucherId ?? null;
+    const check = receipt && 'checkInstrumentId' in receipt
+      ? checkById.get(receipt.checkInstrumentId ?? (receipt.source.type === 'CHECK_INSTRUMENT' ? receipt.source.id : '')) : undefined;
+    const snapshot = check && customerCheckAt(check, end);
+    const cheque = check ? [check.bankName, check.serialNumber, 'سررسید', check.dueAt.toLocaleDateString('fa-IR', { timeZone: 'UTC' }),
+      snapshot && status[snapshot.status]].filter(Boolean).join(' ') : '';
+    const linked = [...new Set([row.contractId, receipt?.contractId, ...contractsByAllocation.get(id) ?? []])]
+      .flatMap(key => key && contractById.has(key) ? [contractById.get(key)!] : []);
+    return { ...row, contractId: linked.length === 1 ? linked[0].id : null,
+      contract: linked.map(contract => contract.contractNumber).join('، '),
+      project: linked.flatMap(contract => {
+        const name = (contract.contractData as { project?: { projectName?: unknown } } | null)?.project?.projectName;
+        return typeof name === 'string' && name.trim() ? [name.trim()] : [];
+      }).join('، '),
+      cheque, receiptVoucherId, receipt: voucherById.get(receiptVoucherId ?? '') ?? '', voucher: voucherById.get(row.voucherId ?? '') ?? '' };
+  });
+  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end });
+}
+
+export const exportCustomerStatementPrisma = async (database: PrismaClient, input: StatementQuery & {
+  format: 'xlsx' | 'pdf'; actorId: string;
+}) => {
+  const report = await database.$transaction(tx => readCustomerStatement(tx, input), { isolationLevel: 'RepeatableRead' });
+  const sourceHash = hashCustomerTreasuryEvidence({ profileId: input.profileId, asOf: input.asOf, report });
   const requestIdentity = hashCustomerTreasuryEvidence({ profileId: input.profileId, asOf: input.asOf, format: input.format, sourceHash });
   const prior = await database.accountingCustomerStatementExport.findUnique({ where: { requestIdentity } });
   if (prior) return { bytes: Buffer.from(prior.content),
     mimeType: input.format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf', extension: input.format };
-  let bytes: Buffer;
-  if (input.format === 'xlsx') {
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), 'صورتحساب مشتری');
-    bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
-  } else {
-    const headers = ['شرح', 'تاریخ', 'قرارداد', 'بدهکار', 'بستانکار', 'مانده', 'سند'];
-    const date = (value: string) => new Intl.DateTimeFormat('fa-IR', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
-    const display = (key: string, value: unknown) => {
-      const text = String(value ?? '').replace(/^'/, '');
-      if (['بدهکار', 'بستانکار', 'مانده'].includes(key)) return BigInt(text || '0').toLocaleString('fa-IR');
-      return key === 'تاریخ' ? date(text) : text;
-    };
-    const net = projection.receivableRials - projection.unallocatedCreditRials;
-    const html = `<!doctype html><html dir="rtl" lang="fa"><meta charset="utf-8"><style>body{font-family:Tahoma,Arial,sans-serif;color:#172b3a;padding:18px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border-bottom:1px solid #d4dce2;padding:9px 5px;text-align:right;font-size:10px;overflow-wrap:anywhere}th{background:#edf2f5}th:first-child{width:25%}tbody tr:nth-child(even){background:#f7f9fb}h1{font-size:20px;margin-bottom:8px}.summary{padding:12px;background:#edf2f5;border-radius:8px;margin:18px 0;font-size:13px}.meta{font-size:11px;color:#506575}</style><h1>صورتحساب مشتری</h1><strong>${exportHtml(projection.profile.displayName)}</strong><p class="meta">تا تاریخ ${exportHtml(date(input.asOf.toISOString()))} · همه مبالغ به ریال</p><div class="summary">مانده خالص: ${exportHtml(net.toLocaleString('fa-IR'))} ریال · ${net > 0n ? 'بدهکار' : net < 0n ? 'بستانکار' : 'تراز'}</div><table><thead><tr>${headers.map(header => `<th>${exportHtml(header)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${headers.map(header => `<td>${exportHtml(display(header, row[header]))}</td>`).join('')}</tr>`).join('')}</tbody></table><p class="meta">تخصیص دریافت و برگشت تخصیص، خالص مانده مشتری را تغییر نمی‌دهند.</p></html>`;
-    bytes = await generatePdfBufferFromHtml({ htmlContent: html });
-  }
+  const bytes = input.format === 'xlsx' ? statementWorkbook(report)
+    : await generatePdfBufferFromHtml({ htmlContent: statementHtml(report) });
   await database.accountingCustomerStatementExport.create({ data: { requestIdentity, profileId: input.profileId,
-    asOf: input.asOf, format: input.format, dataset: json(rows), sourceHash,
+    asOf: input.asOf, format: input.format, dataset: json(report), sourceHash,
     contentHash: createHash('sha256').update(bytes).digest('hex'), content: bytes, createdBy: input.actorId } });
   return { bytes, mimeType: input.format === 'xlsx'
     ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf', extension: input.format };

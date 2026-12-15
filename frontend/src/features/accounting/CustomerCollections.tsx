@@ -24,14 +24,20 @@ export default function CustomerCollections({ account, today, save }: Props) {
   const history = account.collections ?? [];
   const reminder = collectionReminder(account, today);
   const debts = account.openItems.filter(row => row.kind === 'RECEIVABLE' && BigInt(row.remainingRials) > BigInt(0));
-  const bounced = account.treasuryChecks.filter(row => ['RECEIVABLE', 'INBOUND'].includes(row.direction)
-    && row.status === 'BOUNCED' && BigInt(row.unpaidRials ?? row.amountRials) > BigInt(0));
+  const bounced = account.treasuryChecks.flatMap(row => {
+    if (!['RECEIVABLE', 'INBOUND'].includes(row.direction)) return [];
+    const reported = BigInt(row.unpaidRials ?? '0');
+    // Older bounced instruments can predate the separate unpaid amount.
+    const unpaid = row.status === 'BOUNCED' && reported === BigInt(0)
+      ? BigInt(row.amountRials) - BigInt(row.clearedRials ?? '0') : reported;
+    return unpaid > BigInt(0) ? [{ ...row, unpaidRials: unpaid.toString() }] : [];
+  });
   return <>
     <ErpSection title="پیگیری وصول">
       {reminder && <ErpInlineState kind="stale" title={reminder} />}
       {!debts.length && !bounced.length && <ErpInlineState kind="empty" title="بدهی باز یا چک برگشتی وجود ندارد." />}
       {bounced.map(row => <div key={row.id} className="flex flex-wrap gap-2">
-        <ErpBadge tone="danger">چک برگشتی</ErpBadge>{row.serialNumber} · {dateFa(row.dueAt)} · {accountMoney(row.unpaidRials ?? row.amountRials)}
+        <ErpBadge tone="danger">{row.status === 'BOUNCED' ? 'چک برگشتی' : 'بخش پرداخت‌نشدهٔ چک'}</ErpBadge>{row.serialNumber} · {dateFa(row.dueAt)} · {accountMoney(row.unpaidRials)}
       </div>)}
       {debts.map(row => {
         const due = tehranDay.format(new Date(row.dueAt));

@@ -18,3 +18,30 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
   await operations.startWorkers();
   operations.listen();
 }
+
+/** Separate from the normal entry point. The native caller owns admission
+ * and recovery bootstrap remains exclusive to protected maintenance. */
+export async function startScopedRuntime(purpose: 'http' | 'jobs', operations: {
+  assertOwnership: () => void;
+  verifyCutover: () => Promise<void>;
+  startWorkers: () => Promise<void>;
+  listen: () => Promise<void>;
+}) {
+  operations.assertOwnership();
+  await operations.verifyCutover();
+  operations.assertOwnership();
+  if (purpose === 'http') return operations.listen();
+  if (purpose === 'jobs') return operations.startWorkers();
+  throw new Error('SCOPED_RUNTIME_PURPOSE_INVALID');
+}
+
+/** Classification only. The caller must independently verify the native grant and locks. */
+export function privateRuntimePurpose(environment: string | undefined, scope?: {
+  format: string; role: string; purpose: string; worker: object | null;
+}): 'http' | 'jobs' {
+  if (environment === 'test' && scope?.format === 'sabalan-online-runtime-scope/v2') {
+    if (scope.purpose === 'http' && scope.role === 'serving' && scope.worker === null) return 'http';
+    if (scope.purpose === 'jobs' && scope.role === 'control' && scope.worker) return 'jobs';
+  }
+  throw new Error('PRIVATE_RUNTIME_SCOPE_REQUIRED');
+}

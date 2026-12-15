@@ -40,6 +40,7 @@ export const bindScopedRecoveryBackgroundOwner = (boundary: RuntimeWorkBoundary)
  * drained system while an admitted background write is still running. */
 export const withRecoveryBackgroundWrite = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
   backgroundObserved = true;
+  if (process.env.BACKEND_RUNTIME_ROLE === 'serving') throw new Error('SERVING_BACKGROUND_FORBIDDEN');
   if (scopedBackground) {
     const owner = scopedBackground;
     owner.assertOwner();

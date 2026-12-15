@@ -532,6 +532,20 @@ def runtime_observation_sql(database, namespace, restricted_serving):
       FROM pg_catalog.pg_control_system() c CROSS JOIN pg_catalog.pg_roles r WHERE r.rolname=current_user"""
 
 
+def verify_standalone(claim):
+    birth = claim['guardian']
+    require(claim['format'] == 'sabalan-runtime-native/v1' and claim['role'] == 'standalone'
+            and claim['phase'] == 'ACTIVE' and not {'onlineScope', 'onlineLocks', 'captureGate'}.intersection(claim)
+            and claim['commandSha256'] == hashlib.sha256(encode(['sh', 'scripts/start-backend.sh'])).hexdigest()
+            and claim['connection'] == dict(host='postgres', port=5432, user='sabalan_application_runtime')
+            and claim['initialDatabase']['name'] == 'sabalanerp'
+            and re.fullmatch('[a-f0-9]{48}', claim['instanceId'])
+            and claim['namespace'] == 'sabalan-rt-' + claim['instanceId']
+            and birth['pid'] == 1 and re.fullmatch('[1-9][0-9]*', birth['startTicks'])
+            and re.fullmatch(r'pid:\[[1-9][0-9]*\]', birth['pidNamespace'])
+            and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
+
+
 def production_interruption(raw, successor, observation):
     previous = json.loads(raw)
     reboot = previous['guardian']['bootId'] != successor['guardian']['bootId']
@@ -539,18 +553,9 @@ def production_interruption(raw, successor, observation):
             and previous['instanceId'] != successor['instanceId']
             and (reboot or previous['guardian']['pidNamespace'] != successor['guardian']['pidNamespace']))
     for claim in (previous, successor):
-        birth = claim['guardian']
-        require(claim['format'] == 'sabalan-runtime-native/v1' and claim['role'] == 'standalone'
-                and claim['phase'] == 'ACTIVE' and not {'onlineScope', 'onlineLocks', 'captureGate'}.intersection(claim)
-                and claim['commandSha256'] == hashlib.sha256(encode(['sh', 'scripts/start-backend.sh'])).hexdigest()
-                and claim['connection'] == dict(host='postgres', port=5432, user='sabalan_application_runtime')
-                and claim['initialDatabase'] == dict(name='sabalanerp', oid=observation['sourceOid'])
-                and claim['clusterIdentifier'] == observation['system'] and claim['lock'] == successor['lock']
-                and re.fullmatch('[a-f0-9]{48}', claim['instanceId'])
-                and claim['namespace'] == 'sabalan-rt-' + claim['instanceId']
-                and birth['pid'] == 1 and re.fullmatch('[1-9][0-9]*', birth['startTicks'])
-                and re.fullmatch(r'pid:\[[1-9][0-9]*\]', birth['pidNamespace'])
-                and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
+        verify_standalone(claim)
+        require(claim['initialDatabase'] == dict(name='sabalanerp', oid=observation['sourceOid'])
+                and claim['clusterIdentifier'] == observation['system'] and claim['lock'] == successor['lock'])
     require(observation['visible'] is True and re.fullmatch('[1-9][0-9]*', observation['sourceOid'])
             and observation['sessions'] == observation['allTagged'] == observation['prepared'] == 0)
     return dict(format='sabalan-runtime-interruption/v1', activeSha256=hashlib.sha256(raw).hexdigest(),
@@ -572,7 +577,7 @@ def production_guard(directory, previous):
             and not peer.stat().st_mode & 0o022)
 
 
-def production_admission(directory, request):
+def production_admission(directory, request, record):
     import socket
     import struct
     require(stat.S_ISSOCK(Path('/run/sabalan-runtime/owner.sock').lstat().st_mode))
@@ -580,11 +585,23 @@ def production_admission(directory, request):
     channel.settimeout(60)
     channel.connect('/run/sabalan-runtime/owner.sock')
     require(struct.unpack('3i', channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[:2] == (0, 0))
-    channel.sendall(encode(request))
+    channel.sendall(encode(dict(request=request, record=record)))
     answer = json.loads(channel.makefile('rb').readline(4096))
     require(answer['request'] == request and re.fullmatch('[a-f0-9]{64}', answer['pinSha256'])
-            and read_state(directory / 'runtime-recovery-closed.json')[0] == dict(activeSha256=request['activeSha256']))
+            and re.fullmatch('[a-f0-9]{64}', answer['hold']['activeSha256'])
+            and read_state(directory / 'runtime-recovery-closed.json')[0] == answer['hold'])
     return channel, encode(answer)
+
+
+def acknowledge_publication(channel):
+    # ACTIVE and the host intent are durable, but no child has started.
+    # A failed exchange may retry through a fresh FD9 owner.
+    with channel:
+        try:
+            channel.sendall(b'1')
+            return channel.recv(1) == b'1'
+        except OSError:
+            return False
 
 
 def refuse_production_interruption(raw):
@@ -663,17 +680,6 @@ def run():
         if os.environ.get('NODE_ENV') == 'production':
             try:
                 production_guard(directory, previous)
-                marker = directory / 'runtime-recovery-closed.json'
-                hold = encode(dict(activeSha256=hashlib.sha256(previous_raw).hexdigest()))
-                try:
-                    write_exclusive(marker, hold)
-                except FileExistsError:
-                    require(read_state(marker)[1] == hold)
-                parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    os.fsync(parent)
-                finally:
-                    os.close(parent)
             except Exception:
                 refuse_production_interruption(previous_raw)
             interrupted = True
@@ -823,12 +829,12 @@ def run():
     if interrupted:
         try:
             request = production_interruption(previous_raw, record, observation(previous['namespace']))
-            supervisor, receipt_raw = production_admission(directory, request)
+            supervisor, receipt_raw = production_admission(directory, request, record)
             assert_no_online_fleet(directory)
             require(assert_control_lock(directory).st_ino == named.st_ino
                     and read_state(file)[1] == previous_raw
                     and production_interruption(previous_raw, record, observation(previous['namespace'])) == request)
-            receipt = directory / ('runtime-interruption-' + previous_sha + '.json')
+            receipt = directory / ('runtime-interruption-' + previous_sha + '-' + instance_id + '.json')
             write_exclusive(receipt, receipt_raw)
             os.fsync(directory_fd)
             record['productionInterruptionSha256'] = hashlib.sha256(receipt_raw).hexdigest()
@@ -887,9 +893,9 @@ def run():
             require(local_reboot_advisory.poll() is None)
             local_reboot_advisory.stdin.close()
             require(local_reboot_advisory.wait(timeout=5) == 0)
-        if interrupted:
-            supervisor.sendall(b'1')
-            supervisor.close()
+        if interrupted and not acknowledge_publication(supervisor):
+            print('RUNTIME_PUBLICATION_PENDING', file=sys.stderr, flush=True)
+            return 75
         if boot_abandonment is not None:
             print('LOCAL_COMPOSE_BACKEND_RECOVERED_AFTER_VM_REBOOT', flush=True)
         active_stat = file.lstat()
@@ -952,6 +958,10 @@ def run():
             require(online_scope() == loaded and assert_online_locks(loaded) == online_locks)
         current_stat = file.lstat()
         require((current_stat.st_dev, current_stat.st_ino) == (active_stat.st_dev, active_stat.st_ino))
+        if interrupted and 'runtime-recovery-closed.json' in os.listdir(directory):
+            # Preserve the pending ACTIVE identity through a failed startup.
+            print('RUNTIME_PUBLICATION_PENDING', file=sys.stderr, flush=True)
+            return 75
         record.update(phase='QUIESCENT', nativeReaped=True, databaseQuiet=True, nativeStatus=root_status,
                       stoppedBySignal=cancelled, activeClaimSha256=hashlib.sha256(active).hexdigest())
         write_exclusive(temporary, encode(record))

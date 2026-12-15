@@ -48,7 +48,40 @@ export function configurationBytes(rows,env){
   assert.ok(before.isFile()&&before.nlink===1n&&before.size<=32n*1024n*1024n);total+=Number(before.size);assert.ok(++files<=4096&&total<=64*1024*1024);const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try{const opened=fs.fstatSync(fd,{bigint:true});for(const key of ['dev','ino','size','mtimeNs','ctimeNs'])assert.equal(before[key],opened[key]);const raw=fs.readFileSync(fd),after=fs.fstatSync(fd,{bigint:true}),named=fs.lstatSync(file,{bigint:true});for(const key of ['dev','ino','size','mtimeNs','ctimeNs']){assert.equal(before[key],after[key]);assert.equal(before[key],named[key]);}pins[file]={bytes:raw.length,sha256:sha(raw)};}finally{fs.closeSync(fd);}}
  walk(fs.realpathSync(env));
- for(const row of rows)for(const mount of row.Mounts){if(mount.Type!=='bind')continue;
+ let hasPeer = false;
+ for(const row of rows)for(const mount of row.Mounts){
+  if (mount.Destination === '/run/sabalan-runtime') {
+   const source = '/opt/sabalanerp/deploy/runtime-peer';
+   assert.equal(hasPeer, false);
+   hasPeer = true;
+   assert.equal(row.Config.Labels['com.docker.compose.service'], 'backend');
+   assert.equal(row.Config.Labels['com.docker.compose.project'], 'sabalanerp');
+   assert.equal(mount.Type, 'bind');
+   assert.equal(mount.RW, false);
+   assert.equal(mount.Source, source);
+   assert.equal(fs.realpathSync(source), source);
+   const directory = fs.lstatSync(source, {bigint:true});
+   assert.ok(directory.isDirectory() && directory.uid === 0n && !(directory.mode & 0o022n));
+   const entries = fs.readdirSync(source).sort();
+   for (const name of entries) {
+    const file = source + '/' + name;
+    const item = fs.lstatSync(file, {bigint:true});
+    if (name === '.gitignore') {
+     assert.ok(item.isFile());
+     walk(file);
+     continue;
+    }
+    assert.equal(name, 'owner.sock');
+    assert.ok(item.isSocket() && item.uid === 0n && item.nlink === 1n && (item.mode & 0o7777n) === 0o600n);
+    pins[file] = {type:'socket', device:String(item.dev), inode:String(item.ino), ctimeNs:String(item.ctimeNs)};
+   }
+   assert.deepEqual(fs.readdirSync(source).sort(), entries);
+   const after = fs.lstatSync(source, {bigint:true});
+   for (const key of ['dev','ino','ctimeNs']) assert.equal(directory[key], after[key]);
+   continue;
+  }
+  assert.ok(!mount.Destination.startsWith('/run/sabalan-runtime/'));
+  if(mount.Type!=='bind')continue;
   // These are business/custody data, whose canonical checkpoint owns content.
   // Config and secret bind bytes remain independently pinned across reopen.
   if(['/app/recovery-coordination','/app/recovery-sources','/app/storage','/app/uploads','/app/deployment-reports','/app/deployment-remote','/data','/app/online-edge','/run/sabalan-publications'].some(root=>mount.Destination===root||mount.Destination.startsWith(root+'/')))continue;

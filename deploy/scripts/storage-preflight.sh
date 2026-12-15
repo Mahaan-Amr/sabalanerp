@@ -58,6 +58,12 @@ else
   backup_storage_root=/srv/sabalanerp-recovery/checkpoints
 fi
 [ -r "$backup_key" ] && [ -r "$operations_key" ] && [ -r "$backup_known_hosts" ] || { echo 'STORAGE_BACKUP_KEY_MISSING' >&2; exit 1; }
+if [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ]; then
+  # Never query BuildKit history or cache usage on this daemon.
+  engine_info="$(timeout 20s docker info --format '{"version":{{json .ServerVersion}},"liveRestore":{{json .LiveRestoreEnabled}}}')" \
+    || { echo 'STORAGE_ENGINE_UNAVAILABLE' >&2; exit 1; }
+  printf '%s\n' "$engine_info" | node "$operations_root/deploy/scripts/storage-preflight.mjs" --engine-status >&2
+fi
 recovery_root="$(docker volume inspect "${project}_backend_recovery" --format '{{.Mountpoint}}')"
 coordination_root="$(docker volume inspect "${project}_recovery_coordination" --format '{{.Mountpoint}}')"
 docker_root="$(docker info --format '{{.DockerRootDir}}')"
@@ -82,9 +88,7 @@ fi
 if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \
   && { [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; }; then
   backup_forecast="$(backup_ssh 'forecast 0')" || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
-  printf '%s\n' "$backup_forecast" | node -e '
-    const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-    if(r.ok!==true || r.project!=="sabalanerp-backup" || r.mode!=="forecast" || r.requiredBytes!==0)process.exit(1);' \
+  printf '%s\n' "$backup_forecast" | node "$operations_root/deploy/scripts/storage-preflight.mjs" --verify-backup production forecast 0 >/dev/null \
     || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
 fi
 postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"
@@ -175,4 +179,6 @@ remote_measured="$(printf '%s\n' "$local_result" | node -e 'let s="";process.std
 if [ "$remote_measured" -gt "$required_remote" ]; then required_remote="$remote_measured"; fi
 backup_command=preflight
 [ "$storage_stage" != forecast ] || backup_command=forecast
-backup_ssh "$backup_command $required_remote"
+backup_result="$(backup_ssh "$backup_command $required_remote")"
+printf '%s\n' "$backup_result" | node "$operations_root/deploy/scripts/storage-preflight.mjs" \
+  --verify-backup "${backup_target:-production}" "$storage_mode" "$required_remote"

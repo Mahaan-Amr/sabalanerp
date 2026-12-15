@@ -56,10 +56,20 @@ export async function executeStorageCleanup(adapter, { qualifiedOnly = false } =
     qualified.removed.push(...result.removed);
     qualified.held.push(...result.held);
   }
-  if (inventory.qualified) qualified.held.push(...(await adapter.snapshot()).qualified.held);
   const legacyScanner = await adapter.collectLegacyScanner?.();
+  const remaining = await adapter.snapshot();
+  if (inventory.qualified) qualified.held.push(...remaining.qualified.held);
+  const protectedIds = new Set(remaining.protectedImages);
+  const inUse = new Set(remaining.containers.filter(row => row.project === remaining.project).map(row => row.image));
+  const protectedAllocations = [];
+  for (const { Id: image, Size } of remaining.nativeImages ?? []) {
+    const reason = protectedIds.has(image) ? 'protected-reference'
+      : inUse.has(image) ? 'container-reference'
+      : remaining.qualified?.managedImages.has(image) ? 'qualified-release' : null;
+    if (reason) protectedAllocations.push({ image, logicalBytes: Number.isSafeInteger(Size) && Size >= 0 ? Size : null, reason });
+  }
   const availableBytes = await adapter.availableBytes();
-  return { removed, availableBeforeBytes, availableBytes, observedReclaimedBytes: availableBytes - availableBeforeBytes,
+  return { removed, protectedAllocations, availableBeforeBytes, availableBytes, observedReclaimedBytes: availableBytes - availableBeforeBytes,
     ...(inventory.qualified ? { qualified } : {}),
     ...(inventory.scannerResidues ? { scannerResidues: inventory.scannerResidues } : {}),
     ...(legacyScanner ? { legacyScanner } : {}),
@@ -334,7 +344,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       },
     } : {}),
     removeContainer: id => docker(['container', 'rm', id]),
-    removeImage: id => docker(['image', 'rm', id]),
+    removeImage: id => docker(['image', 'rm', '--no-prune', id]),
     async retireQualifiedRole(task) {
       const { retireQualifiedRole } = await import('../deploy/scripts/qualified-erp-retention.mjs');
       return retireQualifiedRole(task, {

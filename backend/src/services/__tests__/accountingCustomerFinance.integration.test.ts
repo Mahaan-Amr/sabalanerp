@@ -544,7 +544,7 @@ test('mixed receipt keeps cash and uncollected cheque sources separate and refus
   } finally { await f.close(); }
 });
 
-test('standalone customer credit settles debt without creating a fictitious receipt and can be reversed', { skip: !url, timeout: 240_000 }, async () => {
+test('standalone customer credit requires a confirmed source plan before posting', { skip: !url, timeout: 240_000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const id = await f.customer();
@@ -555,19 +555,11 @@ test('standalone customer credit settles debt without creating a fictitious rece
     const debt = before.openItems.find(item => item.kind === 'RECEIVABLE')!;
     const command = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, creditItemId: credit.id,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 100n }] };
-    const allocation = await recordCustomerWorkspaceTreasury(f.db, id, command);
-    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, command), allocation);
-    const settled = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
-    assert.equal(settled.netBalanceRials, -50n);
-    assert.equal(settled.openItems.find(item => item.kind === 'CREDIT')?.remainingRials, 50n);
-    assert.equal(settled.openItems.some(item => item.kind === 'RECEIVABLE'), false);
-    assert.equal(settled.receipts.length, 0);
-    await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', amountRials: 0n,
-      allocationId: (allocation as { id: string }).id, idempotencyKey: randomUUID(), allocations: [] });
-    const reversed = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
-    assert.equal(reversed.openItems.find(item => item.kind === 'CREDIT')?.remainingRials, 150n);
-    assert.equal(reversed.openItems.find(item => item.kind === 'RECEIVABLE')?.remainingRials, 100n);
-    assert.equal(reversed.netBalanceRials, -50n);
+    await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, command), { code: 'CUSTOMER_SOURCE_SHARES_CLOSED' });
+    const after = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(after.debitOpenRials, 100n);
+    assert.equal(after.standaloneCreditRials, 150n);
+    assert.equal(after.receipts.length, 0);
   } finally { await f.close(); }
 });
 

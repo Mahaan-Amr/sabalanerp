@@ -139,6 +139,33 @@ test('admitted grouped posting commits exact shares once and reverses independen
         await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, competing), { code: 'ALLOCATION_INTENT_NOT_PENDING' });
       }
       assert.deepEqual(cancel.value, terminal);
+      // A standalone credit uses a one-source plan, with no synthetic cash receipt.
+      {
+        const id = await f.customer();
+        await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'DEBIT', amountRials: 100n, idempotencyKey: randomUUID() });
+        await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'CREDIT', amountRials: 150n, idempotencyKey: randomUUID() });
+        const before = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+        const credit = before.openItems.find(item => item.kind === 'CREDIT')!;
+        const debt = before.openItems.find(item => item.kind === 'RECEIVABLE')!;
+        const command = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, allocations: [],
+          idempotencyKey: randomUUID(), sourceAllocations: [{ creditItemId: credit.id, allocations: [{ openItemId: debt.id, amountRials: 100n }] }] };
+        await prepareAdmittedCustomerAllocationIntent(f.db, id, command);
+        const allocation = await recordCustomerWorkspaceTreasury(f.db, id, command);
+        assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, command), allocation);
+        const settled = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+        assert.equal(settled.netBalanceRials, -50n);
+        assert.equal(settled.openItems.find(item => item.kind === 'CREDIT')?.remainingRials, 50n);
+        assert.equal(settled.openItems.some(item => item.kind === 'RECEIVABLE'), false);
+        assert.equal(settled.receipts.length, 0);
+        assert.ok('allocationIds' in allocation && Array.isArray(allocation.allocationIds));
+        assert.equal(allocation.allocationIds.length, 1);
+        await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', amountRials: 0n,
+          allocationId: allocation.allocationIds[0], idempotencyKey: randomUUID(), allocations: [] });
+        const reversed = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+        assert.equal(reversed.openItems.find(item => item.kind === 'CREDIT')?.remainingRials, 150n);
+        assert.equal(reversed.openItems.find(item => item.kind === 'RECEIVABLE')?.remainingRials, 100n);
+        assert.equal(reversed.netBalanceRials, -50n);
+      }
     } finally { await f.close(); }
   } finally { moduleEntry.exports = compatibility; }
 });

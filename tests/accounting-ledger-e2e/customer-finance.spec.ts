@@ -207,7 +207,7 @@ test('source-share operations report closure before collecting any evidence', as
   await login(page);
   const commands = await installFixture(page, { openingReview: { evidence: { review: { lines: [] } } } });
   for (const operation of [
-    'اصلاح دریافت', 'لغو دریافت', 'تطبیق ابزار دریافت قدیمی', 'واگذاری چک به بانک', 'وصول / عدم پرداخت چک',
+    'اصلاح دریافت', 'لغو دریافت', 'تطبیق ابزار یا اصلاح بانک دریافت', 'واگذاری چک به بانک', 'وصول / عدم پرداخت چک',
     'خرج‌کردن چک مشتری', 'بازگشت چک از گیرنده', 'تطبیق انتساب افتتاحیه',
   ]) {
     await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();

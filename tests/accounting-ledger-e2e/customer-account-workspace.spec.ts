@@ -12,7 +12,7 @@ const fixture = {
   displayName: 'مشتری ویژه آزمون', customerId: 'customer-1', bookId: 'book-1', profile: { id: 'profile-1' },
   customer: { trustCategory: 'SPECIAL', cardDeletedAt: null }, credit: { limitRials: '10000', usedRials: '1000', availableRials: '9000' },
   receivableRials: '1000', unallocatedCreditRials: '200', netBalanceRials: '800',
-  capabilities: { canExport: true, canManageTreasury: true, canManageAccount: true, canRefund: true },
+  capabilities: { canViewEvidence: true, canExport: true, canManageTreasury: true, canManageAccount: true, canRefund: true },
   treasuryChecks: [{ id: 'treasury-check-1', serialNumber: '۷۸۹', bankName: 'بانک خزانه', amountRials: '500', dueAt: '2026-02-02', status: 'DEPOSITED', direction: 'INBOUND' }],
   movements: [{ id: 'debt-1', label: 'صورتحساب ۱', at: '2026-01-01', debit: '1000', credit: '0', balance: '1000', voucherId: 'voucher-1', contractId: 'contract-1' }],
   contracts: [{ id: 'contract-1', contractNumber: '۱۴۰۵-۱', titlePersian: 'قرارداد سنگ', totalAmount: '100', currency: 'تومان', status: 'DRAFT', commercialFlowVersion: 1, customerCreditAmountRials: '0', createdAt: '2026-01-01', isInactive: false }],
@@ -37,7 +37,7 @@ test('workspace preserves every operation, historical view and permission while 
   await page.goto('/dashboard/accounting/customer-accounts/profile-1');
   await page.getByRole('button',{name:'سایر عملیات',exact:true}).click();
   const operations=page.getByRole('dialog',{name:'عملیات حساب',exact:true});
-  for(const label of ['تخصیص اعتبار','اصلاح دریافت','لغو دریافت','تطبیق ابزار دریافت قدیمی','واگذاری چک به بانک','وصول / عدم پرداخت چک','خرج‌کردن چک مشتری','بازگشت چک از گیرنده','ثبت بدهکاری','ثبت بستانکاری','مانده افتتاحیه','تنظیم مانده','استرداد وجه','خروجی PDF','خروجی Excel']) {
+  for(const label of ['تخصیص اعتبار','اصلاح دریافت','لغو دریافت','تطبیق ابزار یا اصلاح بانک دریافت','واگذاری چک به بانک','وصول / عدم پرداخت چک','خرج‌کردن چک مشتری','بازگشت چک از گیرنده','ثبت بدهکاری','ثبت بستانکاری','مانده افتتاحیه','تنظیم مانده','استرداد وجه','خروجی PDF','خروجی Excel']) {
     await expect(operations.getByRole('button',{name:label,exact:true})).toBeVisible();
   }
   await page.keyboard.press('Escape');

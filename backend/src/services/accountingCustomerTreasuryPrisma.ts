@@ -1075,6 +1075,10 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
   documentDate: Date; reason: string; reference: string; idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
 }) => customerTransaction(database, async tx => {
   await requireCustomerSourceSharesWithin(tx, input.sourcePlanHash ? 'grouped-allocation' : 'other');
+  // A deferred lineage constraint rejects orphan credit allocations at commit.
+  // Never return a provisional success to a caller without the confirmed parent.
+  if (!input.sourcePlanHash || !input.parentCommandKey)
+    throw new AccountingCustomerTreasuryError('CUSTOMER_SOURCE_SHARES_CLOSED', 'تخصیص اعتبار مستقل به تأیید برنامه تخصیص نیاز دارد.', 409);
   const creditOwner = await tx.accountingCustomerOpenItem.findUnique({
     where: { id: input.creditItemId },
     select: { kind: true, profile: { select: { partySourceId: true } } },

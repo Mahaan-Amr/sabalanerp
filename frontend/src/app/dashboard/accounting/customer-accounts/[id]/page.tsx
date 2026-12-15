@@ -16,10 +16,11 @@ import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvid
 import CustomerAccountAnalytics from '@/features/accounting/CustomerAccountAnalytics';
 import CustomerReceiptTrace from '@/features/accounting/CustomerReceiptTrace';
 import { customerAccountInsights } from '@/features/accounting/customerAccountInsights';
+import CustomerCollections, { collectionDay, collectionReminder } from '@/features/accounting/CustomerCollections';
 import workspaceStyles from '@/features/accounting/customerAccountWorkspace.module.css';
 import CustomerAllocationWorkspace from '@/features/accounting/CustomerAllocationWorkspace';
 
-type Tab = 'overview' | 'allocation' | 'items' | 'contracts' | 'records' | 'receipts' | 'statement' | 'analytics';
+type Tab = 'collections' | 'overview' | 'allocation' | 'items' | 'contracts' | 'records' | 'receipts' | 'statement' | 'analytics';
 function AccountCards<T>({ items, render, empty }: { items: T[]; render: (item: T, index: number) => ReactNode; empty: string }) {
   const [page, setPage] = useState(1);
   if (!items.length) return <ErpEmptyState title={empty} />;
@@ -111,6 +112,8 @@ export default function CustomerAccountDetailPage() {
     if (row.totalAmount != null) { const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(row.totalAmount); if (match) totals.set(row.currency, (totals.get(row.currency) || BigInt(0)) + BigInt(match[1]) * BigInt(100) + BigInt((match[2] || '').padEnd(2, '0'))); }
     return totals;
   }, new Map<string, bigint>())).map(([currency, value]) => accountMoney(`${value / BigInt(100)}.${(value % BigInt(100)).toString().padStart(2, '0')}`, currency)).join(' + ') : '';
+  const today = collectionDay();
+  const reminder = data && collectionReminder(data, today);
   const insight = data ? customerAccountInsights(data) : undefined;
   return <ErpPresentationProvider scope="workspace"><ErpWorkspacePage title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
     context={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
@@ -133,12 +136,19 @@ export default function CustomerAccountDetailPage() {
         <div><span className="text-sm sds-text-secondary">بدهی باز قطعی</span><strong>{accountMoney(data.debitOpenRials ?? data.receivableRials)}</strong>{insight && BigInt(insight.overdueRials) > BigInt(0) && <ErpBadge tone="danger">{accountMoney(insight.overdueRials)} معوق</ErpBadge>}</div>
         <div><span className="text-sm sds-text-secondary">دریافت آماده تخصیص</span><strong className={workspaceStyles.success}>{accountMoney(data.unallocatedCreditRials)}</strong></div>
       </ErpCard>}
+      {reminder && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
+        action={{ label: 'پیگیری وصول', onClick: () => setTab('collections') }} />}
       <ErpSegmentedControl value={tab} onChange={setTab} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
-        {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'},
+        {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
       ]} />
       <div hidden={tab !== 'allocation'}><CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} sourceSelection={allocationSource} /></div>
+      {tab === 'collections' && <CustomerCollections key={accountId} account={data} today={today} save={async plan => {
+        const profileId = data.profile!.id;
+        const response = await accountingAPI.recordCustomerCollection(profileId, plan);
+        setData(current => current?.profile?.id === profileId ? { ...current, collections: response.data.data } : current);
+      }} />}
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>

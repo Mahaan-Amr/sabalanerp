@@ -12,6 +12,7 @@ import { AccountingCustomerTreasuryError } from '../services/accountingCustomerT
 import { attributeCustomerOpening } from '../services/accountingCustomerOpeningAttribution';
 import { importBankStatementFilePrisma, resolveBankFileExceptionPrisma } from '../services/accountingBankFileImport';
 import { resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
+import { customerCollectionHistory, recordCustomerCollection } from '../services/accountingCustomerCollections';
 import { resolveCustomerWorkspace, listCustomerWorkspaceAccounts, readCustomerWorkspace, readCustomerWorkspaceContext, readCustomerAllocationCommandStatus, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../services/accountingCustomerWorkspace';
 import { cancelCustomerAllocationIntent, prepareAdmittedCustomerAllocationIntent, readCustomerAllocationIntent, readCustomerAllocationIntentByCommand, reconcileCustomerAllocationIntent } from '../services/accountingCustomerAllocationIntent';
 import { requireCustomerSourceSharesWithin } from '../services/customerSemanticCompatibility';
@@ -223,16 +224,20 @@ router.get('/customer-accounts', ...viewAccess, run(req => listCustomerWorkspace
   search: String(req.query.search || ''), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
   asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
 })));
-router.get('/customer-accounts/:id', ...viewAccess, run(async req => {
+router.post('/customer-accounts/:id/collections', ...customerPostingAccess, preventPrivateReadCaching, run(req =>
+  recordCustomerCollection(prisma, req.params.id, actorOf(req), req.body)));
+router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, run(async req => {
+  const asOf = validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش');
   const [data, exportCapability, treasuryCapability, postingCapability] = await Promise.all([
-    readCustomerWorkspace(prisma, { id: req.params.id, userId: req.user!.id, asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
+    readCustomerWorkspace(prisma, { id: req.params.id, userId: req.user!.id, asOf,
       openingBasisAt: req.query.openingBasisAt == null ? undefined : validDate(req.query.openingBasisAt, 'تاریخ مبنای افتتاحیه') }),
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT, requiredPermission: FEATURE_PERMISSIONS.VIEW }),
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_TREASURY_MANAGE, requiredPermission: FEATURE_PERMISSIONS.EDIT }),
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE, requiredPermission: FEATURE_PERMISSIONS.EDIT }),
   ]);
   const editable = ['edit', 'admin'].includes(req.workspacePermission || '');
-  return { ...data, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
+  const collections = data.profile ? await customerCollectionHistory(prisma, data.profile.id, asOf) : [];
+  return { ...data, collections, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id)));

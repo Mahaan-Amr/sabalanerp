@@ -1128,6 +1128,7 @@ export const createAccountingAPI = (api: RequestClient) => ({
   recordCustomerPaperSignature: (contractId: string, revision: number) => api.post(`/accounting/contracts/${contractId}/customer-paper-signature`, { revision }),
   getCustomerAccounts: (params?: { search?: string; asOf?: string }) => api.get('/accounting/ledger/customer-profiles', { params }),
   getCustomerWorkspaceAccounts: (params?: { search?: string; asOf?: string; page?: number }) => api.get('/accounting/ledger/customer-accounts', { params }),
+  recordCustomerCollection: (id: string, input: unknown) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/collections`, input),
   getCustomerWorkspace: (id: string, params?: { openingBasisAt?: string }) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}`, { params }),
   getCustomerWorkspaceContext: (id: string) => api.get(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/context`),
   recordCustomerAccountOperation: (id: string, data: unknown) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/operations`, data),

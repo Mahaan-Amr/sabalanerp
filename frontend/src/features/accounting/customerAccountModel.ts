@@ -3,7 +3,10 @@ export type CustomerAccountRow = {
   receivableRials: string; unallocatedCreditRials: string; netBalanceRials: string; openItemCount: number; hasActivity: boolean;
 };
 export type OperationAvailability = { status: 'CLOSED'; message: string } | { status: 'AVAILABLE' };
+export type CollectionPlan = { note: string; reminderDate: string | null; promiseDate: string | null; amountRials: string | null };
+export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type CustomerAccount = {
+  collections?: CollectionEvent[];
   reconciliation?: {
     ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
     issues: { code: string; recordId: string | null; expectedRials: string; actualRials: string | null }[];

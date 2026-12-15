@@ -2,7 +2,7 @@ import http from 'node:http';
 import {createBrowserReleaseProxy,createApiReleaseProxy} from './browser-release-proxy.mjs';
 import {createSocketReleaseProxy} from './socket-release-proxy.mjs';
 import {compileApiRoutingRegistry} from './api-release-routing.mjs';
-import {compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
+import {compileBrowserRoutingRegistry,hasPairedRoutes} from './browser-release-routing.mjs';
 import {randomBytes} from 'node:crypto';
 
 const fences=new WeakMap(),quiescences=new WeakMap();
@@ -20,12 +20,12 @@ export async function readOriginalBuildQuiescence(token){
  * from the same atomically published v2 snapshot. No Next rewrite is assumed.
  * The controller alone provisions stores, supplies real immutable slot proofs
  * and owns release admission. This factory never opens a public listener. */
-export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost,
-  journals,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
+export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoints,resolveUiEndpoint,endpointCatalog,ingressTrust,applicationsByHost,
+  journals,allowIngress=()=>true,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
   if(typeof loadSnapshot!=='function')throw Error('COMMON_EDGE_SNAPSHOT_INVALID');
   const loadPairedSnapshot=async()=>{
     const snapshot=await loadSnapshot();
-    if(snapshot?.browser?.format!=='sabalan-browser-routing/v2')throw Object.assign(Error('COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'),{code:'COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'});
+    if(!hasPairedRoutes(snapshot?.browser?.format))throw Object.assign(Error('COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'),{code:'COMMON_EDGE_PAIRED_PUBLICATION_REQUIRED'});
     compileApiRoutingRegistry(snapshot.browser,snapshot.api);
     return snapshot;
   };
@@ -43,7 +43,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
     finish(ticket){ticket.finished=true;if(!ticket.holds)tickets.delete(ticket);},
   });
   const ui=createBrowserReleaseProxy({loadRegistry:async()=>(await loadPairedSnapshot()).browser,
-    slotEndpoints:uiEndpoints,endpointCatalog,ingressTrust,applicationsByHost,operationJournal:journals.ui,timeoutMs,admission});
+    slotEndpoints:uiEndpoints,resolveEndpoint:resolveUiEndpoint,endpointCatalog,ingressTrust,applicationsByHost,operationJournal:journals.ui,timeoutMs,admission});
   const api=createApiReleaseProxy({loadSnapshot:loadPairedSnapshot,slotEndpoints:backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost:erpHosts,
     operationJournal:journals.api,timeoutMs,bodyLimit,totalBodyLimit,admission});
   const socket=createSocketReleaseProxy({loadSnapshot:loadPairedSnapshot,slotEndpoints:backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost:erpHosts,
@@ -83,8 +83,12 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
       return /^\/(?:api|files)(?:\/|$)/i.test(path)?api:ui;
     } catch{return ui;}
   };
-  const server=http.createServer((request,response)=>classify(request).server.emit('request',request,response));
+  const server=http.createServer((request,response)=>{
+    if(!allowIngress(request)){response.writeHead(403,{'Connection':'close'});response.end();return;}
+    classify(request).server.emit('request',request,response);
+  });
   server.on('upgrade',(request,stream,head)=>{
+    if(!allowIngress(request)){stream.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
     if(classify(request)!==socket){stream.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
     socket.server.emit('upgrade',request,stream,head);
   });

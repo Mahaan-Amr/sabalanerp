@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileBrowserRoutingRegistry, selectBrowserRelease} from '../../deploy/scripts/browser-release-routing.mjs';
+import {apiRoutingSnapshot, compileApiRoutingRegistry, selectApiRelease} from '../../deploy/scripts/api-release-routing.mjs';
+
+const image = digit => 'sha256:' + digit.repeat(64);
+function release(current, retired, generation) {
+  const definition = (id, serving) => ({
+    application: 'erp', id, slotId: 'frontend_' + id,
+    image: image(id === 'erp_blue_v1' ? '1' : '2'), manifestSha256: 'a'.repeat(64),
+    retiredAt: serving ? null : '2026-12-14T06:00:00.000Z',
+    supportUntil: serving ? null : '2026-12-15T06:00:00.000Z',
+    actionIds: [], assets: [],
+  });
+  const builds = [definition(current, true), definition(retired, false)];
+  return {
+    format: 'sabalan-browser-routing/erp-v1', generation,
+    current: {erp: current}, legacy: {erp: 'erp_blue_v1'}, builds,
+    apiBindings: builds.map(build => ({
+      buildId: build.id, browserManifestSha256: build.manifestSha256,
+      slotId: 'backend_single', image: image('3'), manifestSha256: 'b'.repeat(64),
+    })),
+  };
+}
+
+test('fresh ERP pages follow promotion and rollback while both browser builds keep the same backend', () => {
+  const transitions = [
+    release('erp_green_v2', 'erp_blue_v1', 2),
+    release('erp_blue_v1', 'erp_green_v2', 3),
+  ];
+  for (const published of transitions) {
+    const { browser, api } = apiRoutingSnapshot(published);
+    const ui = compileBrowserRoutingRegistry(browser);
+    const server = compileApiRoutingRegistry(browser, api);
+    assert.equal(selectBrowserRelease(ui, {application: 'erp'}).buildId, published.current.erp);
+    for (const build of published.builds) {
+      assert.equal(selectBrowserRelease(ui, {application: 'erp', isRsc: true, deploymentId: build.id}).slotId, build.slotId);
+      assert.equal(selectApiRelease(server, build.id).image, image('3'));
+    }
+    assert.throws(() => selectBrowserRelease(ui, {application: 'inquiry'}));
+    api.bindings[0].image = image('4');
+    assert.throws(() => compileApiRoutingRegistry(browser, api), /API_BINDINGS_NOT_PUBLISHED/);
+  }
+});
+
+test('ERP-only publication refuses a mixed graph, ambiguous serving builds and duplicate backend owners', () => {
+  for (const alter of [
+    p => {p.current.inquiry = p.current.erp;},
+    p => {p.builds[0].application = 'inquiry';},
+    p => {p.builds[1].retiredAt = null; p.builds[1].supportUntil = null;},
+    p => {p.apiBindings[0].slotId = 'backend_duplicate';},
+    p => {p.apiBindings[0].image = image('4');},
+    p => {p.apiBindings[0].manifestSha256 = 'c'.repeat(64);},
+    p => {p.builds[0].slotId = p.builds[1].slotId;},
+  ]) {
+    const p = release('erp_blue_v1','erp_green_v2',3);
+    alter(p);
+    assert.throws(() => apiRoutingSnapshot(p));
+  }
+});

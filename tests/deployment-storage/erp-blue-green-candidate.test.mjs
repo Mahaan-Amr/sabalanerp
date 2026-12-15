@@ -38,4 +38,3 @@ test('classifies the exact source pair, including removed paths and retired pred
     assert.throws(() => inspectBlueGreenCandidate(repository, 'HEAD~1', oldUi));
   } finally {await fs.rm(repository, {recursive:true, force:true});}
 });
-

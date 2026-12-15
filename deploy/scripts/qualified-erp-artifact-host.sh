@@ -4,7 +4,7 @@ set -eu
 repository="$1"
 environment="$2"
 shift 2
-[ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" ] || {
+[ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}${QUALIFIED_QA_FALLBACK_PLAN_FILE:-}${QUALIFIED_QA_FALLBACK_PLAN_SHA256:-}" ] || {
   echo 'QUALIFIED_HOST_ENVIRONMENT_MIXED' >&2
   exit 1
 }
@@ -17,6 +17,16 @@ if [ "$1" = --qa ]; then
   [ "${#DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256}" -eq 64 ] || exit 1
   export DEPLOYMENT_QA_REHEARSAL_PLAN_FILE DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256
   shift 3
+  if [ "$1" = --qa-fallback ]; then
+    [ "$#" -eq 6 ] && [ "$4" = receive ] || exit 1
+    QUALIFIED_QA_FALLBACK_PLAN_FILE="$2"
+    QUALIFIED_QA_FALLBACK_PLAN_SHA256="$3"
+    case "$QUALIFIED_QA_FALLBACK_PLAN_FILE" in /srv/sabalanerp-qa/?*) ;; *) exit 1 ;; esac
+    case "$QUALIFIED_QA_FALLBACK_PLAN_SHA256" in ''|*[!0-9a-f]*) exit 1 ;; esac
+    [ "${#QUALIFIED_QA_FALLBACK_PLAN_SHA256}" -eq 64 ] || exit 1
+    export QUALIFIED_QA_FALLBACK_PLAN_FILE QUALIFIED_QA_FALLBACK_PLAN_SHA256
+    shift 3
+  fi
 fi
 mode="$1"
 shift

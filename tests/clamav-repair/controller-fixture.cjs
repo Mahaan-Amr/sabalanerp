@@ -20,7 +20,7 @@ function installTsHook(){
 }
 const serviceImages={backend:'1',frontend:'2',inquiry:'3',nginx:'4',postgres:'5',clamav:'6'};
 const image=service=>'sha256:'+serviceImages[service].repeat(64);
-const backendId='1'.repeat(64),postgresId='5'.repeat(64);
+const backendId='1'.repeat(64),inquiryId='3'.repeat(64),postgresId='5'.repeat(64);
 const bootstrapEnvironment={POSTGRES_USER:'postgres',POSTGRES_PASSWORD:'fixture',POSTGRES_DB:'sabalanerp'};
 const runtimeEnvironment={DATABASE_URL:'postgresql://runtime:fixture@postgres:5432/sabalanerp?schema=public'};
 const controlEnvironment={DATABASE_URL:'postgresql://postgres:fixture@postgres:5432/sabalanerp?schema=public'};
@@ -35,6 +35,9 @@ const rollbackEnvironment={PERFORMANCE_RELEASE_COMMIT:'a'.repeat(40),PERFORMANCE
  record({kind,args:a,phase:phase()});
  if(kind==='git'){
   if(a[0]==='rev-parse')console.log('c'.repeat(40));
+  else if(a[0]==='ls-tree' && a.length===4 && ['HEAD','c'.repeat(40)].includes(a[1]) && a[2]==='--' && a[3]==='apps/sabalan-inquiry'){
+   if(failure!=='legacy-source-retired')console.log('160000 commit '+'d'.repeat(40)+'\tapps/sabalan-inquiry');
+  }
   else if(!['diff','fetch','checkout','pull','submodule'].includes(a[0]))throw Error('Unexpected Git operation');
   return;
  }
@@ -168,9 +171,13 @@ const rollbackEnvironment={PERFORMANCE_RELEASE_COMMIT:'a'.repeat(40),PERFORMANCE
   if(a.length!==4||a[2]!==backendId||a[3]!==postgresId)throw Error('Database role observation must inspect the running backend and postgres');
   console.log(JSON.stringify([container('backend',backendId,runtimeEnvironment),container('postgres',postgresId,bootstrapEnvironment)]));return;
  }
+ if(a[0]==='ps' && JSON.stringify(a.slice(1))===JSON.stringify(['-q','--filter','label=com.docker.compose.project=sabalanerp','--filter','label=com.docker.compose.service=inquiry'])){
+  if(failure!=='legacy-inquiry-missing')console.log(inquiryId);
+  return;
+ }
  if(a[0]==='inspect'){
   if(a.includes('--format')){
-   const format=a[a.indexOf('--format')+1],service=a.at(-1),name=service===backendId?'backend':service===postgresId?'postgres':service;
+   const format=a[a.indexOf('--format')+1],service=a.at(-1),name=service===backendId?'backend':service===postgresId?'postgres':service===inquiryId?'inquiry':service;
    // Docker's index lookup on a missing string label returns an empty string.
    if(format==='{{index .Config.Labels "io.sabalan.release.upload-policy"}}'){
     if(name!=='backend')throw Error('Upload policy must be read from the previous backend');
@@ -178,6 +185,9 @@ const rollbackEnvironment={PERFORMANCE_RELEASE_COMMIT:'a'.repeat(40),PERFORMANCE
    }
    if(format==='{{.Image}} {{.State.Running}}'&&name==='postgres'){
     console.log((failure==='resume-wrong-postgres'?image('inquiry'):image('postgres'))+' '+(failure!=='resume-stopped-postgres'));return;
+   }
+   if(name==='inquiry' && format==='{{.State.Health.Status}}'){
+    console.log(failure==='legacy-inquiry-unhealthy'?'unhealthy':'healthy');return;
    }
    if(name==='clamav' && format==='{{.State.Status}}'){
     console.log(read('runtime.json').clamavRunning===false?'exited':'running');return;

@@ -4,6 +4,49 @@ import { fileURLToPath } from 'node:url';
 import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
 import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
 
+export async function readBrowserServingImages({repository, project, containers, journalRoots = []}) {
+  const legacy = path.join(repository, '.deploy-state/online-publications');
+  const erpDirectory = path.join(repository, '.deploy-state/erp-blue-green');
+  const erp = path.join(erpDirectory, 'publications');
+  const roots = new Map([[legacy, false], [erp, fs.lstatSync(path.join(erpDirectory, 'adopted.json'), {throwIfNoEntry:false}) !== undefined]]);
+  for (const container of containers) {
+    if (container.Config?.Labels?.['com.docker.compose.project'] !== project) continue;
+    for (const mount of container.Mounts ?? []) {
+      if (['/run/sabalan-publications','/run/sabalan-erp-publications'].includes(mount.Destination)) {
+        if (!path.isAbsolute(mount.Source)) throw Error('STORAGE_BROWSER_PUBLICATION_ROOT_INVALID');
+        roots.set(mount.Source, true);
+      }
+    }
+  }
+  const images = new Set();
+  for (const [root, required] of roots) {
+    let entries;
+    try { entries = fs.readdirSync(root); }
+    catch (error) {
+      if (error.code === 'ENOENT' && !required) continue;
+      throw error;
+    }
+    if (!entries.length) {
+      if (required) throw Error('STORAGE_BROWSER_PUBLICATION_MISSING');
+      continue;
+    }
+    if (entries.some(name => name.startsWith('.prepared-'))) throw Error('STORAGE_BROWSER_PUBLICATION_PENDING');
+    const {BrowserRoutingStore} = await import('./browser-routing-store.mjs');
+    const registry = await new BrowserRoutingStore({directory:root}).read();
+    for (const build of registry.builds) images.add(build.image);
+    for (const binding of registry.apiBindings ?? []) images.add(binding.image);
+  }
+  if (fs.lstatSync(path.join(repository,'.deploy-state/erp-edge-history'),{throwIfNoEntry:false})) {
+    const {readArchivedErpEpochs} = await import('./erp-edge-epochs.mjs');
+    for (const epoch of await readArchivedErpEpochs(repository, journalRoots)) {
+      if (Date.now() >= epoch.supportUntil) continue;
+      for (const build of epoch.builds) images.add(build.image);
+      for (const binding of epoch.publication.registry.apiBindings) images.add(binding.image);
+    }
+  }
+  return [...images];
+}
+
 export async function storagePreflight(args) {
   const values = new Map();
   const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention', '--scanner-coordination-root']);
@@ -37,29 +80,7 @@ export async function storagePreflight(args) {
   if (!Number.isSafeInteger(requiredBytes) || requiredBytes < 0) throw new Error('STORAGE_CAPACITY_INVALID');
   const readBrowserImages = async containers => {
     if (!values.has('--repository-root')) return [];
-    const directory = path.join(one('--repository-root'), '.deploy-state/online-publications');
-    const roots = new Set([directory]);
-    for (const container of containers) {
-      if (container.Config?.Labels?.['com.docker.compose.project'] !== project) continue;
-      for (const mount of container.Mounts ?? []) {
-        if (mount.Destination === '/run/sabalan-publications') roots.add(mount.Source);
-      }
-    }
-    const images = [];
-    for (const root of roots) {
-      let entries;
-      try { entries = fs.readdirSync(root); }
-      catch (error) {
-        if (error.code === 'ENOENT' && root === directory && !containers.some(container => (container.Mounts ?? []).some(mount => mount.Source === root && mount.Destination === '/run/sabalan-publications'))) continue;
-        throw error;
-      }
-      if (!entries?.length) continue;
-      if (entries.some(name => name.startsWith('.prepared-'))) throw new Error('STORAGE_BROWSER_PUBLICATION_PENDING');
-      const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
-      const registry = await new BrowserRoutingStore({ directory: root }).read();
-      images.push(...registry.builds.map(build => build.image), ...(registry.apiBindings ?? []).map(binding => binding.image));
-    }
-    return images;
+    return readBrowserServingImages({repository:one('--repository-root'),project,containers,journalRoots:values.get('--journal-root')});
   };
   let qualifiedRepository;
   if (values.has('--qualified-retention')) {

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 
 export const BROWSER_SUPPORT_MS = 24 * 60 * 60 * 1000;
+export const ERP_ROUTING_FORMAT = 'sabalan-browser-routing/erp-v1';
+export const hasPairedRoutes = format => format === 'sabalan-browser-routing/v2' || format === ERP_ROUTING_FORMAT;
 const identity = /^[a-z][a-z0-9_-]{7,95}$/;
 const nativeIdentity = /^[A-Za-z0-9_-]{1,128}$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -13,14 +15,18 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
  * It deliberately returns a required build even after its support deadline:
  * expiration must preserve a draft before the client agrees to change builds. */
 export function compileBrowserRoutingRegistry(input) {
-  if (!input || !['sabalan-browser-routing/v1','sabalan-browser-routing/v2'].includes(input.format)
+  if (!input || (input.format !== 'sabalan-browser-routing/v1' && !hasPairedRoutes(input.format))
     || !Number.isSafeInteger(input.generation) || input.generation < 1
     || !Array.isArray(input.builds) || !input.builds.length || input.builds.length > 256) fail('BROWSER_REGISTRY_INVALID');
+  const erpOnly = input.format === ERP_ROUTING_FORMAT;
+  const applications = erpOnly ? ['erp'] : ['erp', 'inquiry'];
+  if (erpOnly && ![input.current, input.legacy].every(mapping =>
+    mapping && Object.keys(mapping).length === 1 && Object.hasOwn(mapping, 'erp'))) fail('BROWSER_ERP_GRAPH_INVALID');
   const builds = new Map();
   const nativeBuilds = new Set();
   for (const build of input.builds) {
     if (!build || !identity.test(build.id) || builds.has(build.id)
-      || !['erp','inquiry'].includes(build.application) || !image.test(build.image)
+      || !applications.includes(build.application) || !image.test(build.image)
       || !digest.test(build.manifestSha256) || !identity.test(build.slotId)
       || !Array.isArray(build.actionIds) || build.actionIds.some(id => !action.test(id))
       || new Set(build.actionIds).size !== build.actionIds.length
@@ -42,11 +48,13 @@ export function compileBrowserRoutingRegistry(input) {
       actionIds: Object.freeze([...build.actionIds]), assets: Object.freeze(build.assets.map(asset=>Object.freeze({...asset}))) }));
   }
   if ([...nativeBuilds].some(value=>builds.has(value))) fail('BROWSER_LEGACY_HANDOFF_INVALID');
-  for (const application of ['erp','inquiry']) {
+  for (const application of applications) {
     const current = builds.get(input.current?.[application]);
     if (!current || current.application !== application || current.retiredAt !== null) fail('BROWSER_CURRENT_BUILD_INVALID');
     const legacy = input.legacy?.[application];
-    if (legacy !== null && (!builds.has(legacy) || builds.get(legacy).application !== application)) fail('BROWSER_LEGACY_BUILD_INVALID');
+    if (legacy !== null && (!identity.test(legacy) || (builds.has(legacy) ? builds.get(legacy).application !== application : !erpOnly))) {
+      fail('BROWSER_LEGACY_BUILD_INVALID');
+    }
   }
   const assets = new Map();
   for (const build of builds.values()) for (const asset of build.assets) {
@@ -55,10 +63,19 @@ export function compileBrowserRoutingRegistry(input) {
     if (previous && previous.sha256 !== asset.sha256) fail('BROWSER_ASSET_PATH_COLLISION');
     assets.set(key, asset);
   }
-  const apiBindings=input.format==='sabalan-browser-routing/v2'
+  const apiBindings=hasPairedRoutes(input.format)
     ? Object.freeze(Object.values(compileBrowserApiBindings(Object.fromEntries(builds),input.apiBindings))) : undefined;
+  if (erpOnly) {
+    // All supported browsers use one running backend and therefore one set of workers.
+    // A changed backend or independent database owner requires protected maintenance.
+    const [backend] = apiBindings;
+    if (apiBindings.some(binding => binding.slotId !== backend.slotId || binding.image !== backend.image
+      || binding.manifestSha256 !== backend.manifestSha256)) fail('BROWSER_ERP_BACKEND_CHANGED');
+    if (new Set(input.builds.map(build => build.slotId)).size !== builds.size
+      || input.builds.some(build => build.id !== input.current.erp && build.retiredAt === null)) fail('BROWSER_ERP_SLOT_INVALID');
+  }
   if(input.format==='sabalan-browser-routing/v1' && Object.hasOwn(input,'apiBindings'))fail('BROWSER_API_PAIRED_FORMAT_REQUIRED');
-  return Object.freeze({ generation:input.generation, builds:Object.freeze(Object.fromEntries(builds)),
+  return Object.freeze({ generation:input.generation, erpOnly, builds:Object.freeze(Object.fromEntries(builds)),
     current:Object.freeze({...input.current}), legacy:Object.freeze({...input.legacy}),
     ...(apiBindings?{apiBindings}:{}) });
 }
@@ -137,12 +154,20 @@ export function selectBrowserRelease(registry, request, now=Date.now()) {
       && candidate.assets.some(asset=>asset.path===request.assetPath));
     build=candidates.find(candidate=>candidate.id===registry.current[application]) ?? candidates[0];
   } else build = registry.builds[registry.current[application]];
+  if (!build && registry.erpOnly && application==='erp') {
+    const legacy = registry.legacy.erp;
+    if (legacy && (explicit===legacy || (!explicit && request.isRsc))) {
+      throw Object.assign(new Error('API_LEGACY_MANUAL_SAVE_REQUIRED'),{code:'API_LEGACY_MANUAL_SAVE_REQUIRED',status:409});
+    }
+    if (explicit) throw Object.assign(new Error('API_BUILD_REFRESH_REQUIRED'),{code:'API_BUILD_REFRESH_REQUIRED',status:409});
+  }
   if (!build || build.application!==application) fail('BROWSER_BUILD_UNAVAILABLE');
   if (actionIds.some(id=>!build.actionIds.includes(id))) fail('BROWSER_ACTION_BUILD_MISMATCH');
   if (request.assetPath && !build.assets.some(asset=>asset.path===request.assetPath)) fail('BROWSER_ASSET_UNAVAILABLE');
   return Object.freeze({ buildId:build.id, slotId:build.slotId, image:build.image,
     requiresDraftHandoff:build.supportUntil!==null && now>=build.supportUntil,
-    ...(build.handoffPolicy==='MANUAL_SAVE_REQUIRED'?{manualSaveRequired:build.supportUntil!==null && now>=build.supportUntil}:{}),
+    ...(build.handoffPolicy==='MANUAL_SAVE_REQUIRED'||registry.erpOnly&&!explicit&&request.isRsc
+      ?{manualSaveRequired:build.supportUntil!==null && now>=build.supportUntil}:{}),
     supportUntil:build.supportUntil===null ? null : new Date(build.supportUntil).toISOString() });
 }
 
@@ -181,7 +206,7 @@ export function browserRoutingIdentity(input) {
   const normalized={format:input.format,generation:input.generation,current:input.current,legacy:input.legacy,
     builds:input.builds.map(build=>({...build,actionIds:[...build.actionIds].sort(),assets:[...build.assets].sort((a,b)=>a.path.localeCompare(b.path))}))
       .sort((a,b)=>a.id.localeCompare(b.id))};
-  if(input.format==='sabalan-browser-routing/v2')normalized.apiBindings=input.apiBindings.map(binding=>({...binding})).sort((a,b)=>a.buildId.localeCompare(b.buildId));
+  if(hasPairedRoutes(input.format))normalized.apiBindings=input.apiBindings.map(binding=>({...binding})).sort((a,b)=>a.buildId.localeCompare(b.buildId));
   const canonical=value=>Array.isArray(value) ? value.map(canonical) : value && typeof value==='object'
     ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])) : value;
   return createHash('sha256').update(JSON.stringify(canonical(normalized))).digest('hex');

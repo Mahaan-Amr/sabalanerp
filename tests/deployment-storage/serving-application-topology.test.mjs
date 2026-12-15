@@ -30,4 +30,3 @@ test('first ERP-only update reserves the independent Inquiry object alongside it
   assert.ok(verification.some(part => part.root === '/a' && part.bytes===100));
   assert.ok(steady.local.every(part => !part.phase.startsWith('retire-inquiry')));
 });
-

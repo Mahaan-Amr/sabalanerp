@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {readPinnedContent} from './prebuilt-release-plan.mjs';
+import {protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
+
+export const erpQaDatabase = 'sabalanerp_qa_road_legacy';
+export const erpQaActor = 'erp_road_native_fixture_admin';
+export const erpQaCustomer = 'erp_road_fixture_customer';
+export const erpQaPhone = '09000000002';
+export const nativeEnvironment = {PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL:'C'};
+const id = /^[a-f0-9]{64}$/;
+
+export function qaNative(repository,program,args,input) {
+  try {
+    return execFileSync(program,args,{cwd:repository,input,encoding:'utf8',timeout:45000,maxBuffer:16 * 1024 ** 2,
+      env:nativeEnvironment,stdio:[input === undefined?'ignore':'pipe','pipe','pipe']});
+  } catch {
+    throw new Error('ERP_EDGE_QA_NATIVE_COMMAND_FAILED:'+program);
+  }
+}
+
+export function qaPrivateFile(file,pin,maximum) {
+  assert.ok(path.isAbsolute(file) && file.startsWith('/srv/sabalanerp-qa/'),'ERP_EDGE_QA_CUSTODY_REQUIRED');
+  return readPinnedContent(file,pin,{privatePlan:true,maximum});
+}
+
+export function observeQaErpRuntime(repository,envFile,{syntheticFixture=false} = {}) {
+  assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(),
+    'ERP_EDGE_NATIVE_QUALIFICATION_HOST_REQUIRED');
+  const environment = protectedQaSelectorEnvironment(process.env);
+  const target = verifyProtectedErpTarget(repository,envFile,environment);
+  assert.ok(target.qaPlanSha256,'ERP_EDGE_QA_AUTHORITY_REQUIRED');
+  const rawPlan = qaPrivateFile(environment.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,target.qaPlanSha256,65536).toString();
+  const plan = JSON.parse(rawPlan);
+  const docker = (args,input) => qaNative(repository,'docker',['--host','unix:///var/run/docker.sock',...args],input);
+  function service(role) {
+    const container = docker(['ps','-q','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp',
+      '--filter','label=com.docker.compose.service='+role]).trim();
+    assert.match(container,id,'ERP_EDGE_QA_SERVICE_REQUIRED:'+role);
+    const [row] = JSON.parse(docker(['inspect',container]));
+    assert.equal(row.Config.Labels['com.docker.compose.project'],'sabalanerp');
+    assert.equal(row.Config.Labels['com.docker.compose.service'],role);
+    assert.equal(row.Config.Labels['com.docker.compose.oneoff'],'False');
+    assert.ok(row.State.Running && fs.readFileSync('/proc/'+row.State.Pid+'/cgroup','utf8').includes(row.Id),
+      'ERP_EDGE_QA_NATIVE_SERVICE_REQUIRED:'+role);
+    return row;
+  }
+  const [nginx,backend,postgres] = ['nginx','backend','postgres'].map(service);
+  assert.deepEqual(nginx.HostConfig.PortBindings,{
+    '80/tcp':[{HostIp:'127.0.0.1',HostPort:'80'}], '443/tcp':[{HostIp:'127.0.0.1',HostPort:'443'}],
+  },'ERP_EDGE_QA_LOOPBACK_INGRESS_REQUIRED');
+  for (const row of [backend,postgres]) {
+    assert.equal(row.State.Health?.Status,'healthy','ERP_EDGE_QA_SERVICE_UNHEALTHY');
+    assert.ok(!row.HostConfig.PublishAllPorts && !Object.keys(row.HostConfig.PortBindings ?? {}).length,
+      'ERP_EDGE_QA_PRIVATE_BACKING_REQUIRED');
+  }
+  for (const setting of ['SMS_IR_ENVIRONMENT=production','SMS_IR_API_URL=http://127.0.0.1:9']) {
+    assert.ok(backend.Config.Env.includes(setting),'ERP_EDGE_QA_SYNTHETIC_PROVIDER_REQUIRED');
+  }
+  assert.ok(backend.Config.Env.some(line=>/^SMS_IR_API_KEY=qa-disabled-[a-zA-Z0-9]{32,}$/.test(line)),
+    'ERP_EDGE_QA_SYNTHETIC_PROVIDER_REQUIRED');
+  let url;
+  try {
+    url = new URL(backend.Config.Env.find(line=>line.startsWith('DATABASE_URL='))?.slice(13));
+    assert.equal(url.hostname,'postgres');
+    assert.equal(url.pathname,'/'+erpQaDatabase);
+  } catch {throw new Error('ERP_EDGE_QA_SYNTHETIC_DATABASE_REQUIRED');}
+  assert.ok(postgres.Config.Env.includes('POSTGRES_DB='+erpQaDatabase),'ERP_EDGE_QA_SYNTHETIC_DATABASE_REQUIRED');
+  const sql = (statement,...variables) => docker(['exec','-i','-e','PGOPTIONS=-c statement_timeout=5000',postgres.Id,
+    'sh','-ec','exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"','erp-edge-qa',...variables],statement).trim();
+  const identity = JSON.parse(sql(`BEGIN READ ONLY;
+    SELECT json_build_object('database',current_database(),'systemIdentifier',(SELECT system_identifier::text FROM pg_control_system()),
+      'syntheticActor', (SELECT id FROM users WHERE id='${erpQaActor}' AND username='road-native' AND email='road-native@qa.invalid' AND role='ADMIN'),
+      'syntheticCustomer', (SELECT id FROM crm_customers WHERE id='${erpQaCustomer}' AND "firstName"='Road' AND "lastName"='QA Customer'));
+    ROLLBACK;`));
+  assert.equal(identity.database,erpQaDatabase);
+  assert.match(identity.systemIdentifier,/^[1-9][0-9]+$/);
+  if (syntheticFixture) {
+    assert.equal(identity.syntheticActor,erpQaActor,'ERP_EDGE_QA_SYNTHETIC_ACTOR_REQUIRED');
+    assert.equal(identity.syntheticCustomer,erpQaCustomer,'ERP_EDGE_QA_SYNTHETIC_CUSTOMER_REQUIRED');
+  }
+  return {target,rawPlan,plan,docker,service,backend,postgres,nginx,identity,sql};
+}
+
+export function qaRuntimeIdentity(row,sourceLabel='io.sabalan.performance.source-commit') {
+  return {id:row.Id,image:row.Image,pid:row.State.Pid,startedAt:row.State.StartedAt,
+    sourceCommit:row.Config.Labels[sourceLabel] ?? null};
+}

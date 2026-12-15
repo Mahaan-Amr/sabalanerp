@@ -6,6 +6,43 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+function assertStandalonePreflight(output,project) {
+  const script = path.join(output,'deploy/scripts/storage-preflight.mjs');
+  assert.equal(fs.existsSync(path.join(output,'deploy/scripts/erp-edge-epochs.mjs')),false);
+  for (const mode of ['plan','forecast']) {
+    const invocation = spawnSync(process.execPath,[script,'--mode',mode],{
+      cwd:output,encoding:'utf8',env:{...process.env,NODE_PATH:'',NODE_OPTIONS:''},
+    });
+    assert.equal(invocation.status,1,invocation.stderr);
+    assert.deepEqual(JSON.parse(invocation.stderr),{ok:false,code:'STORAGE_ARGUMENT_REQUIRED:--lock-file'});
+  }
+  if (process.platform !== 'linux') return;
+
+  const isolated = fs.mkdtempSync(path.join(path.dirname(output),'standalone-preflight-'));
+  const checkpoints = path.join(isolated,'checkpoints');
+  const lock = path.join(isolated,'storage.lock');
+  const audit = path.join(isolated,'storage-audit.jsonl');
+  fs.mkdirSync(checkpoints);
+  fs.writeFileSync(path.join(isolated,'docker'),`#!/bin/sh
+case "$*" in
+  'ps -aq'|'image ls -q --no-trunc') exit 0 ;;
+  *) exit 88 ;;
+esac
+`,{mode:0o700});
+  for (const mode of ['plan','forecast']) {
+    const invocation = spawnSync('/bin/sh',['-c','exec 9>"$1"; shift; /usr/bin/flock -xn 9 || exit 75; exec "$@"',
+      'isolated-backup',lock,process.execPath,script,'--mode',mode,'--project',project,'--lock-file',lock,'--lock-fd','9',
+      '--storage-root',checkpoints,'--required-bytes','0','--checkpoint-root',checkpoints,'--audit',audit],{
+      cwd:output,encoding:'utf8',env:{PATH:isolated+':/usr/bin:/bin',NODE_PATH:'',NODE_OPTIONS:''},
+    });
+    assert.equal(invocation.status,0,invocation.stderr);
+    const result = JSON.parse(invocation.stdout);
+    assert.deepEqual({ok:result.ok,project:result.project,mode:result.mode,requiredBytes:result.requiredBytes},
+      {ok:true,project,mode,requiredBytes:0});
+    if (mode === 'plan') assert.deepEqual(result.plan,{containers:[],images:[]});
+  }
+}
+
 test('production backup artifact inventory includes the installed forced commands and compiled native owner', t => {
   const raw = execFileSync(process.execPath, ['scripts/build-qa-backup-host-pack.mjs', '--production', '--inspect'], {encoding: 'utf8'});
   const plan = JSON.parse(raw);
@@ -23,6 +60,7 @@ test('production backup artifact inventory includes the installed forced command
   const output = path.join(directory, 'pack');
   const result = JSON.parse(execFileSync(process.execPath, ['scripts/build-qa-backup-host-pack.mjs',
     '--production', '--build', '--output', output], {encoding: 'utf8'}));
+  assertStandalonePreflight(output,'sabalanerp-backup');
   const manifest = fs.readFileSync(path.join(output, 'production-backup-host-pack.sha256'), 'utf8');
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');
   assert.equal(digest(manifest), result.manifestSha256);
@@ -123,6 +161,7 @@ test('QA backup host pack builds a pinned isolated bundle', () => {
       return;
     }
     const result=JSON.parse(execFileSync(process.execPath,command,{encoding:'utf8'}));
+    assertStandalonePreflight(output,'sabalanerp-qa-backup');
     const receipt=JSON.parse(fs.readFileSync(result.receipt,'utf8'));
     assert.equal(receipt.format,'sabalan-qa-backup-host-pack/v1');
     assert.deepEqual(Object.keys(receipt.outputs),JSON.parse(execFileSync(process.execPath,['scripts/build-qa-backup-host-pack.mjs','--inspect'],{encoding:'utf8'})).files);

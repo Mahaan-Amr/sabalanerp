@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cancellationBlocker, cancellationPreview, operationBlocker, relatedReceiptDocuments } from './customerReceiptCancellation';
+import { requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker, relatedReceiptDocuments } from './customerReceiptCancellation';
 
 const receipt = { id: 'r', postedVoucherId: 'original', occurredAt: '2026-10-01', amountRials: '500000000',
   refundedRials: '0', allocatedRials: '0', allocations: [] };
@@ -9,6 +9,8 @@ test('cancellation never inherits grouped or other write availability', () => {
   assert.ok(operationBlocker('CHECK_SETTLE', { receiptCancellation: { status: 'AVAILABLE' } }));
   assert.equal(operationBlocker('CANCEL_RECEIPT', { receiptCancellation: { status: 'AVAILABLE' } }), undefined);
   assert.equal(operationBlocker('RECEIPT', {}), undefined);
+  assert.ok(operationBlocker('REVERSE_REFUND', {}));
+  assert.equal(operationBlocker('REVERSE_REFUND', { sourceShareWrites: { status: 'AVAILABLE' } }), undefined);
 });
 test('preview removes only this credit and includes just the active debts', () => {
   assert.deepEqual(cancellationPreview(receipt, '-499720000'), { netAfter: '280000', reversals: [] });
@@ -27,4 +29,22 @@ test('original and cancellation documents link both ways without including corre
   assert.deepEqual(relatedReceiptDocuments(receipts, 'original').map(link => link.id), ['offset']);
   assert.deepEqual(relatedReceiptDocuments(receipts, 'offset').map(link => link.id), ['original']);
   assert.deepEqual(relatedReceiptDocuments(receipts, 'other'), []);
+});
+
+test('a 500m cheque with 300m collected and 200m unpaid reopens only invalid consumption', () => {
+  const full = { ...receipt, allocatedRials: '500000000' };
+  assert.equal(requiredConsumptionReversal(full, '300000000'), '200000000');
+  assert.equal(requiredConsumptionReversal({ ...full, allocatedRials: '350000000' }, '300000000'), '50000000');
+  assert.equal(requiredConsumptionReversal({ ...full, allocatedRials: '250000000' }, '300000000'), '0');
+});
+test('custody, bank results and recipient returns require different cheque states', () => {
+  const linked = { ...receipt, componentKind: 'CHECK', checkInstrumentId: 'c' };
+  const check = { id: 'c', status: 'RECEIVED', serialNumber: '1', bankName: 'bank', amountRials: receipt.amountRials,
+    direction: 'RECEIVABLE', dueAt: receipt.occurredAt, events: [{ sequence: 1 }] };
+  assert.ok(eligibleCheckReceipt('CHECK_ENDORSE', linked, [check]));
+  assert.equal(eligibleCheckReceipt('CHECK_ENDORSE', linked, [{ ...check, clearedRials: '1' }]), false);
+  assert.ok(eligibleCheckReceipt('CHECK_RECIPIENT_RETURN', linked, [{ ...check, status: 'ENDORSED' }]));
+  assert.equal(eligibleCheckReceipt('CHECK_SETTLE', linked, [{ ...check, status: 'ENDORSED' }]), false);
+  assert.ok(eligibleCheckReceipt('CHECK_SETTLE', linked, [{ ...check, status: 'DEPOSITED' }]));
+  assert.equal(eligibleCheckReceipt('CHECK_DEPOSIT', linked, [{ ...check, status: 'DEPOSITED' }]), false);
 });

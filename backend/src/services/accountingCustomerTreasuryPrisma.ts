@@ -1,3 +1,4 @@
+import { customerRefundKinds, customerRefundTotal } from './accountingCustomerRefund';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 
@@ -43,7 +44,7 @@ export const requireCustomerConsumptionDate = async (tx: Prisma.TransactionClien
   const allocations = await tx.accountingSettlementAllocation.findMany({ where: source.receiptId
     ? { treasuryTransactionId: source.receiptId }
     : { OR: [{ creditItemId: source.creditItemId }, { lines: { some: { openItemId: source.creditItemId } } }] }, select: { ledgerVoucherId: true } });
-  const refunds = source.receiptId ? await tx.accountingTreasuryTransaction.findMany({ where: { refundOfId: source.receiptId, kind: 'CUSTOMER_REFUND' }, select: { postedVoucherId: true } }) : [];
+  const refunds = source.receiptId ? await tx.accountingTreasuryTransaction.findMany({ where: { refundOfId: source.receiptId, kind: { in: customerRefundKinds } }, select: { postedVoucherId: true } }) : [];
   const voucherIds = [...allocations.map(row => row.ledgerVoucherId), ...refunds.map(row => row.postedVoucherId)].filter((id): id is string => Boolean(id));
   if (await tx.accountingLedgerVoucher.findFirst({ where: { id: { in: voucherIds }, status: 'POSTED', documentDate: { gt: at } }, select: { id: true } }))
     throw new AccountingCustomerTreasuryError('SOURCE_CONSUMPTION_DATE_INVALID', 'تاریخ فرمان نباید پیش از مصرف یا برگشت مصرف مرتبط با منبع باشد.', 409);
@@ -1015,12 +1016,12 @@ export const allocateCustomerReceiptPrisma = async (database: Database, input: {
   if (new Set(input.allocations.map(item => item.openItemId)).size !== input.allocations.length) {
     throw new AccountingCustomerTreasuryError('DUPLICATE_ALLOCATION_ITEM', 'هر بدهی فقط یک بار در تخصیص انتخاب شود.', 400);
   }
-  const refunded = await tx.accountingTreasuryTransaction.aggregate({ where: { refundOfId: receipt.id, kind: 'CUSTOMER_REFUND' }, _sum: { amountRials: true } });
+  const refunded = await customerRefundTotal(tx, receipt.id);
   const used = receipt.allocations.flatMap((item) => item.lines).reduce((total, item) => total + toBigInt(item.amountRials), 0n);
   if (receipt.sourceType === 'CHECK_INSTRUMENT' && !receipt.checkInstrumentId) throw new AccountingCustomerTreasuryError('CHECK_SOURCE_REVIEW_REQUIRED', 'منشأ و سهم دریافت چکی قدیمی باید پیش از تخصیص تطبیق شوند؛ از حدس سهم ابزار استفاده نمی‌شود.', 409);
   if (receipt.sourceResolution) throw new AccountingCustomerTreasuryError('RECEIPT_SOURCE_RESOLVED', 'این دریافت تطبیق شده است؛ یکی از ابزارهای تأییدشده آن را انتخاب کنید.', 409);
   if (receipt.componentKind === 'CHECK' && (!receipt.checkInstrument || ['BOUNCED', 'RETURNED', 'CANCELLED', 'REPLACED'].includes(receipt.checkInstrument.status))) throw new AccountingCustomerTreasuryError('CHECK_CREDIT_UNAVAILABLE', 'اعتبار ابزار چکی برای تخصیص معتبر نیست.', 409);
-  if (requestedTotal <= 0n || used + requestedTotal + toBigInt(refunded._sum.amountRials ?? 0) > effectiveCustomerReceiptRials(receipt)) throw new AccountingCustomerTreasuryError('RECEIPT_OVER_ALLOCATED', 'جمع تخصیص‌ها از مانده دریافت بیشتر است.', 409);
+  if (requestedTotal <= 0n || used + requestedTotal + refunded > effectiveCustomerReceiptRials(receipt)) throw new AccountingCustomerTreasuryError('RECEIPT_OVER_ALLOCATED', 'جمع تخصیص‌ها از مانده دریافت بیشتر است.', 409);
   const items = await tx.accountingCustomerOpenItem.findMany({ where: { id: { in: input.allocations.map((item) => item.openItemId) } }, include: {
     invoice: true,
     allocationLines: { where: { allocation: { reversesId: null, reversedById: null } } },
@@ -1222,7 +1223,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       adjustments: { where: { createdAt: { lte: input.asOf }, occurredAt: { lte: input.asOf } }, include: { ledgerVoucher: true } },
       checkInstrument: { include: { events: { orderBy: { sequence: 'asc' } } } },
     } }),
-    database.accountingTreasuryTransaction.findMany({ where: { profileId: { in: input.profileIds }, kind: 'CUSTOMER_REFUND', occurredAt: { lte: input.asOf }, createdAt: { lte: input.asOf } } }),
+    database.accountingTreasuryTransaction.findMany({ where: { profileId: { in: input.profileIds }, kind: { in: customerRefundKinds }, occurredAt: { lte: input.asOf }, createdAt: { lte: input.asOf } } }),
   ]);
   const legacyChecks = await database.accountingCheckInstrument.findMany({ where: { id: { in: allReceipts.filter(receipt => receipt.sourceType === 'CHECK_INSTRUMENT' && !receipt.checkInstrumentId).map(receipt => receipt.sourceId) } }, include: { events: { orderBy: { sequence: 'asc' } } } });
   const voucherIds = [...new Set([
@@ -1236,7 +1237,8 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   return profiles.map(profile => {
   const items = allItems.filter(row => row.profileId === profile.id);
   const receipts = allReceipts.filter(row => row.profileId === profile.id && !resolvedIds.has(row.id) && (!row.sourceParentId || resolvedIds.has(row.sourceParentId)));
-  const refunds = allRefunds.filter(row => row.profileId === profile.id && (!row.refundOfId || !resolvedIds.has(row.refundOfId)) && (!row.sourceParentId || resolvedIds.has(row.sourceParentId)));
+  const offsets = new Map(allRefunds.filter(row => row.profileId === profile.id && row.kind === 'CUSTOMER_REFUND_REVERSAL').map(row => [row.sourceId, row]));
+  const refunds = allRefunds.filter(row => row.kind === 'CUSTOMER_REFUND' && row.profileId === profile.id && (!row.refundOfId || !resolvedIds.has(row.refundOfId) || offsets.has(row.id)) && (!row.sourceParentId || resolvedIds.has(row.sourceParentId)));
   const activeAt = <T extends { reversedBy: { createdAt: Date } | null }>(item: T) => !item.reversedBy || item.reversedBy.createdAt > input.asOf;
   const activityItems = items.map((item) => { const allocated = item.allocationLines.filter((line) => activeAt(line.allocation))
     .reduce((total, line) => total + toBigInt(line.amountRials), 0n)
@@ -1254,12 +1256,13 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
         version: item.invoice?.controlEvidenceVersion ?? 1, hash: item.invoice?.controlEvidenceHash ?? '' },
       agingDays: Math.max(0, Math.floor((input.asOf.getTime() - item.dueAt.getTime()) / 86_400_000)) }; });
   const openItems = activityItems.filter((item) => item.remainingRials > 0n);
-  const refundedReceipt = (id: string) => refunds.filter(row => row.refundOfId === id).reduce((sum, row) => sum + toBigInt(row.amountRials), 0n);
+  const refundedReceipt = (id: string) => refunds.filter(row => row.refundOfId === id && !offsets.has(row.id)).reduce((sum, row) => sum + toBigInt(row.amountRials), 0n);
   const unallocatedCreditRials = receipts.reduce((total, receipt) => total + effectiveCustomerReceiptRials(receipt, input.asOf) - refundedReceipt(receipt.id)
     - receipt.allocations.filter(activeAt).flatMap((allocation) => allocation.lines)
       .reduce((allocated, line) => allocated + toBigInt(line.amountRials), 0n), 0n);
   return { profile: { ...profile, openingBalanceRials: toBigInt(profile.openingBalanceRials) },
-    refunds: refunds.map(row => ({ ...row, occurredAt: accountingDate(row.postedVoucherId, row.occurredAt), amountRials: toBigInt(row.amountRials) })),
+    refunds: refunds.map(row => ({ ...row, reversalVoucherId: offsets.get(row.id)?.postedVoucherId ?? null,
+      reversedAt: offsets.get(row.id)?.occurredAt ?? null, occurredAt: accountingDate(row.postedVoucherId, row.occurredAt), amountRials: toBigInt(row.amountRials) })),
     receivableRials: openItems.reduce((total, item) => total + (item.kind === 'CREDIT' ? -item.remainingRials : item.remainingRials), 0n),
     debitOpenRials: openItems.filter(item => item.kind === 'RECEIVABLE').reduce((sum, item) => sum + item.remainingRials, 0n),
     standaloneCreditRials: openItems.filter(item => item.kind === 'CREDIT').reduce((sum, item) => sum + item.remainingRials, 0n),
@@ -1323,6 +1326,7 @@ export const customerStatementMovements = (account: Awaited<ReturnType<typeof pr
     ...statementReceipts.flatMap(row => row.adjustments.map(adjustment => ({ id: adjustment.id, label: adjustment.kind === 'CANCEL_RECEIPT' ? 'لغو دریافت' : adjustment.kind === 'CHECK_NONPAYMENT' ? 'عدم پرداخت چک' : 'اصلاح دریافت',
       at: adjustment.occurredAt.toISOString(), debit: adjustment.deltaRials < 0n ? -adjustment.deltaRials : 0n,
       credit: adjustment.deltaRials > 0n ? adjustment.deltaRials : 0n, voucherId: adjustment.ledgerVoucherId, contractId: row.contractId }))),
+    ...account.refunds.flatMap(row => row.reversedAt ? [{ id: row.id + ':offset', label: 'برگشت استرداد', at: row.reversedAt.toISOString(), debit: 0n, credit: row.amountRials, voucherId: row.reversalVoucherId, contractId: row.contractId }] : []),
     ...account.refunds.map(row => ({ id: row.id, label: 'استرداد وجه', at: row.occurredAt.toISOString(), debit: row.amountRials, credit: 0n, voucherId: row.postedVoucherId, contractId: row.contractId })),
     ...[...statementReceipts.flatMap(row => row.allocations.map(allocation => ({ ...allocation, contractId: row.contractId, label: 'تخصیص دریافت' }))),
       ...account.creditAllocations.map(allocation => ({ ...allocation, contractId: null, label: 'تخصیص اعتبار مستقل' }))].flatMap(a => {

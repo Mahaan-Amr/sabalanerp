@@ -21,7 +21,7 @@ export function cancellationPreview(receipt: Receipt, balance: string) {
 }
 
 const restricted: readonly AccountOperationKind[] = [
-  'CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE',
+  'REVERSE_REFUND', 'CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE',
   'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN', 'ATTRIBUTION',
 ];
 
@@ -40,4 +40,20 @@ export function relatedReceiptDocuments(receipts: Receipt[], voucherId?: string)
     if (row.ledgerVoucherId === voucherId) return [{ id: receipt.postedVoucherId, label: 'سند اصلی دریافت' }];
     return [];
   }));
+}
+
+export function requiredConsumptionReversal(receipt: Receipt, nextRials: string) {
+  const excess = BigInt(receipt.allocatedRials) + BigInt(receipt.refundedRials) - BigInt(nextRials);
+  return excess > BigInt(0) ? excess.toString() : '0';
+}
+
+export function eligibleCheckReceipt(kind: AccountOperationKind, receipt: Receipt, checks: CustomerAccount['treasuryChecks']) {
+  if (receipt.componentKind !== 'CHECK' || !receipt.checkInstrumentId || !receipt.postedVoucherId) return false;
+  const check = checks.find(row => row.id === receipt.checkInstrumentId);
+  if (!check?.events?.[0]?.sequence) return false;
+  if (kind === 'CHECK_RECIPIENT_RETURN') return check.status === 'ENDORSED';
+  if (kind === 'CHECK_SETTLE') return ['RECEIVED', 'DEPOSITED'].includes(check.status);
+  if (kind === 'CHECK_DEPOSIT') return check.status === 'RECEIVED';
+  return kind === 'CHECK_ENDORSE' && check.status === 'RECEIVED'
+    && !BigInt(check.clearedRials ?? '0') && !BigInt(check.unpaidRials ?? '0');
 }

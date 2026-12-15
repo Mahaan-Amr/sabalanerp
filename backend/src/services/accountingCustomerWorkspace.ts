@@ -4,6 +4,7 @@ import { closedCustomerSourceShareWrites, requireCustomerSourceSharesWithin } fr
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
+import { reverseCustomerRefund } from './accountingCustomerRefundReversal';
 import { collectedCustomerCheckRials, customerCheckAt } from './accountingCustomerReceiptBalance';
 import { resolveCustomerReceiptWithin, type CustomerResolvedReceiptShare } from './accountingCustomerReceiptResolution';
 import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSource';
@@ -167,7 +168,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
 }
 
 export type CustomerAccountOperation = {
-  kind: 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND'; amountRials: bigint;
+  kind: 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND'; refundId?: string; amountRials: bigint;
   periodId: string; postingRuleId: string; counterAccountId?: string; financialAccountId?: string; bankLedgerId?: string;
   receiptId?: string; creditItemId?: string; occurredAt: Date; reason: string; reference: string; confirmed: boolean;
   expectedBalanceRials?: bigint; idempotencyKey: string; actor: CustomerTreasuryActor;
@@ -359,7 +360,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
 }
 
 export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation) {
-  if (!['OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
+  if (!['OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND', 'REVERSE_REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim() || input.idempotencyKey.length < 8) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات باید معتبر و تا امروز باشد.', 400);
@@ -375,6 +376,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   const record = () => database.$transaction(async tx => {
     const resolved = await resolveCustomerWorkspace(tx, id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
+    if (input.kind === 'REVERSE_REFUND') await requireCustomerSourceSharesWithin(tx);
     const payload = customerAccountOperationEvidence(resolved.customerId, input);
     const hash = hashAccountingEvidence(payload);
     if (openingReview) {
@@ -459,6 +461,13 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       return { profileId: profile.id, voucherId: prior.id };
     }
     const projection = await projectCustomerAccountPrisma(tx, { profileId: profile.id, asOf: new Date() });
+    if (input.kind === 'REVERSE_REFUND') {
+      const refund = projection.refunds.find(row => row.id === input.refundId);
+      if (!refund || refund.reversalVoucherId || refund.legacyRefundId || refund.amountRials !== input.amountRials)
+        return fail('REFUND_CHANGED', 'استرداد فعال و مبلغ آن را دوباره بررسی کنید.');
+      return reverseCustomerRefund(tx, input, { profileId: profile.id, partyId: profile.accountingPartyId,
+        bookId: resolved.book!.id, fiscalYearId: period.fiscalYearId, refundId: refund.id, payload, hash });
+    }
     const balance = projection.receivableRials - projection.unallocatedCreditRials;
     if (input.kind === 'SET_BALANCE' && input.expectedBalanceRials !== balance) return fail('CUSTOMER_BALANCE_CHANGED', 'مانده مشتری تغییر کرده است؛ پرونده را به‌روز کنید و دوباره بررسی کنید.');
     if (input.kind === 'OPENING') {
@@ -544,7 +553,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
 
 /** Canonical review evidence shared by manifest preparation and posting. */
 export function customerAccountOperationEvidence(customerId: string, input: CustomerAccountOperation) {
-  return { customerId, kind: input.kind, amountRials: input.amountRials, periodId: input.periodId,
+  return { customerId, kind: input.kind, ...(input.kind === 'REVERSE_REFUND' ? { refundId: input.refundId } : {}), amountRials: input.amountRials, periodId: input.periodId,
     postingRuleId: input.postingRuleId, counterAccountId: input.counterAccountId ?? null, financialAccountId: input.financialAccountId ?? null,
     bankLedgerId: input.bankLedgerId ?? null, receiptId: input.receiptId ?? null, creditItemId: input.creditItemId ?? null,
     occurredAt: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim(), expectedBalanceRials: input.expectedBalanceRials ?? null,

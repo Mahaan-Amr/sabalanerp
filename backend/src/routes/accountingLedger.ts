@@ -236,8 +236,8 @@ router.get('/customer-accounts/:id', ...viewAccess, run(async req => {
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id)));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => req.body.kind === 'REFUND' ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, {
-  kind: req.body.kind, amountRials: signedRials(req.body.amountRials), expectedBalanceRials: req.body.expectedBalanceRials == null ? undefined : signedRials(req.body.expectedBalanceRials),
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, {
+  kind: req.body.kind, refundId: req.body.refundId, amountRials: signedRials(req.body.amountRials), expectedBalanceRials: req.body.expectedBalanceRials == null ? undefined : signedRials(req.body.expectedBalanceRials),
   periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), counterAccountId: req.body.counterAccountId,
   financialAccountId: req.body.financialAccountId, bankLedgerId: req.body.bankLedgerId, receiptId: req.body.receiptId, creditItemId: req.body.creditItemId,
   occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'), reason: String(req.body.reason || ''), reference: String(req.body.reference || ''),

@@ -1,3 +1,4 @@
+import { customerRefundKinds } from './accountingCustomerRefund';
 import { Prisma, type PrismaClient, type AccountingCustomerPostingRule, type AccountingLedgerAccount, type AccountingLedgerAccountDimensionRule } from '@prisma/client';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
@@ -45,7 +46,7 @@ export async function customerOpeningSnapshot(database: Database, input: { custo
       sourceSettlements: { include: { lines: true, reversedBy: true } } }, orderBy: { id: 'asc' } }) : Promise.resolve([]),
     input.profileId ? database.accountingTreasuryTransaction.findMany({ where: { profileId: input.profileId, kind: 'CUSTOMER_RECEIPT' },
       include: { allocations: { include: { lines: true, reversedBy: true } }, adjustments: true, checkInstrument: { include: { events: true } } }, orderBy: { id: 'asc' } }) : Promise.resolve([]),
-    input.profileId ? database.accountingTreasuryTransaction.findMany({ where: { profileId: input.profileId, kind: 'CUSTOMER_REFUND' }, orderBy: { id: 'asc' } }) : Promise.resolve([]),
+    input.profileId ? database.accountingTreasuryTransaction.findMany({ where: { profileId: input.profileId, kind: { in: customerRefundKinds } }, orderBy: { id: 'asc' } }) : Promise.resolve([]),
   ]);
   const resolved = await database.accountingCustomerReceiptResolution.findMany({ where: { receipt: { profileId: input.profileId ?? '__no-profile__' }, occurredAt: { lte: input.basisAt } } });
   const resolvedIds = new Set(resolved.map(row => row.receiptId));
@@ -67,7 +68,7 @@ export async function customerOpeningSnapshot(database: Database, input: { custo
     id: `receipt:${row.id}`, kind: 'CREDIT' as const, description: 'دریافت تخصیص‌نیافته',
     amountRials: rials(row.amountRials) + row.adjustments.filter(adjustment => inBasis(adjustment.ledgerVoucherId)).reduce((sum, adjustment) => sum + rials(adjustment.deltaRials), 0n)
       - row.allocations.filter(active).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + rials(line.amountRials), 0n)
-      - eligibleRefunds.filter(refund => refund.refundOfId === row.id && inBasis(refund.postedVoucherId)).reduce((sum, refund) => sum + rials(refund.amountRials), 0n),
+      - eligibleRefunds.filter(refund => refund.refundOfId === row.id && inBasis(refund.postedVoucherId)).reduce((sum, refund) => sum + (refund.kind === 'CUSTOMER_REFUND' ? 1n : -1n) * rials(refund.amountRials), 0n),
     contractId: row.contractId, voucherId: row.postedVoucherId,
   }))).filter(source => source.amountRials > 0n);
   const snapshotHash = hashAccountingEvidence({ customerId: input.customerId, bookId: input.bookId, basisAt: input.basisAt, contracts, records, items, receipts, refunds, vouchers, resolved });

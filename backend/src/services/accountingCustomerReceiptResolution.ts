@@ -1,3 +1,4 @@
+import { activeCustomerRefunds } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
@@ -34,7 +35,7 @@ export async function resolveCustomerReceiptWithin(tx: Prisma.TransactionClient,
   await requireCustomerConsumptionDate(tx, { receiptId: original!.id }, input.occurredAt);
   await requireSettlementSource(tx, original!.postedVoucherId, input.bookId, input.occurredAt);
   if (original!.adjustments.some(row => row.occurredAt > input.occurredAt)) fail('تطبیق نباید پیش از اصلاح ثبت‌شده انجام شود.');
-  const refunds = await tx.accountingTreasuryTransaction.findMany({ where: { refundOfId: original!.id, kind: 'CUSTOMER_REFUND' } });
+  const refunds = await activeCustomerRefunds(tx, original!.id);
   const expected = new Map<string, bigint>();
   for (const allocation of original!.allocations) for (const line of allocation.lines) expected.set(line.openItemId, (expected.get(line.openItemId) ?? 0n) + money(line.amountRials));
   const assigned = new Map<string, bigint>();

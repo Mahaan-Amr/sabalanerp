@@ -1,3 +1,4 @@
+import { customerRefundTotal } from './accountingCustomerRefund';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -67,7 +68,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   await requireCustomerConsumptionDate(tx, { receiptId: input.receiptId }, input.occurredAt);
   if (current !== input.expectedAmountRials) fail('RECEIPT_CHANGED', 'مبلغ مؤثر دریافت تغییر کرده است؛ اطلاعات را دوباره بررسی کنید.');
   const next = input.kind === 'CANCEL_RECEIPT' ? 0n : input.amountRials;
-  if (next < 0n || next === current) fail('INVALID_CORRECTION_AMOUNT', 'مبلغ اصلاحی معتبر و متفاوت باشد.');
+  if (current <= 0n || (input.kind === 'CORRECT_RECEIPT' && next <= 0n) || next === current) fail('INVALID_CORRECTION_AMOUNT', 'مبلغ اصلاحی معتبر و متفاوت باشد.');
   const cheque = receipt!.componentKind === 'CHECK' || receipt!.sourceType === 'CHECK_INSTRUMENT';
   if (cheque && (input.kind !== 'CANCEL_RECEIPT' || receipt!.checkInstrument?.status !== 'RECEIVED'
     || BigInt(receipt!.checkInstrument.clearedRials.toString()) > 0n || BigInt(receipt!.checkInstrument.unpaidRials.toString()) > 0n)) fail('CHECK_CORRECTION_REQUIRES_REPLACEMENT', 'برای اصلاح چک از لغو دریافت نزد صندوق و دریافت ابزار جایگزین استفاده کنید؛ ابزار بانکی مسیر جدا دارد.');
@@ -78,8 +79,8 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   const assets = resolvedAsset ? [{ accountId: resolvedAsset.id, partyId: resolvedAsset.partyRequirement === 'REQUIRED' ? receipt!.profile!.accountingPartyId : null,
     financialAccountId: resolvedAsset.financialAccountRequirement === 'REQUIRED' ? receipt!.financialAccountId : null }] : originalVoucher!.lines.filter(line => line.account.statementRole === 'ASSET' && line.accountId !== input.receivableLedgerId && BigInt(line.debitRials.toString()) > 0n);
   if (assets.length !== 1) fail('RECEIPT_SOURCE_AMBIGUOUS', 'حساب منشأ دریافت برای اصلاح نیازمند تطبیق است.');
-  const refunded = await tx.accountingTreasuryTransaction.aggregate({ where: { refundOfId: input.receiptId, kind: 'CUSTOMER_REFUND' }, _sum: { amountRials: true } });
-  if (next < BigInt(refunded._sum.amountRials?.toString() ?? '0')) fail('CORRECTION_REFUND_CONFLICT', 'مبلغ صحیح از استرداد انجام‌شده کمتر است؛ ابتدا پرداخت و مستندات استرداد را تعیین تکلیف کنید.');
+  const refunded = await customerRefundTotal(tx, input.receiptId);
+  if (next < refunded) fail('CORRECTION_REFUND_CONFLICT', 'مبلغ صحیح از استرداد انجام‌شده کمتر است؛ ابتدا پرداخت و مستندات استرداد را تعیین تکلیف کنید.');
   const reversals = input.kind === 'CANCEL_RECEIPT' ? receipt!.allocations.map(allocation => ({ allocationId: allocation.id,
     lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: BigInt(line.amountRials.toString()) })) })) : input.reversals;
   if (input.kind === 'CANCEL_RECEIPT') {
@@ -99,7 +100,8 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   }
   await reverseReceiptConsumptionWithin(tx, { ...input, reversals });
   const used = await tx.accountingSettlementAllocationLine.findMany({ where: { allocation: { treasuryTransactionId: input.receiptId, reversesId: null, reversedById: null } } });
-  if (used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + BigInt(refunded._sum.amountRials?.toString() ?? '0') > next) fail('CORRECTION_ALLOCATION_REQUIRED', 'پیش از اصلاح، تخصیص مازاد را برای برگشت انتخاب کنید.');
+  const consumed = used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + refunded;
+  if (consumed > next || (input.kind === 'CORRECT_RECEIPT' && reversals.length && consumed !== next)) fail('CORRECTION_ALLOCATION_REQUIRED', 'پیش از اصلاح، تخصیص مازاد را برای برگشت انتخاب کنید.');
   const delta = next - current;
   const value = delta < 0n ? -delta : delta;
   const sourcePayload = { ...input, actor: undefined, reversals, originalVoucherId: receipt!.postedVoucherId };

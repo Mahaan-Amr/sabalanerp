@@ -1,3 +1,4 @@
+import { customerRefundTotal } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
@@ -85,10 +86,11 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
     await reverseReceiptConsumptionWithin(tx, { ...input });
     const [uses, refunds] = await Promise.all([
       tx.accountingSettlementAllocationLine.findMany({ where: { allocation: { treasuryTransactionId: receipt!.id, reversesId: null, reversedById: null } } }),
-      tx.accountingTreasuryTransaction.aggregate({ where: { refundOfId: receipt!.id, kind: 'CUSTOMER_REFUND' }, _sum: { amountRials: true } }),
+      customerRefundTotal(tx, receipt!.id),
     ]);
     const valid = effectiveCustomerReceiptRials(receipt!) - input.unpaidRials;
-    if (uses.reduce((sum, row) => sum + BigInt(row.amountRials.toString()), 0n) + BigInt(refunds._sum.amountRials?.toString() ?? '0') > valid) fail('CHECK_ALLOCATION_REVERSAL_REQUIRED', 'تخصیص یا استرداد مربوط به بخش پرداخت‌نشده را تعیین تکلیف کنید.');
+    const consumed = uses.reduce((sum, row) => sum + BigInt(row.amountRials.toString()), 0n) + refunds;
+    if (consumed > valid || (input.reversals.length && consumed !== valid)) fail('CHECK_ALLOCATION_REVERSAL_REQUIRED', 'تخصیص یا استرداد مربوط به بخش پرداخت‌نشده را تعیین تکلیف کنید.');
     lines = [...(input.amountRials > 0n ? [line(input.bankLedgerId!, input.amountRials, true, input.financialAccountId)] : []),
       ...(input.unpaidRials > 0n ? [line(input.customerAdvanceLedgerId, input.unpaidRials, true)] : []),
       line(sourceAsset!, input.amountRials + input.unpaidRials, false)];

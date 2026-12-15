@@ -4,7 +4,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { isAxiosError } from 'axios';
 import { FaBalanceScale, FaClipboardCheck, FaChartLine, FaMoneyCheckAlt, FaSync } from 'react-icons/fa';
 import {
-  ErpShortcutLink,
+  ErpActionMenu,
+  ErpGlassDropdowns,
   ErpSection,
   ErpDisclosure,
   ErpWorkspaceLanding,
@@ -67,6 +68,11 @@ export default function AccountingDashboardPage() {
   const [financialTrend, setFinancialTrend] = useState<FinancialTrendState>(pendingFinancialTrend);
   const [accessDenied, setAccessDenied] = useState(false);
   const [checkingDashboard, setCheckingDashboard] = useState(false);
+  const [openShortcutGroup, setOpenShortcutGroup] = useState<string | null>(null);
+  const shortcutGroups = useRef<HTMLDivElement>(null);
+  const changeShortcutGroup = useCallback((id: string, open: boolean) => {
+    setOpenShortcutGroup(current => open ? id : current === id ? null : current);
+  }, []);
   const hrRequestGeneration = useRef(0);
   const workspaceRequestGeneration = useRef(0);
   const trendRequestGeneration = useRef(0);
@@ -401,16 +407,20 @@ export default function AccountingDashboardPage() {
             />
           )}
         </div>
-        <div className="grid items-start gap-3 sm:col-span-2 sm:grid-cols-2 xl:grid-cols-4">
-          {accountingNavigationGroups.map(group => (
-            <ErpDisclosure key={group.id} density="compact" title={group.label}>
-              <ErpShortcutLink label={group.description} href={accountingGroupHref(group.id)}
-                icon={({ review: FaClipboardCheck, money: FaMoneyCheckAlt, records: FaBalanceScale, reports: FaChartLine })[group.id]} />
-              {group.links.map(link => <ErpShortcutLink key={link.href} {...link} />)}
-            </ErpDisclosure>
-          ))}
+        <div ref={shortcutGroups} className="grid grid-cols-2 items-stretch gap-3 sm:col-span-2 xl:grid-cols-4">
+          <ErpGlassDropdowns>
+            {accountingNavigationGroups.map(group => (
+              <ErpActionMenu key={group.id} label={group.label}
+                anchor={{ id: group.id, open: openShortcutGroup === group.id, onOpenChange: changeShortcutGroup, boundary: shortcutGroups }}
+                actions={[
+                  { label: group.description, href: accountingGroupHref(group.id), variant: 'soft',
+                    icon: ({ review: FaClipboardCheck, money: FaMoneyCheckAlt, records: FaBalanceScale, reports: FaChartLine })[group.id] },
+                  ...group.links.map(link => ({ ...link, tone: 'neutral' as const })),
+                ]} />
+            ))}
+          </ErpGlassDropdowns>
         </div>
-        <ErpDisclosure density="compact" title="سایر شاخص‌های عملیاتی و مبنای ارقام" className="sm:col-span-2">
+        <ErpDisclosure density="compact" title="سایر شاخص‌های عملیاتی و مبنای ارقام" focusOnOpen className="sm:col-span-2">
           <div className="space-y-3">
             <ErpInlineState kind="permission"
               title="رکوردهای مالی قدیمی، مانده رسمی دفترکل جدید نمی‌سازند. مرجعیت نهایی پس از تطبیق و انتقال کنترل‌شده تعیین می‌شود."

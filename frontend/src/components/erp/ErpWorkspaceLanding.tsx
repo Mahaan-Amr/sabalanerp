@@ -49,9 +49,10 @@ export type ErpShortcut = {
   label: string;
   icon?: ErpAction['icon'];
   detail?: ReactNode;
+  onClick?: () => void;
 } & ({ href: string; disabled?: boolean } | { disabled: true; href?: never });
 
-export function ErpShortcutLink({ href, label, icon: Icon, detail, disabled }: ErpShortcut) {
+export function ErpShortcutLink({ href, label, icon: Icon, detail, disabled, onClick }: ErpShortcut) {
   const content = (
     <>
       {Icon && <Icon aria-hidden="true" className="sds-shortcut-icon" />}
@@ -62,7 +63,7 @@ export function ErpShortcutLink({ href, label, icon: Icon, detail, disabled }: E
   );
   return disabled
     ? <span className="sds-shortcut-link" aria-disabled="true">{content}</span>
-    : <Link href={href} className="sds-shortcut-link">{content}</Link>;
+    : <Link href={href} onClick={onClick} className="sds-shortcut-link">{content}</Link>;
 }
 
 export function ErpShortcutGroup({

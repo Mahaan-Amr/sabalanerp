@@ -27,9 +27,13 @@ Import from `@/components/erp`. Prefer a workflow-sized composition over rebuild
 
 `ErpDisclosure hoverEffect="shadow"` uses the shared card hover shadow while preserving the header colors. The default disclosure presentation remains unchanged. `ErpNeumorphicWorkflowLayout context` adds optional workflow context beneath the title through the canonical workspace header.
 
+`ErpDisclosure focusOnOpen` moves focus to the details panel on activation and scrolls its title into view. It respects the reduced-motion preference.
+
 `ErpSearchableSelect` exposes optional `onSearchChange` and `loading` for server-backed option discovery. The feature owns authorization, debouncing, stale-response protection, and retaining the selected identity; the shared control retains its existing keyboard, focus and portal behavior.
 
-`ErpActionMenu portal` escapes scrolling containers on desktop and uses the canonical focused sheet on mobile. Within `ErpGlassDropdowns`, the action menu stays anchored at every width and uses the same refractive material as selection menus. `ErpNeumorphicWorkflowProgress` steps may specify `disabled` and `disabledReason` to preserve workflow prerequisites. `ErpSummaryGrid` supports two, three or four columns.
+`ErpActionMenu portal` escapes scrolling containers on desktop and uses the canonical focused sheet on mobile. Within `ErpGlassDropdowns`, the action menu stays anchored at every width and uses the same refractive material as selection menus. Use `ErpActionMenu anchor` for labeled, controlled triggers. Share one active ID and pass the triggers' common boundary so the action list can open above or below the entire group, including when it wraps on mobile.
+
+`ErpNeumorphicWorkflowProgress` steps may specify `disabled` and `disabledReason` to preserve workflow prerequisites. `ErpSummaryGrid` supports two, three or four columns.
 
 If a canonical interface owns behavior, do not reproduce that behavior locally. Add a generic capability to the canonical module when it benefits multiple domains. Keep domain compositions close to their feature.
 

@@ -4,6 +4,7 @@ export { default as ErpSearchableSelect } from './ErpSearchableSelect';
 import React from 'react';
 import { restoreErpSheetWorkflowFocus } from './sheetWorkflowFocus';
 import ErpFloatingActionMenu from './ErpFloatingActionMenu';
+import type { ErpAnchoredActionTrigger } from './ErpFloatingActionMenu';
 import { ErpSelectionTrack } from './ErpSelectionTrack';
 export { ErpSelectionTrack } from './ErpSelectionTrack';
 import { ErpGlassLens } from './ErpGlassLens';
@@ -1591,23 +1592,42 @@ export function ErpGlassWorkflowProgress({ currentStep, steps, ariaLabel, onStep
 }
 
 /** A mounted disclosure keeps draft values and opens when a hidden field becomes invalid. */
-export function ErpDisclosure({ title, children, expanded = false, className, hoverEffect = 'default', density = 'default' }: React.PropsWithChildren<{
+export function ErpDisclosure({ title, children, expanded = false, className, hoverEffect = 'default', density = 'default', focusOnOpen = false }: React.PropsWithChildren<{
   title: React.ReactNode;
   expanded?: boolean;
   className?: string;
   hoverEffect?: 'default' | 'shadow';
   density?: 'default' | 'compact';
+  focusOnOpen?: boolean;
 }>) {
   const [open, setOpen] = React.useState(expanded);
   const panelId = React.useId();
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const panel = React.useRef<HTMLDivElement>(null);
+  const focusRequested = React.useRef(false);
   React.useEffect(() => { if (expanded) setOpen(true); }, [expanded]);
+  React.useEffect(() => {
+    if (!open || !focusRequested.current) return;
+    focusRequested.current = false;
+    panel.current?.focus({ preventScroll: true });
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+    trigger.current?.scrollIntoView({ behavior, block: 'start', inline: 'nearest' });
+  }, [open]);
+  const titleId = focusOnOpen ? `${panelId}-title` : undefined;
   return <ErpCard className={cx(density === 'compact' ? 'p-1' : 'p-4 sm:p-5', hoverEffect === 'shadow' && 'sds-disclosure-shadow sds-neumorphic-interactive', className)}>
-    <ErpPressable type="button" variant="ghost" className="flex w-full items-center justify-between gap-4 px-4 py-3 text-right sm:px-5"
-      aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(value => !value)}>
-      <span className="min-w-0 flex-1 break-words font-semibold">{title}</span>
+    <ErpPressable ref={trigger} type="button" variant="ghost" className={cx('flex w-full items-center justify-between gap-4 px-4 py-3 text-right sm:px-5', focusOnOpen && 'scroll-mt-4')}
+      aria-expanded={open} aria-controls={panelId} onClick={event => {
+        focusRequested.current = focusOnOpen && !open;
+        if (focusOnOpen && open) event.currentTarget.focus({ preventScroll: true });
+        setOpen(value => !value);
+      }}>
+      <span id={titleId} className="min-w-0 flex-1 break-words font-semibold">{title}</span>
       <span className="shrink-0 text-xs text-[var(--sds-accent)]">{open ? 'بستن جزئیات' : 'نمایش جزئیات'}</span>
     </ErpPressable>
-    <div id={panelId} hidden={!open} className={density === 'compact' ? 'px-3 pb-3 pt-2' : 'pt-5'} onInvalidCapture={() => setOpen(true)}>{children}</div>
+    <div ref={panel} id={panelId} hidden={!open}
+      role={focusOnOpen ? 'region' : undefined} aria-labelledby={titleId} tabIndex={focusOnOpen ? -1 : undefined}
+      className={cx(density === 'compact' ? 'px-3 pb-3 pt-2' : 'pt-5', focusOnOpen && 'sds-disclosure-panel')}
+      onInvalidCapture={() => setOpen(true)}>{children}</div>
   </ErpCard>;
 }
 
@@ -1930,8 +1950,14 @@ export function ErpInlineState({
   );
 }
 
-export function ErpActionMenu({ label, actions, portal = false }: { label: string; actions: ErpAction[]; portal?: boolean }) {
-  return portal ? <ErpFloatingActionMenu label={label} actions={actions} /> : <ErpInlineActionMenu label={label} actions={actions} />;
+export function ErpActionMenu({ label, actions, portal = false, anchor }: {
+  label: string;
+  actions: ErpAction[];
+  portal?: boolean;
+  anchor?: ErpAnchoredActionTrigger;
+}) {
+  return portal || anchor ? <ErpFloatingActionMenu label={label} actions={actions} anchor={anchor} />
+    : <ErpInlineActionMenu label={label} actions={actions} />;
 }
 
 function ErpInlineActionMenu({ label, actions }: { label: string; actions: ErpAction[] }) {

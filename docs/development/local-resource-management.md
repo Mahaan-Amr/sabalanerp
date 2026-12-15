@@ -1,0 +1,12 @@
+# Local Docker resources
+
+Use the same commands from the repository root on each development machine. Each machine owns its own Docker images, RAM and volumes. The commands require a local Docker socket and the existing `sabalanerp-local` project.
+
+- Run `npm run docker:local:resources` to see free host RAM, checkout disk space, the Docker engine memory ceiling and the number of eligible old images. On Windows the report also measures the host volume for Docker Desktop's configured `CustomWslDistroDir` when available. Host free space can differ from space inside Docker's virtual disk.
+- Run `npm run docker:local:resources -- --databases` with local PostgreSQL running to list sizes and connection counts for recognized partner browser, concurrency and HR test databases. An idle database can still be in use. The query only reads statistics.
+- Run `npm run docker:local:up` for normal startup or `npm run docker:dev` for Compose Watch. Both print host resources. They reuse the current backend and frontend images only when both match the resolved build settings, Dockerfiles and local COPY inputs, including uncommitted changes. Changing modes or missing ownership labels triggers a build.
+- Run `npm run docker:local:rebuild` or `npm run docker:dev -- --build` to explicitly request a build, for example after updating a base image. Docker may still use its layer cache.
+
+After successful managed startup the launcher retains the newest eligible untagged fallback per service and removes older eligible images by immutable ID without force or parent pruning. Eligibility requires Compose ownership, the local build marker, a valid input fingerprint, known labels, no tags or repository digests, and no running or stopped container references. Any additional label, including `io.sabalanerp.local.protect`, excludes the image from removal. If inspection fails, cleanup stops.
+
+No containers, databases, volumes, backup files, legacy images without fingerprints, or build caches are deleted. Shared layers and virtual disk allocation can delay visible host disk savings. This housekeeping cannot guarantee enough space for every future build.

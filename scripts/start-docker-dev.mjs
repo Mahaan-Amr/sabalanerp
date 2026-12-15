@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { localCompose, startStandardLocal } from './lib/standard-local-docker.mjs';
+import { localCompose } from './lib/standard-local-docker.mjs';
+import { startManagedLocal } from './lib/local-resources.mjs';
 
 const compose = [
   ...localCompose,
@@ -63,8 +64,8 @@ function waitFor(url, label, timeoutMs = 120_000) {
   throw new Error(`${label} failed: timed out after ${timeoutMs / 1_000}s`);
 }
 
-console.log('Building and starting development containers...');
-const startupStatus = startStandardLocal(compose, ['--build', '-d']);
+console.log('Starting development containers...');
+const startupStatus = startManagedLocal(compose, process.argv.includes('--build') ? ['--build', '-d'] : ['-d']);
 if (startupStatus !== 0) process.exit(startupStatus);
 
 console.log('Synchronizing the latest workspace state...');

@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { CustomerAccountOperation, customerAccountOperationEvidence } from './accountingCustomerWorkspace';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
-import { requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
+import { requireNoConfirmedBankMatch, lockCustomerReceiptWithin, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { createAccountingLedgerApplication, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 
@@ -12,13 +12,15 @@ export async function reverseCustomerRefund(tx: Prisma.TransactionClient, input:
   payload: ReturnType<typeof customerAccountOperationEvidence>; hash: string;
 }) {
   await requireAllocationReservationWithin(tx, context.profileId);
+  await lockCustomerReceiptWithin(tx, context.refundId);
+  await requireNoConfirmedBankMatch(tx, context.refundId);
   const refund = await tx.accountingTreasuryTransaction.findUniqueOrThrow({ where: { id: context.refundId },
-    include: { allocations: { include: { lines: true } }, bankMatches: true } });
+    include: { allocations: { include: { lines: true } } } });
   const original = refund.postedVoucherId && await tx.accountingLedgerVoucher.findUnique({ where: { id: refund.postedVoucherId }, include: { lines: true } });
   const amount = input.amountRials;
   const allocation = refund.allocations[0];
   if (!original || refund.kind !== 'CUSTOMER_REFUND' || refund.direction !== 'OUTBOUND' || refund.profileId !== context.profileId
-    || refund.bankMatches.length || refund.legacyRefundId || original.status !== 'POSTED' || original.bookId !== context.bookId
+    || refund.legacyRefundId || original.status !== 'POSTED' || original.bookId !== context.bookId
     || original.sourceType !== 'CUSTOMER_ACCOUNT_OPERATION' || original.sourceHash !== refund.sourceHash
     || original.documentDate > input.occurredAt || original.lines.length !== 2 || amount <= 0n
     || !original.lines.some(line => line.partyId === context.partyId && BigInt(line.debitRials.toString()) === amount)

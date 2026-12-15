@@ -134,13 +134,29 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.equal(final.unallocatedCreditRials, 0n);
     assert.equal((await read()).unallocatedCreditRials, 499999999n);
 
+    const partial = await fetch(origin + '/customer-profiles/' + final.profile!.id + '/statement', { headers });
+    assert.match(await partial.text(), /بخشی وصول، بخشی پرداخت‌نشده/);
+
     const beforeOffset = await read();
     const reversal = { ...f.common, kind: 'REVERSE_REFUND' as const, amountRials: 1n,
       refundId: beforeOffset.refunds[0].id, idempotencyKey: randomUUID() };
     const reverse = (command: typeof reversal) => workspace.recordCustomerAccountOperation(f.db, id, command);
     await assert.rejects(workspace.recordCustomerAccountOperation(f.db, customer, reversal), { code: 'REFUND_CHANGED' });
     await assert.rejects(reverse({ ...reversal, amountRials: 2n }), { code: 'REFUND_CHANGED' });
+    const treasury = await import('../accountingCustomerTreasuryPrisma');
+    const bankLine = (amountRials: bigint, direction: 'INBOUND' | 'OUTBOUND') => treasury.importBankStatementLinePrisma(f.db, {
+      financialAccountId: f.financial.id, adapterType: 'MANUAL', mappingVersion: 1, sourceIdentity: randomUUID(),
+      bookedAt: f.common.occurredAt, amountRials, direction, description: 'مدرک بانک', evidence: {},
+    });
+    const outbound = await bankLine(1n, 'OUTBOUND');
+    const [proposal] = await treasury.proposeBankMatchesPrisma(f.db, outbound.id);
+    const match = { matchId: proposal.id, actor: f.actor, reason: 'آزمون تطبیق صورت‌حساب بانکی' };
+    await treasury.confirmBankMatchPrisma(f.db, match);
+    await assert.rejects(reverse(reversal), { code: 'BANK_MATCH_CONFIRMED' });
+    await treasury.reverseBankMatchPrisma(f.db, match);
     const saved = await reverse(reversal);
+    await assert.rejects(treasury.confirmBankMatchPrisma(f.db, match), { code: 'BANK_MATCH_STALE' });
+    assert.deepEqual(await treasury.proposeBankMatchesPrisma(f.db, outbound.id), []);
     assert.deepEqual(await reverse(reversal), saved);
     await assert.rejects(reverse({ ...reversal, idempotencyKey: randomUUID() }), { code: 'REFUND_CHANGED' });
     const restored = await read();
@@ -148,7 +164,32 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.equal(restored.refunds[0].reversalVoucherId, saved.voucherId);
     assert.ok(restored.movements.some(row => row.voucherId === beforeOffset.refunds[0].postedVoucherId));
     assert.ok(restored.movements.some(row => row.voucherId === saved.voucherId && row.credit === '1'));
-    await post({ ...cancel, receiptId: third.id, idempotencyKey: randomUUID() });
+    const inbound = await bankLine(500000000n, 'INBOUND');
+    const candidate = (await treasury.proposeBankMatchesPrisma(f.db, inbound.id)).find(row => row.treasuryTransactionId === third.id);
+    assert.ok(candidate);
+    const receiptMatch = { ...match, matchId: candidate.id };
+    await treasury.confirmBankMatchPrisma(f.db, receiptMatch);
+    const cancellation = { ...cancel, receiptId: third.id, idempotencyKey: randomUUID() };
+    await assert.rejects(post(cancellation), { code: 'BANK_MATCH_CONFIRMED' });
+    await treasury.reverseBankMatchPrisma(f.db, receiptMatch);
+    await post(cancellation);
+    await assert.rejects(treasury.confirmBankMatchPrisma(f.db, receiptMatch), { code: 'BANK_MATCH_STALE' });
+    assert.ok(!(await treasury.proposeBankMatchesPrisma(f.db, inbound.id)).some(row => row.treasuryTransactionId === third.id));
+    const replacement = { ...f.common, kind: 'RECEIPT' as const, amountRials: 500000000n, allocations: [],
+      bankLedgerId: f.bank.id, financialAccountId: f.financial.id, replacesCancellationVoucherId: offset, idempotencyKey: randomUUID() };
+    const replace = (input: typeof replacement) => workspace.recordCustomerWorkspaceTreasury(f.db, customer, input);
+    await assert.rejects(replace({ ...replacement, replacesCancellationVoucherId: 'missing' }), { code: 'INVALID_RECEIPT_REPLACEMENT' });
+    const recorded = await replace(replacement);
+    assert.equal((await replace(replacement)).id, recorded.id);
+    await assert.rejects(replace({ ...replacement, idempotencyKey: randomUUID() }), { code: 'RECEIPT_ALREADY_REPLACED' });
+    assert.equal((await read()).netBalanceRials, 280000n);
+    const partner = await f.db.partnerProfile.create({ data: { userId: f.actor.id } });
+    await f.db.crmCustomer.update({ where: { id: id.slice('customer:'.length) }, data: { partnerOwnerProfileId: partner.id, partnerRevision: 1 } });
+    for (const suffix of ['/statement', '/export.xlsx', '/export.pdf']) {
+      const denied = await fetch(profile + suffix, { headers });
+      assert.equal(denied.status, 403);
+      assert.equal((await denied.json() as { code: string }).code, 'DIRECT_CUSTOMER_REQUIRED');
+    }
     assert.equal((await read()).netBalanceRials, 280000n);
   });
 });

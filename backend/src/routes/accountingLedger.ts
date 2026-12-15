@@ -240,6 +240,7 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
   kind: req.body.kind, amountRials: wholeRials(req.body.amountRials || '0'), occurredAt: validDate(req.body.occurredAt, 'تاریخ عملیات'),
   periodId: String(req.body.periodId || ''), postingRuleId: String(req.body.postingRuleId || ''), financialAccountId: req.body.financialAccountId,
   bankLedgerId: req.body.bankLedgerId, receiptId: req.body.receiptId, creditItemId: req.body.creditItemId, allocationId: req.body.allocationId, supplierPartyId: req.body.supplierPartyId,
+  ...(req.body.replacesCancellationVoucherId === undefined ? {} : { replacesCancellationVoucherId: req.body.replacesCancellationVoucherId }),
   ...(req.body.cheque === undefined ? {} : { cheque: parseCustomerChequeReceipt(req.body.cheque) }),
   allocations: customerCommandArray(req.body.allocations || [], 'ریز تخصیص').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
   sourceAllocations: req.body.sourceAllocations == null ? undefined : customerCommandArray(req.body.sourceAllocations, 'سهم منابع').map(row => ({

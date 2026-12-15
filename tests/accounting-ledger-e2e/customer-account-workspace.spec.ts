@@ -55,6 +55,19 @@ test('workspace preserves every operation, historical view and permission while 
   await expect(page.getByRole('img',{name:/درصد تسویه/})).toBeVisible();
   await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
   await expect(page.getByRole('button',{name:'مشاهده سند و مستندات',exact:true})).toBeVisible();
+  const start = page.getByRole('button', { name: /از تاریخ/ });
+  const end = page.getByRole('button', { name: /تا تاریخ/ });
+  for (const [field, index] of [[start, 1], [end, 0]] as const) {
+    await field.click();
+    await page.getByRole('button', { name: 'ماه قبل' }).click();
+    await page.getByRole('gridcell').nth(index).click();
+  }
+  for (const field of [start, end]) {
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(field).toHaveAccessibleDescription('تاریخ پایان نمی‌تواند پیش از شروع دوره باشد.');
+  }
+  await page.getByRole('button', { name: 'همه تاریخ‌ها' }).click();
+  await expect(end).not.toHaveAttribute('aria-invalid', 'true');
   restricted=true;
   await page.reload();
   await expect(page.getByRole('button',{name:'خلاصه',exact:true})).toBeVisible();

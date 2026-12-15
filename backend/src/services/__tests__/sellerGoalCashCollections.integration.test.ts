@@ -209,7 +209,19 @@ test('a refund reduces previously attributed cash on the payout date and a recor
     assert.equal(payout.actual, '-500000000');
     assert.equal(payout.evidence[0]?.occurredAt.toISOString(), secondClearance.toISOString());
     assert.match(payout.evidence[0]?.note ?? '', /R-150/);
+    const refund = await tx.accountingTreasuryTransaction.findFirstOrThrow({where: {refundOfId: bank.id, kind: 'CUSTOMER_REFUND'}});
+    const occurredAt = new Date('2026-10-19T10:00:00Z');
+    const idempotencyKey = randomUUID();
+    const reversal = await post('CUSTOMER_ACCOUNT_OPERATION', idempotencyKey, 5000000000n,
+      {kind: 'REVERSE_REFUND', refundId: refund.id, amountRials: '5000000000', reference: 'R-151'}, occurredAt);
+    await tx.accountingTreasuryTransaction.create({data: {...common, kind: 'CUSTOMER_REFUND_REVERSAL', occurredAt,
+      refundOfId: bank.id, sourceType: 'CUSTOMER_REFUND_REVERSAL', sourceId: refund.id, amountRials: '5000000000',
+      idempotencyKey, sourceHash: reversal.source.hash, postedVoucherId: reversal.id}});
     assert.equal((await measure('2026-10-12', '2026-10-18')).actual, '2500000010');
+    const restored = await measure('2026-10-19', '2026-10-20');
+    assert.equal(restored.actual, '500000000');
+    assert.equal(restored.evidence[0]?.occurredAt.toISOString(), occurredAt.toISOString());
+    assert.match(restored.evidence[0]?.note ?? '', /برگشت استرداد.*R-151/);
   });
 });
 

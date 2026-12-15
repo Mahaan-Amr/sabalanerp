@@ -35,6 +35,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [source, setSource] = useState(initialReceiptId ? 'receipt:' + initialReceiptId : '');
   const [debtAmounts, setDebtAmounts] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
+  const [replacementId, setReplacementId] = useState('');
   const [reference, setReference] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [parts, setParts] = useState<ReceiptPartDraft[]>([newReceiptPart('first')]);
@@ -146,7 +147,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     }).catch(reason => { if (current) setError(accountingFailureMessage(reason, 'تطبیق افتتاحیه بارگیری نشد.')); });
     return () => { current = false; };
   }, [accountId, kind, date, retry]);
-  useEffect(() => { setConfirmed(false); }, [account, receiptMethod, chequeDraft, debtAmounts, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
+  useEffect(() => { setConfirmed(false); }, [account, receiptMethod, chequeDraft, debtAmounts, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, replacementId, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if ((reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || supplierItemsPending || chequeUnavailable || inFlight.current || sourceSharesUnavailable || (kind === 'CANCEL_RECEIPT' && !preview)) return;
@@ -166,6 +167,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       throw new Error('مبلغ تخصیص برای بدهی‌ها و مانده دریافت معتبر باشد.');
     }
     payload = { kind: isChequeAllocation ? 'ALLOCATION' : kind, refundId: selectedRefund?.id, amountRials: selectedRefund?.amountRials ?? normalized, periodId, postingRuleId: ruleId, counterAccountId: counterId || undefined,
+      ...(isBankReceipt && replacementId.trim() ? { replacesCancellationVoucherId: replacementId.trim() } : {}),
       bankLedgerId: isChequeReceipt || isMixedReceipt ? undefined : bankReceipt?.bankLedgerId ?? (bankId || undefined), financialAccountId: bankReceipt?.financialAccountId ?? (financialId || undefined),
       receiptId: source.startsWith('receipt:') ? source.slice(8) : undefined, creditItemId: source.startsWith('credit:') ? source.slice(7) : undefined,
       allocationId, occurredAt: chequeReceipt?.occurredAt ?? new Date(date).toISOString(), cheque: chequeReceipt?.cheque, reason, reference, confirmed, allocations: isChequeAllocation ? chequeAllocations : kind === 'CHECK_ENDORSE' ? Object.entries(shares.supplier || {}).filter(([, amount]) => amount.trim()).map(([openItemId, amount]) => ({ openItemId, amountRials: rialsInput(amount) })) : [], supplierPartyId: supplierId || undefined,
@@ -303,6 +305,11 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           <ErpField label="فاکتور منطبق"><ErpSearchableSelect aria-label="فاکتور منطبق" value={recordId} onChange={event => { setRecordId(event.target.value); setContractId(account.financialRecords.find(row => row.id === event.target.value)?.contractId || ''); }}><option value="">فاقد انتساب</option>{account.financialRecords.filter(row => !contractId || row.contractId === contractId).map(row => <option key={row.id} value={row.id}>{row.systemInvoiceNumber || 'بدون شماره'} · {accountMoney(row.amount, row.currency)}</option>)}</ErpSearchableSelect></ErpField>
           <ErpInlineState kind="empty" title="این ثبت فقط انتساب را اصلاح می‌کند؛ مانده و سند مالی ثابت می‌مانند." />
         </div>}
+        {isBankReceipt && context.receiptCancellation?.status === 'AVAILABLE' && <ErpDisclosure title="جایگزینی دریافت لغوشده">
+          <ErpField label="شناسه سند لغو" hint="برای اصلاح مشتری یا بانک، شناسه سند لغو را از سابقه دریافت قبلی وارد کنید. مبلغ باید برابر دریافت لغوشده باشد.">
+            <ErpInput value={replacementId} onChange={event => setReplacementId(event.target.value)} />
+          </ErpField>
+        </ErpDisclosure>}
         <ErpField label="دلیل / شرح عملیات" required><ErpTextarea required minLength={8} value={reason} onChange={event => setReason(event.target.value)} /></ErpField>
         <ErpField label="مرجع مستندات" required><ErpInput required value={reference} onChange={event => setReference(event.target.value)} placeholder="شماره رسید، نامه یا مرجع مدرک" /></ErpField>
         {kind !== 'ATTRIBUTION' && <ErpDisclosure title="دوره و حساب‌های ثبت" expanded={!periodId || !ruleId || (isBankReceipt && !bankOptions.ledgerAccounts.some(row => row.id === bankId))}>

@@ -1,3 +1,4 @@
+import { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { customerRefundKinds, customerRefundTotal } from './accountingCustomerRefund';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient, type AccountingBankImportMapping, type AccountingBankStatementLine } from '@prisma/client';
@@ -1250,6 +1251,10 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   ].filter((id): id is string => Boolean(id)))];
   const vouchers = await database.accountingLedgerVoucher.findMany({ where: { id: { in: voucherIds } }, select: { id: true, documentDate: true, postedAt: true } });
   const accountingDate = (id: string | null | undefined, fallback: Date) => vouchers.find(v => v.id === id)?.documentDate ?? fallback;
+  const reversalDetails = (row: { createdAt: Date; ledgerVoucherId: string | null } | null) =>
+    row && row.createdAt <= input.asOf
+      ? { reversedAt: accountingDate(row.ledgerVoucherId, row.createdAt), reversalVoucherId: row.ledgerVoucherId }
+      : { reversedAt: null, reversalVoucherId: null };
   return profiles.map(profile => {
   const items = allItems.filter(row => row.profileId === profile.id);
   const receipts = allReceipts.filter(row => row.profileId === profile.id && !resolvedIds.has(row.id) && (!row.sourceParentId || resolvedIds.has(row.sourceParentId)));
@@ -1290,13 +1295,11 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       adjustments: receipt.adjustments.filter(row => row.ledgerVoucher.status === 'POSTED').map(row => ({ id: row.id, kind: row.kind, deltaRials: toBigInt(row.deltaRials), occurredAt: row.occurredAt,
         ledgerVoucherId: row.ledgerVoucherId, reason: row.reason, reference: row.reference })),
       allocations: receipt.allocations.map(allocation => ({ id: allocation.id, occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt), ledgerVoucherId: allocation.ledgerVoucherId,
-        reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null,
-        reversalVoucherId: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? allocation.reversedBy.ledgerVoucherId : null, lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })),
+        ...reversalDetails(allocation.reversedBy), lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })),
     })),
     creditAllocations: items.flatMap(item => item.sourceSettlements.map(allocation => ({ id: allocation.id, creditItemId: item.id,
       occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt), ledgerVoucherId: allocation.ledgerVoucherId,
-      reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null,
-      reversalVoucherId: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? allocation.reversedBy.ledgerVoucherId : null,
+      ...reversalDetails(allocation.reversedBy),
       lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) }))),
     receipts: receipts.map((receipt) => {
       const allocatedRials = receipt.allocations.filter(activeAt).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
@@ -1319,7 +1322,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       source: { type: receipt.sourceType, id: receipt.sourceId, version: receipt.sourceVersion, hash: receipt.sourceHash },
       allocatedRials,
       allocations: receipt.allocations.map((allocation) => ({ id: allocation.id, createdAt: allocation.createdAt, occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt),
-        reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null, reversalVoucherId: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? allocation.reversedBy.ledgerVoucherId : null, ledgerVoucherId: allocation.ledgerVoucherId,
+        ...reversalDetails(allocation.reversedBy), ledgerVoucherId: allocation.ledgerVoucherId,
         lines: allocation.lines.map((line) => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })) };
     }),
   };
@@ -1505,6 +1508,9 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
 type StatementQuery = { profileId: string; asOf: Date; from?: Date; through?: Date };
 
 export async function readCustomerStatement(database: Database, input: StatementQuery) {
+  const { profile } = await resolveCustomerWorkspace(database, input.profileId);
+  if (!profile || profile.id !== input.profileId)
+    throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
   const projection = await projectCustomerAccountPrisma(database, input);
   const end = input.through ?? input.asOf;
   const movements = customerStatementMovements(projection);
@@ -1522,7 +1528,7 @@ export async function readCustomerStatement(database: Database, input: Statement
   const voucherById = new Map(vouchers.map(row => [row.id, row.referenceNumber]));
   const checkById = new Map(checks.map(row => [row.id, row]));
   const status: Record<string, string> = { RECEIVED: 'دریافت‌شده', DEPOSITED: 'واگذار به بانک', BOUNCED: 'برگشتی',
-    CLEARED: 'وصول‌شده', CANCELLED: 'باطل', REPLACED: 'جایگزین', RETURNED: 'عودت', ENDORSED: 'پشت‌نویسی', ASSIGNED: 'واگذار شده' };
+    CLEARED: 'وصول‌شده', PARTIAL_SETTLED: 'بخشی وصول، بخشی پرداخت‌نشده', CANCELLED: 'باطل', REPLACED: 'جایگزین', RETURNED: 'عودت', ENDORSED: 'پشت‌نویسی', ASSIGNED: 'واگذار شده' };
   const receipts = [...projection.receipts, ...projection.receiptHistory];
   const receiptByMovement = new Map<string, typeof receipts[number]>();
   const contractsByAllocation = new Map<string, string[]>();
@@ -1681,12 +1687,33 @@ export const importBankStatementLinePrisma = async (database: PrismaClient, inpu
   database.$transaction((tx) => importBankStatementLineWithTx(tx, input),
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
+export async function requireNoConfirmedBankMatch(tx: Prisma.TransactionClient, treasuryTransactionId: string) {
+  const match = await tx.accountingBankReconciliationMatch.findFirst({ where: { treasuryTransactionId, status: 'CONFIRMED' } });
+  if (match) throw new AccountingCustomerTreasuryError('BANK_MATCH_CONFIRMED', 'ابتدا تطبیق قطعی بانک را برگشت دهید.', 409);
+}
+
+// Both proposal and confirmation must use the current posted value, including any
+// offsets recorded after a proposal was made. Serializable isolation protects
+// the reciprocal reads of matches and adjustments during concurrent writes.
+async function bankCandidates(tx: Prisma.TransactionClient, line: AccountingBankStatementLine, id?: string) {
+  const candidates = await tx.accountingTreasuryTransaction.findMany({ where: {
+    id, financialAccountId: line.financialAccountId, sourceResolution: null, legacyRefundId: null,
+    direction: line.direction, kind: { not: 'CUSTOMER_REFUND_REVERSAL' },
+    OR: [{ amountRials: line.amountRials }, { adjustments: { some: {} } }],
+    occurredAt: { gte: new Date(line.bookedAt.getTime() - 3 * 86_400_000), lte: new Date(line.bookedAt.getTime() + 3 * 86_400_000) },
+  }, include: { adjustments: { include: { ledgerVoucher: { select: { status: true, documentDate: true } } } } } });
+  const refunds = candidates.filter(row => row.kind === 'CUSTOMER_REFUND').map(row => row.id);
+  const offsets = refunds.length ? await tx.accountingTreasuryTransaction.findMany({ where: {
+    kind: 'CUSTOMER_REFUND_REVERSAL', sourceId: { in: refunds },
+  }, select: { sourceId: true } }) : [];
+  const reversed = new Set(offsets.map(row => row.sourceId));
+  return candidates.filter(row => !reversed.has(row.id) && effectiveCustomerReceiptRials(row) === toBigInt(line.amountRials));
+}
+
 export const proposeBankMatchesPrisma = async (database: PrismaClient, bankStatementLineId: string) => database.$transaction(async (tx) => {
   const line = await tx.accountingBankStatementLine.findUnique({ where: { id: bankStatementLineId } });
   if (!line) throw new AccountingCustomerTreasuryError('BANK_LINE_NOT_FOUND', 'ردیف صورتحساب بانکی پیدا نشد.', 404);
-  const candidates = await tx.accountingTreasuryTransaction.findMany({ where: { financialAccountId: line.financialAccountId, sourceResolution: null, legacyRefundId: null,
-    direction: line.direction, amountRials: line.amountRials,
-    occurredAt: { gte: new Date(line.bookedAt.getTime() - 3 * 86_400_000), lte: new Date(line.bookedAt.getTime() + 3 * 86_400_000) } } });
+  const candidates = await bankCandidates(tx, line);
   return Promise.all(candidates.map((candidate) => tx.accountingBankReconciliationMatch.upsert({ where: {
     bankStatementLineId_treasuryTransactionId: { bankStatementLineId: line.id, treasuryTransactionId: candidate.id },
   }, create: { bankStatementLineId: line.id, treasuryTransactionId: candidate.id, status: 'PROPOSED',
@@ -1698,6 +1725,10 @@ export const confirmBankMatchPrisma = async (database: PrismaClient, input: { ma
   const match = await tx.accountingBankReconciliationMatch.findUnique({ where: { id: input.matchId } });
   if (!match) throw new AccountingCustomerTreasuryError('BANK_MATCH_NOT_FOUND', 'پیشنهاد تطبیق بانکی پیدا نشد.', 404);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${match.bankStatementLineId}))`;
+  await lockCustomerReceiptWithin(tx, match.treasuryTransactionId);
+  const line = await tx.accountingBankStatementLine.findUniqueOrThrow({ where: { id: match.bankStatementLineId } });
+  if (!(await bankCandidates(tx, line, match.treasuryTransactionId)).length)
+    throw new AccountingCustomerTreasuryError('BANK_MATCH_STALE', 'تراکنش دیگر با ردیف بانکی منطبق نیست.', 409);
   const confirmed = await tx.accountingBankReconciliationMatch.findFirst({ where: { bankStatementLineId: match.bankStatementLineId, status: 'CONFIRMED' } });
   if (confirmed && confirmed.id !== match.id) throw new AccountingCustomerTreasuryError('BANK_LINE_ALREADY_MATCHED', 'این ردیف بانکی قبلاً قطعی تطبیق داده شده است.', 409);
   return tx.accountingBankReconciliationMatch.update({ where: { id: match.id }, data: { status: 'CONFIRMED', confirmedBy: input.actor.id,

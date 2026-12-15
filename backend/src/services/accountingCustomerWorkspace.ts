@@ -1,3 +1,5 @@
+import { customerName, resolveCustomerWorkspace } from './accountingCustomerIdentity';
+export { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { randomUUID } from 'node:crypto';
 import { readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
@@ -25,26 +27,6 @@ import { listCustomerChequeReceiptCandidates, recordCustomerChequeReceiptWithin,
 type Database = PrismaClient | Prisma.TransactionClient;
 const fail = (code: string, message: string, status = 409): never => { throw new AccountingCustomerTreasuryError(code, message, status); };
 const amount = (value: { toString(): string }) => BigInt(value.toString());
-const customerName = (customer: { companyName: string | null; firstName: string; lastName: string }) => customer.companyName?.trim() || `${customer.firstName} ${customer.lastName}`.trim();
-
-export async function resolveCustomerWorkspace(database: Database, id: string) {
-  const profile = id.startsWith('customer:') ? null : await database.accountingCustomerProfile.findUnique({ where: { id } });
-  if (!id.startsWith('customer:') && !profile) return fail('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
-  if (profile && profile.partySourceKind !== 'CUSTOMER') return fail('DIRECT_CUSTOMER_REQUIRED', 'این پرونده متعلق به مشتری مستقیم سبلان نیست.', 403);
-  const customerId = profile?.partySourceId ?? id.slice('customer:'.length);
-  const customer = await database.crmCustomer.findUnique({ where: { id: customerId }, select: {
-    id: true, firstName: true, lastName: true, companyName: true, trustCategory: true, creditLimitRials: true,
-    partnerOwnerProfileId: true, cardDeletedAt: true, isActive: true, workNumber: true, homeNumber: true,
-  } });
-  if (customer?.partnerOwnerProfileId) return fail('DIRECT_CUSTOMER_REQUIRED', 'پرونده مشتری همکار تابع دسترسی همان پرونده فروش است.', 403);
-  if (!customer && !profile) return fail('CUSTOMER_NOT_FOUND', 'مشتری پیدا نشد.', 404);
-  const book = await database.accountingBook.findFirst({ where: { isPrimary: true, ...(profile ? { legalEntityId: profile.legalEntityId } : {}) }, orderBy: { createdAt: 'asc' } });
-  const actualProfile = profile ?? (book ? await database.accountingCustomerProfile.findUnique({ where: {
-    legalEntityId_partySourceKind_partySourceId: { legalEntityId: book.legalEntityId, partySourceKind: 'CUSTOMER', partySourceId: customerId },
-  } }) : null);
-  return { customerId, customer, profile: actualProfile, book, displayName: customer ? customerName(customer) : profile!.displayName };
-}
-
 // Reading a CRM-only account must not create an accounting identity or an approval relationship.
 export async function ensureCustomerWorkspaceProfile(database: Database, id: string, actor: CustomerTreasuryActor, effectiveFrom = new Date()) {
   if (actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
@@ -256,6 +238,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   allocationId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }>;
   parts?: Array<CustomerReceiptPart & { existingCheckId?: string }>;
   cheque?: CustomerChequeReceipt;
+  replacesCancellationVoucherId?: string;
   resolvedShares?: CustomerResolvedReceiptShare[];
   supplierPartyId?: string;
   sourceAllocations?: Array<{ receiptId?: string; creditItemId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }> }>;
@@ -267,6 +250,10 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim()) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date() || input.idempotencyKey.length < 8) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات و کلید مستقل فرمان معتبر باشند.', 400);
+  const replacementId = input.replacesCancellationVoucherId;
+  if (replacementId !== undefined && (typeof replacementId !== 'string' || !replacementId.trim() || input.kind !== 'RECEIPT'
+    || input.cheque || input.parts || input.sourceAllocations || input.allocations.length || input.receiptId || input.creditItemId))
+    return fail('INVALID_RECEIPT_REPLACEMENT', 'مرجع لغو فقط برای یک دریافت بانکی مستقل معتبر است.', 400);
   const cheque = input.cheque;
   if (cheque && (input.kind !== 'RECEIPT' || input.parts !== undefined || input.sourceAllocations !== undefined
     || input.receiptId !== undefined || input.creditItemId !== undefined || input.bankLedgerId !== undefined || input.allocations.length)) {
@@ -338,11 +325,28 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
       const financial = input.financialAccountId ? await tx.accountingFinancialAccount.findUnique({ where: { id: input.financialAccountId } }) : null;
       if (!financial || financial.legalEntityId !== profile.legalEntityId || financial.currency !== 'IRR'
         || financial.activeFrom > input.occurredAt || (financial.activeTo && financial.activeTo < input.occurredAt) || !input.bankLedgerId) return fail('FINANCIAL_ACCOUNT_INVALID', 'حساب دریافت وجه معتبر نیست.');
+      if (replacementId) {
+        await requireCustomerSourceSharesWithin(tx, 'receipt-cancellation');
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'receipt-replacement:' + replacementId}))`;
+        const cancellation = await tx.accountingCustomerReceiptAdjustment.findUnique({ where: { ledgerVoucherId: replacementId },
+          include: { receipt: true, ledgerVoucher: true } });
+        if (!cancellation || cancellation.kind !== 'CANCEL_RECEIPT' || cancellation.ledgerVoucher.status !== 'POSTED'
+          || cancellation.ledgerVoucher.bookId !== context.bookId || cancellation.occurredAt > input.occurredAt
+          || cancellation.receipt.componentKind !== 'BANK' || cancellation.receipt.kind !== 'CUSTOMER_RECEIPT'
+          || !cancellation.receipt.profileId || -amount(cancellation.deltaRials) !== input.amountRials)
+          return fail('INVALID_RECEIPT_REPLACEMENT', 'سند لغو دریافت بانکی، تاریخ و مبلغ جایگزین را بررسی کنید.');
+        await resolveCustomerWorkspace(tx, cancellation.receipt.profileId);
+        const existing = await tx.accountingLedgerVoucher.findFirst({ where: { bookId: context.bookId,
+          sourceType: 'CUSTOMER_ACCOUNT_RECEIPT', sourceId: { not: input.idempotencyKey },
+          sourcePayload: { path: ['replacesCancellationVoucherId'], equals: replacementId } }, select: { id: true } });
+        if (existing) return fail('RECEIPT_ALREADY_REPLACED', 'برای این سند لغو قبلاً دریافت جایگزین ثبت شده است.');
+      }
       return recordCustomerReceiptPrisma(tx, { ...context, profileId: profile.id, amountRials: input.amountRials,
         occurredAt: input.occurredAt, financialAccountId: financial.id, bankAccountLedgerId: input.bankLedgerId,
         customerAdvanceLedgerId: rule.customerAdvanceAccountId,
         source: { type: 'CUSTOMER_ACCOUNT_RECEIPT', id: input.idempotencyKey, version: 1,
-          payload: { customerId: resolved.customerId, reason: input.reason.trim(), reference: input.reference.trim() } } });
+          payload: { customerId: resolved.customerId, reason: input.reason.trim(), reference: input.reference.trim(),
+            ...(replacementId ? { replacesCancellationVoucherId: replacementId } : {}) } } });
     }
     if (input.kind === 'ALLOCATION') {
       if (input.sourceAllocations) {

@@ -107,8 +107,8 @@ test('accountant confirms the cash and uncleared cheque shares together; refund 
   await page.screenshot({ path: 'test-results/accounting-ledger/customer-finance-mobile.png', fullPage: true });
 });
 
-test('bank receipt posts one simple command and preserves confirmation during the request', async ({ page }) => {
-  await login(page); const commands = await installFixture(page);
+test('replacement bank receipt posts one linked command and preserves confirmation during the request', async ({ page }) => {
+  await login(page); const commands = await installFixture(page, { receiptCancellation: { status: 'AVAILABLE' } });
   await page.getByRole('button', { name: 'ثبت دریافت', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'ثبت دریافت' });
   await expect(dialog.getByRole('button', { name: 'افزودن ابزار دریافت' })).toHaveCount(0);
@@ -116,6 +116,8 @@ test('bank receipt posts one simple command and preserves confirmation during th
   await dialog.getByRole('combobox', { name: 'حساب بانکی دریافت', exact: true }).click();
   await expect(page.getByRole('option', { name: 'صندوق شرکت', exact: true })).toHaveCount(0);
   await page.getByRole('option', { name: 'حساب شرکت', exact: true }).click();
+  await dialog.getByRole('button', { name: /جایگزینی دریافت لغوشده/ }).click();
+  await dialog.getByRole('textbox', { name: 'شناسه سند لغو' }).fill('offset-123');
   await commonEvidence(page); await assertNoSeriousAxeViolations(page);
   let release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -130,7 +132,7 @@ test('bank receipt posts one simple command and preserves confirmation during th
   await expect(dialog.getByRole('button', { name: 'در حال ثبت…', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape'); await expect(dialog).toBeVisible();
   await expect.poll(() => commands.length).toBe(1);
-  expect(commands[0]).toMatchObject({ kind: 'RECEIPT', amountRials: '300', financialAccountId: 'financial', bankLedgerId: 'bank' });
+  expect(commands[0]).toMatchObject({ kind: 'RECEIPT', amountRials: '300', financialAccountId: 'financial', bankLedgerId: 'bank', replacesCancellationVoucherId: 'offset-123' });
   expect(commands[0]).not.toHaveProperty('parts');
   release();
   await expect(dialog).toHaveCount(0);

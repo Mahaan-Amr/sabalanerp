@@ -1,3 +1,4 @@
+import { refundReversalEvidence } from './refundReversalEvidence';
 import { Prisma } from '@prisma/client';
 import { CommitmentDecimal } from '../sellerCommitments/money';
 import { attributedContract, compoundReceiptComponent, confirmedBankReceipt, openingAttribution,
@@ -13,7 +14,7 @@ const amountLimit = (balance: Prisma.Decimal, share: Prisma.Decimal) => Commitme
 const paymentInstruments: Record<string, string> = {CASH: 'دریافت وجه نقد', BANK: 'دریافت بانکی', CARD: 'دریافت کارت‌خوان', CHECK: 'وصول چک'};
 
 type Share = {contractId: string | null; active: string; peak: string};
-export type CashMovement = {occurredAt: string; amount: string; reference?: string; kind: 'receipt' | 'clearance' | 'refund' | 'unknown-clearance'};
+export type CashMovement = {occurredAt: string; amount: string; reference?: string; kind: 'receipt' | 'clearance' | 'refund' | 'refund-reversal' | 'unknown-clearance'};
 type CashReceipt = {reversedLegacyPaymentId: string | null; component: string; face: Prisma.Decimal; shares: Share[]; peak: Prisma.Decimal; movements: CashMovement[]};
 
 /** Use posted receipt shares and cash events. Allocation dates establish ownership only. */
@@ -202,6 +203,14 @@ async function treasuryCashSources({db, month}: CommitmentEvidenceContext, contr
       SELECT * FROM historical_clearances
       UNION ALL
       SELECT * FROM refunds
+      UNION ALL
+      SELECT payout.id, reversal.id, reversal."occurredAt", reversal."amountRials",
+        reversal_voucher."sourcePayload"->>'reference', 'refund-reversal'
+      FROM refunds payout
+      JOIN accounting_treasury_transactions refund ON refund.id = payout.evidence_id
+      JOIN accounting_treasury_transactions reversal ON reversal."sourceId" = refund.id
+      JOIN accounting_ledger_vouchers reversal_voucher ON reversal_voucher.id = reversal."postedVoucherId"
+      WHERE reversal_voucher.status = 'POSTED' AND ${refundReversalEvidence}
     )
     SELECT receipt."reversedLegacyPaymentId", receipt."componentKind" AS component, receipt."amountRials" AS face,
       (SELECT MAX(balance) FROM peak_balances WHERE peak_balances.id = receipt.id) AS peak,
@@ -244,8 +253,9 @@ export async function treasuryCashMovements(context: CommitmentEvidenceContext, 
     if (!mirrored) continue;
     const moves = (receipt.movements ?? []).concat(mirrored);
     const dateOf = (entry: CashMovement) => new Date(entry.occurredAt.endsWith('Z') ? entry.occurredAt : entry.occurredAt + 'Z');
+    const order = (entry: CashMovement) => entry.kind === 'refund-reversal' ? 2 : entry.kind === 'refund' ? 1 : 0;
     moves.sort((a, b) => dateOf(a).getTime() - dateOf(b).getTime() ||
-      Number(a.kind === 'refund') - Number(b.kind === 'refund'));
+      order(a) - order(b));
     const historical = moves.some(movement => movement.kind === 'refund');
     const amounts = (share: Share) => historical ? share.peak : share.active;
     const relevant = shares.filter(share => new CommitmentDecimal(amounts(share)).gt(0));
@@ -266,7 +276,7 @@ export async function treasuryCashMovements(context: CommitmentEvidenceContext, 
       if (occurredAt >= month.start && missingClearance) return null;
       const amount = new CommitmentDecimal(movement.amount);
       const after = balance.plus(amount);
-      if (amount.gt(0)) gross = gross.plus(amount);
+      if (amount.gt(0) && movement.kind !== 'refund-reversal') gross = gross.plus(amount);
       if (after.isNegative() || (receipt.component === 'CHECK' && gross.gt(receipt.face))) return null;
       if (occurredAt >= month.start) {
         // Refund capacity follows proven preceding credited proceeds. A shared
@@ -275,7 +285,7 @@ export async function treasuryCashMovements(context: CommitmentEvidenceContext, 
         const change = exactChange(balance, after, own, total);
         if (!change) return null;
         if (!change.isZero()) {
-          const label = movement.kind === 'refund' ? 'استرداد وجه' : paymentInstruments[receipt.component];
+          const label = movement.kind === 'refund' ? 'استرداد وجه' : movement.kind === 'refund-reversal' ? 'برگشت استرداد وجه' : paymentInstruments[receipt.component];
           const contractId = selected.length === 1 ? selected[0].contractId! : undefined;
           rows.push({occurredAt, reference, value: change.div(10), note: movement.reference ? label + ' ' + movement.reference : label,
             source: {kind: 'treasury', contractId, contractNumber: contractId ? reference : undefined, summary: label}});

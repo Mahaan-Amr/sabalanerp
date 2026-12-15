@@ -1,3 +1,4 @@
+import { refundReversalEvidence } from './refundReversalEvidence';
 import { Prisma } from '@prisma/client';
 import { CommitmentDecimal } from '../sellerCommitments/money';
 import { resolvedComponent } from '../sellerCommitments/receiptAttribution';
@@ -137,6 +138,11 @@ export async function currentTreasuryShares({db, month}: CommitmentEvidenceConte
       FROM accounting_treasury_transactions refund
       LEFT JOIN accounting_ledger_vouchers refund_voucher ON refund_voucher.id = refund."postedVoucherId"
       WHERE refund."refundOfId" = receipt.id AND refund.kind = 'CUSTOMER_REFUND' AND refund."occurredAt" < ${month.end}
+        AND NOT EXISTS (
+          SELECT 1 FROM accounting_treasury_transactions reversal
+          JOIN accounting_ledger_vouchers reversal_voucher ON reversal_voucher.id = reversal."postedVoucherId"
+          WHERE ${refundReversalEvidence} AND ${effectiveVoucher(Prisma.sql`reversal_voucher`, month.end)}
+        )
     ) refund
     WHERE EXISTS (SELECT 1 FROM active_lines due WHERE due."receiptId" = receipt.id AND due."openItemId" = ANY(${[...ids]}::text[]))
     ORDER BY receipt.id, line."openItemId"`;

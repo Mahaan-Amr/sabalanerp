@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
-import { lockCustomerReceiptWithin, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
+import { requireNoConfirmedBankMatch, lockCustomerReceiptWithin, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
@@ -62,6 +62,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
     allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
   } });
   if (!receipt || receipt.profileId !== input.profileId || receipt.kind !== 'CUSTOMER_RECEIPT' || !receipt.profile || !receipt.postedVoucherId) fail('RECEIPT_NOT_FOUND', 'دریافت متعلق به این مشتری و قطعی باشد.');
+  await requireNoConfirmedBankMatch(tx, input.receiptId);
   const current = effectiveCustomerReceiptRials(receipt!);
   await requireCustomerReceiptSourceDate(tx, receipt!, input.occurredAt);
   if (receipt!.sourceResolution) fail('RECEIPT_SOURCE_RESOLVED', 'دریافت تطبیق‌شده را از طریق ابزارهای مستقل آن اصلاح کنید.');

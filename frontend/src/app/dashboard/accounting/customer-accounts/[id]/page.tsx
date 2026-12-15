@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
@@ -210,7 +210,7 @@ export default function CustomerAccountDetailPage() {
           {row.adjustments.map(adjustment => <ErpDisclosure key={adjustment.id} title={`${adjustment.reason} · ${accountMoney(adjustment.deltaRials)}`}><p>{adjustment.reference} · {dateFa(adjustment.occurredAt)}</p><ErpButton label="سند اصلاح قبلی" tone="neutral" onClick={() => void openEvidence(adjustment.ledgerVoucherId)} disabled={evidenceLoading} /></ErpDisclosure>)}
         </ErpCard>} /></ErpSection>}
         <ErpSection title="دریافت‌های قطعی"><AccountCards items={data.receipts} empty="دریافت قطعی ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{accountStatusLabels[row.componentKind ?? 'BANK'] || 'دریافت'} {dateFa(row.occurredAt)}</strong><strong>{accountMoney(row.effectiveAmountRials ?? row.amountRials)}</strong></div><div className="mt-3"><ErpSummaryGrid columns={3} items={[{ label: 'مبلغ اولیه', value: accountMoney(row.amountRials) }, { label: 'مبلغ مؤثر', value: accountMoney(row.effectiveAmountRials ?? row.amountRials) }, { label: 'تخصیص فعال', value: accountMoney(row.allocatedRials) }, { label: 'استرداد', value: accountMoney(row.refundedRials) }, { label: 'اعتبار آزاد', value: accountMoney(receiptRemainingRials(row)) }, { label: 'قابل استرداد نقدی', value: accountMoney(row.refundableRials ?? '0') }]} /></div>
-          {(row.adjustments?.length ?? 0) > 0 && <ErpDisclosure title="سابقه اصلاح و نتیجه ابزار"><div className="space-y-3">{row.adjustments?.map(adjustment => <div key={adjustment.id}><p className="text-sm">{dateFa(adjustment.occurredAt)} · {accountMoney(adjustment.deltaRials)} · {adjustment.reason} · {adjustment.reference}</p><ErpButton label={adjustment.kind === 'CANCEL_RECEIPT' ? 'سند برگشت دریافت' : 'سند اصلاح'} tone="neutral" onClick={() => void openEvidence(adjustment.ledgerVoucherId)} disabled={evidenceLoading} /></div>)}</div></ErpDisclosure>}
+          {(row.adjustments?.length ?? 0) > 0 && <ErpDisclosure title="سابقه اصلاح و نتیجه ابزار"><div className="space-y-3">{row.adjustments?.map(adjustment => <div key={adjustment.id}><p className="text-sm">{dateFa(adjustment.occurredAt)} · {accountMoney(adjustment.deltaRials)} · {adjustment.reason} · {adjustment.reference}</p>{adjustment.kind === 'CANCEL_RECEIPT' && row.componentKind === 'BANK' && <p className="break-all text-sm">شناسه سند لغو برای دریافت جایگزین · <bdi className="select-all">{adjustment.ledgerVoucherId}</bdi></p>}<ErpButton label={adjustment.kind === 'CANCEL_RECEIPT' ? 'سند برگشت دریافت' : 'سند اصلاح'} tone="neutral" onClick={() => void openEvidence(adjustment.ledgerVoucherId)} disabled={evidenceLoading} /></div>)}</div></ErpDisclosure>}
           {row.allocations.length > 0 && <div className="mt-3"><ErpDisclosure title="سابقه تخصیص"><div className="space-y-3">{row.allocations.map(allocation => <div key={allocation.id} className="flex flex-wrap items-center justify-between gap-3"><div><span>{dateFa(allocation.createdAt)} · {accountMoney(allocation.lines.reduce((sum, line) => sum + BigInt(line.amountRials), BigInt(0)).toString())}</span><p className="text-xs sds-text-secondary">{allocation.reversedAt ? `برگشت در ${dateFa(allocation.reversedAt)}` : 'تخصیص فعال'}</p>{allocation.lines.map(line => { const item = data.activityItems.find(item => item.id === line.openItemId); const record = item ? recordForPostedItem(data, item) : undefined; return <p key={line.openItemId} className="mt-2 text-sm">{contractName(item?.contractId || null)} · {record ? `فاکتور ${record.systemInvoiceNumber || 'بدون شماره'}` : item?.invoiceNumber || 'قلم تاریخی'} · سهم {accountMoney(line.amountRials)}</p>; })}</div>{!allocation.reversedAt && data.capabilities.canManageTreasury && <ErpButton label="برگشت تخصیص" tone="warning" onClick={() => openOperation('REVERSE_ALLOCATION', allocation.id)} />}</div>)}</div></ErpDisclosure></div>}
         </ErpCard>} /></ErpSection>
         <ErpSection title="استردادها"><AccountCards items={data.refunds} empty="استردادی ثبت نشده است" render={row => <ErpCard key={row.id} className="space-y-3 p-4"><strong>{accountMoney(row.amountRials)}</strong><p>{dateFa(row.occurredAt)}</p><ErpButton label="سند استرداد" tone="neutral" onClick={() => void openEvidence(row.postedVoucherId)} disabled={evidenceLoading} />{row.reversalVoucherId && <ErpButton label="سند برگشت استرداد" tone="neutral" onClick={() => void openEvidence(row.reversalVoucherId!)} disabled={evidenceLoading} />}</ErpCard>} /></ErpSection><ErpSection title="تخصیص بستانکاری مستقل"><AccountCards items={data.creditAllocations ?? []} empty="اعتبار مستقلی تخصیص نیافته است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap items-center justify-between gap-3"><p>{dateFa(row.occurredAt)} · {accountMoney(row.lines.reduce((sum, line) => sum + BigInt(line.amountRials), BigInt(0)).toString())} · {row.reversedAt ? 'برگشت‌شده' : 'تخصیص فعال'}</p>{!row.reversedAt && data.capabilities.canManageTreasury && (row.reversalAvailable
@@ -264,6 +264,7 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
   const [report, setReport] = useState<{ data: Statement; range: StatementRange }>();
   const [failure, setFailure] = useState('');
   const [retry, setRetry] = useState(0);
+  const rangeErrorId = useId();
   const invalid = Boolean(from && through && from > through);
   useEffect(() => {
     let active = true;
@@ -283,8 +284,10 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
   return <ErpSection title="ریزگردش قطعی" description="تخصیص وجه خالص مانده را تغییر نمی‌دهد.">
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
-        <ErpPersianDateField label="از تاریخ" valueFormat="iso-date" value={from} onChange={setFrom} disableFutureDates />
-        <ErpPersianDateField label="تا تاریخ" valueFormat="iso-date" value={through} onChange={setThrough} disableFutureDates />
+        <ErpPersianDateField label="از تاریخ" valueFormat="iso-date" value={from} onChange={setFrom} disableFutureDates
+          aria-invalid={invalid} aria-describedby={invalid ? rangeErrorId : undefined} />
+        <ErpPersianDateField label="تا تاریخ" valueFormat="iso-date" value={through} onChange={setThrough} disableFutureDates
+          aria-invalid={invalid} aria-describedby={invalid ? rangeErrorId : undefined} />
       </div>
       <div className="flex flex-wrap gap-2">
         <ErpButton label="همه تاریخ‌ها" tone="neutral" disabled={!from && !through} onClick={() => { setFrom(''); setThrough(''); }} />
@@ -293,7 +296,7 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
           <ErpButton label="Excel صورتحساب" icon={FaFileExcel} disabled={exporting} onClick={() => download('xlsx', report.range)} />
         </>}
       </div>
-      {invalid ? <ErpInlineState kind="error" title="تاریخ پایان نمی‌تواند پیش از شروع دوره باشد." />
+      {invalid ? <div id={rangeErrorId}><ErpInlineState kind="error" title="تاریخ پایان نمی‌تواند پیش از شروع دوره باشد." /></div>
         : failure ? <ErpInlineState kind="error" title={failure} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />
         : !report ? <ErpInlineState kind="empty" title="در حال بارگیری صورتحساب…" />
         : <>

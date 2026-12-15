@@ -108,13 +108,16 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     const applied = await issue({ ...check, kind: 'ALLOCATION', idempotencyKey: randomUUID(), allocations: [{ openItemId, amountRials: 500000000n }] });
     await issue({ ...check, kind: 'CHECK_DEPOSIT', expectedSequence: 1, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID() });
     const settle = { ...check, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
-      bankLedgerId: f.bank.id, idempotencyKey: randomUUID(), reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000000n }] }] };
+      bankLedgerId: f.bank.id, feeRials: 15000n, feeLedgerAccountId: f.cost.id, idempotencyKey: randomUUID(), reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000000n }] }] };
     await assert.rejects(issue({ ...settle, idempotencyKey: randomUUID(),
       reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000001n }] }] }),
     { code: 'CHECK_ALLOCATION_REVERSAL_REQUIRED' });
     assert.equal((await snapshot()).debitOpenRials, 0n);
     const settled = await issue(settle);
     assert.deepEqual(await issue(settle), settled);
+    const fee = await f.db.accountingLedgerVoucher.findUniqueOrThrow({ where: { idempotencyKey: settle.idempotencyKey + ':fee' }, include: { lines: true } });
+    assert.ok(fee.lines.some(line => line.accountId === f.cost.id && line.debitRials.eq(15000)));
+    assert.ok(fee.lines.some(line => line.accountId === f.bank.id && line.creditRials.eq(15000)));
     const final = await snapshot();
     assert.equal(final.receipts[0].allocatedRials, 300000000n);
     assert.equal(final.netBalanceRials, 200000000n);

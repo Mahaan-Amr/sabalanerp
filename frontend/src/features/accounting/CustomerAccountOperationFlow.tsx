@@ -8,7 +8,7 @@ import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 import { accountMoney, accountOperationLabels, accountStatusLabels, normalizeAccountAmount, receiptIsCheck, receiptRemainingRials, type AccountOperationKind, type CustomerAccount } from './customerAccountModel';
 import { bankReceiptOptions, bankReceiptPayload, newOpeningLine, newReceiptPart, openingLinesPayload, receiptPartsPayload, rialsInput, type OpeningLineDraft, type ReceiptPartDraft } from './customerFinanceDraft';
-import CustomerReceiptPartsFields, { type CustomerFinanceContext } from './CustomerReceiptPartsFields';
+import CustomerReceiptPartsFields, { CustomerFeeFields, type CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerOpeningFields from './CustomerOpeningFields';
 
 import { requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker } from './customerReceiptCancellation';
@@ -40,6 +40,8 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [totalConfirmed, setTotalConfirmed] = useState(false);
   const [shares, setShares] = useState<Record<string, Record<string, string>>>({});
   const [reversals, setReversals] = useState<Record<string, Record<string, string>>>({});
+  const [fee, setFee] = useState('');
+  const [feeLedgerId, setFeeLedgerId] = useState('');
   const [unpaid, setUnpaid] = useState('');
   const [collectionId, setCollectionId] = useState('');
   const [lineKey, setLineKey] = useState('');
@@ -114,7 +116,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     }).catch(reason => { if (current) setError(accountingFailureMessage(reason, 'تطبیق افتتاحیه بارگیری نشد.')); });
     return () => { current = false; };
   }, [accountId, kind, date, retry]);
-  useEffect(() => { setConfirmed(false); }, [account, mixed, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, parts, openingLines, shares, reversals, unpaid, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
+  useEffect(() => { setConfirmed(false); }, [account, mixed, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if ((reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || inFlight.current || sourceSharesUnavailable || (kind === 'CANCEL_RECEIPT' && !preview)) return;
@@ -133,6 +135,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       expectedSequence: isCheckBank || isEndorsement ? check?.events?.[0]?.sequence : undefined, collectionLedgerId: collectionId || undefined,
       resolvedShares: isResolution ? parts.map(part => ({ partKey: part.key, allocations: Object.entries(shares[part.key] || {}).filter(([, amount]) => amount.trim()).map(([openItemId, amount]) => ({ openItemId, amountRials: rialsInput(amount) })),
         refunds: Object.entries(refundShares[part.key] || {}).filter(([, amount]) => amount.trim()).map(([refundId, amount]) => ({ refundId, amountRials: rialsInput(amount) })) })) : undefined,
+      ...(kind === 'CHECK_SETTLE' && fee.trim() ? { feeRials: rialsInput(fee), feeLedgerAccountId: feeLedgerId } : {}),
       unpaidRials: kind === 'CHECK_SETTLE' ? rialsInput(unpaid || '0') : undefined,
       reversals: preview ? preview.reversals : isCorrection || kind === 'CHECK_SETTLE' ? Object.entries(reversals).map(([allocationId, amounts]) => ({ allocationId, lines: Object.entries(amounts).filter(([, value]) => value.trim()).map(([openItemId, value]) => ({ openItemId, amountRials: rialsInput(value) })) })).filter(row => row.lines.length) : undefined,
       openingReview: kind === 'OPENING' && opening ? { expectedSnapshotHash: opening.openingSnapshotHash, identityConfirmed, totalConfirmed, lines: openingLinesPayload(openingLines, opening, value) } : undefined,
@@ -186,7 +189,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
             <option value="">انتخاب حساب</option>{context.accounts.filter(row => row.financialAccountRequirement !== 'REQUIRED').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}
           </ErpSearchableSelect></ErpField>}
         </div>
-        {(isResolution || isMixedReceipt) && <CustomerReceiptPartsFields context={context} parts={parts} onChange={setParts} />}
+        {(isResolution || isMixedReceipt) && <CustomerReceiptPartsFields resolution={isResolution} context={context} parts={parts} onChange={setParts} />}
         {isResolution && receipt && <>
           <ErpInlineState kind="stale" title="ابزارها و سهم تمام مصرف‌ها و استردادهای قبلی را با مدرک تطبیق دهید؛ جمع حساب مشتری ثابت می‌ماند." />
           <ErpSummaryGrid items={[{ label: 'مبلغ مؤثر قدیمی', value: accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials) }, { label: 'مصرف قبلی', value: accountMoney(receipt.allocatedRials) }, { label: 'استرداد قبلی', value: accountMoney(receipt.refundedRials) }]} />
@@ -232,6 +235,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         </>}
         {isCheckBank && check && <ErpInlineState kind="stale" title={`${check.bankName} · ${check.serialNumber} · ${accountStatusLabels[check.status] || check.status}؛ نتیجه فقط با مدرک بانک ثبت شود.`} />}
         {kind === 'CHECK_SETTLE' && <ErpField label="مبلغ پرداخت‌نشده (ریال)" required><FormattedNumberInput decimalScale={null} required value={unpaid} onTextChange={next => setUnpaid(next)} /></ErpField>}
+        {kind === 'CHECK_SETTLE' && <CustomerFeeFields context={context} fee={fee} feeLedgerId={feeLedgerId} label="معین هزینه وصول" onFee={setFee} onLedger={setFeeLedgerId} />}
         {kind === 'CHECK_DEPOSIT' && <ErpField label="معین اسناد در جریان وصول" required><ErpSearchableSelect required aria-label="معین اسناد در جریان وصول" value={collectionId} onChange={event => setCollectionId(event.target.value)}><option value="">انتخاب معین</option>{context.accounts.filter(row => row.statementRole === 'ASSET' && row.partyRequirement === 'REQUIRED' && row.financialAccountRequirement === 'FORBIDDEN').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
         {kind === 'ATTRIBUTION' && <div className="grid gap-3 md:grid-cols-2">
           <ErpField label="قلم افتتاحیه" required><ErpSearchableSelect required aria-label="قلم افتتاحیه" value={lineKey} onChange={event => setLineKey(event.target.value)}><option value="">انتخاب قلم</option>{account.openingReview?.evidence.review.lines.map(line => <option key={line.key} value={line.key}>{line.reference}</option>)}</ErpSearchableSelect></ErpField>

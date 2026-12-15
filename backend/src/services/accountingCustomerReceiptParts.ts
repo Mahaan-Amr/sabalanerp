@@ -51,22 +51,28 @@ export async function recordCustomerReceiptPartsWithin(tx: Prisma.TransactionCli
     receipts.push(receipt);
     const fee = part.feeRials ?? 0n;
     if (fee < 0n || fee > part.amountRials || (fee > 0n && part.kind === 'CHECK')) invalid('کارمزد این جزء دریافت معتبر نیست؛ کارمزد چک را با مدرک بانکی مستقل ثبت کنید.');
-    if (fee > 0n) {
-      const expense = part.feeLedgerAccountId ? await tx.accountingLedgerAccount.findUnique({ where: { id: part.feeLedgerAccountId } }) : null;
-      if (!expense || expense.bookId !== input.bookId || expense.level !== 'MOIN' || expense.statementRole !== 'EXPENSE' || expense.retiredAt
-        || expense.partyRequirement === 'REQUIRED' || expense.financialAccountRequirement === 'REQUIRED') invalid('حساب هزینه کارمزد شرکت معتبر باشد.');
-      const feePayload = { receiptId: receipt.id, part, reason: input.reason, reference: input.reference };
-      const evidence = { type: 'CUSTOMER_RECEIPT_FEE', id: receipt.id, version: 1, payload: feePayload, hash: hashAccountingEvidence(feePayload) };
-      const line = (accountId: string, debit: boolean, financialAccountId?: string) => ({ accountId, financialAccountId,
-        debitRials: debit ? fee : 0n, creditRials: debit ? 0n : fee, dimensions: [], description: 'کارمزد شرکت برای دریافت مشتری',
-        originalAmount: fee.toString(), originalCurrency: 'IRR', rawAmountBeforeRounding: fee.toString(), roundingRuleVersion: IRR_ROUNDING_RULE_V1, evidence });
-      const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx, true), { now: () => new Date(), nextReference: () => `ACC-${randomUUID()}` });
-      const draft = await app.createManualDraft({ bookId: input.bookId, fiscalYearId: input.fiscalYearId, periodId: input.periodId,
-        idempotencyKey: `${input.idempotencyKey}:${part.key}:fee`, correlationId: input.idempotencyKey, description: input.reason,
-        documentDate: input.occurredAt, occurredAt: input.occurredAt, source: evidence, actor: input.actor,
-        lines: [line(expense!.id, true), line(part.ledgerAccountId, false, part.financialAccountId)] });
-      await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason });
-    }
+    if (fee > 0n) await postCustomerReceiptFee(tx, input, receipt.id, part, `${input.idempotencyKey}:${part.key}:fee`, 1);
   }
   return { id: input.idempotencyKey, receiptIds: receipts.map(receipt => receipt.id) };
+}
+
+export async function postCustomerReceiptFee(tx: Prisma.TransactionClient, input: {
+  bookId: string; fiscalYearId: string; periodId: string; occurredAt: Date; reason: string; reference: string;
+  idempotencyKey: string; actor: CustomerTreasuryActor;
+}, receiptId: string, part: CustomerReceiptPart, feeKey: string, version: number) {
+  const fee = part.feeRials ?? 0n;
+  const expense = part.feeLedgerAccountId ? await tx.accountingLedgerAccount.findUnique({ where: { id: part.feeLedgerAccountId } }) : null;
+  if (!expense || expense.bookId !== input.bookId || expense.level !== 'MOIN' || expense.statementRole !== 'EXPENSE' || expense.retiredAt
+    || expense.partyRequirement === 'REQUIRED' || expense.financialAccountRequirement === 'REQUIRED') throw new AccountingCustomerTreasuryError('RECEIPT_PARTS_INVALID', 'حساب هزینه کارمزد شرکت معتبر باشد.', 409);
+  const feePayload = { receiptId: receiptId, part, reason: input.reason, reference: input.reference };
+  const evidence = { type: 'CUSTOMER_RECEIPT_FEE', id: receiptId, version, payload: feePayload, hash: hashAccountingEvidence(feePayload) };
+  const line = (accountId: string, debit: boolean, financialAccountId?: string) => ({ accountId, financialAccountId,
+    debitRials: debit ? fee : 0n, creditRials: debit ? 0n : fee, dimensions: [], description: 'کارمزد شرکت برای دریافت مشتری',
+    originalAmount: fee.toString(), originalCurrency: 'IRR', rawAmountBeforeRounding: fee.toString(), roundingRuleVersion: IRR_ROUNDING_RULE_V1, evidence });
+  const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx, true), { now: () => new Date(), nextReference: () => `ACC-${randomUUID()}` });
+  const draft = await app.createManualDraft({ bookId: input.bookId, fiscalYearId: input.fiscalYearId, periodId: input.periodId,
+    idempotencyKey: feeKey, correlationId: input.idempotencyKey, description: input.reason,
+    documentDate: input.occurredAt, occurredAt: input.occurredAt, source: evidence, actor: input.actor,
+    lines: [line(expense!.id, true), line(part.ledgerAccountId, false, part.financialAccountId)] });
+  await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason });
 }

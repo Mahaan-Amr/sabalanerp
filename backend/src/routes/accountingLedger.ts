@@ -273,6 +273,7 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
   idempotencyKey: String(req.body.idempotencyKey || ''), actor: actorOf(req),
   expectedAmountRials: req.body.expectedAmountRials == null ? undefined : wholeRials(req.body.expectedAmountRials),
   expectedSequence: req.body.expectedSequence == null ? undefined : Number(req.body.expectedSequence),
+  ...(req.body.feeRials != null ? { feeRials: wholeRials(req.body.feeRials), feeLedgerAccountId: req.body.feeLedgerAccountId } : {}),
   collectionLedgerId: req.body.collectionLedgerId, unpaidRials: req.body.unpaidRials == null ? undefined : wholeRials(req.body.unpaidRials),
   reversals: req.body.reversals == null ? undefined : customerCommandArray(req.body.reversals, 'برگشت مصرف').map(row => ({
     allocationId: String(row.allocationId || ''), lines: customerCommandArray(row.lines, 'ریز برگشت').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),

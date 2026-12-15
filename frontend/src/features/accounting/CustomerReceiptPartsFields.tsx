@@ -14,7 +14,7 @@ export type CustomerFinanceContext = {
   suppliers?: Array<{ id: string; displayName: string }>;
   supplierOpenItems?: Array<{ id: string; supplierPartyId: string; invoiceNumber: string; remainingRials: string }>;
 };
-export default function CustomerReceiptPartsFields({ parts, onChange, context }: { parts: ReceiptPartDraft[]; onChange: (parts: ReceiptPartDraft[]) => void; context: CustomerFinanceContext }) {
+export default function CustomerReceiptPartsFields({ parts, onChange, context, resolution }: { resolution?: boolean; parts: ReceiptPartDraft[]; onChange: (parts: ReceiptPartDraft[]) => void; context: CustomerFinanceContext }) {
   const set = (key: string, patch: Partial<ReceiptPartDraft>) => onChange(parts.map(part => part.key === key ? { ...part, ...patch } : part));
   return <div className="space-y-3">{parts.map((part, index) => <ErpCard key={part.key} className="space-y-3 p-4">
     <div className="flex flex-wrap justify-between gap-3"><strong>جزء دریافت {(index + 1).toLocaleString('fa-IR')}</strong>{parts.length > 1 && <ErpButton label="حذف جزء" tone="neutral" onClick={() => onChange(parts.filter(row => row.key !== part.key))} />}</div>
@@ -35,12 +35,20 @@ export default function CustomerReceiptPartsFields({ parts, onChange, context }:
         <ErpField label="بانک چک" required><ErpInput required value={part.bank} onChange={event => set(part.key, { bank: event.target.value })} /></ErpField>
         <ErpField label="شناسه صیادی"><ErpInput value={part.sayad} onChange={event => set(part.key, { sayad: event.target.value })} /></ErpField>
         <ErpPersianDateField label="سررسید چک" value={part.due} onChange={due => set(part.key, { due })} valueFormat="iso-date" required />
-      </> : <>
-        <ErpField label="کارمزد شرکت (ریال)" hint="دریافت مشتری به مبلغ ناخالص ثبت می‌شود؛ کارمزد هزینه جداست."><FormattedNumberInput decimalScale={null} value={part.fee} onTextChange={next => set(part.key, { fee: next })} /></ErpField>
-        {part.fee.trim() && <ErpField label="معین هزینه کارمزد" required><ErpSearchableSelect required aria-label={`معین هزینه جزء ${index + 1}`} value={part.feeLedgerId} onChange={event => set(part.key, { feeLedgerId: event.target.value })}>
-          <option value="">انتخاب معین</option>{context.accounts.filter(row => row.statementRole === 'EXPENSE' && row.partyRequirement !== 'REQUIRED' && row.financialAccountRequirement !== 'REQUIRED').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}
-        </ErpSearchableSelect></ErpField>}
-      </>}
+      </> : !resolution && <CustomerFeeFields context={context} fee={part.fee} feeLedgerId={part.feeLedgerId}
+        label={`معین هزینه جزء ${index + 1}`} onFee={fee => set(part.key, { fee })} onLedger={feeLedgerId => set(part.key, { feeLedgerId })} />}
     </div>
   </ErpCard>)}<ErpButton label="افزودن ابزار دریافت" tone="neutral" onClick={() => onChange([...parts, newReceiptPart(crypto.randomUUID())])} /></div>;
+}
+
+export function CustomerFeeFields({ context, fee, feeLedgerId, label, onFee, onLedger }: {
+  context: CustomerFinanceContext; fee: string; feeLedgerId: string; label: string;
+  onFee: (fee: string) => void; onLedger: (id: string) => void;
+}) {
+  return <>
+        <ErpField label="کارمزد شرکت (ریال)" hint="دریافت مشتری به مبلغ ناخالص ثبت می‌شود؛ کارمزد هزینه جداست."><FormattedNumberInput decimalScale={null} value={fee} onTextChange={next => onFee(next)} /></ErpField>
+        {fee.trim() && <ErpField label="معین هزینه کارمزد" required><ErpSearchableSelect required aria-label={label} value={feeLedgerId} onChange={event => onLedger(event.target.value)}>
+          <option value="">انتخاب معین</option>{context.accounts.filter(row => row.statementRole === 'EXPENSE' && row.partyRequirement !== 'REQUIRED' && row.financialAccountRequirement !== 'REQUIRED').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}
+        </ErpSearchableSelect></ErpField>}
+  </>;
 }

@@ -1,3 +1,4 @@
+import { postCustomerReceiptFee } from './accountingCustomerReceiptParts';
 import { customerRefundTotal } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -12,6 +13,7 @@ import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSou
 
 export type CustomerCheckBankCommand = {
   kind: 'CHECK_DEPOSIT' | 'CHECK_SETTLE'; profileId: string; receiptId: string; amountRials: bigint; unpaidRials: bigint;
+  feeRials?: bigint; feeLedgerAccountId?: string;
   expectedSequence: number; financialAccountId: string; bankLedgerId?: string; collectionLedgerId?: string;
   reversals: CustomerReceiptAllocationReversal[]; bookId: string; fiscalYearId: string; periodId: string;
   receivableLedgerId: string; customerAdvanceLedgerId: string; postingRuleVersion: number;
@@ -101,6 +103,13 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
     idempotencyKey: input.idempotencyKey, correlationId: input.idempotencyKey, documentDate: input.occurredAt, occurredAt: input.occurredAt,
     description: input.reason, source: evidence, actor: input.actor, lines });
   const posted = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason });
+  const fee = input.feeRials ?? 0n;
+  if (fee < 0n || fee > input.amountRials || (fee && input.kind !== 'CHECK_SETTLE'))
+    fail('CHECK_FEE_INVALID', 'کارمزد شرکت باید در محدوده وجه وصول‌شده باشد.');
+  if (fee > 0n) await postCustomerReceiptFee(tx, input, receipt!.id, {
+    key: check.id, kind: 'BANK', amountRials: input.amountRials, ledgerAccountId: input.bankLedgerId!,
+    financialAccountId: input.financialAccountId, feeRials: fee, feeLedgerAccountId: input.feeLedgerAccountId,
+  }, input.idempotencyKey + ':fee', sequence);
   if (input.unpaidRials > 0n) await tx.accountingCustomerReceiptAdjustment.create({ data: { receiptId: receipt!.id, kind: 'CHECK_NONPAYMENT',
     deltaRials: (-input.unpaidRials).toString(), occurredAt: input.occurredAt, ledgerVoucherId: posted.id,
     idempotencyKey: input.idempotencyKey, commandHash: hash, reason: input.reason, reference: input.reference, createdBy: input.actor.id } });

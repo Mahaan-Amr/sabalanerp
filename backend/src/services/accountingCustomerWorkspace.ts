@@ -224,7 +224,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   supplierPartyId?: string;
   sourceAllocations?: Array<{ receiptId?: string; creditItemId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }> }>;
   expectedAmountRials?: bigint; reversals?: CustomerReceiptAllocationReversal[];
-  expectedSequence?: number; collectionLedgerId?: string; unpaidRials?: bigint;
+  expectedSequence?: number; collectionLedgerId?: string; unpaidRials?: bigint; feeRials?: bigint; feeLedgerAccountId?: string;
   reason: string; reference: string; confirmed: boolean; idempotencyKey: string; actor: CustomerTreasuryActor;
 }) {
   if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات خزانه معتبر نیست.', 400);
@@ -265,6 +265,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     if (input.kind === 'CHECK_DEPOSIT' || input.kind === 'CHECK_SETTLE') {
       if (!input.receiptId || !input.financialAccountId || input.expectedSequence == null) return fail('CHECK_BANK_EVIDENCE_REQUIRED', 'دریافت، نسخه ابزار و حساب بانکی برای عملیات چک لازم است.');
       return recordCustomerCheckBankWithin(tx, { ...context, kind: input.kind, profileId: profile.id, receiptId: input.receiptId,
+        ...(input.feeRials !== undefined ? { feeRials: input.feeRials, feeLedgerAccountId: input.feeLedgerAccountId } : {}),
         amountRials: input.amountRials, unpaidRials: input.unpaidRials ?? 0n, expectedSequence: input.expectedSequence,
         financialAccountId: input.financialAccountId, bankLedgerId: input.bankLedgerId, collectionLedgerId: input.collectionLedgerId,
         reversals: input.reversals ?? [], receivableLedgerId: rule.receivableAccountId, customerAdvanceLedgerId: rule.customerAdvanceAccountId,

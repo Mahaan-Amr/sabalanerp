@@ -75,14 +75,15 @@ export function assertNativeRuntimeControlBoundary(environment: NodeJS.ProcessEn
  * has already published ACTIVE and retains FD9 until native descendants AND
  * tagged SQL finish. This validates that owner, not a serving-role permission.
  * No new serving/control role, migration or online admission is enabled here. */
-export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = process.env): string | undefined {
+export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = process.env,
+  expectedCommandSha256?: string): string | undefined {
   const configured = authorityKeys.some(key => environment[key] !== undefined);
   const online = loadOnlineRuntimeScope(environment);
   const role = environment.BACKEND_RUNTIME_ROLE || 'standalone';
   // Short-lived control commands keep their existing protected FD9/checkpoint
   // admission. They cannot start the application listener (runtimeStartup
   // rejects that role). Their read-only preparation also runs while serving.
-  if (!online && !configured && (environment.NODE_ENV !== 'production' || ['candidate', 'control'].includes(role))) return environment.DATABASE_URL;
+  if (!expectedCommandSha256 && !online && !configured && (environment.NODE_ENV !== 'production' || ['candidate', 'control'].includes(role))) return environment.DATABASE_URL;
   try {
     if (process.platform !== 'linux' || !(online ? ['serving', 'control'] : ['standalone', 'control']).includes(role)
       || authorityKeys.some(key => !environment[key]) || environment.BACKEND_CONTROL_LOCK_FD !== '9') throw failure();
@@ -105,6 +106,7 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
     } finally { fs.closeSync(fd); }
     if (createHash('sha256').update(bytes).digest('hex') !== environment.BACKEND_NATIVE_CLAIM_SHA256) throw failure();
     const claim = JSON.parse(bytes.toString('utf8'));
+    if (expectedCommandSha256 && claim.commandSha256 !== expectedCommandSha256) throw failure();
     if (claim.format !== 'sabalan-runtime-native/v1' || claim.phase !== 'ACTIVE' || claim.role !== role
       || !/^[a-f0-9]{48}$/.test(claim.instanceId) || claim.namespace !== `sabalan-rt-${claim.instanceId}`
       || claim.namespace !== environment.BACKEND_NATIVE_POSTGRES_APPLICATION_NAME

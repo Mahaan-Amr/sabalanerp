@@ -59,19 +59,27 @@ export async function startPrivateRuntime(options: {
   // BackgroundJobGroup unrefs every tick. Keep the jobs process alive until
   // its owner explicitly drains the group, even when the pool is idle.
   const keepAlive = workers ? setInterval(() => {}, 60_000) : undefined;
+  let completion: Promise<void> | undefined;
   return Object.freeze({
     address: api?.server.address(),
-    async drain() {
+    drain: () => completion ??= (async () => {
       draining = true;
+      const deadline = performance.now() + 240_000;
+      const remaining = () => Math.max(0, deadline - performance.now());
       api?.closeExternalAdmission();
       workers?.stopNewTicks();
-      if (keepAlive) clearInterval(keepAlive);
-      await Promise.all([workers?.stopAndDrain(240_000), boundary.stopAndDrain(240_000)]);
+      await Promise.all([workers?.stopAndDrain(remaining()), boundary.stopAndDrain(remaining())]);
       if (api) {
-        await api.realtimeDelivery.stop(240_000);
+        await api.realtimeDelivery.stop(remaining());
         const { io } = api;
-        await new Promise<void>((resolve, reject) => io.close(error => error ? reject(error) : resolve()));
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(Error('PRIVATE_RUNTIME_CLOSE_TIMEOUT')), remaining());
+          io.close(error => { clearTimeout(timer); if (error) reject(error); else resolve(); });
+        });
       }
-    },
+      assertOwner();
+      if ((await journal.inspect()).phase !== 'QUIESCENT') throw Error('PRIVATE_RUNTIME_WORK_ACTIVE');
+      if (keepAlive) clearInterval(keepAlive);
+    })(),
   });
 }

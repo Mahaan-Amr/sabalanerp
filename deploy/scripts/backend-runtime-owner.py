@@ -69,6 +69,25 @@ def write_exclusive(file, raw):
         os.close(fd)
 
 
+def assert_private_handoff(command, scope, previous, raw, database_oid):
+    """FD12 is already exclusive. Compare the original owner's terminal bytes
+    before replacing the global fence. QUIESCENT alone includes abnormal exits."""
+    if command[:2] != ['/usr/local/bin/node', '/app/dist/privateRuntimeEntry.js']:
+        return
+    require(len(command) == 5 and command[2] == scope['purpose'] == 'jobs')
+    if raw is None:
+        require(previous is None and command[4] == 'first')
+        return
+    require(hashlib.sha256(raw).hexdigest() == command[4]
+            and previous['initialDatabase']['oid'] == database_oid
+            and previous['phase'] == 'QUIESCENT' and previous['nativeReaped'] is True
+            and previous['databaseQuiet'] is True and previous['stoppedBySignal'] is False
+            and type(previous['nativeStatus']) is int and previous['nativeStatus'] == 0)
+    old = previous['onlineScope']['scope']
+    require(old['runtimeId'] != scope['runtimeId'] and old['purpose'] == 'jobs'
+            and all(old[key] == scope[key] for key in ['database', 'worker', 'admission']))
+
+
 def assert_closed(directory, filename='deployment-runtime-native.json'):
     previous, raw = read_state(directory / filename)
     if raw is None:
@@ -751,6 +770,8 @@ def run():
     if loaded:
         require(initial['system'] == loaded['scope']['database']['systemIdentifier']
                 and requested_database == loaded['scope']['database']['name'] and initial['sourceOid'] is not None)
+        if loaded['scope']['worker']:
+            assert_private_handoff(sys.argv[1:], loaded['scope'], worker_previous, worker_raw, initial['sourceOid'])
         require(online_scope() == loaded)
     previous_boundaries = ([previous] if previous is not None else []) + [value for _file, value, _raw in extra_boundaries if value is not None]
     for prior in previous_boundaries:

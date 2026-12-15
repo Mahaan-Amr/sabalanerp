@@ -9,6 +9,14 @@ const project = 'sabalanerp-local';
 const services = ['backend', 'frontend'];
 const idPattern = /^sha256:[a-f0-9]{64}$/;
 const inputsLabel = 'io.sabalanerp.local.inputs';
+const watchMarker = 'watch-rebuild';
+
+// Watch can rebuild many times after startup. Its inputs are no longer the
+// ones measured by the launcher, even when the shell provides a fingerprint.
+export function watchEnvironment(env) {
+  return { ...env, SABALAN_LOCAL_INPUTS: watchMarker };
+}
+
 const localLabels = new Set([
   'com.docker.compose.project', 'com.docker.compose.service', 'com.docker.compose.version',
   'io.sabalanerp.local.build', inputsLabel,
@@ -21,7 +29,7 @@ function ownedService(image) {
   if (!idPattern.test(image.Id) ||
       labels['com.docker.compose.project'] !== project ||
       labels['io.sabalanerp.local.build'] !== project ||
-      !/^[a-f0-9]{64}$/.test(labels[inputsLabel]) ||
+      (labels[inputsLabel] !== watchMarker && !/^[a-f0-9]{64}$/.test(labels[inputsLabel])) ||
       Object.keys(labels).some(key => /hold|protect|retain|rollback|recovery/i.test(key)) ||
       labels['io.sabalan.browser.build-id'] ||
       ['source-hash', 'source-commit'].some(key =>
@@ -44,13 +52,15 @@ export function obsoleteImages(inventory, references) {
   for (const image of [...inventory].sort((a, b) => Date.parse(b.Created) - Date.parse(a.Created))) {
     const service = disposableService(image);
     if (!service || keep.has(image.Id)) continue;
-    if (fallback.has(service)) obsolete.push(image.Id);
-    fallback.add(service);
+    const family = image.Config.Labels[inputsLabel] === watchMarker ? service + '-watch' : service;
+    if (fallback.has(family)) obsolete.push(image.Id);
+    fallback.add(family);
   }
   return obsolete;
 }
 
 export function canReuse(inventory, hash) {
+  if (!/^[a-f0-9]{64}$/.test(hash)) return false;
   return services.every(service => inventory.some(image =>
     ownedService(image) === service && image.Config.Labels[inputsLabel] === hash &&
     image.RepoTags?.includes(project + '-' + service + ':latest')));
@@ -175,7 +185,17 @@ export function reportResources(databases) {
   }
 }
 
-export function startManagedLocal(compose, args) {
+export function managedUpSteps(args, reuse, development) {
+  const up = [reuse ? '--no-build' : '--build', ...args.filter(arg => arg !== '--build')];
+  // Watch can leave deleted files (including migrations) in a writable layer.
+  // Never run an old application container before replacing that layer.
+  return development ? [
+    ['--no-recreate', '--wait', 'postgres', 'redis'],
+    [...up, '--no-deps', '--force-recreate', ...services],
+  ] : [up];
+}
+
+export function startManagedLocal(compose, args, { development = false } = {}) {
   reportHost();
   checkTarget();
   assertStandardLocalStartup(compose);
@@ -190,13 +210,15 @@ export function startManagedLocal(compose, args) {
     console.warn('Could not confirm matching local builds. Rebuilding.');
   }
   console.log(reuse ? 'Reusing matching local images.' : 'Building local images.');
-  const upArgs = [reuse ? '--no-build' : '--build', ...args.filter(arg => arg !== '--build')];
-  const status = startStandardLocal(compose, upArgs, {
-    run: (command, argv, options) => spawnSync(command, argv, {
-      ...options, env: { ...process.env, SABALAN_LOCAL_INPUTS: hash },
-    }),
-  });
-  if (status === 0 && hash !== 'unknown') {
+  for (const upArgs of managedUpSteps(args, reuse, development)) {
+    const status = startStandardLocal(compose, upArgs, {
+      run: (command, argv, options) => spawnSync(command, argv, {
+        ...options, env: { ...process.env, SABALAN_LOCAL_INPUTS: hash },
+      }),
+    });
+    if (status !== 0) return status;
+  }
+  if (hash !== 'unknown') {
     try {
       checkTarget();
       for (const id of cleanupPlan()) {
@@ -211,5 +233,5 @@ export function startManagedLocal(compose, args) {
       console.warn('Local image cleanup stopped: ' + error.message);
     }
   }
-  return status;
+  return 0;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { obsoleteImages, buildFingerprint, canReuse } from '../../scripts/lib/local-resources.mjs';
@@ -62,4 +62,47 @@ test('holds images with unknown ownership metadata and attested or browser build
     { ...image(3), RepoTags: undefined },
   ];
   assert.deepEqual(obsoleteImages(inventory, []), []);
+});
+
+test('both local modes fingerprint the partner package and Watch rebuilds its consumers', () => {
+  const watch = readFileSync('docker-compose.dev.yml', 'utf8');
+  for (const service of ['backend', 'frontend']) {
+    const hashes = ['', '.dev'].map(ext => {
+      const dockerfile = service + '/Dockerfile' + ext;
+      const source = readFileSync(dockerfile, 'utf8');
+      assert.match(source, /COPY packages\/partner-sales-contracts\/src /);
+      assert.match(source, /cd \/packages\/partner-sales-contracts [\\]\s+&& npm ci [^\n]+\s+&& npm run build/);
+      return buildFingerprint('.', [{ dockerfile }]);
+    });
+    assert.notEqual(hashes[0], hashes[1]);
+    const rules = watch.split('  ' + service + ':')[1].split(/\n  \w/)[0];
+    assert.match(rules, /action: rebuild\s+path: .\/packages\/partner-sales-contracts\b/);
+  }
+});
+
+test('development startup discards Watch writes only in application containers', async () => {
+  const { managedUpSteps } = await import('../../scripts/lib/local-resources.mjs');
+  for (const reuse of [true, false]) {
+    const build = reuse ? '--no-build' : '--build';
+    assert.deepEqual(managedUpSteps(['-d'], reuse, true), [
+      ['--no-recreate', '--wait', 'postgres', 'redis'],
+      [build, '-d', '--no-deps', '--force-recreate', 'backend', 'frontend'],
+    ]);
+    assert.deepEqual(managedUpSteps(['-d', '--wait'], reuse, false), [[build, '-d', '--wait']]);
+  }
+});
+
+test('Watch rebuilds override inherited hashes and retire under the same ownership protections', async () => {
+  const { watchEnvironment } = await import('../../scripts/lib/local-resources.mjs');
+  const hash = 'a'.repeat(64);
+  const marker = watchEnvironment({ SABALAN_LOCAL_INPUTS: hash }).SABALAN_LOCAL_INPUTS;
+  assert.equal(marker, 'watch-rebuild');
+  const watched = n => image(n, 'backend', { 'io.sabalanerp.local.inputs': marker });
+  const pair = [watched(7), image(6, 'frontend')].map(entry => ({
+    ...entry, RepoTags: ['sabalanerp-local-' + entry.Config.Labels['com.docker.compose.service'] + ':latest'],
+  }));
+  assert.equal(canReuse(pair, hash), false);
+  assert.deepEqual(obsoleteImages([
+    ...pair, watched(5), watched(4), watched(3), image(2), image(1),
+  ], [watched(4).Id]), [watched(3).Id, image(1).Id]);
 });

@@ -27,10 +27,13 @@ services:
           path: ./backend/excel
           target: /app/excel
           initial_sync: true
-        - action: sync+restart
+        - action: rebuild
           path: ./packages/contract-product-graph
-          target: /packages/contract-product-graph
-          initial_sync: true
+          ignore:
+            - node_modules/
+            - dist/
+        - action: rebuild
+          path: ./packages/partner-sales-contracts
           ignore:
             - node_modules/
             - dist/
@@ -60,10 +63,16 @@ services:
           path: ./frontend/next.config.js
           target: /app/next.config.js
           initial_sync: true
-        - action: sync
-          path: ./packages/contract-product-graph/src
-          target: /packages/contract-product-graph/src
-          initial_sync: true
+        - action: rebuild
+          path: ./packages/contract-product-graph
+          ignore:
+            - node_modules/
+            - dist/
+        - action: rebuild
+          path: ./packages/partner-sales-contracts
+          ignore:
+            - node_modules/
+            - dist/
         - action: rebuild
           path: ./frontend/package.json
         - action: rebuild

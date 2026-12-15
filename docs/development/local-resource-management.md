@@ -9,7 +9,7 @@ Use the same commands from the repository root on each development machine. Each
 
 Compose Watch always starts fresh backend and frontend containers from the selected images. This discards writable-layer edits from earlier sessions, including deleted migrations. PostgreSQL and Redis start with recreation disabled. Changes to either shared package rebuild both consumers. Watch rebuilds carry a separate `watch-rebuild` marker because they can no longer claim the startup fingerprint. The next managed startup rebuilds the pair if either image carries this marker.
 
-The standard frontend runtime defaults to 4 GiB. Set `LOCAL_FRONTEND_MEMORY_LIMIT` for a development workspace that needs more. The setting does not cap the Docker daemon or change unrelated WSL distributions.
+The standard frontend runtime defaults to 4 GiB. Node defaults to 3072 MiB of old space per process to leave room for native allocations and other processes. If a workspace needs more, adjust `LOCAL_FRONTEND_MEMORY_LIMIT` and `LOCAL_FRONTEND_NODE_OPTIONS` together. The setting does not cap the Docker daemon or change unrelated WSL distributions.
 
 After successful managed startup the launcher retains the newest eligible untagged fallback per service for each of the fingerprinted and Watch builds and removes older eligible images by immutable ID without force or parent pruning. Eligibility requires Compose ownership, the local build marker, a valid input fingerprint or the Watch marker, known labels, no tags or repository digests, and no running or stopped container references. Any additional label, including `io.sabalanerp.local.protect`, excludes the image from removal. If inspection fails, cleanup stops.
 

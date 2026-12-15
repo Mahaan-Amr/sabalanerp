@@ -170,7 +170,7 @@ services:
       BACKEND_API_ORIGIN: http://backend:5000
       NEXT_PUBLIC_ENABLE_PROTOTYPES: "1"
       SABALAN_BROWSER_BUILD_ID: ${LOCAL_BROWSER_BUILD_ID:-}
-      NODE_OPTIONS: ${LOCAL_FRONTEND_NODE_OPTIONS:---max-old-space-size=4096}
+      NODE_OPTIONS: ${LOCAL_FRONTEND_NODE_OPTIONS:---max-old-space-size=3072}
     ports:
       - "127.0.0.1:${LOCAL_FRONTEND_HOST_PORT:-3000}:3000"
     depends_on:

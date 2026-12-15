@@ -109,6 +109,10 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     await issue({ ...check, kind: 'CHECK_DEPOSIT', expectedSequence: 1, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID() });
     const settle = { ...check, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
       bankLedgerId: f.bank.id, idempotencyKey: randomUUID(), reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000000n }] }] };
+    await assert.rejects(issue({ ...settle, idempotencyKey: randomUUID(),
+      reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000001n }] }] }),
+    { code: 'CHECK_ALLOCATION_REVERSAL_REQUIRED' });
+    assert.equal((await snapshot()).debitOpenRials, 0n);
     const settled = await issue(settle);
     assert.deepEqual(await issue(settle), settled);
     const final = await snapshot();
@@ -117,5 +121,22 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.equal(final.debitOpenRials, 200000000n);
     assert.equal(final.unallocatedCreditRials, 0n);
     assert.equal((await read()).unallocatedCreditRials, 499999999n);
+
+    const beforeOffset = await read();
+    const reversal = { ...f.common, kind: 'REVERSE_REFUND' as const, amountRials: 1n,
+      refundId: beforeOffset.refunds[0].id, idempotencyKey: randomUUID() };
+    const reverse = (command: typeof reversal) => workspace.recordCustomerAccountOperation(f.db, id, command);
+    await assert.rejects(workspace.recordCustomerAccountOperation(f.db, customer, reversal), { code: 'REFUND_CHANGED' });
+    await assert.rejects(reverse({ ...reversal, amountRials: 2n }), { code: 'REFUND_CHANGED' });
+    const saved = await reverse(reversal);
+    assert.deepEqual(await reverse(reversal), saved);
+    await assert.rejects(reverse({ ...reversal, idempotencyKey: randomUUID() }), { code: 'REFUND_CHANGED' });
+    const restored = await read();
+    assert.equal(restored.refundableRials, 500000000n);
+    assert.equal(restored.refunds[0].reversalVoucherId, saved.voucherId);
+    assert.ok(restored.movements.some(row => row.voucherId === beforeOffset.refunds[0].postedVoucherId));
+    assert.ok(restored.movements.some(row => row.voucherId === saved.voucherId && row.credit === '1'));
+    await post({ ...cancel, receiptId: third.id, idempotencyKey: randomUUID() });
+    assert.equal((await read()).netBalanceRials, 280000n);
   });
 });

@@ -1,5 +1,7 @@
 # ERP frontend cutover
 
+Online mutations and public switching remain blocked pending separate admission under [ADR-0157](../adr/0157-make-direct-development-and-release-the-default.md). Run the recorder only on the approved isolated QA target. The following production procedure requires separate authorization.
+
 Begin with a completed ERP-only protected release. Keep its exact backend and PostgreSQL running. A frontend-only candidate must descend from that serving source, with changes limited to the approved frontend paths. Keep the candidate Git commit available on the host without changing the serving checkout. Prepare the qualified application bundle through the external builder.
 
 ## Native qualification
@@ -23,6 +25,8 @@ node deploy/scripts/erp-edge-native-qualification.mjs record \
   "$rehearsal" "$env_file" "$manifest" "$manifest_sha256" "$production_repository" \
   "$private_output_directory" "$fixture_json" "$fixture_sha256" "$probe_password_file"
 ```
+
+The recorder reserves the synthetic contract's notes for the run UUID and the SHA-256 of the reconciled Green publication. The create response must be HTTP 201. The same marker must survive in PostgreSQL and on both API readbacks. Blue must return the cancelled contract, its unchanged nonempty canonical product graph and the single completed notice attempt. The loopback receipt must match the attempt's local-format mobile and provider ID. After a worker polling interval the recorder checks the database, provider receipts, original runtime identities and durable Blue head again. Re-record older evidence missing these observations on the isolated target. Keep the original files intact.
 
 The output directory must be new. A successful native run emits a v2 promotion qualification and, when the baseline has a recorded protected bootstrap at generation one, a v2 bootstrap qualification. Keep each decision with its original `.sha256`, `.artifact` and `.run` files. Transfer the files through the protected deployment handoff as root-owned mode-0400 files. The operator uses the separately handed-off decision pin. The local test witness and routing-store tests remain separate regression tests.
 

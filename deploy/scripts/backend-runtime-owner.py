@@ -140,6 +140,27 @@ def assert_local_reboot_environment():
     return source
 
 
+def local_compose_reboot_policy(directory, role, loaded):
+    if (loaded is not None or role != 'standalone' or os.getpid() != 1
+            or directory != Path('/app/recovery-coordination')
+            or os.environ.get('LOCAL_NATIVE_BOOT_RECOVERY') != '1'):
+        return None
+    try:
+        source = assert_local_reboot_environment()
+    except RuntimeError:
+        return None
+    if (source.port not in (None, 5432) or source.username != 'postgres'
+            or os.environ.get('DEPLOYMENT_LEASE_TOKEN')
+            or os.environ.get('INQUIRY_LOCAL_RESTORED') == '1'):
+        return None
+    # This file is mounted by the standard development Compose service.
+    helper = Path('/app/local-docker/reboot.py')
+    spec = importlib.util.spec_from_file_location('sabalan_local_compose_reboot', helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module if sys.argv[1:] == module.START_COMMAND else None
+
+
 def observe_previous_local_reboot(directory, active):
     previous = active.get('previousSha256', '')
     require(re.fullmatch(r'[a-f0-9]{64}', previous)
@@ -492,6 +513,18 @@ def runtime_observation_sql(database, namespace, restricted_serving):
       FROM pg_catalog.pg_control_system() c CROSS JOIN pg_catalog.pg_roles r WHERE r.rolname=current_user"""
 
 
+def refuse_production_interruption(raw):
+    # Neither a changed kernel boot nor matching container settings attest
+    # to the serving release or quarantine unresolved external deliveries.
+    # Preserve ACTIVE exactly and emit a correlation key without claim data.
+    alert = dict(event='RUNTIME_INTERRUPTION_BLOCKED', severity='critical',
+                 activeSha256=hashlib.sha256(raw).hexdigest(),
+                 externalHoldsVerified=False, productionAdmission=False,
+                 action='RECONCILE_EXTERNAL_DELIVERIES_AND_VERIFY_RELEASE')
+    print(json.dumps(alert, sort_keys=True), file=sys.stderr, flush=True)
+    raise RuntimeError('RUNTIME_NATIVE_AUTHORITY_UNPROVEN')
+
+
 def run():
     require(sys.platform == 'linux' and len(sys.argv) > 1)
     coordination = Path(os.environ.get('RECOVERY_COORDINATION_DIR', '/app/recovery-coordination'))
@@ -541,16 +574,26 @@ def run():
             else:
                 admission.state()
     file = directory / 'deployment-runtime-native.json'
+    local_boot = local_compose_reboot_policy(directory, role, loaded)
+    local_lock_filesystem = local_boot.lock_filesystem_id() if local_boot is not None else None
+    boot_abandonment = None
     local_abandonment = None
     try:
         previous, previous_raw = assert_closed(directory)
     except RuntimeError:
-        # Only this exact standalone local path may examine an ACTIVE record.
-        # The ordinary control and online paths retain their existing refusal.
+        # Control and online commands always require native completion.
         require(loaded is None and role == 'standalone')
         previous, previous_raw = read_state(directory / 'deployment-runtime-native.json')
         require(previous_raw is not None and previous.get('phase') == 'ACTIVE')
-        local_abandonment = assert_local_reboot_abandonment(directory, previous, previous_raw)
+        if os.environ.get('NODE_ENV') == 'production':
+            refuse_production_interruption(previous_raw)
+        if local_boot is not None and not os.environ.get('LOCAL_NATIVE_REBOOT_HOST_PROOF_SHA256'):
+            local_boot.assert_normal(directory, read_state)
+            boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            boot_abandonment = local_boot.receipt(previous, previous_raw, boot_id, named, local_lock_filesystem,
+                                                  directory, read_state)
+        else:
+            local_abandonment = assert_local_reboot_abandonment(directory, previous, previous_raw)
     extra_boundaries = []
     worker_file = coordination / 'deployment-online-worker-native.json'
     if loaded:
@@ -616,13 +659,17 @@ def run():
         return result
 
     local_reboot_advisory = None
-    if local_abandonment is not None and local_abandonment['activeSha256'] in (LOCAL_20261117_ACTIVE_SHA, MACOS_20261118_ACTIVE_SHA):
+    if boot_abandonment is not None or (local_abandonment is not None and local_abandonment['activeSha256']
+                                        in (LOCAL_20261117_ACTIVE_SHA, MACOS_20261118_ACTIVE_SHA)):
         local_reboot_advisory = acquire_local_reboot_advisory(pg_env)
     initial = observation()
     # The protected preflight deliberately repairs an interrupted database
     # rename before the application pool opens. The current name may briefly
     # be absent; native ownership and observation remain bound to this cluster.
     require(initial['sessions'] == 0 and initial['prepared'] == 0)
+    if boot_abandonment is not None:
+        local_boot.assert_same_database(boot_abandonment, initial)
+        local_boot.assert_idle_database(pg_env)
     if local_abandonment is not None:
         require(initial['system'] == previous['clusterIdentifier']
                 and initial['sourceOid'] == previous['initialDatabase']['oid']
@@ -681,6 +728,28 @@ def run():
     if local_abandonment is not None:
         record['localAbandonmentSha256'] = hashlib.sha256(
             read_state(directory / receipt_name)[1]).hexdigest()
+    if local_boot is not None:
+        record['localBootRecovery'] = local_boot.SCOPE
+        record['localLockFilesystemId'] = local_lock_filesystem
+    if boot_abandonment is not None:
+        # Write the receipt only after the exact ACTIVE bytes are durable in
+        # history. Retrying the same boot must observe exactly the same bytes.
+        local_boot.assert_normal(directory, read_state)
+        local_boot.assert_same_database(boot_abandonment, observation(previous['namespace']))
+        local_boot.assert_idle_database(pg_env)
+        current_lock = assert_control_lock(directory)
+        require((current_lock.st_dev, current_lock.st_ino) == (named.st_dev, named.st_ino))
+        require(boot_abandonment == local_boot.receipt(previous, previous_raw, boot_id, current_lock,
+                                                       local_boot.lock_filesystem_id(), directory, read_state))
+        require(read_state(file)[1] == previous_raw and local_reboot_advisory.poll() is None)
+        receipt_raw = encode(boot_abandonment)
+        receipt = directory / ('deployment-runtime-abandoned-' + previous_sha + '-' + boot_abandonment['observedBootId'] + '.json')
+        try:
+            write_exclusive(receipt, receipt_raw)
+        except FileExistsError:
+            require(read_state(receipt)[1] == receipt_raw)
+        os.fsync(directory_fd)
+        record['localAbandonmentSha256'] = hashlib.sha256(receipt_raw).hexdigest()
     if loaded:
         record['onlineScope'] = loaded
         record['onlineLocks'] = online_locks
@@ -712,6 +781,8 @@ def run():
             require(local_reboot_advisory.poll() is None)
             local_reboot_advisory.stdin.close()
             require(local_reboot_advisory.wait(timeout=5) == 0)
+        if boot_abandonment is not None:
+            print('LOCAL_COMPOSE_BACKEND_RECOVERED_AFTER_VM_REBOOT', flush=True)
         active_stat = file.lstat()
         cancelled = False
 

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { startRuntime } from '../runtimeStartup';
+import { privateRuntimePurpose, startRuntime, startScopedRuntime } from '../runtimeStartup';
 
 test('protected application startup runs recovery and workers before listening', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sabalan-candidate-'));
@@ -38,4 +38,47 @@ test('an unfenced owner cannot initialize recovery, activate workers or listen',
     listen: () => { effects.push('listen'); },
   }), /OWNERSHIP_UNAVAILABLE/);
   assert.deepEqual(effects, []);
+});
+
+test('two private API slots may listen alongside one jobs owner without starting extra schedulers', async () => {
+  const effects: string[] = [];
+  let workerOwner: string | undefined;
+  const launch = (slot: string, purpose: 'http' | 'jobs') => startScopedRuntime(purpose, {
+    assertOwnership: () => {
+      if (purpose === 'jobs' && workerOwner && workerOwner !== slot) throw new Error('WORKER_LOCK_BUSY');
+      if (purpose === 'jobs') workerOwner = slot;
+    },
+    verifyCutover: async () => { effects.push(slot + ':verified'); },
+    startWorkers: async () => { effects.push(slot + ':workers'); },
+    listen: async () => { effects.push(slot + ':listen'); },
+  });
+  await launch('blue', 'http');
+  await launch('worker', 'jobs');
+  await launch('green', 'http');
+  await assert.rejects(launch('duplicate', 'jobs'), /WORKER_LOCK_BUSY/);
+  assert.deepEqual(effects, ['blue:verified', 'blue:listen', 'worker:verified', 'worker:workers',
+    'green:verified', 'green:listen']);
+});
+
+test('losing native authority while verifying cutover blocks both roles before activation', async () => {
+  for (const purpose of ['http', 'jobs'] as const) {
+    let owned = true;
+    await assert.rejects(startScopedRuntime(purpose, {
+      assertOwnership: () => { if (!owned) throw new Error('LOST_OWNER'); },
+      verifyCutover: async () => { owned = false; },
+      startWorkers: async () => assert.fail('workers started'),
+      listen: async () => assert.fail('listener started'),
+    }), /LOST_OWNER/);
+  }
+});
+
+test('private split startup refuses production, missing grants and mismatched worker locks', () => {
+  const grant = { format: 'sabalan-online-runtime-scope/v2', role: 'control', purpose: 'jobs', worker: {} };
+  assert.equal(privateRuntimePurpose('test', grant), 'jobs');
+  assert.equal(privateRuntimePurpose('test', { ...grant, role: 'serving', purpose: 'http', worker: null }), 'http');
+  for (const invalid of [undefined, { ...grant, worker: null }, { ...grant, purpose: 'capture' },
+    { ...grant, role: 'serving' }, { ...grant, role: 'serving', purpose: 'http' }]) {
+    assert.throws(() => privateRuntimePurpose('test', invalid), /PRIVATE_RUNTIME_SCOPE_REQUIRED/);
+  }
+  assert.throws(() => privateRuntimePurpose('production', grant), /PRIVATE_RUNTIME_SCOPE_REQUIRED/);
 });

@@ -125,6 +125,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const chequeSelect = {
       id: true, serialNumber: true, sayadId: true, bankName: true, amountRials: true, clearedRials: true,
       unpaidRials: true, receipt: { select: { id: true } }, dueAt: true, status: true, direction: true,
+      _count: { select: { events: true } },
       events: { select: { sequence: true, eventType: true, occurredAt: true, evidence: true, ledgerVoucherId: true } },
     } satisfies Prisma.AccountingCheckInstrumentSelect;
     type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
@@ -147,8 +148,11 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       }) : Promise.resolve<WorkspaceCheque[]>([]),
       resolved.profile ? listCustomerChequeReceiptCandidates(tx, resolved.profile.id, resolved.profile.legalEntityId, input.asOf) : [],
     ]);
-    const checks = treasuryChecks.flatMap(({ events, ...check }: WorkspaceCheque) => {
-      const snapshot = customerCheckAt({ amountRials: check.amountRials, events }, input.asOf);
+    const checks = treasuryChecks.flatMap(({ events, _count, ...check }: WorkspaceCheque) => {
+      // Legacy instruments may predate the event log. Never fall back to a
+      // present-day status when a later event exists beyond the report cutoff.
+      const snapshot = _count.events ? customerCheckAt({ amountRials: check.amountRials, events }, input.asOf)
+        : { status: check.status, clearedRials: amount(check.clearedRials), unpaidRials: amount(check.unpaidRials), sequence: null };
       if (!snapshot) return [];
       const settlementIds = events.flatMap(event => event.ledgerVoucherId &&
         (event.eventType === 'CLEARED' || (event.evidence as { kind?: string } | null)?.kind === 'CHECK_SETTLE')
@@ -175,7 +179,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       reconciliation,
       treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
-        unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: [{ sequence: snapshot.sequence }] })),
+        unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: snapshot.sequence === null ? [] : [{ sequence: snapshot.sequence }] })),
       openingReview, openingAttributions, openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: creditReversals.has(row.id) })),
       openItems: projection?.openItems ?? [], activityItems: projection?.activityItems ?? [], receipts: projection?.receipts ?? [], receiptHistory: projection?.receiptHistory ?? [], refunds: projection?.refunds ?? [] };
   }, { ordinaryOnly: true });

@@ -22,6 +22,16 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
       }
     };
     await availability(false);
+    const promise = { note: 'پیگیری آموزشی', previousId: null, promiseDate: '2099-01-02', reminderDate: '2099-01-01', amountRials: '280000' };
+    const followUp = () => fetch(base + '/collections', { method: 'POST', headers, body: JSON.stringify(promise) });
+    const first = await followUp();
+    assert.equal(first.status, 200, await first.text());
+    assert.equal((await followUp()).status, 409);
+    const history = (await (await fetch(base, { headers })).json() as { data: { collections: { ownerId: string; amountRials: string }[] } }).data.collections;
+    assert.equal(history.length, 1);
+    assert.equal(history[0].ownerId, f.actor.id);
+    assert.equal(history[0].amountRials, '280000');
+    assert.equal((await read()).netBalanceRials, before.netBalanceRials);
     const closed = await send(cancel);
     assert.equal(closed.status, 409);
     assert.equal((await closed.json() as { code: string }).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
@@ -129,6 +139,7 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.ok(fee.lines.some(line => line.accountId === f.bank.id && line.creditRials.eq(15000)));
     const final = await snapshot();
     assert.equal(final.receipts[0].allocatedRials, 300000000n);
+    assert.deepEqual(final.reconciliation?.issues, []);
     assert.equal(final.netBalanceRials, 200000000n);
     assert.equal(final.debitOpenRials, 200000000n);
     assert.equal(final.unallocatedCreditRials, 0n);
@@ -144,6 +155,7 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.deepEqual(await reverse(reversal), saved);
     await assert.rejects(reverse({ ...reversal, idempotencyKey: randomUUID() }), { code: 'REFUND_CHANGED' });
     const restored = await read();
+    assert.deepEqual(restored.reconciliation?.issues, []);
     assert.equal(restored.refundableRials, 500000000n);
     assert.equal(restored.refunds[0].reversalVoucherId, saved.voucherId);
     assert.ok(restored.movements.some(row => row.voucherId === beforeOffset.refunds[0].postedVoucherId));

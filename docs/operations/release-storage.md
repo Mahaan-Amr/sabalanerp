@@ -24,6 +24,8 @@ Read the private JSON reports and each host's storage cleanup audit. Compare the
 
 ## Docker reliability
 
+For the Noble host, follow the [Engine package checks and protected upgrade prerequisites](docker-engine-upgrade.md). Daemon replacement is blocked pending independent fencing and uninterrupted controller ownership.
+
 Production preflight reads only the server version and live restore flag for its Engine status check. An unavailable or malformed response stops the operation. The previous Engine 29.2.1 panic and disabled live restore each produce a warning. A different version alone provides no proof of a fix. Keep all build history, cache inspection and cache management off this host, including during incident diagnosis. Use daemon logs, filesystem measurements and the controlled image inventory.
 
 Schedule daemon work separately with the service owner. The [legacy signal safety checks](legacy-backend-work-closure.md) depend on the exact Engine version. Retire that dependency or qualify the replacement checks before changing versions. Review the incident against the vendor fix and select a pinned package with a compatible rollback path. Record current packages, daemon configuration, storage driver, mounts and serving identities. Verify independent recovery and reserve a maintenance window with the deployment lock and write fence. Validate the live restore configuration and daemon restart behavior on the chosen version before relying on it. Check the original container and image identities, mounts, worker ownership, database and ingress health before reopening. If continuity is uncertain, keep writes fenced and follow the protected recovery procedure. Preflight never changes daemon configuration, upgrades packages or restarts services.

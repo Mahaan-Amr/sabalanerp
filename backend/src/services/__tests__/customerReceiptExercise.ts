@@ -28,13 +28,17 @@ async function prepareReceiptExercise(url: string) {
     const policy: typeof import('../customerSemanticCompatibility') = require(path);
     const moduleEntry = require.cache[path]!;
     let admitted = false;
+    let training = false;
     moduleEntry.exports = { ...policy, async requireCustomerSourceSharesWithin(tx: Prisma.TransactionClient, op?: import('../customerSemanticCompatibility').CustomerSourceShareOperation) {
-      if (!admitted || op !== 'receipt-cancellation') return policy.requireCustomerSourceSharesWithin(tx, op);
+      if (!(admitted && op === 'receipt-cancellation') && !(training && (op === undefined || op === 'other'))) return policy.requireCustomerSourceSharesWithin(tx, op);
       const [row] = await tx.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
       assert.equal(row.name, name);
     } };
-    const workspace = (() => {
-      try { return require('../accountingCustomerWorkspace') as typeof import('../accountingCustomerWorkspace'); }
+    const { workspace, router } = (() => {
+      try { return {
+        workspace: require('../accountingCustomerWorkspace') as typeof import('../accountingCustomerWorkspace'),
+        router: (require('../../routes/accountingLedger') as typeof import('../../routes/accountingLedger')).default,
+      }; }
       finally { moduleEntry.exports = policy; }
     })();
     const { customerFinanceData }: typeof import('./customerFinanceFixture') = require('./customerFinanceFixture');
@@ -47,7 +51,6 @@ async function prepareReceiptExercise(url: string) {
       password: 'not-a-login', firstName: 'Test', lastName: 'Accountant', role: 'ADMIN' } });
     await prisma.workspacePermission.create({ data: { userId: f.actor.id, workspace: 'accounting', permissionLevel: 'admin' } });
     const session = await createAuthoritativeSession(prisma, f.actor.id, {});
-    const router = (require('../../routes/accountingLedger') as typeof import('../../routes/accountingLedger')).default;
     const app = express();
     app.use(express.json(), router);
     server = app.listen(0, '127.0.0.1');
@@ -63,7 +66,7 @@ async function prepareReceiptExercise(url: string) {
       bankLedgerId: f.bank.id, allocations: [], idempotencyKey: randomUUID() });
     const receipt = await receive();
     return { f, id, workspace, read, receive, receipt, send, post, headers, base, sessionId: session.session.id,
-      admitCancellation: () => { admitted = true; }, close };
+      admitCancellation: () => { admitted = true; }, admitTraining: () => { admitted = training = true; }, close };
   } catch (error) { await close(); throw error; }
 
   async function close() {

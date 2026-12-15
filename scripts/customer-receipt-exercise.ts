@@ -13,8 +13,8 @@ async function main() {
   const interactive = process.argv.includes('--interactive');
   const source = new URL('postgresql://postgres@127.0.0.1:55432/sabalanerp?schema=public&connection_limit=5&pool_timeout=10');
   source.password = process.env.LOCAL_POSTGRES_PASSWORD || 'sabalanerp-local-only';
-  await withReceiptExercise(source.href, async ({ id, f, base, headers, sessionId, read, admitCancellation }) => {
-    admitCancellation();
+  await withReceiptExercise(source.href, async ({ id, f, base, headers, sessionId, read, admitTraining }) => {
+    admitTraining();
     const browser = await chromium.launch({ channel: 'chrome', headless: !interactive });
     try {
       const context = await browser.newContext({ locale: 'fa-IR', timezoneId: 'Asia/Tehran', serviceWorkers: 'block' });
@@ -40,8 +40,11 @@ async function main() {
           const canRead = method === 'GET' && (endpoint === allowed || endpoint === allowed + '/context'
             || endpoint === allowed + '/treasury/allocation-intent' || statements.includes(endpoint)
             || /^\/vouchers\/[a-zA-Z0-9_-]+\/evidence$/.test(endpoint));
-          const canWrite = method === 'POST' && (endpoint === allowed + '/treasury' || endpoint === allowed + '/operations')
-            && ['RECEIPT', 'CANCEL_RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'REFUND', 'DEBIT', 'CREDIT'].includes(request.postDataJSON()?.kind);
+          const postPaths = [
+            '/treasury', '/treasury/status', '/treasury/allocation-intent', '/treasury/allocation-intent/status',
+            '/treasury/allocation-intent/cancel', '/treasury/allocation-intent/reconcile', '/operations', '/opening-attribution',
+          ];
+          const canWrite = method === 'POST' && postPaths.some(suffix => endpoint === allowed + suffix);
           if (!canRead && !canWrite) return route.fulfill({ status: 403, json: { success: false } });
           const response = await fetch(new URL(base).origin + endpoint + url.search, {
             method, headers, redirect: 'error', body: canWrite ? request.postData() : undefined,

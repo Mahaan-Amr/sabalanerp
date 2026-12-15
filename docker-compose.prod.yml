@@ -140,6 +140,7 @@ services:
       - backend_recovery:/app/storage/recovery
       - ${DEPLOYMENT_SECRET_DIR:-./deploy/secrets}/system-recovery-owner-public.pem:/run/deployment-secrets/system-recovery-owner-public.pem:ro
       - recovery_coordination:/app/recovery-coordination
+      - ./deploy/runtime-peer:/run/sabalan-runtime:ro
       - ${DEPLOYMENT_SECRET_DIR:-./deploy/secrets}/partner-release-trust-public.der:/run/deployment-secrets/partner-release-trust-public.der:ro
     depends_on:
       postgres:

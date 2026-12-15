@@ -1,0 +1,12 @@
+[Unit]
+Description=Verify interrupted Sabalan runtime against armed release
+After=docker.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IB /opt/sabalanerp/deploy/scripts/same-release-host.py recover
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+RuntimeMaxSec=240

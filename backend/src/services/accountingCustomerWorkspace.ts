@@ -95,9 +95,9 @@ export async function listCustomerWorkspaceAccounts(database: PrismaClient, inpu
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
 }
 
-async function receiptCancellationAvailability(tx: Prisma.TransactionClient) {
+async function operationAvailability(tx: Prisma.TransactionClient, operation: 'other' | 'receipt-cancellation') {
   try {
-    await requireCustomerSourceSharesWithin(tx, 'receipt-cancellation');
+    await requireCustomerSourceSharesWithin(tx, operation);
     return { status: 'AVAILABLE' } as const;
   } catch (error) {
     if (error instanceof AccountingCustomerTreasuryError && error.code === 'CUSTOMER_SOURCE_SHARES_CLOSED')
@@ -151,7 +151,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const openingAttributions = openingReview ? await tx.accountingCustomerOpeningAttribution.findMany({ where: { openingReviewId: openingReview.id }, orderBy: [{ lineKey: 'asc' }, { sequence: 'desc' }] }) : [];
     const opening = resolved.book ? await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: resolved.profile?.id,
       bookId: resolved.book.id, basisAt: input.openingBasisAt ?? openingReview?.basisAt ?? input.asOf }) : null;
-    return { ...projection, sourceShareWrites: closedCustomerSourceShareWrites, receiptCancellation: await receiptCancellationAvailability(tx), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
+    return { ...projection, sourceShareWrites: await operationAvailability(tx, 'other'), receiptCancellation: await operationAvailability(tx, 'receipt-cancellation'), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.standaloneCreditRials ?? 0n),
@@ -177,10 +177,9 @@ export type CustomerAccountOperation = {
 
 export async function readCustomerWorkspaceContext(database: PrismaClient, id: string) {
   const { book } = await resolveCustomerWorkspace(database, id);
-  const sourceShareWrites = closedCustomerSourceShareWrites;
-  if (!book) return { sourceShareWrites, receiptCancellation: closedCustomerSourceShareWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [] };
-  const [receiptCancellation, periods, rules, accounts, financialAccountCandidates, suppliers, supplierItems] = await Promise.all([
-    database.$transaction(tx => receiptCancellationAvailability(tx)),
+  if (!book) return { sourceShareWrites: closedCustomerSourceShareWrites, receiptCancellation: closedCustomerSourceShareWrites, periods: [], rules: [], accounts: [], financialAccounts: [], bankFinancialAccounts: [] };
+  const [[receiptCancellation, sourceShareWrites], periods, rules, accounts, financialAccountCandidates, suppliers, supplierItems] = await Promise.all([
+    database.$transaction(tx => Promise.all([operationAvailability(tx, 'receipt-cancellation'), operationAvailability(tx, 'other')])),
     database.accountingPostingPeriod.findMany({ where: { fiscalYear: { bookId: book.id }, status: 'OPEN' }, include: { fiscalYear: { select: { titlePersian: true } } }, orderBy: { startsAt: 'desc' } }),
     database.accountingCustomerPostingRule.findMany({ where: { legalEntityId: book.legalEntityId }, orderBy: { effectiveFrom: 'desc' } }),
     database.accountingLedgerAccount.findMany({ where: { bookId: book.id, level: 'MOIN', retiredAt: null }, select: { id: true, code: true, titlePersian: true, financialAccountRequirement: true, partyRequirement: true, statementRole: true, normalSide: true, effectiveFrom: true, effectiveTo: true,

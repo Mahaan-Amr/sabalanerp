@@ -37,7 +37,7 @@ export async function createWitness() {
     async handle(req: IncomingMessage, res: ServerResponse) {
       assert.equal(req.method, 'POST');
       assert.equal(req.url, '/api/cutover-contract');
-      const chunks = [];
+      const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const command = Buffer.concat(chunks).toString();
       if (command === 'create') {

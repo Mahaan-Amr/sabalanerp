@@ -1,0 +1,18 @@
+# Private API slot and worker handoff
+
+This is a test-only process protocol for an original controller. It provides no production routing, promotion or recovery authority. Keep the protected entry point unchanged. A source-level check cannot qualify two images, an actual host, provider delivery or uninterrupted cutover.
+
+The controller must independently verify both immutable images, source commits, schema compatibility and isolated storage. Provide a disposable QA dataset within the authorized environment, sandbox providers without outbound credentials, and a private working directory per version. Supply the preissued read-only v2 grants with unique runtime IDs, matching journal generations, normal recovery state and one shared admission directory, database, gate and worker inode. Set `NODE_ENV=test`, `APP_COMMIT` to the image's embedded commit, `SMS_IR_ENVIRONMENT=sandbox`, `HR_HIRING_SMS_ADAPTER=memory` and the grant's role. Use the existing native scope, coordination and bounded database URL settings. No runtime creates its own grant.
+
+The fixed child command inside each image is
+
+```text
+/usr/bin/python3 -I -B /app/scripts/online-runtime-owner.py /usr/local/bin/node /app/dist/privateRuntimeEntry.js <http|jobs> <generation> <predecessor>
+```
+
+1. Retain the original child handles and pipes. Start blue HTTP and blue jobs, then green HTTP. Use `first` for HTTP and only for jobs with no previous worker record. Check each `SABALAN_PRIVATE_RUNTIME` READY line against the original scope digest, runtime ID, purpose and image. Probe both loopback addresses from their respective network namespaces. No sockets or external realtime delivery are available.
+2. Keep both HTTP processes available. Write exactly `DRAIN <scope-sha256>` with one LF to blue jobs and close its stdin. Require DRAINED, clean original guardian exit and matching quiescent work and native records. DRAINED alone cannot establish descendant or tagged SQL completion.
+3. Use the SHA-256 of those exact terminal native bytes as the green jobs predecessor. Under the exclusive worker lock the guardian compares the global record, exit status, database OID and shared admission identity before spawning. A finite gap between job owners is intentional. There is no overlap of scheduler owners.
+4. Drain a retired HTTP process with the same protocol after private requests have moved. To return to the retained code, keep the current database, repeat the handoff with a fresh jobs grant and the newest terminal digest, and never reuse an old work namespace.
+
+Treat a failed process, missing frame, mismatched digest, timeout or unknown effect as held. Preserve custody and evidence. Never infer provider success from worker exclusivity, remove the worker record, retry an uncertain effect or start another owner to clear a failure.

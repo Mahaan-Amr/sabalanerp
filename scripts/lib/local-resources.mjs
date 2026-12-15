@@ -166,11 +166,16 @@ export function reportResources(databases) {
   console.log('Docker RAM limit: ' + gib(Number(docker('info', '--format', '{{.MemTotal}}'))));
   console.log('Older unreferenced local builds eligible: ' + cleanupPlan().length);
   if (databases) {
-    const sql = `SELECT datname, pg_size_pretty(pg_database_size(datname)) AS size,
-      (SELECT count(*) FROM pg_stat_activity WHERE datid = d.oid) AS sessions
-      FROM pg_database d
-      WHERE datname ~ '^sabalanerp_((partner_browser|concurrency)_[a-f0-9]{16}|hr_e2e_[a-f0-9]{32})$'
-      ORDER BY pg_database_size(datname) DESC`;
+    const sql = `WITH sizes AS (
+      SELECT CASE
+        WHEN d.datname = 'sabalanerp' THEN 'ERP'
+        WHEN d.datname ~ '^qa_(old_restored_local|application_restored|application_native|full_recovery)_' THEN 'recovery / QA'
+        WHEN d.datname ~ '^sabalanerp_((partner_browser|concurrency)_[a-f0-9]{16}|hr_e2e_[a-f0-9]{32})$' THEN 'test harness'
+        ELSE 'other (includes system databases)' END AS category,
+        pg_database_size(d.oid) AS bytes, s.numbackends AS sessions
+      FROM pg_database d JOIN pg_stat_database s ON s.datid = d.oid
+    ) SELECT category, count(*) AS databases, pg_size_pretty(sum(bytes)) AS size,
+      sum(sessions) AS sessions FROM sizes GROUP BY category ORDER BY sum(bytes) DESC`;
     console.log(docker(...localCompose, 'exec', '-T', 'postgres', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-c', sql));
   }
 }

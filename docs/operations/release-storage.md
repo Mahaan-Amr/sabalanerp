@@ -22,6 +22,24 @@ The controller runs [storage preflight](../../deploy/scripts/storage-preflight.s
 
 Read the private JSON reports and each host's storage cleanup audit. Compare the before and after filesystem measurements, peak allocations and reserves. The signed change in free space on the cleanup filesystem can be negative during concurrent writes. Protected image sizes are logical bytes. Shared layers make them unsuitable for predicting reclaimed space. Qualified release holds identify additional retention reasons. On insufficient capacity, keep all holds intact and resolve the measured deficit before rerunning preflight. The post-release forecast is read-only and warns about the next update separately.
 
+## Daily capacity warning
+
+The optional production timer forecasts the next ERP release once a day, with up to an hour of jitter. It takes the existing exclusive deployment lock without waiting and requests only `forecast` from the independent backup host. It cannot admit a release. The protected controller still rechecks eligibility, performs approved cleanup and measures both hosts again.
+
+Install under operator change control after verifying the reviewed commit and bundle checksums. Use its full 40-character lowercase Git ID as `pin`. Stage a fresh root-owned directory at `/opt/sabalanerp-storage-$pin`, preserving the relative paths of `deploy/scripts/*.mjs` (including both backup retention host and SSH owner), `deploy/scripts/storage-preflight.sh`, `scripts/*.mjs` and `backend/scripts/*.mjs`. Use mode 0700 directories and single-link 0600 files. Keep the existing checkout at `/opt/sabalanerp` unchanged. The production environment, compose file and existing deployment lock must remain root-owned without group or other write access. Verify the restricted backup preflight tools already support forecast and use the matching reviewed backup host pack. Never grant the timer new SSH privileges.
+
+From the verified bundle as root, install the launcher and units under root-owned directories with no group or other write access. Stop and disable any previous timer instance before enabling another pin. Let an active probe finish.
+
+```sh
+install -o root -g root -m 0700 deploy/scripts/storage-watch.sh /usr/local/lib/sabalanerp-storage-watch.sh
+install -o root -g root -m 0644 deploy/systemd/sabalanerp-storage-watch@.service deploy/systemd/sabalanerp-storage-watch@.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now "sabalanerp-storage-watch@$pin.timer"
+journalctl -u "sabalanerp-storage-watch@$pin.service"
+```
+
+Monitor the service for failure and stale results. A successful forecast emits `STORAGE_FORECAST_OK`. Exit 2 with `STORAGE_NEXT_RELEASE_CAPACITY` means at least one filesystem is short. The journal summarizes required, available and missing bytes, local cleanup candidates and qualified retention holds. Candidate counts grant no deletion authority or capacity credit. Inspect private preflight evidence before remediation. A failed or invalid probe means capacity is unknown. `STORAGE_WATCH_BUSY` skips the run when the controller owns the lock. Retry after the operation if a fresh reading is needed. The timer supplies a systemd failure signal and journal record only. Route these through the host's alerting service.
+
 ## Docker reliability
 
 For the Noble host, follow the [Engine package checks and protected upgrade prerequisites](docker-engine-upgrade.md). Daemon replacement is blocked pending independent fencing and uninterrupted controller ownership.

@@ -7,7 +7,7 @@ import { withReceiptExercise } from './customerReceiptExercise';
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
 test('local receipt rehearsal preserves debts, rejects stale shares and posts one linked offset', { skip: !url, timeout: 300000 }, async () => {
-  await withReceiptExercise(url!, async ({ f, id, workspace, read, receive, receipt, send, post, headers, base, admitCancellation }) => {
+  await withReceiptExercise(url!, async ({ f, id, workspace, read, receive, receipt, send, post, headers, base, admitCancellation, admitTraining }) => {
     const before = await read();
     assert.equal(before.netBalanceRials, -499720000n);
     const cancel = { ...f.common, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 500000000n,
@@ -99,6 +99,32 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
       post({ ...cancel, receiptId: fourth.id, idempotencyKey: randomUUID() })));
     assert.equal(concurrent.filter(row => row.status === 'fulfilled').length, 1);
     assert.equal(await f.db.accountingCustomerReceiptAdjustment.count({ where: { receiptId: fourth.id } }), 1);
+    assert.equal((await read()).unallocatedCreditRials, 499999999n);
+
+    admitTraining();
+    assert.equal((await read()).sourceShareWrites.status, 'AVAILABLE');
+    const customer = await f.customer();
+    const snapshot = () => workspace.readCustomerWorkspace(f.db, { id: customer, asOf: new Date(), userId: f.actor.id });
+    await workspace.recordCustomerAccountOperation(f.db, customer, { ...f.common, kind: 'DEBIT', amountRials: 500000000n, idempotencyKey: randomUUID() });
+    const issue = (input: Parameters<typeof post>[0]) => workspace.recordCustomerWorkspaceTreasury(f.db, customer, input);
+    await issue({ ...f.common, kind: 'RECEIPT', amountRials: 500000000n, idempotencyKey: randomUUID(), allocations: [], parts: [
+      { key: 'check', kind: 'CHECK', amountRials: 500000000n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
+        check: { serialNumber: 'training-500', bankName: 'بانک آزمون', dueAt: f.common.occurredAt } },
+    ] });
+    const initial = await snapshot();
+    const check = { ...f.common, receiptId: initial.receipts[0].id, financialAccountId: f.financial.id, amountRials: 0n, allocations: [] };
+    const openItemId = initial.openItems[0].id;
+    const applied = await issue({ ...check, kind: 'ALLOCATION', idempotencyKey: randomUUID(), allocations: [{ openItemId, amountRials: 500000000n }] });
+    await issue({ ...check, kind: 'CHECK_DEPOSIT', expectedSequence: 1, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID() });
+    const settle = { ...check, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
+      bankLedgerId: f.bank.id, idempotencyKey: randomUUID(), reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000000n }] }] };
+    const settled = await issue(settle);
+    assert.deepEqual(await issue(settle), settled);
+    const final = await snapshot();
+    assert.equal(final.receipts[0].allocatedRials, 300000000n);
+    assert.equal(final.netBalanceRials, 200000000n);
+    assert.equal(final.debitOpenRials, 200000000n);
+    assert.equal(final.unallocatedCreditRials, 0n);
     assert.equal((await read()).unallocatedCreditRials, 499999999n);
   });
 });

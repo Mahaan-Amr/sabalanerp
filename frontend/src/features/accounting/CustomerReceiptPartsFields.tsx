@@ -4,6 +4,7 @@ import { ErpButton, ErpCard, ErpField, ErpInput, ErpPersianDateField, ErpSearcha
 import { newReceiptPart, type ReceiptPartDraft } from './customerFinanceDraft';
 type CustomerFinancialAccount = { id: string; titlePersian: string; currency: string; kind: string; activeFrom: string; activeTo: string | null };
 export type CustomerFinanceContext = {
+  receiptCancellation?: import('./customerAccountModel').OperationAvailability;
   sourceShareWrites: { status: 'CLOSED'; message: string } | { status: 'AVAILABLE' };
   periods: Array<{ id: string; titlePersian: string; startsAt: string; endsAt: string; fiscalYear: { titlePersian: string } }>;
   rules: Array<{ id: string; code: string; version: number; effectiveFrom: string; effectiveTo: string | null; bankClearingAccountId: string; receivableAccountId: string; customerAdvanceAccountId: string }>;

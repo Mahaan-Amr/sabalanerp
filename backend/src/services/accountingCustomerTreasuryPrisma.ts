@@ -1272,12 +1272,12 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
         ledgerVoucherId: row.ledgerVoucherId, reason: row.reason, reference: row.reference })),
       allocations: receipt.allocations.map(allocation => ({ id: allocation.id, occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt), ledgerVoucherId: allocation.ledgerVoucherId,
         reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null,
-        reversalVoucherId: allocation.reversedBy?.ledgerVoucherId ?? null, lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })),
+        reversalVoucherId: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? allocation.reversedBy.ledgerVoucherId : null, lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })),
     })),
     creditAllocations: items.flatMap(item => item.sourceSettlements.map(allocation => ({ id: allocation.id, creditItemId: item.id,
       occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt), ledgerVoucherId: allocation.ledgerVoucherId,
       reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null,
-      reversalVoucherId: allocation.reversedBy?.ledgerVoucherId ?? null,
+      reversalVoucherId: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? allocation.reversedBy.ledgerVoucherId : null,
       lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) }))),
     receipts: receipts.map((receipt) => {
       const allocatedRials = receipt.allocations.filter(activeAt).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
@@ -1299,7 +1299,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       source: { type: receipt.sourceType, id: receipt.sourceId, version: receipt.sourceVersion, hash: receipt.sourceHash },
       allocatedRials,
       allocations: receipt.allocations.map((allocation) => ({ id: allocation.id, createdAt: allocation.createdAt, occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt),
-        reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null, reversalVoucherId: allocation.reversedBy?.ledgerVoucherId ?? null, ledgerVoucherId: allocation.ledgerVoucherId,
+        reversedAt: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? accountingDate(allocation.reversedBy.ledgerVoucherId, allocation.reversedBy.createdAt) : null, reversalVoucherId: allocation.reversedBy && allocation.reversedBy.createdAt <= input.asOf ? allocation.reversedBy.ledgerVoucherId : null, ledgerVoucherId: allocation.ledgerVoucherId,
         lines: allocation.lines.map((line) => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })) };
     }),
   };

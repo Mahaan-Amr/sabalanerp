@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as XLSX from 'xlsx';
+import { randomUUID } from 'node:crypto';
+import { withReceiptExercise } from './customerReceiptExercise';
+
+const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
+
+test('local receipt rehearsal preserves debts, rejects stale shares and posts one linked offset', { skip: !url, timeout: 300000 }, async () => {
+  await withReceiptExercise(url!, async ({ f, id, workspace, read, receive, receipt, send, post, headers, base, admitCancellation }) => {
+    const before = await read();
+    assert.equal(before.netBalanceRials, -499720000n);
+    const cancel = { ...f.common, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 500000000n,
+      receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
+    const availability = async (admitted: boolean) => {
+      for (const suffix of ['', '/context']) {
+        const response = await fetch(base + suffix, { headers });
+        assert.equal(response.status, 200);
+        const { data } = await response.json() as { data: { receiptCancellation: { status: string }; sourceShareWrites: { status: string } } };
+        assert.equal(data.receiptCancellation.status, admitted ? 'AVAILABLE' : 'CLOSED');
+        assert.equal(data.sourceShareWrites.status, 'CLOSED');
+      }
+    };
+    await availability(false);
+    const closed = await send(cancel);
+    assert.equal(closed.status, 409);
+    assert.equal((await closed.json() as { code: string }).code, 'CUSTOMER_SOURCE_SHARES_CLOSED');
+    admitCancellation();
+    await availability(true);
+    assert.equal((await send({ ...cancel, kind: 'CORRECT_RECEIPT' })).status, 409);
+    assert.equal((await send({ ...cancel, confirmed: false })).status, 400);
+    const accepted = await send(cancel);
+    const result = await accepted.json() as { data: { id: string } };
+    assert.equal(accepted.status, 200, JSON.stringify(result));
+    assert.equal((await (await send(cancel)).json() as typeof result).data.id, result.data.id);
+    const refreshed = await fetch(base, { headers });
+    assert.equal(refreshed.status, 200);
+    assert.equal((await refreshed.json() as { data: { netBalanceRials: string } }).data.netBalanceRials, '280000');
+    const after = await read();
+    const origin = new URL(base).origin;
+    const listed = await fetch(origin + '/customer-accounts', { headers });
+    assert.equal(listed.status, 200);
+    const list = await listed.json() as { data: { items: Array<{ id: string; netBalanceRials: string }> } };
+    assert.equal(list.data.items.find(row => row.id === after.profile!.id)?.netBalanceRials, '280000');
+    const profile = origin + '/customer-profiles/' + after.profile!.id;
+    const projected = await fetch(profile + '/projection', { headers });
+    assert.equal(projected.status, 200);
+    assert.equal((await projected.json() as { data: { unallocatedCreditRials: string } }).data.unallocatedCreditRials, '0');
+    const excel = await fetch(profile + '/export.xlsx', { headers });
+    assert.equal(excel.status, 200);
+    const book = XLSX.read(Buffer.from(await excel.arrayBuffer()), { type: 'buffer' });
+    const statement = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[0]]);
+    assert.equal(statement.find(row => row['شرح'] === 'لغو دریافت')?.['بدهکار'], '500000000');
+    assert.equal(statement[statement.length - 1]['مانده'], '280000');
+    const pdf = await fetch(profile + '/export.pdf', { headers });
+    assert.equal(pdf.status, 200);
+    assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+    assert.equal(after.netBalanceRials, 280000n);
+    assert.equal(after.refundableRials, 0n);
+    assert.equal(after.unallocatedCreditRials, 0n);
+    assert.equal(after.receipts[0].effectiveAmountRials, 0n);
+    assert.equal(after.receipts[0].adjustments.length, 1);
+    const offset = after.receipts[0].adjustments[0].ledgerVoucherId;
+    assert.notEqual(offset, before.receipts[0].postedVoucherId);
+    for (const voucher of [offset, before.receipts[0].postedVoucherId]) {
+      const evidence = await fetch(origin + '/vouchers/' + voucher + '/evidence', { headers });
+      assert.equal(evidence.status, 200);
+    }
+    assert.ok(after.movements.some(row => row.voucherId === offset && row.debit === '500000000'));
+    const lines = await f.db.accountingLedgerVoucher.findUniqueOrThrow({ where: { id: offset }, include: { lines: true } });
+    assert.equal(lines.status, 'POSTED');
+    assert.ok(lines.lines.some(row => row.accountId === f.bank.id && row.financialAccountId === f.financial.id && row.creditRials.eq(500000000)));
+    assert.ok(lines.lines.some(row => row.accountId === f.advance.id && row.debitRials.eq(500000000)));
+    const second = await receive();
+    const debt = after.openItems[0];
+    const shares = [{ openItemId: debt.id, amountRials: 200000n }];
+    const allocation = await post({ ...f.common, kind: 'ALLOCATION', receiptId: second.id, amountRials: 0n, allocations: shares, idempotencyKey: randomUUID() });
+    const stale = { ...cancel, receiptId: second.id, idempotencyKey: randomUUID() };
+    await assert.rejects(post(stale), { code: 'RECEIPT_CHANGED' });
+    assert.equal((await read()).debitOpenRials, 80000n);
+    await post({ ...stale, reversals: [{ allocationId: allocation.id, lines: shares }] });
+    assert.equal((await read()).netBalanceRials, 280000n);
+    const third = await receive();
+    await workspace.recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'REFUND', amountRials: 1n,
+      receiptId: third.id, financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID() });
+    await assert.rejects(post({ ...cancel, receiptId: third.id, idempotencyKey: randomUUID() }), { code: 'CORRECTION_REFUND_CONFLICT' });
+    assert.equal((await read()).unallocatedCreditRials, 499999999n);
+    const fourth = await receive();
+    const concurrent = await Promise.allSettled([1, 2].map(() =>
+      post({ ...cancel, receiptId: fourth.id, idempotencyKey: randomUUID() })));
+    assert.equal(concurrent.filter(row => row.status === 'fulfilled').length, 1);
+    assert.equal(await f.db.accountingCustomerReceiptAdjustment.count({ where: { receiptId: fourth.id } }), 1);
+    assert.equal((await read()).unallocatedCreditRials, 499999999n);
+  });
+});

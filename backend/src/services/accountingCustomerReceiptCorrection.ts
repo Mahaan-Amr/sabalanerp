@@ -1,3 +1,4 @@
+import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { requireCustomerSourceSharesWithin } from './customerSemanticCompatibility';
@@ -45,7 +46,7 @@ export async function reverseReceiptConsumptionWithin(tx: Prisma.TransactionClie
 }
 
 export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient, input: CustomerReceiptCorrection) {
-  await requireCustomerSourceSharesWithin(tx);
+  await requireCustomerSourceSharesWithin(tx, input.kind === 'CANCEL_RECEIPT' ? 'receipt-cancellation' : 'other');
   if (input.idempotencyKey.length < 8) fail('ACCOUNTING_EVIDENCE_REQUIRED', 'کلید مستقل فرمان اصلاح لازم است.');
   const commandHash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCustomerReceiptAdjustment.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
@@ -54,6 +55,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
     return prior;
   }
   await lockCustomerReceiptWithin(tx, input.receiptId);
+  await requireAllocationReservationWithin(tx, input.profileId);
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {
     profile: true, checkInstrument: true, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } },
     allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
@@ -80,12 +82,27 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   if (next < BigInt(refunded._sum.amountRials?.toString() ?? '0')) fail('CORRECTION_REFUND_CONFLICT', 'مبلغ صحیح از استرداد انجام‌شده کمتر است؛ ابتدا پرداخت و مستندات استرداد را تعیین تکلیف کنید.');
   const reversals = input.kind === 'CANCEL_RECEIPT' ? receipt!.allocations.map(allocation => ({ allocationId: allocation.id,
     lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: BigInt(line.amountRials.toString()) })) })) : input.reversals;
+  if (input.kind === 'CANCEL_RECEIPT') {
+    // The operator confirmed this exact set of debts. A payment may have
+    // been reallocated without changing the effective receipt amount.
+    if (input.amountRials !== 0n || current <= 0n || input.reversals.length !== reversals.length
+      || reversals.some(active => {
+        const reviewed = input.reversals.find(row => row.allocationId === active.allocationId);
+        return !reviewed || reviewed.lines.length !== active.lines.length || active.lines.some(line =>
+          !reviewed.lines.some(item => item.openItemId === line.openItemId && item.amountRials === line.amountRials));
+      })) fail('RECEIPT_CHANGED', 'تخصیص‌های دریافت تغییر کرده‌اند؛ آثار لغو را دوباره بررسی کنید.');
+    if (!receipt!.sourceParentId && !originalVoucher!.lines.some(line =>
+      line.accountId === input.customerAdvanceLedgerId && line.partyId === receipt!.profile!.accountingPartyId
+      && BigInt(line.creditRials.toString()) > 0n)) {
+      fail('RECEIPT_ADVANCE_CHANGED', 'حساب پیش‌دریافت با سند اولیه یکسان نیست؛ قاعده ثبت را بررسی کنید.');
+    }
+  }
   await reverseReceiptConsumptionWithin(tx, { ...input, reversals });
   const used = await tx.accountingSettlementAllocationLine.findMany({ where: { allocation: { treasuryTransactionId: input.receiptId, reversesId: null, reversedById: null } } });
   if (used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + BigInt(refunded._sum.amountRials?.toString() ?? '0') > next) fail('CORRECTION_ALLOCATION_REQUIRED', 'پیش از اصلاح، تخصیص مازاد را برای برگشت انتخاب کنید.');
   const delta = next - current;
   const value = delta < 0n ? -delta : delta;
-  const sourcePayload = { ...input, actor: undefined, reversals };
+  const sourcePayload = { ...input, actor: undefined, reversals, originalVoucherId: receipt!.postedVoucherId };
   const source = { type: 'CUSTOMER_RECEIPT_CORRECTION', id: input.idempotencyKey, version: 1, payload: sourcePayload, hash: hashAccountingEvidence(sourcePayload) };
   const line = (accountId: string, debit: boolean, partyId?: string, financialAccountId?: string) => ({ accountId, partyId, financialAccountId,
     debitRials: debit ? value : 0n, creditRials: debit ? 0n : value, description: input.reason, dimensions: [],

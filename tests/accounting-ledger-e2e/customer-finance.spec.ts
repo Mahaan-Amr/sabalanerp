@@ -26,9 +26,10 @@ const context = {
 };
 const debt = { id: 'debt', kind: 'RECEIVABLE', sourceKind: 'DEBIT', invoiceNumber: 'بدهی آزمون', contractId: null, originalRials: '150', remainingRials: '150', dueAt: '2026-10-01', postedAt: '2026-10-01', ledgerVoucherId: 'v-debt', agingDays: 0 };
 const fixture = {
+  sourceShareWrites: context.sourceShareWrites, receiptCancellation: context.sourceShareWrites,
   displayName: 'مشتری مالی آزمون', customerId: 'customer', bookId: 'book', profile: { id: 'profile' },
   customer: { trustCategory: 'NORMAL', cardDeletedAt: null }, credit: null, receivableRials: '150', debitOpenRials: '150', standaloneCreditRials: '0', unallocatedCreditRials: '300', netBalanceRials: '-150', refundableRials: '100',
-  capabilities: { canExport: true, canManageTreasury: true, canManageAccount: true, canRefund: true },
+  capabilities: { canViewEvidence: true, canExport: true, canManageTreasury: true, canManageAccount: true, canRefund: true },
   openingSnapshotHash: 'reviewed-snapshot', openingSources: [{ id: 'item:debt', kind: 'RECEIVABLE', description: 'بدهی موجود', amountRials: '30', contractId: null, voucherId: 'v-debt' }],
   openingReview: null, openingAttributions: [], contracts: [], financialRecords: [], receivables: [], payments: [], activityItems: [debt], openItems: [debt], creditAllocations: [],
   treasuryChecks: [{ id: 'check', serialNumber: '123', bankName: 'بانک آزمون', amountRials: '200', clearedRials: '0', unpaidRials: '0', dueAt: '2026-10-14', status: 'RECEIVED', direction: 'RECEIVABLE', events: [{ sequence: 1 }] }],
@@ -40,9 +41,16 @@ const fixture = {
 async function installFixture(page: Page, overrides: Record<string, unknown> = {}) {
   const commands: Record<string, unknown>[] = [];
   await page.route('**/api/accounting/ledger/customer-accounts/**', route => {
-    if (route.request().method() === 'POST') { commands.push(route.request().postDataJSON()); return route.fulfill({ json: { success: true, data: { id: 'saved' } } }); }
     const pathname = new URL(route.request().url()).pathname;
-    const data = pathname.endsWith('/context') ? context
+    if (route.request().method() === 'POST') {
+      const command = route.request().postDataJSON();
+      if (pathname.endsWith('/treasury/allocation-intent')) {
+        return route.fulfill({ json: { success: true, data: { status: 'PENDING', idempotencyKey: command.idempotencyKey } } });
+      }
+      commands.push(command);
+      return route.fulfill({ json: { success: true, data: { id: 'saved' } } });
+    }
+    const data = pathname.endsWith('/context') ? { ...context, receiptCancellation: overrides.receiptCancellation ?? fixture.receiptCancellation }
       : pathname.endsWith('/allocation-intent') ? { status: 'UNKNOWN' }
         : { ...fixture, ...overrides };
     return route.fulfill({ json: { success: true, data } });
@@ -130,6 +138,40 @@ test('bank receipt posts one simple command and preserves confirmation during th
   await expect(page.getByText('بازخوانی مانده‌ها پس از ثبت انجام نشد.', { exact: true })).toBeVisible();
 });
 
+test('edit access alone cannot open manager-only voucher evidence', async ({ page }) => {
+  await login(page);
+  await installFixture(page, { capabilities: { ...fixture.capabilities, canViewEvidence: false } });
+  await page.getByText('دریافت‌ها و چک‌ها', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'سند دریافت', exact: true })).toBeDisabled();
+  await expect(page.getByText(/مشاهدهٔ سند و مستندات به دسترسی مدیریت حسابداری نیاز دارد/)).toBeVisible();
+});
+
+test('reviewing an allocated receipt sends the exact debt shares and never initiates a refund', async ({ page }) => {
+  await login(page);
+  const lines = [{ openItemId: debt.id, amountRials: '40' }];
+  const commands = await installFixture(page, {
+    receiptCancellation: { status: 'AVAILABLE' }, netBalanceRials: '50', unallocatedCreditRials: '60',
+    receipts: [{ ...fixture.receipts[0], allocatedRials: '40', remainingRials: '60',
+      allocations: [{ id: 'a', createdAt: '2026-10-01', ledgerVoucherId: 'v-a', reversedAt: null, lines }] }],
+  });
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
+  await page.getByRole('button', { name: 'لغو دریافت', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'لغو دریافت' });
+  await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();
+  await page.getByRole('option', { name: /۱۰۰ ریال/ }).click();
+  await expect(dialog.getByText(/بازگشت بدهی.*بدهی آزمون.*۴۰ ریال/)).toBeVisible();
+  await expect(dialog.getByText(/بدهکار.*۱۵۰ ریال/)).toBeVisible();
+  await commonEvidence(page);
+  const submit = dialog.getByRole('button', { name: 'ثبت قطعی', exact: true });
+  await expect(submit).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: /اطلاعات و اثر مالی/ }).check();
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({ kind: 'CANCEL_RECEIPT', amountRials: '0', receiptId: 'cash',
+    expectedAmountRials: '100', reversals: [{ allocationId: 'a', lines }] });
+});
+
 test('source-share operations report closure before collecting any evidence', async ({ page }) => {
   await login(page);
   const commands = await installFixture(page, { openingReview: { evidence: { review: { lines: [] } } } });
@@ -138,9 +180,10 @@ test('source-share operations report closure before collecting any evidence', as
     'خرج‌کردن چک مشتری', 'بازگشت چک از گیرنده', 'تطبیق انتساب افتتاحیه',
   ]) {
     await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
-    await page.getByRole('button', { name: operation, exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: operation });
-    await expect(dialog.getByText(closedMessage, { exact: true })).toBeVisible();
+    const dialog = page.getByRole('dialog', { name: 'عملیات حساب' });
+    const button = dialog.getByRole('button', { name: operation, exact: true });
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAttribute('title', 'این عملیات در نسخه جاری فعال نشده است.');
     await expect(dialog.getByRole('textbox')).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: 'ثبت قطعی', exact: true })).toHaveCount(0);
     await page.keyboard.press('Escape');

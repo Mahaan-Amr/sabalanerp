@@ -17,10 +17,11 @@ export default function CustomerReceiptTrace({ account, onAllocate, onItem, onEv
   return <ErpCard className="p-4 sm:p-5"><div className={styles.trace}>
     <div className="min-w-0 space-y-4"><ErpField label="دریافت"><ErpSearchableSelect value={receipt.id} onChange={event => setSelected(event.target.value)}>{account.receipts.map(row => <option key={row.id} value={row.id}>
       {accountStatusLabels[row.componentKind || 'BANK'] || 'دریافت'} · {accountMoney(row.effectiveAmountRials ?? row.amountRials)} · {dateFa(row.occurredAt)}</option>)}</ErpSearchableSelect></ErpField>
+      {receipt.adjustments?.some(row => row.kind === 'CANCEL_RECEIPT') && <ErpBadge tone="neutral">لغوشده</ErpBadge>}
       <strong className="block">{accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials)}</strong>
       <p className="text-sm sds-text-secondary">آزاد: {accountMoney(receiptRemainingRials(receipt))}</p>
       <ErpButton label="سند دریافت" tone="neutral" disabled={evidenceLoading} onClick={() => onEvidence(receipt.postedVoucherId)} />
-      {account.capabilities.canManageTreasury && <ErpButton label="تخصیص اعتبار" onClick={() => onAllocate(receipt.id)} />}
+      {account.capabilities.canManageTreasury && BigInt(receiptRemainingRials(receipt)) > BigInt(0) && <ErpButton label="تخصیص اعتبار" onClick={() => onAllocate(receipt.id)} />}
     </div>
     <div className="min-w-0 space-y-3"><div className="flex flex-wrap items-center gap-2"><strong>ارتباط با بدهی‌ها</strong><ErpBadge tone={shares.length ? 'success' : 'neutral'}>{shares.length.toLocaleString('fa-IR')} سهم فعال</ErpBadge></div>
       {!shares.length && <ErpEmptyState title="تخصیص فعالی ندارد" />}

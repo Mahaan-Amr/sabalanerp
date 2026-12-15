@@ -533,6 +533,14 @@ The dedicated ledger account approved by Accounting to balance staged transfer e
 The drillable posted invoices, advances, receipts, checks, returns, reversals, corrections, and settlements attributed to one Customer Accounting Profile. Draft operational records remain visible in their own workflow but do not enter this activity as posted truth.
 _Avoid_: every CRM interaction, an unposted payment plan, a mutable summary, or activity without a source document and journal line
 
+**Customer Receipt Cancellation**:
+An evidenced offset of the entire effective Customer receipt. It removes its remaining credit, reopens the exact debts that its active settlements paid and preserves the original and offsetting vouchers. Any previous cash refund must be resolved first.
+_Avoid_: deleting the original receipt, paying cash back, reversing only a settlement, or clearing unrelated debt
+
+**Accounting Training Session**:
+An isolated exercise using synthetic parties, money and documents with its own numbering and reset boundary. It cannot change operational accounts or send real notifications.
+_Avoid_: posting practice transactions to a live Customer Accounting Profile
+
 **Accounting Base Currency**:
 The single currency in which the Primary Accounting Book balances and statutory reports are maintained; for the current Sabalan book this is Iranian rial. An entered or displayed toman amount retains its original-unit and conversion evidence but never creates a parallel toman balance.
 _Avoid_: mixing rial and toman without explicit evidence, maintaining independent legal balances in both units, discarding the entered unit, or silently changing historical conversions

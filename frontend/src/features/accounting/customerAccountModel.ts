@@ -2,7 +2,10 @@ export type CustomerAccountRow = {
   id: string; customerId: string; displayName: string; trustCategory: string; historical: boolean;
   receivableRials: string; unallocatedCreditRials: string; netBalanceRials: string; openItemCount: number; hasActivity: boolean;
 };
+export type OperationAvailability = { status: 'CLOSED'; message: string } | { status: 'AVAILABLE' };
 export type CustomerAccount = {
+  sourceShareWrites?: OperationAvailability;
+  receiptCancellation?: OperationAvailability;
   movements: Array<{ id: string; label: string; at: string; debit: string; credit: string; balance: string; voucherId: string | null; contractId: string | null }>;
   customerId: string; displayName: string; bookId: string | null; profile: { id: string } | null;
   customer: { trustCategory: string; cardDeletedAt: string | null; workNumber: string | null; homeNumber: string | null } | null;
@@ -15,7 +18,7 @@ export type CustomerAccount = {
   openingSources?: Array<{ id: string; kind: 'RECEIVABLE' | 'CREDIT'; description: string | null; amountRials: string; contractId: string | null; voucherId: string | null }>;
   creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
-  capabilities: { canExport: boolean; canManageTreasury: boolean; canManageAccount: boolean; canRefund: boolean };
+  capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canManageAccount: boolean; canRefund: boolean };
   contracts: Array<{ id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
     status: string; isInactive: boolean; createdAt: string; commercialFlowVersion: number; customerCreditAmountRials: string; customerCreditPromisedDate: string | null }>;
   financialRecords: Array<{ id: string; contractId: string | null; kind: string; status: string; amount: string; currency: string; systemInvoiceNumber: string | null;

@@ -11,10 +11,8 @@ import { bankReceiptOptions, bankReceiptPayload, newOpeningLine, newReceiptPart,
 import CustomerReceiptPartsFields, { type CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerOpeningFields from './CustomerOpeningFields';
 
-const sourceShareOperations: readonly AccountOperationKind[] = [
-  'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE',
-  'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN', 'ATTRIBUTION',
-];
+import { cancellationBlocker, cancellationPreview, operationBlocker } from './customerReceiptCancellation';
+import { accountBalanceLabel } from './customerAccountModel';
 
 export default function CustomerAccountOperationFlow({ accountId, account, kind, allocationId, onClose, onSaved }: {
   accountId: string; account: CustomerAccount; kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; onClose: () => void; onSaved: () => Promise<void>;
@@ -51,7 +49,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [refundShares, setRefundShares] = useState<Record<string, Record<string, string>>>({});
   const request = useRef<{ fingerprint: string; key: string }>();
   const inFlight = useRef(false);
-  const sourceSharesUnavailable = sourceShareOperations.includes(kind) && context?.sourceShareWrites?.status !== 'AVAILABLE';
+  const sourceSharesUnavailable = operationBlocker(kind, context ?? {});
   useUnarchivedDraftGuard('customer-account-operation', !sourceSharesUnavailable);
   const isResolution = kind === 'RESOLVE_RECEIPT';
   const isEndorsement = kind === 'CHECK_ENDORSE' || kind === 'CHECK_RECIPIENT_RETURN';
@@ -65,9 +63,18 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     && bankOptions.ledgerAccounts.some(row => row.id === bankId);
   const hasAmount = !['REVERSE_ALLOCATION', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'ATTRIBUTION', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
   const isBalance = kind === 'OPENING' || kind === 'SET_BALANCE';
-  const receiptSources = account.receipts.filter(row => kind === 'REFUND' ? BigInt(row.refundableRials ?? (receiptIsCheck(row) ? '0' : receiptRemainingRials(row))) > BigInt(0) : isResolution ? !row.checkInstrumentId && !row.sourceParentId && BigInt(row.effectiveAmountRials ?? row.amountRials) > BigInt(0) : isCheckBank || isEndorsement ? receiptIsCheck(row) : isCorrection ? BigInt(row.effectiveAmountRials ?? row.amountRials) > BigInt(0) : BigInt(receiptRemainingRials(row)) > BigInt(0));
+  const receiptSources = account.receipts.filter(row => {
+    if (kind === 'CANCEL_RECEIPT') return !cancellationBlocker(row, account.treasuryChecks);
+    if (kind === 'REFUND') return BigInt(row.refundableRials ?? (receiptIsCheck(row) ? '0' : receiptRemainingRials(row))) > BigInt(0);
+    if (isCheckBank || isEndorsement) return receiptIsCheck(row);
+    const effective = BigInt(row.effectiveAmountRials ?? row.amountRials);
+    if (isResolution) return !row.checkInstrumentId && !row.sourceParentId && effective > BigInt(0);
+    if (isCorrection) return effective > BigInt(0);
+    return BigInt(receiptRemainingRials(row)) > BigInt(0);
+  });
   const creditSources = account.openItems.filter(row => row.kind === 'CREDIT');
-  const receipt = account.receipts.find(row => source === `receipt:${row.id}`);
+  const receipt = receiptSources.find(row => source === `receipt:${row.id}`);
+  const preview = kind === 'CANCEL_RECEIPT' && receipt ? cancellationPreview(receipt, account.netBalanceRials) : undefined;
   const check = account.treasuryChecks.find(row => row.id === (receipt?.checkInstrumentId ?? receipt?.source?.id));
   const selectedRule = context?.rules.find(row => row.id === ruleId);
   useEffect(() => {
@@ -98,10 +105,10 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     }).catch(reason => { if (current) setError(accountingFailureMessage(reason, 'تطبیق افتتاحیه بارگیری نشد.')); });
     return () => { current = false; };
   }, [accountId, kind, date, retry]);
-  useEffect(() => { setConfirmed(false); }, [value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, parts, openingLines, shares, reversals, unpaid, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
+  useEffect(() => { setConfirmed(false); }, [account, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, parts, openingLines, shares, reversals, unpaid, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || sourceSharesUnavailable) return;
+    if (inFlight.current || sourceSharesUnavailable || (kind === 'CANCEL_RECEIPT' && !preview)) return;
     setError(undefined);
     let payload;
     try {
@@ -118,7 +125,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       resolvedShares: isResolution ? parts.map(part => ({ partKey: part.key, allocations: Object.entries(shares[part.key] || {}).filter(([, amount]) => amount.trim()).map(([openItemId, amount]) => ({ openItemId, amountRials: rialsInput(amount) })),
         refunds: Object.entries(refundShares[part.key] || {}).filter(([, amount]) => amount.trim()).map(([refundId, amount]) => ({ refundId, amountRials: rialsInput(amount) })) })) : undefined,
       unpaidRials: kind === 'CHECK_SETTLE' ? rialsInput(unpaid || '0') : undefined,
-      reversals: isCorrection || kind === 'CHECK_SETTLE' ? Object.entries(reversals).map(([allocationId, amounts]) => ({ allocationId, lines: Object.entries(amounts).filter(([, value]) => value.trim()).map(([openItemId, value]) => ({ openItemId, amountRials: rialsInput(value) })) })).filter(row => row.lines.length) : undefined,
+      reversals: preview ? preview.reversals : isCorrection || kind === 'CHECK_SETTLE' ? Object.entries(reversals).map(([allocationId, amounts]) => ({ allocationId, lines: Object.entries(amounts).filter(([, value]) => value.trim()).map(([openItemId, value]) => ({ openItemId, amountRials: rialsInput(value) })) })).filter(row => row.lines.length) : undefined,
       openingReview: kind === 'OPENING' && opening ? { expectedSnapshotHash: opening.openingSnapshotHash, identityConfirmed, totalConfirmed, lines: openingLinesPayload(openingLines, opening, value) } : undefined,
       lineKey, contractId: contractId || undefined, financialRecordId: recordId || undefined, expectedSnapshotHash: account.openingSnapshotHash,
       attributionSequence: account.openingAttributions?.find(row => row.lineKey === lineKey)?.sequence ?? 0 };
@@ -139,7 +146,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   return <ErpSheet open onClose={onClose} title={accountOperationLabels[kind]} presentation="modal" size="wide" pending={pending}>
     <div className="mb-5"><strong>{account.displayName}</strong><span className="mt-1 block text-sm sds-text-secondary">مانده فعلی: {accountMoney(account.netBalanceRials)}</span></div>
     {contextError ? <ErpInlineState kind="error" title={contextError} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} /> : !context ? <ErpInlineState kind="empty" title="در حال آماده‌سازی فرم…" /> : sourceSharesUnavailable ?
-      <ErpInlineState kind="stale" title={context.sourceShareWrites?.status === 'CLOSED' ? context.sourceShareWrites.message : 'این عملیات مالی در حال حاضر در دسترس نیست.'} /> : (!context.periods.length || !context.rules.length) && kind !== 'ATTRIBUTION' ?
+      <ErpInlineState kind="stale" title={sourceSharesUnavailable} /> : (!context.periods.length || !context.rules.length) && kind !== 'ATTRIBUTION' ?
       <div className="space-y-3">
         {!context.periods.length && <ErpInlineState kind="permission" title="دوره مالی بازی تعریف نشده است." action={{ label: 'بررسی دوره‌های مالی', href: '/dashboard/accounting/ledger?tab=settings' }} />}
         {!context.rules.length && <ErpInlineState kind="permission" title="قاعده ثبت حسابداری مشتری تعریف نشده است." action={{ label: 'تعریف قاعده مشتری', href: '/dashboard/accounting/ledger/customer-rules' }} />}
@@ -194,7 +201,15 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         {kind === 'REFUND' && BigInt(account.receivableRials) > BigInt(0) && <ErpInlineState kind="stale" title={`این مشتری ${accountMoney(account.receivableRials)} مانده دریافتنی دارد؛ پیش از استرداد بررسی کنید.`} />}
         {(isCorrection || kind === 'CHECK_SETTLE') && receipt && <>
           <ErpSummaryGrid items={[{ label: 'مبلغ مؤثر', value: accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials) }, { label: 'تخصیص فعال', value: accountMoney(receipt.allocatedRials) }, { label: 'استرداد قبلی', value: accountMoney(receipt.refundedRials) }]} />
-          {kind === 'CANCEL_RECEIPT' ? <ErpInlineState kind="stale" title="لغو همه تخصیص‌های مؤثر همین دریافت را برمی‌گرداند؛ استرداد قبلی باید تعیین تکلیف شود." /> : receipt.allocations.filter(row => !row.reversedAt).map(allocation => <ErpDisclosure key={allocation.id} title={`برگشت مصرف · ${dateFa(allocation.createdAt)}`}><div className="grid gap-3 md:grid-cols-2">{allocation.lines.map(line => <ErpField key={line.openItemId} label={account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی'} hint={`تخصیص فعلی: ${accountMoney(line.amountRials)}`}><FormattedNumberInput decimalScale={null} value={reversals[allocation.id]?.[line.openItemId] || ''} onTextChange={next => setReversals(current => ({ ...current, [allocation.id]: { ...current[allocation.id], [line.openItemId]: next } }))} placeholder="مبلغ مصرف نامعتبر برای برگشت" /></ErpField>)}</div></ErpDisclosure>)}
+          {preview ? <>
+            <ErpSummaryGrid items={[
+              { label: 'کاهش اعتبار آزاد', value: accountMoney(receiptRemainingRials(receipt)) },
+              { label: 'مانده پس از لغو', value: accountBalanceLabel(preview.netAfter) + ' · ' + accountMoney(preview.netAfter) },
+            ]} />
+            {preview.reversals.flatMap(row => row.lines.map(line =>
+              <p key={row.allocationId + ':' + line.openItemId}>بازگشت بدهی · {account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی مستقل'} · {accountMoney(line.amountRials)}</p>))}
+            <ErpInlineState kind="stale" title="سند اصلی باقی می‌ماند و سند برگشت صادر می‌شود. هیچ وجهی به مشتری پرداخت نمی‌شود." />
+          </> : receipt.allocations.filter(row => !row.reversedAt).map(allocation => <ErpDisclosure key={allocation.id} title={`برگشت مصرف · ${dateFa(allocation.createdAt)}`}><div className="grid gap-3 md:grid-cols-2">{allocation.lines.map(line => <ErpField key={line.openItemId} label={account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی'} hint={`تخصیص فعلی: ${accountMoney(line.amountRials)}`}><FormattedNumberInput decimalScale={null} value={reversals[allocation.id]?.[line.openItemId] || ''} onTextChange={next => setReversals(current => ({ ...current, [allocation.id]: { ...current[allocation.id], [line.openItemId]: next } }))} placeholder="مبلغ مصرف نامعتبر برای برگشت" /></ErpField>)}</div></ErpDisclosure>)}
         </>}
         {isCheckBank && check && <ErpInlineState kind="stale" title={`${check.bankName} · ${check.serialNumber} · ${accountStatusLabels[check.status] || check.status}؛ نتیجه فقط با مدرک بانک ثبت شود.`} />}
         {kind === 'CHECK_SETTLE' && <ErpField label="مبلغ پرداخت‌نشده (ریال)" required><FormattedNumberInput decimalScale={null} required value={unpaid} onTextChange={next => setUnpaid(next)} /></ErpField>}
@@ -216,7 +231,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label="اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود." />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />
-          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={pending || !confirmed || (isBankReceipt && !validBankSelection) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
+          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={pending || !confirmed || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
       </fieldset></form>}
   </ErpSheet>;
 }

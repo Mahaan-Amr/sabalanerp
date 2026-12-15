@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Prisma } from '@prisma/client';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 
-export type CustomerSourceShareOperation = 'grouped-allocation' | 'other';
+export type CustomerSourceShareOperation = 'grouped-allocation' | 'receipt-cancellation' | 'other';
 
 export const closedCustomerSourceShareWrites = {
   status: 'CLOSED',

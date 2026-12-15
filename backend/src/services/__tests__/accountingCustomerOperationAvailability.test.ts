@@ -26,6 +26,7 @@ test('historical rial bank accounts are available only in the bank receipt conte
   const activeForeignBank = { ...activeBank, id: 'foreign-bank', currency: 'USD' };
   const emptyList = { findMany: async () => [] };
   const database = {
+    $transaction: async (run: (tx: object) => unknown) => run({}),
     accountingBook: { findFirst: async () => ({ id: 'book', legalEntityId: 'entity' }) },
     accountingCustomerProfile: { findUnique: async () => null },
     crmCustomer: { findUnique: async () => ({ id: 'customer', firstName: 'Test', lastName: 'Customer' }) },
@@ -42,6 +43,7 @@ test('historical rial bank accounts are available only in the bank receipt conte
     },
   } as unknown as PrismaClient;
   const context = await readCustomerWorkspaceContext(database, 'customer:customer');
+  assert.equal(context.receiptCancellation.status, 'CLOSED');
   assert.deepEqual(context.financialAccounts, [activeBank, activeCash, activeForeignBank]);
   assert.deepEqual(context.bankFinancialAccounts, [activeBank, historicalBank]);
 });

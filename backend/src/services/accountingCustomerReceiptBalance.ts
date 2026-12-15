@@ -10,6 +10,27 @@ export function collectedCustomerCheckRials(check: { amountRials: Amount; events
   const face = BigInt(check.amountRials.toString());
   return total < face ? total : face;
 }
+// The sequence orders events. A partial bank outcome changes amounts while
+// custody remains with the previous holder until the final disposition.
+export function customerCheckAt(check: { amountRials: Amount; events: Array<{
+  sequence: number; eventType: string; occurredAt: Date; evidence: unknown;
+}> }, asOf: Date) {
+  const events = check.events.filter(row => row.occurredAt <= asOf).sort((a, b) => a.sequence - b.sequence);
+  if (!events.length) return null;
+  let status = 'RECEIVED';
+  let unpaidRials = 0n;
+  for (const event of events) {
+    if (event.eventType !== 'PARTIAL_BANK_OUTCOME')
+      status = event.eventType === 'RECIPIENT_RETURNED' ? 'RECEIVED' : event.eventType;
+    const evidence = event.evidence as { kind?: string; unpaidRials?: string } | null;
+    if (evidence?.kind === 'CHECK_SETTLE' && /^\d+$/.test(String(evidence.unpaidRials)))
+      unpaidRials += BigInt(evidence.unpaidRials!);
+  }
+  const clearedRials = collectedCustomerCheckRials({ amountRials: check.amountRials, events }, asOf);
+  if (status === 'BOUNCED') unpaidRials = BigInt(check.amountRials.toString()) - clearedRials;
+  return { status, clearedRials, unpaidRials, sequence: events[events.length - 1].sequence };
+}
+
 export function effectiveCustomerReceiptRials(receipt: { amountRials: Amount; adjustments: Array<{ deltaRials: Amount; ledgerVoucher: { status: string; documentDate: Date } }> }, asOf = new Date()) {
   return BigInt(receipt.amountRials.toString()) + receipt.adjustments.filter(row => row.ledgerVoucher.status === 'POSTED' && row.ledgerVoucher.documentDate <= asOf)
     .reduce((sum, row) => sum + BigInt(row.deltaRials.toString()), 0n);

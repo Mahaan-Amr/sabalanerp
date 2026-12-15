@@ -304,7 +304,9 @@ test('competing allocation and refund cannot consume the same credit; cancellati
     await recordCustomerAccountOperation(f.db, other, { ...f.common, kind: 'DEBIT', amountRials: 60n, idempotencyKey: randomUUID() });
     const ownDebt = (await readCustomerWorkspace(f.db, { id: other, asOf: new Date(), userId: f.actor.id })).openItems[0];
     await recordCustomerWorkspaceTreasury(f.db, other, { ...f.common, kind: 'ALLOCATION', amountRials: 0n, receiptId: receipt.id, allocations: [{ openItemId: ownDebt.id, amountRials: 60n }], idempotencyKey: randomUUID() });
-    const cancel = { ...f.common, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 100n, receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
+    const reviewedReceipt = (await readCustomerWorkspace(f.db, { id: other, asOf: new Date(), userId: f.actor.id })).receipts[0];
+    const reversals = reviewedReceipt.allocations.filter(row => !row.reversedAt).map(row => ({ allocationId: row.id, lines: row.lines }));
+    const cancel = { ...f.common, reversals, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 100n, receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
     await recordCustomerWorkspaceTreasury(f.db, other, cancel);
     const cancelled = await readCustomerWorkspace(f.db, { id: other, asOf: new Date(), userId: f.actor.id, openingBasisAt: f.common.occurredAt });
     assert.equal(cancelled.debitOpenRials, 60n); assert.equal(cancelled.receipts[0].effectiveAmountRials, 0n);

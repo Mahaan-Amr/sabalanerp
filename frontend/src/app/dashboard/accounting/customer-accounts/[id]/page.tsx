@@ -8,6 +8,7 @@ import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
 import { accountBalanceLabel, accountMoney, accountOperationLabels, accountStatusLabels, receiptRemainingRials, type AccountOperationKind, type CustomerAccount } from '@/features/accounting/customerAccountModel';
+import { cancellationBlocker, operationBlocker, relatedReceiptDocuments } from '@/features/accounting/customerReceiptCancellation';
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
@@ -41,8 +42,10 @@ export default function CustomerAccountDetailPage() {
   const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string }>();
   const [allocationSource, setAllocationSource] = useState<{ key: string; revision: number }>();
   const [exporting, setExporting] = useState(false);
-  const [evidence, setEvidence] = useState<unknown>();
-  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [evidence, setEvidence] = useState<{ id: string; details: unknown }>();
+  const evidenceRequest = useRef(0);
+  const [evidencePending, setEvidenceLoading] = useState(false);
+  const evidenceLoading = evidencePending || !data?.capabilities.canViewEvidence;
   const [operationsOpen, setOperationsOpen] = useState(false);
   const [itemId, setItemId] = useState<string>();
   const [itemSearch, setItemSearch] = useState('');
@@ -55,7 +58,7 @@ export default function CustomerAccountDetailPage() {
     catch (reason) { if (request === sequence.current) setError(afterSave ? 'بازخوانی مانده‌ها پس از ثبت انجام نشد.' : accountingFailureMessage(reason, 'پرونده مالی مشتری بارگیری نشد.')); }
     finally { if (request === sequence.current) setLoading(false); }
   }, [accountId]);
-  useEffect(() => { setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setOperationsOpen(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('open'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
+  useEffect(() => { setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('open'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
   const download = async (format: 'pdf' | 'xlsx') => {
     if (!data?.profile || exporting) return;
     setExporting(true); setError(null);
@@ -78,15 +81,28 @@ export default function CustomerAccountDetailPage() {
     setData(response.data.data); setError(null);
   };
   const openEvidence = async (voucherId: string) => {
+    if (!data?.capabilities.canViewEvidence) return;
+    const request = ++evidenceRequest.current;
     setEvidenceLoading(true); setError(null);
-    try { const response = await accountingAPI.getLedgerVoucherEvidence(voucherId, 'بررسی سند و مستندات از پرونده مالی مشتری'); setEvidence(response.data.data); }
-    catch (reason) { setError(accountingFailureMessage(reason, 'سند و مستندات بارگیری نشد.')); }
-    finally { setEvidenceLoading(false); }
+    try { const response = await accountingAPI.getLedgerVoucherEvidence(voucherId, 'بررسی سند و مستندات از پرونده مالی مشتری'); if (request === evidenceRequest.current) setEvidence({ id: voucherId, details: response.data.data }); }
+    catch (reason) { if (request === evidenceRequest.current) setError(accountingFailureMessage(reason, 'سند و مستندات بارگیری نشد.')); }
+    finally { if (request === evidenceRequest.current) setEvidenceLoading(false); }
+  };
+  const operationAction = (kind: AccountOperationKind) => {
+    let reason = data && operationBlocker(kind, data);
+    if (data && !reason && kind === 'CANCEL_RECEIPT') {
+      const blockers = data.receipts.map(row => cancellationBlocker(row, data.treasuryChecks));
+      if (!blockers.length) reason = 'دریافت قطعی برای لغو وجود ندارد.';
+      else if (blockers.every(Boolean)) reason = Array.from(new Set(blockers)).join(' ');
+    }
+    if (data && kind === 'OPENING' && (data.openingReview || data.activityItems.some(row => row.sourceKind === 'OPENING')))
+      reason = 'افتتاحیه این مشتری قبلاً ثبت شده است.';
+    return { label: accountOperationLabels[kind], onClick: () => openOperation(kind), disabled: !!reason, title: reason };
   };
   const operations: ErpAction[] = data ? [
     ...(data.capabilities.canRefund ? [{ label: accountOperationLabels.REFUND, onClick: () => openOperation('REFUND') }] : []),
-    ...(data.capabilities.canManageTreasury ? (['ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'] as AccountOperationKind[]).map(kind => ({ label: accountOperationLabels[kind], onClick: () => openOperation(kind) })) : []),
-    ...(data.capabilities.canManageAccount ? (['DEBIT', 'CREDIT', 'OPENING', 'SET_BALANCE', ...(data.openingReview ? ['ATTRIBUTION' as const] : [])] as AccountOperationKind[]).map(kind => ({ label: accountOperationLabels[kind], onClick: () => openOperation(kind), disabled: kind === 'OPENING' && (Boolean(data.openingReview) || data.activityItems.some(row => row.sourceKind === 'OPENING')) })) : []),
+    ...(data.capabilities.canManageTreasury ? (['ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'] as AccountOperationKind[]).map(operationAction) : []),
+    ...(data.capabilities.canManageAccount ? (['DEBIT', 'CREDIT', 'OPENING', 'SET_BALANCE', ...(data.openingReview ? ['ATTRIBUTION' as const] : [])] as AccountOperationKind[]).map(operationAction) : []),
   ] : [];
   const contractName = (id: string | null) => data?.contracts.find(row => row.id === id)?.contractNumber || (id ? 'قرارداد تاریخی' : 'مستقل از قرارداد');
   const contractLink = (id: string | null): ErpAction[] => id ? [{ label: 'رسیدگی مالی قرارداد', icon: FaEye, href: `/dashboard/accounting/contracts/${id}` }] : [];
@@ -102,6 +118,8 @@ export default function CustomerAccountDetailPage() {
     >
     {loading && <ErpInlineState kind="empty" title="در حال بارگیری پرونده مالی…" />}
     {error && <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: () => void load() }} />}
+    {data && !data.capabilities.canViewEvidence && ['receipts', 'statement', 'items', 'contracts', 'records'].includes(tab) &&
+      <ErpInlineState kind="permission" title="مشاهدهٔ سند و مستندات به دسترسی مدیریت حسابداری نیاز دارد." />}
     {success && <ErpInlineState kind="success" title={success} />}
     {/* Refresh keeps mounted drafts and their unresolved command identities. */}
     {data && <>
@@ -175,7 +193,7 @@ export default function CustomerAccountDetailPage() {
           {row.adjustments.map(adjustment => <ErpDisclosure key={adjustment.id} title={`${adjustment.reason} · ${accountMoney(adjustment.deltaRials)}`}><p>{adjustment.reference} · {dateFa(adjustment.occurredAt)}</p><ErpButton label="سند اصلاح قبلی" tone="neutral" onClick={() => void openEvidence(adjustment.ledgerVoucherId)} disabled={evidenceLoading} /></ErpDisclosure>)}
         </ErpCard>} /></ErpSection>}
         <ErpSection title="دریافت‌های قطعی"><AccountCards items={data.receipts} empty="دریافت قطعی ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{accountStatusLabels[row.componentKind ?? 'BANK'] || 'دریافت'} {dateFa(row.occurredAt)}</strong><strong>{accountMoney(row.effectiveAmountRials ?? row.amountRials)}</strong></div><div className="mt-3"><ErpSummaryGrid columns={3} items={[{ label: 'مبلغ اولیه', value: accountMoney(row.amountRials) }, { label: 'مبلغ مؤثر', value: accountMoney(row.effectiveAmountRials ?? row.amountRials) }, { label: 'تخصیص فعال', value: accountMoney(row.allocatedRials) }, { label: 'استرداد', value: accountMoney(row.refundedRials) }, { label: 'اعتبار آزاد', value: accountMoney(receiptRemainingRials(row)) }, { label: 'قابل استرداد نقدی', value: accountMoney(row.refundableRials ?? '0') }]} /></div>
-          {(row.adjustments?.length ?? 0) > 0 && <ErpDisclosure title="سابقه اصلاح و نتیجه ابزار"><div className="space-y-3">{row.adjustments?.map(adjustment => <div key={adjustment.id}><p className="text-sm">{dateFa(adjustment.occurredAt)} · {accountMoney(adjustment.deltaRials)} · {adjustment.reason} · {adjustment.reference}</p><ErpButton label="سند اصلاح" tone="neutral" onClick={() => void openEvidence(adjustment.ledgerVoucherId)} /></div>)}</div></ErpDisclosure>}
+          {(row.adjustments?.length ?? 0) > 0 && <ErpDisclosure title="سابقه اصلاح و نتیجه ابزار"><div className="space-y-3">{row.adjustments?.map(adjustment => <div key={adjustment.id}><p className="text-sm">{dateFa(adjustment.occurredAt)} · {accountMoney(adjustment.deltaRials)} · {adjustment.reason} · {adjustment.reference}</p><ErpButton label={adjustment.kind === 'CANCEL_RECEIPT' ? 'سند برگشت دریافت' : 'سند اصلاح'} tone="neutral" onClick={() => void openEvidence(adjustment.ledgerVoucherId)} disabled={evidenceLoading} /></div>)}</div></ErpDisclosure>}
           {row.allocations.length > 0 && <div className="mt-3"><ErpDisclosure title="سابقه تخصیص"><div className="space-y-3">{row.allocations.map(allocation => <div key={allocation.id} className="flex flex-wrap items-center justify-between gap-3"><div><span>{dateFa(allocation.createdAt)} · {accountMoney(allocation.lines.reduce((sum, line) => sum + BigInt(line.amountRials), BigInt(0)).toString())}</span><p className="text-xs sds-text-secondary">{allocation.reversedAt ? `برگشت در ${dateFa(allocation.reversedAt)}` : 'تخصیص فعال'}</p>{allocation.lines.map(line => { const item = data.activityItems.find(item => item.id === line.openItemId); const record = item ? recordForPostedItem(data, item) : undefined; return <p key={line.openItemId} className="mt-2 text-sm">{contractName(item?.contractId || null)} · {record ? `فاکتور ${record.systemInvoiceNumber || 'بدون شماره'}` : item?.invoiceNumber || 'قلم تاریخی'} · سهم {accountMoney(line.amountRials)}</p>; })}</div>{!allocation.reversedAt && data.capabilities.canManageTreasury && <ErpButton label="برگشت تخصیص" tone="warning" onClick={() => openOperation('REVERSE_ALLOCATION', allocation.id)} />}</div>)}</div></ErpDisclosure></div>}
         </ErpCard>} /></ErpSection>
         <ErpSection title="استردادها"><AccountCards items={data.refunds} empty="استردادی ثبت نشده است" render={row => <ErpCard key={row.id} className="space-y-3 p-4"><strong>{accountMoney(row.amountRials)}</strong><p>{dateFa(row.occurredAt)}</p><ErpButton label="سند استرداد" tone="neutral" onClick={() => void openEvidence(row.postedVoucherId)} disabled={evidenceLoading} /></ErpCard>} /></ErpSection><ErpSection title="تخصیص بستانکاری مستقل"><AccountCards items={data.creditAllocations ?? []} empty="اعتبار مستقلی تخصیص نیافته است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap items-center justify-between gap-3"><p>{dateFa(row.occurredAt)} · {accountMoney(row.lines.reduce((sum, line) => sum + BigInt(line.amountRials), BigInt(0)).toString())} · {row.reversedAt ? 'برگشت‌شده' : 'تخصیص فعال'}</p>{!row.reversedAt && data.capabilities.canManageTreasury && (row.reversalAvailable
@@ -187,7 +205,11 @@ export default function CustomerAccountDetailPage() {
       {tab === 'statement' && <ErpSection title="ریزگردش قطعی" description="تخصیص وجه خالص مانده را تغییر نمی‌دهد."><AccountCards items={movements} empty="گردش مالی قطعی وجود ندارد" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{row.label}</strong><span className="text-sm sds-text-secondary">{dateFa(row.at)}</span></div><div className="mt-3"><ErpSummaryGrid columns={3} items={[{ label: 'بدهکار', value: accountMoney(row.debit) }, { label: 'بستانکار', value: accountMoney(row.credit) }, { label: `مانده · ${accountBalanceLabel(row.balance)}`, value: accountMoney(row.balance) }]} /></div><div className="mt-3 flex flex-wrap gap-2">{row.voucherId && <ErpButton label="مشاهده سند و مستندات" onClick={() => void openEvidence(row.voucherId!)} disabled={evidenceLoading} tone="neutral" />}{contractLink(row.contractId).map(action => <ErpButton key={action.label} {...action} tone="neutral" />)}</div></ErpCard>} /></ErpSection>}
     </>}
     <ErpSheet open={operationsOpen} onClose={() => setOperationsOpen(false)} title="عملیات حساب" presentation="modal" size="wide">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{operations.map(action => <ErpButton key={action.label} {...action} tone="neutral" />)}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{operations.map(action =>
+        <div key={action.label} className="grid gap-1">
+          <ErpButton {...action} tone="neutral" />
+          {action.disabled && action.title && <p className="text-sm sds-text-secondary">{action.title}</p>}
+        </div>)}
         {data?.capabilities.canExport && <><ErpButton label="خروجی PDF" icon={FaFilePdf} onClick={() => void download('pdf')} disabled={exporting || !data.profile} /><ErpButton label="خروجی Excel" icon={FaFileExcel} onClick={() => void download('xlsx')} disabled={exporting || !data.profile} /></>}
       </div>
     </ErpSheet>
@@ -196,6 +218,11 @@ export default function CustomerAccountDetailPage() {
     </ErpSheet>
     {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId}
       onClose={() => setOperation(undefined)} onSaved={async () => { setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`); await load(true); }} />}
-    <ErpSheet open={Boolean(evidence)} onClose={() => setEvidence(undefined)} title="سند و مستندات" presentation="modal" size="wide">{Boolean(evidence) && <AccountingLedgerEvidence evidence={evidence} />}</ErpSheet>
+    <ErpSheet open={Boolean(evidence)} onClose={() => { evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); }} title="سند و مستندات" presentation="modal" size="wide">
+      {evidence && <>
+        {relatedReceiptDocuments(data?.receipts ?? [], evidence.id).map(link =>
+          <ErpButton key={link.id} label={link.label} disabled={evidenceLoading} onClick={() => void openEvidence(link.id)} />)}
+        <AccountingLedgerEvidence key={evidence.id} evidence={evidence.details} />
+      </>}</ErpSheet>
   </ErpWorkspacePage></ErpPresentationProvider>;
 }

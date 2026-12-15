@@ -18,7 +18,7 @@ export function planStorageCleanup(inventory) {
   const protectedImages = new Set(inventory.protectedImages);
   const protectedContainers = new Set(inventory.protectedContainers);
   const containers = inventory.containers.filter(container =>
-    container.project === inventory.project && container.state === 'exited'
+    container.project === inventory.project && container.service !== 'clamav' && container.state === 'exited'
     && container.operationTerminal === true && !protectedContainers.has(container.id)
     && !protectedImages.has(container.image));
   const removing = new Set(containers.map(container => container.id));
@@ -27,16 +27,17 @@ export function planStorageCleanup(inventory) {
   }
   return {
     containers: containers.map(container => container.id).sort(),
-    images: inventory.images.filter(image => image.project === inventory.project && !protectedImages.has(image.id)
+    images: inventory.images.filter(image => image.project === inventory.project && image.service !== 'clamav' && !image.foreignReference && !protectedImages.has(image.id)
       && Number.isFinite(Date.parse(image.createdAt)) && now - Date.parse(image.createdAt) > 24 * 60 * 60 * 1000)
       .map(image => image.id).sort(),
   };
 }
 
 /** The adapter owns the deployment/recovery exclusion lock for this entire call. */
-export async function executeStorageCleanup(adapter) {
+export async function executeStorageCleanup(adapter, { qualifiedOnly = false } = {}) {
   const availableBeforeBytes = await adapter.availableBytes();
-  const initial = planStorageCleanup(await adapter.snapshot());
+  const inventory = await adapter.snapshot();
+  const initial = qualifiedOnly ? { containers: [], images: [] } : planStorageCleanup(inventory);
   const removed = { containers: [], images: [] };
   for (const kind of ['containers', 'images']) {
     for (const id of initial[kind]) {
@@ -49,8 +50,20 @@ export async function executeStorageCleanup(adapter) {
       await adapter.record({ event: 'CLEANUP_COMPLETED', kind, id });
     }
   }
+  const qualified = { removed: [], held: [] };
+  for (const task of inventory.qualified?.eligible ?? []) {
+    const result = await adapter.retireQualifiedRole(task);
+    qualified.removed.push(...result.removed);
+    qualified.held.push(...result.held);
+  }
+  if (inventory.qualified) qualified.held.push(...(await adapter.snapshot()).qualified.held);
+  const legacyScanner = await adapter.collectLegacyScanner?.();
   const availableBytes = await adapter.availableBytes();
-  return { removed, availableBeforeBytes, availableBytes, observedReclaimedBytes: availableBytes - availableBeforeBytes };
+  return { removed, availableBeforeBytes, availableBytes, observedReclaimedBytes: availableBytes - availableBeforeBytes,
+    ...(inventory.qualified ? { qualified } : {}),
+    ...(inventory.scannerResidues ? { scannerResidues: inventory.scannerResidues } : {}),
+    ...(legacyScanner ? { legacyScanner } : {}),
+  };
 }
 
 export async function readStorageProtection(roots, documents = []) {
@@ -88,16 +101,137 @@ export async function readStorageProtection(roots, documents = []) {
   return [...images];
 }
 
-export async function readTerminalDeployments(roots) {
-  const terminal = new Set();
+const checkpointId = /^[a-zA-Z0-9_-]{1,160}$/;
+const deployedArchive = /^deploy-[a-zA-Z0-9_-]{1,153}\.sabrec$/;
+
+async function retainedFile(file, missingCode) {
+  let stat;
+  try { stat = await fs.lstat(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw new Error(missingCode);
+    throw error;
+  }
+  if (!stat.isFile() || stat.nlink !== 1 || await fs.realpath(file) !== file) throw new Error('STORAGE_RETAINED_CHECKPOINT_PATH_INVALID');
+  return stat;
+}
+
+async function retainedSidecar(file) {
+  const stat = await retainedFile(file, 'STORAGE_RETAINED_CHECKPOINT_SIDECAR_MISSING');
+  if (stat.size > 16 * 1024 * 1024) throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_INVALID');
+  return JSON.parse(await fs.readFile(file, 'utf8'));
+}
+
+async function retiredLocalCheckpoint(root, point) {
+  const file = path.join(root, 'retention-audit.jsonl');
+  try {
+    const stat = await retainedFile(file, 'STORAGE_RETENTION_AUDIT_MISSING');
+    if (stat.size > 32 * 1024 * 1024) throw new Error('STORAGE_RETENTION_AUDIT_INVALID');
+    return (await fs.readFile(file, 'utf8')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
+      .some(entry => entry.id === point.id && entry.checksum === point.checksum && entry.event === 'RETENTION_INTENT');
+  } catch (error) {
+    if (error.message === 'STORAGE_RETENTION_AUDIT_MISSING') return false;
+    throw error;
+  }
+}
+
+async function checkIndependentInventory(remote, localPoints) {
+  const localIds = new Set(localPoints.map(point => point.id));
+  const independentOnly = [];
+  for (const release of await fs.readdir(remote, { withFileTypes: true })) {
+    if (!release.isDirectory() || !checkpointId.test(release.name)) continue;
+    const directory = path.join(remote, release.name);
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      const archive = entry.name.slice(0, -5);
+      if (!entry.name.endsWith('.json') || !deployedArchive.test(archive)) continue;
+      const id = archive.slice(0, -7);
+      if (localIds.has(id)) continue;
+      const report = await retainedSidecar(path.join(directory, entry.name));
+      if (report.id !== id || report.releaseId !== release.name || !Number.isFinite(Date.parse(report.createdAt))) {
+        throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_INVALID');
+      }
+      independentOnly.push(report);
+    }
+  }
+  const combined = [...localPoints, ...independentOnly].sort(newestCheckpointFirst);
+  if (combined.some((point, index) => !localIds.has(point.id) && (index < 2 || point.active || point.incidentOpen))) {
+    throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_MISSING');
+  }
+}
+
+function newestCheckpointFirst(left, right) {
+  return Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id);
+}
+
+export async function assertRetainedCheckpointPairs(packageRoot, backupRoot) {
+  const local = await fs.realpath(packageRoot);
+  const remote = await fs.realpath(backupRoot);
+  if (local !== packageRoot || remote !== backupRoot) throw new Error('STORAGE_RETAINED_CHECKPOINT_PATH_INVALID');
+  const entries = new Set(await fs.readdir(local));
+  const points = [];
+  for (const name of entries) {
+    if (deployedArchive.test(name) && !entries.has(name + '.json')) throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_MISSING');
+    const archive = name.slice(0, -5);
+    if (!name.endsWith('.json') || !deployedArchive.test(archive)) continue;
+    const metadata = await retainedSidecar(path.join(local, name));
+    const { id, releaseId, createdAt, checksum, size } = metadata;
+    const runtimeArchive = path.posix.join('/app/storage/recovery/packages', archive);
+    const localArchive = path.join(local, archive);
+    if (typeof id !== 'string' || !checkpointId.test(id) || typeof releaseId !== 'string'
+      || !checkpointId.test(releaseId) || archive !== id + '.sabrec'
+      || (metadata.deploymentId !== undefined && metadata.deploymentId !== id)
+      || !Number.isFinite(Date.parse(createdAt)) || typeof checksum !== 'string' || !/^[a-f0-9]{64}$/.test(checksum)
+      || !Number.isSafeInteger(size) || size <= 0
+      || ![runtimeArchive, localArchive].includes(metadata.archivePath)
+      || metadata.metadataPath !== metadata.archivePath + '.json') {
+      throw new Error('STORAGE_RETAINED_CHECKPOINT_SIDECAR_INVALID');
+    }
+    points.push({ ...metadata, localArchive });
+  }
+
+  // This is the same newest-two ordering as enforceTwoNewestLocalCheckpoints.
+  await checkIndependentInventory(remote, points);
+  points.sort(newestCheckpointFirst);
+  for (const [index, point] of points.entries()) {
+    const required = index < 2 || point.active === true || point.incidentOpen === true;
+    if (!required && !entries.has(path.basename(point.localArchive)) && await retiredLocalCheckpoint(local, point)) continue;
+    const localStat = await retainedFile(point.localArchive, 'STORAGE_RETAINED_CHECKPOINT_ARCHIVE_MISSING');
+    if (localStat.size !== point.size) throw new Error('STORAGE_RETAINED_CHECKPOINT_IDENTITY_CHANGED');
+    if (!required) continue;
+    if (point.localVerified !== true || point.remoteVerified !== true || point.restoreVerified !== true || point.manifest?.packageType !== 'COMPLETE') {
+      throw new Error('STORAGE_RETAINED_CHECKPOINT_UNVERIFIED');
+    }
+    // Sidecars record container paths. Translate only the canonical bound
+    // release/object key to the independently verified host mount.
+    const key = path.posix.join(point.releaseId, point.id + '.sabrec');
+    const remoteArchive = path.join(remote, key);
+    if (!['/app/deployment-remote/' + key, remoteArchive].includes(point.remotePath)) throw new Error('STORAGE_RETAINED_CHECKPOINT_PATH_INVALID');
+    const [remoteStat, report] = await Promise.all([
+      retainedFile(remoteArchive, 'STORAGE_RETAINED_CHECKPOINT_ARCHIVE_MISSING'),
+      retainedSidecar(remoteArchive + '.json'),
+    ]);
+    if (remoteStat.size !== point.size || report.size !== point.size || report.id !== point.id
+      || (report.deploymentId !== undefined && report.deploymentId !== point.id)
+      || report.releaseId !== point.releaseId || report.checksum !== point.checksum
+      || report.remoteVerified !== true || report.manifest?.packageType !== 'COMPLETE') {
+      throw new Error('STORAGE_RETAINED_CHECKPOINT_IDENTITY_CHANGED');
+    }
+  }
+}
+async function readDeploymentJournals(roots, privateEvidence = false) {
+  const readPinnedContent = privateEvidence ? (await import('../deploy/scripts/prebuilt-release-plan.mjs')).readPinnedContent : null;
+  const result = [];
   for (const root of roots) {
-    if ((await fs.lstat(root)).isSymbolicLink()) throw new Error('STORAGE_JOURNAL_INVALID');
+    const directory = await fs.lstat(root);
+    if (!directory.isDirectory() || (privateEvidence && (directory.uid !== 0 || (directory.mode & 0o022)
+      || await fs.realpath(root) !== root))) throw new Error('STORAGE_JOURNAL_INVALID');
     for (const file of await fs.readdir(root, { withFileTypes: true })) {
       if (!file.name.endsWith('.journal.jsonl')) continue;
       if (!file.isFile() || file.isSymbolicLink()) throw new Error('STORAGE_JOURNAL_INVALID');
       const absolute = path.join(root, file.name);
       if ((await fs.stat(absolute)).size > 32 * 1024 * 1024) throw new Error('STORAGE_JOURNAL_INVALID');
-      const entries = (await fs.readFile(absolute, 'utf8')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+      const raw = privateEvidence ? readPinnedContent(absolute, undefined, { maximum: 32 * 1024 ** 2 }).toString('utf8')
+        : await fs.readFile(absolute, 'utf8');
+      const entries = raw.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
       let previousHash = null;
       for (const [index, entry] of entries.entries()) {
         const { hash, ...unsigned } = entry;
@@ -108,17 +242,29 @@ export async function readTerminalDeployments(roots) {
         }
         previousHash = hash;
       }
-      const last = entries.at(-1);
-      if (last && ['COMPLETED', 'ABORTED', 'ROLLED_BACK', 'COMPLETED_WITH_NOTIFICATION_FAILURE'].includes(last.phase)
-        && ['deployment-finished', 'preflight-cancelled-before-database-lease'].includes(last.event)) {
-        terminal.add(last.deploymentId);
-      }
+      result.push({ root, entries });
+    }
+  }
+  return result;
+}
+
+function terminalDeployments(journals) {
+  const terminal = new Set();
+  for (const { entries } of journals) {
+    const last = entries.at(-1);
+    if (last && ['COMPLETED', 'ABORTED', 'ROLLED_BACK', 'COMPLETED_WITH_NOTIFICATION_FAILURE'].includes(last.phase)
+      && ['deployment-finished', 'preflight-cancelled-before-database-lease'].includes(last.event)) {
+      terminal.add(last.deploymentId);
     }
   }
   return terminal;
 }
 
-export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, auditPath, storageRoot, assertLock }) {
+export async function readTerminalDeployments(roots) {
+  return terminalDeployments(await readDeploymentJournals(roots));
+}
+
+export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock, qualifiedRepository, scannerCoordination }) {
   const docker = async args => {
     await assertLock();
     const result = await exec('docker', args, { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
@@ -128,27 +274,73 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
     const ids = (await docker(args)).trim().split(/\s+/).filter(Boolean);
     return ids.length ? JSON.parse(await docker(['inspect', ...new Set(ids)])) : [];
   };
-  return {
+  const adapter = {
     async snapshot() {
       const evidence = await readStorageProtection(checkpointRoots, documents);
-      const terminal = await readTerminalDeployments(journalRoots);
+      const journals = await readDeploymentJournals(journalRoots, Boolean(qualifiedRepository));
+      const terminal = terminalDeployments(journals);
       const containers = await inspect(['ps', '-aq']);
       const ids = (await docker(['image', 'ls', '-q', '--no-trunc'])).trim().split(/\s+/).filter(Boolean);
       const images = ids.length ? JSON.parse(await docker(['image', 'inspect', ...new Set(ids)])) : [];
+      const held = [...evidence, ...await readBrowserImages(containers), ...protectedImages];
+      const retention = qualifiedRepository ? await import('../deploy/scripts/qualified-erp-retention.mjs') : null;
+      const qualified = retention ? retention.inspectQualifiedRetention({
+        repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held,
+      }) : undefined;
+      const scannerResidues = retention?.scannerResidues(project, containers, images, held);
+      const scannerImages = new Set(scannerResidues?.images.map(image => image.id));
       return {
-        project, evidenceComplete: true, protectedImages: [...evidence, ...protectedImages], protectedContainers: [],
+        project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified,
+        nativeImages: images, nativeContainers: containers, journals, scannerResidues,
         containers: containers.map(container => ({
           id: container.Id, image: container.Image, state: container.State.Status,
           project: container.Config.Labels?.['com.docker.compose.project'],
+          service: container.Config.Labels?.['com.docker.compose.service'],
           // The controller emits the immutable deployment label; only a validated
           // finalized journal can prove that operation no longer owns this container.
           operationTerminal: terminal.has(container.Config.Labels?.['io.sabalan.deployment.id']),
         })),
-        images: images.map(image => ({ id: image.Id, project: image.Config.Labels?.['com.docker.compose.project'], createdAt: image.Created })),
+        images: images.map(image => ({
+          id: image.Id,
+          project: image.Config.Labels?.['com.docker.compose.project'],
+          service: image.Config.Labels?.['com.docker.compose.service'],
+          createdAt: image.Created,
+          foreignReference: scannerImages.has(image.Id) || qualified?.managedImages.has(image.Id) || [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
+            .some(reference => retention?.qualifiedReference(reference) || !reference.startsWith(project + '-')),
+        })),
       };
     },
+    ...(scannerCoordination ? {
+      async collectLegacyScanner() {
+        const { collectLegacyScanner } = await import('../deploy/scripts/legacy-scanner-retention.mjs');
+        const [coordinationVolume] = JSON.parse(await docker(['volume', 'inspect', 'sabalanerp_recovery_coordination']));
+        if (coordinationVolume?.Name !== 'sabalanerp_recovery_coordination' || coordinationVolume?.Mountpoint !== scannerCoordination) {
+          throw new Error('STORAGE_SCANNER_COORDINATION_IDENTITY_CHANGED');
+        }
+        const name = 'sabalanerp_clamav_database';
+        return collectLegacyScanner({
+          repository: qualifiedRepository, coordination: scannerCoordination, storageRoot, checkpointRoots, assertLock,
+          snapshot: () => adapter.snapshot(),
+          async readBank() {
+            const names = (await docker(['volume', 'ls', '-q', '--filter', 'name=^' + name + '$'])).trim().split(/\s+/).filter(Boolean);
+            if (!names.length) return null;
+            if (names.length !== 1 || names[0] !== name) throw new Error('STORAGE_SCANNER_VOLUME_IDENTITY_CHANGED');
+            const rows = JSON.parse(await docker(['volume', 'inspect', name]));
+            if (rows.length !== 1 || rows[0].Name !== name) throw new Error('STORAGE_SCANNER_VOLUME_IDENTITY_CHANGED');
+            return rows[0];
+          },
+          remove: (kind, id) => docker(kind === 'image' ? ['image', 'rm', '--no-prune', id] : [kind, 'rm', id]),
+        });
+      },
+    } : {}),
     removeContainer: id => docker(['container', 'rm', id]),
     removeImage: id => docker(['image', 'rm', id]),
+    async retireQualifiedRole(task) {
+      const { retireQualifiedRole } = await import('../deploy/scripts/qualified-erp-retention.mjs');
+      return retireQualifiedRole(task, {
+        assertLock, snapshot: () => adapter.snapshot(), removeTag: tag => docker(['image', 'rm', '--no-prune', tag]),
+      });
+    },
     async availableBytes() {
       const stat = await fs.statfs(storageRoot);
       return stat.bavail * stat.bsize;
@@ -161,4 +353,5 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       finally { await handle.close(); }
     },
   };
+  return adapter;
 }

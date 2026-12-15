@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {inspectBlueGreenCandidate} from '../../deploy/scripts/erp-blue-green-candidate.mjs';
+
+test('classifies the exact source pair, including removed paths and retired predecessor graphs', async () => {
+  const repository = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-release-pair-'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args],
+    {cwd: repository, encoding: 'utf8'}).trim();
+  async function commit(file, content) {
+    await fs.mkdir(path.dirname(path.join(repository, file)), {recursive:true});
+    await fs.writeFile(path.join(repository, file), content);
+    git('add', '--', file);
+    git('commit', '--quiet', '-m', 'fixture change');
+    return git('rev-parse', 'HEAD');
+  }
+  try {
+    git('init', '--quiet');
+    const base = await commit('backend/src/index.ts', 'stable\n');
+    const ui = await commit('frontend/src/app/page.tsx','document\n');
+    assert.equal(inspectBlueGreenCandidate(repository, base, ui).route, 'blue-green-qualification');
+    const schema = await commit('backend/prisma/schema.prisma', 'changed\n');
+    assert.equal(inspectBlueGreenCandidate(repository, ui, schema).route, 'protected-maintenance');
+    assert.equal(inspectBlueGreenCandidate(repository, schema, ui).route, 'protected-maintenance');
+    git('rm', '--quiet', 'backend/prisma/schema.prisma');
+    git('commit', '--quiet', '-m', 'fixture removal');
+    assert.equal(inspectBlueGreenCandidate(repository, schema, git('rev-parse','HEAD')).route, 'protected-maintenance');
+    const beforeLegacy = git('rev-parse','HEAD');
+    git('update-index','--add','--cacheinfo', '160000,' + ui + ',apps/sabalan-inquiry');
+    git('commit','--quiet','-m','legacy graph');
+    const old = git('rev-parse','HEAD');
+    const oldUi = await commit('frontend/src/app/page.tsx','doc v2\n');
+    assert.equal(inspectBlueGreenCandidate(repository, old, oldUi).route, 'protected-maintenance');
+    assert.equal(inspectBlueGreenCandidate(repository, beforeLegacy, old).route, 'protected-maintenance');
+    assert.throws(() => inspectBlueGreenCandidate(repository, 'HEAD~1', oldUi));
+  } finally {await fs.rm(repository, {recursive:true, force:true});}
+});
+

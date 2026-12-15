@@ -52,6 +52,8 @@ env_value() { printf 'sabalan_application_runtime\n'; }
 sh() { case "$*" in *storage-preflight.sh*) echo 'storage-preflight';; *) command sh "$@";; esac; }
 compose() { case "$*" in *system-recovery-runtime-proof.js*) printf '{"role":"sabalan_application_runtime","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","releaseId":"release-current","admitted":false}\n';; *) printf 'container-id\n';; esac; }
 docker() { case "$*" in *--format*) printf 'no-malware-scan\n';; *) printf '[]\n';; esac; }
+observe_running_application_topology() { printf 'legacy-inquiry\n'; }
+select_application_topology() { DEPLOYMENT_APPLICATION_TOPOLOGY="$1"; }
 database_role_pin_path() { printf '/fake/pin\n'; }
 protected_compose_config() { printf '{}\n'; }
 capture_only_services() { printf '[]\n'; }
@@ -173,6 +175,9 @@ node() {
  esac
 }
 phase() { echo "phase $*"; }
+assert_system_recovery_advisory() { :; }
+verify_public_maintenance() { :; }
+control() { :; }
 sleep() { command sleep 0.01; }
 gates() { while [ ! -e "$gate_marker" ]; do sleep; done; echo 'original-child-closed'; }
 status=0
@@ -200,6 +205,9 @@ phase() {
  DEPLOYMENT_PHASE="$1"
  echo "phase $1" >&2
 }
+assert_system_recovery_advisory() { :; }
+verify_public_maintenance() { :; }
+control() { :; }
 sleep() { command sleep 0.01; }
 compose() { command sleep 0.1; printf '{"admitted":false}\n'; }
 status=0

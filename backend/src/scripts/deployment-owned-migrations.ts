@@ -35,25 +35,20 @@ async function main() {
     }
     applied.add(row.name);
   }
-  const pending = [...files].filter(([name]) => !applied.has(name)).sort(([a], [b]) => a.localeCompare(b));
   if (!migrations) {
-    if (pending.length) fail('PROTECTED_MIGRATION_CURRENT_LEDGER_INCOMPLETE');
+    if ([...files.keys()].some(name => !applied.has(name))) fail('PROTECTED_MIGRATION_CURRENT_LEDGER_INCOMPLETE');
     console.log(JSON.stringify({ protectedMigrationLedgerCurrent: true, appliedCount: applied.size }));
     return;
   }
-  const { protectedCurrentReleaseNames, compileProtectedCurrentRelease, applyProtectedCurrentRelease,
+  const { planProtectedCurrentRelease, applyProtectedCurrentRelease,
     assertProtectedBridgeMigrationAuthority } = migrations;
   // The entire pinned current release is compiled before the first DDL.
   // The old Oct14 migration is historical native history on the retained
   // production state; it is not retroactively given a bridge receipt.
-  if (pending.some(([name]) => !protectedCurrentReleaseNames.includes(name))) fail('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
-  const release = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name => {
-    const bytes = files.get(name);
-    if (!bytes) fail('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
-    return [name, bytes!] as const;
-  }));
+  const { pending, release } = planProtectedCurrentRelease(files, applied);
   if (!owner) {
-    console.log(JSON.stringify({ protectedMigrationPlanVerified: true, pending: pending.map(([name]) => name) }));
+    await migrations.preflightProtectedCurrentRelease(prisma, release, applied);
+    console.log(JSON.stringify({ protectedMigrationPlanVerified: true, pending }));
     return;
   }
   const result = await applyProtectedCurrentRelease(prisma, owner, release, applied);

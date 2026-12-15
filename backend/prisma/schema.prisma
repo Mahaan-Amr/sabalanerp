@@ -11245,7 +11245,8 @@ model PerformancePromotionEvidence {
   releaseInfrastructureHash String
   backendImageDigest        String
   frontendImageDigest       String
-  inquiryImageDigest        String
+  inquiryImageDigest        String?
+  applicationTopology       String                  @default("legacy-inquiry")
   targetPhase               PerformanceRolloutPhase
   targetCohortVersionId     String
   targetCohortStage         String

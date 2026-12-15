@@ -214,3 +214,113 @@ verify_cheque_rollback_runtime
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('protected startup omits Inquiry forward, restores it on legacy rollback, and rejects a remaining live writer', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nruntime_compose_file()'));
+  const start = source.slice(source.indexOf('\nstart_release_services()'), source.indexOf('\nrun_backend()'));
+  for (const [mode, running, mount, status] of [
+    ['erp-only', '', '', 0], ['legacy-inquiry', '', '', 0],
+    ['erp-only', 'unexpected-writer', '', 1], ['erp-only', '', '/app/recovery-sources/inquiry', 1],
+  ]) {
+    const script = [
+      'set -eu',
+      'CAPTURE_ONLY=0 DB_LEASE_ACQUIRED=1 LEGACY_RELEASE_GRAPH=0 MUTATION_STARTED=1',
+      'DEPLOYMENT_CLAMAV_REPAIR=false DEPLOYMENT_CLAMAV_OPERATION=repair',
+      "compose() { case \"$1\" in ps) printf '%s\\n' backend-id;; *) printf '%s\\n' \"$*\";; esac; }",
+      'docker() { case "$*" in *".Mounts"*) echo "$mount_fixture";; inspect*) echo sabalanerp;; ps*) echo "$live_inquiry_fixture";; esac; }',
+      'verify_database_role_pin() { :; }',
+      "verify_public_maintenance() { printf '%s\\n' checked-both-origins; }",
+      topology, start, 'live_inquiry_fixture=' + running, 'mount_fixture=' + mount,
+      'select_application_topology ' + mode, 'start_release_services 120',
+    ].join('\n').replaceAll('\\\"', '"').replaceAll('\\\\\\n', '\\n');
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    const lines = result.stdout.trim().split(/\r?\n/);
+    const apps = mode === 'legacy-inquiry' ? ' backend frontend inquiry' : ' backend frontend';
+    assert.deepEqual(lines.slice(0, 2), [
+      'up -d --no-build --wait --wait-timeout 120 postgres' + apps,
+      'up -d --no-deps --force-recreate --wait --wait-timeout 120 nginx',
+    ]);
+    assert.equal(lines.includes('checked-both-origins'), mode === 'erp-only' && status === 0);
+  }
+});
+
+test('qualified handoff accepts the first and later ERP releases and refuses a mismatched source graph', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nobserve_running_application_topology()'));
+  const earlyStart = source.lastIndexOf('\nif [ "${PREBUILT_RELEASE}" -eq 1 ]; then', source.indexOf('# Original-session recovery above'));
+  const early = source.slice(earlyStart, source.indexOf('\nif [ -f "${CONFIGURATION_STATE}" ]; then', earlyStart));
+  const choiceStart = source.indexOf('\nDEPLOYMENT_TARGET_COMMIT="$(git rev-parse HEAD)"');
+  const choice = source.slice(choiceStart, source.indexOf('\nif [ "${DEPLOYMENT_MODE}" = "release"', choiceStart));
+  for (const [installed, gitlink, qualified, status] of [
+    ['legacy-inquiry', '', 'erp-only', 0], ['erp-only', '', 'erp-only', 0],
+    ['legacy-inquiry', 'legacy-gitlink', 'legacy-inquiry', 0],
+    ['legacy-inquiry', 'legacy-gitlink', 'erp-only', 1], ['erp-only', 'legacy-gitlink', 'legacy-inquiry', 1],
+  ]) {
+    const retained = 'sha256:' + 'b'.repeat(64);
+    const script = `
+set -eu
+PREBUILT_RELEASE=1 MAINTENANCE_IMAGE_SELECTION=1 CAPTURE_ONLY=0
+DEPLOYMENT_MODE=release DEPLOYMENT_CLAMAV_REPAIR=false FIRST_ROLE_FORWARD=0
+CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK=0 ALLOCATION_EVIDENCE_DIR=''
+DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY=legacy-inquiry
+verify_prebuilt_release() { echo 'export DEPLOYMENT_APPLICATION_TOPOLOGY=${qualified}'; }
+preserved_clamav_guard() { :; }
+git() { case "$1" in rev-parse) echo 'candidate-commit';; ls-tree) echo '${gitlink}';; esac; }
+compose() { [ "$DEPLOYMENT_APPLICATION_TOPOLOGY" = legacy-inquiry ]; echo 'backend-id'; }
+observe_running_application_topology() { echo '${installed}'; }
+docker() {
+  case "$1:$*" in
+    ps:*) ${installed === 'legacy-inquiry' ? 'echo 0123456789ab' : ':'} ;;
+    *State.Health.Status*) echo healthy ;;
+    *Image*) echo '${retained}' ;;
+  esac
+}
+${topology}
+${early}
+${choice}
+printf '%s:%s:%s\\n' "$DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY" "$DEPLOYMENT_APPLICATION_TOPOLOGY" "$DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE"
+`;
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.stdout.trim(), status ? '' : `${installed}:${qualified}:${installed === 'legacy-inquiry' ? retained : ''}`);
+  }
+});
+
+test('completed publication reports retirement and forecast failures without entering recovery', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const completed = source.lastIndexOf('\nfinish_with_notification_result COMPLETED\n');
+  assert.ok(completed > 0);
+  const publication = source.slice(completed);
+  for (const [topology, composeFile, retires] of [
+    ['erp-only', 'docker-compose.prod.yml', true],
+    ['legacy-inquiry', 'docker-compose.prod.yml', false],
+    ['erp-only', 'docker-compose.rehearsal.yml', false],
+  ]) {
+    const script = `
+set -eu
+DEPLOYMENT_ID=test DEPLOYMENT_MODE=release CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK=0
+OPERATIONS_ROOT=/operations REPO_ROOT=/repository ENV_FILE=/private/env
+DEPLOYMENT_APPLICATION_TOPOLOGY=${topology} COMPOSE_FILE=${composeFile}
+trap 'echo recovery >&2' EXIT
+finish_with_notification_result() { echo "finished $1"; }
+cleanup_configuration_snapshot() { :; }
+cleanup_locks() { echo 'unlocked'; }
+sh() { echo "$DEPLOYMENT_STORAGE_STAGE"; return 75; }
+${publication}
+`;
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], { encoding: 'utf8', input: script });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, retires ? /finished COMPLETED\nretire\nforecast\nunlocked\n/ : /finished COMPLETED\nforecast\nunlocked\n/);
+    assert.equal(result.stderr.includes('STORAGE_RETIREMENT_UNAVAILABLE'), retires);
+    assert.match(result.stderr, /STORAGE_FORECAST_UNAVAILABLE/);
+    assert.doesNotMatch(result.stderr, /recovery/);
+  }
+});

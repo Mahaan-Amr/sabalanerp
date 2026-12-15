@@ -4,6 +4,7 @@ import {
   assertStrongBackupPassphrase,
   packageExpired,
   recoveryCompatibility,
+  recoveryPackageInquiryScope,
   RESTORE_CONFIRMATION_PHRASE,
 } from '../systemRecoveryPolicy';
 
@@ -53,5 +54,12 @@ assert.deepEqual(assertRestoreAuthorization({
 
 assert.equal(packageExpired(new Date(Date.now() - 1)), true);
 assert.equal(packageExpired(new Date(Date.now() + 60_000)), false);
+
+const databaseComponent = { path: 'database/main.dump' };
+const inquiryComponent = { path: 'inquiry/inquiry.db' };
+assert.equal(recoveryPackageInquiryScope({ formatVersion: 1, components: [databaseComponent, inquiryComponent] }), 'legacy-inquiry');
+assert.equal(recoveryPackageInquiryScope({ formatVersion: 2, applicationTopology: 'erp-only', components: [databaseComponent] }), 'erp-only');
+assert.throws(() => recoveryPackageInquiryScope({ formatVersion: 1, components: [databaseComponent] }), /missing|invalid/i);
+assert.throws(() => recoveryPackageInquiryScope({ formatVersion: 2, applicationTopology: 'erp-only', components: [databaseComponent, inquiryComponent] }), /invalid/i);
 
 console.log('systemRecoveryPolicy tests passed');

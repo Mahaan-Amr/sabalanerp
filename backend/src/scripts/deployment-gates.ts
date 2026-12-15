@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { get } from 'node:http';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +11,8 @@ import { RECOVERY_COORDINATION_DIR } from '../services/recoveryRuntime';
 import { sha256File } from '../services/recoveryCrypto';
 import { validateLiveStoredFileReferences } from '../services/systemRecoveryEngine';
 import { verifyShipmentStatementDeploymentState } from '../services/shipmentStatementOperations';
+import { recoveryApplicationTopology } from '../services/systemRecoveryPolicy';
+import { prepareInquiryRetirementRestore, readInquiryRetirementReceipt, verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
 import { verifyInquiryBaseline, inspectInquiryBaseline } from '../services/inquiryMigrationPlan';
 import { verifyCustomerAllocationDatabaseProtections, verifyCustomerAllocationDeploymentState } from '../services/accountingCustomerAllocationDeployment';
 import { assertRecoveryAllocationContinuity, readRecoveryAllocationAuthority, readRecoveryOwnerReceipt,
@@ -77,6 +80,7 @@ const main = async () => {
     ? path.join(process.env.INQUIRY_RECOVERY_SOURCE_DIR, 'inquiry.db')
     : '/app/recovery-sources/inquiry/inquiry.db';
   const checkpointPath = path.join(RECOVERY_COORDINATION_DIR, 'deployment-checkpoint.json');
+  const erpOnly = recoveryApplicationTopology(process.env.DEPLOYMENT_APPLICATION_TOPOLOGY) === 'erp-only';
   const firstRoleRuntimeAddress = process.env.DEPLOYMENT_FIRST_ROLE_CUTOVER_RUNTIME_ADDRESS;
   const gates = await runMandatoryDeploymentGates([
     {
@@ -137,7 +141,23 @@ const main = async () => {
         return { output, ...report };
       },
     }] : []),
-    {
+    ...(erpOnly ? [{
+      name: 'retired-inquiry-archive',
+      run: async () => {
+        const remoteRoot = process.env.DEPLOYMENT_REMOTE_MOUNT;
+        if (!remoteRoot) throw new Error('The independent Inquiry archive mount is required.');
+        const transitioning = releaseMode && !applicationRecoveryMode
+          && process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY === 'legacy-inquiry';
+        const checkpoint = transitioning ? JSON.parse(await fs.promises.readFile(checkpointPath, 'utf8')) : undefined;
+        const receipt = applicationRecoveryMode
+          ? await prepareInquiryRetirementRestore(RECOVERY_COORDINATION_DIR, remoteRoot,
+            await readInquiryRetirementReceipt(RECOVERY_COORDINATION_DIR))
+          : await verifyArchivedInquiry(RECOVERY_COORDINATION_DIR, remoteRoot,
+            checkpoint ? { deploymentId, rollbackCheckpointSha256: checkpoint.checksum } : undefined);
+        if (!receipt) throw new Error('The restored Inquiry retirement receipt is missing.');
+        return { archiveSha256: receipt.archiveSha256, retirementDeploymentId: receipt.deploymentId };
+      },
+    }] : [{
       name: 'inquiry-sqlite-integrity',
       run: async () => {
         const result = await execFileAsync('sqlite3', [inquiryDatabase, 'PRAGMA integrity_check;'], { timeout: 30_000, windowsHide: true });
@@ -152,7 +172,7 @@ const main = async () => {
         }
         return { integrity: 'ok', identity };
       },
-    },
+    }]),
     { name: 'backend-readiness', run: async () => {
       const result = await httpGate('http://backend:5000/api/ready')();
       if (firstRoleRuntimeAddress === undefined) return result;
@@ -183,7 +203,18 @@ const main = async () => {
         firstRoleRuntimeAddress };
     } },
     { name: 'frontend-health', run: httpGate('http://frontend:3000') },
-    { name: 'inquiry-health', run: httpGate('http://inquiry:3001') },
+    erpOnly ? { name: 'retired-inquiry-ingress', run: async () => {
+      const host = process.env.INQUIRY_DOMAIN || '';
+      if (!/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/i.test(host)) throw new Error('Invalid retired Inquiry ingress host.');
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        get('http://nginx/healthz', { headers: { Host: host }, signal: AbortSignal.timeout(10_000) }, response => {
+          response.resume();
+          resolve(response.statusCode);
+        }).once('error', reject);
+      });
+      if (status !== 410) throw new Error('Nginx has not selected the retired Inquiry virtual host.');
+      return { status };
+    } } : { name: 'inquiry-health', run: httpGate('http://inquiry:3001') },
     { name: 'nginx-health', run: httpGate('http://nginx/healthz') },
     { name: 'contracts-storage', run: writableDirectoryGate('/app/storage/contracts') },
     { name: 'hr-storage', run: writableDirectoryGate('/app/storage/hr-hiring') },
@@ -236,7 +267,7 @@ const main = async () => {
 
   const report = {
     format: 'sabalan-deployment-report',
-    version: 1,
+    ...(erpOnly ? { version: 2, applicationTopology: 'erp-only' } : { version: 1 }),
     mode: gateMode,
     deploymentId,
     releaseId: process.env.DEPLOYMENT_RELEASE_ID,

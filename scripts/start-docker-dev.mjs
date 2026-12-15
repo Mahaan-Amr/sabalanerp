@@ -77,16 +77,6 @@ const copies = [
   ['frontend/src/.', 'frontend:/app/src'],
   ['frontend/public/.', 'frontend:/app/public'],
   ['frontend/next.config.js', 'frontend:/app/next.config.js'],
-  ['apps/sabalan-inquiry/app/.', 'inquiry:/app/app'],
-  ['apps/sabalan-inquiry/excel/.', 'inquiry:/app/excel'],
-  ['apps/sabalan-inquiry/lib/.', 'inquiry:/app/lib'],
-  ['apps/sabalan-inquiry/prisma/.', 'inquiry:/app/prisma'],
-  ['apps/sabalan-inquiry/public/.', 'inquiry:/app/public'],
-  ['apps/sabalan-inquiry/scripts/.', 'inquiry:/app/scripts'],
-  ['apps/sabalan-inquiry/next.config.ts', 'inquiry:/app/next.config.ts'],
-  ['apps/sabalan-inquiry/postcss.config.mjs', 'inquiry:/app/postcss.config.mjs'],
-  ['apps/sabalan-inquiry/proxy.ts', 'inquiry:/app/proxy.ts'],
-  ['apps/sabalan-inquiry/tsconfig.json', 'inquiry:/app/tsconfig.json'],
   ['packages/contract-product-graph/src/.', 'backend:/packages/contract-product-graph/src'],
   ['packages/contract-product-graph/src/.', 'frontend:/packages/contract-product-graph/src'],
   ['packages/contract-product-graph/tsconfig.json', 'backend:/packages/contract-product-graph/tsconfig.json'],
@@ -99,10 +89,9 @@ for (const [source, destination] of copies) {
   runDocker([...compose, 'cp', source, destination]);
 }
 
-runDocker([...compose, 'restart', 'backend', 'frontend', 'inquiry']);
+runDocker([...compose, 'restart', 'backend', 'frontend']);
 waitFor('http://127.0.0.1:5000/api/ready', 'backend development server');
 waitFor(publishedUrl('frontend', 3000), 'frontend development server');
-waitFor(publishedUrl('inquiry', 3001), 'inquiry development server');
 
 console.log('Watching for changes. Press Ctrl+C to stop watching; containers stay running.');
 let activeWatcher;

@@ -81,7 +81,6 @@ if (args[0] === '--running') {
 
 const backendUrl = publishedUrl('backend', 5000);
 const frontendUrl = publishedUrl('frontend', 3000);
-const inquiryUrl = publishedUrl('inquiry', 3001);
 
 await expectJson(
   `${backendUrl}/api/health`,
@@ -94,7 +93,6 @@ await expectJson(
   'frontend API proxy',
 );
 await expectPage(frontendUrl, 'Sabalan ERP', 'frontend page');
-await expectPage(inquiryUrl, 'استعلام قیمت سبلان', 'inquiry page');
 
 runDocker([...compose, 'ps']);
 console.log('✓ Local Docker verification passed');

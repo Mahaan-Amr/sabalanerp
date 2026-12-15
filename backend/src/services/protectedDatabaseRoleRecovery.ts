@@ -74,6 +74,7 @@ const byText = (left: string, right: string) => left < right ? -1 : left > right
 const sellerGoalColumns = new Map([
   ['seller_goal_indicators', ['archivedAt', 'archivedById', 'version']],
   ['seller_goals', ['archivedAt', 'version']],
+  ['sales_team_goals', ['archivedAt', 'version']],
 ]);
 const protectedColumnValues = [...sellerGoalColumns].flatMap(([table, columns]) =>
   columns.map(column => `('${table}', '${column}')`)).join(', ');
@@ -134,7 +135,7 @@ async function withTransaction<T>(databaseUrl: string, mode: 'READ ONLY' | 'READ
   }
 }
 
-async function readIdentity(client: Client, roles: RoleSplit, requireRuntimeLogin = true) {
+async function readIdentity(client: Client, roles: RoleSplit, requireRuntimeLogin = true, verifyHistoricalAbsence = false) {
   const { rows: [identity] } = await client.query(`
     SELECT current_database() AS database, session_user AS control,
       current_user = session_user AND r.rolsuper AND r.rolcanlogin AND d.datdba = r.oid AS admitted,
@@ -170,13 +171,14 @@ async function readIdentity(client: Client, roles: RoleSplit, requireRuntimeLogi
     FROM pg_roles r JOIN pg_authid auth USING (oid) CROSS JOIN sepidar_schema
     WHERE r.rolname IN ($1, $2) OR (sepidar_schema.present AND r.rolname = $3)
   `, [roles.runtime, roles.controller, sepidarController, [...sepidarRoutines.keys()]]);
-  if (attributes.length !== (attributes[0]?.hasSepidar ? 3 : 2) || attributes.some(role => !role.restricted
+  if ((!verifyHistoricalAbsence && attributes.length !== (attributes[0]?.hasSepidar ? 3 : 2)) || attributes.some(role => !role.restricted
     || (role.name === 'sabalan_application_runtime' && requireRuntimeLogin && !role.login))) {
     fail('The protected database roles are missing or have unsupported attributes or memberships.');
   }
   const roleAttributes: RoleAttributes[] = attributes.map(({ name, login, connectionLimit, validUntil }) => ({ name, login, connectionLimit, validUntil }));
   roleAttributes.sort((a, b) => byText(a.name, b.name));
-  return { database: identity.database as string, control: identity.control as string, connectionLimit: identity.connectionLimit as number, roles: roleAttributes };
+  return { database: identity.database as string, control: identity.control as string, connectionLimit: identity.connectionLimit as number,
+    roles: roleAttributes, hasSepidar: Boolean(attributes[0]?.hasSepidar) };
 }
 
 async function readCatalog(client: Client): Promise<CatalogAcl[]> {
@@ -200,7 +202,7 @@ async function readCatalog(client: Client): Promise<CatalogAcl[]> {
 
 const isKind = (value: string): value is Kind => Object.prototype.hasOwnProperty.call(privileges, value);
 
-function canonicalObjects(objects: ObjectAcl[], control: string, roles: RoleSplit): ObjectAcl[] {
+function canonicalObjects(objects: ObjectAcl[], control: string, roles: RoleSplit, dormantPrincipals?: ReadonlySet<string>): ObjectAcl[] {
   if (!Array.isArray(objects)) return fail('Protected role recovery requires a catalog ACL snapshot.');
   const identities = new Set<string>();
   return objects.map(({ kind, name, arguments: argumentTypes, owner, securityDefiner, grants }) => {
@@ -208,8 +210,12 @@ function canonicalObjects(objects: ObjectAcl[], control: string, roles: RoleSpli
       || (owner !== control && !(kind === 'SCHEMA' && name === 'public' && owner === 'pg_database_owner'))
       || (kind === 'COLUMN' && (securityDefiner || !sellerGoalColumns.get(name)?.includes(argumentTypes)))
       || !Array.isArray(grants)) return fail('An ACL object has unsupported identity or ownership.');
-    const grantees = new Set([owner, '', roles.runtime, roles.controller]);
-    if (sepidarRolePrivileges(kind, name, argumentTypes, securityDefiner).length) grantees.add(sepidarController);
+    const grantees = new Set([owner, '']);
+    for (const role of [roles.runtime, roles.controller]) {
+      if (!dormantPrincipals || dormantPrincipals.has(role)) grantees.add(role);
+    }
+    if ((!dormantPrincipals || dormantPrincipals.has(sepidarController))
+      && sepidarRolePrivileges(kind, name, argumentTypes, securityDefiner).length) grantees.add(sepidarController);
     const validPrivileges: readonly string[] = privileges[kind];
     const id = objectIdentity({ kind, name, arguments: argumentTypes } as ObjectAcl);
     if (identities.has(id)) return fail('The ACL snapshot contains a duplicate object.');
@@ -300,6 +306,7 @@ const firstSplitRoles = { runtime: 'sabalan_application_runtime', controller: 's
 const firstSplitForbiddenTables = new Set(['_prisma_migrations', 'deployment_operations',
   'customer_allocation_release_control', 'customer_allocation_release_audit',
   'shipment_statement_migration_evidence', 'shipment_statement_migration_manifests', 'shipment_statement_migration_runs',
+  'historical_movement_buyer_confirmations',
   'sepidar_customer_opening_manifests', 'sepidar_customer_opening_admissions', 'sepidar_cheque_batch_admissions']);
 
 function firstSplitPrivilege(object: Pick<ObjectAcl, 'kind' | 'name'>, privilege: string) {
@@ -610,14 +617,63 @@ export async function changeOwnedFirstSplitRuntimeGrants(input: {
   return transition;
 }
 
+type RoleCheckpointMode = 'login' | 'dormant';
+
+const firstManagedRoleHistory = { name: '20261021120000_attendance_effective_rest_windows',
+  checksum: '5f01ad2761a2464e85ad1f4827e7613dda22db8a8f3d9112492aea4914fb4700' };
+const dormantRoleHistory = [
+  { role: 'sabalan_allocation_controller', name: '20261116133000_customer_allocation_controller_transition',
+    checksum: '8f8389793094eb9ea72abb292a419e0ac547412c44559c6a2c03e00b06bc5cdc' },
+  { role: 'sabalan_application_runtime', name: '20261117150000_customer_allocation_runtime_admission',
+    checksum: 'bf469b3fa2d29be6f5bc3cfa5a34c0851a6f14ec546d9560039aa52cc682e0b4' },
+  { role: sepidarController, name: '20261125112000_sepidar_customer_opening_admission',
+    checksum: '0a2af7b9a23bb3cc59317a217e7a0ac70c5f1fb31d6d5874637e06238090d02c' },
+];
+type DormantRoleHistoryRow = { name: string; checksum: string; finished: boolean };
+
+export function verifiedDormantPrincipals(present: readonly { name: string; login: boolean }[],
+  history: readonly DormantRoleHistoryRow[], hasSepidar: boolean) {
+  const allowed = new Set(present.map(role => role.name));
+  const recorded = new Map(history.map(row => [row.name, row]));
+  if (allowed.size !== present.length || recorded.size !== history.length
+    || present.some(role => role.login || !dormantRoleHistory.some(reviewed => reviewed.role === role.name))) {
+    fail('Dormant checkpoint roles must be the passwordless canonical roles.');
+  }
+  const genuineManagedPrefix = recorded.has(firstManagedRoleHistory.name);
+  for (const reviewed of [firstManagedRoleHistory, ...dormantRoleHistory]) {
+    const row = recorded.get(reviewed.name);
+    if (row && (!row.finished || row.checksum !== reviewed.checksum)) fail('The dormant role migration history requires inspection.');
+  }
+  for (const reviewed of dormantRoleHistory) {
+    const promised = recorded.has(reviewed.name) || (reviewed.role === sepidarController ? hasSepidar : !genuineManagedPrefix);
+    if (promised && !allowed.has(reviewed.role)) fail('The managed prefix requires a missing dormant role.');
+  }
+  return allowed;
+}
+
+async function readCheckpointIdentity(client: Client, roles: RoleSplit, mode: RoleCheckpointMode) {
+  const identity = await readIdentity(client, roles, mode === 'login', mode === 'dormant');
+  if (mode === 'login') return { ...identity, dormantPrincipals: undefined };
+  if (roles.runtime !== 'sabalan_application_runtime' || roles.controller !== 'sabalan_allocation_controller') {
+    fail('Dormant checkpoint roles must be the passwordless canonical roles.');
+  }
+  const { rows: [table] } = await client.query("SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS present");
+  const history: DormantRoleHistoryRow[] = table.present ? (await client.query(
+    `SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished FROM public._prisma_migrations
+      WHERE rolled_back_at IS NULL AND migration_name = ANY($1::text[])`,
+    [[firstManagedRoleHistory.name, ...dormantRoleHistory.map(role => role.name)]])).rows : [];
+  return { ...identity, dormantPrincipals: verifiedDormantPrincipals(identity.roles, history, identity.hasSepidar) };
+}
+
 /** Capture a data-consistent ACL catalog while the caller dumps the exported snapshot. */
-export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, dump: (snapshotId: string) => Promise<void>) {
+export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, dump: (snapshotId: string) => Promise<void>,
+  mode: RoleCheckpointMode = 'login') {
   return withTransaction(databaseUrl, 'READ ONLY', async client => {
-    const identity = await readIdentity(client, roles);
+    const identity = await readCheckpointIdentity(client, roles, mode);
     if (identity.connectionLimit !== -1) fail('The source database has a custom connection limit.');
     const catalog = await readCatalog(client);
     assertRestrictedAccess(catalog, roles);
-    const objects = canonicalObjects(catalog, identity.control, roles);
+    const objects = canonicalObjects(catalog, identity.control, roles, identity.dormantPrincipals);
     const { rows: [{ snapshot }] } = await client.query('SELECT pg_export_snapshot() AS snapshot');
     await dump(snapshot);
     return { version: 1, sourceDatabase: identity.database, control: identity.control, roles: identity.roles, objects } satisfies RoleSnapshot;
@@ -627,18 +683,19 @@ export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSp
 const stageName = /^sabalan_(restore|checkpoint_verify)_[a-f0-9]{12}$/;
 
 /** Construct statements only from validated ACL enums and the staged PostgreSQL catalog. */
-export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string) {
+export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string,
+  mode: RoleCheckpointMode = 'login') {
   return withTransaction(databaseUrl, 'READ WRITE', async client => {
-    const identity = await readIdentity(client, roles);
+    const identity = await readCheckpointIdentity(client, roles, mode);
     if (snapshot?.version !== 1 || snapshot.sourceDatabase !== expectedSource
       || snapshot.sourceDatabase === identity.database || snapshot.control !== identity.control
       || !stageName.test(identity.database) || identity.connectionLimit !== 0
       || JSON.stringify(snapshot.roles) !== JSON.stringify(identity.roles)) {
       fail('The staged database does not match the protected role snapshot identity.');
     }
-    const desired = canonicalObjects(snapshot.objects, identity.control, roles);
+    const desired = canonicalObjects(snapshot.objects, identity.control, roles, identity.dormantPrincipals);
     const catalog = await readCatalog(client);
-    const current = canonicalObjects(catalog, identity.control, roles);
+    const current = canonicalObjects(catalog, identity.control, roles, identity.dormantPrincipals);
     if (desired.length !== current.length) fail('The staged catalog differs from the protected database object set.');
     const statements: string[] = [];
     const columnStatements: string[] = [];
@@ -667,7 +724,7 @@ export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSpli
     statements.push(...columnStatements);
     if (statements.length) await client.query(statements.join(';\n'));
     const verified = await readCatalog(client);
-    if (JSON.stringify(canonicalObjects(verified, identity.control, roles)) !== JSON.stringify(desired)) {
+    if (JSON.stringify(canonicalObjects(verified, identity.control, roles, identity.dormantPrincipals)) !== JSON.stringify(desired)) {
       fail('Staged role and object privileges did not verify against the checkpoint.');
     }
     assertRestrictedAccess(verified, roles);
@@ -675,17 +732,18 @@ export function applyProtectedDatabaseRoles(databaseUrl: string, roles: RoleSpli
 }
 
 /** Verify the promoted database without modifying roles, ownership or grants. */
-export function verifyPromotedProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string) {
+export function verifyPromotedProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, snapshot: RoleSnapshot, expectedSource: string,
+  mode: RoleCheckpointMode = 'login') {
   return withTransaction(databaseUrl, 'READ ONLY', async client => {
-    const identity = await readIdentity(client, roles);
+    const identity = await readCheckpointIdentity(client, roles, mode);
     if (snapshot?.version !== 1 || snapshot.sourceDatabase !== expectedSource || snapshot.control !== identity.control
       || identity.connectionLimit !== -1 || JSON.stringify(snapshot.roles) !== JSON.stringify(identity.roles)) {
       fail('The promoted role checkpoint identity differs from the archive.');
     }
     const catalog = await readCatalog(client);
     assertRestrictedAccess(catalog, roles);
-    if (JSON.stringify(canonicalObjects(catalog, identity.control, roles))
-      !== JSON.stringify(canonicalObjects(snapshot.objects, identity.control, roles))) {
+    if (JSON.stringify(canonicalObjects(catalog, identity.control, roles, identity.dormantPrincipals))
+      !== JSON.stringify(canonicalObjects(snapshot.objects, identity.control, roles, identity.dormantPrincipals))) {
       fail('The promoted ACLs differ from the protected checkpoint.');
     }
   });

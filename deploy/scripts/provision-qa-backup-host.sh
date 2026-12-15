@@ -17,6 +17,7 @@ if find "$bundle" -xdev \( -type l -o ! -user root -o -perm /022 \) -print | gre
 fi
 for source in \
   "$bundle/deploy/scripts/storage-preflight.mjs" \
+  "$bundle/scripts/deployment-capacity.mjs" \
   "$bundle/deploy/scripts/backup-checkpoint-retention.cjs" \
   "$bundle/deploy/scripts/qa-backup-preflight-client.sh" \
   "$bundle/deploy/scripts/qa-backup-preflight-root.sh" \

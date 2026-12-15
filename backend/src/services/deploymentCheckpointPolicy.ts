@@ -37,17 +37,32 @@ export const planLocalCheckpointCleanup = (input: {
 };
 
 export const PROTECTED_DATABASE_ROLE_COMPONENT = 'database/protected-role-acls.json';
-type CheckpointManifestEvidence = { packageType?: string; components?: Array<{ path: string; sha256: string; size: number }> };
+export const PROTECTED_DORMANT_ACL_COMPONENT = 'recovery-coordination/deployment-protected-dormant-acl.json';
+export const PROTECTED_CATALOG_COMPONENT = 'recovery-coordination/deployment-protected-catalog-source.json';
+export const PROTECTED_CATALOG_RETENTION_PROTOCOL = 'sabalan-protected-catalog-retention/v1';
+type CheckpointManifestEvidence = { packageType?: string; formatVersion?: number; applicationTopology?: string;
+  inquiryRetirementArchive?: { archiveSha256: string; plaintextSqliteSha256: string };
+  components?: Array<{ path: string; sha256: string; size: number }> };
 
-export function protectedCheckpointRoleComponent(manifest: CheckpointManifestEvidence | undefined) {
-  const matches = manifest?.components?.filter(component => component.path === PROTECTED_DATABASE_ROLE_COMPONENT) ?? [];
+function protectedCheckpointComponent(manifest: CheckpointManifestEvidence | undefined, paths: string[], code: string) {
+  const matches = manifest?.components?.filter(component => paths.includes(component.path)) ?? [];
   if (!matches.length) return undefined;
   const [component] = matches;
   if (matches.length !== 1 || manifest?.packageType !== 'COMPLETE' || !/^[a-f0-9]{64}$/.test(component.sha256)
     || !Number.isSafeInteger(component.size) || component.size < 1) {
-    throw new Error('DEPLOYMENT_DRILL_ROLE_COMPONENT_UNPROVEN');
+    throw new Error(code);
   }
   return component;
+}
+
+export function protectedCheckpointComponents(manifest: CheckpointManifestEvidence | undefined) {
+  const roles = protectedCheckpointComponent(manifest, [PROTECTED_DATABASE_ROLE_COMPONENT, PROTECTED_DORMANT_ACL_COMPONENT],
+    'DEPLOYMENT_DRILL_ROLE_COMPONENT_UNPROVEN');
+  const catalog = protectedCheckpointComponent(manifest, [PROTECTED_CATALOG_COMPONENT], 'DEPLOYMENT_DRILL_CATALOG_COMPONENT_UNPROVEN');
+  if ((catalog && !roles) || (!catalog && roles?.path === PROTECTED_DORMANT_ACL_COMPONENT)) {
+    throw new Error('DEPLOYMENT_DRILL_CATALOG_COMPONENT_UNPROVEN');
+  }
+  return { roles, catalog };
 }
 
 export type IndependentCheckpointDrill = {
@@ -55,9 +70,12 @@ export type IndependentCheckpointDrill = {
   operationId: string; checkpointId: string; releaseId: string; checksum: string; size: number;
   packageType: 'COMPLETE'; sourceMachineUuidSha256: string; recoveryMachineUuidSha256: string;
   sourceKernelBootIdSha256: string; recoveryKernelBootIdSha256: string;
-  startedAt: string; completedAt: string; stagedPostgresRestore: true; stagedSqliteIntegrity: true;
+  startedAt: string; completedAt: string; stagedPostgresRestore: true; stagedSqliteIntegrity?: true;
+  retiredInquiryExcluded?: true;
+  verifiedRetiredInquiry?: { archiveSha256: string; plaintextSqliteSha256: string };
   verifiedFiles: true; verifiedApplicationPayloads: true; verifiedBusinessData: true;
   verifiedDatabaseRoles?: { snapshotSha256: string; targetSealSha256: string; owner: string };
+  verifiedProtectedCatalog?: { sourceComponentSha256: string };
 };
 export type RemoteCheckpointArtifact = LocalCheckpointArtifact & { releaseId: string; checksum?: string;
   sourceMachineUuidSha256?: string; sourceKernelBootIdSha256?: string; restoreVerified?: boolean; lastDrill?: unknown;
@@ -82,16 +100,26 @@ export const hasHealthyIndependentCheckpointDrill = (artifact: Pick<RemoteCheckp
     || !drill.startedAt || !drill.completedAt || !Number.isFinite(Date.parse(drill.startedAt))
     || !Number.isFinite(Date.parse(drill.completedAt)) || Date.parse(drill.completedAt) < Date.parse(drill.startedAt)) return false;
   try {
-    const component = protectedCheckpointRoleComponent(artifact.manifest);
-    if (component || drill.verifiedDatabaseRoles) {
+    const components = protectedCheckpointComponents(artifact.manifest);
+    if (components.roles || drill.verifiedDatabaseRoles) {
       const roles = drill.verifiedDatabaseRoles;
-      if (!component || !roles || roles.snapshotSha256 !== component.sha256 || !digest(roles.targetSealSha256)
+      if (!components.roles || !roles || roles.snapshotSha256 !== components.roles.sha256 || !digest(roles.targetSealSha256)
         || typeof roles.owner !== 'string' || !roles.owner) return false;
     }
+    if ((components.catalog || drill.verifiedProtectedCatalog)
+      && (!components.catalog || drill.verifiedProtectedCatalog?.sourceComponentSha256 !== components.catalog.sha256)) return false;
   } catch {
     return false;
   }
-  return drill.stagedPostgresRestore === true && drill.stagedSqliteIntegrity === true
+  const erpOnly = artifact.manifest?.formatVersion === 2 && artifact.manifest.applicationTopology === 'erp-only';
+  const archive = artifact.manifest?.inquiryRetirementArchive;
+  const sqliteProven = erpOnly ? !!archive && digest(archive.archiveSha256) && digest(archive.plaintextSqliteSha256)
+    && drill.retiredInquiryExcluded === true && drill.stagedSqliteIntegrity !== true
+    && drill.verifiedRetiredInquiry?.archiveSha256 === archive.archiveSha256
+    && drill.verifiedRetiredInquiry?.plaintextSqliteSha256 === archive.plaintextSqliteSha256
+    && !!artifact.manifest?.components && !artifact.manifest.components.some(component => component.path.startsWith('inquiry/'))
+    : drill.stagedSqliteIntegrity === true && drill.retiredInquiryExcluded !== true;
+  return drill.stagedPostgresRestore === true && sqliteProven
     && drill.verifiedFiles === true && drill.verifiedApplicationPayloads === true && drill.verifiedBusinessData === true;
 };
 

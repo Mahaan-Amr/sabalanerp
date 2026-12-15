@@ -1,4 +1,4 @@
-import { performanceSourceHash } from '../../scripts/performance-source-identity.mjs';
+import { inquirySourceTreeEntry, performanceSourceHash } from '../../scripts/performance-source-identity.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -44,6 +44,17 @@ test('cohort evidence requires whole-person population counts for every rollout 
   assert.equal(valid({ readyPopulation: 100.5, members: 100.5 }), false);
 });
 
+const fixtureApplicationImages = () => {
+  const historical = Boolean(inquirySourceTreeEntry());
+  return {
+    ...(!historical && { applicationTopology: 'erp-only' }),
+    images: {
+      backend: `sha256:${'d'.repeat(64)}`,
+      frontend: `sha256:${'e'.repeat(64)}`,
+      ...(historical && { inquiry: `sha256:${'f'.repeat(64)}` }),
+    },
+  };
+};
 const command = path.resolve('scripts/performance-promotion-evidence.mjs');
 test('promotion evidence command rejects absent evidence and writes a blocked report', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'performance-evidence-'));
@@ -72,7 +83,7 @@ test('hash-verified matching-release artifacts still require approved measuremen
     const release = {
       commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
       sourceHash: await performanceSourceHash(), schemaHash: 'a'.repeat(64), policyHash: 'b'.repeat(64), infrastructureHash: 'c'.repeat(64),
-      images: { backend: `sha256:${'d'.repeat(64)}`, frontend: `sha256:${'e'.repeat(64)}`, inquiry: `sha256:${'f'.repeat(64)}` },
+      ...fixtureApplicationImages(),
     };
     const checks = [];
     for (const name of ['policy-weights', 'policy-version-effective-time', 'policy-preview', 'policy-publication-authority', 'policy-snapshot']) {
@@ -106,7 +117,7 @@ test('a signed report admits an exact target only with approved measurement cont
   try {
     const release = { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
       sourceHash: await performanceSourceHash(), schemaHash: 'a'.repeat(64), policyHash: 'b'.repeat(64), infrastructureHash: 'c'.repeat(64),
-      images: { backend: `sha256:${'d'.repeat(64)}`, frontend: `sha256:${'e'.repeat(64)}`, inquiry: `sha256:${'f'.repeat(64)}` } };
+      ...fixtureApplicationImages() };
     const target = { phase: 'SCHEMA_PROTECTION', cohortVersionId: 'cohort-exact', cohortStage: 'PILOT', membershipHash: '9'.repeat(64),
       readyPopulation: 10, memberCount: 10 };
     const checks = [];
@@ -146,7 +157,7 @@ test('a PASS label cannot replace retirement measurements', async () => {
   try {
     const release = { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
       sourceHash: await performanceSourceHash(), schemaHash: 'a'.repeat(64), policyHash: 'b'.repeat(64), infrastructureHash: 'c'.repeat(64),
-      images: { backend: `sha256:${'d'.repeat(64)}`, frontend: `sha256:${'e'.repeat(64)}`, inquiry: `sha256:${'f'.repeat(64)}` } };
+      ...fixtureApplicationImages() };
     const artifact = JSON.stringify({ schemaVersion: 1, release, check: 'compatibility-retirement', status: 'PASS',
       durationMs: 100, observedAt: new Date().toISOString(), command: 'measured-retirement-report' });
     await writeFile(path.join(directory, 'retirement.json'), artifact);
@@ -166,7 +177,7 @@ test('capacity and race gates require measurements, not a PASS label', async () 
   try {
     const release = { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
       sourceHash: await performanceSourceHash(), schemaHash: 'a'.repeat(64), policyHash: 'b'.repeat(64), infrastructureHash: 'c'.repeat(64),
-      images: { backend: `sha256:${'d'.repeat(64)}`, frontend: `sha256:${'e'.repeat(64)}`, inquiry: `sha256:${'f'.repeat(64)}` } };
+      ...fixtureApplicationImages() };
     for (const name of ['capacity-profiles', 'deterministic-races', 'cohort-promotion', 'three-owner-approval', 'failure-injection', 'browser-acceptance', 'export-capacity', 'runbook-rehearsal']) {
       const bytes = JSON.stringify({ schemaVersion: 1, release, check: name, status: 'PASS', durationMs: 1, observedAt: new Date().toISOString(), command: 'acceptance' });
       await writeFile(path.join(directory, 'artifact.json'), bytes);
@@ -186,7 +197,7 @@ test('retirement accepts complete measurements but rejects 29 healthy days or an
   try {
     const release = { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
       sourceHash: await performanceSourceHash(), schemaHash: 'a'.repeat(64), policyHash: 'b'.repeat(64), infrastructureHash: 'c'.repeat(64),
-      images: { backend: `sha256:${'d'.repeat(64)}`, frontend: `sha256:${'e'.repeat(64)}`, inquiry: `sha256:${'f'.repeat(64)}` } };
+      ...fixtureApplicationImages() };
     const observedAt = new Date().toISOString();
     const daysAgo = (days) => new Date(Date.parse(observedAt) - days * 86400000).toISOString();
     const measurements = { publicActivatedAt: daysAgo(40), continuouslyHealthySince: daysAgo(30),
@@ -215,7 +226,7 @@ test('rehearsal requires real hash values before comparing repeated dry-runs', a
   try {
     const release = { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), sourceHash: await performanceSourceHash(),
       schemaHash: 'a'.repeat(64), policyHash: 'b'.repeat(64), infrastructureHash: 'c'.repeat(64),
-      images: { backend: `sha256:${'d'.repeat(64)}`, frontend: `sha256:${'e'.repeat(64)}`, inquiry: `sha256:${'f'.repeat(64)}` } };
+      ...fixtureApplicationImages() };
     const measurements = { fullEncryptedCheckpointRestored: true, rpoAcknowledgedWritesLost: 0,
       correctnessRehearsalPassed: true, timedDressRehearsalPassed: true, operatorId: 'operator', runbookHash: true,
       dryRuns: [{ count: 1 }, { count: 1 }], idempotentApplyReconciliations: 3, driftInjected: true, concurrentHrWriteRetried: true };

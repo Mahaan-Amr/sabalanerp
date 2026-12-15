@@ -8,18 +8,27 @@ import { promisify } from 'util';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { decryptRecoveryArchive, encryptRecoveryArchive, encryptRecoveryArchiveForRecipients, sha256File } from './recoveryCrypto';
-import { RECOVERY_FORMAT_VERSION, recoveryCompatibility, RecoveryPackageType } from './systemRecoveryPolicy';
+import { LEGACY_INQUIRY_RECOVERY_FORMAT, RECOVERY_FORMAT_VERSION, INQUIRY_RECOVERY_COMPONENT, configuredInquiryRecoveryMode, recoveryCompatibility, recoveryPackageInquiryScope, type RecoveryApplicationTopology, type RecoveryPackageType } from './systemRecoveryPolicy';
 import { RECOVERY_COORDINATION_DIR, RECOVERY_ROOT } from './recoveryRuntime';
 import { publishNotificationEvent } from './notificationService';
 import { decryptPerformanceExportArtifact, encryptPerformanceExportArtifact, performanceExportKeyFromEnvironment, performanceExportStorageDirectory } from './personnelPerformanceDisclosureStore';
 import { verifyRestoredFiles } from './deploymentRestoreEvidence';
+import { PROTECTED_CATALOG_COMPONENT, PROTECTED_DATABASE_ROLE_COMPONENT, PROTECTED_DORMANT_ACL_COMPONENT } from './deploymentCheckpointPolicy';
+import { verifyProtectedCatalogCheckpointDatabase } from './protectedBridgeMigrations';
+import { assertRuntimeControlOwnership } from './runtimeControlOwnership';
+import {
+  type CatalogDatabaseIdentity, type ProtectedCatalogRestore, type ProtectedCatalogSource,
+  maxCatalogCertificateBytes, maxDormantAclBytes, parseProtectedCatalogRestore,
+  parseProtectedCatalogSource, protectedDormantRoles, publishProtectedCatalogRestore, readProtectedCatalogRestore, sameCatalogDatabase,
+} from './protectedCatalogPortability';
 import { verifyRecoveredApplicationPayloads } from './deploymentDrillApplicationKeys';
-import { PROTECTED_DATABASE_ROLE_COMPONENT, applyProtectedDatabaseRoles, captureProtectedDatabaseRoles, promoteProtectedDatabaseStage, verifyPromotedProtectedDatabaseRoles,
+import { applyProtectedDatabaseRoles, captureProtectedDatabaseRoles, promoteProtectedDatabaseStage, verifyPromotedProtectedDatabaseRoles,
   type ProtectedDatabaseRoleRecovery, type RoleSnapshot } from './protectedDatabaseRoleRecovery';
 import { captureRecoveryBusinessProof, type RecoveryBusinessTableProof } from './deploymentRecoveryDataProof';
 import { adoptRecoveryStagedInquiry, captureInquiryBusinessProof, verifyInquiryTransformation,
   type InquiryBusinessProof, type InquiryTransformation } from './inquiryMigrationPlan';
 import { applicationRecoveryStageRole, prepareApplicationRecoveryStage, retireApplicationRecoveryStageRole } from './applicationRecoveryStage';
+import { installRestoredInquiryRetirement, prepareInquiryRetirementRestore, publishInquiryRetirementArchive, readInquiryRetirementReceipt, type InquiryRetirementReceipt } from './inquiryRetirementArchive';
 import { nativePostgresCliConnection } from './nativePostgresCli';
 import { migrateRecoveryArchivePrivately } from './privateRecoveryPostgres';
 
@@ -28,6 +37,8 @@ const PACKAGES_DIR = path.join(RECOVERY_ROOT, 'packages');
 const UPLOADS_DIR = path.join(RECOVERY_ROOT, 'uploads');
 const WORK_DIR = path.join(RECOVERY_ROOT, 'work');
 const INQUIRY_SOURCE_DIR = process.env.INQUIRY_RECOVERY_SOURCE_DIR || path.join(process.cwd(), 'recovery-sources', 'inquiry');
+const inquiryRestoreDirectory = (topology: RecoveryApplicationTopology) => topology === 'legacy-inquiry'
+  ? INQUIRY_SOURCE_DIR : path.join(RECOVERY_ROOT, 'restored-legacy-inquiry');
 const DISPATCH_DOCUMENT_STORAGE_DIR = path.join(process.cwd(), 'storage', 'dispatch-documents');
 const PERFORMANCE_EXPORT_STORAGE_DIR = performanceExportStorageDirectory();
 
@@ -90,6 +101,8 @@ const hasValidPerformanceExportArtifact = async (artifactPath: string, receipt: 
 export type RecoveryManifest = {
   format: 'sabalan-recovery';
   formatVersion: number;
+  applicationTopology?: 'erp-only';
+  inquiryRetirementArchive?: InquiryRetirementReceipt;
   packageType: RecoveryPackageType;
   createdAt: string;
   appVersion: string;
@@ -101,14 +114,15 @@ export type RecoveryManifest = {
 
 export const verifyPromotedRecoveryFiles = async (manifest: RecoveryManifest, verifiedErasedPaths: readonly string[] = [],
   inquiryTransformation?:InquiryTransformation, independentInquiryBusiness?:InquiryBusinessProof) => {
+  const inquiryDirectory = inquiryRestoreDirectory(configuredInquiryRecoveryMode());
   let components=manifest.components;
   if(inquiryTransformation){
     const originals=components.filter(component=>component.path==='inquiry/inquiry.db');
     if(originals.length!==1)throw new Error('INQUIRY_TRANSFORMATION_COMPONENT_UNPROVEN');
-    await verifyInquiryTransformation(path.join(INQUIRY_SOURCE_DIR,'inquiry.db'),inquiryTransformation,originals[0],independentInquiryBusiness);
+    await verifyInquiryTransformation(path.join(inquiryDirectory,'inquiry.db'),inquiryTransformation,originals[0],independentInquiryBusiness);
     components=components.map(component=>component.path==='inquiry/inquiry.db'?{...component,...inquiryTransformation.target}:component);
   }
-  return verifyRestoredFiles(components,[...FILE_RECOVERY_MAPPINGS,{payloadPath:'inquiry',livePath:INQUIRY_SOURCE_DIR}],verifiedErasedPaths);
+  return verifyRestoredFiles(components,[...FILE_RECOVERY_MAPPINGS,{payloadPath:'inquiry',livePath:inquiryDirectory}],verifiedErasedPaths);
 };
 
 const ensureDirectories = async () => {
@@ -438,6 +452,32 @@ const backupInquiry = async (destinationDirectory: string, sanitized: boolean) =
   }
 };
 
+export async function archiveInquiryForRetirement(input: {
+  deploymentId: string; checksum: string; archivePath: string; manifest: RecoveryManifest;
+  localKey: string; remotePublicKey: string; remoteRoot: string;
+}) {
+  if (recoveryPackageInquiryScope(input.manifest) !== 'legacy-inquiry') throw new Error('The retirement checkpoint must contain Inquiry.');
+  const component = input.manifest.components.find(component => component.path === INQUIRY_RECOVERY_COMPONENT)!;
+  await ensureDirectories();
+  const workDir = await fs.promises.mkdtemp(path.join(WORK_DIR, 'inquiry-retirement-'));
+  try {
+    // Decrypt the protected checkpoint and extract only its already-validated
+    // SQLite member. Do not read the retired application's live volume.
+    const tar = path.join(workDir, 'checkpoint.tar.gz');
+    await decryptRecoveryArchive(input.archivePath, tar, input.localKey, input.checksum);
+    await execFileAsync('tar', ['-xzf', tar, '-C', workDir, './inquiry/inquiry.db'], { windowsHide: true });
+    await fs.promises.unlink(tar);
+    return await publishInquiryRetirementArchive({
+      deploymentId: input.deploymentId, rollbackCheckpointSha256: input.checksum,
+      expectedSqliteSha256: component.sha256, coordination: RECOVERY_COORDINATION_DIR,
+      workDir, sourceSqlite: path.join(workDir, INQUIRY_RECOVERY_COMPONENT),
+      localKey: input.localKey, remotePublicKey: input.remotePublicKey, remoteRoot: input.remoteRoot,
+    });
+  } finally {
+    await fs.promises.rm(workDir, { recursive: true, force: true });
+  }
+}
+
 const writeManifest = async (payloadRoot: string, details: Omit<RecoveryManifest, 'components'>) => {
   const components: RecoveryManifest['components'] = [];
   for (const relative of await regularFiles(payloadRoot)) {
@@ -475,17 +515,20 @@ export const currentPostgresVersion = async (prisma: PrismaClient) => {
 };
 
 async function readProtectedRoleSnapshot(payloadRoot: string, manifest: RecoveryManifest,
-  scope?: ProtectedDatabaseRoleRecovery | null): Promise<RoleSnapshot | undefined> {
+  scope?: ProtectedDatabaseRoleRecovery | null, componentPath: string = PROTECTED_DATABASE_ROLE_COMPONENT): Promise<RoleSnapshot | undefined> {
   if (manifest?.format !== 'sabalan-recovery' || !Array.isArray(manifest.components)) {
     throw new Error('Invalid protected checkpoint manifest.');
   }
-  const components = manifest.components.filter(item => item.path === PROTECTED_DATABASE_ROLE_COMPONENT);
+  const components = manifest.components.filter(item => item.path === componentPath);
   if (!scope && !components.length) return undefined;
   if (!scope || components.length !== 1 || manifest.packageType !== 'COMPLETE') {
     throw new Error('Protected role checkpoint scope is missing or differs from this recovery package.');
   }
   const component = components[0];
-  const bytes = await fs.promises.readFile(path.join(payloadRoot, PROTECTED_DATABASE_ROLE_COMPONENT));
+  const file = path.join(payloadRoot, componentPath);
+  if (componentPath === PROTECTED_DORMANT_ACL_COMPONENT && (component.size < 1 || component.size > maxDormantAclBytes
+    || (await fs.promises.stat(file)).size !== component.size)) throw new Error('Invalid dormant role checkpoint component size.');
+  const bytes = await fs.promises.readFile(file);
   if (bytes.length !== component.size || crypto.createHash('sha256').update(bytes).digest('hex') !== component.sha256) {
     throw new Error('Protected role checkpoint component failed integrity validation.');
   }
@@ -494,6 +537,49 @@ async function readProtectedRoleSnapshot(payloadRoot: string, manifest: Recovery
     throw new Error('The role snapshot does not match the protected checkpoint database identity.');
   }
   return snapshot;
+}
+
+async function readProtectedCatalogSource(payloadRoot: string, manifest: RecoveryManifest) {
+  const entries = manifest.components.filter(component => component.path === PROTECTED_CATALOG_COMPONENT);
+  if (!entries.length) return undefined;
+  const [component] = entries;
+  const file = path.join(payloadRoot, PROTECTED_CATALOG_COMPONENT);
+  if (entries.length !== 1 || manifest.packageType !== 'COMPLETE' || component.size < 1
+    || component.size > maxCatalogCertificateBytes || (await fs.promises.stat(file)).size !== component.size) {
+    throw new Error('Invalid protected catalog checkpoint component.');
+  }
+  const bytes = await fs.promises.readFile(file);
+  if (bytes.length !== component.size || crypto.createHash('sha256').update(bytes).digest('hex') !== component.sha256) {
+    throw new Error('Protected catalog checkpoint component changed.');
+  }
+  return parseProtectedCatalogSource(JSON.parse(bytes.toString('utf8')));
+}
+
+export type ProtectedCatalogDrill = {
+  deploymentId: string;
+  sourceDatabase: CatalogDatabaseIdentity;
+  sourceComponentSha256: string;
+  dormantAclComponentSha256?: string;
+  assertBoundary(promoted?: boolean): Promise<void>;
+};
+
+async function readDrilledCatalogSource(payloadRoot: string, manifest: RecoveryManifest, scope: ProtectedCatalogDrill) {
+  await scope.assertBoundary();
+  const source = await readProtectedCatalogSource(payloadRoot, manifest);
+  const sourceComponent = manifest.components.find(item => item.path === PROTECTED_CATALOG_COMPONENT);
+  const dormantComponent = manifest.components.find(item => item.path === PROTECTED_DORMANT_ACL_COMPONENT);
+  if (!source || source.deploymentId !== scope.deploymentId || !sameCatalogDatabase(source.database, scope.sourceDatabase)
+    || sourceComponent?.sha256 !== scope.sourceComponentSha256 || dormantComponent?.sha256 !== scope.dormantAclComponentSha256) {
+    throw new Error('Independent protected catalog restore is outside the verified checkpoint scope.');
+  }
+  return source;
+}
+
+function catalogProjectionEnvironment(databaseUrl: string, drill: ProtectedCatalogDrill | undefined,
+  split: ProtectedDatabaseRoleRecovery | null | undefined) {
+  return { ...process.env, DATABASE_URL: databaseUrl, ...(drill ? {
+    BACKEND_RUNTIME_ROLE: 'control', DEPLOYMENT_CHECKPOINT_RUNTIME_USER: split?.roles.runtime,
+  } : {}) };
 }
 
 async function readCrmFollowUpEvidence(database: PrismaClient, allowPendingMigration: boolean) {
@@ -512,10 +598,12 @@ async function readCrmFollowUpEvidence(database: PrismaClient, allowPendingMigra
 export const createRecoveryPackage = async (input: {
   operationId: string;
   packageType: RecoveryPackageType;
+  inquiryMode?: RecoveryApplicationTopology;
   passphrase?: string;
   recipients?: Array<{ keyId: string; passphrase: string } | { keyId: string; publicKeyPem: string }>;
   prisma: PrismaClient;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery;
+  protectedCatalogSource?: ProtectedCatalogSource;
   allowPendingCrmFollowUpMedia?: boolean;
   onProgress: (progress: number) => Promise<void>;
 }) => {
@@ -524,9 +612,19 @@ export const createRecoveryPackage = async (input: {
   const payloadRoot = path.join(jobRoot, 'payload');
   const databaseDump = path.join(payloadRoot, 'database', 'main.dump');
   const sanitized = input.packageType === 'SANITIZED_TEST';
+  const inquiryMode = input.inquiryMode ?? configuredInquiryRecoveryMode();
   let sanitizedDatabase: string | null = null;
+  let dormantRoles: RoleSnapshot | undefined;
   try {
-    if (sanitized && input.protectedDatabaseRoles) throw new Error('Protected role checkpoints must be complete.');
+    const inquiryRetirementArchive = inquiryMode === 'erp-only'
+      ? await readInquiryRetirementReceipt(RECOVERY_COORDINATION_DIR).catch(error => {
+        if (error?.code === 'ENOENT') return undefined;
+        throw error;
+      }) : undefined;
+    if (sanitized && (input.protectedDatabaseRoles || input.protectedCatalogSource)) throw new Error('Protected checkpoints must be complete.');
+    if (input.protectedCatalogSource && input.protectedCatalogSource.deploymentId !== input.operationId) {
+      throw new Error('Protected catalog source does not belong to this checkpoint.');
+    }
     await fs.promises.mkdir(path.dirname(databaseDump), { recursive: true });
     await input.onProgress(10);
     if (sanitized) {
@@ -538,6 +636,13 @@ export const createRecoveryPackage = async (input: {
         snapshot => dumpDatabase(databaseUrl, databaseDump, snapshot));
       if (roles.sourceDatabase !== input.protectedDatabaseRoles.source) throw new Error('Protected checkpoint database identity changed.');
       await fs.promises.writeFile(path.join(payloadRoot, PROTECTED_DATABASE_ROLE_COMPONENT), JSON.stringify(roles), { mode: 0o600 });
+    } else if (input.protectedCatalogSource) {
+      const databaseUrl = process.env.DATABASE_URL || '';
+      dormantRoles = await captureProtectedDatabaseRoles(databaseUrl, protectedDormantRoles,
+        snapshot => dumpDatabase(databaseUrl, databaseDump, snapshot), 'dormant');
+      if (dormantRoles.sourceDatabase !== input.protectedCatalogSource.database.name) {
+        throw new Error('Dormant role snapshot database differs from its owned catalog.');
+      }
     } else {
       await dumpDatabase(process.env.DATABASE_URL || '', databaseDump);
     }
@@ -569,7 +674,7 @@ export const createRecoveryPackage = async (input: {
           ? () => encryptPerformanceExportArtifact(sanitizedText, performanceExportKeyFromEnvironment().key)
           : undefined,
       )),
-      backupInquiry(path.join(payloadRoot, 'inquiry'), sanitized),
+      ...(inquiryMode === 'legacy-inquiry' ? [backupInquiry(path.join(payloadRoot, 'inquiry'), sanitized)] : []),
       copyComponent(
         RECOVERY_COORDINATION_DIR,
         path.join(payloadRoot, 'recovery-coordination'),
@@ -577,6 +682,18 @@ export const createRecoveryPackage = async (input: {
         (relative) => path.basename(relative).startsWith('deployment-'),
       ),
     ]);
+    if (input.protectedCatalogSource) {
+      const source = JSON.stringify(parseProtectedCatalogSource(input.protectedCatalogSource));
+      if (Buffer.byteLength(source) > maxCatalogCertificateBytes) throw new Error('Protected catalog checkpoint exceeds its limit.');
+      const target = path.join(payloadRoot, PROTECTED_CATALOG_COMPONENT);
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      await fs.promises.writeFile(target, source, { mode: 0o600, flag: 'wx' });
+      if (dormantRoles) {
+        const acl = JSON.stringify(dormantRoles);
+        if (Buffer.byteLength(acl) > maxDormantAclBytes) throw new Error('Dormant role checkpoint exceeds its limit.');
+        await fs.promises.writeFile(path.join(payloadRoot, PROTECTED_DORMANT_ACL_COMPONENT), acl, { mode: 0o600, flag: 'wx' });
+      }
+    }
     await input.onProgress(55);
     if (sanitized) {
       const sourceDump = path.join(jobRoot, 'source.dump');
@@ -589,7 +706,9 @@ export const createRecoveryPackage = async (input: {
     }
     const manifest = await writeManifest(payloadRoot, {
       format: 'sabalan-recovery',
-      formatVersion: RECOVERY_FORMAT_VERSION,
+      ...(inquiryMode === 'legacy-inquiry' ? { formatVersion: LEGACY_INQUIRY_RECOVERY_FORMAT }
+        : { formatVersion: RECOVERY_FORMAT_VERSION, applicationTopology: 'erp-only' as const }),
+      ...(inquiryRetirementArchive ? { inquiryRetirementArchive } : {}),
       packageType: input.packageType,
       createdAt: new Date().toISOString(),
       appVersion: process.env.APP_VERSION || process.env.npm_package_version || '1.0.0',
@@ -633,6 +752,8 @@ export const validateRecoveryPackage = async (input: {
   prisma: PrismaClient;
   verifyRestore?: boolean;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery | null;
+  protectedCatalogSource?: ProtectedCatalogSource;
+  protectedCatalogDrill?: ProtectedCatalogDrill;
   verifyApplicationPayloads?: boolean;
   verifyBusinessData?: boolean;
 }) => {
@@ -655,10 +776,8 @@ export const validateRecoveryPackage = async (input: {
     if (!['COMPLETE', 'SANITIZED_TEST'].includes(manifest.packageType) || !Array.isArray(manifest.components)) {
       throw Object.assign(new Error('Recovery manifest fields are invalid.'), { code: 'INVALID_RECOVERY_MANIFEST' });
     }
-    const componentPaths = new Set(manifest.components.map((component) => component.path));
-    if (!componentPaths.has('database/main.dump') || !componentPaths.has('inquiry/inquiry.db')) {
-      throw Object.assign(new Error('Recovery package is missing a required data store.'), { code: 'RECOVERY_COMPONENT_MISSING' });
-    }
+    const inquiryMode = recoveryPackageInquiryScope(manifest);
+    if (inquiryMode === 'erp-only' && fs.existsSync(path.join(payloadRoot, 'inquiry'))) throw new Error('ERP-only package has undeclared Inquiry data.');
     for (const component of manifest.components) {
       const absolute = path.resolve(payloadRoot, component.path);
       if (!absolute.startsWith(`${path.resolve(payloadRoot)}${path.sep}`)) throw Object.assign(new Error('Unsafe recovery component path.'), { code: 'UNSAFE_RECOVERY_PATH' });
@@ -670,6 +789,17 @@ export const validateRecoveryPackage = async (input: {
     const protectedRoles = input.protectedDatabaseRoles !== undefined || input.verifyRestore
       ? await readProtectedRoleSnapshot(payloadRoot, manifest, input.protectedDatabaseRoles)
       : undefined;
+    if (input.protectedCatalogDrill && (!input.verifyRestore || !input.expectedChecksum || input.protectedCatalogSource)) {
+      throw new Error('Independent catalog validation requires the verified detached checkpoint.');
+    }
+    const catalogSource = input.protectedCatalogDrill ? await readDrilledCatalogSource(payloadRoot, manifest, input.protectedCatalogDrill)
+      : input.protectedCatalogSource ? await readProtectedCatalogSource(payloadRoot, manifest) : undefined;
+    if (input.protectedCatalogSource && JSON.stringify(catalogSource) !== JSON.stringify(input.protectedCatalogSource)) {
+      throw new Error('Locally verified catalog checkpoint differs from its owned source.');
+    }
+    const dormantRoles = catalogSource ? await readProtectedRoleSnapshot(payloadRoot, manifest,
+      protectedRoles ? null : { roles: protectedDormantRoles, source: catalogSource.database.name },
+      PROTECTED_DORMANT_ACL_COMPONENT) : undefined;
     const compatibility = recoveryCompatibility({
       sourceFormatVersion: manifest.formatVersion,
       sourceAppVersion: manifest.appVersion,
@@ -677,22 +807,30 @@ export const validateRecoveryPackage = async (input: {
       sourcePostgresVersion: manifest.postgresVersion,
       targetPostgresVersion: await currentPostgresVersion(input.prisma),
     });
-    if (input.verifyRestore) {
+    if (input.verifyRestore && inquiryMode === 'legacy-inquiry') {
       const sqlite = await execFileAsync('sqlite3', [path.join(payloadRoot, 'inquiry', 'inquiry.db'), 'PRAGMA integrity_check;'], { windowsHide: true });
       if (sqlite.stdout.trim() !== 'ok') {
         throw Object.assign(new Error(`Recovery SQLite integrity check failed: ${sqlite.stdout.trim()}`), { code: 'RECOVERY_SQLITE_INTEGRITY_FAILED' });
       }
       inquiryBusinessProof=await captureInquiryBusinessProof(path.join(payloadRoot,'inquiry','inquiry.db'));
+    }
+    if (input.verifyRestore) {
       stagedDatabase = safeDatabaseName('sabalan_checkpoint_verify');
-      await createDatabase(process.env.DATABASE_URL || '', stagedDatabase, Boolean(protectedRoles));
+      await createDatabase(process.env.DATABASE_URL || '', stagedDatabase, Boolean(protectedRoles || dormantRoles));
       await restoreDatabase(process.env.DATABASE_URL || '', stagedDatabase, path.join(payloadRoot, 'database', 'main.dump'));
       const stagedUrl = databaseUrlWithName(process.env.DATABASE_URL || '', stagedDatabase);
       if (protectedRoles && input.protectedDatabaseRoles) {
         await applyProtectedDatabaseRoles(stagedUrl, input.protectedDatabaseRoles.roles, protectedRoles, input.protectedDatabaseRoles.source);
       }
+      if (dormantRoles && catalogSource) {
+        await applyProtectedDatabaseRoles(stagedUrl, protectedDormantRoles, dormantRoles, catalogSource.database.name, 'dormant');
+      }
       const stagedClient = new PrismaClient({ datasources: { db: { url: stagedUrl } } });
       try {
         await stagedClient.$queryRawUnsafe('SELECT 1');
+        if (catalogSource) await verifyProtectedCatalogCheckpointDatabase(stagedClient, catalogSource,
+          catalogProjectionEnvironment(stagedUrl, input.protectedCatalogDrill, input.protectedDatabaseRoles),
+          { independentDrill: Boolean(input.protectedCatalogDrill) });
         await validateStoredFileReferences(stagedClient, payloadRoot);
         if (input.verifyApplicationPayloads) await verifyRecoveredApplicationPayloads(stagedClient);
         if (input.verifyBusinessData) businessDataProof = await captureRecoveryBusinessProof(stagedClient);
@@ -700,6 +838,7 @@ export const validateRecoveryPackage = async (input: {
         await stagedClient.$disconnect();
       }
     }
+    await input.protectedCatalogDrill?.assertBoundary();
     return { manifest, compatibility, ...(businessDataProof ? { businessDataProof } : {}),...(inquiryBusinessProof?{inquiryBusinessProof}:{}) };
   } finally {
     if (stagedDatabase) await dropDatabase(process.env.DATABASE_URL || '', stagedDatabase);
@@ -728,6 +867,9 @@ type RestoreJournal = {
   startedAt: string;
   preservePackage?: boolean;
   inquiryTransformation?:InquiryTransformation;
+  inquiryDestinationMode?: RecoveryApplicationTopology;
+  inquiryRetirementArchive?: InquiryRetirementReceipt;
+  protectedCatalogRestore?: ProtectedCatalogRestore;
 };
 
 export const RESTORE_JOURNAL_PATH = path.join(RECOVERY_COORDINATION_DIR, 'pending-restore.json');
@@ -736,7 +878,7 @@ export const INQUIRY_RESTART_MARKER = path.join(RECOVERY_COORDINATION_DIR, 'rest
 const INQUIRY_STOPPED_MARKER = path.join(RECOVERY_COORDINATION_DIR, 'inquiry-stopped');
 
 const pauseInquiryForRecovery = async (operationId: string) => {
-  if (process.env.INQUIRY_RECOVERY_COORDINATED !== 'true') return;
+  if (configuredInquiryRecoveryMode() === 'erp-only' || process.env.INQUIRY_RECOVERY_COORDINATED !== 'true') return;
   if (process.env.INQUIRY_ALREADY_DRAINED === 'true') return;
   await fs.promises.writeFile(INQUIRY_RESTART_MARKER, operationId, { encoding: 'utf8', mode: 0o600 });
   const deadline = Date.now() + 30_000;
@@ -749,11 +891,23 @@ const pauseInquiryForRecovery = async (operationId: string) => {
   }
 };
 
-const resumeInquiryAfterRecovery = () => fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+export const resumeInquiryAfterRecovery = async () => {
+  if (configuredInquiryRecoveryMode() === 'legacy-inquiry') await fs.promises.rm(INQUIRY_RESTART_MARKER, { force: true });
+};
 
 const writeRestoreJournal = async (journal: RestoreJournal) => {
   await fs.promises.mkdir(RECOVERY_COORDINATION_DIR, { recursive: true });
-  await fs.promises.writeFile(RESTORE_JOURNAL_PATH, JSON.stringify(journal), { encoding: 'utf8', mode: 0o600 });
+  const staged = RESTORE_JOURNAL_PATH + '.' + crypto.randomUUID();
+  try {
+    await fs.promises.writeFile(staged, JSON.stringify(journal), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
+    await fs.promises.rename(staged, RESTORE_JOURNAL_PATH);
+    if (process.platform !== 'win32') {
+      const directory = await fs.promises.open(RECOVERY_COORDINATION_DIR, 'r');
+      try { await directory.sync(); } finally { await directory.close(); }
+    }
+  } finally {
+    await fs.promises.rm(staged, { force: true });
+  }
 };
 
 const replaceDirectoryContents = async (source: string, destination: string, safetyDestination: string) => {
@@ -1050,14 +1204,25 @@ export const stageAndPromoteRecovery = async (input: {
   preservePackage?: boolean;
   prepareProtectedStage?: (client: PrismaClient) => Promise<void>;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery & { assertBoundary(): Promise<void> };
+  protectedCatalogRollback?: {
+    deploymentId: string;
+    sourceDatabase?: CatalogDatabaseIdentity;
+    assertBoundary(): Promise<void>;
+  };
+  protectedCatalogDrill?: ProtectedCatalogDrill;
   applicationRecoveryRoles?: ProtectedDatabaseRoleRecovery & {
     assertBoundary(): Promise<void>;
     prepareStage?(client: PrismaClient): Promise<void>;
   };
+  assertIndependentDrillBoundary?: () => Promise<void>;
   onProgress: (progress: number) => Promise<void>;
 }) => {
   if (input.protectedDatabaseRoles && input.applicationRecoveryRoles) {
     throw new Error('Application recovery and checkpoint recovery scopes are mutually exclusive.');
+  }
+  if (input.protectedCatalogDrill && (input.protectedCatalogRollback || input.applicationRecoveryRoles
+    || !input.assertIndependentDrillBoundary || input.applyMigrations !== false)) {
+    throw new Error('Independent catalog restore requires an exact detached stage.');
   }
   if (input.applicationRecoveryRoles && input.packageType === 'SANITIZED_TEST'
     && (process.env.NODE_ENV === 'production' || process.env.ALLOW_SANITIZED_RECOVERY !== 'true')) {
@@ -1074,6 +1239,8 @@ export const stageAndPromoteRecovery = async (input: {
   const safetyFilesRoot = path.join(RECOVERY_ROOT, 'safety', input.operationId);
   const roleScope = input.applicationRecoveryRoles || input.protectedDatabaseRoles;
   let applicationStage: Awaited<ReturnType<typeof prepareApplicationRecoveryStage>> | undefined;
+  let verifyPromotedRoles: (() => Promise<void>) | undefined;
+  let verifyPromotedProtectedCatalog: (() => Promise<CatalogDatabaseIdentity>) | undefined;
   const journal: RestoreJournal = {
     operationId: input.operationId,
     phase: 'STAGED',
@@ -1105,14 +1272,54 @@ export const stageAndPromoteRecovery = async (input: {
     if (manifest.format !== 'sabalan-recovery' || manifest.packageType !== input.packageType || !Array.isArray(manifest.components)) {
       throw new Error('Recovery manifest differs from the approved application package.');
     }
+    const sourceInquiryMode = recoveryPackageInquiryScope(manifest);
+    const destinationInquiryMode = configuredInquiryRecoveryMode();
+    if (sourceInquiryMode === 'erp-only' && destinationInquiryMode === 'legacy-inquiry') {
+      throw new Error('An ERP-only recovery package cannot restore a live Inquiry release.');
+    }
+    if (sourceInquiryMode === 'legacy-inquiry') {
+      journal.inquiryDestinationMode = destinationInquiryMode;
+      const sqlite = path.join(payloadRoot, INQUIRY_RECOVERY_COMPONENT);
+      const component = manifest.components.find(item => item.path === INQUIRY_RECOVERY_COMPONENT)!;
+      if ((await fs.promises.stat(sqlite)).size !== component.size || await sha256File(sqlite) !== component.sha256) {
+        throw new Error('Recovery SQLite component changed.');
+      }
+      if (destinationInquiryMode === 'erp-only') {
+        const result = await execFileAsync('sqlite3', ['-readonly', sqlite, 'PRAGMA integrity_check;'], { windowsHide: true, timeout: 30_000 });
+        if (result.stdout.trim() !== 'ok') throw new Error('Historical Inquiry SQLite integrity check failed.');
+      }
+    }
+    if (sourceInquiryMode === 'erp-only' && fs.existsSync(path.join(payloadRoot, 'inquiry'))) throw new Error('ERP-only package has undeclared Inquiry data.');
+    const assertReceiptRestoreBoundary = roleScope?.assertBoundary ?? input.assertIndependentDrillBoundary;
+    if (sourceInquiryMode === 'erp-only' && manifest.inquiryRetirementArchive !== undefined && assertReceiptRestoreBoundary) {
+      await assertReceiptRestoreBoundary();
+      journal.inquiryRetirementArchive = await prepareInquiryRetirementRestore(
+        RECOVERY_COORDINATION_DIR, process.env.DEPLOYMENT_REMOTE_MOUNT || '', manifest.inquiryRetirementArchive);
+    }
     const protectedRoles = input.applicationRecoveryRoles ? undefined
       : await readProtectedRoleSnapshot(payloadRoot, manifest, input.protectedDatabaseRoles);
+    const catalogSource = input.protectedCatalogDrill ? await readDrilledCatalogSource(payloadRoot, manifest, input.protectedCatalogDrill)
+      : input.protectedCatalogRollback ? await readProtectedCatalogSource(payloadRoot, manifest) : undefined;
+    if (catalogSource && input.protectedCatalogRollback) {
+      const owner = input.protectedCatalogRollback;
+      if (process.env.BACKEND_RUNTIME_ROLE !== 'control' || input.applicationRecoveryRoles
+        || input.applyMigrations !== false || !input.preservePackage || !owner.sourceDatabase
+        || catalogSource.deploymentId !== owner.deploymentId || catalogSource.database.name !== config.database
+        || !sameCatalogDatabase(catalogSource.database, owner.sourceDatabase)) {
+        throw new Error('Protected catalog restore requires the original checkpoint rollback owner.');
+      }
+      assertRuntimeControlOwnership();
+      await owner.assertBoundary();
+    }
+    const dormantRoles = catalogSource ? await readProtectedRoleSnapshot(payloadRoot, manifest,
+      protectedRoles ? null : { roles: protectedDormantRoles, source: catalogSource.database.name },
+      PROTECTED_DORMANT_ACL_COMPONENT) : undefined;
     if (protectedRoles && (input.packageType !== 'COMPLETE' || input.applyMigrations !== false)) {
       throw new Error('Protected role recovery requires an exact-schema rollback.');
     }
     await input.onProgress(20);
     await roleScope?.assertBoundary();
-    await createDatabase(process.env.DATABASE_URL || '', stagedDatabase, Boolean(protectedRoles || roleScope));
+    await createDatabase(process.env.DATABASE_URL || '', stagedDatabase, Boolean(protectedRoles || dormantRoles || roleScope));
     const stagedUrl = databaseUrlWithName(process.env.DATABASE_URL || '', stagedDatabase);
     if (input.applicationRecoveryRoles) {
       applicationStage = await prepareApplicationRecoveryStage(process.env.DATABASE_URL || '', stagedDatabase,
@@ -1139,6 +1346,10 @@ export const stageAndPromoteRecovery = async (input: {
       await input.protectedDatabaseRoles.assertBoundary();
       await applyProtectedDatabaseRoles(stagedUrl, input.protectedDatabaseRoles.roles, protectedRoles, input.protectedDatabaseRoles.source);
     }
+    if (dormantRoles && catalogSource) {
+      await (input.protectedCatalogRollback ?? input.protectedCatalogDrill)!.assertBoundary();
+      await applyProtectedDatabaseRoles(stagedUrl, protectedDormantRoles, dormantRoles, catalogSource.database.name, 'dormant');
+    }
     if (input.applyMigrations !== false && !applicationStage) await migrateDatabase(restoreUrl);
     await applicationStage?.verifySchema();
     if (input.packageType === 'SANITIZED_TEST') {
@@ -1151,8 +1362,36 @@ export const stageAndPromoteRecovery = async (input: {
     const stagedClient = new PrismaClient({ datasources: { db: { url: restoreUrl } } });
     try {
       await stagedClient.$queryRaw`SELECT 1`;
+      if (catalogSource) {
+        const staged = await verifyProtectedCatalogCheckpointDatabase(stagedClient, catalogSource,
+          catalogProjectionEnvironment(stagedUrl, input.protectedCatalogDrill, input.protectedDatabaseRoles),
+          { independentDrill: Boolean(input.protectedCatalogDrill) });
+        if (input.protectedCatalogRollback) {
+          journal.protectedCatalogRestore = parseProtectedCatalogRestore({
+            format: 'sabalan-protected-catalog-restore/v1', operationId: input.operationId, checkpointSha256: input.checksum,
+            database: { ...staged, name: config.database }, source: catalogSource,
+          });
+        }
+        if (input.protectedCatalogDrill) {
+          const drill = input.protectedCatalogDrill;
+          const expected = { ...staged, name: config.database };
+          verifyPromotedProtectedCatalog = async () => {
+            await drill.assertBoundary(true);
+            const environment = catalogProjectionEnvironment(process.env.DATABASE_URL || '', drill, input.protectedDatabaseRoles);
+            const actual = await withSystemRecoveryDatabaseClient(config.database, database =>
+              verifyProtectedCatalogCheckpointDatabase(database, catalogSource, environment, { independentDrill: true }));
+            if (!sameCatalogDatabase(actual, expected)) {
+              throw new Error('Independent protected catalog restore did not promote the verified stage database.');
+            }
+            return actual;
+          };
+        }
+      }
       await input.applicationRecoveryRoles?.prepareStage?.(stagedClient);
-      if (input.protectedDatabaseRoles) await input.prepareProtectedStage?.(stagedClient);
+      if (input.prepareProtectedStage && (input.protectedDatabaseRoles || (catalogSource && input.protectedCatalogRollback))) {
+        await input.protectedCatalogRollback?.assertBoundary();
+        await input.prepareProtectedStage(stagedClient);
+      }
       await validateStoredFileReferences(stagedClient, payloadRoot);
       await stagedClient.authSession.updateMany({
         where: { revokedAt: null },
@@ -1164,12 +1403,19 @@ export const stageAndPromoteRecovery = async (input: {
     // A metadata callback must not introduce privileged definitions either.
     await applicationStage?.verifySchema();
     await applicationStage?.finalize();
-    if (input.applyMigrations !== false) {
+    const verificationRoles = applicationStage?.trustedRoles || protectedRoles;
+    if (verificationRoles && roleScope) {
+      verifyPromotedRoles = () => verifyPromotedProtectedDatabaseRoles(
+        process.env.DATABASE_URL || '', roleScope.roles, verificationRoles, roleScope.source);
+    } else if (dormantRoles && catalogSource) {
+      verifyPromotedRoles = () => verifyPromotedProtectedDatabaseRoles(
+        process.env.DATABASE_URL || '', protectedDormantRoles, dormantRoles, catalogSource.database.name, 'dormant');
+    }
+    if (input.applyMigrations !== false && sourceInquiryMode === 'legacy-inquiry' && destinationInquiryMode === 'legacy-inquiry') {
       // Source/component verification precedes the owned transformation of a
       // private SQLite stage. Old-image rollback retains its original schema.
       if(await sha256File(input.sourcePath)!==input.checksum)throw Object.assign(new Error('Recovery archive changed.'),{code:'RECOVERY_INTEGRITY_FAILED'});
-      const manifest=JSON.parse(await fs.promises.readFile(path.join(payloadRoot,'manifest.json'),'utf8')) as RecoveryManifest;
-      const sqliteComponent=manifest.components.filter(component=>component.path==='inquiry/inquiry.db');
+      const sqliteComponent=manifest.components.filter(component=>component.path===INQUIRY_RECOVERY_COMPONENT);
       const sqliteFile=path.join(payloadRoot,'inquiry','inquiry.db');
       if(sqliteComponent.length!==1 || (await fs.promises.stat(sqliteFile)).size!==sqliteComponent[0].size
         || await sha256File(sqliteFile)!==sqliteComponent[0].sha256)throw Object.assign(new Error('Recovery SQLite component changed.'),{code:'RECOVERY_INTEGRITY_FAILED'});
@@ -1180,10 +1426,10 @@ export const stageAndPromoteRecovery = async (input: {
     await writeRestoreJournal(journal);
     await input.onProgress(50);
     await roleScope?.assertBoundary();
-    await pauseInquiryForRecovery(input.operationId);
+    if (sourceInquiryMode === 'legacy-inquiry') await pauseInquiryForRecovery(input.operationId);
     const mappings = [
       ...FILE_RECOVERY_MAPPINGS.map(({ payloadPath, livePath, safetyName }) => [payloadPath, livePath, safetyName] as const),
-      ['inquiry', INQUIRY_SOURCE_DIR, 'inquiry'],
+      ...(sourceInquiryMode === 'legacy-inquiry' ? [['inquiry', inquiryRestoreDirectory(destinationInquiryMode), 'inquiry'] as const] : []),
     ] as const;
     for (const [relativeSource, destination, safetyName] of mappings) {
       await replaceDirectoryContents(path.join(payloadRoot, relativeSource), destination, path.join(safetyFilesRoot, safetyName));
@@ -1192,6 +1438,7 @@ export const stageAndPromoteRecovery = async (input: {
     await writeRestoreJournal(journal);
     await input.onProgress(70);
     await roleScope?.assertBoundary();
+    if (catalogSource) await (input.protectedCatalogRollback ?? input.protectedCatalogDrill)!.assertBoundary();
     const current = config.database.replace(/"/g, '""');
     const staged = stagedDatabase.replace(/"/g, '""');
     const safety = safetyDatabase.replace(/"/g, '""');
@@ -1200,7 +1447,7 @@ export const stageAndPromoteRecovery = async (input: {
       'postgres',
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${current.replace(/'/g, "''")}', '${staged.replace(/'/g, "''")}') AND pid <> pg_backend_pid()`,
     );
-    if (protectedRoles || applicationStage) {
+    if (protectedRoles || dormantRoles || applicationStage) {
       await promoteProtectedDatabaseStage(process.env.DATABASE_URL || '', stagedDatabase, safetyDatabase);
     } else {
       await psql(process.env.DATABASE_URL || '', 'postgres', `ALTER DATABASE "${current}" RENAME TO "${safety}"`);
@@ -1219,17 +1466,12 @@ export const stageAndPromoteRecovery = async (input: {
       await fs.promises.rm(SANITIZED_MARKER_PATH, { force: true });
     }
     await input.onProgress(90);
-      const protectedScope = roleScope;
-      const verificationRoles = applicationStage?.trustedRoles || protectedRoles;
-    return { promoted: true, journal, ...(verificationRoles && protectedScope ? {
-      verifyPromotedRoles: () => verifyPromotedProtectedDatabaseRoles(
-        process.env.DATABASE_URL || '', protectedScope.roles, verificationRoles, protectedScope.source),
-    } : {}) };
+    return { promoted: true, journal, verifyPromotedRoles, verifyPromotedProtectedCatalog };
   } catch (error) {
     const currentJournal = fs.existsSync(RESTORE_JOURNAL_PATH)
       ? JSON.parse(await fs.promises.readFile(RESTORE_JOURNAL_PATH, 'utf8')) as RestoreJournal
       : journal;
-    if (roleScope && currentJournal.phase === 'FILES_PROMOTED') {
+    if ((roleScope || currentJournal.protectedCatalogRestore || input.protectedCatalogDrill) && currentJournal.phase === 'FILES_PROMOTED') {
       // A failed client response can follow a committed rename. Leave an
       // ambiguous journal for startup recovery instead of reverting live files.
       const status = await psql(process.env.DATABASE_URL || '', 'postgres', `
@@ -1240,18 +1482,31 @@ export const stageAndPromoteRecovery = async (input: {
             AND NOT EXISTS (SELECT FROM pg_database WHERE datname = '${safetyDatabase}') THEN 'staged'
           ELSE 'unknown' END) TO STDOUT
       `);
-      if (status.stdout.trim() === 'promoted') return { promoted: true, journal: currentJournal };
+      if (status.stdout.trim() === 'promoted') {
+        if (currentJournal.protectedCatalogRestore || input.protectedCatalogDrill) {
+          if (currentJournal.protectedCatalogRestore) {
+            await withSystemRecoveryDatabaseClient(config.database, database => verifyPromotedCatalogRestore(database, currentJournal));
+          } else {
+            if (!verifyPromotedProtectedCatalog) throw error;
+            await verifyPromotedProtectedCatalog();
+          }
+          await verifyPromotedRoles?.();
+          currentJournal.phase = 'DATABASE_PROMOTED';
+          await writeRestoreJournal(currentJournal);
+        }
+        return { promoted: true, journal: currentJournal, verifyPromotedRoles, verifyPromotedProtectedCatalog };
+      }
       if (status.stdout.trim() !== 'staged') throw error;
     }
     if (currentJournal.phase === 'DATABASE_PROMOTED') {
       // The promoted database stays behind the inquiry restart marker until
       // startup replays every post-checkpoint erasure and finalizes recovery.
-      return { promoted: true, journal: currentJournal };
+      return { promoted: true, journal: currentJournal, verifyPromotedRoles, verifyPromotedProtectedCatalog };
     }
     if (fs.existsSync(safetyFilesRoot)) {
       const mappings = [
         ...FILE_RECOVERY_MAPPINGS.map(({ safetyName, livePath }) => [safetyName, livePath] as const),
-        ['inquiry', INQUIRY_SOURCE_DIR],
+        ['inquiry', inquiryRestoreDirectory(currentJournal.inquiryDestinationMode ?? configuredInquiryRecoveryMode())],
       ] as const;
       for (const [safetyName, destination] of mappings) {
         await restoreDirectoryFromSafety(path.join(safetyFilesRoot, safetyName), destination);
@@ -1294,11 +1549,48 @@ export const readRestoreJournal = async (): Promise<RestoreJournal | null> => {
   return journal;
 };
 
+export async function verifyPromotedCatalogRestore(prisma: PrismaClient, journal: RestoreJournal) {
+  if (journal.protectedCatalogRestore !== undefined) {
+    if (process.env.BACKEND_RUNTIME_ROLE !== 'control') throw new Error('Protected catalog rollback finalization requires its control owner.');
+    assertRuntimeControlOwnership();
+    const certificate = parseProtectedCatalogRestore(journal.protectedCatalogRestore);
+    if (certificate.operationId !== journal.operationId || certificate.checkpointSha256 !== journal.checksum
+      || !journal.preservePackage || !sameCatalogDatabase(certificate.database,
+        await verifyProtectedCatalogCheckpointDatabase(prisma, certificate.source, process.env))) {
+      throw new Error('Protected catalog rollback journal no longer identifies the restored database.');
+    }
+    return certificate;
+  }
+}
+
+export async function finishInterruptedProtectedCatalogCleanup(prisma: PrismaClient, journal: RestoreJournal,
+  certificate: ProtectedCatalogRestore) {
+  const installed = readProtectedCatalogRestore(RECOVERY_COORDINATION_DIR);
+  const restored = await prisma.recoveryOperation.findUnique({ where: { id: journal.operationId },
+    select: { packageType: true, source: true, status: true, encryptedSha256: true } });
+  if (JSON.stringify(installed) !== JSON.stringify(certificate) || restored?.packageType !== 'COMPLETE'
+    || restored.source !== 'RESTORED' || restored.status !== 'COMPLETED' || restored.encryptedSha256 !== certificate.checkpointSha256
+    || journal.safetyFilesRoot !== path.join(RECOVERY_ROOT, 'safety', journal.operationId)) {
+    throw new Error('Protected catalog rollback safety database is absent before proven finalization.');
+  }
+  // The completed recovery row and installed certificate were published only
+  // after verified erasure replay. The remaining cleanup can be retried.
+  await fs.promises.rm(journal.safetyFilesRoot, { recursive: true, force: true });
+  await fs.promises.rm(RESTORE_JOURNAL_PATH, { force: true });
+}
+
 export const finalizePromotedRecovery = async (prisma: PrismaClient, journal: RestoreJournal) => {
   assertNoUnclosedContinuousWalOwners(RECOVERY_COORDINATION_DIR);
+  const certificate = await verifyPromotedCatalogRestore(prisma, journal);
+  // Startup calls finalization only for a promoted database. A staged restore
+  // or interrupted rollback never creates or deletes a retirement receipt.
+  if (journal.inquiryRetirementArchive !== undefined) {
+    if (configuredInquiryRecoveryMode() !== 'erp-only') throw new Error('The restored Inquiry retirement receipt requires ERP-only recovery.');
+    await installRestoredInquiryRetirement(RECOVERY_COORDINATION_DIR, process.env.DEPLOYMENT_REMOTE_MOUNT || '', journal.inquiryRetirementArchive);
+  }
   if(journal.inquiryTransformation){
     if(journal.inquiryTransformation.operationId!==journal.operationId||journal.inquiryTransformation.archiveSha256!==journal.checksum)throw new Error('INQUIRY_TRANSFORMATION_JOURNAL_MISMATCH');
-    await verifyInquiryTransformation(path.join(INQUIRY_SOURCE_DIR,'inquiry.db'),journal.inquiryTransformation);
+    await verifyInquiryTransformation(path.join(inquiryRestoreDirectory(journal.inquiryDestinationMode ?? configuredInquiryRecoveryMode()),'inquiry.db'),journal.inquiryTransformation);
   }
   const actorExists = await prisma.user.findUnique({ where: { id: journal.actorId }, select: { id: true } });
   const existing = await prisma.recoveryOperation.findUnique({ where: { id: journal.operationId } });
@@ -1367,6 +1659,7 @@ export const finalizePromotedRecovery = async (prisma: PrismaClient, journal: Re
       payload: { actorDisplay: journal.actorDisplay },
     });
   }
+  if (certificate) await publishProtectedCatalogRestore(RECOVERY_COORDINATION_DIR, certificate);
   await dropDatabase(process.env.DATABASE_URL || '', journal.safetyDatabase);
   await fs.promises.rm(journal.safetyFilesRoot, { recursive: true, force: true });
   if (!journal.preservePackage) await fs.promises.rm(journal.packageStoragePath, { force: true });
@@ -1379,7 +1672,7 @@ export const rollbackInterruptedRecovery = async (journal: RestoreJournal) => {
   assertNoUnclosedContinuousWalOwners(RECOVERY_COORDINATION_DIR);
   const mappings = [
     ...FILE_RECOVERY_MAPPINGS.map(({ safetyName, livePath }) => [safetyName, livePath] as const),
-    ['inquiry', INQUIRY_SOURCE_DIR],
+    ['inquiry', inquiryRestoreDirectory(journal.inquiryDestinationMode ?? configuredInquiryRecoveryMode())],
   ] as const;
   try {
     for (const [safetyName, destination] of mappings) {

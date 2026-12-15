@@ -3,9 +3,39 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import type { Prisma } from '@prisma/client';
-import { compileProtectedBridgeMigration, compileProtectedCurrentRelease,
-  assertProtectedCurrentReleaseRetryEvidence, protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
+  assertProtectedCurrentReleaseRetryEvidence, preflightProtectedCurrentRelease,
+  protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
+
+test('preflight rejects incomplete protected history before maintenance in a read-only snapshot', async () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => [entry.name, fs.readFileSync(path.join(directory, entry.name, 'migration.sql'))]));
+  const { release } = planProtectedCurrentRelease(files, new Set(files.keys()));
+  const calls: string[] = [];
+  const tx = {
+    $executeRaw(strings: TemplateStringsArray) { calls.push(strings.join('')); return 0; },
+    $queryRaw(strings: TemplateStringsArray) {
+      assert.match(strings.join('?'), /SELECT checksum,finished_at AS finished,logs FROM public\._prisma_migrations/);
+      calls.push('read receipt');
+      return [{ checksum: release[0].sha256, finished: new Date(), logs: null }];
+    },
+  };
+  const database = {
+    $transaction(run: (client: typeof tx) => Promise<void>, options: { isolationLevel: string }) {
+      assert.equal(options.isolationLevel, 'RepeatableRead');
+      return run(tx);
+    },
+  } as unknown as PrismaClient;
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, new Set([release[1].name])),
+    /PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, new Set([release[0].name])),
+    /PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN/);
+  assert.deepEqual(calls, ['SET TRANSACTION READ ONLY', 'read receipt']);
+});
 
 test('same-operation retry rejects changed quantity, duty, waybill, or pickup evidence', () => {
   const owner = { deploymentId: 'operation-1', releaseId: 'release-1', leaseToken: 'lease-1' };
@@ -22,6 +52,35 @@ test('same-operation retry rejects changed quantity, duty, waybill, or pickup ev
     /HISTORY_UNPROVEN/);
   assert.doesNotThrow(() => assertProtectedCurrentReleaseRetryEvidence(receipt,
     { ...owner, deploymentId: 'later-operation' }, observed));
+});
+
+test('the protected plan covers the repository migration delta from the December 8 release', () => {
+  const directory = path.resolve(__dirname, '../../../prisma/migrations');
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
+  const applied = new Set([...files.keys()].filter(name => name < '20261209'));
+  const { pending, release } = planProtectedCurrentRelease(files, applied);
+  const performance = '20261214090000_performance_erp_release_identity';
+  const historical = '20261214120000_historical_buyer_confirmation';
+  const runtimeRead = '20261214121000_historical_buyer_confirmation_runtime_read';
+  assert.deepEqual(pending.slice(-3), [performance, historical, runtimeRead]);
+  assert.deepEqual(release.slice(-3).map(row => row.tables), [
+    ['performance_promotion_evidence'],
+    ['dispatch_delivery_receipts', 'historical_movement_buyer_confirmations'],
+    ['historical_movement_buyer_confirmations'],
+  ]);
+  assert.ok(release.slice(-3).every(row => row.functions.length === 0));
+  assert.deepEqual(release.at(-1)?.statements, [
+    'GRANT SELECT ON TABLE public.historical_movement_buyer_confirmations TO sabalan_application_runtime;',
+  ]);
+  assert.equal(createHash('sha256').update(release.slice(0, 105).map(row => row.sha256).join('\n')).digest('hex'),
+    '32d7659f03898ca1419623a720400806480a8ce5bd9cde32e307994c8c7f20aa');
+  assert.equal(createHash('sha256').update(release.slice(0, 104).map(row => row.sha256).join('\n')).digest('hex'),
+    'de7f1bf981e8c7caa2ec041ba1440645c2cf4e60ffb74cd055510e1c7c0c72c1');
+
+  files.set('20991231000000_unreviewed_migration', Buffer.from('SELECT 1;'));
+  assert.throws(() => planProtectedCurrentRelease(files, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
 });
 
 test('the complete current release is admitted only with its reviewed ordered SQL bytes', () => {
@@ -131,6 +190,9 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261213107000_crm_follow_up_reviews',
     '20261213108000_crm_first_sale_profile',
     '20261213109000_dispatch_and_team_goal_runtime_permissions',
+    '20261214090000_performance_erp_release_identity',
+    '20261214120000_historical_buyer_confirmation',
+    '20261214121000_historical_buyer_confirmation_runtime_read',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
@@ -138,7 +200,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
   assert.deepEqual(release.slice(54).map(row => row.statements.length),
-    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1]);
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1, 2, 1]);
   assert.deepEqual(release[91].tables, [
     'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
   ]);
@@ -305,6 +367,19 @@ test('protected migration receipts verify exact ACLs across the dormant to restr
     [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT'])]), sellerNames, split));
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
     [...sellerObjects, table('seller_commitment_bulk_requests', ['INSERT', 'SELECT', 'UPDATE'])]), sellerNames, split), /RUNTIME_ACL_DRIFT/);
+  const historicalTable = 'historical_movement_buyer_confirmations';
+  const historical = new Set([...names, '20261214120000_historical_buyer_confirmation']);
+  const historicalRead = new Set([...historical, '20261214121000_historical_buyer_confirmation_runtime_read']);
+  const ungranted = table(historicalTable, []);
+  const readOnly = table(historicalTable, ['SELECT']);
+  const writeGrant = table(historicalTable, ['SELECT', 'INSERT']);
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, ungranted]), historical, legacy));
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, readOnly]), historicalRead, legacy));
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(true, [...stagedTables, ...routines, readOnly]), historicalRead, split));
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(false, [...dormantTables, ...routines, ungranted]), historicalRead, legacy),
+    /RUNTIME_ACL_DRIFT/);
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [...stagedTables, ...routines, writeGrant]), historicalRead, split),
+    /RUNTIME_ACL_DRIFT/);
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [registry, ...fullTables.filter(object => object.name !== registry.name),
     ...fullRoutines]), fullNames, split), /RUNTIME_ACL_DRIFT/);
 });

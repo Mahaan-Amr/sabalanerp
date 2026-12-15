@@ -2,9 +2,17 @@
 import { ErpEmptyState, ErpSection } from '@/components/erp';
 import { accountMoney, type CustomerAccount } from './customerAccountModel';
 import { customerAccountInsights } from './customerAccountInsights';
+import CustomerReconciliation from './CustomerReconciliation';
 import styles from './customerAccountWorkspace.module.css';
 
 export default function CustomerAccountAnalytics({ account }: { account: CustomerAccount }) {
+  return <div className="space-y-4">
+    {account.reconciliation && <CustomerReconciliation report={account.reconciliation} />}
+    <DebtAnalysis account={account} />
+  </div>;
+}
+
+function DebtAnalysis({ account }: { account: CustomerAccount }) {
   const insight = customerAccountInsights(account);
   if (insight.original === BigInt(0)) return <ErpEmptyState title="بدهی قطعی ثبت نشده است" />;
   return <div className={styles.analytics}>

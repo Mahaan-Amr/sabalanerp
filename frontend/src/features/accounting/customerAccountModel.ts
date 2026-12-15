@@ -4,6 +4,10 @@ export type CustomerAccountRow = {
 };
 export type OperationAvailability = { status: 'CLOSED'; message: string } | { status: 'AVAILABLE' };
 export type CustomerAccount = {
+  reconciliation?: {
+    ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
+    issues: { code: string; recordId: string | null; expectedRials: string; actualRials: string | null }[];
+  } | null;
   sourceShareWrites?: OperationAvailability;
   receiptCancellation?: OperationAvailability;
   movements: Array<{ id: string; label: string; at: string; debit: string; credit: string; balance: string; voucherId: string | null; contractId: string | null }>;

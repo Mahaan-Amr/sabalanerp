@@ -94,6 +94,8 @@ test('legacy resolution retains original corrections and forbids assigning past 
       parts: [{ key: 'collected', kind: 'CHECK', existingCheckId: collectedCheck.id, amountRials: 80n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id }],
       resolvedShares: [{ partKey: 'collected', allocations: [], refunds: [{ refundId: historical.refunds[0].id, amountRials: 50n }] }] });
     const collectedResult = await readCustomerWorkspace(f.db, { id: collectedCustomer, asOf: new Date(), userId: f.actor.id });
+    assert.deepEqual(collectedResult.reconciliation?.issues, []);
+    assert.equal(collectedResult.reconciliation?.ledgerRials, -30n);
     assert.equal(collectedResult.refundableRials, 30n); assert.equal(collectedResult.netBalanceRials, -30n);
     assert.equal(collectedResult.receipts[0].checkInstrumentId, collectedCheck.id);
   } finally { await f.close(); }

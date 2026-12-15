@@ -71,7 +71,8 @@ export const createTemporaryConcurrencyDatabase = async (input: {
   const databaseUrl = temporaryDatabaseUrl(input.sourceDatabaseUrl, databaseName);
   const quoted = `"${databaseName}"`;
   verifyComposeTarget(input.repositoryRoot);
-  compose(input.repositoryRoot, `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'CREATE DATABASE ${quoted}'`);
+  const { dockerTestDatabases } = require(path.join(input.repositoryRoot, 'scripts/lib/local-test-databases.cjs'));
+  const dropDatabase = dockerTestDatabases(process.env.SABALAN_LOCAL_REPOSITORY_ROOT || input.repositoryRoot).create(databaseName);
   try {
     if (input.migrateEmptySchema) {
       const prismaExecutable = path.join(input.repositoryRoot, 'backend', 'node_modules', 'prisma', 'build', 'index.js');
@@ -90,7 +91,7 @@ export const createTemporaryConcurrencyDatabase = async (input: {
       compose(input.repositoryRoot, `set -o pipefail; pg_dump --username postgres --dbname sabalanerp --no-owner --no-privileges --exclude-table-data=public.crm_customer_cards --exclude-table-data=public.partner_case_tracking_codes --exclude-table-data=public.partner_inquiry_notification_deliveries | psql -v ON_ERROR_STOP=1 --username postgres --dbname ${quoted}`);
     }
   } catch (error) {
-    compose(input.repositoryRoot, `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+    dropDatabase();
     throw error;
   }
   let cleaned = false;
@@ -110,7 +111,7 @@ export const createTemporaryConcurrencyDatabase = async (input: {
           }
           // A new connection racing the census makes the ordinary DROP fail.
           // Never terminate another client's unfinished work to finish a test.
-          compose(input.repositoryRoot, `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+          dropDatabase();
           const remaining = compose(input.repositoryRoot,
             `psql -v ON_ERROR_STOP=1 --tuples-only --no-align --username postgres --dbname postgres --command "SELECT count(*) FROM pg_database WHERE datname = '${databaseName}'"`).trim();
           if (remaining === '0') { cleaned = true; return; }

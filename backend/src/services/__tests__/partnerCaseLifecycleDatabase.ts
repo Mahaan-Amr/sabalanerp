@@ -34,14 +34,13 @@ export async function createPartnerLifecycleDatabase(input: { repositoryRoot: st
     { cwd: input.repositoryRoot, encoding: 'utf8', timeout: 30_000 });
   assertSabalanerpLocalPostgresTarget(status);
   const quoted = `"${databaseName}"`;
-  compose(input.repositoryRoot,
-    `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'CREATE DATABASE ${quoted}'`);
+  const { dockerTestDatabases } = require(path.join(input.repositoryRoot, 'scripts/lib/local-test-databases.cjs'));
+  const dropDatabase = dockerTestDatabases(input.repositoryRoot).create(databaseName);
   try {
     compose(input.repositoryRoot, `set -o pipefail; pg_dump --schema-only --username postgres --dbname ${sourceName} ` +
       `--no-owner --no-privileges | psql -v ON_ERROR_STOP=1 --username postgres --dbname ${quoted}`);
   } catch (error) {
-    compose(input.repositoryRoot,
-      `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+    dropDatabase();
     throw error;
   }
   let cleaned = false;
@@ -62,8 +61,7 @@ export async function createPartnerLifecycleDatabase(input: { repositoryRoot: st
         }
         await new Promise(resolve => setTimeout(resolve, 500));
       }
-      compose(input.repositoryRoot,
-        `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+      dropDatabase();
       cleaned = true;
     },
   };

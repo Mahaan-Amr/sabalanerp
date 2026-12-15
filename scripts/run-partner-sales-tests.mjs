@@ -1,3 +1,4 @@
+import { dockerTestDatabases } from './lib/local-test-databases.cjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises';
@@ -106,7 +107,7 @@ async function runBrowserAcceptance() {
   const quoted = quoteIdentifier(databaseName);
   const databaseUrl = `postgresql://postgres:sabalanerp-local-only@127.0.0.1:55432/${databaseName}` +
     '?schema=public&connection_limit=2&pool_timeout=10';
-  let databaseCreated = false;
+  let dropDatabase;
   let backendSwitched = false;
   compose(['ps']);
   try {
@@ -114,8 +115,7 @@ async function runBrowserAcceptance() {
     // candidate images before switching the existing local stack so browser
     // evidence cannot accidentally exercise an older checkout.
     compose(['build', 'backend', 'frontend']);
-    postgres(`psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'CREATE DATABASE ${quoted}'`);
-    databaseCreated = true;
+    dropDatabase = dockerTestDatabases(repositoryRoot).create(databaseName);
     postgres(`set -o pipefail; pg_dump --schema-only --username postgres --dbname sabalanerp --no-owner --no-privileges ` +
       `| psql -v ON_ERROR_STOP=1 --username postgres --dbname ${quoted}`);
     // The backend entrypoint runs prisma migrate deploy. Preserve only migration
@@ -158,10 +158,8 @@ async function runBrowserAcceptance() {
       compose(['up', '-d', '--force-recreate', '--no-deps', 'backend'], { LOCAL_POSTGRES_DATABASE: 'sabalanerp' });
       waitForServiceHealth('backend');
     }
-    if (databaseCreated) {
-      postgres(`psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command ` +
-        `"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${databaseName}' AND pid <> pg_backend_pid()"`);
-      postgres(`psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+    if (dropDatabase) {
+      dropDatabase();
       manifest.browserDatabaseCleanup = { database: databaseName, status: 'dropped' };
     }
     if (backendSwitched) manifest.restoredRuntime = await preflight();

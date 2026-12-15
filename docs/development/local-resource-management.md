@@ -14,3 +14,11 @@ The standard frontend runtime defaults to 4 GiB. Node defaults to 3072 MiB of ol
 After successful managed startup the launcher retains the newest eligible untagged fallback per service for each of the fingerprinted and Watch builds and removes older eligible images by immutable ID without force or parent pruning. Eligibility requires Compose ownership, the local build marker, a valid input fingerprint or the Watch marker, known labels, no tags or repository digests, and no running or stopped container references. Any additional label, including `io.sabalanerp.local.protect`, excludes the image from removal. If inspection fails, cleanup stops.
 
 Image cleanup leaves containers, databases, volumes, backup files, legacy images without fingerprints, and build caches untouched. Shared layers and virtual disk allocation can delay visible host disk savings. This housekeeping cannot guarantee enough space for every future build.
+
+## Temporary test databases
+
+The shipment concurrency, Partner lifecycle, dispatch document, Partner browser and local hiring harnesses mark newly created databases before loading fixtures. Each comment records a signed run identity bound to the machine, database name, PostgreSQL system identifier and database OID. Keep the per-user key at `~/.sabalanerp-local-test-key` private. Losing it prevents automatic cleanup of databases signed with the previous key.
+
+Normal teardown checks the marker again and uses ordinary PostgreSQL DROP. After a successful managed startup, interrupted runs become eligible after 24 hours only if the creating process is demonstrably gone. A running or stopped container configuration referencing the database, a session, prepared transaction, replication slot, subscription or changed ownership or access settings prevents removal. Changing the database comment places it outside this cleanup. Failed inspections stop cleanup. No client is disconnected.
+
+Unmarked databases, including any interrupted before marking, legacy test copies, ERP, recovery and private rehearsal evidence remain outside this policy. Use the read-only database report to investigate those separately. Partner output QA streams its source directly into the backend, avoiding duplicate staging archives on the host and in the container. Existing temporary files are left untouched.

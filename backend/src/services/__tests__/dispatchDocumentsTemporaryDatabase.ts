@@ -81,7 +81,8 @@ export const createDispatchDocumentsTemporaryDatabase = async (input: {
     return `--exclude-table-data=public.${table}`;
   }).join(' ');
   verifySabalanerpLocalPostgres(input.repositoryRoot);
-  compose(input.repositoryRoot, `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'CREATE DATABASE ${quoted}'`);
+  const { dockerTestDatabases } = require(path.join(input.repositoryRoot, 'scripts/lib/local-test-databases.cjs'));
+  const dropDatabase = dockerTestDatabases(process.env.SABALAN_LOCAL_REPOSITORY_ROOT || input.repositoryRoot).create(databaseName);
   try {
     compose(input.repositoryRoot, `set -o pipefail; pg_dump --username postgres --dbname ${sourceName} --no-owner --no-privileges ${input.schemaOnly ? '--schema-only' : excludedTables} | psql -v ON_ERROR_STOP=1 --username postgres --dbname ${quoted}`);
     if (input.schemaOnly) {
@@ -103,7 +104,7 @@ export const createDispatchDocumentsTemporaryDatabase = async (input: {
       env: { ...process.env, DATABASE_URL: databaseUrl.toString() },
       stdio: 'pipe', encoding: 'utf8', timeout: 120_000 });
   } catch (error) {
-    compose(input.repositoryRoot, `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+    dropDatabase();
     throw error;
   }
   let cleaned = false;
@@ -121,7 +122,7 @@ export const createDispatchDocumentsTemporaryDatabase = async (input: {
           const outstanding = compose(input.repositoryRoot,
             `psql -v ON_ERROR_STOP=1 --tuples-only --no-align --username postgres --dbname postgres --command "SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = '${databaseName}') + (SELECT count(*) FROM pg_prepared_xacts WHERE database = '${databaseName}')"`).trim();
           if (outstanding !== '0') throw new Error('Temporary database still has sessions or prepared transactions; preserving its data.');
-          compose(input.repositoryRoot, `psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'DROP DATABASE IF EXISTS ${quoted}'`);
+          dropDatabase();
           const remaining = compose(input.repositoryRoot,
             `psql -v ON_ERROR_STOP=1 --tuples-only --no-align --username postgres --dbname postgres --command "SELECT count(*) FROM pg_database WHERE datname = '${databaseName}'"`).trim();
           if (remaining === '0') { cleaned = true; return; }

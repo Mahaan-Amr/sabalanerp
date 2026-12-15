@@ -141,6 +141,10 @@ test('recovery overlay selects one data subpath and preserves coordination mount
     for (const source of [undefined, './coordination fixture']) {
       const base = config([], source);
       const restored = config(['-f', recoveryOverlay], source);
+      assert.equal(base.backend.environment.LOCAL_NATIVE_BOOT_RECOVERY, '1');
+      assert.equal(restored.backend.environment.LOCAL_NATIVE_BOOT_RECOVERY, '0');
+      assert.equal(mount(base.backend, '/app/local-docker/reboot.py').read_only, true);
+      assert.deepEqual(base.backend.command.slice(0, 2), ['python3', '/app/local-docker/reboot.py']);
       const target = '/app/recovery-coordination';
       const original = mount(base.backend, target);
       assert.equal(original.type, source ? 'bind' : 'volume');

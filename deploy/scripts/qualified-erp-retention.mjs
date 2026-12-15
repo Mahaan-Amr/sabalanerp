@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readPinnedContent, validateInstalledApplicationGraph } from './prebuilt-release-plan.mjs';
 import { manifestFrom, verifyArchiveBytes, syncDirectory, installPrivate, sha } from './qualified-erp-artifacts.mjs';
+import { readErpFrontendHistory } from './erp-edge-epochs.mjs';
 import { maintenanceImageBinding, readMaintenanceRecord } from '../../backend/scripts/maintenance-image-binding.mjs';
 
 const roles = ['backend', 'frontend'];
@@ -114,6 +115,33 @@ function bundle(directory, pin, recordsByPlan) {
   return { directory, pin, planPin, plan, manifest, ...successes[0] };
 }
 
+function onlineBundle(directory, pin, history, managedImages) {
+  safeDirectory(directory, true);
+  const manifest = manifestFrom(readPinnedContent(path.join(directory, 'release.json'), pin, {
+    privatePlan: true, maximum: 64 * 1024,
+  }), pin);
+  const { archiveGraph, browser } = manifest.images.frontend;
+  managedImages.add(archiveGraph.index);
+  managedImages.add(archiveGraph.config);
+  const promotion = history?.promotedFrontends.get(manifest.browserId);
+  assert.ok(promotion, 'online-publication-unavailable');
+  const intent = JSON.parse(readPinnedContent(path.join(directory, 'online-publication-' + promotion.predecessor + '.json'),
+    undefined, { privatePlan: true, maximum: 4096 }));
+  assert.ok(['classic', 'containerd'].includes(intent.imageStore));
+  const image = intent.imageStore === 'containerd' ? archiveGraph.index : archiveGraph.config;
+  assert.deepEqual(intent, { format: 'sabalan-qualified-erp-online-publication/v1', manifestSha256: pin,
+    predecessor: promotion.predecessor, imageStore: intent.imageStore, image, buildId: manifest.browserId });
+  assert.equal(promotion.build.image, image);
+  const retirement = history.retiredFrontends.get(manifest.browserId);
+  assert.ok(retirement, 'online-browser-still-enrolled');
+  assert.equal(retirement.build.image, image);
+  assert.equal(retirement.build.slotId, promotion.build.slotId);
+  assert.ok(Date.parse(retirement.build.supportUntil) <= Date.now(), 'online-browser-still-enrolled');
+  return { directory, pin, manifest, online: true, publicationSha256: promotion.publicationSha256,
+    retirementSha256: retirement.publicationSha256, plan: { imageStore: intent.imageStore,
+      images: { frontend: { image, archiveGraph, browser, archiveFile: path.join(directory, 'frontend.tar') } } } };
+}
+
 function matchingImage(native, release, role) {
   validateInstalledApplicationGraph(release.plan.images[role], native, release.plan.imageStore);
   assert.equal(label(native, 'io.sabalan.performance.source-commit'), release.manifest.commit);
@@ -126,20 +154,21 @@ function matchingImage(native, release, role) {
 }
 
 function receiptBase(release, role, kind) {
-  return path.join(release.directory, 'retirement-' + role + '-' + kind + '-' + release.journalSha256);
+  return path.join(release.directory, 'retirement-' + role + '-' + kind + '-' + (release.retirementSha256 ?? release.journalSha256));
 }
 
 function hasReceipt(file) {
   return Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
 }
 
-export function inspectQualifiedRetention({ repository, project, journalRoots, journals, documents, containers, images, protectedImages }) {
+export async function inspectQualifiedRetention({ repository, project, journalRoots, journals, documents, containers, images, protectedImages }) {
   const state = path.join(repository, '.deploy-state');
   safeDirectory(state);
   const result = { eligible: [], held: [], managedImages: new Set(), scannerFreeBoundary: false };
   const directories = fs.readdirSync(state).filter(name => bundleName.test(name));
   const operationActive = journalRoots.some(root => ['active-deployment-session.json', 'active-deployment.jsonl']
     .some(name => fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })))
+    || hasReceipt(path.join(state, 'erp-blue-green', 'ingress-transition.json'))
     || documents.some(file => path.basename(file) === 'pending-restore.json' && fs.lstatSync(file, { throwIfNoEntry: false }));
   const records = new Map();
   for (const journal of journals) {
@@ -154,13 +183,16 @@ export function inspectQualifiedRetention({ repository, project, journalRoots, j
   }
   if (!directories.length) return result;
   const known = [];
+  const online = [];
+  const history = await readErpFrontendHistory(repository, journalRoots);
   for (const name of directories) {
     const pin = bundleName.exec(name)[1];
     const directory = path.join(state, name);
     try {
-      known.push(bundle(directory, pin, records));
+      if (hasReceipt(path.join(directory, 'maintenance-images.json'))) known.push(bundle(directory, pin, records));
+      else online.push(onlineBundle(directory, pin, history, result.managedImages));
     } catch (error) {
-      result.held.push({ pin, reason: ['journal-unavailable', 'journal-does-not-prove-success'].includes(error.message)
+      result.held.push({ pin, reason: ['journal-unavailable', 'journal-does-not-prove-success', 'online-publication-unavailable', 'online-browser-still-enrolled'].includes(error.message)
         ? error.message : 'bundle-proof-unavailable' });
     }
   }
@@ -187,14 +219,14 @@ export function inspectQualifiedRetention({ repository, project, journalRoots, j
   result.scannerFreeBoundary = Boolean(activeHealthy && previous && !operationActive && !unboundSuccess);
   const provisional = new Set(known.filter(release => !previous || release.finished >= previous.finished)
     .flatMap(release => roles.map(role => release.plan.images[role].image)));
-  for (const release of known) {
-    if (operationActive || unboundSuccess || !activeHealthy || !previous || release.finished >= previous.finished) {
+  for (const release of [...known, ...online]) {
+    if (operationActive || (!release.online && (unboundSuccess || !activeHealthy || !previous || release.finished >= previous.finished))) {
       result.held.push({ pin: release.pin, reason: operationActive ? 'deployment-active'
         : unboundSuccess ? 'recent-successful-release-history-ambiguous'
           : !activeHealthy ? 'serving-release-unproven' : 'active-or-previous-healthy-release' });
       continue;
     }
-    for (const role of roles) {
+    for (const role of release.online ? ['frontend'] : roles) {
       const selection = release.plan.images[role];
       const tags = releaseReferences(role, release.manifest.browserId);
       const native = imageById.get(selection.image);
@@ -238,14 +270,16 @@ function readReceipt(file, expected) {
 
 function recordReceipt(file, artifact, release, observation) {
   const raw = Buffer.from(JSON.stringify({ at: new Date().toISOString(), artifact,
-    deploymentId: release.deploymentId, terminalJournalSha256: release.journalSha256, observation }) + '\n');
+    ...(release.online ? { publicationSha256: release.publicationSha256, retirementSha256: release.retirementSha256 }
+      : { deploymentId: release.deploymentId, terminalJournalSha256: release.journalSha256 }), observation }) + '\n');
   installPrivate(file, raw, sha(raw));
   syncDirectory(path.dirname(file));
 }
 
 export async function retireQualifiedRole(task, { assertLock, removeTag, snapshot }) {
   const { release, role, selection } = task;
-  const find = async () => (await snapshot()).qualified.eligible.find(row => row.release.pin === release.pin && row.role === role);
+  const find = async () => (await snapshot()).qualified.eligible.find(row => row.release.pin === release.pin && row.role === role
+    && row.release.retirementSha256 === release.retirementSha256 && row.release.journalSha256 === release.journalSha256);
   const removed = [];
   if (hasReceipt(selection.archiveFile)) {
     try {
@@ -261,7 +295,9 @@ export async function retireQualifiedRole(task, { assertLock, removeTag, snapsho
     const current = await find();
     if (!current) break;
     const note = receiptBase(release, role, kind);
-    const artifact = { kind, role, manifestSha256: release.pin, planSha256: release.planPin, image: selection.image,
+    const artifact = { kind, role, manifestSha256: release.pin, image: selection.image,
+      ...(release.online ? { publicationSha256: release.publicationSha256, retirementSha256: release.retirementSha256 }
+        : { planSha256: release.planPin }),
       ...(kind === 'archive' ? { file: selection.archiveFile, archiveSha256: selection.archiveGraph.archiveSha256,
         archiveBytes: selection.archiveGraph.archiveBytes } : { references: releaseReferences(role, release.manifest.browserId) }),
     };

@@ -5,6 +5,7 @@ services:
   backend:
     restart: "${LOCAL_BACKEND_RESTART_POLICY:-no}"
     environment:
+      LOCAL_NATIVE_BOOT_RECOVERY: "0"
       INQUIRY_RECOVERY_MODE: legacy-inquiry
       INQUIRY_RECOVERY_SOURCE_DIR: /app/recovery-sources/inquiry
       INQUIRY_RECOVERY_COORDINATED: "true"

@@ -7,6 +7,8 @@ import path from 'path';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import { prisma } from './lib/prisma';
+import { RuntimeWorkBoundary } from './services/runtimeWorkBoundary';
+import { assertPrivateRuntimeOwner } from './services/privateRuntimeOwner';
 import type { BackendRuntimeRole } from './services/runtimeStartup';
 import { resolveRuntimeRole } from './services/runtimeStartup';
 import { runtimeHttpRequests } from './services/httpRequestLifecycle';
@@ -107,7 +109,7 @@ export function createApplication({ runtimeRole, isShuttingDown }: {
 }
 
 function createHttpApplication({ runtimeRole, isShuttingDown }: {
-  runtimeRole: BackendRuntimeRole;
+  runtimeRole: BackendRuntimeRole | 'serving';
   isShuttingDown: () => boolean;
 }) {
   if (applicationConstructed) throw new Error('APPLICATION_ALREADY_CONSTRUCTED');
@@ -141,6 +143,9 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   };
 
   const io = new Server(server, {
+    // The private HTTP qualifier has no cross-slot realtime publisher.
+    ...(runtimeRole === 'serving' ? { allowRequest: (_request: unknown,
+      done: (error: string | null, success: boolean) => void) => done(null, false) } : {}),
     cors: {
       origin: resolveCorsOrigin(),
       methods: ["GET", "POST"],
@@ -168,6 +173,10 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   app.use(createAccountingRequestObserver(process.env.APP_COMMIT));
   app.use(helmet());
   app.use((req, res, next) => {
+    if (runtimeRole === 'serving') {
+      try { assertPrivateRuntimeOwner('http'); }
+      catch { res.status(503).json({ ready: false }); return; }
+    }
     const probe = req.path === '/api/health' || req.path === '/api/ready';
     if (!probe && (externalAdmissionClosed || isShuttingDown())) {
       res.status(503).json({ success: false, error: 'RUNTIME_DRAINING',
@@ -190,7 +199,7 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   app.use(recoveryWriteGuard);
 
   // Routes
-  app.use("/api/system-recovery", systemRecoveryRoutes);
+  if (runtimeRole === 'standalone') app.use("/api/system-recovery", systemRecoveryRoutes);
   app.use("/api/auth", authRoutes);
   app.use("/api/notifications", notificationRoutes);
   app.use("/api/support-tickets", supportTicketRoutes);
@@ -384,4 +393,17 @@ app.use("/api/security", securityRoutes);
   runtimeHttpRequests.install(app);
 
   return { app, server, io, realtimeDelivery, hrRedesignCutoverStartup, closeExternalAdmission };
+}
+
+/** Only the isolated native qualifier can construct the private API listener. */
+export function createPrivateHttpApplication(boundary: RuntimeWorkBoundary, isShuttingDown: () => boolean) {
+  const { scope } = assertPrivateRuntimeOwner('http');
+  if (!(boundary instanceof RuntimeWorkBoundary) || boundary.requests !== runtimeHttpRequests) {
+    throw new Error('PRIVATE_HTTP_BOUNDARY_REQUIRED');
+  }
+  const gate = boundary.context.gateIdentity();
+  if (gate.device !== scope.gate.device || gate.inode !== scope.gate.inode || gate.ownerUid !== scope.gate.ownerUid) {
+    throw new Error('PRIVATE_HTTP_GATE_MISMATCH');
+  }
+  return createHttpApplication({ runtimeRole: 'serving', isShuttingDown });
 }

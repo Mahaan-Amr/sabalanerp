@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {compileBrowserRoutingRegistry,compileBrowserApiBindings,browserRoutingIdentity} from './browser-release-routing.mjs';
+import {compileBrowserRoutingRegistry,compileBrowserApiBindings,browserRoutingIdentity,hasPairedRoutes} from './browser-release-routing.mjs';
 
 const name=/^[a-z][a-z0-9_-]{7,95}$/;
 const exact=(value,keys)=>value && typeof value==='object' && !Array.isArray(value)
@@ -17,7 +17,7 @@ export function compileApiRoutingRegistry(browserInput,input) {
     || !Array.isArray(input.bindings))fail('API_REGISTRY_INVALID');
   const supplied=compileBrowserApiBindings(browser.builds,input.bindings);
   let owners=supplied;
-  if(browserInput.format==='sabalan-browser-routing/v2') {
+  if(hasPairedRoutes(browserInput.format)) {
     const published=compileBrowserApiBindings(browser.builds,browserInput.apiBindings);
     const fields=['buildId','browserManifestSha256','slotId','image','manifestSha256'];
     if(Object.keys(supplied).some(id=>fields.some(field=>supplied[id][field]!==published[id][field])))fail('API_BINDINGS_NOT_PUBLISHED');
@@ -30,7 +30,7 @@ export function compileApiRoutingRegistry(browserInput,input) {
       ...(build.handoffPolicy==='MANUAL_SAVE_REQUIRED'?{handoffPolicy:build.handoffPolicy}:{})});
   }
   return Object.freeze({generation:input.generation,browserRegistryIdentity:input.browserRegistryIdentity,
-    legacy:browser.legacy.erp,bindings:Object.freeze(bindings)});
+    current:browser.current.erp,legacy:browser.legacy.erp,erpOnly:browser.erpOnly,bindings:Object.freeze(bindings)});
 }
 
 export function apiRoutingIdentity(browser,input) {
@@ -45,7 +45,7 @@ export function apiRoutingIdentity(browser,input) {
 export function apiRoutingSnapshot(input) {
   const browser=structuredClone(input);
   compileBrowserRoutingRegistry(browser);
-  if(browser.format!=='sabalan-browser-routing/v2')fail('API_PAIRED_PUBLICATION_REQUIRED');
+  if(!hasPairedRoutes(browser.format))fail('API_PAIRED_PUBLICATION_REQUIRED');
   const api={format:'sabalan-api-routing/v1',generation:browser.generation,
     browserRegistryIdentity:browserRoutingIdentity(browser),bindings:structuredClone(browser.apiBindings)};
   compileApiRoutingRegistry(browser,api);
@@ -58,9 +58,16 @@ export function selectApiRelease(registry,deploymentId,now=Date.now()) {
   // An uninstrumented pre-bootstrap form belongs to the recorded baseline.
   // It must never silently move to the newest business implementation.
   const buildId=deploymentId ?? registry.legacy;
-  if(!Object.hasOwn(registry.bindings,buildId))fail('API_BUILD_UNAVAILABLE');
+  if(!Object.hasOwn(registry.bindings,buildId)) {
+    if (registry.erpOnly) {
+      const code = buildId===registry.legacy ? 'API_LEGACY_MANUAL_SAVE_REQUIRED' : 'API_BUILD_REFRESH_REQUIRED';
+      throw Object.assign(new Error(code),{code,status:409});
+    }
+    fail('API_BUILD_UNAVAILABLE');
+  }
   const binding=registry.bindings[buildId];
   return Object.freeze({...binding,supportUntil:binding.supportUntil===null?null:new Date(binding.supportUntil).toISOString(),
-    ...(binding.handoffPolicy==='MANUAL_SAVE_REQUIRED'?{manualSaveRequired:binding.supportUntil!==null && now>=binding.supportUntil}:{}),
+    ...(binding.handoffPolicy==='MANUAL_SAVE_REQUIRED'||registry.erpOnly&&deploymentId==null
+      ?{manualSaveRequired:binding.supportUntil!==null && now>=binding.supportUntil}:{}),
     requiresDraftHandoff:binding.supportUntil!==null && now>=binding.supportUntil});
 }

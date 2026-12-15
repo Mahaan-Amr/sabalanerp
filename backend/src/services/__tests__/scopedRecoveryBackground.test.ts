@@ -21,6 +21,15 @@ test('an unowned or late background binding cannot replace ordinary recovery adm
     runtime.setRecoveryRuntimeState('NORMAL');
     assert.equal(await runtime.withRecoveryBackgroundWrite(async () => ++effects), 1);
     await runtime.waitForActiveWrites(1000);
+    const previousRole = process.env.BACKEND_RUNTIME_ROLE;
+    try {
+      process.env.BACKEND_RUNTIME_ROLE = 'serving';
+      await assert.rejects(runtime.withRecoveryBackgroundWrite(async () => ++effects), /SERVING_BACKGROUND_FORBIDDEN/);
+      assert.equal(effects, 1);
+    } finally {
+      if (previousRole === undefined) delete process.env.BACKEND_RUNTIME_ROLE;
+      else process.env.BACKEND_RUNTIME_ROLE = previousRole;
+    }
   } finally {
     if (previous === undefined) delete process.env.RECOVERY_COORDINATION_DIR;
     else process.env.RECOVERY_COORDINATION_DIR = previous;

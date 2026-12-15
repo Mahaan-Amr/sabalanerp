@@ -52,6 +52,9 @@ services:
 
   backend:
     build:
+      labels:
+        io.sabalanerp.local.build: "sabalanerp-local"
+        io.sabalanerp.local.inputs: "${SABALAN_LOCAL_INPUTS:-unknown}"
       context: .
       dockerfile: backend/Dockerfile
       args:
@@ -66,11 +69,13 @@ services:
         required: false
     # Allow the four-minute application drain and time for its owner's final database checks.
     stop_grace_period: 5m
-    command: ["sh", "scripts/with-backend-control-ownership.sh", "sh", "-c", "node dist/scripts/recovery-database-preflight.js && npx prisma migrate deploy && exec node dist/index.js"]
+    command: ["python3", "/app/local-docker/reboot.py"]
     environment:
       NODE_ENV: development
       PORT: 5000
       COMPOSE_PROJECT_NAME: sabalanerp-local
+      LOCAL_NATIVE_BOOT_RECOVERY: "1"
+      LOCAL_NATIVE_BOOT_LEGACY_LOCK_PROOF: ${LOCAL_NATIVE_BOOT_LEGACY_LOCK_PROOF:-}
       LOCAL_NATIVE_REBOOT_IMAGE_ID: ${LOCAL_NATIVE_REBOOT_IMAGE_ID:-}
       LOCAL_NATIVE_REBOOT_EXPECTED_ACTIVE_SHA256: ${LOCAL_NATIVE_REBOOT_EXPECTED_ACTIVE_SHA256:-}
       LOCAL_NATIVE_REBOOT_EXPECTED_OLD_BOOT_ID: ${LOCAL_NATIVE_REBOOT_EXPECTED_OLD_BOOT_ID:-}
@@ -110,6 +115,12 @@ services:
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
+      - type: bind
+        source: ./deploy/scripts/local-compose-reboot.py
+        target: /app/local-docker/reboot.py
+        read_only: true
+        bind:
+          create_host_path: false
       - ${LOCAL_BACKEND_STORAGE_CONTRACTS_SOURCE:-backend_storage_contracts}:/app/storage/contracts
       - ${LOCAL_BACKEND_STORAGE_HR_SOURCE:-backend_storage_hr_hiring}:/app/storage/hr-hiring
       - ${LOCAL_BACKEND_STORAGE_ACCOUNTING_SOURCE:-backend_storage_accounting_contracts}:/app/storage/accounting-contracts
@@ -137,6 +148,9 @@ services:
 
   frontend:
     build:
+      labels:
+        io.sabalanerp.local.build: "sabalanerp-local"
+        io.sabalanerp.local.inputs: "${SABALAN_LOCAL_INPUTS:-unknown}"
       context: .
       dockerfile: frontend/Dockerfile
       target: ${LOCAL_FRONTEND_BUILD_TARGET:-local-dev}
@@ -156,7 +170,7 @@ services:
       BACKEND_API_ORIGIN: http://backend:5000
       NEXT_PUBLIC_ENABLE_PROTOTYPES: "1"
       SABALAN_BROWSER_BUILD_ID: ${LOCAL_BROWSER_BUILD_ID:-}
-      NODE_OPTIONS: ${LOCAL_FRONTEND_NODE_OPTIONS:---max-old-space-size=4096}
+      NODE_OPTIONS: ${LOCAL_FRONTEND_NODE_OPTIONS:---max-old-space-size=3072}
     ports:
       - "127.0.0.1:${LOCAL_FRONTEND_HOST_PORT:-3000}:3000"
     depends_on:
@@ -168,7 +182,7 @@ services:
       timeout: 5s
       retries: 20
       start_period: 20s
-    mem_limit: 8g
+    mem_limit: ${LOCAL_FRONTEND_MEMORY_LIMIT:-4g}
     cpus: 2
     logging: *local-logging
     restart: unless-stopped

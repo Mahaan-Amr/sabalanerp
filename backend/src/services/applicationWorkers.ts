@@ -2,7 +2,9 @@
 import type {PrismaClient} from '@prisma/client';
 import {prisma} from '../lib/prisma';
 import {stopBackgroundJobs} from './backgroundJobLifecycle';
-import {getRecoveryRuntimeState} from './recoveryRuntime';
+import type { RuntimeWorkBoundary } from './runtimeWorkBoundary';
+import { assertPrivateRuntimeOwner } from './privateRuntimeOwner';
+import {bindScopedRecoveryBackgroundOwner,getRecoveryRuntimeState} from './recoveryRuntime';
 import {assertRuntimeControlAdmission} from './runtimeControlOwnership';
 import type {RealtimeNotificationPublisher} from './notificationService';
 import {startBiometricStagedCaptureMaintenance} from './biometricStagedCaptureMaintenance';
@@ -64,4 +66,10 @@ export function startOrdinaryApplicationWorkers(database:PrismaClient,publish:Re
  if(process.env.BACKEND_RUNTIME_ROLE&&process.env.BACKEND_RUNTIME_ROLE!=='standalone')
   throw Error('ORDINARY_APPLICATION_WORKERS_ROLE_REQUIRED');
  assertRuntimeControlAdmission();return startAll(database,publish);
+}
+
+export function startPrivateApplicationWorkers(boundary: RuntimeWorkBoundary, publish: RealtimeNotificationPublisher) {
+  assertPrivateRuntimeOwner('jobs');
+  bindScopedRecoveryBackgroundOwner(boundary);
+  return startAll(prisma, publish);
 }

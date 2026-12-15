@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
+import {erpQaActor,erpQaCustomer,erpQaPhone,nativeEnvironment,qaNative} from './erp-edge-qa-runtime.mjs';
+
+const contracts = '/api/sales/contracts';
+const fixtureTitle = 'Synthetic Green ERP contract';
+// The native cancellation worker polls every fifteen seconds.
+export const erpQaWorkerPollMs = 15_000;
+
+// This only runs inside the existing QA backend's isolated network namespace.
+// The actual application worker talks to this listener via its plan-pinned
+// loopback provider endpoint. Discard its credentials and preserve each receipt.
+const observer = String.raw`
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const {randomInt} = require('node:crypto');
+const contractNumber = process.argv[1];
+assert.match(contractNumber,/^[1-9][0-9]{5,15}$/);
+assert.equal(process.env.SMS_IR_API_URL,'http://127.0.0.1:9');
+assert.match(process.env.SMS_IR_API_KEY,/^qa-disabled-[a-zA-Z0-9]{32,}$/);
+const templateId = Number(process.env.SMS_IR_CONTRACT_CANCEL_TEMPLATE_ID);
+assert.equal(templateId,774074);
+let sequence = 0;
+const server = http.createServer(async(req,res)=>{
+  res.setHeader('content-type','application/json');
+  try {
+    assert.equal(req.socket.remoteAddress,'127.0.0.1');
+    assert.equal(req.method,'POST');
+    assert.equal(req.url,'/send/verify');
+    assert.equal(req.headers['x-api-key'],process.env.SMS_IR_API_KEY);
+    let raw = '';
+    for await(const part of req) {
+      raw += part;
+      assert.ok(raw.length <= 4096);
+    }
+    const body = JSON.parse(raw);
+    assert.equal(body.mobile,'989000000002');
+    assert.equal(body.templateId,templateId);
+    assert.deepEqual(body.parameters,[{name:'ContractNumber',value:contractNumber}]);
+    const providerMessageId = randomInt(100000000,1000000000);
+    console.log(JSON.stringify({sequence:++sequence,contractNumber,providerMessageId,templateId,
+      remoteIp:req.socket.remoteAddress,path:req.url,workedAt:new Date().toISOString()}));
+    res.end(JSON.stringify({status:1,data:{messageId:providerMessageId}}));
+  } catch {
+    res.statusCode=422;
+    res.end(JSON.stringify({status:0,message:'Unknown synthetic fixture'}));
+  }
+});
+server.listen(9,'127.0.0.1',()=>console.log(JSON.stringify({host:'127.0.0.1',port:9})));
+process.stdin.resume();
+`;
+
+export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
+  const input = JSON.parse(fixture);
+  assert.equal(input.title,fixtureTitle);
+  assert.equal(input.customerId,erpQaCustomer);
+  assert.equal(input.departmentId,'erp_road_fixture_department');
+  assert.equal(input.contractData.projectId,'erp_road_fixture_project');
+  assert.equal(input.totalAmount,23071875);
+  assert.ok(input.contractData.products.length > 0 && input.contractData.products.every(row =>
+    /^erp_road_fixture_product_\d+$/.test(row.productId)));
+  const domain = qa.plan.domain;
+  assert.match(domain,/^[a-z0-9-]+\.qa\.test$/);
+  let cookies = [];
+  function request(buildId,resource,{method='GET',body,headers=[]}={}) {
+    assert.match(buildId,/^erp_[a-z0-9_-]{8,90}$/);
+    const deploymentHeader = resource === '/login' ? null : buildId;
+    const raw = qaNative(repository,'curl',['--disable','--noproxy','*','--resolve',domain+':443:127.0.0.1','--max-time','20',
+      '--silent','--show-error','--include','--write-out','\n%{http_code}|%{remote_ip}|%{ssl_verify_result}',
+      '--request',method,...(deploymentHeader?['-H','x-deployment-id: '+deploymentHeader]:[]),
+      ...headers.flatMap(value=>['-H',value]),...(cookies.length?['--cookie',cookies.join('; ')]:[]),
+      ...(body === undefined?[]:['-H','content-type: application/json','--data-binary','@-']),'https://'+domain+resource],body);
+    const split = raw.lastIndexOf('\n');
+    const [status,remoteIp,verify] = raw.slice(split+1).split('|');
+    assert.equal(status,'200','ERP_EDGE_QA_HTTP_STATUS:'+resource+':'+status);
+    assert.equal(remoteIp,'127.0.0.1','ERP_EDGE_QA_HTTP_REMOTE_CHANGED');
+    assert.equal(verify,'0','ERP_EDGE_QA_HTTP_TLS_UNVERIFIED');
+    const response = raw.slice(0,split);
+    const prefix = /^HTTP\/[\d.]+ 200[^\r\n]*\r?\n([\s\S]*?)\r?\n\r?\n/.exec(response);
+    assert.ok(prefix,'ERP_EDGE_QA_HTTP_HEADERS_REQUIRED');
+    const result = response.slice(prefix[0].length);
+    const route = {method,resource,buildId,domain,deploymentHeader,status:Number(status),remoteIp,tlsVerifyResult:Number(verify)};
+    if (resource === '/api/auth/login') {
+      cookies = [...prefix[1].matchAll(/^set-cookie:[ \t]*([^;\r\n]+)/gim)].map(match=>match[1]);
+      assert.ok(cookies.length,'ERP_EDGE_QA_AUTH_COOKIE_REQUIRED');
+      const {success,data} = JSON.parse(result);
+      assert.equal(data.user.id,erpQaActor,'ERP_EDGE_QA_AUTH_ACTOR_CHANGED');
+      return {...route,body:{success,userId:data.user.id}};
+    }
+    return {...route,body:resource === '/login' ? result : JSON.parse(result)};
+  }
+  const browser = buildId => {
+    const page = request(buildId,'/login');
+    assert.ok(page.body.includes('dpl='+buildId),'ERP_EDGE_QA_HTTP_BROWSER_CHANGED');
+    return page;
+  };
+  const providerReceipts = [];
+  let child;
+  let output;
+  let contractId;
+  let contractNumber;
+  let providerError;
+  const startProvider = async () => {
+    const dockerExec = ['--host','unix:///var/run/docker.sock','exec','-i',qa.backend.Id,
+      'sh','-ec','echo $$; exec node -e "$1" -- "$2"','erp-edge-qa-provider',observer,contractNumber];
+    child = spawn('docker',dockerExec,{cwd:repository,env:nativeEnvironment,stdio:['pipe','pipe','ignore']});
+    child.on('error',error=>{providerError=error;});
+    child.stdin.on('error',error=>{providerError=error;});
+    output = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+    const line = () => Promise.race([output.next(),delay(8000,undefined,{ref:false})]);
+    const pid = (await line())?.value;
+    assert.match(pid ?? '',/^[1-9][0-9]*$/,'ERP_EDGE_QA_PROVIDER_PID_REQUIRED');
+    child.qaPid = pid;
+    assert.deepEqual(JSON.parse((await line())?.value ?? 'null'),{host:'127.0.0.1',port:9},'ERP_EDGE_QA_PROVIDER_START_FAILED');
+    void (async () => {
+      try {for await (const line of output) providerReceipts.push(JSON.parse(line));}
+      catch(error) {providerError=error;}
+    })();
+  };
+  const closeProvider = async () => {
+    if (!child) return;
+    child.stdin.end();
+    if (child.exitCode === null && child.signalCode === null) {
+      if (child.qaPid) qa.docker(['exec',qa.backend.Id,'kill','-TERM',child.qaPid]);
+      else child.kill('SIGTERM');
+      await Promise.race([new Promise(resolve=>child.once('close',resolve)),delay(4000)]);
+    }
+  };
+  const observeRows = () => JSON.parse(qa.sql(`BEGIN READ ONLY;
+    SELECT json_build_object('database',current_database(),'systemIdentifier',(SELECT system_identifier::text FROM pg_control_system()),
+      'id',s.id,'number',s."contractNumber",'amount',s."totalAmount"::text,'customerId',s."customerId",'status',s.status,
+      'notices',COALESCE((SELECT json_agg(json_build_object('id',n.id,'attemptCount',n."attemptCount",'status',n.status,
+        'attempts',COALESCE((SELECT json_agg(json_build_object('id',a.id,'sequence',a.sequence,
+          'status',a.status,'phone',a."phoneNumber",'providerMessageId',a."providerMessageId") ORDER BY a.sequence)
+          FROM contract_cancellation_notice_attempts a WHERE a."noticeId"=n.id),'[]'::json)))
+        FROM contract_cancellation_notices n WHERE n."sourceContractId"=s.id),'[]'::json))
+      FROM sales_contracts s WHERE s.id=:'contract';
+    ROLLBACK;`,'-v','contract='+contractId));
+  const probeContract = buildId => request(buildId,contracts+'/'+contractId);
+  return {
+    browser,closeProvider,
+    async write(buildId) {
+      const login = request(buildId,'/api/auth/login',{method:'POST',body:JSON.stringify({identifier:'road-native',password})});
+      const draft = 'road-qa-'+randomUUID();
+      const session = 'road-qa-'+randomUUID();
+      const acquire = request(buildId,'/api/sales/contract-edit-sessions/'+draft+'/acquire',{method:'POST',
+        body:JSON.stringify({browserSessionId:session,baseRevision:0,schemaVersion:1})});
+      const token = acquire.body.data.session.leaseToken;
+      assert.match(token,/^[a-zA-Z0-9_-]+$/);
+      const write = request(buildId,contracts,{method:'POST',body:fixture,headers:['x-contract-lease-token: '+token,
+        'x-contract-draft-id: '+draft,'x-contract-browser-session-id: '+session,'x-contract-base-revision: 0']});
+      assert.equal(write.body.success,true);
+      contractId = write.body.data.id;
+      contractNumber = write.body.data.contractNumber;
+      assert.match(contractId,/^[a-z0-9_-]{1,128}$/);
+      assert.match(contractNumber,/^[1-9][0-9]{5,15}$/);
+      const before = observeRows();
+      assert.deepEqual(before.notices,[]);
+      const readback = probeContract(buildId);
+      const graph = request(buildId,contracts+'/'+contractId+'/product-graph');
+      assert.equal(graph.body.success,true);
+      assert.equal(qa.sql(`WITH inserted AS (
+        INSERT INTO contract_public_confirmations (id,"contractId","tokenHash","phoneNumber","otpCodeHash","otpExpiresAt","linkExpiresAt",
+          status,"verifiedAt","commercialRevision","lastSentAt","updatedAt")
+        SELECT 'road-qa-confirmation-'||id,id,'road-qa-token-'||id,'${erpQaPhone}','fixture',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,
+          'VERIFIED',CURRENT_TIMESTAMP,"commercialRevision",CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+        FROM sales_contracts WHERE id=:'contract' AND title='${fixtureTitle}' AND "customerId"='${erpQaCustomer}' RETURNING id)
+        SELECT id FROM inserted;`,'-v','contract='+contractId),'road-qa-confirmation-'+contractId);
+      await startProvider();
+      const cancel = request(buildId,contracts+'/'+contractId+'/cancel',{method:'POST',body:'{}'});
+      const end = Date.now()+120000;
+      for (;;) {
+        assert.ifError(providerError);
+        const after = observeRows();
+        if (after.notices[0]?.attempts[0]?.status === 'SENT' && providerReceipts.length) {
+          return {login,write,readback,graph,cancel,before,after,provider:structuredClone(providerReceipts)};
+        }
+        assert.ok(Date.now()<end,'ERP_EDGE_QA_WORKER_EFFECT_UNPROVEN');
+        await delay(1500);
+      }
+    },
+    async readAfterRollback(buildId) {
+      assert.ifError(providerError);
+      const readback = probeContract(buildId);
+      const graph = request(buildId,contracts+'/'+contractId+'/product-graph');
+      const notice = request(buildId,contracts+'/'+contractId+'/cancellation-notice');
+      const observedAt = new Date().toISOString();
+      await delay(erpQaWorkerPollMs+1000);
+      assert.ifError(providerError);
+      const after = observeRows();
+      return {readback,graph,notice,after,provider:structuredClone(providerReceipts),observedAt,completedAt:new Date().toISOString()};
+    },
+  };
+}

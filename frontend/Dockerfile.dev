@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:20-alpine AS local-dev
 
 WORKDIR /app
 
@@ -7,10 +7,15 @@ ARG NPM_CONFIG_REGISTRY
 COPY packages/contract-product-graph/package*.json /packages/contract-product-graph/
 COPY packages/contract-product-graph/tsconfig*.json /packages/contract-product-graph/
 COPY packages/contract-product-graph/src /packages/contract-product-graph/src
+COPY packages/partner-sales-contracts/package*.json /packages/partner-sales-contracts/
+COPY packages/partner-sales-contracts/tsconfig*.json /packages/partner-sales-contracts/
+COPY packages/partner-sales-contracts/src /packages/partner-sales-contracts/src
 COPY frontend/package*.json ./
 
 RUN --mount=type=cache,target=/root/.npm \
   cd /packages/contract-product-graph \
+  && npm ci --include=dev --prefer-offline --no-audit --fund=false \
+  && cd /packages/partner-sales-contracts \
   && npm ci --include=dev --prefer-offline --no-audit --fund=false \
   && npm run build \
   && cd /app \

@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {BrowserRoutingStore, BrowserRoutingPublicationLock} from '../../deploy/scripts/browser-routing-store.mjs';
 import {selectBrowserRelease, compileBrowserRoutingRegistry} from '../../deploy/scripts/browser-release-routing.mjs';
 import {apiRoutingSnapshot,compileApiRoutingRegistry,selectApiRelease} from '../../deploy/scripts/api-release-routing.mjs';
@@ -231,5 +232,69 @@ test('missing history and modified immutable bytes fail after a new reader start
     const modified = JSON.parse(original); modified.registry.builds[0].slotId = 'slot_changed';
     await fs.writeFile(path.join(directory, 'published-00000001.json'), JSON.stringify(modified) + '\n');
     await assert.rejects(() => new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership: owner}).read(), /PUBLICATION_INVALID|HISTORY_INVALID/);
+  });
+});
+
+test('ERP-only cutover publishes the qualified UI and rollback selects its immediate predecessor', async () => {
+  await fixture(async ({directory, publicationLock, owner}) => {
+    const store = new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership: owner});
+    const browser = id => ({id, application: 'erp', slotId: 'frontend_' + id, image,
+      manifestSha256: 'b'.repeat(64), actionIds: [], assets: [], retiredAt: null, supportUntil: null});
+    const backend = {slotId: 'backend_single', image, manifestSha256: 'c'.repeat(64)};
+    const blue = browser('erp_first'), green = browser('erp_second');
+    const active = await store.bootstrapErpFrontend(blue, backend);
+    const switched = await store.promoteErpFrontend(green, backend, active.publicationSha256);
+    await assert.rejects(store.rollbackErpFrontend(active.publicationSha256), /PREDECESSOR_CHANGED/);
+    const rollback = await store.rollbackErpFrontend(switched.publicationSha256);
+    assert.equal(rollback.generation, 3);
+    const restored = await new BrowserRoutingStore({directory}).read();
+    assert.equal(restored.current.erp, blue.id);
+    assert.equal(restored.builds.find(build => build.id === blue.id).retiredAt, null);
+    const retiredGreen = restored.builds.find(build => build.id === green.id);
+    assert.ok(Date.parse(retiredGreen.supportUntil) - Date.parse(retiredGreen.retiredAt) >= 86400000);
+    assert.equal(restored.apiBindings.length, 2);
+    assert.ok(restored.apiBindings.every(binding => binding.slotId === backend.slotId));
+    await assert.rejects(store.promoteErpFrontend(browser('erp_third'), {...backend,image: 'sha256:' + 'd'.repeat(64)}, rollback.publicationSha256), /ERP_BACKEND_CHANGED/);
+    assert.equal((await store.readPublication()).generation, 3);
+  });
+});
+
+test('fallback readback requires the retained browser and its ready backend through the existing edge', {
+  skip: process.platform !== 'linux' || process.getuid() !== 0,
+}, async () => {
+  await fixture(async ({directory, publicationLock, owner}) => {
+    const repository = path.dirname(directory);
+    const state = path.join(repository, '.deploy-state');
+    const edge = path.join(state, 'erp-blue-green');
+    const bin = path.join(repository, 'bin');
+    const lock = path.join(state, 'deployment.lock');
+    const write = (file, value) => fs.writeFile(file, JSON.stringify(value), {mode:0o400});
+    await fs.mkdir(path.join(edge, 'configuration'), {recursive:true, mode:0o700});
+    await fs.mkdir(bin, {mode:0o700});
+    const browser = {id:'erp_retained', application:'erp', image, slotId:'frontend_blue', manifestSha256:'b'.repeat(64),
+      actionIds:[], assets:[], retiredAt:null, supportUntil:null};
+    const store = new BrowserRoutingStore({directory, publicationLock, assertReleaseOwnership:owner});
+    await store.bootstrapErpFrontend(browser, {slotId:'backend_single', image, manifestSha256:'c'.repeat(64)});
+    await fs.rename(directory, path.join(edge, 'publications'));
+    await write(path.join(edge, 'adopted.json'), {format:'sabalan-erp-edge-adoption/v1'});
+    await write(path.join(edge, 'configuration', 'ingress.json'), {domain:'erp.example'});
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh
+case "$*" in
+  *'cat /app/recovery-coordination/deployment-maintenance.json') printf '%s\\n' '{"deploymentId":"test"}';;
+  *'nginx -T') printf '%s\\n' 'proxy_pass http://erp-routing-ingress:3199;';;
+  *'/login') printf '%s\\n' '<html>dpl=erp_retained</html>';;
+  *'x-deployment-id: erp_retained http://erp-routing-ingress:3199/api/ready') printf '%s\\n' "$TEST_BACKEND";;
+  *) exit 99;;
+esac
+`, {mode:0o700});
+    const cli = fileURLToPath(new URL('../../deploy/scripts/erp-edge-fallback.mjs', import.meta.url));
+    for (const [body, status] of [[{ready:true, runtimeRole:'standalone'},0], [{ready:false},1]]) {
+      const result = spawnSync('/bin/sh', ['-ec', 'exec 9>"$1"; flock -n 9; shift; exec "$@"', 'fallback-test',
+        lock, process.execPath, cli, 'restore', repository, 'd'.repeat(64)], {encoding:'utf8', env:{
+        ...process.env, PATH:bin + ':' + process.env.PATH, TEST_BACKEND:JSON.stringify(body),
+      }});
+      assert.equal(result.status,status,result.stderr);
+      if (status !== 0) assert.match(result.stderr,/ERP_EDGE_RETAINED_BACKEND_NOT_READY/);
+    }
   });
 });

@@ -1,25 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { localCompose, startStandardLocal } from './lib/standard-local-docker.mjs';
+import { localCompose } from './lib/standard-local-docker.mjs';
+import { startManagedLocal, watchEnvironment } from './lib/local-resources.mjs';
 
 const compose = [
   ...localCompose,
   '-f',
   resolve('docker-compose.dev.yml'),
 ];
-
-function runDocker(args, options = {}) {
-  const result = spawnSync('docker', args, {
-    cwd: process.cwd(),
-    encoding: 'utf8',
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-    ...options,
-  });
-
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
-}
 
 function publishedUrl(service, containerPort, path = '') {
   const result = spawnSync('docker', [...compose, 'port', service, String(containerPort)], {
@@ -63,33 +51,10 @@ function waitFor(url, label, timeoutMs = 120_000) {
   throw new Error(`${label} failed: timed out after ${timeoutMs / 1_000}s`);
 }
 
-console.log('Building and starting development containers...');
-const startupStatus = startStandardLocal(compose, ['--build', '-d']);
+console.log('Starting development containers...');
+const startupStatus = startManagedLocal(compose, process.argv.includes('--build') ? ['--build', '-d'] : ['-d'], { development: true });
 if (startupStatus !== 0) process.exit(startupStatus);
 
-console.log('Synchronizing the latest workspace state...');
-const copies = [
-  ['backend/src/.', 'backend:/app/src'],
-  ['backend/prisma/.', 'backend:/app/prisma'],
-  ['backend/public/.', 'backend:/app/public'],
-  ['backend/scripts/.', 'backend:/app/scripts'],
-  ['backend/excel/.', 'backend:/app/excel'],
-  ['frontend/src/.', 'frontend:/app/src'],
-  ['frontend/public/.', 'frontend:/app/public'],
-  ['frontend/next.config.js', 'frontend:/app/next.config.js'],
-  ['packages/contract-product-graph/src/.', 'backend:/packages/contract-product-graph/src'],
-  ['packages/contract-product-graph/src/.', 'frontend:/packages/contract-product-graph/src'],
-  ['packages/contract-product-graph/tsconfig.json', 'backend:/packages/contract-product-graph/tsconfig.json'],
-  ['packages/contract-product-graph/tsconfig.build.json', 'backend:/packages/contract-product-graph/tsconfig.build.json'],
-  ['packages/contract-product-graph/tsconfig.json', 'frontend:/packages/contract-product-graph/tsconfig.json'],
-  ['packages/contract-product-graph/tsconfig.build.json', 'frontend:/packages/contract-product-graph/tsconfig.build.json'],
-];
-
-for (const [source, destination] of copies) {
-  runDocker([...compose, 'cp', source, destination]);
-}
-
-runDocker([...compose, 'restart', 'backend', 'frontend']);
 waitFor('http://127.0.0.1:5000/api/ready', 'backend development server');
 waitFor(publishedUrl('frontend', 3000), 'frontend development server');
 
@@ -106,6 +71,7 @@ async function watchChanges() {
       activeWatcher = spawn('docker', [...compose, 'watch', '--no-up'], {
         cwd: process.cwd(),
         stdio: 'inherit',
+        env: watchEnvironment(process.env),
         shell: process.platform === 'win32',
       });
       activeWatcher.once('error', reject);

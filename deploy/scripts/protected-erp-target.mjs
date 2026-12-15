@@ -9,6 +9,20 @@ export const productionErpTarget = Object.freeze({ composeFile: 'docker-compose.
 const qaComposeFile = 'docker-compose.rehearsal.yml';
 const qaSelector = fileURLToPath(new URL('./qa-rehearsal-target.mjs', import.meta.url));
 
+export async function assertProtectedErpRemoteMount(remoteRoot,backupHost,qa) {
+  assert.match(backupHost,/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/);
+  if (qa) {
+    const {assertQaRemoteMountAtRuntime} = await import('./qa-remote-mount-guard.mjs');
+    assertQaRemoteMountAtRuntime(remoteRoot,backupHost);
+    return;
+  }
+  const observed = execFileSync('findmnt',['--noheadings','--output','SOURCE,FSTYPE','--target',remoteRoot],{
+    encoding:'utf8',timeout:45000,stdio:['ignore','pipe','pipe'],
+    env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',LC_ALL:'C'},
+  }).trim().split(/\s+/);
+  assert.deepEqual(observed,['sabalan-backup@'+backupHost+':/checkpoints','fuse.sshfs'],'ERP_ROUTING_REMOTE_MOUNT_CHANGED');
+}
+
 export function verifyProtectedErpTarget(repository, envFile, environment = process.env) {
   const planFile = environment.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE;
   const qaPlanSha256 = environment.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256;

@@ -148,24 +148,65 @@ export async function storagePreflight(args) {
   const sufficient = tightest.shortfallBytes === 0;
   const result = {
     ok: mode === 'forecast' || sufficient, project, mode, ...(stage ? { stage, remoteRequiredBytes: measured.remoteBytes } : {}),
-    ...cleanup, requiredBytes: tightest.requiredBytes, availableBytes: tightest.availableBytes, capacity, sufficient,
+    ...cleanup, requiredBytes: tightest.requiredBytes, availableBytes: tightest.availableBytes, capacityBefore, capacity, sufficient,
   };
   if (mode === 'forecast') return {
     ...result,
     ...(sufficient ? {} : { warning: 'STORAGE_NEXT_RELEASE_CAPACITY', action: 'Reclaim verified eligible artifacts or add usable capacity before the next release.' }),
   };
+  const report = {
+    capacityBefore, capacity, shortfallBytes: tightest.shortfallBytes,
+    observedReclaimedBytes: cleanup.observedReclaimedBytes, protectedAllocations: cleanup.protectedAllocations,
+    held: cleanup.qualified?.held,
+  };
   await adapter.record({
     event: 'CAPACITY_CHECK', requiredBytes: result.requiredBytes, availableBytes: result.availableBytes, sufficient,
-    ...(stage ? { stage, capacityBefore, capacity, remoteRequiredBytes: measured.remoteBytes } : {}),
+    ...report, ...(stage ? { stage, remoteRequiredBytes: measured.remoteBytes } : {}),
   });
-  if (!sufficient) throw Object.assign(new Error('STORAGE_CAPACITY_INSUFFICIENT'), { capacity });
+  if (!sufficient) throw Object.assign(new Error('STORAGE_CAPACITY_INSUFFICIENT'), { report });
   return result;
 }
 
+function verifyBackup(target, mode, bytes) {
+  const invalid = new Error('STORAGE_BACKUP_RECEIPT_INVALID');
+  let receipt;
+  try { receipt = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { throw invalid; }
+  const project = target === 'qa' ? 'sabalanerp-qa-backup' : 'sabalanerp-backup';
+  const required = Number(bytes);
+  const available = receipt?.availableBytes;
+  const capacity = receipt?.capacity;
+  if (!['qa', 'production'].includes(target) || !['forecast', 'apply'].includes(mode)
+    || !Number.isSafeInteger(required) || required < 0 || !Number.isSafeInteger(available) || available < 0
+    || receipt.ok !== true || receipt.project !== project || receipt.mode !== mode
+    || receipt.requiredBytes !== required || receipt.sufficient !== (available >= required)
+    || (mode === 'apply' && !receipt.sufficient) || !Array.isArray(capacity) || capacity.length !== 1
+    || capacity[0]?.requiredBytes !== required || capacity[0].availableBytes !== available
+    || capacity[0].shortfallBytes !== Math.max(0, required - available)) throw invalid;
+  return receipt.sufficient ? receipt : { ...receipt, warning: 'STORAGE_NEXT_RELEASE_CAPACITY' };
+}
+
+function engineStatus() {
+  const invalid = new Error('STORAGE_ENGINE_STATUS_INVALID');
+  let info;
+  try { info = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { throw invalid; }
+  if (typeof info?.version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+~][a-zA-Z0-9._+~-]+)?$/.test(info.version)
+    || typeof info.liveRestore !== 'boolean') throw invalid;
+  const warnings = [];
+  if (/^29\.2\.1(?:$|[-+~])/.test(info.version)) warnings.push('STORAGE_ENGINE_29_2_1_INCIDENT');
+  if (!info.liveRestore) warnings.push('STORAGE_LIVE_RESTORE_DISABLED');
+  return { event: 'STORAGE_ENGINE_STATUS', version: info.version, liveRestore: info.liveRestore, warnings };
+}
+
+async function main(args) {
+  if (args[0] === '--engine-status' && args.length === 1) return engineStatus();
+  if (args[0] === '--verify-backup' && args.length === 4) return verifyBackup(...args.slice(1));
+  return storagePreflight(args);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  storagePreflight(process.argv.slice(2)).then(result => console.log(JSON.stringify(result))).catch(error => {
+  main(process.argv.slice(2)).then(result => console.log(JSON.stringify(result))).catch(error => {
     // Error codes only: Docker's stderr may include private paths or configuration.
-    console.error(JSON.stringify({ ok: false, code: /^STORAGE_[A-Z_]+(?::--[a-z-]+)?$/.test(error.message) ? error.message : 'STORAGE_PREFLIGHT_FAILED', ...(error.capacity ? { capacity: error.capacity } : {}) }));
+    console.error(JSON.stringify({ ok: false, code: /^STORAGE_[A-Z_]+(?::--[a-z-]+)?$/.test(error.message) ? error.message : 'STORAGE_PREFLIGHT_FAILED', ...error.report }));
     process.exitCode = 1;
   });
 }

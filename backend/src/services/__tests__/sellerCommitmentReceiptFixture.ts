@@ -13,7 +13,9 @@ export const url = process.env.LOCAL_QA_DATABASE_URL;
 export async function inFixture(work: (db: PrismaClient, tx: Prisma.TransactionClient) => Promise<void>) {
   assert.ok(url);
   const target = new URL(url);
-  assert.ok(['127.0.0.1', 'localhost', 'postgres'].includes(target.hostname) && /^\/(?:sabalanerp|sab520_qa_\d+)$/.test(target.pathname));
+  const isolated = ['127.0.0.1:55432', 'localhost:55432'].includes(target.host)
+    && /^\/sabalanerp_concurrency_[a-f0-9]{16}$/.test(target.pathname);
+  assert.ok(isolated || (['127.0.0.1', 'localhost', 'postgres'].includes(target.hostname) && /^\/(?:sabalanerp|sab520_qa_\d+)$/.test(target.pathname)));
   const client = new PrismaClient({datasources: {db: {url}}});
   const done = new Error('rollback fixture');
   try {

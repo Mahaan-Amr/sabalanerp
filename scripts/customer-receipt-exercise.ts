@@ -43,7 +43,7 @@ async function main() {
             || /^\/vouchers\/[a-zA-Z0-9_-]+\/evidence$/.test(endpoint));
           const postPaths = [
             '/treasury', '/treasury/status', '/treasury/allocation-intent', '/treasury/allocation-intent/status',
-            '/treasury/allocation-intent/cancel', '/treasury/allocation-intent/reconcile', '/operations', '/opening-attribution',
+            '/treasury/allocation-intent/cancel', '/treasury/allocation-intent/reconcile', '/operations', '/opening-attribution', '/collections',
           ];
           const canWrite = method === 'POST' && postPaths.some(suffix => endpoint === allowed + suffix);
           if (!canRead && !canWrite) return route.fulfill({ status: 403, json: { success: false } });

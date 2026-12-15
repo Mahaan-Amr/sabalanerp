@@ -147,6 +147,8 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     await db.accountingCheckInstrument.create({ data: { legalEntityId: entity.id, profileId, direction: 'INBOUND', serialNumber: 'check-workspace', bankName: 'بانک آزمون', amountRials: '500', dueAt: new Date('2026-10-04'), status: 'BOUNCED', evidenceHash: 'test-evidence', createdBy: actor.id } });
     const workspace = await readCustomerWorkspace(db, { id, asOf: new Date(), userId: actor.id });
     assert.equal(workspace.treasuryChecks.length, 1);
+    assert.equal(workspace.treasuryChecks[0].status, 'BOUNCED');
+    assert.deepEqual(workspace.treasuryChecks[0].events, []);
     assert.equal(workspace.netBalanceRials, 400n);
     const openingLedgerLine = await db.accountingLedgerLine.findFirstOrThrow();
     const openingAt = new Date('2026-03-21T00:00:00Z');

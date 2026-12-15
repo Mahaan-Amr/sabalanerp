@@ -167,6 +167,7 @@ export async function storagePreflight(args) {
   };
   if (mode === 'forecast') return {
     ...result,
+    ...(qualifiedRepository ? productionFreeSpace() : {}),
     ...(qualifiedRepository && process.env.SABALAN_STORAGE_WATCH === '1'
       ? { inventory: forecastInventory(await adapter.snapshot()) } : {}),
     ...(sufficient ? {} : { warning: 'STORAGE_NEXT_RELEASE_CAPACITY', action: 'Reclaim verified eligible artifacts or add usable capacity before the next release.' }),
@@ -202,6 +203,20 @@ function verifyBackup(target, mode, bytes, input = fs.readFileSync(0, 'utf8')) {
   return receipt.sufficient ? receipt : { ...receipt, warning: 'STORAGE_NEXT_RELEASE_CAPACITY' };
 }
 
+// Report headroom separately. It never authorizes cleanup or changes release admission.
+function headroomFor(rootFreeBytes) {
+  if (!Number.isSafeInteger(rootFreeBytes) || rootFreeBytes < 0) throw Error('STORAGE_ROOT_FREE_INVALID');
+  const GiB = 1024 ** 3;
+  return { toFloorBytes: Math.max(0, 20 * GiB - rootFreeBytes),
+    toGoalBytes: Math.max(0, 25 * GiB - rootFreeBytes) };
+}
+
+function productionFreeSpace() {
+  const { bavail, bsize } = fs.statfsSync('/', { bigint: true });
+  const rootFreeBytes = Number(bavail * bsize);
+  return { rootFreeBytes, headroom: headroomFor(rootFreeBytes) };
+}
+
 function watchForecast() {
   const invalid = new Error('STORAGE_WATCH_RECEIPT_INVALID');
   const rows = fs.readFileSync(0, 'utf8').trim().split('\n');
@@ -227,8 +242,11 @@ function watchForecast() {
   const production = local.capacity.map(summarize);
   if (local.sufficient !== production.every(row => row.shortfallBytes === 0)) throw invalid;
   const sufficient = local.sufficient && backup.sufficient;
-  if (!sufficient) process.exitCode = 2;
-  return { event: sufficient ? 'STORAGE_FORECAST_OK' : 'STORAGE_NEXT_RELEASE_CAPACITY',
+  const headroom = headroomFor(local.rootFreeBytes);
+  const event = !sufficient ? 'STORAGE_NEXT_RELEASE_CAPACITY'
+    : headroom.toFloorBytes ? 'STORAGE_BELOW_FREE_SPACE_FLOOR' : 'STORAGE_FORECAST_OK';
+  if (!sufficient || headroom.toFloorBytes) process.exitCode = 2;
+  return { event, rootFreeBytes: local.rootFreeBytes, headroom,
     production, backup: summarize(backup.capacity[0]),
     inventory: { eligibleContainers, eligibleImages, eligibleQualifiedRoles, protectedReferences, qualifiedHolds } };
 }

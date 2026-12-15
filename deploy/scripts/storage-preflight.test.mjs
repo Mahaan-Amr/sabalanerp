@@ -79,7 +79,8 @@ test('scheduled forecast alerts on either shortage and rejects missing or mismat
     return { project, mode: 'forecast', ok: true, requiredBytes: 500, availableBytes, sufficient: availableBytes >= 500,
       capacity: [{ requiredBytes: 500, availableBytes, shortfallBytes: Math.max(0, 500 - availableBytes), root: '/private' }] };
   }
-  const local = { ...receipt('sabalanerp', 600), remoteRequiredBytes: 500, stage: 'forecast',
+  const GiB = 1024 ** 3;
+  const local = { rootFreeBytes: 25 * GiB, ...receipt('sabalanerp', 600), remoteRequiredBytes: 500, stage: 'forecast',
     inventory: { eligibleContainers: 0, eligibleImages: 1, eligibleQualifiedRoles: 0, protectedReferences: 2,
       qualifiedHolds: {}, archive: '/private' } };
   const remote = receipt('sabalanerp-backup', 600);
@@ -88,6 +89,15 @@ test('scheduled forecast alerts on either shortage and rejects missing or mismat
   });
   const healthy = watch(inspected, local, remote);
   assert.equal(healthy.status, 0, healthy.stderr);
+  assert.equal(JSON.parse(healthy.stdout).headroom.toGoalBytes, 0);
+  const low = watch(inspected, { ...local, rootFreeBytes: 19 * GiB }, remote);
+  assert.equal(low.status, 2);
+  assert.equal(JSON.parse(low.stdout).event, 'STORAGE_BELOW_FREE_SPACE_FLOOR');
+  assert.equal(JSON.parse(low.stdout).headroom.toFloorBytes, GiB);
+  const borderline = watch(inspected, { ...local, rootFreeBytes: 20 * GiB }, remote);
+  assert.equal(borderline.status, 0);
+  assert.equal(JSON.parse(borderline.stdout).headroom.toGoalBytes, 5 * GiB);
+  assert.equal(watch(inspected, { ...local, rootFreeBytes: undefined }, remote).status, 1);
   assert.doesNotMatch(healthy.stdout, /private/);
   assert.equal(JSON.parse(healthy.stdout).inventory.eligibleImages, 1);
   for (const result of [watch(inspected, { ...local, ...receipt('sabalanerp', 300) }, remote),

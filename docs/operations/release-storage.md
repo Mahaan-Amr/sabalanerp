@@ -40,6 +40,8 @@ journalctl -u "sabalanerp-storage-watch@$pin.service"
 
 Monitor the service for failure and stale results. A successful forecast emits `STORAGE_FORECAST_OK`. Exit 2 with `STORAGE_NEXT_RELEASE_CAPACITY` means at least one filesystem is short. The journal summarizes required, available and missing bytes, local cleanup candidates and qualified retention holds. Candidate counts grant no deletion authority or capacity credit. Inspect private preflight evidence before remediation. A failed or invalid probe means capacity is unknown. `STORAGE_WATCH_BUSY` skips the run when the controller owns the lock. Retry after the operation if a fresh reading is needed. The timer supplies a systemd failure signal and journal record only. Route these through the host's alerting service.
 
+Production forecasts report the root filesystem space available to ordinary writers and the gaps to a 20 GiB floor and a 25 GiB target. The scheduled check exits 2 below 20 GiB even if a small release would fit. A release shortage takes precedence over the floor alert. These are operating targets only. They neither change release admission nor authorize deletions. Investigate held artifacts and verify independent archives before changing retention. Never remove containerd snapshots based solely on a missing image association.
+
 ## Docker reliability
 
 For the Noble host, follow the [Engine package checks and protected upgrade prerequisites](docker-engine-upgrade.md). Daemon replacement is blocked pending independent fencing and uninterrupted controller ownership.

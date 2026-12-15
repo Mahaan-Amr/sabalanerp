@@ -45,7 +45,12 @@ test('partner inventory tracks pages, handlers, actions and permission inputs wi
 
 test('PRs catch server actions outside conventional filenames and only allow lightweight automatic commands', () => {
   const commands = [];
-  for (const { on, jobs } of Object.values(workflows)) {
+  for (const [file, { on, jobs }] of Object.entries(workflows)) {
+    if (file === 'decision-index.yml') {
+      assert.deepEqual(Object.keys(jobs), ['index']);
+      assert.deepEqual(jobs.index.steps, [{ uses: 'actions/checkout@v4' }, { run: 'node scripts/decision-index.mjs' }]);
+      continue;
+    }
     assert.ok(Object.hasOwn(on, 'workflow_dispatch'));
     if (Object.keys(on).length === 1) continue;
     for (const job of Object.values(jobs)) {

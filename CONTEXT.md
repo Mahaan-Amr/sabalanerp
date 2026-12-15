@@ -1,5 +1,7 @@
 # Sabalan ERP
 
+[Find a topic and search terms](docs/domain/README.md) · [Sales](docs/domain/sales.md) · [Partners and CRM](docs/domain/partners.md) · [Dispatch](docs/domain/dispatch.md) · [People](docs/domain/people.md) · [Accounting and Purchasing](docs/domain/accounting.md)
+
 Sabalan ERP manages stone inventory, sales contracts, and related pricing data for Sabalan Stone. This glossary defines project-specific business terms so the product and code use the same language.
 
 **دریافت قطعی چک مشتری**:

@@ -23,6 +23,7 @@ async function main() {
       const allowed = new URL(base).pathname;
       const profile = (await read()).profile;
       if (!profile) throw new Error('Missing synthetic receipt profile');
+      const profileCollections = '/customer-accounts/' + encodeURIComponent(profile.id) + '/collections';
       const statements = ['xlsx', 'pdf'].map(format => '/customer-profiles/' + profile.id + '/export.' + format);
       statements.push('/customer-profiles/' + profile.id + '/statement');
       const user = { id: f.actor.id, firstName: 'حسابدار', lastName: 'آموزشی', role: 'ADMIN', isActive: true };
@@ -44,7 +45,7 @@ async function main() {
             '/treasury', '/treasury/status', '/treasury/allocation-intent', '/treasury/allocation-intent/status',
             '/treasury/allocation-intent/cancel', '/treasury/allocation-intent/reconcile', '/operations', '/opening-attribution', '/collections',
           ];
-          const canWrite = method === 'POST' && postPaths.some(suffix => endpoint === allowed + suffix);
+          const canWrite = method === 'POST' && (endpoint === profileCollections || postPaths.some(suffix => endpoint === allowed + suffix));
           if (!canRead && !canWrite) return route.fulfill({ status: 403, json: { success: false } });
           const response = await fetch(new URL(base).origin + endpoint + url.search, {
             method, headers, redirect: 'error', body: canWrite ? request.postData() : undefined,
@@ -85,6 +86,11 @@ async function main() {
       const result = await read();
       expect(result.netBalanceRials).toBe(280000n);
       expect(result.unallocatedCreditRials).toBe(0n);
+      await page.getByText('پیگیری وصول', { exact: true }).first().click();
+      const note = 'پیگیری آزمایشی مانده پس از لغو دریافت';
+      await page.getByRole('textbox', { name: 'نتیجه پیگیری' }).fill(note);
+      await page.getByRole('button', { name: 'ثبت پیگیری', exact: true }).click();
+      await expect(page.getByText(note, { exact: true })).toBeVisible();
       await page.getByText('دریافت‌ها و چک‌ها', { exact: true }).click();
       await page.getByRole('button', { name: 'سند دریافت', exact: true }).click();
       const document = page.getByRole('dialog', { name: 'سند و مستندات' });

@@ -195,10 +195,20 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     assert.equal((await replace(replacement)).id, recorded.id);
     await assert.rejects(replace({ ...replacement, idempotencyKey: randomUUID() }), { code: 'RECEIPT_ALREADY_REPLACED' });
     assert.equal((await read()).netBalanceRials, 280000n);
-    const partner = await f.db.partnerProfile.create({ data: { userId: f.actor.id } });
-    await f.db.crmCustomer.update({ where: { id: id.slice('customer:'.length) }, data: { partnerOwnerProfileId: partner.id, partnerRevision: 1 } });
+    const partnerProfile = await f.db.$transaction(async tx => {
+      const owner = randomUUID();
+      await tx.user.create({ data: { id: owner, username: owner, email: owner + '@example.invalid',
+        password: 'not-a-login', firstName: 'Fixture', lastName: 'Partner', role: 'USER' } });
+      await tx.partnerProfile.create({ data: { id: owner, userId: owner, state: 'ACTIVE' } });
+      await tx.$executeRaw`SELECT set_config('sabalan.partner_crm_profile', ${owner}, true)`;
+      const external = await tx.crmCustomer.create({ data: { firstName: 'مشتری', lastName: 'همکار',
+        ownerUserId: owner, partnerOwnerProfileId: owner, partnerRevision: 1 } });
+      return treasury.provisionCustomerAccountingProfileWithin(tx, { legalEntityId: f.book.legalEntityId,
+        relationshipId: randomUUID(), relationshipVersion: 1, partySourceId: external.id,
+        displayName: 'مشتری همکار', approvedAt: f.common.occurredAt, evidence: {}, actor: f.actor });
+    });
     for (const suffix of ['/statement', '/export.xlsx', '/export.pdf']) {
-      const denied = await fetch(profile + suffix, { headers });
+      const denied = await fetch(origin + '/customer-profiles/' + partnerProfile.id + suffix, { headers });
       assert.equal(denied.status, 403);
       assert.equal((await denied.json() as { code: string }).code, 'DIRECT_CUSTOMER_REQUIRED');
     }

@@ -86,7 +86,8 @@ test('backfill precedes activation and physical contraction requires a separate 
   assert.equal(plan(unrelated, {stage:'expand'}).route, 'protected-maintenance');
 });
 
-async function privateFixture(t) {
+const databaseName = 'qa_application_native_'+'1'.repeat(32);
+async function privateFixture(t, database=databaseName) {
   const {openPrivateExpansion} = await import('../../deploy/scripts/erp-private-expansion.mjs');
   const {repo, commit, plan, servingCommit} = fixture(t);
   const candidateCommit = commit({[schema]:expanded, [sqlFile]:sql});
@@ -94,7 +95,7 @@ async function privateFixture(t) {
   const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
   const checkpoint = {deploymentId:'private', releaseId:'green', localVerified:true, remoteVerified:true,
     targetCommit:candidateCommit,captureMethod:'ONLINE_COHERENT_WAL',independentRestoreVerified:true,
-    sourceDatabase:{name:'sabalanerp_qa_road_legacy',systemIdentifier:'321',oid:'123'},
+    sourceDatabase:{name:databaseName,systemIdentifier:'321',oid:'123'},
     restoreVerified:true, manifestReadable:true, compatibility:{local:{compatible:true}, remote:{compatible:true}}};
   const history = {migration_name:'20260101000000_orders',finished:true,rolled_back:false,
     checksum:sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')};
@@ -103,7 +104,7 @@ async function privateFixture(t) {
     async $queryRaw(parts) {
       const statement = parts.join('?');
       if (statement.includes('deployment_operations')) return [{checkpointJson:state.checkpoint,
-        database:'sabalanerp_qa_road_legacy', oid:'123', system:state.system}];
+        database:databaseName, oid:'123', system:state.system}];
       if (statement.includes('_prisma_migrations')) return state.ledger;
       if (statement.includes('pg_attribute')) return state.columns;
       assert.fail(statement);
@@ -126,13 +127,21 @@ async function privateFixture(t) {
     },
   };
   const db = {$transaction:work=>work(tx)};
-  const owner = {deploymentId:'private',releaseId:'green',leaseToken:'secret',systemIdentifier:'321',
+  const owner = {databaseName:database,databaseOid:'123',deploymentId:'private',releaseId:'green',leaseToken:'secret',systemIdentifier:'321',
     checkpointSha256:sha(checkpointCanonicalBytes(checkpoint))};
   const controller = {async revalidate() {return structuredClone(checkpoint);}};
-  const runner = openPrivateExpansion({repository:repo,servingCommit,candidateCommit,
-    reviewFile:path.join(repo,'review.json'),reviewSha256,db,owner,controller});
-  return {state,runner,controller,servingCommit,candidateCommit};
+  const input = {repository:repo,servingCommit,candidateCommit,
+    reviewFile:path.join(repo,'review.json'),reviewSha256,db,owner,controller};
+  const runner = openPrivateExpansion(input);
+  return {state,runner,controller,servingCommit,candidateCommit,input};
 }
+
+test('expansion requires the exact disposable owner database',async t=>{
+  await assert.rejects(privateFixture(t,'sabalanerp_qa_road_legacy'),/ERP_PRIVATE_DATABASE_REQUIRED/);
+  const f = await privateFixture(t,'qa_application_restored_'+'2'.repeat(32));
+  await assert.rejects(f.runner.expand(),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
+  assert.equal(f.state.ddl,0);
+});
 
 test('private expansion resumes after lost confirmation without replaying ADD COLUMN', async t => {
   const {state, runner} = await privateFixture(t);
@@ -226,4 +235,98 @@ test('changed files and duplicate effects prevent draining a candidate',async t=
     assert.equal(f.state.drained,undefined);
     assert.equal(f.state.active,f.candidateCommit);
   }
+});
+
+for (const outcome of ['confirmed','stale','active']) test(
+  'private controller reconciles lost publication and requires terminal evidence: '+outcome,async t=>{
+  const f = await privateFixture(t);
+  const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
+  const {PassThrough} = await import('node:stream');
+  const {EventEmitter} = await import('node:events');
+  const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+  const grants = {};
+  const launches = [], drains = [], writes = [];
+  for (const key of ['blue','jobs','green']) {
+    const green = key==='green', jobs = key==='jobs';
+    const scope = {format:'sabalan-online-runtime-scope/v2',runtimeId:sha(key),
+      sourceCommit:green?f.candidateCommit:f.servingCommit,releaseId:green?'green':'blue',
+      image:'sha256:'+sha(green?'green':'blue'),manifestSha256:sha(green?'green':'blue'),
+      purpose:jobs?'jobs':'http',role:jobs?'control':'serving',worker:jobs?{inode:'12'}:null,
+      database:{name:databaseName,systemIdentifier:'321'},admission:{scopeSha256:sha('shared')},
+      gate:{inode:'10'},interlock:{inode:'11'},coordinationDirectory:'/shared'};
+    grants[key]={scope,generation:1,sha256:sha(Buffer.concat([checkpointCanonicalBytes(scope),Buffer.from('\n')]))};
+  }
+  let epoch={version:1,runtimeId:grants.blue.scope.runtimeId};
+  let phase='ONLINE_EXPANDING';
+  const host={
+    async revalidate(pin) {assert.equal(pin.phase,phase); return f.state.checkpoint;},
+    async transition(from,to) {assert.equal(phase,from);phase=to;},
+    async readEpoch() {return structuredClone(epoch);},
+    async compareAndSwap(from,to) {
+      assert.deepEqual(from,epoch);
+      if (outcome!=='stale') epoch=structuredClone(to);
+      if (epoch.version===2) throw Object.assign(Error('lost response'),{code:'PRIVATE_ACK_LOST'});
+    },
+    spawn(grant,argv) {
+      const {scope,sha256} = grant;
+      const {runtimeId,image,purpose} = scope;
+      assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1','first']);
+      const port=5000+launches.push(runtimeId);
+      const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),
+        exitCode:null,signalCode:null});
+      const emit=event=>child.stdout.write('SABALAN_PRIVATE_RUNTIME '+JSON.stringify({
+        event,runtimeId,image,purpose,scopeSha256:sha256,productionAdmission:false,
+        address:purpose==='jobs'?null:{address:'127.0.0.1',family:'IPv4',port},
+      })+'\n');
+      emit('READY');
+      child.stdin.once('finish',()=>{
+        assert.equal(child.stdin.read().toString(),'DRAIN '+sha256+'\n');
+        drains.push(runtimeId);
+        emit('DRAINED');
+        child.stdout.end();
+        child.exitCode=0;
+        child.emit('close',0,null);
+      });
+      return child;
+    },
+    async verifyQuiescence(grant) {
+      assert.ok(drains.includes(grant.scope.runtimeId));
+      return outcome!=='active';
+    },
+    async probe(slot) {return slot.address.port>5000;},
+    async acknowledge(slot) {
+      assert.equal(epoch.runtimeId,grants.green.scope.runtimeId);
+      writes.push(slot.runtimeId);
+      return candidateWrite(f);
+    },
+    async observeWrite(slot,id) {
+      assert.equal(slot.runtimeId,epoch.runtimeId);
+      return {...await f.controller.observeWrite(id),commit:slot.commit};
+    },
+  };
+  const input={...f.input,host,grants};
+  const changed=structuredClone(grants);
+  changed.jobs.scope.database.name='qa_application_restored_'+'3'.repeat(32);
+  await assert.rejects(runPrivateExpansion({...input,grants:changed}),/ERP_PRIVATE_DATABASE_CHANGED/);
+  const wrongOid={...input.owner,databaseOid:'444'};
+  await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
+  assert.deepEqual(launches,[]);
+  if (outcome==='stale') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_EPOCH_UNPROVEN/);
+    assert.deepEqual(writes,[]);
+    return;
+  }
+  if (outcome==='active') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_DRAIN_UNPROVEN/);
+    assert.equal(epoch.version,2);
+    return;
+  }
+  const result=await runPrivateExpansion(input);
+  const ids=['blue','jobs','green'].map(key=>sha(key));
+  assert.deepEqual(launches,ids);
+  assert.deepEqual(writes,[sha('green')]);
+  assert.deepEqual(drains,[sha('green'),sha('blue'),sha('jobs')]);
+  assert.deepEqual(epoch,{version:3,runtimeId:sha('blue')});
+  assert.equal(result.productionAdmission,false);
+  assert.equal(result.rollback.code,f.servingCommit);
 });

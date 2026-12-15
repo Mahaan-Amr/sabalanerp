@@ -1,0 +1,11 @@
+[Unit]
+Description=Sabalan same-release runtime admission
+
+[Socket]
+ListenStream=/opt/sabalanerp/deploy/runtime-peer/owner.sock
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

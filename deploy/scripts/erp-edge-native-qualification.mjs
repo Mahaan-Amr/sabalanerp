@@ -9,7 +9,7 @@ import {erpFrontendService} from './erp-frontend-slots.mjs';
 import {browserRoutingIdentity} from './browser-release-routing.mjs';
 import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {erpQaActor,erpQaCustomer,erpQaDatabase,erpQaPhone,observeQaErpRuntime,qaPrivateFile,qaRuntimeIdentity} from './erp-edge-qa-runtime.mjs';
-import {erpQaWorkerPollMs,makeQaBusinessWitness} from './erp-edge-native-business.mjs';
+import {erpQaWorkerPollMs,makeQaBusinessWitness,qaResponseStatus} from './erp-edge-native-business.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const digest = /^[a-f0-9]{64}$/;
@@ -38,7 +38,7 @@ function publication(observed) {
 function observation(row,method,resource,buildId,domain) {
   assert.deepEqual({method:row.method,resource:row.resource,buildId:row.buildId,domain:row.domain,
     status:row.status,remoteIp:row.remoteIp,tlsVerifyResult:row.tlsVerifyResult,deploymentHeader:row.deploymentHeader},
-  {method,resource,buildId,domain,status:200,remoteIp:'127.0.0.1',tlsVerifyResult:0,
+  {method,resource,buildId,domain,status:qaResponseStatus(method,resource),remoteIp:'127.0.0.1',tlsVerifyResult:0,
     deploymentHeader:resource === '/login' ? null : buildId},'ERP_EDGE_QA_TLS_INVOCATION_CHANGED');
   if (resource === '/login') assert.ok(row.body.includes('dpl='+buildId),'ERP_EDGE_QA_TLS_BROWSER_CHANGED');
   else assert.equal(row.body.success,true,'ERP_EDGE_QA_HTTP_RESULT_FAILED');
@@ -51,7 +51,17 @@ function assertNativeIdentity(row,imageId,source) {
   assert.ok(Number.isInteger(row.pid) && row.pid>1 && Date.parse(row.startedAt)>0);
 }
 
-function assertBusinessEvidence({green,blue},greenBuild,blueBuild,qa) {
+function promotionMarker(run) {
+  return 'erp-edge-qa:'+run.runId+':'+run.publications.promoted.sha256;
+}
+
+function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
+  const {green,blue} = run.business;
+  const marker = promotionMarker(run);
+  for (const row of [green.write.body.data,green.readback.body.data,blue.readback.body.data,
+    green.before,green.after,blue.after]) {
+    assert.equal(row.notes,marker,'ERP_EDGE_QA_WRITE_NOT_BOUND_TO_PROMOTION');
+  }
   const domain = qa.plan.domain;
   observation(green.login,'POST','/api/auth/login',greenBuild,domain);
   assert.equal(green.login.body.userId,erpQaActor);
@@ -69,6 +79,10 @@ function assertBusinessEvidence({green,blue},greenBuild,blueBuild,qa) {
     assert.equal(data.contractNumber,contractNumber);
     assert.equal(Number(data.totalAmount),23071875);
   }
+  const products = green.graph.body.data;
+  assert.ok(products?.source==='canonical' && Array.isArray(products.graph?.rows) && products.graph.rows.length>0 &&
+    products.graph.rows.every(row=>typeof row?.productRowId==='string' && row.productRowId.length>0),
+    'ERP_EDGE_QA_PRODUCT_ROWS_REQUIRED');
   assert.deepEqual(green.graph.body.data,blue.graph.body.data,'ERP_EDGE_QA_GRAPH_ROLLBACK_CHANGED');
   observation(green.cancel,'POST',resource+'/cancel',greenBuild,domain);
   observation(blue.notice,'GET',resource+'/cancellation-notice',blueBuild,domain);
@@ -81,7 +95,12 @@ function assertBusinessEvidence({green,blue},greenBuild,blueBuild,qa) {
     assert.equal(row.database,erpQaDatabase);
   }
   assert.deepEqual(green.before.notices,[]);
-  assert.notEqual(green.before.status,'CANCELLED');
+  assert.equal(green.before.status,'DRAFT');
+  assert.equal(green.write.body.data.status,green.before.status);
+  assert.equal(green.readback.body.data.status,green.before.status);
+  assert.equal(green.cancel.body.data.contractId,id);
+  assert.equal(green.cancel.body.data.status,'CANCELLED');
+  assert.equal(blue.readback.body.data.status,green.after.status,'ERP_EDGE_QA_ROLLBACK_STALE_CONTRACT');
   assert.equal(green.after.status,'CANCELLED');
   assert.deepEqual(blue.after,green.after,'ERP_EDGE_QA_ROLLBACK_ROWS_CHANGED');
   assert.equal(green.after.notices.length,1);
@@ -96,15 +115,21 @@ function assertBusinessEvidence({green,blue},greenBuild,blueBuild,qa) {
   assert.equal(attempt.status,'SENT');
   assert.equal(attempt.phone,erpQaPhone);
   assert.match(attempt.providerMessageId,/^[1-9][0-9]{8}$/);
-  assert.equal(blue.notice.body.data.id,notice.id);
-  assert.equal(blue.notice.body.data.status,'SENT');
-  assert.equal(blue.notice.body.data.attempts.length,1);
-  assert.equal(blue.notice.body.data.attempts[0].id,attempt.id);
-  assert.equal(blue.notice.body.data.attempts[0].providerMessageId,attempt.providerMessageId);
+  const delivered = blue.notice.body.data;
+  assert.equal(delivered.contractId,id);
+  assert.equal(delivered.id,notice.id);
+  assert.equal(delivered.status,notice.status);
+  assert.equal(delivered.attemptCount,notice.attemptCount);
+  assert.equal(delivered.attempts.length,1);
+  const [reported] = delivered.attempts;
+  assert.deepEqual({id:reported.id,sequence:reported.sequence,status:reported.status,
+    phone:reported.phoneNumber,providerMessageId:reported.providerMessageId},attempt,
+    'ERP_EDGE_QA_ROLLBACK_STALE_ATTEMPT');
   assert.equal(green.provider.length,1);
   assert.deepEqual(blue.provider,green.provider,'ERP_EDGE_QA_ROLLBACK_PROVIDER_CHANGED');
   const [provider] = green.provider;
   assert.equal(provider.sequence,1);
+  assert.equal(provider.mobile,attempt.phone,'ERP_EDGE_QA_PROVIDER_MOBILE_CHANGED');
   assert.equal(provider.contractNumber,contractNumber);
   assert.equal(String(provider.providerMessageId),attempt.providerMessageId);
   assert.equal(provider.templateId,774074);
@@ -205,10 +230,11 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   }
   assert.deepEqual(run.runtime.promoted,run.runtime.before,'ERP_EDGE_QA_PROMOTION_REPLACED_RUNTIME');
   assert.deepEqual(run.runtime.rolledBack,run.runtime.before,'ERP_EDGE_QA_ROLLBACK_REPLACED_RUNTIME');
+  assert.deepEqual(run.runtime.completed,run.runtime.before,'ERP_EDGE_QA_READBACK_REPLACED_RUNTIME');
   observation(run.tls.before,'GET','/login',blueBuild,qa.plan.domain);
   observation(run.tls.promoted,'GET','/login',greenBuild,qa.plan.domain);
   observation(run.tls.rolledBack,'GET','/login',blueBuild,qa.plan.domain);
-  assertBusinessEvidence(run.business,greenBuild,blueBuild,qa);
+  assertBusinessEvidence(run,greenBuild,blueBuild,qa);
   if (decision.operation==='bootstrap') {
     assert.equal(baseline.generation,1,'ERP_EDGE_QA_BOOTSTRAP_NOT_OBSERVED');
     assert.equal(baseline.previousPublicationSha256,null);
@@ -373,12 +399,14 @@ async function qualify(args) {
     assert.equal(observed.publicationSha256,promoted.sha256);
     trace.runtime.promoted = runtime();
     trace.tls.promoted = witness.browser(artifact.browserId);
-    trace.business.green = await witness.write(artifact.browserId);
+    trace.business.green = await witness.write(artifact.browserId,promotionMarker(trace));
     await invoke('rollback',promoted.sha256);
     rolledBack = trace.publications.rolledBack = await durableHead();
     trace.runtime.rolledBack = runtime();
     trace.tls.rolledBack = witness.browser(blueBuild.id);
     trace.business.blue = await witness.readAfterRollback(blueBuild.id);
+    trace.runtime.completed = runtime();
+    assert.deepEqual(await durableHead(),rolledBack,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
   } finally {
     try {
       if (!rolledBack) {

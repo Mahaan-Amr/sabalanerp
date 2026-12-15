@@ -1,3 +1,5 @@
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -8,11 +10,15 @@ import {BROWSER_SUPPORT_MS} from './browser-release-routing.mjs';
 const schema = 'backend/prisma/schema.prisma';
 const migrationPath = /^backend\/prisma\/migrations\/(\d{14}_[a-z0-9_]+)\/migration\.sql$/;
 
+export function parseNullableAddition(sql) {
+  return /^ALTER TABLE "([A-Za-z_]\w{0,62})" ADD COLUMN "([A-Za-z_]\w{0,62})" (TEXT|BOOLEAN|INTEGER);\n?$/.exec(sql);
+}
+
 // Limit expansion to a single nullable field in one existing model. Compare
 // complete committed blobs so unrelated edits or appended SQL cannot ride along.
 function expansionFor(git, before, after, migration) {
   const sql = git('cat-file', 'blob', after + ':backend/prisma/migrations/' + migration + '/migration.sql');
-  const match = /^ALTER TABLE "([A-Za-z_]\w{0,62})" ADD COLUMN "([A-Za-z_]\w{0,62})" (TEXT|BOOLEAN|INTEGER);\n?$/.exec(sql);
+  const match = parseNullableAddition(sql);
   if (!match) return null;
   const [, table, field, type] = match;
   const scalar = {TEXT:'String', BOOLEAN:'Boolean', INTEGER:'Int'}[type];
@@ -37,7 +43,7 @@ function expansionFor(git, before, after, migration) {
 
 // This CLI has no mutation or admission interface. The digest identifies a
 // reviewed proposal. Actual runtime evidence is still required independently.
-function plan(repository, servingCommit, candidateCommit, file, reviewSha256) {
+export function plan(repository, servingCommit, candidateCommit, file, reviewSha256) {
   const raw = readFileSync(file);
   if (createHash('sha256').update(raw).digest('hex') !== reviewSha256) throw Error('review changed');
   const review = JSON.parse(raw);
@@ -98,10 +104,12 @@ function plan(repository, servingCommit, candidateCommit, file, reviewSha256) {
     ], browserSupportAfterLastServeMs:BROWSER_SUPPORT_MS};
 }
 
-try {
-  if (process.argv.length !== 7) throw Error('arguments');
-  console.log(JSON.stringify(plan(...process.argv.slice(2))));
-} catch {
-  console.error('ERP_DATA_COMPARISON_UNAVAILABLE');
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    if (process.argv.length !== 7) throw Error('arguments');
+    console.log(JSON.stringify(plan(...process.argv.slice(2))));
+  } catch {
+    console.error('ERP_DATA_COMPARISON_UNAVAILABLE');
+    process.exitCode = 1;
+  }
 }

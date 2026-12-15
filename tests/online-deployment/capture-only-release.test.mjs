@@ -28,3 +28,32 @@ test('real bind config bytes and env change invalidate unchanged capture proof',
 test('capture audit stores hashes rather than environment credentials or host configuration values',()=>{
  const input=rows();input[0].Config.Env.push('DATABASE_URL=postgresql://user:secret-password@db/private');input[0].HostConfig.LogConfig={Config:{address:'https://user:host-secret@example.invalid'}};const report=JSON.stringify(originalServiceConfiguration(input));assert.equal(report.includes('secret-password'),false);assert.equal(report.includes('host-secret'),false);assert.match(JSON.parse(report).backend.configSha256,/^[a-f0-9]{64}$/);assert.match(JSON.parse(report).backend.hostConfigSha256,/^[a-f0-9]{64}$/);
 });
+
+test('capture pins the private host peer identity and refuses substituted or unexpected entries', t => {
+  const services = rows(), source = '/opt/sabalanerp/deploy/runtime-peer';
+  const socket = source + '/owner.sock';
+  const mount = {Type:'bind', Source:source, Destination:'/run/sabalan-runtime', RW:false};
+  services[0].Mounts = [mount];
+  const entries = ['owner.sock'];
+  const peer = {uid:0n, mode:0o140600n, nlink:1n, dev:5n, ino:6n, ctimeNs:7n,
+    isSocket:()=>true, isFile:()=>false, isDirectory:()=>false, isSymbolicLink:()=>false};
+  const directory = {...peer, mode:0o40755n, isDirectory:()=>true, isSocket:()=>false};
+  t.mock.method(fs, 'realpathSync', name => name);
+  t.mock.method(fs, 'lstatSync', name => name === socket ? peer : directory);
+  t.mock.method(fs, 'readdirSync', name => name === source ? entries.slice() : []);
+  const capture = () => configurationBytes(services, '/env');
+  const original = capture();
+  peer.ino++;
+  assert.notDeepEqual(capture(), original);
+  for (const change of [{uid:1n}, {mode:0o140666n}, {nlink:2n}, {isSocket:()=>false}]) {
+    const saved = {...peer};
+    Object.assign(peer, change);
+    assert.throws(capture);
+    Object.assign(peer, saved);
+  }
+  entries.push('unexpected');
+  assert.throws(capture);
+  entries.pop();
+  mount.RW = true;
+  assert.throws(capture);
+});

@@ -47,6 +47,21 @@ export async function readBrowserServingImages({repository, project, containers,
   return [...images];
 }
 
+export function forecastInventory(inventory) {
+  const plan = planStorageCleanup(inventory);
+  const qualifiedHolds = {};
+  for (const { reason } of inventory.qualified.held) {
+    qualifiedHolds[reason] = (qualifiedHolds[reason] ?? 0) + 1;
+  }
+  return {
+    eligibleContainers: plan.containers.length,
+    eligibleImages: plan.images.length,
+    eligibleQualifiedRoles: inventory.qualified.eligible.length,
+    protectedReferences: new Set(inventory.protectedImages).size,
+    qualifiedHolds,
+  };
+}
+
 export async function storagePreflight(args) {
   const values = new Map();
   const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention', '--scanner-coordination-root']);
@@ -152,6 +167,8 @@ export async function storagePreflight(args) {
   };
   if (mode === 'forecast') return {
     ...result,
+    ...(qualifiedRepository && process.env.SABALAN_STORAGE_WATCH === '1'
+      ? { inventory: forecastInventory(await adapter.snapshot()) } : {}),
     ...(sufficient ? {} : { warning: 'STORAGE_NEXT_RELEASE_CAPACITY', action: 'Reclaim verified eligible artifacts or add usable capacity before the next release.' }),
   };
   const report = {
@@ -167,10 +184,10 @@ export async function storagePreflight(args) {
   return result;
 }
 
-function verifyBackup(target, mode, bytes) {
+function verifyBackup(target, mode, bytes, input = fs.readFileSync(0, 'utf8')) {
   const invalid = new Error('STORAGE_BACKUP_RECEIPT_INVALID');
   let receipt;
-  try { receipt = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { throw invalid; }
+  try { receipt = JSON.parse(input); } catch { throw invalid; }
   const project = target === 'qa' ? 'sabalanerp-qa-backup' : 'sabalanerp-backup';
   const required = Number(bytes);
   const available = receipt?.availableBytes;
@@ -183,6 +200,37 @@ function verifyBackup(target, mode, bytes) {
     || capacity[0]?.requiredBytes !== required || capacity[0].availableBytes !== available
     || capacity[0].shortfallBytes !== Math.max(0, required - available)) throw invalid;
   return receipt.sufficient ? receipt : { ...receipt, warning: 'STORAGE_NEXT_RELEASE_CAPACITY' };
+}
+
+function watchForecast() {
+  const invalid = new Error('STORAGE_WATCH_RECEIPT_INVALID');
+  const rows = fs.readFileSync(0, 'utf8').trim().split('\n');
+  if (rows.length !== 3) throw invalid;
+  const prerequisites = JSON.parse(rows[0]);
+  const local = JSON.parse(rows[1]);
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const { eligibleContainers, eligibleImages, eligibleQualifiedRoles, protectedReferences, qualifiedHolds } = local.inventory ?? {};
+  if (prerequisites.format !== 'sabalan-host-backup-retention-prerequisites/v1'
+    || prerequisites.inspected !== true || prerequisites.sshStarted !== false || prerequisites.mutation !== false
+    || local.ok !== true || local.project !== 'sabalanerp' || local.stage !== 'forecast' || local.mode !== 'forecast'
+    || !count(local.remoteRequiredBytes) || !Array.isArray(local.capacity) || !local.capacity.length
+    || !qualifiedHolds || typeof qualifiedHolds !== 'object' || Array.isArray(qualifiedHolds)
+    || !Object.keys(qualifiedHolds).every(key => /^[a-z-]+$/.test(key))
+    || ![eligibleContainers, eligibleImages, eligibleQualifiedRoles, protectedReferences,
+      ...Object.values(qualifiedHolds)].every(count)) throw invalid;
+  const backup = verifyBackup('production', 'forecast', local.remoteRequiredBytes, rows[2]);
+  const summarize = ({ requiredBytes, availableBytes, shortfallBytes }) => {
+    if (!count(requiredBytes) || !count(availableBytes)
+      || shortfallBytes !== Math.max(0, requiredBytes - availableBytes)) throw invalid;
+    return { requiredBytes, availableBytes, shortfallBytes };
+  };
+  const production = local.capacity.map(summarize);
+  if (local.sufficient !== production.every(row => row.shortfallBytes === 0)) throw invalid;
+  const sufficient = local.sufficient && backup.sufficient;
+  if (!sufficient) process.exitCode = 2;
+  return { event: sufficient ? 'STORAGE_FORECAST_OK' : 'STORAGE_NEXT_RELEASE_CAPACITY',
+    production, backup: summarize(backup.capacity[0]),
+    inventory: { eligibleContainers, eligibleImages, eligibleQualifiedRoles, protectedReferences, qualifiedHolds } };
 }
 
 function engineStatus() {
@@ -198,6 +246,7 @@ function engineStatus() {
 }
 
 async function main(args) {
+  if (args[0] === '--watch' && args.length === 1) return watchForecast();
   if (args[0] === '--engine-status' && args.length === 1) return engineStatus();
   if (args[0] === '--verify-backup' && args.length === 4) return verifyBackup(...args.slice(1));
   return storagePreflight(args);

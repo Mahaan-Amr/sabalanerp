@@ -74,6 +74,7 @@ export function validateQaRenderedConfig(config, planSha256, { scannerRetained =
 }
 
 const BACKEND_MOUNTS = {
+    '/run/sabalan-runtime': 'runtime-peer',
     '/app/storage/contracts': 'backend_storage_contracts',
     '/app/storage/hr-hiring': 'backend_storage_hr_hiring',
     '/app/storage/accounting-contracts': 'backend_storage_accounting_contracts',
@@ -121,6 +122,7 @@ export function validateQaRenderedMounts(config, { qaRoot, repositoryRoot, envir
     'secret-dir': environment.DEPLOYMENT_SECRET_DIR,
     'remote-dir': environment.DEPLOYMENT_REMOTE_MOUNT_HOST,
     'report-dir': environment.DEPLOYMENT_REPORT_DIR_HOST,
+    'runtime-peer': path.join(repositoryRoot, 'deploy/runtime-peer'),
     'nginx-conf': path.join(repositoryRoot, 'deploy/nginx/nginx.conf'),
     'nginx-legacy-inquiry': path.join(repositoryRoot, 'deploy/nginx/conf.d/app.conf.template'),
     'nginx-erp-only': path.join(repositoryRoot, 'deploy/nginx/conf.d/erp-only.conf.template'),
@@ -165,7 +167,7 @@ export function validateQaRenderedMounts(config, { qaRoot, repositoryRoot, envir
         } else {
           assert.equal(sourceStat.isDirectory(), true);
         }
-        const boundary = expected.startsWith('nginx-') ? repositoryRoot : qaRoot;
+        const boundary = expected === 'runtime-peer' || expected.startsWith('nginx-') ? repositoryRoot : qaRoot;
         assert.ok(volume.source.startsWith(`${boundary}${path.sep}`));
         if (!['remote-dir', 'report-dir'].includes(expected)) assert.equal(volume.read_only, true);
       } else {

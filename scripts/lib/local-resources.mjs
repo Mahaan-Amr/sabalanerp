@@ -1,3 +1,4 @@
+import { dockerTestDatabases } from './local-test-databases.cjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, readlinkSync, statfsSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
@@ -180,7 +181,7 @@ export function reportResources(databases) {
       SELECT CASE
         WHEN d.datname = 'sabalanerp' THEN 'ERP'
         WHEN d.datname ~ '^qa_(old_restored_local|application_restored|application_native|full_recovery)_' THEN 'recovery / QA'
-        WHEN d.datname ~ '^sabalanerp_((partner_browser|concurrency)_[a-f0-9]{16}|hr_e2e_[a-f0-9]{32})$' THEN 'test harness'
+        WHEN d.datname ~ '^sabalanerp_((partner_browser|dispatchdocs|concurrency)_[a-f0-9]{16}|hr_e2e_[a-f0-9]{32})$' THEN 'test harness'
         ELSE 'other (includes system databases)' END AS category,
         pg_database_size(d.oid) AS bytes, s.numbackends AS sessions
       FROM pg_database d JOIN pg_stat_database s ON s.datid = d.oid
@@ -222,6 +223,13 @@ export function startManagedLocal(compose, args, { development = false } = {}) {
       }),
     });
     if (status !== 0) return status;
+  }
+  try {
+    for (const name of dockerTestDatabases(process.cwd()).sweep()) {
+      console.log('Removed interrupted local test database ' + name);
+    }
+  } catch (error) {
+    console.warn('Local test database cleanup stopped: ' + error.message);
   }
   if (hash !== 'unknown') {
     try {

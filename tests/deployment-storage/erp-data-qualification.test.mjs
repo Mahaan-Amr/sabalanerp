@@ -28,7 +28,8 @@ function fixture(t) {
     git('commit', '-qm', 'change');
     return git('rev-parse', 'HEAD');
   }
-  const servingCommit = commit({[api]:'v1', [schema]:model});
+  const servingCommit = commit({[api]:'v1', [schema]:model,
+    'backend/prisma/migrations/20260101000000_orders/migration.sql':'CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);'});
   function plan(candidateCommit, changes={}, pin) {
     const raw = JSON.stringify({format:'erp-data-review/v1', servingCommit, candidateCommit, stage:'api',
       supportedClients:'all', writes:'bidirectional', worker:'serving-only', ...changes});
@@ -37,7 +38,7 @@ function fixture(t) {
     return JSON.parse(execFileSync(process.execPath, [cli, repo, servingCommit, candidateCommit, file, pin ?? sha(raw)],
       {encoding:'utf8', stdio:'pipe'}));
   }
-  return {commit, plan, servingCommit};
+  return {repo, commit, plan, servingCommit};
 }
 
 test('private API plan pins both commits, keeps one owner and preserves acknowledged writes on rollback', t => {
@@ -83,4 +84,249 @@ test('backfill precedes activation and physical contraction requires a separate 
   assert.equal(result.stages[3].route, 'protected-maintenance');
   const unrelated = commit({'backend/src/index.ts':'start worker'});
   assert.equal(plan(unrelated, {stage:'expand'}).route, 'protected-maintenance');
+});
+
+const databaseName = 'qa_application_native_'+'1'.repeat(32);
+async function privateFixture(t, database=databaseName) {
+  const {openPrivateExpansion} = await import('../../deploy/scripts/erp-private-expansion.mjs');
+  const {repo, commit, plan, servingCommit} = fixture(t);
+  const candidateCommit = commit({[schema]:expanded, [sqlFile]:sql});
+  const {reviewSha256} = plan(candidateCommit, {stage:'expand'});
+  const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+  const checkpoint = {deploymentId:'private', releaseId:'green', localVerified:true, remoteVerified:true,
+    targetCommit:candidateCommit,captureMethod:'ONLINE_COHERENT_WAL',independentRestoreVerified:true,
+    sourceDatabase:{name:databaseName,systemIdentifier:'321',oid:'123'},
+    restoreVerified:true, manifestReadable:true, compatibility:{local:{compatible:true}, remote:{compatible:true}}};
+  const history = {migration_name:'20260101000000_orders',finished:true,rolled_back:false,
+    checksum:sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')};
+  const state = {ledger:[history],columns:[],ddl:0,rows:[{id:'old'}],system:'321',checkpoint};
+  const tx = {
+    async $queryRaw(parts) {
+      const statement = parts.join('?');
+      if (statement.includes('deployment_operations')) return [{checkpointJson:state.checkpoint,
+        database:databaseName, oid:'123', system:state.system}];
+      if (statement.includes('_prisma_migrations')) return state.ledger;
+      if (statement.includes('pg_attribute')) return state.columns;
+      assert.fail(statement);
+    },
+    async $queryRawUnsafe(statement,id) {
+      assert.match(statement,/FROM public\."Orders"/);
+      return state.rows.filter(row=>row.id===id).map(row=>({value:row.externalId,digest:sha(JSON.stringify(row))}));
+    },
+    async $executeRawUnsafe(statement) {
+      if (/^(SET LOCAL|LOCK TABLE)/.test(statement)) return 0;
+      assert.equal(statement, 'ALTER TABLE ONLY public."Orders" ADD COLUMN "externalId" TEXT;');
+      state.ddl++;
+      state.columns.push({type:'text',nullable:true,plain:true});
+      return 0;
+    },
+    async $executeRaw(parts, id, checksum, migration_name) {
+      assert.match(parts.join('?'), /INSERT INTO public\._prisma_migrations/);
+      state.ledger.push({migration_name,checksum,finished:true,rolled_back:false});
+      return 1;
+    },
+  };
+  const db = {$transaction:work=>work(tx)};
+  const owner = {databaseName:database,databaseOid:'123',deploymentId:'private',releaseId:'green',leaseToken:'secret',systemIdentifier:'321',
+    checkpointSha256:sha(checkpointCanonicalBytes(checkpoint))};
+  const controller = {async revalidate() {return structuredClone(checkpoint);}};
+  const input = {repository:repo,servingCommit,candidateCommit,
+    reviewFile:path.join(repo,'review.json'),reviewSha256,db,owner,controller};
+  const runner = openPrivateExpansion(input);
+  return {state,runner,controller,servingCommit,candidateCommit,input};
+}
+
+test('expansion requires the exact disposable owner database',async t=>{
+  await assert.rejects(privateFixture(t,'sabalanerp_qa_road_legacy'),/ERP_PRIVATE_DATABASE_REQUIRED/);
+  const f = await privateFixture(t,'qa_application_restored_'+'2'.repeat(32));
+  await assert.rejects(f.runner.expand(),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
+  assert.equal(f.state.ddl,0);
+});
+
+test('private expansion resumes after lost confirmation without replaying ADD COLUMN', async t => {
+  const {state, runner} = await privateFixture(t);
+  assert.equal((await runner.expand()).applied,true);
+  assert.equal((await runner.expand()).applied,false);
+  assert.equal(state.ddl,1);
+  assert.equal(state.ledger[1].checksum,sha(sql));
+  assert.deepEqual(state.rows,[{id:'old'}]);
+});
+
+function candidateWrite(fixture) {
+  const {state,controller,candidateCommit,servingCommit} = fixture;
+  const receipt = {id:'new',value:'green-only',dataSha256:sha('new'),fileSha256:sha('file'),jobId:'job-1'};
+  state.rows.push({id:receipt.id,externalId:receipt.value});
+  state.active = candidateCommit;
+  controller.observeWrite = async id => ({id,commit:state.active,dataSha256:receipt.dataSha256,
+    fileSha256:receipt.fileSha256,jobId:receipt.jobId,effects:1});
+  controller.drain = async commit => {
+    assert.equal(commit,state.active);
+    state.drained = true;
+  };
+  controller.publishPrivateCode = async (from,to) => {
+    assert.equal(from,state.active);
+    assert.equal(to,servingCommit);
+    assert.equal(state.drained,true);
+    state.active=to;
+  };
+  return receipt;
+}
+
+test('drained code rollback preserves a candidate write and verifies it through the predecessor',async t=>{
+  const f = await privateFixture(t);
+  await f.runner.expand();
+  const receipt = candidateWrite(f);
+  const result = await f.runner.rollback(receipt);
+  assert.equal(result.code,f.servingCommit);
+  assert.equal(result.productionAdmission,false);
+  assert.deepEqual(f.state.rows,[{id:'old'},{id:'new',externalId:'green-only'}]);
+  assert.equal(f.state.ledger.length,2);
+  assert.equal(f.state.active,f.servingCommit);
+});
+
+test('ownership changes during drain block publication',async t=>{
+  const f = await privateFixture(t);
+  await f.runner.expand();
+  const receipt = candidateWrite(f);
+  f.controller.drain = async () => {f.state.drained=true; f.state.system='322';};
+  await assert.rejects(f.runner.rollback(receipt),/ERP_PRIVATE_OWNERSHIP_CHANGED/);
+  assert.equal(f.state.active,f.candidateCommit);
+});
+
+test('rejects a different checkpoint even if both controller and database report it', async t=>{
+  const {runner,state} = await privateFixture(t);
+  await runner.expand();
+  state.checkpoint.captureId='replacement';
+  await assert.rejects(runner.expand(),/ERP_PRIVATE_CHECKPOINT_CHANGED/);
+});
+
+test('missing independent recovery, untracked columns and partial migration history block DDL',async t=>{
+  const {runner,state} = await privateFixture(t);
+  state.checkpoint.remoteVerified=false;
+  await assert.rejects(runner.expand(),/ERP_PRIVATE_CHECKPOINT_REQUIRED/);
+  state.checkpoint.remoteVerified=true;
+  state.columns.push({type:'text',nullable:true,plain:true});
+  await assert.rejects(runner.expand(),/ERP_EXPANSION_LEDGER_SCHEMA_MISMATCH/);
+  state.columns=[];
+  const previous = state.ledger.pop();
+  await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_INCOMPLETE/);
+  state.ledger.push(previous,{migration_name:migration,checksum:sha(sql),finished:false,rolled_back:false});
+  await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_CHANGED/);
+  assert.equal(state.ddl,0);
+});
+
+test('a stale database restore behind the predecessor fails acknowledgement readback',async t=>{
+  const f = await privateFixture(t);
+  await f.runner.expand();
+  const receipt = candidateWrite(f);
+  const publish = f.controller.publishPrivateCode;
+  f.controller.publishPrivateCode = async (...args) => {await publish(...args); f.state.rows.pop();};
+  await assert.rejects(f.runner.rollback(receipt),/ERP_ACKNOWLEDGED_ROW_MISSING/);
+});
+
+test('changed files and duplicate effects prevent draining a candidate',async t=>{
+  const f = await privateFixture(t);
+  await f.runner.expand();
+  const receipt = candidateWrite(f);
+  const observe = f.controller.observeWrite;
+  for (const mismatch of [{fileSha256:sha('old')},{effects:2}]) {
+    f.controller.observeWrite = async id => ({...await observe(id),...mismatch});
+    await assert.rejects(f.runner.rollback(receipt),/ERP_PRIVATE_READBACK_CHANGED/);
+    assert.equal(f.state.drained,undefined);
+    assert.equal(f.state.active,f.candidateCommit);
+  }
+});
+
+for (const outcome of ['confirmed','stale','active']) test(
+  'private controller reconciles lost publication and requires terminal evidence: '+outcome,async t=>{
+  const f = await privateFixture(t);
+  const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
+  const {PassThrough} = await import('node:stream');
+  const {EventEmitter} = await import('node:events');
+  const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+  const grants = {};
+  const launches = [], drains = [], writes = [];
+  for (const key of ['blue','jobs','green']) {
+    const green = key==='green', jobs = key==='jobs';
+    const scope = {format:'sabalan-online-runtime-scope/v2',runtimeId:sha(key),
+      sourceCommit:green?f.candidateCommit:f.servingCommit,releaseId:green?'green':'blue',
+      image:'sha256:'+sha(green?'green':'blue'),manifestSha256:sha(green?'green':'blue'),
+      purpose:jobs?'jobs':'http',role:jobs?'control':'serving',worker:jobs?{inode:'12'}:null,
+      database:{name:databaseName,systemIdentifier:'321'},admission:{scopeSha256:sha('shared')},
+      gate:{inode:'10'},interlock:{inode:'11'},coordinationDirectory:'/shared'};
+    grants[key]={scope,generation:1,sha256:sha(Buffer.concat([checkpointCanonicalBytes(scope),Buffer.from('\n')]))};
+  }
+  let epoch={version:1,runtimeId:grants.blue.scope.runtimeId};
+  let phase='ONLINE_EXPANDING';
+  const host={
+    async revalidate(pin) {assert.equal(pin.phase,phase); return f.state.checkpoint;},
+    async transition(from,to) {assert.equal(phase,from);phase=to;},
+    async readEpoch() {return structuredClone(epoch);},
+    async compareAndSwap(from,to) {
+      assert.deepEqual(from,epoch);
+      if (outcome!=='stale') epoch=structuredClone(to);
+      if (epoch.version===2) throw Object.assign(Error('lost response'),{code:'PRIVATE_ACK_LOST'});
+    },
+    spawn(grant,argv) {
+      const {scope,sha256} = grant;
+      const {runtimeId,image,purpose} = scope;
+      assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1','first']);
+      const port=5000+launches.push(runtimeId);
+      const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),
+        exitCode:null,signalCode:null});
+      const emit=event=>child.stdout.write('SABALAN_PRIVATE_RUNTIME '+JSON.stringify({
+        event,runtimeId,image,purpose,scopeSha256:sha256,productionAdmission:false,
+        address:purpose==='jobs'?null:{address:'127.0.0.1',family:'IPv4',port},
+      })+'\n');
+      emit('READY');
+      child.stdin.once('finish',()=>{
+        assert.equal(child.stdin.read().toString(),'DRAIN '+sha256+'\n');
+        drains.push(runtimeId);
+        emit('DRAINED');
+        child.stdout.end();
+        child.exitCode=0;
+        child.emit('close',0,null);
+      });
+      return child;
+    },
+    async verifyQuiescence(grant) {
+      assert.ok(drains.includes(grant.scope.runtimeId));
+      return outcome!=='active';
+    },
+    async probe(slot) {return slot.address.port>5000;},
+    async acknowledge(slot) {
+      assert.equal(epoch.runtimeId,grants.green.scope.runtimeId);
+      writes.push(slot.runtimeId);
+      return candidateWrite(f);
+    },
+    async observeWrite(slot,id) {
+      assert.equal(slot.runtimeId,epoch.runtimeId);
+      return {...await f.controller.observeWrite(id),commit:slot.commit};
+    },
+  };
+  const input={...f.input,host,grants};
+  const changed=structuredClone(grants);
+  changed.jobs.scope.database.name='qa_application_restored_'+'3'.repeat(32);
+  await assert.rejects(runPrivateExpansion({...input,grants:changed}),/ERP_PRIVATE_DATABASE_CHANGED/);
+  const wrongOid={...input.owner,databaseOid:'444'};
+  await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
+  assert.deepEqual(launches,[]);
+  if (outcome==='stale') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_EPOCH_UNPROVEN/);
+    assert.deepEqual(writes,[]);
+    return;
+  }
+  if (outcome==='active') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_DRAIN_UNPROVEN/);
+    assert.equal(epoch.version,2);
+    return;
+  }
+  const result=await runPrivateExpansion(input);
+  const ids=['blue','jobs','green'].map(key=>sha(key));
+  assert.deepEqual(launches,ids);
+  assert.deepEqual(writes,[sha('green')]);
+  assert.deepEqual(drains,[sha('green'),sha('blue'),sha('jobs')]);
+  assert.deepEqual(epoch,{version:3,runtimeId:sha('blue')});
+  assert.equal(result.productionAdmission,false);
+  assert.equal(result.rollback.code,f.servingCommit);
 });

@@ -61,29 +61,32 @@ function rehearsal() {
     machineId:'qa-machine',hostname:'qa',engineId:'qa-engine'};
   const database = {database:'sabalanerp_qa_road_legacy',systemIdentifier:'123456789012',
     syntheticActor:'erp_road_native_fixture_admin',syntheticCustomer:'erp_road_fixture_customer'};
-  const contract = {id:'contract-a',contractNumber:'100001',totalAmount:23071875};
-  const provider = [{sequence:1,contractNumber:contract.contractNumber,providerMessageId:123456789,templateId:774074,
+  const runId = 'f79415d2-8eb9-40df-828c-e40af4bef714';
+  const notes = 'erp-edge-qa:'+runId+':'+promoted.sha256;
+  const contract = {notes,status:'DRAFT',id:'contract-a',contractNumber:'100001',totalAmount:23071875};
+  const provider = [{sequence:1,mobile:'09000000002',contractNumber:contract.contractNumber,providerMessageId:123456789,templateId:774074,
     remoteIp:'127.0.0.1',path:'/send/verify',workedAt:'2026-12-14T10:01:00.000Z'}];
   const attempt = {id:'first-attempt',sequence:1,status:'SENT',phone:'09000000002',providerMessageId:'123456789'};
   const notice = {id:'contract-a-notice',status:'SENT',attemptCount:1,attempts:[attempt]};
-  const row = {id:contract.id,number:contract.contractNumber,amount:String(contract.totalAmount),customerId:database.syntheticCustomer,
+  const row = {notes,id:contract.id,number:contract.contractNumber,amount:String(contract.totalAmount),customerId:database.syntheticCustomer,
     database:database.database,systemIdentifier:database.systemIdentifier};
   const route = (buildId,resource,body,method='GET') =>
     ({method,resource,body,buildId,domain:plan.domain,status:200,remoteIp:'127.0.0.1',tlsVerifyResult:0,
       deploymentHeader:resource==='/login'?null:buildId});
   const api = (buildId,resource,data,method) => route(buildId,resource,{success:true,data},method);
   const contractURL = '/api/sales/contracts/'+contract.id;
+  const products = {source:'canonical',graph:{rows:[{productRowId:'row-1'}]}};
   const before = {...row,status:'DRAFT',notices:[]};
   const after = {...row,status:'CANCELLED',notices:[notice]};
   const run = {
-    format:'sabalan-erp-native-rehearsal-evidence/v2',runId:'f79415d2-8eb9-40df-828c-e40af4bef714',repository:decision.repository,
+    format:'sabalan-erp-native-rehearsal-evidence/v2',runId,repository:decision.repository,
     qa:{database,planSha256:hash(bytes(plan)),rawPlan:bytes(plan).toString()},
     preview:JSON.stringify({format:'sabalan-erp-private-preview-observation/v1',servingCommit:decision.servingCommit,
       backendCommit:decision.backendCommit,candidateCommit:decision.candidateCommit,edgeImage:decision.edgeImage,
       manifestSha256:decision.artifactManifestSha256,publicationSha256:baseline.sha256,
       slot:{...runtime.green,service:'frontend-green',slotId:decision.slotId,buildId:greenBuild,browserManifestSha256:green.manifestSha256},
       baseline:{backend:runtime.backend,postgres:runtime.postgres,nginx:runtime.nginx,frontend:runtime.blue}}),
-    runtime:{before:runtime,promoted:runtime,rolledBack:runtime},
+    runtime:{before:runtime,promoted:runtime,rolledBack:runtime,completed:runtime},
     tls:{before:route(blueBuild,'/login','<body>dpl='+blueBuild),promoted:route(greenBuild,'/login','<body>dpl='+greenBuild),
       rolledBack:route(blueBuild,'/login','<body>dpl='+blueBuild)},
     publications:{before:baseline,promoted,reconciled:promoted,rolledBack},
@@ -91,11 +94,14 @@ function rehearsal() {
       {operation:'observe',predecessor:promoted.sha256,result:promoted.sha256},
       {operation:'rollback',predecessor:promoted.sha256,result:rolledBack.sha256}],
     business:{green:{login:route(greenBuild,'/api/auth/login',{success:true,userId:database.syntheticActor},'POST'),
-      write:api(greenBuild,'/api/sales/contracts',contract,'POST'),readback:api(greenBuild,contractURL,contract),
-      graph:api(greenBuild,contractURL+'/product-graph',{rows:['child']}),cancel:api(greenBuild,contractURL+'/cancel',null,'POST'),
+      write:{...api(greenBuild,'/api/sales/contracts',contract,'POST'),status:201},readback:api(greenBuild,contractURL,contract),
+      graph:api(greenBuild,contractURL+'/product-graph',products),
+      cancel:api(greenBuild,contractURL+'/cancel',{contractId:contract.id,status:'CANCELLED'},'POST'),
       before,after,provider},
-    blue:{readback:api(blueBuild,contractURL,contract),graph:api(blueBuild,contractURL+'/product-graph',{rows:['child']}),
-      notice:api(blueBuild,contractURL+'/cancellation-notice',notice),after,provider,
+    blue:{readback:api(blueBuild,contractURL,{...contract,status:'CANCELLED'}),
+      graph:api(blueBuild,contractURL+'/product-graph',structuredClone(products)),
+      notice:api(blueBuild,contractURL+'/cancellation-notice',{...notice,contractId:contract.id,
+        attempts:[{...attempt,phoneNumber:attempt.phone}]}),after,provider,
       observedAt:'2026-12-14T10:01:05.000Z',completedAt:'2026-12-14T10:01:21.000Z'}},
   };
   return {decision,run,artifact};
@@ -134,4 +140,42 @@ test('operator-supplied rehearsal-shaped objects never authorize the protected r
   const args = {repository:'/opt/sabalanerp',envFile:'/srv/sabalanerp-qa/env',operation:'promote'};
   assert.throws(() => readErpQaRehearsalAuthority({...args,decision:rehearsal().decision},args),
     /ERP_EDGE_QA_REHEARSAL_AUTHORITY_REQUIRED/);
+});
+
+test('another run cannot reuse a Green contract and its matching rollback rows', () => {
+  const fixture = rehearsal();
+  fixture.run.runId = '713f7e14-3601-4f13-9036-710de17ae171';
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_WRITE_NOT_BOUND_TO_PROMOTION/);
+});
+
+test('Blue must serve the committed cancellation even when the database rows survived', () => {
+  const fixture = rehearsal();
+  fixture.run.business.blue.readback.body.data.status = 'DRAFT';
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_ROLLBACK_STALE_CONTRACT/);
+});
+
+test('the loopback receipt must match the synthetic mobile sent by the cancellation worker', () => {
+  const fixture = rehearsal();
+  fixture.run.business.green.provider[0].mobile = '989000000002';
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PROVIDER_MOBILE_CHANGED/);
+});
+
+test('identical empty product graphs do not establish preservation of the write', () => {
+  const fixture = rehearsal();
+  for (const phase of Object.values(fixture.run.business)) phase.graph.body.data.graph.rows = [];
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PRODUCT_ROWS_REQUIRED/);
+});
+
+test('Blue must show the same completed worker attempt as PostgreSQL', () => {
+  const fixture = rehearsal();
+  fixture.run.business.blue.notice.body.data.attempts[0].status = 'SENDING';
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_ROLLBACK_STALE_ATTEMPT/);
+});
+
+test('the original backend must survive through the final rollback readback', () => {
+  const fixture = rehearsal();
+  const completed = structuredClone(fixture.run.runtime.rolledBack);
+  completed.backend.pid += 1;
+  fixture.run.runtime.completed = completed;
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_READBACK_REPLACED_RUNTIME/);
 });

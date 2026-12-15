@@ -2,8 +2,8 @@
 """Retain native control ownership through descendant AND PostgreSQL completion.
 
 No expiry, process-name lookup, SQL cancellation, forced termination or reset.
-If the container itself dies, ACTIVE refuses a replacement before application
-construction. A normal code rollback never restores an earlier database here.
+An interrupted production owner needs independent host admission before
+application construction. A normal code rollback never restores an earlier database here.
 """
 import base64
 import ctypes
@@ -67,6 +67,25 @@ def write_exclusive(file, raw):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def assert_private_handoff(command, scope, previous, raw, database_oid):
+    """FD12 is already exclusive. Compare the original owner's terminal bytes
+    before replacing the global fence. QUIESCENT alone includes abnormal exits."""
+    if command[:2] != ['/usr/local/bin/node', '/app/dist/privateRuntimeEntry.js']:
+        return
+    require(len(command) == 5 and command[2] == scope['purpose'] == 'jobs')
+    if raw is None:
+        require(previous is None and command[4] == 'first')
+        return
+    require(hashlib.sha256(raw).hexdigest() == command[4]
+            and previous['initialDatabase']['oid'] == database_oid
+            and previous['phase'] == 'QUIESCENT' and previous['nativeReaped'] is True
+            and previous['databaseQuiet'] is True and previous['stoppedBySignal'] is False
+            and type(previous['nativeStatus']) is int and previous['nativeStatus'] == 0)
+    old = previous['onlineScope']['scope']
+    require(old['runtimeId'] != scope['runtimeId'] and old['purpose'] == 'jobs'
+            and all(old[key] == scope[key] for key in ['database', 'worker', 'admission']))
 
 
 def assert_closed(directory, filename='deployment-runtime-native.json'):
@@ -513,6 +532,78 @@ def runtime_observation_sql(database, namespace, restricted_serving):
       FROM pg_catalog.pg_control_system() c CROSS JOIN pg_catalog.pg_roles r WHERE r.rolname=current_user"""
 
 
+def verify_standalone(claim):
+    birth = claim['guardian']
+    require(claim['format'] == 'sabalan-runtime-native/v1' and claim['role'] == 'standalone'
+            and claim['phase'] == 'ACTIVE' and not {'onlineScope', 'onlineLocks', 'captureGate'}.intersection(claim)
+            and claim['commandSha256'] == hashlib.sha256(encode(['sh', 'scripts/start-backend.sh'])).hexdigest()
+            and claim['connection'] == dict(host='postgres', port=5432, user='sabalan_application_runtime')
+            and claim['initialDatabase']['name'] == 'sabalanerp'
+            and re.fullmatch('[a-f0-9]{48}', claim['instanceId'])
+            and claim['namespace'] == 'sabalan-rt-' + claim['instanceId']
+            and birth['pid'] == 1 and re.fullmatch('[1-9][0-9]*', birth['startTicks'])
+            and re.fullmatch(r'pid:\[[1-9][0-9]*\]', birth['pidNamespace'])
+            and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
+
+
+def production_interruption(raw, successor, observation):
+    previous = json.loads(raw)
+    reboot = previous['guardian']['bootId'] != successor['guardian']['bootId']
+    require(raw == encode(previous) and successor['previousSha256'] == hashlib.sha256(raw).hexdigest()
+            and previous['instanceId'] != successor['instanceId']
+            and (reboot or previous['guardian']['pidNamespace'] != successor['guardian']['pidNamespace']))
+    for claim in (previous, successor):
+        verify_standalone(claim)
+        require(claim['initialDatabase'] == dict(name='sabalanerp', oid=observation['sourceOid'])
+                and claim['clusterIdentifier'] == observation['system'] and claim['lock'] == successor['lock'])
+    require(observation['visible'] is True and re.fullmatch('[1-9][0-9]*', observation['sourceOid'])
+            and observation['sessions'] == observation['allTagged'] == observation['prepared'] == 0)
+    return dict(format='sabalan-runtime-interruption/v1', activeSha256=hashlib.sha256(raw).hexdigest(),
+                cause='HOST_REBOOT' if reboot else 'CONTAINER_RESTART',
+                nativeReaped=False, externalEffectsCompleted=False,
+                successorInstanceId=successor['instanceId'])
+
+
+def production_guard(directory, previous):
+    require(directory == Path('/app/recovery-coordination') and os.getpid() == 1
+            and sys.argv[1:] == ['sh', 'scripts/start-backend.sh']
+            and not os.environ.get('DEPLOYMENT_LEASE_TOKEN')
+            and not any(k.startswith(('LOCAL_NATIVE_', 'BACKEND_ONLINE_')) for k in os.environ)
+            and os.environ.get('DEPLOYMENT_APPLICATION_TOPOLOGY') == 'erp-only'
+            and previous['guardian']['pid'] == 1)
+    peer = Path('/run/sabalan-runtime')
+    require(peer.resolve(strict=True) == peer and os.path.ismount(peer)
+            and os.statvfs(peer).f_flag & os.ST_RDONLY and peer.stat().st_uid == 0
+            and not peer.stat().st_mode & 0o022)
+
+
+def production_admission(directory, request, record):
+    import socket
+    import struct
+    require(stat.S_ISSOCK(Path('/run/sabalan-runtime/owner.sock').lstat().st_mode))
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    channel.settimeout(60)
+    channel.connect('/run/sabalan-runtime/owner.sock')
+    require(struct.unpack('3i', channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[:2] == (0, 0))
+    channel.sendall(encode(dict(request=request, record=record)))
+    answer = json.loads(channel.makefile('rb').readline(4096))
+    require(answer['request'] == request and re.fullmatch('[a-f0-9]{64}', answer['pinSha256'])
+            and re.fullmatch('[a-f0-9]{64}', answer['hold']['activeSha256'])
+            and read_state(directory / 'runtime-recovery-closed.json')[0] == answer['hold'])
+    return channel, encode(answer)
+
+
+def acknowledge_publication(channel):
+    # ACTIVE and the host intent are durable, but no child has started.
+    # A failed exchange may retry through a fresh FD9 owner.
+    with channel:
+        try:
+            channel.sendall(b'1')
+            return channel.recv(1) == b'1'
+        except OSError:
+            return False
+
+
 def refuse_production_interruption(raw):
     # Neither a changed kernel boot nor matching container settings attest
     # to the serving release or quarantine unresolved external deliveries.
@@ -576,6 +667,7 @@ def run():
     file = directory / 'deployment-runtime-native.json'
     local_boot = local_compose_reboot_policy(directory, role, loaded)
     local_lock_filesystem = local_boot.lock_filesystem_id() if local_boot is not None else None
+    interrupted = False
     boot_abandonment = None
     local_abandonment = None
     try:
@@ -586,8 +678,12 @@ def run():
         previous, previous_raw = read_state(directory / 'deployment-runtime-native.json')
         require(previous_raw is not None and previous.get('phase') == 'ACTIVE')
         if os.environ.get('NODE_ENV') == 'production':
-            refuse_production_interruption(previous_raw)
-        if local_boot is not None and not os.environ.get('LOCAL_NATIVE_REBOOT_HOST_PROOF_SHA256'):
+            try:
+                production_guard(directory, previous)
+            except Exception:
+                refuse_production_interruption(previous_raw)
+            interrupted = True
+        elif local_boot is not None and not os.environ.get('LOCAL_NATIVE_REBOOT_HOST_PROOF_SHA256'):
             local_boot.assert_normal(directory, read_state)
             boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
             boot_abandonment = local_boot.receipt(previous, previous_raw, boot_id, named, local_lock_filesystem,
@@ -680,6 +776,8 @@ def run():
     if loaded:
         require(initial['system'] == loaded['scope']['database']['systemIdentifier']
                 and requested_database == loaded['scope']['database']['name'] and initial['sourceOid'] is not None)
+        if loaded['scope']['worker']:
+            assert_private_handoff(sys.argv[1:], loaded['scope'], worker_previous, worker_raw, initial['sourceOid'])
         require(online_scope() == loaded)
     previous_boundaries = ([previous] if previous is not None else []) + [value for _file, value, _raw in extra_boundaries if value is not None]
     for prior in previous_boundaries:
@@ -728,6 +826,20 @@ def run():
     if local_abandonment is not None:
         record['localAbandonmentSha256'] = hashlib.sha256(
             read_state(directory / receipt_name)[1]).hexdigest()
+    if interrupted:
+        try:
+            request = production_interruption(previous_raw, record, observation(previous['namespace']))
+            supervisor, receipt_raw = production_admission(directory, request, record)
+            assert_no_online_fleet(directory)
+            require(assert_control_lock(directory).st_ino == named.st_ino
+                    and read_state(file)[1] == previous_raw
+                    and production_interruption(previous_raw, record, observation(previous['namespace'])) == request)
+            receipt = directory / ('runtime-interruption-' + previous_sha + '-' + instance_id + '.json')
+            write_exclusive(receipt, receipt_raw)
+            os.fsync(directory_fd)
+            record['productionInterruptionSha256'] = hashlib.sha256(receipt_raw).hexdigest()
+        except Exception:
+            refuse_production_interruption(previous_raw)
     if local_boot is not None:
         record['localBootRecovery'] = local_boot.SCOPE
         record['localLockFilesystemId'] = local_lock_filesystem
@@ -781,6 +893,9 @@ def run():
             require(local_reboot_advisory.poll() is None)
             local_reboot_advisory.stdin.close()
             require(local_reboot_advisory.wait(timeout=5) == 0)
+        if interrupted and not acknowledge_publication(supervisor):
+            print('RUNTIME_PUBLICATION_PENDING', file=sys.stderr, flush=True)
+            return 75
         if boot_abandonment is not None:
             print('LOCAL_COMPOSE_BACKEND_RECOVERED_AFTER_VM_REBOOT', flush=True)
         active_stat = file.lstat()
@@ -843,6 +958,10 @@ def run():
             require(online_scope() == loaded and assert_online_locks(loaded) == online_locks)
         current_stat = file.lstat()
         require((current_stat.st_dev, current_stat.st_ino) == (active_stat.st_dev, active_stat.st_ino))
+        if interrupted and 'runtime-recovery-closed.json' in os.listdir(directory):
+            # Preserve the pending ACTIVE identity through a failed startup.
+            print('RUNTIME_PUBLICATION_PENDING', file=sys.stderr, flush=True)
+            return 75
         record.update(phase='QUIESCENT', nativeReaped=True, databaseQuiet=True, nativeStatus=root_status,
                       stoppedBySignal=cancelled, activeClaimSha256=hashlib.sha256(active).hexdigest())
         write_exclusive(temporary, encode(record))

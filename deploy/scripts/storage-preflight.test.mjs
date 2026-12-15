@@ -54,3 +54,63 @@ test('cleanup reports remaining protected allocations separately from measured f
   assert.equal(report.observedReclaimedBytes, 50);
   assert.deepEqual(report.protectedAllocations, [{ image: id, logicalBytes: 900, reason: 'protected-reference' }]);
 });
+
+test('forecast counts eligible objects and retention holds without exposing inventory or crediting space', async () => {
+  const { forecastInventory } = await import('./storage-preflight.mjs');
+  const project = 'sabalanerp';
+  const id = 'sha256:' + 'a'.repeat(64);
+  const old = 'sha256:' + 'b'.repeat(64);
+  const inventory = {
+    project, evidenceComplete: true, protectedContainers: [], containers: [], protectedImages: [id],
+    images: [id, old].map(id => ({ id, project, createdAt: '2020-01-01' })),
+    qualified: { eligible: [{ role: 'frontend', release: { directory: '/private' } }],
+      held: [{ reason: 'referenced' }, { reason: 'referenced' }] },
+  };
+  assert.deepEqual(forecastInventory(inventory), {
+    eligibleContainers: 0, eligibleImages: 1, eligibleQualifiedRoles: 1,
+    protectedReferences: 1, qualifiedHolds: { referenced: 2 },
+  });
+  assert.throws(() => forecastInventory({ ...inventory, evidenceComplete: false }), /EVIDENCE_INCOMPLETE/);
+});
+
+test('scheduled forecast alerts on either shortage and rejects missing or mismatched evidence', () => {
+  const inspected = { format: 'sabalan-host-backup-retention-prerequisites/v1', inspected: true, sshStarted: false, mutation: false };
+  function receipt(project, availableBytes) {
+    return { project, mode: 'forecast', ok: true, requiredBytes: 500, availableBytes, sufficient: availableBytes >= 500,
+      capacity: [{ requiredBytes: 500, availableBytes, shortfallBytes: Math.max(0, 500 - availableBytes), root: '/private' }] };
+  }
+  const local = { ...receipt('sabalanerp', 600), remoteRequiredBytes: 500, stage: 'forecast',
+    inventory: { eligibleContainers: 0, eligibleImages: 1, eligibleQualifiedRoles: 0, protectedReferences: 2,
+      qualifiedHolds: {}, archive: '/private' } };
+  const remote = receipt('sabalanerp-backup', 600);
+  const watch = (...rows) => spawnSync(process.execPath, [cli, '--watch'], {
+    input: rows.map(row => JSON.stringify(row)).join('\n'), encoding: 'utf8',
+  });
+  const healthy = watch(inspected, local, remote);
+  assert.equal(healthy.status, 0, healthy.stderr);
+  assert.doesNotMatch(healthy.stdout, /private/);
+  assert.equal(JSON.parse(healthy.stdout).inventory.eligibleImages, 1);
+  for (const result of [watch(inspected, { ...local, ...receipt('sabalanerp', 300) }, remote),
+    watch(inspected, local, receipt('sabalanerp-backup', 300))]) {
+    assert.equal(result.status, 2);
+    assert.match(result.stdout, /STORAGE_NEXT_RELEASE_CAPACITY/);
+    assert.match(result.stdout, /"shortfallBytes":200/);
+  }
+  for (const result of [watch(inspected, local), watch(inspected, { ...local, remoteRequiredBytes: 501 }, remote),
+    watch(inspected, { ...local, inventory: undefined }, remote), watch(inspected, local, { ...remote, mode: 'apply' })]) {
+    assert.equal(result.status, 1);
+  }
+});
+
+test('storage timer runs only the locked forecast from a pinned, protected operations tree', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const read = file => readFile(new URL(file, import.meta.url), 'utf8');
+  const unit = await read('../systemd/sabalanerp-storage-watch@.service');
+  assert.match(unit, /^ExecStart=\/usr\/bin\/env -i .*\/bin\/sh \/usr\/local\/lib\/sabalanerp-storage-watch.sh %i$/m);
+  assert.match(unit, /^ProtectSystem=strict$/m);
+  assert.match(await read('../systemd/sabalanerp-storage-watch@.timer'), /^OnCalendar=daily$/m);
+  const script = await read('./storage-watch.sh');
+  assert.match(script, /-perm \/022/);
+  assert.match(script, /exec 9<.*deployment.lock[\s\S]+flock -n[\s\S]+DEPLOYMENT_STORAGE_STAGE=forecast[\s\S]+storage-preflight.sh[\s\S]+--watch/);
+  assert.doesNotMatch(script, /\b(apply|retire|prune)\b/);
+});

@@ -6,6 +6,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {erpQaActor,erpQaCustomer,erpQaPhone,nativeEnvironment,qaNative} from './erp-edge-qa-runtime.mjs';
 
 const contracts = '/api/sales/contracts';
+export function qaResponseStatus(method,resource) {
+  return method === 'POST' && resource === contracts ? 201 : 200;
+}
+
 const fixtureTitle = 'Synthetic Green ERP contract';
 // The native cancellation worker polls every fifteen seconds.
 export const erpQaWorkerPollMs = 15_000;
@@ -37,11 +41,11 @@ const server = http.createServer(async(req,res)=>{
       assert.ok(raw.length <= 4096);
     }
     const body = JSON.parse(raw);
-    assert.equal(body.mobile,'989000000002');
+    assert.equal(body.mobile,'${erpQaPhone}');
     assert.equal(body.templateId,templateId);
     assert.deepEqual(body.parameters,[{name:'ContractNumber',value:contractNumber}]);
     const providerMessageId = randomInt(100000000,1000000000);
-    console.log(JSON.stringify({sequence:++sequence,contractNumber,providerMessageId,templateId,
+    console.log(JSON.stringify({sequence:++sequence,mobile:body.mobile,contractNumber,providerMessageId,templateId,
       remoteIp:req.socket.remoteAddress,path:req.url,workedAt:new Date().toISOString()}));
     res.end(JSON.stringify({status:1,data:{messageId:providerMessageId}}));
   } catch {
@@ -75,16 +79,16 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
       ...(body === undefined?[]:['-H','content-type: application/json','--data-binary','@-']),'https://'+domain+resource],body);
     const split = raw.lastIndexOf('\n');
     const [status,remoteIp,verify] = raw.slice(split+1).split('|');
-    assert.equal(status,'200','ERP_EDGE_QA_HTTP_STATUS:'+resource+':'+status);
+    assert.equal(status,String(qaResponseStatus(method,resource)),'ERP_EDGE_QA_HTTP_STATUS:'+resource+':'+status);
     assert.equal(remoteIp,'127.0.0.1','ERP_EDGE_QA_HTTP_REMOTE_CHANGED');
     assert.equal(verify,'0','ERP_EDGE_QA_HTTP_TLS_UNVERIFIED');
     const response = raw.slice(0,split);
-    const prefix = /^HTTP\/[\d.]+ 200[^\r\n]*\r?\n([\s\S]*?)\r?\n\r?\n/.exec(response);
-    assert.ok(prefix,'ERP_EDGE_QA_HTTP_HEADERS_REQUIRED');
+    const prefix = /^HTTP\/[\d.]+ (\d{3})\b[^\r\n]*\r?\n([\s\S]*?)\r?\n\r?\n/.exec(response);
+    assert.equal(prefix?.[1],status,'ERP_EDGE_QA_HTTP_HEADERS_REQUIRED');
     const result = response.slice(prefix[0].length);
     const route = {method,resource,buildId,domain,deploymentHeader,status:Number(status),remoteIp,tlsVerifyResult:Number(verify)};
     if (resource === '/api/auth/login') {
-      cookies = [...prefix[1].matchAll(/^set-cookie:[ \t]*([^;\r\n]+)/gim)].map(match=>match[1]);
+      cookies = [...prefix[2].matchAll(/^set-cookie:[ \t]*([^;\r\n]+)/gim)].map(match=>match[1]);
       assert.ok(cookies.length,'ERP_EDGE_QA_AUTH_COOKIE_REQUIRED');
       const {success,data} = JSON.parse(result);
       assert.equal(data.user.id,erpQaActor,'ERP_EDGE_QA_AUTH_ACTOR_CHANGED');
@@ -131,7 +135,7 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
   };
   const observeRows = () => JSON.parse(qa.sql(`BEGIN READ ONLY;
     SELECT json_build_object('database',current_database(),'systemIdentifier',(SELECT system_identifier::text FROM pg_control_system()),
-      'id',s.id,'number',s."contractNumber",'amount',s."totalAmount"::text,'customerId',s."customerId",'status',s.status,
+      'id',s.id,'notes',s.notes,'number',s."contractNumber",'amount',s."totalAmount"::text,'customerId',s."customerId",'status',s.status,
       'notices',COALESCE((SELECT json_agg(json_build_object('id',n.id,'attemptCount',n."attemptCount",'status',n.status,
         'attempts',COALESCE((SELECT json_agg(json_build_object('id',a.id,'sequence',a.sequence,
           'status',a.status,'phone',a."phoneNumber",'providerMessageId',a."providerMessageId") ORDER BY a.sequence)
@@ -142,7 +146,7 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
   const probeContract = buildId => request(buildId,contracts+'/'+contractId);
   return {
     browser,closeProvider,
-    async write(buildId) {
+    async write(buildId,notes) {
       const login = request(buildId,'/api/auth/login',{method:'POST',body:JSON.stringify({identifier:'road-native',password})});
       const draft = 'road-qa-'+randomUUID();
       const session = 'road-qa-'+randomUUID();
@@ -150,7 +154,7 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
         body:JSON.stringify({browserSessionId:session,baseRevision:0,schemaVersion:1})});
       const token = acquire.body.data.session.leaseToken;
       assert.match(token,/^[a-zA-Z0-9_-]+$/);
-      const write = request(buildId,contracts,{method:'POST',body:fixture,headers:['x-contract-lease-token: '+token,
+      const write = request(buildId,contracts,{method:'POST',body:JSON.stringify({...input,notes}),headers:['x-contract-lease-token: '+token,
         'x-contract-draft-id: '+draft,'x-contract-browser-session-id: '+session,'x-contract-base-revision: 0']});
       assert.equal(write.body.success,true);
       contractId = write.body.data.id;

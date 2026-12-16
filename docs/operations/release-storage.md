@@ -42,6 +42,40 @@ Monitor the service for failure and stale results. A successful forecast emits `
 
 Production forecasts report the root filesystem space available to ordinary writers and the gaps to a 20 GiB floor and a 25 GiB target. The scheduled check exits 2 below 20 GiB even if a small release would fit. A release shortage takes precedence over the floor alert. These are operating targets only. They neither change release admission nor authorize deletions. Investigate held artifacts and verify independent archives before changing retention. Never remove containerd snapshots based solely on a missing image association.
 
+## Scheduled qualified artifact cleanup
+
+The separate management timer runs daily between 03:00 and 04:00 host time. The read-only watch may remain enabled. The manager takes the same nonblocking deployment lock, checks both hosts, and runs local qualified retirement only when production has a forecast shortfall or less than 25 GiB free on root and eligible roles exist. It requires at least two retained checkpoint pairs under the existing verification rules. The backup account receives only forecast requests. Container removal, scanner retirement, volume deletion and backup cleanup are outside this timer. No change to release admission follows from a successful run.
+
+Stage a fresh reviewed bundle as above. Include `deploy/scripts/storage-watch.sh`, `deploy/scripts/storage-manage.sh`, `deploy/scripts/install-storage-management.sh` and both `deploy/systemd/sabalanerp-storage-manage@.*` files. Verify the complete checksum manifest independently before running any bundle code. Disable the previous **management** timer and let its service finish before changing pins. As root, with the verified full commit in `pin`, run
+
+```sh
+cd "/opt/sabalanerp-storage-$pin"
+sh deploy/scripts/install-storage-management.sh "$pin"
+systemctl list-timers "sabalanerp-storage-manage@$pin.timer"
+journalctl -u "sabalanerp-storage-manage@$pin.service"
+```
+
+The persistent timer can run immediately. For an authorized immediate pass use `systemctl start "sabalanerp-storage-manage@$pin.service"`. To disable future runs use `systemctl disable --now "sabalanerp-storage-manage@$pin.timer"`. Leave any in-progress service to finish. Monitor failed or stale results and repeated busy skips. Compare both forecasts in the journal and inspect per-artifact intent and completion receipts in each bundle. The second forecast runs even after a retirement error. Exit 1 indicates an execution or evidence failure. Exit 2 reports a remaining release shortfall or less than 20 GiB free. Escalate unresolved pressure to the operator. Forecast counts and image sizes cannot guarantee the target.
+
+### Releasing a superseded pre-session retry
+
+A missing journal alone always holds the bundle. Only the retry owner can abandon it. Independently confirm the failed transfer or installation stopped before a deployment session started, the application never served, the retry is cancelled, no hold exists, and a verified published main commit supersedes it. Keep this evidence with the operator record. Confirm both Git commits already exist locally. The manager verifies strict ancestry without fetching or moving the checkout. The owner attests the published main identity.
+
+With the deployment lock held, install a fresh root-owned, single-link mode 0400 `retry-released.json` in the exact private `.deploy-state/qualified-erp-<manifestSha256>` directory. Never overwrite evidence or reuse this bundle for a retry. Replace every placeholder with the verified lowercase full hash. Hash the raw files.
+
+```json
+{
+  "format": "sabalan-unused-erp-retry/v1",
+  "decision": "release-never-started-retry",
+  "manifestSha256": "<SHA-256 of release.json>",
+  "planSha256": "<SHA-256 of maintenance-images.json>",
+  "commit": "<candidate Git ID>",
+  "supersedingMain": "<published successor Git ID>"
+}
+```
+
+Only the management service considers this receipt. It checks other manifests, deployment journals including recovery history, saved plans, publication intent, active operations, serving health and protected references. It keeps unused candidates outside the healthy rollback chain. A missing proof or conflicting reference retains the affected artifacts. Exact native tag and archive verification and durable retirement receipts still apply. The unused retry receipts identify the owner's decision by SHA-256.
+
 ## Docker reliability
 
 For the Noble host, follow the [Engine package checks and protected upgrade prerequisites](docker-engine-upgrade.md). Daemon replacement is blocked pending independent fencing and uninterrupted controller ownership.

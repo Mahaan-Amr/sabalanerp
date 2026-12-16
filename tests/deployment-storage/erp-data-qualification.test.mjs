@@ -122,7 +122,7 @@ async function privateFixture(t, database=databaseName) {
     },
     async $executeRaw(parts, id, checksum, migration_name) {
       assert.match(parts.join('?'), /INSERT INTO public\._prisma_migrations/);
-      state.ledger.push({migration_name,checksum,finished:true,rolled_back:false});
+      state.ledger.push({migration_name,checksum,finished:true,rolled_back:false,applied_steps_count:1,logs:null});
       return 1;
     },
   };
@@ -150,6 +150,9 @@ test('private expansion resumes after lost confirmation without replaying ADD CO
   assert.equal(state.ddl,1);
   assert.equal(state.ledger[1].checksum,sha(sql));
   assert.deepEqual(state.rows,[{id:'old'}]);
+  state.ledger[1].applied_steps_count=0;
+  await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_CHANGED/);
+  assert.equal(state.ddl,1);
 });
 
 function candidateWrite(fixture) {
@@ -177,6 +180,8 @@ test('drained code rollback preserves a candidate write and verifies it through 
   await f.runner.expand();
   const receipt = candidateWrite(f);
   const result = await f.runner.rollback(receipt);
+  const {checkpointCanonicalBytes}=await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+  assert.equal(result.receiptSha256,sha(checkpointCanonicalBytes(receipt)));
   assert.equal(result.code,f.servingCommit);
   assert.equal(result.productionAdmission,false);
   assert.deepEqual(f.state.rows,[{id:'old'},{id:'new',externalId:'green-only'}]);

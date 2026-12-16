@@ -30,7 +30,7 @@ function fixture() {
       return { isFile: () => file, isDirectory: () => !file, size: files.get(p) ?? 4096, blocks: 8, dev: 1, ino: 2 };
     },
     readdirSync(p) {
-      assert.doesNotMatch(p, /content|snapshots|blobs/);
+      assert.doesNotMatch(p, /_data\/db|snapshots\/42|blobs\/sha256\/id/);
       return [...new Set([...files.keys()].filter(k => k.startsWith(p + '/')).map(k => k.slice(p.length + 1).split('/')[0]))];
     },
   };
@@ -50,24 +50,37 @@ function fixture() {
     Mounts: inspected.filter(v => (v.Name.endsWith('postgres_data') ? 'postgres' : v.Name.includes('certbot') ? 'nginx' : 'backend') === role || (role === 'nginx' && v.Name.endsWith('coordination')))
       .map(v => ({ Type: 'volume', Driver: 'local', RW: role !== 'nginx' || !v.Name.endsWith('coordination'), Source: v.Mountpoint, Destination: volumes[v.Name.slice(11)], Name: v.Name })),
   }));
+  const production = { availableBytes: 1e9, requiredBytes: 1000, roots: [docker,pg],
+    phase: 'rollback', reserveBytes: 200, allocations: ['encryptedCheckpoint','checkpointPayload',
+      'stagedDatabase','postgresWorkingReserve','rollbackFileCopies','candidateArchivesAndSidecars',
+      'candidateContent','candidateUnpackedLayers'].map(purpose => ({ purpose, bytes: 100 })) };
+  const all = [...fleet.map(c => c.Id), '5'.repeat(64), '6'.repeat(64)];
+  const active = [...all, 'x'.repeat(25)];
   function run(command, args) {
+    if (command === 'ctr') {
+      assert.deepEqual(args.slice(0,3), ['-n','moby','snapshots']);
+      if (args[3] === 'ls') return ['KEY PARENT KIND ', 'sha256:a   Committed ',
+        ...active.map(id => id + ' sha256:a Active ')].join('\n');
+      assert.deepEqual(args.slice(3,5), ['usage','-b']);
+      return args[5] + ' 1024 2';
+    }
     if (command === 'node') return '';
     if (command === 'sh') return [
       { inspected: true, mutation: false, sshStarted: false, format: 'sabalan-host-backup-retention-prerequisites/v1' },
       { ok: true, project: 'sabalanerp', mode: 'forecast', stage: 'forecast', remoteRequiredBytes: 500,
-        capacity: [{ availableBytes: 1e9, requiredBytes: 1000, roots: [docker,pg] }] },
+        capacity: [production] },
       { ok: true, project: 'sabalanerp-backup', mode: 'forecast', requiredBytes: 500, availableBytes: 1e9 },
     ].map(v => JSON.stringify(v)).join('\n');
     assert.equal(command, 'docker');
     switch (args[0]) {
       case 'info': return docker + ' overlayfs 29.2.1';
-      case 'ps': return fleet.map(c => c.Id).join('\n');
+      case 'ps': return args.includes('-qa') ? all.join('\n') : fleet.map(c => c.Id).join('\n');
       case 'inspect': return JSON.stringify(fleet);
       case 'volume': return JSON.stringify(inspected);
       default: assert.fail(args.join(' '));
     }
   }
-  return { fs, run, files, fleet, inspected };
+  return { fs, run, files, fleet, inspected, production, active };
 }
 
 test('raw and streamed forecasts preserve ordinary requirements and only replace complete WAL segments', () => {
@@ -77,8 +90,8 @@ test('raw and streamed forecasts preserve ordinary requirements and only replace
   assert.equal(result.streamed.postgresBytes, 151015424);
   assert.equal(result.runtimeBytes, 106242048);
   assert.ok(result.metadataBytes >= 57344);
-  assert.equal(result.raw.backup.requiredBytes, 500 + Math.ceil((139816960 + result.metadataBytes) * 1.05));
-  assert.equal(result.raw.production.requiredBytes, 1000 + Math.ceil((279633920 + result.metadataBytes) * 1.05));
+  assert.equal(result.raw.backup.requiredBytes, 500 + Math.ceil((139816960 + result.metadataBytes + 7168) * 1.05));
+  assert.equal(result.raw.production.requiredBytes, 1000 + Math.ceil((279633920 + result.metadataBytes + 7168) * 1.05));
 });
 test('rejects redirected volumes, stale mounts and wrong fleet before measuring the database', () => {
   for (const change of [
@@ -110,7 +123,7 @@ test('refuses symlinked metadata ancestors and mismatched backup receipts', () =
   mismatch.run = (...args) => original(...args).replace('"remoteRequiredBytes":500', '"remoteRequiredBytes":501');
   assert.throws(() => forecast(mismatch), /ENGINE_FORECAST_RECEIPT_INVALID/);
 });
-test('counts exited container logs, systemd overrides and BuildKit metadata without its layer trees', () => {
+test('counts exited container logs, systemd overrides and BuildKit metadata including all layer trees and other cold roots', () => {
   const f = fixture();
   const base = forecast(f).metadataBytes;
   f.files.set(docker + '/containers/' + 'a'.repeat(64) + '/log.json', mib);
@@ -118,5 +131,50 @@ test('counts exited container logs, systemd overrides and BuildKit metadata with
   f.files.set(docker + '/buildkit/containerd-overlayfs/cache.db', mib);
   f.files.set(docker + '/buildkit/containerd-overlayfs/snapshots/1/fs/layer', 8 * mib);
   f.files.set(docker + '/buildkit/containerd-overlayfs/content/blobs/layer', 8 * mib);
-  assert.equal(forecast(f).metadataBytes - base, 3158016);
+  for (const p of ['/etc/default/docker', '/etc/default/containerd',
+    '/etc/systemd/system/docker.socket.d/override.conf', '/etc/systemd/system/containerd.service.d/a',
+    '/var/lib/containerd/more.db', docker + '/other.db']) f.files.set(p, mib);
+  f.files.set('/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/42/fs/file', 100 * mib);
+  f.files.set(docker + '/volumes/data/_data/db', 100 * mib);
+  const delta = forecast(f).metadataBytes - base;
+  assert.ok(delta >= 25 * mib && delta < 26 * mib);
+});
+
+test('unchanged release excludes only the three transfer allocations from the same proven peak', () => {
+  const f = fixture();
+  const result = forecast(f);
+  assert.equal(result.ordinary.production.requiredBytes, 1000);
+  assert.equal(result.engineOnly.ordinary.production.requiredBytes, 700);
+  for (const key of ['raw', 'streamed']) {
+    assert.equal(result.engineOnly[key].production.requiredBytes, result[key].production.requiredBytes - 300);
+    assert.deepEqual(result.engineOnly[key].backup, result[key].backup);
+  }
+  f.production.reserveBytes--;
+  assert.throws(() => forecast(f), /ENGINE_FORECAST/);
+});
+
+test('counts every active snapshot including stopped and extra keys and rejects missing or changing sets', () => {
+  const f = fixture();
+  const result = forecast(f);
+  assert.equal(result.writableBytes, 7168);
+  assert.equal(result.activeSnapshots, 7);
+  f.active.shift();
+  assert.throws(() => forecast(f), /ENGINE_SNAPSHOT/);
+  const changing = fixture();
+  const run = changing.run;
+  changing.run = (cmd, args) => {
+    const value = run(cmd, args);
+    if (cmd === 'ctr' && args[3] === 'usage') changing.active.pop();
+    return value;
+  };
+  assert.throws(() => forecast(changing), /ENGINE_SNAPSHOT/);
+  changing.run = (cmd, args) => cmd === 'ctr' && args[3] === 'usage' ? 'unknown' : run(cmd,args);
+  changing.active.push(...fixture().active);
+  assert.throws(() => forecast(changing), /ENGINE_SNAPSHOT/);
+});
+
+test('refuses special files masquerading as inventory roots', () => {
+  const f = fixture();
+  f.files.set(docker + '/volumes/unexpected/_data', 1);
+  assert.throws(() => forecast(f), /ENGINE_SOURCE_INVALID/);
 });

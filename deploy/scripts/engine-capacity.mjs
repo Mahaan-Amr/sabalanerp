@@ -24,9 +24,43 @@ function capacity(base, additional = 0) {
     surplusBytes: Math.max(0, availableBytes - requiredBytes) };
 }
 
+function measureWritable(run, running) {
+  const valid = ok => requireValue(ok, 'ENGINE_SNAPSHOT_UNPROVEN');
+  const ctr = (...args) => run('ctr', ['-n', 'moby', 'snapshots', ...args]).trim();
+  function inventory() {
+    const ids = run('docker', ['ps', '--no-trunc', '-qa', '--filter',
+      'label=com.docker.compose.project=sabalanerp']).trim().split('\n').sort();
+    valid(ids.length === 6 && new Set(ids).size === 6 && ids.every(id => /^[a-f0-9]{64}$/.test(id))
+      && running.every(id => ids.includes(id)));
+    const [header, ...rows] = ctr('ls').split('\n');
+    valid(/^KEY\s+PARENT\s+KIND\s*$/.test(header));
+    const active = new Map();
+    for (const row of rows) {
+      const fields = row.trim().split(/\s+/);
+      const kind = fields.pop();
+      valid((fields.length === 1 || fields.length === 2) && ['Active', 'Committed', 'View'].includes(kind));
+      if (kind !== 'Active') continue;
+      const [key, parent = ''] = fields;
+      valid(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(key) && !active.has(key));
+      active.set(key, parent);
+    }
+    valid(ids.every(id => active.has(id)));
+    return { ids, snapshots: [...active].sort() };
+  }
+  const before = inventory();
+  let writableBytes = 0;
+  for (const [key] of before.snapshots) {
+    const fields = ctr('usage', '-b', key).split(/\s+/);
+    valid(fields.length === 3 && fields[0] === key && fields.slice(1).every(n => /^\d+$/.test(n)));
+    writableBytes = bytes(writableBytes + bytes(Number(fields[1])));
+  }
+  valid(JSON.stringify(before) === JSON.stringify(inventory()));
+  return { writableBytes, activeSnapshots: before.snapshots.length };
+}
+
 export function forecast({ fs, run }) {
   run('node', [operations + '/scripts/deployment-storage.mjs', '--engine-idle', repository]);
-  verifyFleet(fs, run);
+  const running = verifyFleet(fs, run);
   const rows = run('sh', [operations + '/deploy/scripts/storage-preflight.sh', repository + '/deploy/.env.prod',
     repository, operations, '0', '0', 'docker-compose.prod.yml']).trim().split('\n').map(s => JSON.parse(s));
   const [check, local, remote] = rows;
@@ -40,46 +74,92 @@ export function forecast({ fs, run }) {
   const [production] = local.capacity;
   let retainedWalBytes = 0;
   const device = fs.lstatSync(root).dev;
-  function measure(p, optional = false, nested = false) {
+  const containerd = '/var/lib/containerd';
+  const snapshots = containerd + '/io.containerd.snapshotter.v1.overlayfs/snapshots';
+  const blobs = containerd + '/io.containerd.content.v1.content/blobs/sha256';
+  const metadata = { controls: 0, buildkit: 0, containersAndLogs: 0, containerd: 0, systemd: 0 };
+  const mounted = new Set(fs.readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n').map(line => line.split(' ')[4]));
+  function measure(p, category, optional = false) {
     let st;
     try { st = fs.lstatSync(p); }
     catch (error) {
       if (optional && error.code === 'ENOENT') return 0;
       throw error;
     }
-    requireValue((nested || fs.realpathSync(p) === p) && st.dev === device && (st.isDirectory() || st.isFile()), 'ENGINE_SOURCE_INVALID');
+    const valid = ok => requireValue(ok, 'ENGINE_SOURCE_INVALID');
+    if (optional) valid(fs.realpathSync(p) === p);
+    if (p === root + '/volumes/backingFsBlockDev') {
+      valid(st.isBlockDevice?.() && st.uid === 0 && st.gid === 0 && st.nlink === 1
+        && (st.mode & 0o7777) === 0o600 && st.rdev === fs.lstatSync(root + '/volumes').dev);
+      return 4096;
+    }
+    valid(st.dev === device && (st.isDirectory() || st.isFile()));
     let size = bytes(Math.max(st.size, st.blocks * 512, 4096));
     if (st.isDirectory()) {
       for (const name of fs.readdirSync(p)) {
-        if (p.startsWith(root + '/buildkit') && /^(content|blobs|snapshots|executor|runc|containerd|overlayfs)$/.test(name)) continue;
-        size = bytes(size + measure(p + '/' + name, false, true));
+        const child = p + '/' + name;
+        if (category && ((p.startsWith(root + '/volumes/') && name === '_data')
+          || p === blobs || p === snapshots)) {
+          const entry = fs.lstatSync(child);
+          valid(p === blobs ? entry.isFile() && /^[a-f0-9]{64}$/.test(name)
+            : entry.isDirectory() && (p !== snapshots || /^[0-9]+$/.test(name)));
+          size = bytes(size + 4096); // inventory only
+          continue;
+        }
+        if (mounted.has(child)) {
+          valid(p === root + '/rootfs/overlayfs' && running.includes(name));
+          size = bytes(size + 4096);
+          continue;
+        }
+        if (child === root + '/buildkit') metadata.buildkit = measure(child, 'buildkit');
+        else if (child === root + '/containers') metadata.containersAndLogs = measure(child, 'containersAndLogs');
+        else size = bytes(size + measure(child, category));
       }
     } else if (p.startsWith(pg + '/pg_wal/') && /^[0-9A-F]{24}$/.test(p.slice(pg.length + 8))
         && st.size === 16 * 1024 ** 2) retainedWalBytes += size;
     return size;
   }
   const postgresBytes = measure(pg);
-  const metadata = {
-    volumeIndex: measure(root + '/volumes/metadata.db'),
-    containerd: measure('/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db'),
-    overlay: measure('/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db'),
-    buildkit: measure(root + '/buildkit'),
-    controls: ['network','plugins/storage','swarm','engine-id','image/overlayfs/distribution']
-      .reduce((n, name) => n + measure(root + '/' + name, true), 0)
-      + measure('/etc/docker', true) + measure('/etc/containerd', true),
-    containersAndLogs: measure(root + '/containers'),
-    systemd: measure('/etc/systemd/system/docker.service.d', true),
-  };
-  const metadataBytes = bytes(Object.values(metadata).reduce((a,b) => a+b));
-  function scenario(postgresBytes) {
-    const copy = bytes(postgresBytes + runtimeBytes);
-    return { postgresBytes, production: capacity(production, 2 * copy + metadataBytes),
-      backup: capacity(remote, copy + metadataBytes) };
+  for (const path of [root + '/volumes/metadata.db', root + '/containers', root + '/buildkit',
+    containerd + '/io.containerd.metadata.v1.bolt/meta.db',
+    containerd + '/io.containerd.snapshotter.v1.overlayfs/metadata.db']) {
+    requireValue(fs.realpathSync(path) === path && fs.lstatSync(path).dev === device, 'ENGINE_SOURCE_INVALID');
   }
-  return { mutationAllowed: false, unbounded: ['writableLayers', 'generatedWal'],
-    ordinary: { production: capacity(production), backup: capacity(remote) },
+  metadata.controls = measure(root, 'controls');
+  metadata.containerd = measure(containerd, 'containerd');
+  for (const path of ['/etc/docker', '/etc/containerd', '/etc/default/docker', '/etc/default/containerd',
+    ...['docker.service', 'docker.socket', 'containerd.service'].map(unit => '/etc/systemd/system/' + unit + '.d')]) {
+    const size = measure(path, 'controls', true);
+    metadata[path.startsWith('/etc/systemd/') ? 'systemd' : 'controls'] += size;
+  }
+  const metadataBytes = bytes(Object.values(metadata).reduce((a,b) => a+b));
+  const transfer = ['candidateArchivesAndSidecars', 'candidateContent', 'candidateUnpackedLayers'];
+  const expected = new Set([...transfer, 'encryptedCheckpoint', 'checkpointPayload',
+    'stagedDatabase', 'postgresWorkingReserve', 'rollbackFileCopies']);
+  const receipt = ok => requireValue(ok, 'ENGINE_FORECAST_RECEIPT_INVALID');
+  receipt(production.phase === 'rollback' && Array.isArray(production.allocations));
+  let requiredBytes = bytes(production.reserveBytes);
+  let transferBytes = 0;
+  for (const entry of production.allocations) {
+    receipt(expected.delete(entry.purpose));
+    if (transfer.includes(entry.purpose)) transferBytes += bytes(entry.bytes);
+    else requiredBytes += bytes(entry.bytes);
+  }
+  receipt(!expected.size && bytes(requiredBytes + transferBytes) === production.requiredBytes);
+  const { writableBytes, activeSnapshots } = measureWritable(run, running);
+  function scenarios(base) {
+    function scenario(postgresBytes) {
+      const copy = bytes(postgresBytes + runtimeBytes);
+      return { postgresBytes, production: capacity(base, 2 * copy + metadataBytes + writableBytes),
+        backup: capacity(remote, copy + metadataBytes + writableBytes) };
+    }
+    return { ordinary: { production: capacity(base), backup: capacity(remote) },
+      raw: scenario(postgresBytes), streamed: scenario(postgresBytes - retainedWalBytes + walBudgetBytes) };
+  }
+  return { mutationAllowed: false, writableBytes, activeSnapshots, unbounded: ['writableGrowth', 'generatedWal'],
     metadataBytes, metadata, runtimeBytes, retainedWalBytes, walBudgetBytes, reservePercent: 5,
-    raw: scenario(postgresBytes), streamed: scenario(postgresBytes - retainedWalBytes + walBudgetBytes) };
+    ...scenarios(production), engineOnly: { transferBytesExcluded: transferBytes,
+      ...scenarios({ requiredBytes, availableBytes: production.availableBytes }) } };
 }
 
 function verifyFleet(fs, run) {
@@ -128,6 +208,7 @@ function verifyFleet(fs, run) {
       identity(actual.dev === expected.dev && actual.ino === expected.ino);
     }
   }
+  return ids;
 }
 function assertLock() {
   try {

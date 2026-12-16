@@ -1,0 +1,11 @@
+[Unit]
+Description=Validate pinned Sabalan PostgreSQL runtime and configuration
+Before=sabalan-postgres.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /etc/sabalan-postgres/native_postgres.py preflight
+TimeoutStartSec=60
+ProtectSystem=strict
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -1,0 +1,40 @@
+[Unit]
+Description=Sabalan PostgreSQL 15.16
+Requires=sabalan-postgres-check.service
+After=sabalan-postgres-check.service
+RequiresMountsFor=/etc/sabalan-postgres /var/lib/sabalan-postgres/data
+
+[Service]
+Type=exec
+User=sabalan-postgres
+Group=sabalan-pg-client
+RootImage=/etc/sabalan-postgres/runtime.raw
+MountAPIVFS=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+UMask=0077
+RuntimeDirectory=sabalan-postgres
+RuntimeDirectoryMode=0750
+BindReadOnlyPaths=/etc/sabalan-postgres/config/passwd:/etc/passwd
+BindReadOnlyPaths=/etc/sabalan-postgres/config/group:/etc/group
+BindReadOnlyPaths=/etc/sabalan-postgres/config:/mnt
+BindPaths=/var/lib/sabalan-postgres/data:/var/lib/postgresql/data
+ReadWritePaths=/var/lib/postgresql/data
+ExecStart=/usr/local/bin/postgres -D /var/lib/postgresql/data \
+    -c data_directory=/var/lib/postgresql/data -c listen_addresses= -p 5432 \
+    -k /run/sabalan-postgres -c unix_socket_permissions=0770 \
+    -c hba_file=/mnt/pg_hba.conf -c ident_file=/mnt/pg_ident.conf \
+    -c shared_preload_libraries= -c password_encryption=scram-sha-256
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStopSec=5min
+SendSIGKILL=no
+
+[Install]
+WantedBy=multi-user.target

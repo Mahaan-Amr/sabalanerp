@@ -6,7 +6,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { assertRetainedCheckpointPairs } from '../../scripts/deployment-storage.mjs';
-import { verifyRetryRelease } from './qualified-erp-retention.mjs';
+import { verifyRetryRelease, ownedReferences } from './qualified-erp-retention.mjs';
+
+test('containerd may report the same qualified index under its own repository digest', () => {
+  const browser = 'erp_' + 'a'.repeat(32);
+  const tag = 'sabalanerp-backend:qualified-' + browser;
+  const id = 'sha256:' + 'b'.repeat(64);
+  const digest = 'sabalanerp-backend@' + id;
+  const check = (digests, tags = [tag]) => ownedReferences(
+    { Id: id, RepoTags: tags, RepoDigests: digests }, 'backend', browser, id);
+  assert.ok(check([digest]));
+  assert.ok(check([]));
+  assert.ok(check(['docker.io/library/' + digest], ['docker.io/library/' + tag]));
+  assert.equal(check([digest, 'other@' + id]), false);
+  assert.equal(check(['sabalanerp-frontend@' + id]), false);
+  assert.equal(check([digest.slice(0, -1) + 'c']), false);
+  assert.equal(check([digest], [tag, 'other:stable']), false);
+  assert.equal(check([digest], ['other:qualified-' + browser]), false);
+});
 
 test('only an exact owner release for a never-started superseded candidate can lift the retry hold', () => {
   const identity = { manifestSha256: 'a'.repeat(64), planSha256: 'b'.repeat(64), commit: 'c'.repeat(40) };

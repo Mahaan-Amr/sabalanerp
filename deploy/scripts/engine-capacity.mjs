@@ -50,7 +50,10 @@ function measureWritable(run, running) {
   const before = inventory();
   let writableBytes = 0;
   for (const [key] of before.snapshots) {
-    const fields = ctr('usage', '-b', key).split(/\s+/);
+    const lines = ctr('usage', '-b', key).split('\n');
+    if (/^KEY\s+SIZE\s+INODES\s*$/.test(lines[0])) lines.shift();
+    valid(lines.length === 1);
+    const fields = lines[0].trim().split(/\s+/);
     valid(fields.length === 3 && fields[0] === key && fields.slice(1).every(n => /^\d+$/.test(n)));
     writableBytes = bytes(writableBytes + bytes(Number(fields[1])));
   }

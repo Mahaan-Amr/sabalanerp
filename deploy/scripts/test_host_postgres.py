@@ -1,0 +1,153 @@
+import copy
+import unittest
+
+from host_postgres import preflight
+
+
+SOURCE = dict(version="150016", system="7382259864312345678", encoding="UTF8",
+              locale=["en_US.utf8", "en_US.utf8", "c", None, None],
+              databases=["postgres", "sabalan", "template0", "template1"],
+              checksums="off", wal="replica", preload="", unsupported=0,
+              database="sabalan", operator="admin", roles="1"*64,
+              ownership="2"*64, extensions=[["plpgsql", "1.0", "pg_catalog"], ["btree_gist", "1.7", "public"], ["pgcrypto", "1.3", "public"]])
+
+
+class Rehearsal(unittest.TestCase):
+    def test_only_known_alpine_catalog_is_supported(self):
+        preflight(SOURCE)
+        for key, value in dict(version="160001", system="", unsupported=1,
+                               locale=["en_US.utf8", "en_US.utf8", "c", "2.39", "2.39"],
+                               roles=None, extensions=SOURCE["extensions"][:1], database="postgres").items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                preflight({**SOURCE, key: value})
+
+    def test_restored_server_must_match_source_identity_and_grants(self):
+        from host_postgres import verify_restore
+        verify_restore(SOURCE, copy.deepcopy(SOURCE))
+        for key, value in dict(system="7382259864312345679", roles="a"*64, ownership="b"*64,
+                               extensions=SOURCE["extensions"]+[["citext","1.6","public"]]).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify_restore(SOURCE, {**SOURCE, key: value})
+
+    def test_operator_can_validate_inventory_without_printing_secrets(self):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "inventory"
+            for value, expected in [(SOURCE, 0), ({**SOURCE, "wal": "minimal"}, 1)]:
+                path.write_text(json.dumps(value))
+                result = subprocess.run([sys.executable, Path(__file__).with_name("host_postgres.py"),
+                                         "preflight", path], capture_output=True)
+                self.assertEqual(expected, result.returncode)
+                self.assertNotIn(SOURCE["roles"].encode(), result.stdout + result.stderr)
+
+    def test_only_a_clean_archive_can_populate_new_data(self):
+        import io
+        import tarfile
+        import tempfile
+        from pathlib import Path
+        from host_postgres import unpack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i, member in enumerate(["base/1/1", "../escape", "./standby.signal",
+                                        "postmaster.pid", "pg_tblspc/10", "link"]):
+                with self.subTest(member=member):
+                    archive = root / "cold.tar"
+                    with tarfile.open(archive, "w") as tar:
+                        for name in ["./PG_VERSION", "./global/pg_control", member]:
+                            entry = tarfile.TarInfo(name)
+                            entry.size = 3
+                            if name == "link":
+                                entry.type = tarfile.SYMTYPE
+                                entry.linkname = "/etc"
+                            tar.addfile(entry, io.BytesIO(b"15\n"))
+                    data = root / str(i)
+                    if i:
+                        with self.assertRaises(ValueError):
+                            unpack(archive, data)
+                    else:
+                        unpack(archive, data)
+                        self.assertTrue((data / member).is_file())
+                        with self.assertRaises(FileExistsError):
+                            unpack(archive, data)
+            self.assertFalse((root / "escape").exists())
+
+    def test_unit_has_no_network_or_existing_database_endpoint(self):
+        from host_postgres import unit_command
+        cmd = unit_command(SOURCE, "/secure/runtime.raw", "/secure/private/data")
+        for setting in ["PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+                        "ProtectSystem=strict", "User=70", "Group=70",
+                        "RootImage=/secure/runtime.raw",
+                        "BindPaths=/secure/private/data:/var/lib/postgresql/data"]:
+            self.assertIn("--property=" + setting, cmd)
+        self.assertIn("listen_addresses=", cmd[-1])
+        self.assertIn("pg_controldata", cmd[-1])
+        self.assertIn("pg_ctl", cmd[-1])
+        self.assertIn("ON_ERROR_STOP", cmd[-1])
+        self.assertIn("--wait", cmd)
+        self.assertNotIn("docker", cmd)
+
+    def test_artifacts_are_bound_before_unpack(self):
+        import tempfile
+        from pathlib import Path
+        from host_postgres import check_digest
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "runtime.raw"
+            image.write_bytes(b"abc")
+            expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            check_digest(image, expected)
+            image.write_bytes(b"bad")
+            with self.assertRaises(ValueError):
+                check_digest(image, expected)
+
+    def test_oci_requires_pinned_manifest_config_and_ordered_layers(self):
+        import gzip
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from host_postgres_image import validate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blobs = root / "blobs/sha256"
+            blobs.mkdir(parents=True)
+            (root / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+
+            def add(data):
+                identity = hashlib.sha256(data).hexdigest()
+                (blobs / identity).write_bytes(data)
+                return dict(digest="sha256:" + identity, size=len(data))
+
+            layers = [b"one", b"two"]
+            config = add(json.dumps(dict(os="linux", architecture="amd64", rootfs=dict(
+                type="layers", diff_ids=[add(layer)["digest"] for layer in layers]))).encode())
+            descriptors = [dict(**add(gzip.compress(v)),
+                                mediaType="application/vnd.oci.image.layer.v1.tar+gzip")
+                           for v in layers]
+            for i, contents in enumerate([descriptors, descriptors[::-1], descriptors[:1]]):
+                manifest = add(json.dumps(dict(schemaVersion=2, config=config, layers=contents)).encode())
+                manifest["annotations"] = {"org.opencontainers.image.ref.name": "pinned"}
+                (root / "index.json").write_text(json.dumps(dict(schemaVersion=2, manifests=[manifest])))
+                if i:
+                    with self.assertRaises(ValueError):
+                        validate(root, manifest["digest"], config["digest"])
+                else:
+                    validate(root, manifest["digest"], config["digest"])
+                    with self.assertRaises(ValueError):
+                        validate(root, manifest["digest"], "sha256:" + "0"*64)
+
+    def test_roundtrip_detects_missing_paths_and_changed_content(self):
+        import tempfile
+        from pathlib import Path
+        from host_postgres_image import inventory
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "postgres").write_bytes(b"pg")
+            expected = inventory(root)
+            (root / "postgres").write_bytes(b"xx")
+            self.assertNotEqual(expected, inventory(root))
+            (root / "postgres").unlink()
+            self.assertNotEqual(expected, inventory(root))

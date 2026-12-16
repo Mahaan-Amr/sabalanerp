@@ -360,3 +360,81 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
   assert.equal(result.productionAdmission,false);
   assert.equal(result.rollback.code,f.servingCommit);
 });
+
+test('local PostgreSQL commits schema and ledger together, preserving candidate writes across code rollback',
+  {skip:process.env.SABALAN_LOCAL_EXPANSION!=='1'}, async t=>{
+    const {withLocalDatabase}=await import('./local-expansion-postgres.mjs');
+    const {openPrivateExpansion}=await import('../../deploy/scripts/erp-private-expansion.mjs');
+    const {checkpointCanonicalBytes}=await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+    const {repository,servingCommit,candidateCommit,reviewFile,reviewSha256,controller,owner}=
+      (await privateFixture(t)).input;
+    await withLocalDatabase(t,async ({client,db,identity})=>{
+      Object.assign(owner,identity);
+      const checkpoint=await controller.revalidate();
+      checkpoint.sourceDatabase={name:identity.databaseName,oid:identity.databaseOid,
+        systemIdentifier:identity.systemIdentifier};
+      owner.checkpointSha256=sha(checkpointCanonicalBytes(checkpoint));
+      controller.revalidate=async ()=>checkpoint;
+      const runner=openPrivateExpansion({repository,servingCommit,candidateCommit,reviewFile,reviewSha256,
+        controller,owner,db});
+      const query=(...args)=>client.query(...args);
+      await query(`CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);
+        INSERT INTO "Orders" VALUES (1);
+        CREATE TABLE deployment_operations (id text, "releaseId" text, "targetCommit" text,
+          "leaseToken" text, phase text, "activeKey" text, "leaseExpiresAt" timestamp,
+          "completedAt" timestamp, "checkpointJson" jsonb);
+        CREATE TABLE _prisma_migrations (id text PRIMARY KEY, checksum text, migration_name text,
+          finished_at timestamptz, rolled_back_at timestamptz, logs text, applied_steps_count integer);`);
+      await query(`INSERT INTO deployment_operations VALUES
+        ($1,$2,$3,$4,'ONLINE_EXPANDING','production',now()+interval '5 minutes',null,$5)`,
+        [owner.deploymentId,owner.releaseId,candidateCommit,owner.leaseToken,checkpoint]);
+      await query(`INSERT INTO _prisma_migrations VALUES
+        ('base',$1,'20260101000000_orders',now(),null,null,1)`,[sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')]);
+      const unchanged=async ()=>{
+        assert.deepEqual((await query('SELECT * FROM "Orders"')).rows,[{id:1}]);
+        assert.deepEqual((await query('SELECT id FROM _prisma_migrations')).rows,[{id:'base'}]);
+      };
+      await query('BEGIN');
+      try {
+        await query('LOCK TABLE "Orders" IN ACCESS SHARE MODE');
+        await assert.rejects(runner.expand(),{code:'55P03',message:/lock timeout/});
+      } finally {
+        await query('ROLLBACK');
+      }
+      await unchanged();
+      await query("ALTER TABLE _prisma_migrations ADD CONSTRAINT block_insert CHECK (id='base')");
+      await assert.rejects(runner.expand(),{code:'23514',constraint:'block_insert'});
+      await unchanged();
+      await query('ALTER TABLE _prisma_migrations DROP CONSTRAINT block_insert');
+      assert.equal((await runner.expand()).applied,true);
+      assert.equal((await runner.expand()).applied,false);
+      assert.deepEqual((await query('SELECT * FROM "Orders"')).rows,[{id:1,externalId:null}]);
+      assert.deepEqual((await query('SELECT checksum FROM _prisma_migrations WHERE migration_name=$1',
+        [migration])).rows,[{checksum:sha(sql)}]);
+      const receipt={id:'2',value:'green-only',dataSha256:sha('2'),fileSha256:sha('file'),jobId:'job-1'};
+      await query('INSERT INTO "Orders" (id,"externalId") VALUES ($1,$2)',[receipt.id,receipt.value]);
+      await query("UPDATE deployment_operations SET phase='ONLINE_ROLLBACK_PUBLISHING'");
+      let active=candidateCommit;
+      controller.observeWrite=async id=>{
+        const {rows}=await query('SELECT id::text FROM "Orders" WHERE id=$1',[id]);
+        return {id:rows[0].id,commit:active,dataSha256:sha(rows[0].id),fileSha256:receipt.fileSha256,
+          jobId:receipt.jobId,effects:1};
+      };
+      controller.drain=async commit=>assert.equal(commit,candidateCommit);
+      controller.publishPrivateCode=async (from,to)=>{
+        assert.equal(from,active);
+        assert.equal(to,servingCommit);
+        active=to;
+      };
+      assert.equal((await runner.rollback(receipt)).productionAdmission,false);
+      assert.equal(active,servingCommit);
+      assert.deepEqual((await query('SELECT * FROM "Orders" WHERE id=2')).rows,[{id:2,externalId:'green-only'}]);
+      await query("UPDATE deployment_operations SET phase='ONLINE_EXPANDING'");
+      await query('UPDATE _prisma_migrations SET checksum=$1 WHERE migration_name=$2',[sha('wrong'),migration]);
+      const attempts=t.mock.method(db,'$transaction');
+      await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_CHANGED/);
+      assert.equal(attempts.mock.callCount(),1);
+      assert.deepEqual((await query('SELECT checksum FROM _prisma_migrations WHERE migration_name=$1',
+        [migration])).rows,[{checksum:sha('wrong')}]);
+    });
+  });

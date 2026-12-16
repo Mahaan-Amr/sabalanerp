@@ -63,4 +63,18 @@ After verified rollback, the controller drains the returned worker and rechecks 
 
 The adapter opens a dedicated TLS connection for each transaction. It checks session identity, primary status, database name, OID and cluster identifier before the existing operation and checkpoint checks. It closes the connection on every outcome. The 12-second budget limits issuance of new statements and commit, with separate server statement and lock timeouts. A missing commit acknowledgement holds the operation for reconciliation under the original pins. Never replay the full scenario to resolve an uncertain transaction. The new migration must have one applied step and no failure log. The rollback result includes the stored row digest and the canonical SHA-256 of the five acknowledged receipt fields.
 
-Driver tests use a simulated SQL transport. Real certificate verification, server locks, host authority and write survival on the actual application remain unqualified. The adapter supplies no production entry point.
+Default driver tests use a simulated SQL transport. For the opt-in PostgreSQL test, run from the existing local Compose checkout with backend dependencies installed. Supply any local password override through the environment.
+
+```powershell
+docker compose -f docker-compose.local.yml ps
+$env:SABALAN_LOCAL_EXPANSION='1'
+try {
+  node --test --test-name-pattern='local PostgreSQL' tests/deployment-storage/erp-data-qualification.test.mjs
+} finally {
+  Remove-Item Env:SABALAN_LOCAL_EXPANSION
+}
+```
+
+The test checks the healthy local service on 127.0.0.1 port 55432 and matches the cluster identifier before creating a random disposable database. It exercises real lock contention, transactional DDL and ledger failure, resume, candidate row preservation across a simulated code switch and checksum mismatch refusal. Cleanup checks the cluster, database name, owner and OID before dropping only that database.
+
+The local test uses plaintext through an injected client, a minimal schema, synthetic checkpoint and simulated application, file and worker observations. It reports the actual server version. It cannot qualify a different PostgreSQL version, TLS, host authority, actual application rollback or production admission. The adapter supplies no production entry point.

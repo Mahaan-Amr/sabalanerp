@@ -80,10 +80,11 @@ async function launch(host,grant,predecessor='first') {
       !child.stdout.destroyed,'ERP_PRIVATE_RUNTIME_LOST');
   };
   live();
-  await host.verifyActive(structuredClone(grant),child);
+  const slot={runtimeId,commit:sourceCommit,address};
+  await host.verifyActive(structuredClone(grant),child,structuredClone(slot));
   live();
   return {
-    slot:{runtimeId,commit:sourceCommit,address},live,
+    slot,live,
     async drain() {
       live();
       child.stdin.end('DRAIN '+grant.sha256+'\n');

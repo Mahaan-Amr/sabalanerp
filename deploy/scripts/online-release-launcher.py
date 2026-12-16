@@ -492,6 +492,7 @@ try:
  # No later deploy process may steal old actors or contend with its FD20.
  deployment_lock=os.open(repository/'.deploy-state/deployment.lock',os.O_RDWR|os.O_NOFOLLOW)
  fcntl.flock(deployment_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ if 'engine.active' in os.listdir(repository/'.deploy-state'):raise RuntimeError('ENGINE_OPERATION_ACTIVE')
  reserved=os.fstat(9);require((reserved.st_dev,reserved.st_ino,reserved.st_mode)==(placeholder_identity.st_dev,placeholder_identity.st_ino,placeholder_identity.st_mode))
  os.dup2(deployment_lock,9,inheritable=True)
  if deployment_lock!=9:os.close(deployment_lock)

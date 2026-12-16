@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -275,7 +276,32 @@ export async function readTerminalDeployments(roots) {
   return terminalDeployments(await readDeploymentJournals(roots));
 }
 
-export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock, qualifiedRepository, scannerCoordination, manageRetries }) {
+async function refuseMarkers(directory, names) {
+  const entries = await fs.readdir(directory);
+  if (names.some(name => entries.includes(name))) throw new Error('STORAGE_OPERATION_ACTIVE');
+}
+
+export async function assertEngineIdle(repository) {
+  await refuseMarkers(path.join(repository, '.deploy-state'), ['engine.active']);
+}
+
+export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock: verifyLock, qualifiedRepository, scannerCoordination, manageRetries }) {
+  const assertIdle = async () => {
+    if (!qualifiedRepository && !manageRetries) return;
+    if (!qualifiedRepository) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
+    await assertEngineIdle(qualifiedRepository);
+    if (!manageRetries) return;
+    if (!scannerCoordination || !journalRoots.length) throw new Error('STORAGE_COORDINATION_REQUIRED');
+    await refuseMarkers(path.join(qualifiedRepository, '.deploy-state'), ['system-recovery-backup-active.json']);
+    await refuseMarkers(scannerCoordination, ['runtime-recovery-closed.json', 'pending-restore.json']);
+    for (const root of journalRoots) {
+      await refuseMarkers(root, ['active-deployment-session.json', 'active-deployment.jsonl']);
+    }
+  };
+  const assertLock = async () => {
+    await assertIdle();
+    await verifyLock();
+  };
   const docker = async args => {
     await assertLock();
     const result = await exec('docker', args, { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
@@ -287,6 +313,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
   };
   const adapter = {
     async snapshot() {
+      await assertIdle();
       const evidence = await readStorageProtection(checkpointRoots, documents);
       const journals = await readDeploymentJournals(journalRoots, Boolean(qualifiedRepository));
       const terminal = terminalDeployments(journals);
@@ -321,7 +348,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
         })),
       };
     },
-    ...(scannerCoordination ? {
+    ...(scannerCoordination && !manageRetries ? {
       async collectLegacyScanner() {
         const { collectLegacyScanner } = await import('../deploy/scripts/legacy-scanner-retention.mjs');
         const [coordinationVolume] = JSON.parse(await docker(['volume', 'inspect', 'sabalanerp_recovery_coordination']));
@@ -365,4 +392,9 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
     },
   };
   return adapter;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.length !== 4 || process.argv[2] !== '--engine-idle') process.exit(64);
+  await assertEngineIdle(process.argv[3]);
 }

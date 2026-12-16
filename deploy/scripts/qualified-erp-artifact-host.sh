@@ -35,6 +35,7 @@ cd "$repository"
 [ ! -L .deploy-state/deployment.lock ] || exit 1
 exec 9<.deploy-state/deployment.lock
 flock -xn 9
+node ./scripts/deployment-storage.mjs --engine-idle "$repository"
 set -- node ./deploy/scripts/qualified-erp-artifacts.mjs "$mode" "$repository" "$environment" "$@"
 if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}" ]; then
   qa_namespace="$(stat -Lc 'net:[%i]' /run/netns/sabalanerp-qa)"

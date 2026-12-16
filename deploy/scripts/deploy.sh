@@ -40,6 +40,7 @@ case "${1:-}" in
     shift 3
     exec 9<>"${REPO_ROOT}/.deploy-state/deployment.lock"
     flock -n 9 || { echo 'Another protected release or recovery owns the host.' >&2; exit 1; }
+    node "${OPERATIONS_ROOT}/scripts/deployment-storage.mjs" --engine-idle "${REPO_ROOT}"
     exec node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-switch.mjs" "${edge_operation}" "${REPO_ROOT}" "${edge_environment}" "$@"
     ;;
   --first-database-role-cutover)
@@ -2192,6 +2193,7 @@ if ! flock -n 9; then
   echo "Another host deployment owns ${LOCK_FILE}; no state was changed." >&2
   exit 1
 fi
+node "${OPERATIONS_ROOT}/scripts/deployment-storage.mjs" --engine-idle "${REPO_ROOT}"
 case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;

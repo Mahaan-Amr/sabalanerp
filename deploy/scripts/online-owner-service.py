@@ -197,6 +197,7 @@ class InstallLease:
 
     def check(self):
         require(identity(os.fstat(9)) == identity(self.file.lstat()) == self.pin)
+        require('engine.active' not in os.listdir(self.file.parent))
         value = P('/proc/self/fdinfo/9').read_text()
         require(re.search(r'FLOCK\s+ADVISORY\s+WRITE\s+'+str(os.getpid())+r'\s+',value))
 

@@ -67,13 +67,9 @@ export function forecast({ fs, run }) {
     controls: ['network','plugins/storage','swarm','engine-id','image/overlayfs/distribution']
       .reduce((n, name) => n + measure(root + '/' + name, true), 0)
       + measure('/etc/docker', true) + measure('/etc/containerd', true),
-    configs: 0,
+    containersAndLogs: measure(root + '/containers'),
+    systemd: measure('/etc/systemd/system/docker.service.d', true),
   };
-  for (const id of fs.readdirSync(root + '/containers')) {
-    requireValue(/^[a-f0-9]{64}$/.test(id));
-    const dir = root + '/containers/' + id;
-    metadata.configs += measure(dir + '/config.v2.json') + measure(dir + '/hostconfig.json');
-  }
   const metadataBytes = bytes(Object.values(metadata).reduce((a,b) => a+b));
   function scenario(postgresBytes) {
     const copy = bytes(postgresBytes + runtimeBytes);

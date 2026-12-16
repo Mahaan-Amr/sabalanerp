@@ -110,3 +110,13 @@ test('refuses symlinked metadata ancestors and mismatched backup receipts', () =
   mismatch.run = (...args) => original(...args).replace('"remoteRequiredBytes":500', '"remoteRequiredBytes":501');
   assert.throws(() => forecast(mismatch), /ENGINE_FORECAST_RECEIPT_INVALID/);
 });
+test('counts exited container logs, systemd overrides and BuildKit metadata without its layer trees', () => {
+  const f = fixture();
+  const base = forecast(f).metadataBytes;
+  f.files.set(docker + '/containers/' + 'a'.repeat(64) + '/log.json', mib);
+  f.files.set('/etc/systemd/system/docker.service.d/override.conf', mib);
+  f.files.set(docker + '/buildkit/containerd-overlayfs/cache.db', mib);
+  f.files.set(docker + '/buildkit/containerd-overlayfs/snapshots/1/fs/layer', 8 * mib);
+  f.files.set(docker + '/buildkit/containerd-overlayfs/content/blobs/layer', 8 * mib);
+  assert.equal(forecast(f).metadataBytes - base, 3158016);
+});

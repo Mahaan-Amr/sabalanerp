@@ -63,17 +63,98 @@ class ProductionRecovery(unittest.TestCase):
             gate['name'] = retired.get(gate['name'], gate['name'])
         report = dict(format='sabalan-deployment-report', version=2, mode='RELEASE',
                       applicationTopology='erp-only', gates=gates)
-        observed = dict(release, idle=True, quiet=True, deliveriesClear=True, report=report)
+        observed = dict(release, idle=True, quiet=True, deliveriesClear=True, heldBuyerSms=None, report=report)
         for override in (dict(version='2'), dict(version=1), dict(version=None), dict(format='invalid'),
                          dict(gates=gates[:-1]), dict(gates=gates[:-1]+[gates[0]]),
                          dict(gates=gates[:-1]+[dict(gates[-1], passed=1)])):
             with self.subTest(override=override), self.assertRaises(RuntimeError):
                 host.verify_database(release, dict(observed, report=dict(report, **override)), interrupted=True)
         host.verify_database(release, observed, interrupted=True)
+        for invalid in (False, {}, dict(count=True, sha256='d'*64), dict(count=1, sha256='bad')):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                host.verify_database(release, dict(observed, heldBuyerSms=invalid), interrupted=True)
         for key in observed:
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 host.verify_database(release, dict(observed, **{key: False}), interrupted=True)
 
+
+    def test_review_holds_never_grants_recovery(self):
+        release = dict(commit='1'*40, release='build1', system='123', oid='77', operation='deploy-test')
+        image = 'sha256:' + 'b'*64
+        held = dict(count=3, sha256='c'*64)
+        review = host.buyer_sms_review(release, image, held)
+        self.assertEqual(review, dict(release, backendImage=image, heldBuyerSms=held))
+        with self.assertRaises(RuntimeError):
+            host.verify_buyer_sms_review(review, owner.encode(review))
+        approved = dict(review, format='sabalan-buyer-sms-hold/v1',
+                        unknownExcludedFromWorkerAndDirectSend=True, preserveForReconciliation=True)
+        raw = owner.encode(approved)
+        self.assertEqual(host.verify_buyer_sms_review(review, raw), hashlib.sha256(raw).hexdigest())
+        for key in approved:
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                host.verify_buyer_sms_review(review, owner.encode(dict(approved, **{key: False})))
+        for change in (None, raw+b' ', owner.encode(dict(approved, heldBuyerSms=dict(held, count=2))),
+                       owner.encode(dict(approved, heldBuyerSms=dict(held, sha256='e'*64)))):
+            with self.assertRaises(RuntimeError):
+                host.verify_buyer_sms_review(review, change)
+
+    def test_empty_hold_set_must_not_consume_a_stale_receipt(self):
+        self.assertIsNone(host.verify_buyer_sms_review(None, None))
+        with self.assertRaises(RuntimeError):
+            host.verify_buyer_sms_review(None, b'{}')
+
+    def test_review_holds_cli_requires_matching_nonempty_observations(self):
+        import contextlib
+        import io
+        import json
+        review = dict(operation='deploy-test', heldBuyerSms=dict(count=1, sha256='d'*64))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            host.report_holds(review, review)
+        self.assertEqual(json.loads(output.getvalue()), review)
+        for changed in (None, dict(review, operation='deploy-other')):
+            with self.assertRaises(RuntimeError):
+                host.report_holds(review, changed)
+        with self.assertRaises(RuntimeError):
+            host.report_holds(None, None)
+
+    def test_hold_predicate_rejects_one_invalid_intent_among_valid_ones(self):
+        # Exercise the actual eligibility predicate against private rows. SQLite
+        # MIN over IS TRUE bits implements PostgreSQL bool_and for a nonempty set.
+        import sqlite3
+        from contextlib import closing
+        predicate = host.SQL.split('WHEN bool_and(', 1)[1].split(')\n     THEN jsonb_build_object', 1)[0]
+        joins = host.SQL.split('FROM public.dispatch_buyer_sms_intents i', 1)[1].split(
+            "WHERE i.status='UNKNOWN'", 1)[0]
+        query = f"""SELECT min({predicate}) FROM (SELECT 10 AS "startedAt") current_deployment
+                    CROSS JOIN public.dispatch_buyer_sms_intents i {joins} WHERE i.status='UNKNOWN'"""
+        query = query.replace('SELECT FROM', 'SELECT 1 FROM')
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""
+                ATTACH ':memory:' AS public;
+                CREATE TABLE public.dispatch_buyer_sms_intents
+                  (id, status, physicalExitId, manualOutageExitId, sessionId, attemptCount,
+                   sentAt, providerMessageId, unknownAt);
+                INSERT INTO public.dispatch_buyer_sms_intents VALUES
+                  ('a','UNKNOWN','p',NULL,'s',1,NULL,NULL,2), ('b','UNKNOWN','q',NULL,'t',2,NULL,NULL,3);
+                CREATE TABLE public.dispatch_confirmation_alerts (id, sessionId, alertType, payload, createdAt);
+                INSERT INTO public.dispatch_confirmation_alerts VALUES
+                  (1,'s','BUYER_EXIT_SMS_UNKNOWN','{"smsIntentId":"a"}',4),
+                  (2,'t','BUYER_EXIT_SMS_UNKNOWN','{"smsIntentId":"b"}',5);
+                CREATE TABLE public.sales_invoice_buyer_confirmations (initialSmsIntentId);
+            """)
+            self.assertEqual(db.execute(query).fetchone(), (1,))
+            changes = [f"UPDATE public.dispatch_buyer_sms_intents SET {value} WHERE id='b'" for value in (
+                "physicalExitId=NULL", "manualOutageExitId='x'", "sessionId=NULL", "attemptCount=0",
+                "sentAt=8", "providerMessageId='x'", "unknownAt=NULL", "unknownAt=10")]
+            changes += [f"UPDATE public.dispatch_confirmation_alerts SET {value} WHERE id=2" for value in (
+                "sessionId='s'", "alertType='wrong'", "payload='{}'", "createdAt=10")]
+            changes.append("INSERT INTO public.sales_invoice_buyer_confirmations VALUES ('b')")
+            for change in changes:
+                with self.subTest(change=change):
+                    db.execute(change)
+                    self.assertEqual(db.execute(query).fetchone(), (0,))
+                    db.rollback()
 
     def test_inventory_must_be_the_exact_healthy_erp_fleet(self):
         fleet = [dict(Id=str(i)*64, Image='sha256:'+str(i)*64, Config=dict(Labels={

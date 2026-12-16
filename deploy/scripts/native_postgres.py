@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 IMAGE_SHA = "98c40bbcb9cceb65ebd9f6cb00e117f05e4ada0858ba3e78a8e98fdccb25ba4d"
 BASE = Path("/etc/sabalan-postgres")
@@ -105,10 +106,45 @@ def owned(path, kind, mode, uid=0, gid=0):
             and (kind != stat.S_ISREG or info.st_nlink == 1), f"unsafe {path}")
 
 
+UNIT_DIGESTS = {
+    UNIT: "93423d0d2f41482e7e1f4995d3549ac9d11871d3f2a90e23f2916abbc1577aeb",
+    "sabalan-postgres-check.service": "9d1d2d8d1c54e8c168c8546575e1392a52556bdaa1233552d857679a50351451",
+}
+
+
+def check_fragment(name, properties, data):
+    require(properties.get("FragmentPath") == "/etc/systemd/system/" + name
+            and properties.get("LoadState") == "loaded"
+            and properties.get("DropInPaths") == ""
+            and properties.get("NeedDaemonReload") == "no"
+            and hashlib.sha256(data).hexdigest() == UNIT_DIGESTS[name], "unit fragment drift")
+
+
+def verify_units():
+    for name in UNIT_DIGESTS:
+        path = Path("/etc/systemd/system") / name
+        owned(path, stat.S_ISREG, 0o644)
+        output = subprocess.check_output(
+            ["/usr/bin/systemctl", "show", name, "--all",
+             "--property=FragmentPath,LoadState,DropInPaths,NeedDaemonReload"],
+            timeout=3, text=True, env=ENV)
+        check_fragment(name, dict(line.split("=", 1) for line in output.splitlines()), path.read_bytes())
+
+
+def check_socket_directory(directory, uid, gid):
+    try:
+        owned(directory, stat.S_ISDIR, 0o750, uid, gid)
+    except FileNotFoundError:
+        # First start after boot. Only systemd creates this directory.
+        pass
+
+
 def preflight(configure=False):
     import grp
     import pwd
     require(os.geteuid() == 0, "root only")
+    if not configure:
+        verify_units()
     for directory in (BASE, DATA.parent):
         owned(directory, stat.S_ISDIR, 0o755)
     for file in (IMAGE, BASE / "pin.json"):
@@ -135,6 +171,7 @@ def preflight(configure=False):
             and all(g.gr_name == ACCOUNT or g.gr_gid != private.gr_gid for g in grp.getgrall())
             and any(s.startswith((ACCOUNT + ":!", ACCOUNT + ":*"))
                     for s in Path("/etc/shadow").read_text().splitlines()), "unsafe service account")
+    check_socket_directory(Path(SOCKET), uid, gid)
     owned(DATA, stat.S_ISDIR, 0o700, uid, private.gr_gid)
     if configure:
         CONFIG.mkdir()
@@ -151,6 +188,10 @@ def preflight(configure=False):
         require(path.read_bytes() == content.encode(), "configuration drift")
     require(set(p.name for p in CONFIG.iterdir()) == set(files), "unexpected config")
     return pin, uid, gid
+
+
+class Starting(RuntimeError):
+    """Socket or SQL connection not yet available. Only wait-ready retries."""
 
 
 def process(uid, gid):
@@ -175,10 +216,16 @@ def process(uid, gid):
             and os.statvfs(root).f_flag & os.ST_RDONLY, "unexpected mounted image")
     owned(Path(SOCKET), stat.S_ISDIR, 0o750, uid, gid)
     endpoint = Path(SOCKET) / ".s.PGSQL.5432"
-    owned(endpoint, stat.S_ISSOCK, 0o770, uid, gid)
+    try:
+        owned(endpoint, stat.S_ISSOCK, 0o770, uid, gid)
+    except FileNotFoundError as error:
+        raise Starting("socket unavailable") from error
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(3)
-        client.connect(str(endpoint))
+        try:
+            client.connect(str(endpoint))
+        except (FileNotFoundError, ConnectionRefusedError) as error:
+            raise Starting("socket unavailable") from error
         credentials = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
         require(struct.unpack("iII", credentials) == (pid, uid, gid), "wrong postmaster")
     return pid, (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
@@ -186,7 +233,6 @@ def process(uid, gid):
 
 def bounded_query(command):
     import selectors
-    import time
     deadline = time.monotonic() + 16
     data = bytearray()
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -202,7 +248,10 @@ def bounded_query(command):
                         break
                     data.extend(part)
                     require(len(data) <= 1024 * 1024, "oversize response")
-            require(child.wait(timeout=deadline - time.monotonic()) == 0, "query failed")
+            status = child.wait(timeout=deadline - time.monotonic())
+            if status == 2 and not data:
+                raise Starting("SQL connection unavailable")
+            require(status == 0, "query failed")
         finally:
             if child.poll() is None:
                 child.kill()
@@ -228,13 +277,36 @@ def verify():
     return observe()["identity"]
 
 
+def wait_ready(probe=verify, *, clock=time.monotonic, sleep=time.sleep):
+    deadline = clock() + 90
+    while clock() < deadline:
+        try:
+            identity = probe()
+        except Starting:
+            sleep(1)
+            continue
+        if clock() < deadline:
+            return identity
+        break
+    raise TimeoutError("PostgreSQL readiness unproven")
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("configure", "preflight", "verify", "observe"))
+    parser.add_argument("action", choices=("configure", "preflight", "verify", "observe", "wait-ready"))
     action = parser.parse_args().action
     if action in ("configure", "preflight"):
         preflight(action == "configure")
+    elif action == "wait-ready":
+        import signal
+
+        def expired(*_):
+            raise TimeoutError("PostgreSQL readiness unproven")
+
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(90)
+        print(json.dumps(wait_ready()))
     elif action == "verify":
         print(json.dumps(verify()))
     else:

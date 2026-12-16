@@ -25,11 +25,10 @@ def preflight(source):
     for field in ("roles", "ownership"):
         require(re.fullmatch("[0-9a-f]{64}", source.get(field) or ""), field)
     extensions = source.get("extensions")
-    require(isinstance(extensions, list) and ["plpgsql", "1.0", "pg_catalog"] in extensions and
-            all(isinstance(row, list) and len(row) == 3 and
-                all(isinstance(item, str) and item for item in row) for row in extensions) and
-            sorted(row[0] for row in extensions) == ["btree_gist", "pgcrypto", "plpgsql"],
-            "extensions")
+    expected = [["btree_gist", "1.7", "public"], ["pgcrypto", "1.3", "public"],
+                ["plpgsql", "1.0", "pg_catalog"]]
+    require(isinstance(extensions, list) and len(extensions) == len(expected)
+            and all(row in extensions for row in expected), "extensions")
 
 
 def verify_restore(source, restored):
@@ -129,9 +128,11 @@ def check_digest(path, expected):
 def rehearse(args):
     import json
     import os
+    import shutil
     import subprocess
     import sys
     import tempfile
+    import uuid
 
     require(sys.platform == "linux" and os.getuid() == 0, "Ubuntu root required")
     os.umask(0o077)
@@ -151,11 +152,14 @@ def rehearse(args):
     source = json.loads(args.source.read_text(encoding="utf-8"))
     preflight(source)
 
-    with tempfile.TemporaryDirectory(dir=root, prefix="pg-check-") as tmp:
-        data = Path(tmp) / "data"
+    tmp = Path(tempfile.mkdtemp(dir=root, prefix=f"pg-check-{uuid.uuid4().hex}-"))
+    unit = tmp.name + ".service"
+    try:
+        data = tmp / "data"
         uid, gid = drill_account()
         guest_identity(data.parent, uid, gid)
         command = unit_command(source, image, data, uid, gid)
+        command.insert(1, "--unit=" + unit)
         unpack(archive, data)
         for path in data.rglob("*"):
             os.chown(path, uid, gid)
@@ -163,6 +167,14 @@ def rehearse(args):
         result = subprocess.run(command, input=b"", capture_output=True)
         require(result.returncode == 0, "private restore failed")
         verify_restore(source, json.loads(result.stdout))
+        status = subprocess.run(["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit],
+                                capture_output=True, timeout=15)
+        require(status.returncode == 0 and status.stdout == b"inactive\n"
+                and "postmaster.pid" not in os.listdir(data), "shutdown unconfirmed")
+    except BaseException:
+        print(f"Preserved {tmp} for operator review", file=sys.stderr)
+        raise
+    shutil.rmtree(tmp)
     print("Private cold copy matched inventory and shut down. No cutover authorized.")
 
 

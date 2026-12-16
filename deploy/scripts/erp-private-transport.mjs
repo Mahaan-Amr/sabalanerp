@@ -89,13 +89,14 @@ async function readEngine(...args) {
   return JSON.parse(stdout);
 }
 
-async function evidenceFile(file) {
+async function evidenceFile(file,flush=false) {
   assert.equal(await fs.realpath(file),file);
   const handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const stat=await handle.stat({bigint:true});
     assert.ok(stat.isFile() && stat.nlink===1n && stat.size>0n && stat.size<=131072n);
     const raw=await handle.readFile();
+    if (flush && process.platform!=='win32') await handle.sync();
     const after=await fs.lstat(file,{bigint:true});
     assert.ok(BigInt(raw.length)===stat.size &&
       ['dev','ino','size','mtimeNs','ctimeNs'].every(key=>stat[key]===after[key]));
@@ -105,7 +106,7 @@ async function evidenceFile(file) {
 
 // Only the fixed controller can supply argv. The original host keeps the Map
 // and child handles on all exits, including uncertain Docker transport loss.
-export async function runNativePrivateExpansion({host,containers,network,coordination,custody,postgres,...input}) {
+export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,...input}) {
   const keys=['blue','jobs','green','greenJobs','returnJobs'];
   const ids=keys.map(key=>containers[key]);
   assert.equal(new Set(ids).size,keys.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
@@ -178,8 +179,74 @@ export async function runNativePrivateExpansion({host,containers,network,coordin
       return record.terminal;
     },
   };
-  for (const method of ['revalidate','transition','readEpoch','compareAndSwap','acknowledge','observeWrite']) {
+  const {blue,green}=input.grants;
+  assert.ok(!selectorDirectory.startsWith(coordination+path.sep) && selectorDirectory!==coordination);
+  Object.assign(transport,await openPrivateSelector(selectorDirectory,{
+    blue:blue.scope.runtimeId,green:green.scope.runtimeId,
+    checkpointSha256:owner.checkpointSha256,reviewSha256:input.reviewSha256,
+  }));
+  for (const method of ['revalidate','transition','acknowledge','observeWrite']) {
     transport[method]=host[method].bind(host);
   }
   return runPrivateExpansion({...input,owner,db,host:transport});
+}
+
+// An exclusive create claims each immutable generation. A torn claim stays
+// visible and blocks both reading and advancing until independent review.
+export async function openPrivateSelector(directory,{blue,green,checkpointSha256,reviewSha256},initialize=false) {
+  const pins={blue,green,checkpointSha256,reviewSha256};
+  for (const value of Object.values(pins)) assert.match(value,/^[a-f0-9]{64}$/);
+  assert.notEqual(blue,green);
+  const epochs=[blue,green,blue].map((runtimeId,i)=>({version:i+1,runtimeId}));
+  const root=await fs.lstat(directory,{bigint:true});
+  assert.ok(root.isDirectory() && await fs.realpath(directory)===directory);
+  if (process.platform!=='win32') assert.ok(root.uid===BigInt(process.getuid()) && !(root.mode&0o077n));
+  const filename=epoch=>path.join(directory,'epoch-'+epoch.version+'.json');
+  const bytes=epoch=>encode({format:'erp-private-selector/v1',pins,epoch});
+  async function checkRoot() {
+    const current=await fs.lstat(directory,{bigint:true});
+    assert.ok(current.dev===root.dev && current.ino===root.ino && current.mode===root.mode &&
+      current.uid===root.uid && await fs.realpath(directory)===directory);
+  }
+  async function append(epoch) {
+    await checkRoot();
+    const file=await fs.open(filename(epoch),'wx',0o400);
+    try { await file.writeFile(bytes(epoch)); await file.sync(); }
+    finally { await file.close(); }
+    await syncRoot();
+  }
+  async function syncRoot() {
+    // Native transport is Linux-only. Windows supports protocol tests only.
+    if (process.platform==='win32') return;
+    const dir=await fs.open(directory,constants.O_DIRECTORY|constants.O_NOFOLLOW);
+    try { await dir.sync(); } finally { await dir.close(); }
+  }
+  async function readEpoch() {
+    await checkRoot();
+    const names=(await fs.readdir(directory)).sort();
+    assert.ok(names.length>=1 && names.length<=epochs.length);
+    const history=epochs.slice(0,names.length);
+    assert.deepEqual(names,history.map(epoch=>path.basename(filename(epoch))));
+    for (const epoch of history) {
+      assert.deepEqual(await evidenceFile(filename(epoch),true),bytes(epoch));
+    }
+    await syncRoot();
+    await checkRoot();
+    assert.deepEqual((await fs.readdir(directory)).sort(),names);
+    return {...history.at(-1)};
+  }
+  if (initialize) {
+    assert.deepEqual(await fs.readdir(directory),[]);
+    await append(epochs[0]);
+  }
+  await readEpoch();
+  return {readEpoch,async compareAndSwap(from,to) {
+    const current=await readEpoch();
+    assert.deepEqual(from,current);
+    const next=epochs[current.version];
+    assert.ok(next);
+    assert.deepEqual(to,next);
+    await append(next);
+    assert.deepEqual(await readEpoch(),next);
+  }};
 }

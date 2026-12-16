@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 import sys
+import tempfile
 from copy import deepcopy
 
 sys.dont_write_bytecode = True
@@ -45,6 +46,20 @@ class GuardianTransport(unittest.TestCase):
         inspect_transport(graph, identity)
         with self.assertRaises(RuntimeError):
             inspect_transport(graph, dict(identity, auth='peer'))
+        # DEPLOYMENT_REMOTE_MOUNT_HOST in the rendered Compose graph.
+        aliases = []
+        if sys.platform == 'linux':
+            alias = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'remote'
+            alias.symlink_to('/etc/sabalan-postgres')
+            aliases.append(str(alias))
+        for source in (*aliases, '/', '/var/lib', '/var/lib/sabalan-postgres/data', '/etc',
+                       '/etc/sabalan-postgres/pgpass', '/run', socket + '/.s.PGSQL.5432',
+                       '/tmp/../etc/sabalan-postgres'):
+            candidate = deepcopy(graph)
+            candidate['services']['deployment']['volumes'].append(
+                dict(type='bind', source=source, target='/app/deployment-remote'))
+            with self.subTest(source=source), self.assertRaises(RuntimeError):
+                inspect_transport(candidate, identity)
         for override in [dict(postgres={}), dict(backend=dict(backend, volumes=[])),
                          dict(backend=dict(backend, group_add=['0'])), dict(deployment=backend),
                          dict(backend=dict(backend, depends_on={'postgres': {}}))]:

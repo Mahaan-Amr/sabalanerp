@@ -1,4 +1,5 @@
 import os
+import signal
 import socket
 import sys
 import threading
@@ -34,6 +35,19 @@ class Activation(unittest.TestCase):
 
     def test_partial_worker_turnover_times_out_closed(self):
         self.host.reload.side_effect = lambda: setattr(self.host.workers, "return_value", {11, 12})
+        with self.assertRaises(TimeoutError):
+            native_fence.activate(self.owner, "op-42", {}, timeout=.05)
+        self.assertFalse(self.host.admitted.exists())
+
+    def test_replacement_before_reload_can_still_hold_an_old_websocket(self):
+        # 11 exited after the census. Its replacement 12 serves the old policy
+        # while 13 already answers the new-policy probes.
+        self.host.reload.side_effect = lambda: setattr(self.host.workers, "return_value", {12, 13})
+        self.host.generation_loaded.return_value = False
+        def probe():
+            nonce = self.host.policy.read_text().split("X-Sabalan-Instance ")[1].split()[0]
+            return (("first", "cert", nonce), ("second", "cert", nonce))
+        self.host.probe.side_effect = probe
         with self.assertRaises(TimeoutError):
             native_fence.activate(self.owner, "op-42", {}, timeout=.05)
         self.assertFalse(self.host.admitted.exists())
@@ -83,10 +97,8 @@ class NativeDrain(unittest.TestCase):
         backend.listen()
         backend.settimeout(4)
         fixture.start(f"include {policy};")
-        pending = self.enterContext(socket.create_connection(("127.0.0.1", fixture.ports[0]), 3))
-        pending.sendall(b"GET /hold HTTP/1.1\r\nHost: sabalanerp.com\r\n\r\n")
-        upstream = self.enterContext(backend.accept()[0])
-        self.assertIn(b"GET /", upstream.recv(4096))
+        replaced = threading.Event()
+        resume = threading.Event()
         pid = int((root / "nginx.pid").read_text())
 
         class Local(native_fence._Host):
@@ -103,12 +115,33 @@ class NativeDrain(unittest.TestCase):
             def master_pid(self):
                 return pid
 
+            def reload(self):
+                # Lose the sole worker between the final census and SIGHUP.
+                # nginx respawns it from the previous in-memory configuration.
+                old, = self.workers()
+                os.kill(old, signal.SIGTERM)
+                for _ in range(100):
+                    current = self.workers()
+                    if current and old not in current:
+                        replaced.set()
+                        if not resume.wait(6):
+                            raise TimeoutError("no request on replacement")
+                        return super().reload()
+                    threading.Event().wait(.02)
+                raise TimeoutError("no replacement worker")
+
             def authenticate(self, installed):
                 pass
 
         self.enterContext(patch.object(native_fence, "_Host", Local))
         with ThreadPoolExecutor(1) as pool:
             result = pool.submit(native_fence.activate, Mock(), "test-op", {}, timeout=5)
+            self.assertTrue(replaced.wait(4))
+            pending = self.enterContext(socket.create_connection(("127.0.0.1", fixture.ports[0]), 3))
+            pending.sendall(b"GET /hold HTTP/1.1\r\nHost: sabalanerp.com\r\n\r\n")
+            upstream = self.enterContext(backend.accept()[0])
+            self.assertIn(b"GET /", upstream.recv(4096))
+            resume.set()
             try:
                 for _ in range(50):
                     if result.done():

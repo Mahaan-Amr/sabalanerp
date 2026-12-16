@@ -37,3 +37,17 @@ python3 deploy/scripts/host_postgres.py rehearse /srv/pg-check/source.json "$RUN
 ```
 
 The runner extracts to a new private directory, binds only that copy as writable PGDATA and runs as the verified drill account under systemd with private temporary storage, private networking, Unix sockets only and a five-minute service deadline. Temporary local trust is confined to the private socket. It requires a clean control state and exact cluster ID before startup and after fast shutdown. A failed gate means stop and investigate. Only a matching inventory, successful unit exit, independently confirmed inactive systemd state and absent postmaster.pid permit automatic cleanup of the working directory. On interruption or failure retain the private pg-check-* directory for operator review. Its basename plus .service identifies the transient unit. Assume the unit could still be running until independently verified. Never promote this copy. No action here covers host service installation, archive capture, lease handling, live client routing, rollback, backup integration or public writes.
+
+## Synthetic physical handoff
+
+The isolated QA host can use the same authenticated inputs and drill account for a second exercise. Reserve space for two working clusters plus streamed WAL. Only use the synthetic qa_host_drill archive with system identifier 7719825179660621017, database OID 16384 and the single public.rehearsal row `1|سبلان`. Keep the original archive intact.
+
+```sh
+python3 deploy/scripts/host_postgres.py handoff /srv/pg-check/source.json "$RUNTIME_SHA256" "$COLD_ARCHIVE_SHA256"
+```
+
+Inside the same private unit, the cold copy listens on the private /tmp/check socket at port 55431. Local replication trust exists only inside this namespace. A postgres database session holds advisory key 741936425 while pg_basebackup streams WAL and writes a plain copy with a SHA-256 manifest into a fresh host directory mounted at /mnt. pg_verifybackup checks the files and required WAL before startup. The second postmaster uses /tmp/second and port 55432. Both default to read-only transactions and disable TCP.
+
+Each cluster needs its own postgres database lock holder. A separate observer checks the granted exclusive lock, PID and backend start time. The runner compares the synthetic row and inventory on both clusters, checks both holders again, shuts down the restored cluster and checks the original holder before stopping the cold copy. Cleanup requires both clean control states, matching inventories, neither postmaster.pid present and independent systemd inactivity. Preserve both directories on failure.
+
+This demonstrates overlapping locks on independent clusters. It cannot transfer a session lock across clusters, fence live clients, establish a final production write boundary or authorize a switch.

@@ -26,7 +26,14 @@ Example pin.json with synthetic identifiers
 }
 ```
 
-For any shared socket use scram. Provision /etc/sabalan-postgres/pgpass as root:root 0600 from the existing credential authority with a matching libpq entry for /run/sabalan-postgres, port 5432, pinned database and operator. Use SCRAM verifiers and preserve existing role ownership. The operator requires a privileged catalog session. Keep the passfile and PGDATA outside all application mounts. Share only /run/sabalan-postgres read-only with approved clients, using their own credentials. The pinned unit preserves the directory across explicit stop and start so existing client binds see the replacement socket. Only systemd creates the directory. Before reuse, the check unit requires a real directory owned by sabalan-postgres:sabalan-pg-client with mode 0750. Never precreate it through Compose. After a reboot, directory replacement or upgrade from an older unit, establish fresh client binds. After every start compare the directory device and inode inside each client with the host and verify a fresh authenticated SQL connection before admitting traffic.
+For any shared socket use scram. Provision /etc/sabalan-postgres/pgpass as root:root 0600 from the existing credential authority with two exact libpq entries for the operator. Cover both the postgres maintenance database and the pinned database. For the example pin, use the following template. Substitute the actual operator, pinned database and libpq-escaped password before installation. Never use wildcards or print the completed file.
+
+```text
+/run/sabalan-postgres:5432:postgres:postgres:<password>
+/run/sabalan-postgres:5432:qa_host_drill:postgres:<password>
+```
+
+Use SCRAM verifiers and preserve existing role ownership. The operator requires a privileged catalog session. Keep the passfile and PGDATA outside all application mounts. Share only /run/sabalan-postgres read-only with approved clients, using their own credentials. The pinned unit preserves the directory across explicit stop and start so existing client binds see the replacement socket. Only systemd creates the directory. Before reuse, the check unit requires a real directory owned by sabalan-postgres:sabalan-pg-client with mode 0750. Never precreate it through Compose. After a reboot, directory replacement or upgrade from an older unit, establish fresh client binds. After every start compare the directory device and inode inside each client with the host and verify a fresh authenticated SQL connection before admitting traffic.
 
 For a **private synthetic rehearsal only**, auth may be peer. Keep the socket entirely off client mounts and the client group empty. Root in a container could otherwise impersonate host root. The root peer maps to the operator or the optional separately provisioned peerRole sabalan_host_admin. No role is created by this tool. Never change authentication policy under a running service.
 
@@ -41,6 +48,18 @@ systemctl daemon-reload
 python3 -IB /etc/sabalan-postgres/native_postgres.py preflight
 systemctl start sabalan-postgres.service
 python3 -IB /etc/sabalan-postgres/native_postgres.py wait-ready
+
+# For SCRAM, test both entries before proceeding. Use the actual pin values.
+operator=postgres
+pinned_database=qa_host_drill
+for db in postgres "$pinned_database"
+do
+  observed=$(env -i /usr/lib/postgresql/16/bin/psql -XwqAt -v ON_ERROR_STOP=1 \
+    -h /run/sabalan-postgres -p 5432 -U "$operator" \
+    -d "dbname=$db require_auth=scram-sha-256 passfile=/etc/sabalan-postgres/pgpass connect_timeout=5" \
+    -c 'SELECT current_database(), current_user')
+  test "$observed" = "$db|$operator"
+done
 ```
 
 Type=exec only confirms process launch. The separate wait-ready action allows up to 90 seconds for socket availability and SQL connectivity during recovery. It requires the complete identity query to succeed outside recovery. Identity drift or an uncertain result blocks admission. The verify and observe actions remain single attempts. Preflight and all three readbacks check both unit files against pinned SHA-256 digests and require loaded fragments without overrides or pending reloads. Preserve LF endings on installation. The gate checks the active service, PID, executable, read-only loop backing image, network namespace, data and configuration mounts, socket peer, version, system identifier, role, database and OID. The observe action accepts only the exact UTF-8 bytes of the reviewed same-release-host.py SQL constant on stdin without an additional newline. It returns identity and observation from a single read-only session with statement and process deadlines and a 1 MiB output limit. Keep results private.

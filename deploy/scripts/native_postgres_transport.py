@@ -1,7 +1,8 @@
 """Read-only controller transport preflight. Never start, stop or promote anything."""
 import importlib.util
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import subprocess
 import sys
 from urllib.parse import unquote
@@ -27,9 +28,24 @@ def inspect_transport(graph, identity):
             and identity['socketDirectory'] == socket and identity['socketGid'] > 0
             and graph['name'] == 'sabalanerp' and 'postgres' not in services
             and 'postgres_data' not in graph.get('volumes', {}))
+    protected = tuple(PurePosixPath(path) for path in
+                      ('/var/lib/sabalan-postgres', '/etc/sabalan-postgres', socket))
     credentials = set()
     for name, service in services.items():
-        mounts = [v for v in service.get('volumes', []) if socket in (v.get('target'), v.get('source'))]
+        mounts = []
+        for volume in service.get('volumes', []):
+            source = volume.get('source')
+            if socket in (volume.get('target'), source):
+                mounts.append(volume)
+            if volume['type'] == 'bind':
+                require(posixpath.isabs(source))
+                resolved = PurePosixPath(posixpath.realpath(source))
+                if source == socket:
+                    require(resolved == PurePosixPath(socket))
+                else:
+                    for path in (PurePosixPath(posixpath.normpath(source)), resolved):
+                        require(all(not path.is_relative_to(root) and not root.is_relative_to(path)
+                                    for root in protected))
         require('postgres' not in service.get('depends_on', {}))
         if name not in ('backend', 'deployment'):
             require(not mounts)

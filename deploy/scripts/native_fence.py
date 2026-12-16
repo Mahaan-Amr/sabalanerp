@@ -40,25 +40,15 @@ class _Host:
         require(hashlib.sha256(self.config).hexdigest() == self.enrollment["nginxConfigSha256"])
 
     def master_pid(self):
-        properties = "MainPID,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState"
-        lines = self.recovery.systemctl("show", "--all", "--property=" + properties, "nginx.service")
-        service = dict(line.split("=", 1) for line in lines.splitlines())
-        pid = int(service.pop("MainPID"))
-        require(pid > 1 and service == dict(ActiveState="active", SubState="running",
-                FragmentPath=str(self.unit), DropInPaths="", NeedDaemonReload="no", UnitFileState="enabled"))
-        master = Path(f"/proc/{pid}")
-        require((master / "exe").samefile(self.binary))
-        lines = []
-        for table in ("tcp", "tcp6"):
-            lines.extend((Path("/proc/net") / table).read_text().splitlines()[1:])
-        self.recovery.verify_listeners(lines, {os.readlink(fd) for fd in (master / "fd").iterdir()})
-        return pid
+        return self.recovery.verify_nginx_master(self.binary, self.unit)
 
     def authenticate(self, installed):
         digest = self.recovery.file_digest
         if not installed:
             self.recovery.trusted(self.admitted)
         self.recovery.trusted(self.policy)
+        if installed:
+            self.recovery.trusted(self.log)
         require(digest(self.binary) == self.enrollment["nginxBinarySha256"])
         require(digest(self.unit) == self.enrollment["nginxUnitSha256"])
         require(digest(self.recovery.POSTGRES_PIN) == self.enrollment["postgresPinSha256"])
@@ -85,19 +75,40 @@ class _Host:
 
     def workers(self):
         require(_birth(self.pid) == self.birth)
-        children = Path(f"/proc/{self.pid}/task/{self.pid}/children")
-        # Count every child, including workers marked "shutting down". Linux
-        # can skip entries when siblings exit during a children read.
-        pids = set(map(int, children.read_text().split()))
-        for pid in getattr(self, "original", ()):
+        # /proc/PID/task/PID/children can omit surviving siblings during
+        # concurrent exits. Include even children already draining connections.
+        children = set()
+        for proc in Path("/proc").iterdir():
+            if proc.name.isdecimal():
+                try:
+                    fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if int(fields[1]) == self.pid:
+                    children.add(int(proc.name))
+        return children
+
+    def generation_log(self):
+        # Create before nginx -T. A distinct inode identifies this reload even
+        # if the same operation has previously staged maintenance.
+        with tempfile.NamedTemporaryFile(dir=self.policy.parent, prefix="fence-",
+                                         suffix=".log", delete=False) as log:
+            self.log = Path(log.name)
+            self.log_stat = os.fstat(log.fileno())
+            require(self.log_stat.st_uid == os.geteuid())
+            os.fsync(log.fileno())
+        return self.log
+
+    def generation_loaded(self, workers):
+        require(os.path.samestat(self.log_stat, self.log.lstat()))
+        for pid in workers:
             try:
-                Path(f"/proc/{pid}").stat()
-                pids.add(pid)
-            except FileNotFoundError:
-                pass
-        if not hasattr(self, "original"):
-            self.original = pids.copy()
-        return pids
+                if not any(os.path.samestat(self.log_stat, fd.stat())
+                           for fd in Path(f"/proc/{pid}/fd").iterdir()):
+                    return False
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+        return self.workers() == workers
 
     def reload(self):
         fd = os.pidfd_open(self.pid)
@@ -131,6 +142,7 @@ def activate(supervisor, operation, enrollment, *, timeout=120):
     supervisor.check()
     host.admitted.unlink()
     _sync(host.admitted.parent)
+    policy += f"error_log {host.generation_log()} emerg;\n".encode("ascii")
     with tempfile.NamedTemporaryFile(dir=host.policy.parent, delete=False) as staged:
         require(staged.write(policy) == len(policy))
         staged.flush()
@@ -145,7 +157,7 @@ def activate(supervisor, operation, enrollment, *, timeout=120):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         workers = host.workers()
-        if workers and workers.isdisjoint(old):
+        if workers and workers.isdisjoint(old) and host.generation_loaded(workers):
             break
         time.sleep(.1)
         supervisor.check()
@@ -154,7 +166,7 @@ def activate(supervisor, operation, enrollment, *, timeout=120):
 
     def observe():
         host.verify(policy)
-        require(host.workers() == workers)
+        require(host.workers() == workers and host.generation_loaded(workers))
         result = host.probe()
         require(len(result) == 2 and all(
             f"X-Sabalan-Instance {row[-1]} always;".encode() in policy for row in result))

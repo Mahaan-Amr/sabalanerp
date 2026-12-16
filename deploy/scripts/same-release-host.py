@@ -246,10 +246,7 @@ def file_digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def ingress_evidence(enrollment):
-    expected = json.loads(enrollment)
-    binary = Path('/usr/sbin/nginx')
-    unit = Path('/usr/lib/systemd/system/nginx.service')
+def verify_nginx_master(binary, unit):
     properties = 'MainPID,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState'
     lines = systemctl('show', '--all', '--property=' + properties, 'nginx.service').splitlines()
     service = dict(line.split('=', 1) for line in lines)
@@ -262,6 +259,14 @@ def ingress_evidence(enrollment):
     for table in ('tcp', 'tcp6'):
         listeners.extend((Path('/proc/net') / table).read_text().splitlines()[1:])
     verify_listeners(listeners, {os.readlink(fd) for fd in (master / 'fd').iterdir()})
+    return pid
+
+
+def ingress_evidence(enrollment):
+    expected = json.loads(enrollment)
+    binary = Path('/usr/sbin/nginx')
+    unit = Path('/usr/lib/systemd/system/nginx.service')
+    verify_nginx_master(binary, unit)
     trusted(Path('/run/sabalan-policy/admitted'))
     policy = file_digest(INGRESS_POLICY)
     # Only the reviewed LF bytes of deploy/host-ingress/normal.inc can serve.

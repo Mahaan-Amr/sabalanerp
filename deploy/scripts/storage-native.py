@@ -36,6 +36,7 @@ def observe(repository, env_file):
     roles = host.identities(fleet, False, native=True)
     require(set(ids) == {role['container'] for role in roles.values()})
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
+    # Includes the full business and recovery volume set before reading coordination state.
     host.verify_native_mounts(services)
     backend = services['backend']
     require(backend['HostConfig']['GroupAdd'] == [str(identity['socketGid'])])

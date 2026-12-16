@@ -301,6 +301,10 @@ def verify_private_sources(sources):
 
 
 def verify_native_mounts(services):
+    spec = importlib.util.spec_from_file_location('transport', Path(__file__).with_name('native_postgres_transport.py'))
+    transport = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(transport)
+    transport.verify_live_volumes(services, docker)
     verify_private_sources({name: [str(Path(m['Source']).resolve(strict=True)) for m in item['Mounts']
                                    if m['Type'] == 'bind'] for name, item in services.items()})
     for service, directory in [('backend', PG_SOCKET), ('nginx', EDGE_SOCKET)]:
@@ -343,6 +347,8 @@ def collect(interrupted, *, listening):
     fleet = json.loads(docker('inspect', '--type=container', *ids))
     identity = identities(fleet, interrupted, native=native)
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
+    if native:
+        verify_native_mounts(services)
     backend = services['backend']
     mount, = [m for m in backend['Mounts'] if m['Destination'] == '/run/sabalan-runtime']
     require(mount['Type'] == 'bind' and mount['RW'] is False
@@ -381,7 +387,6 @@ def collect(interrupted, *, listening):
     release = dict(commit=env['APP_COMMIT'], release=env['DEPLOYMENT_RELEASE_ID'],
                    system=claim['clusterIdentifier'], oid=claim['initialDatabase']['oid'])
     if native:
-        verify_native_mounts(services)
         live = ingress_evidence(enrollment)
         require(owner.encode(live) == enrollment)
         observed = json.loads(subprocess.run(['/usr/bin/python3', '-IB', str(SCRIPTS / 'native_postgres.py'),
@@ -567,7 +572,8 @@ def units(active):
 
 def installed():
     hashes = {}
-    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py'):
+    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py',
+                 'native_postgres_transport.py'):
         file = SCRIPTS / name
         trusted(file)
         raw = file.read_bytes()
@@ -585,7 +591,8 @@ def verify_peer_names(names, listening):
 def install(peer):
     source = Path(__file__).parent
     files = {}
-    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py'):
+    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py',
+                 'native_postgres_transport.py'):
         original = (source.parent / 'systemd' if name in (SOCKET, SERVICE) else source) / name
         trusted(original)
         files[SCRIPTS / name] = original.read_bytes()

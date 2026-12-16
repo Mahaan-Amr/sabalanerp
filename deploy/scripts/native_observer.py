@@ -1,4 +1,5 @@
 """Read-only forced command on a separate observer host. No caller-supplied target."""
+import asyncio
 from ipaddress import IPv4Address
 import json
 import os
@@ -14,7 +15,10 @@ def observe(operation):
     address = IPv4Address(Path('/etc/sabalan-observer/address').read_text('ascii').strip())
     if not address.is_global or address.is_multicast:
         raise ValueError('Expected public ingress IPv4 address')
-    return NativeBinding(('sabalanerp.com', 'inquiry.sabalanerp.com'), operation, address).check()
+    binding = NativeBinding(('sabalanerp.com', 'inquiry.sabalanerp.com'), operation, address)
+    if operation == 'readiness':
+        return asyncio.run(asyncio.wait_for(binding.readiness(), 8))
+    return binding.check()
 
 
 if __name__ == '__main__':

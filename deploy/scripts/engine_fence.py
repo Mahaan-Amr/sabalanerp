@@ -87,18 +87,20 @@ class EdgeBinding:
     async def _check(self):
         if not self.trust.check_hostname or self.trust.verify_mode != ssl.CERT_REQUIRED:
             raise ValueError("Certificate verification required")
+        return await asyncio.wait_for(self._round(), 4)
+
+    async def _round(self):
         http, https = self.ports
         generation = None
         result = []
-        async with asyncio.timeout(4):
-            for host in self.hosts:
-                for port, tls in ((https, self.trust), (http, None)):
-                    instance, fingerprint = await self._observe(host, port, tls)
-                    if generation is not None and generation != instance:
-                        raise ValueError("Different fence instances")
-                    generation = instance
-                    if tls:
-                        result.append((host, self.operation, self.address, self.ports, fingerprint, instance))
+        for host in self.hosts:
+            for port, tls in ((https, self.trust), (http, None)):
+                instance, fingerprint = await self._observe(host, port, tls)
+                if generation is not None and generation != instance:
+                    raise ValueError("Different fence instances")
+                generation = instance
+                if tls:
+                    result.append((host, self.operation, self.address, self.ports, fingerprint, instance))
         return tuple(result)
 
     async def _observe(self, host, port, tls):

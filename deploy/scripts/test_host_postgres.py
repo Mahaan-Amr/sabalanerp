@@ -1,3 +1,4 @@
+import os
 import copy
 import unittest
 
@@ -13,6 +14,62 @@ SOURCE = dict(version="150016", system="7382259864312345678", encoding="UTF8",
 
 
 class Rehearsal(unittest.TestCase):
+    @unittest.skipUnless(getattr(os, "getuid", lambda: -1)() == 0, "root filesystem")
+    def test_cleanup_requires_success_and_independent_shutdown(self):
+        import hashlib
+        import io
+        import json
+        import tarfile
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from host_postgres import rehearse
+
+        self.addCleanup(os.umask, os.umask(0o077))
+        with tempfile.TemporaryDirectory(dir="/root") as tmp:
+            root = Path(tmp)
+            source = root / "source.json"
+            source.write_text(json.dumps(SOURCE))
+            image = root / "runtime.raw"
+            image.write_bytes(b"fixture")
+            archive = root / "cold.tar"
+            with tarfile.open(archive, "w") as tar:
+                for name in ("PG_VERSION", "global/pg_control"):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = 3
+                    tar.addfile(entry, io.BytesIO(b"15\n"))
+            args = SimpleNamespace(source=source, image_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
+                                   archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+            with patch("host_postgres.drill_account", return_value=(975, 978)), patch("os.chown"), \
+                    patch("subprocess.run", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    rehearse(args)
+            def copies():
+                return set(root.glob("pg-check-*/data/global/pg_control"))
+
+            self.assertEqual(len(copies()), 1)
+            success = SimpleNamespace(returncode=0, stdout=json.dumps(SOURCE))
+            units = set()
+            for code, state, clean in [(0, b"active", False), (1, b"inactive", False),
+                                       (0, b"inactive", True)]:
+                before = copies()
+                status = SimpleNamespace(returncode=code, stdout=state + b"\n")
+                with patch("host_postgres.drill_account", return_value=(975, 978)), patch("os.chown"), \
+                        patch("subprocess.run", side_effect=[success, status]) as run:
+                    if clean:
+                        rehearse(args)
+                        self.assertEqual(copies(), before)
+                    else:
+                        with self.assertRaises(ValueError):
+                            rehearse(args)
+                        self.assertEqual(len(copies() - before), 1)
+                launch, check = [call.args[0] for call in run.call_args_list]
+                unit, = [arg.split("=")[1] for arg in launch if arg.startswith("--unit=")]
+                self.assertNotIn(unit, units)
+                units.add(unit)
+                self.assertEqual(check, ["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit])
+
     def test_only_known_alpine_catalog_is_supported(self):
         preflight(SOURCE)
         for key, value in dict(version="160001", system="", unsupported=1,
@@ -20,6 +77,14 @@ class Rehearsal(unittest.TestCase):
                                roles=None, extensions=SOURCE["extensions"][:1], database="postgres").items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 preflight({**SOURCE, key: value})
+
+    def test_extension_version_and_schema_are_pinned(self):
+        for i, row in enumerate(SOURCE["extensions"]):
+            for field in (1, 2):
+                changed = copy.deepcopy(SOURCE)
+                changed["extensions"][i][field] = "unknown"
+                with self.subTest(extension=row[0], field=field), self.assertRaises(ValueError):
+                    preflight(changed)
 
     def test_restored_server_must_match_source_identity_and_grants(self):
         from host_postgres import verify_restore

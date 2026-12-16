@@ -15,6 +15,19 @@ from host_ingress import NativeBinding, render_fence
 
 
 class PrivateIngress(unittest.TestCase):
+    def test_listener_drift_emits_no_private_config(self):
+        template = Path("deploy/nginx/conf.d/erp-only.conf.template").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "changed"
+            for replacement in ("listen 443 ssl default_server;", "listen [::]:443 ssl;",
+                                "listen 443 ssl; listen 8080;", "listen 443 ssl;\n listen\n 8443;",
+                                "listen 443 ssl;\n listen 80;", ""):
+                path.write_text(template.replace("listen 443 ssl;", replacement, 1))
+                with self.subTest(replacement=replacement):
+                    result = subprocess.run(["sh", "deploy/host-ingress/private.sh", path], capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+
     def test_only_socket_for_tls_and_no_published_ports(self):
         class Overlay(yaml.SafeLoader):
             pass

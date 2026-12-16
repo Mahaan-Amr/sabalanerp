@@ -1,3 +1,5 @@
+import {erpQaActor} from './erp-edge-qa-runtime.mjs';
+import {plan} from './erp-data-qualification.mjs';
 import {execFile,spawn} from 'node:child_process';
 import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
@@ -53,7 +55,8 @@ export function verifyPrivateClosure(evidence) {
   return terminal;
 }
 
-export function verifyPrivateContainer({id,network,coordination,scope},container,link) {
+const pdfRoot='/app/storage/contracts';
+export function verifyPrivateContainer({id,network,coordination,scope,contractStorage},container,link) {
   const {Config,HostConfig,State,NetworkSettings,Mounts}=container;
   assert.equal(container.Id,id);
   assert.equal(container.Image,scope.image);
@@ -79,6 +82,12 @@ export function verifyPrivateContainer({id,network,coordination,scope},container
     item.Destination.startsWith(scope.coordinationDirectory+'/'));
   assert.ok(shared.length===1 && shared[0].Destination===scope.coordinationDirectory &&
     shared[0].Source===coordination && shared[0].RW===true);
+  if (scope.purpose==='http') {
+    const mounts=Mounts.filter(item=>item.Destination===pdfRoot || item.Destination.startsWith(pdfRoot+'/'));
+    assert.ok(contractStorage?.directory==='/srv/sabalanerp-qa/private-contracts/'+scope.database.name &&
+      mounts.length===1 && mounts[0].Destination===pdfRoot && mounts[0].Type==='bind' &&
+      mounts[0].RW===true && mounts[0].Source===contractStorage.directory,'ERP_PRIVATE_STORAGE_BIND_REQUIRED');
+  }
 }
 
 const engine='/usr/bin/docker';
@@ -106,14 +115,17 @@ async function evidenceFile(file,flush=false) {
 
 // Only the fixed controller can supply argv. The original host keeps the Map
 // and child handles on all exits, including uncertain Docker transport loss.
-export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,...input}) {
+export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,business,...input}) {
   const keys=['blue','jobs','green','greenJobs','returnJobs'];
   const ids=keys.map(key=>containers[key]);
   assert.equal(new Set(ids).size,keys.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
   for (const id of [...ids,network]) assert.match(id,/^[a-f0-9]{64}$/);
+  assert.ok(business?.providerCustody instanceof Map && business.providerCustody!==custody &&
+    business.providerCustody.size===0 && business.credentials,'ERP_PRIVATE_BUSINESS_REQUIRED');
   assert.ok(process.platform==='linux' && custody instanceof Map && custody.size===0);
   input.grants=structuredClone(input.grants);
   const owner=structuredClone(input.owner);
+  const contractStorage=structuredClone(business.contractStorage);
   assert.equal(path.resolve(coordination),coordination);
   assert.equal(await fs.realpath(coordination),coordination);
   const db=privatePostgresTransactions(owner,postgres);
@@ -122,21 +134,38 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const pins=new Map(keys.map((key,i)=>{
     const {scope}=input.grants[key];
     assert.match(scope.runtimeId,/^[a-f0-9]{64}$/);
-    return [scope.runtimeId,{scope,id:ids[i],network,coordination}];
+    assert.equal(scope.purpose,key==='blue'||key==='green'?'http':'jobs');
+    return [scope.runtimeId,{scope,id:ids[i],network,coordination,contractStorage}];
   }));
+  assert.equal(pins.size,keys.length);
   async function inspect(pin) {
     const [container]=await readEngine('container','inspect',pin.id);
     const [link]=await readEngine('network','inspect',network);
     verifyPrivateContainer(pin,container,link);
+    if (pin.scope.purpose==='http') {
+      const {directory,device,inode}=contractStorage;
+      assert.equal(await fs.realpath(directory),directory);
+      const stat=await fs.lstat(directory,{bigint:true});
+      assert.ok(stat.isDirectory() && String(stat.dev)===device && String(stat.ino)===inode &&
+        !(stat.mode&0o007n),'ERP_PRIVATE_STORAGE_CHANGED');
+      const mounted=await readEngine('exec',pin.id,'/usr/local/bin/node','-e',
+        "const fs=require('node:fs'),path=process.argv[1],s=fs.lstatSync(path,{bigint:true});"+
+        "if(process.cwd()!=='/app'||!s.isDirectory()||fs.realpathSync(path)!==path) process.exit(1);"+
+        "console.log(JSON.stringify({device:String(s.dev),inode:String(s.ino)}))",pdfRoot);
+      assert.deepEqual(mounted,{device,inode},'ERP_PRIVATE_STORAGE_CHANGED');
+    }
+    assert.ok(typeof container.State.StartedAt==='string' && Number.isFinite(Date.parse(container.State.StartedAt)));
     return container.State.StartedAt;
   }
   for (const pin of pins.values()) pin.birth=await inspect(pin);
+  assert.ok((await fs.readdir(contractStorage.directory)).length===0,'ERP_PRIVATE_STORAGE_NOT_EMPTY');
   async function pinned(runtimeId) {
     const pin=pins.get(runtimeId);
     assert.equal(await inspect(pin),pin.birth,'ERP_PRIVATE_CONTAINER_RESTARTED');
     return pin.id;
   }
   const native=id=>evidenceFile(path.join(coordination,'online','native',id,'deployment-runtime-native.json'));
+  const ready=new Map();
   const transport={
     async spawn(grant,argv) {
       const {scope:{runtimeId,sourceCommit,role,coordinationDirectory},sha256}=grant;
@@ -151,11 +180,12 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
       custody.set(runtimeId,{child,argv:argv.slice(4),grant,databaseOid});
       return child;
     },
-    async verifyActive({scope:{runtimeId}},child) {
+    async verifyActive({scope:{runtimeId,purpose}},child,slot) {
       const record=custody.get(runtimeId);
       assert.ok(record.child===child);
       record.active=await native(runtimeId);
       verifyActive(record);
+      if (purpose==='http') ready.set(runtimeId,slot);
     },
     async probe(slot) {
       const {runtimeId,address:{port}}=slot;
@@ -185,10 +215,31 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     blue:blue.scope.runtimeId,green:green.scope.runtimeId,
     checkpointSha256:owner.checkpointSha256,reviewSha256:input.reviewSha256,
   }));
-  for (const method of ['revalidate','transition','acknowledge','observeWrite']) {
+  for (const method of ['revalidate','transition']) {
     transport[method]=host[method].bind(host);
   }
-  return runPrivateExpansion({...input,owner,db,host:transport});
+  const {repository,servingCommit,candidateCommit,reviewFile,reviewSha256}=input;
+  const proposal=plan(repository,servingCommit,candidateCommit,reviewFile,reviewSha256);
+  assert.ok(proposal.candidateWorkers,'ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED');
+  const {createPrivateBusiness}=await import('./erp-private-business.mjs');
+  const {startPrivateProviders}=await import('./erp-private-provider.mjs');
+  const request=createPrivateRequest({credentials:business.credentials,ready,execute:execFile,async check({runtimeId}) {
+    const id=await pinned(runtimeId);
+    const version=runtimeId===green.scope.runtimeId?2:3;
+    assert.deepEqual(await transport.readEpoch(),{version,runtimeId});
+    const record=custody.get(runtimeId);
+    assert.ok(record.active.equals(await native(runtimeId)));
+    const {child}=record;
+    assert.ok(child.exitCode===null && child.signalCode===null && !child.stdin.destroyed && !child.stdout.destroyed);
+    return id;
+  }});
+  const provider=await startPrivateProviders({containers:Object.fromEntries(keys.map((k,i)=>[k,ids[i]])),
+    custody:business.providerCustody});
+  const {acknowledge,observeWrite}=createPrivateBusiness({request,fixture:business.fixture,provider,
+    owner,postgres,servingCommit,candidateCommit,expansion:proposal.expansion});
+  const result=await runPrivateExpansion({...input,owner,db,host:{...transport,acknowledge,observeWrite}});
+  await provider.close();
+  return result;
 }
 
 // An exclusive create claims each immutable generation. A torn claim stays
@@ -249,4 +300,104 @@ export async function openPrivateSelector(directory,{blue,green,checkpointSha256
     await append(next);
     assert.deepEqual(await readEpoch(),next);
   }};
+}
+
+// Runs inside the pinned HTTP container. Only the fixed program travels in
+// argv. Use a fresh direct socket (no proxy, redirect handling or retry).
+async function loopback() {
+  const {request}=require('node:http');
+  let frame='';
+  for await (const chunk of process.stdin) frame+=chunk;
+  const {port,path,method,headers,body}=JSON.parse(frame);
+  const bytes=Buffer.from(body,'base64');
+  if (method==='POST') headers['content-length']=String(bytes.length);
+  const outgoing=request({host:'127.0.0.1',port,path,method,headers,agent:false,
+    signal:AbortSignal.timeout(15000)},async response=>{
+    const chunks=[];
+    let size=0;
+    for await (const chunk of response) {
+      size+=chunk.length;
+      if (size>8388608) process.exit(1);
+      chunks.push(chunk);
+    }
+    if (!response.complete) process.exit(1);
+    process.stdout.write(JSON.stringify({status:response.statusCode,
+      cookies:response.headers['set-cookie'],body:Buffer.concat(chunks).toString('base64')}));
+  });
+  outgoing.on('error',()=>process.exit(1));
+  outgoing.end(bytes);
+}
+
+function businessMessage({method,path,body,headers={}}) {
+  assert.ok(typeof path==='string' && !/[\r\n]/.test(path));
+  if (method==='GET') {
+    assert.ok(/^\/api\/sales\/contracts\/[a-z0-9_-]{1,128}(?:\/(?:pdf|cancellation-notice))?$/.test(path) ||
+      /^\/files\/contracts\/sales_contract_\d{1,20}_\d{1,20}\.pdf$/.test(path));
+    assert.ok(body===undefined && !Object.keys(headers).length);
+    return {method,path};
+  }
+  assert.ok(method==='POST' && Buffer.isBuffer(body) && body.length<=1048576);
+  assert.ok(path==='/api/sales/contracts' || /^\/api\/sales\/contracts\/[a-z0-9_-]{1,128}\/cancel$/.test(path) ||
+    /^\/api\/sales\/contract-edit-sessions\/road-qa-[a-f0-9-]{36}\/acquire$/.test(path));
+  const allowed={'content-type':'application/json'};
+  if (path==='/api/sales/contracts') {
+    for (const name of ['x-contract-lease-token','x-contract-draft-id','x-contract-browser-session-id']) {
+      assert.ok(typeof headers[name]==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(headers[name]));
+      allowed[name]=headers[name];
+    }
+    allowed['x-contract-base-revision']='0';
+  }
+  assert.deepEqual(headers,allowed);
+  return {method,path,headers:allowed,body:Buffer.from(body)};
+}
+
+export function createPrivateRequest({credentials,ready,check,execute}) {
+  const password=credentials?.password;
+  assert.ok(typeof password==='string' && password.length>0 && password.length<=512,'ERP_PRIVATE_PASSWORD_REQUIRED');
+  async function send(slot,{method,path,headers,body}) {
+    const id=await check(slot);
+    assert.match(id,/^[a-f0-9]{64}$/);
+    const frame=JSON.stringify({port:slot.address.port,method,path,headers,body:body?.toString('base64')??''});
+    let raw;
+    try {
+      raw=await new Promise((resolve,reject)=>{
+        const child=execute(engine,[...flags,'exec','-i',id,'/usr/local/bin/node','-e',
+          '('+loopback.toString()+')().catch(()=>process.exit(1))'],
+          {...options,timeout:20000,maxBuffer:12*1024*1024},(error,result)=>error?reject(error):resolve(result));
+        child.stdin.on('error',reject);
+        child.stdin.end(frame);
+      });
+    } finally { assert.ok(await check(slot)===id); }
+    const result=JSON.parse(raw);
+    assert.ok(Number.isInteger(result.status) && result.status>=200 && result.status<300);
+    const bodyBytes=Buffer.from(result.body,'base64');
+    assert.ok(bodyBytes.length<=8388608 && bodyBytes.toString('base64')===result.body);
+    return {...result,body:bodyBytes};
+  }
+  async function login(slot) {
+    const {status,cookies,body}=await send(slot,{method:'POST',path:'/api/auth/login',
+      headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({
+        identifier:'road-native',expectedUserId:erpQaActor,password}))});
+    const result=JSON.parse(body);
+    const matches=cookies.filter(value=>value.startsWith('sabalan_session='));
+    assert.ok(status===200 && result.success===true && result.data.user.id===erpQaActor &&
+      result.data.mustChangePassword===false && typeof result.session.id==='string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(result.session.id) && matches.length===1 &&
+      /^sabalan_session=[a-zA-Z0-9_-]{43};/.test(matches[0]) && matches[0].includes('; HttpOnly'));
+    return {cookie:matches[0].split(';')[0],'x-sabalan-expected-user':erpQaActor,
+      'x-sabalan-expected-session':result.session.id};
+  }
+  let session;
+  return async function request(target,message) {
+    try {
+      const slot=structuredClone(target);
+      assert.deepEqual(slot,ready.get(slot.runtimeId));
+      const {address,family,port}=slot.address;
+      assert.ok(address==='127.0.0.1' && family==='IPv4' && Number.isInteger(port) && port>0 && port<=65535);
+      const outbound=businessMessage(message);
+      const auth=await (session??=login(slot));
+      const {status,body}=await send(slot,{...outbound,headers:{...outbound.headers,...auth}});
+      return {status,body};
+    } catch { throw Error('ERP_PRIVATE_REQUEST_FAILED'); }
+  };
 }

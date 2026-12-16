@@ -42,6 +42,8 @@ const prepare = (mode, state, overrides = {}) => {
       DEPLOYMENT_PREVIOUS_BACKEND_IMAGE: values.retainedImages.backend,
       DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE: values.retainedImages.frontend,
       DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE: values.retainedImages.inquiry,
+      DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY: values.target,
+      DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY: values.retained,
     },
   });
 };
@@ -58,6 +60,23 @@ test('prepares intake and lifecycle for an ordinary release without a cheque app
     receipt: true, lifecycle: true,
     manifestSha256: createHash('sha256').update(canonicalGoPayload(manifest)).digest('hex'),
   });
+});
+
+test('binds ERP cheque admission to the exact candidate and retained service sets', () => {
+  const transition = { target: 'erp-only', retained: 'legacy-inquiry', candidateImages: { ...candidateImages, inquiry: '' } };
+  const steady = { ...transition, retained: 'erp-only', retainedImages: { ...retainedImages, inquiry: '' } };
+  const admit = input => prepare('ordinary', 'RECEIPT', input);
+  const first = admit(transition);
+  const next = admit(steady);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(next.status, 0, next.stderr);
+  assert.notEqual(first.stdout, next.stdout);
+  for (const invalid of [
+    { ...transition, candidateImages }, { ...transition, retainedImages: steady.retainedImages },
+    { ...steady, retainedImages }, { ...steady, target: 'legacy-inquiry', candidateImages },
+    { ...transition, target: 'unknown' }, { ...steady, retained: 'unknown' },
+    { ...steady, candidateImages: { ...steady.candidateImages, backend: 'latest' } },
+  ]) assert.equal(admit(invalid).status, 1);
 });
 
 test('preserves established cheque scopes through configuration and other continuity-only releases', () => {

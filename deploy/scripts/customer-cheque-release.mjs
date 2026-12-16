@@ -20,6 +20,8 @@ function prepareAdmission(mode, previousScope, migrationSha256, {
   DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT: previousRuntimeJson,
   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE: retainedBackend, DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE: retainedFrontend,
   DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE: retainedInquiry,
+  DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY: target = 'legacy-inquiry',
+  DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY: retained = 'legacy-inquiry',
 }) {
   requireProof(['ordinary', 'continuity', 'lifecycle-only'].includes(mode)
     && ['CLOSED', 'LIFECYCLE', 'RECEIPT'].includes(previousScope));
@@ -29,8 +31,17 @@ function prepareAdmission(mode, previousScope, migrationSha256, {
   const previous = JSON.parse(previousRuntimeJson);
   const retainedCommit = previous.PERFORMANCE_RELEASE_COMMIT;
   const retainedReleaseId = previous.DEPLOYMENT_RELEASE_ID;
-  const candidateImages = { backend, frontend, inquiry };
-  const retainedImages = { backend: retainedBackend, frontend: retainedFrontend, inquiry: retainedInquiry };
+  function releaseImages(topology, backend, frontend, inquiry) {
+    if (topology === 'erp-only') {
+      requireProof(inquiry === '');
+      return { backend, frontend };
+    }
+    requireProof(topology === 'legacy-inquiry');
+    return { backend, frontend, inquiry };
+  }
+  requireProof(retained !== 'erp-only' || target === 'erp-only');
+  const candidateImages = releaseImages(target, backend, frontend, inquiry);
+  const retainedImages = releaseImages(retained, retainedBackend, retainedFrontend, retainedInquiry);
   requireProof(runtimeReleaseId(releaseId) && deploymentId === 'deploy-' + releaseId
     && runtimeReleaseId(retainedReleaseId) && releaseId !== retainedReleaseId
     && [buildCommit, retainedCommit].every(commit) && hash(migrationSha256)
@@ -38,7 +49,9 @@ function prepareAdmission(mode, previousScope, migrationSha256, {
 
   const receipt = mode === 'ordinary' || (mode === 'continuity' && previousScope === 'RECEIPT');
   const manifest = {
-    format: 'sabalan-customer-cheque-protected-release/v1',
+    ...(target === 'erp-only'
+      ? { format: 'sabalan-customer-cheque-protected-release/v2', target, retained }
+      : { format: 'sabalan-customer-cheque-protected-release/v1' }),
     mode, previousScope, deploymentId, releaseId, buildCommit, retainedCommit, retainedReleaseId,
     candidateImages, retainedImages, migrationSha256, receipt, lifecycle: true,
   };

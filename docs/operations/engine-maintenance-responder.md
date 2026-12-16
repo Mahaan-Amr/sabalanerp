@@ -1,0 +1,11 @@
+# Independent Engine maintenance responder
+
+Preparation only under the [Engine outage contract](docker-engine-upgrade.md). No installation, public cutover, release admission or reopening is implemented here.
+
+The [responder](../../deploy/scripts/engine_fence.py) runs outside Docker on an independent Linux host. The [socket template](../../deploy/systemd/sabalan-engine-fence@.socket) requires a dedicated IPv4 address as its instance name. Reserve this address exclusively for maintenance. Never instantiate on existing ingress or a wildcard. The [service](../../deploy/systemd/sabalan-engine-fence@.service) inherits both sockets in a private network namespace. An enabled socket remains under systemd ownership when the responder exits and can activate it again after boot. Missing credentials or invalid state prevent service. The listener has no upstream or traffic switch.
+
+The trusted controller must hold protected ownership on arming. Its local edge adapter calls arm with a private root-owned persistent directory at /var/lib/sabalan-engine-fence and the nonsecret journal operation ID. The exclusive, synced operation file survives controller loss. Any existing file blocks rearming, including after interrupted writes. Keep the directory, unit files, Python code and credential sources under independent root custody. The TLS chain must cover both ERP and retired names. Preserve state on any failure for controlled recovery.
+
+Use EdgeBinding((erp, retired), operation, dedicated_ipv4).check as a synchronous supervisor observation. The four-second budget spans both hosts and protocols. Compare the returned pair on every poll. A certificate or responder restart changes the pin even when the same durable marker resumes service. Keep the separate public probes and independently prove routing, including every alternate address and IPv6 path, bypass closure, unit identity, host independence and restart durability. A direct IP probe alone cannot establish these properties. No current site is admitted by this component.
+
+Offline checks need Python 3.11+ and OpenSSL on PATH. From deploy/scripts run `python -B -m unittest test_engine_fence.py`. The tests generate temporary certificates and bind only ephemeral loopback sockets. They do not execute systemd.

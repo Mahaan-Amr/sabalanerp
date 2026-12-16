@@ -1,0 +1,12 @@
+[Unit]
+Description=Sabalan independent maintenance sockets on dedicated IPv4 %i
+
+[Socket]
+ListenStream=%i:80
+ListenStream=%i:443
+Accept=no
+FreeBind=yes
+ReusePort=no
+
+[Install]
+WantedBy=sockets.target

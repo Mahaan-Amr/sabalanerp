@@ -1,0 +1,21 @@
+# Native ingress preparation on Ubuntu Noble
+
+These are offline inputs for the protected operator. Nothing here installs software, transfers public sockets, grants admission, or clears a fence. Keep the existing deployment and online switching blocks. Follow ADR-0039 and the protected maintenance runbook including independent recovery proof before host changes.
+
+## Ownership
+
+* Reserve a dedicated IPv4 listener on ports 80 and 443 for the two fixed names. Reconcile all DNS records, IPv6 listeners, firewall paths and alternate origins first. Require no parallel edge. Check the complete Noble configuration for inherited real-IP trust, other sites, global logging of sensitive URLs, caches and TLS policy. Include edge.conf once in http scope. The native process needs its own startup independent of the Docker daemon.
+* Retain existing Certbot volume ownership and mount targets in Compose. Separately expose the verified full certificate tree (including archive links) read-only at host /etc/letsencrypt and the webroot at /var/www/certbot from persistent storage available even with Docker stopped. Verify both SANs, key permissions, expiration, host trust and private TLS chain. Coordinate renewal and reload of both listeners under protected ownership. The maintenance policy rejects ACME too. Never use the bootstrap script on this topology.
+* Use root-owned /etc/sabalan-ingress/policy.inc. Start with the output of host_ingress.render_fence for the leased operation, atomically written and synced with its parent. Retain the same bytes across restarts. A missing include prevents startup. Store admission separately in host-only /run/sabalan-policy (root:www-data 0750, empty at boot). No container or web worker may write policy or admission. A missing admitted file closes normal mode. There is deliberately no command to grant admission.
+* Prepare /run/sabalan-ingress as root:www-data 0750 before container startup on every boot, for example via systemd-tmpfiles. Verify host worker traversal and socket connect permissions. Only the single private Nginx master may create or replace upstream.sock. Ensure an exclusive stopped predecessor before recreation. The startup command removes a stale socket only at this reserved path. Never overlap replica masters.
+* Use docker-compose.host-ingress.yml as the final overlay on the production ERP-only model in every protected consumer. Require support for !reset and verify rendered and actual zero published ports, exact mount sources, image identity, socket ownership, loopback container health, and no other application exposure. The existing base alone still publishes ports. Do not apply until all consumers, including rollback, use the same verified overlay.
+
+## Qualification still required
+
+Before maintenance, revoke ephemeral admission durably under the lease, install the persistent fenced policy, syntax check, reload, and prove all older workers and in-flight writes including WebSockets drained. Stop on any failure. NativeBinding uses the same constructor as engine_fence.EdgeBinding and checks both names over HTTP and verified HTTPS. Its instance denotes the rendered policy generation. It cannot prove worker identity, exclusivity or drain. Keep the Python listener's exact wire check unchanged. Require independent external probes and local ownership evidence throughout daemon loss and recovery. No probe itself authorizes reopening. Only the protected controller after full release or rollback checks may reconcile normal.inc and admission.
+
+Run from repository root with Python 3.12, PyYAML, OpenSSL, sh and Ubuntu Nginx 1.24.0. Set NGINX_BIN to the extracted executable if needed.
+
+    python3 -B -m unittest discover -s deploy/scripts -p test_host_ingress.py
+
+The isolated fixture uses ephemeral loopback ports and a temporary certificate. It adapts the private template for Noble by removing the newer http2 directive and replacing container dependencies. It covers private TLS, health, retirement, missing socket, missing admission and operation-bound maintenance. Real Compose recreation, container image syntax, WebSocket upgrade traffic, client identity at the backend, boot ordering, renewal, protected controller wiring and full outage rehearsal remain unqualified.

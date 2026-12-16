@@ -15,6 +15,22 @@ The two sets total 89,614,864 bytes before unpacking. Reserve separate space for
 
 Host mode checks Ubuntu Noble amd64, the installed 29.2.1 versions of docker-ce, docker-ce-cli and docker-ce-rootless-extras, and containerd.io >= 2.1.5. It simulates a no-download APT transaction limited to those three local 29.10.2 packages. A missing dependency, hold, additional change, unknown output or version drift requires investigation. Never widen the transaction automatically. A successful simulation leaves `mutationAllowed` false. It cannot verify maintainer script behavior, rollback compatibility or the running daemon.
 
+## Reverse package review
+
+After verifying both storage hosts, run the read-only simulation on the original Noble host.
+
+```sh
+node deploy/scripts/docker-engine-preflight.mjs roundtrip /private/engine
+```
+
+This checks the forward plan, builds a temporary dpkg status projection from the three pinned target control records and the existing host inventory, then simulates restoring all three old packages. APT uses private status and disabled binary caches for that projection. The projection omits maintainer-script effects. A projected reverse plan cannot authorize a downgrade. The `reverse` mode separately checks the six hashes and simulates against actual installed target state. A partial installation cannot pass an exact three-package reverse plan.
+
+## Controller integration status
+
+[The host protocol](../../deploy/scripts/docker_engine_controller.py) has no production entry point. Its Linux primitives hold the existing deployment flock, pin a direct PostgreSQL session and database cluster, renew an already acquired production lease, and observe operation-bound 503 responses from two distinct HTTPS hosts. The independent edge must supply `X-Sabalan-Fence` with the nonsecret operation ID. The observer never installs a fence. The supervisor polls every ten seconds and latches failures. The private journal syncs mutation and reverse intents to disk and retains an unresolved `engine.active` after interruption. Never remove this marker to restart an attempt.
+
+The protected site adapter remains unavailable on the current topology. Before wiring a production entry point, provision an independently durable edge, independently surviving database and host-side lease acquisition. Require the same protected deployment owner throughout. Wire the named operations to verified live checks and private evidence, including restart inhibition, writer closure, complete checkpoint, cold-state preservation, package transactions and full unchanged-release gates. A digest only records the evidence. It cannot establish the check by itself. Each adapter must use bounded calls, supervise any in-flight child to completion, and reject lost ownership. Reopening must atomically recheck ownership, fence, deadline and terminal eligibility before permitting traffic. All release and recovery entry points must respect unresolved Engine operations. Until these integrations and actual rollback compatibility are proven, keep installation blocked.
+
 ## Why the current controller must stop here
 
 [Docker supports live restore for patch upgrades only](https://docs.docker.com/engine/daemon/live-restore/). The 29.2 to 29.10 transition crosses that boundary. Plan for a daemon outage. The current [controller](../../deploy/scripts/deploy.sh) holds advisory lock 741936425 through Compose exec in PostgreSQL, runs lease heartbeats through backend control containers and depends on containerized ingress for public 503 responses. A host flock alone cannot preserve these guarantees. A stopped database loses its advisory session. The capture-only branch restarts applications and reopens writes after capture, invalidating that checkpoint for later mutation. Configuration mode and ordinary release mode have no protected daemon replacement step.

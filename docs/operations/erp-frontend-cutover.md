@@ -6,6 +6,8 @@ Begin with a completed ERP-only protected release. Keep its exact backend and Po
 
 ## Native qualification
 
+The [standalone recovery listener](same-release-runtime.md) covers only the direct four-service fleet. Under the deployment lock, private staging and adoption require an empty runtime peer directory except for its tracked ignore file and an inactive, disabled production socket if installed. If the listener is in use, keep the direct fleet in place. A separately authorized change to recovery coverage is required before proceeding. Never delete the endpoint or pins. A stale ACTIVE claim or a recovery hold requires protected incident review before qualification.
+
 Prepare the QA-only native project described in the protected rehearsal host runbook. Use an ERP-only baseline and the isolated synthetic database `sabalanerp_qa_road_legacy`. Seed the `road-native` QA actor and its synthetic department, customer, project and products. Keep the fixture contract JSON, its SHA-256, the QA actor password and the qualified artifact manifest in root-owned mode-0400 files under `/srv/sabalanerp-qa`. Use the fixture's test phone number and disabled outbound services from the QA target plan.
 
 For the first native edge adoption, create a root-owned mode-0400 QA intent with format `sabalan-erp-qa-edge-bootstrap/v1`. Record the QA repository path as `repository`, the target's plan pin as `qaPlanSha256`, the exact baseline as `servingCommit`, the three installed identities as `backendImage`, `blueImage` and `edgeImage`, and the QA ingress settings as `edgeAddress`, `nginxAddress` and `ingressSubnet`. The rehearsal uses the Blue image for the edge. Supply the intent and its SHA-256 to `--adopt-erp-edge` with the exact Blue maintenance image plan and the existing QA selector. The protected controller verifies the isolated target, the running services and its usual adoption gates. The intent works only on the QA target.
@@ -28,7 +30,7 @@ node deploy/scripts/erp-edge-native-qualification.mjs record \
 
 The recorder reserves the synthetic contract's notes for the run UUID and the SHA-256 of the reconciled Green publication. The create response must be HTTP 201. The same marker must survive in PostgreSQL and on both API readbacks. Blue must return the cancelled contract, its unchanged nonempty canonical product graph and the single completed notice attempt. The loopback receipt must match the attempt's local-format mobile and provider ID. After a worker polling interval the recorder checks the database, provider receipts, original runtime identities and durable Blue head again. Re-record older evidence missing these observations on the isolated target. Keep the original files intact.
 
-The output directory must be new. A successful native run emits a v2 promotion qualification and, when the baseline has a recorded protected bootstrap at generation one, a v2 bootstrap qualification. Keep each decision with its original `.sha256`, `.artifact` and `.run` files. Transfer the files through the protected deployment handoff as root-owned mode-0400 files. The operator uses the separately handed-off decision pin. The local test witness and routing-store tests remain separate regression tests.
+The output directory must be new. A successful native run emits a v2 promotion qualification and, when the baseline has a recorded protected bootstrap at generation one, a v2 bootstrap qualification. The recorder also discards the rollback acknowledgement and independently confirms the exact Blue head through the protected owner. Older runs without this observation require fresh qualification. Keep each decision with its original `.sha256`, `.artifact` and `.run` files. Transfer the files through the protected deployment handoff as root-owned mode-0400 files. The operator uses the separately handed-off decision pin. The local test witness and routing-store tests remain separate regression tests.
 
 ## Initial ingress adoption
 
@@ -59,6 +61,13 @@ sh deploy/scripts/deploy.sh --erp-frontend rollback "$env_file" \
 ```
 
 An interrupted prepared intent keeps its original evidence and leaves the previous durable head readable. Use the protected owner to inspect that intent before proceeding. After a durable rename, reread the actual head and use the exact qualification to reconcile a lost command result. Never replay an operation based solely on a client error.
+
+If the rollback response is lost, supply the same Green qualification and the original **pre-rollback** publication digest. This observation acquires the normal locks and checks the durable successor, restored Blue producer, backend readiness, edge and public browser without publishing. A prepared intent, moved head or unavailable carrier leaves the result unconfirmed. Preserve the evidence and escalate any refusal.
+
+```sh
+sh deploy/scripts/deploy.sh --erp-frontend observe-rollback "$env_file" \
+  "$green_qualification" "$green_qualification_sha256" "$current_publication_sha256"
+```
 
 Unqualified changes and compatible updates without an eligible slot or enough capacity use the ordinary protected image-selection path. Once the common edge has been adopted, a fallback waits for any retired-build support promises to end and verifies the edge journals after the backend drain. Direct ingress can resume after the full protected release passes its own gates. A protected rollback restores the retained common ingress and reads its original durable head before reopening.
 

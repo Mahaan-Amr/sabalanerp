@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyErpBootstrapAuthority} from './erp-edge-native-qualification.mjs';
-import {assertProtectedLock,publishProtectedErpRouting} from './erp-protected-routing-owner.mjs';
+import {assertErpEdgeRecoveryHandoff,assertProtectedLock,publishProtectedErpRouting} from './erp-protected-routing-owner.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
 
@@ -63,6 +63,7 @@ async function main() {
   const [mode,repository,envFile,qualificationFile,qualificationSha,backendId,frontendId,deploymentId] = process.argv.slice(2);
   assert.ok(['verify','prepare','publish'].includes(mode) && process.argv.length === (mode === 'publish' ? 10 : 9) && process.platform === 'linux' && process.getuid() === 0);
   assertProtectedLock(repository);
+  assertErpEdgeRecoveryHandoff(repository);
   const environment = readPinnedContent(envFile,undefined,{maximum:1024 ** 2}).toString();
   const value = key => {
     const entries = [...environment.matchAll(new RegExp('^'+key+'=([a-zA-Z0-9._/-]+)\\r?$','gm'))];

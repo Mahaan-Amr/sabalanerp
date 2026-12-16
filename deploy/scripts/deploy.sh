@@ -33,7 +33,7 @@ fi
 case "${1:-}" in
   --erp-frontend)
     [ "$#" -eq 6 ] || exit 1
-    case "$2" in rollback|retire-slot) ;; *) exit 1;; esac
+    case "$2" in rollback|observe-rollback|retire-slot) ;; *) exit 1;; esac
     [ "$(id -u)" = 0 ] && [ -f "${REPO_ROOT}/.deploy-state/deployment.lock" ] || exit 1
     edge_operation="$2"
     edge_environment="$(realpath -- "$3")"

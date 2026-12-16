@@ -9,7 +9,7 @@ import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
-import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
+import {assertErpEdgeRecoveryHandoff,assertProtectedLock} from './erp-protected-routing-owner.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
@@ -245,6 +245,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
   const git = (...args) => nativeCommand(repository, 'git', ['--no-replace-objects', ...args]).trim();
 
   return withHostReleaseLock(repository, async assertLock => {
+    assertErpEdgeRecoveryHandoff(repository);
     verifyProtectedErpTarget(repository, envFile);
     const sessionFile = ensureNoRecovery(repository, envFile);
     const info = parse(['info','--format','{{json .}}']);

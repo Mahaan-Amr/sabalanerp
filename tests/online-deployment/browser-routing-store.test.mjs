@@ -244,8 +244,13 @@ test('ERP-only cutover publishes the qualified UI and rollback selects its immed
     const blue = browser('erp_first'), green = browser('erp_second');
     const active = await store.bootstrapErpFrontend(blue, backend);
     const switched = await store.promoteErpFrontend(green, backend, active.publicationSha256);
+    const reader = new BrowserRoutingStore({directory});
+    const observation = {expectedRollbackFrom:switched.publicationSha256};
+    await assert.rejects(reader.readPublication(observation), /ROLLBACK_NOT_CONFIRMED/);
     await assert.rejects(store.rollbackErpFrontend(active.publicationSha256), /PREDECESSOR_CHANGED/);
     const rollback = await store.rollbackErpFrontend(switched.publicationSha256);
+    assert.equal((await reader.readPublication(observation)).publicationSha256, rollback.publicationSha256);
+    await assert.rejects(reader.readPublication({expectedRollbackFrom:active.publicationSha256}), /ROLLBACK_NOT_CONFIRMED/);
     assert.equal(rollback.generation, 3);
     const restored = await new BrowserRoutingStore({directory}).read();
     assert.equal(restored.current.erp, blue.id);
@@ -256,6 +261,8 @@ test('ERP-only cutover publishes the qualified UI and rollback selects its immed
     assert.ok(restored.apiBindings.every(binding => binding.slotId === backend.slotId));
     await assert.rejects(store.promoteErpFrontend(browser('erp_third'), {...backend,image: 'sha256:' + 'd'.repeat(64)}, rollback.publicationSha256), /ERP_BACKEND_CHANGED/);
     assert.equal((await store.readPublication()).generation, 3);
+    await fs.writeFile(path.join(directory, '.prepared-12345678-1234-1234-1234-123456789012.json'), '');
+    await assert.rejects(reader.readPublication(observation), /ROLLBACK_NOT_CONFIRMED/);
   });
 });
 

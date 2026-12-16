@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {checkpointCanonicalBytes} from '../../deploy/scripts/online-checkpoint-finalization.mjs';
 import {createHash} from 'node:crypto';
 import {createPrivateBusiness} from '../../deploy/scripts/erp-private-business.mjs';
 
@@ -10,8 +11,15 @@ test('an unrelated migration cannot authorize a private sales contract write',()
 });
 
 const green={commit:'a'.repeat(40)},blue={commit:'b'.repeat(40)};
-function scenario() {
+function scenario(lose=false) {
+  const writes=[];
   const owner={databaseName:'qa_application_native_'+'a'.repeat(32),databaseOid:'11',systemIdentifier:'22'};
+  const checkpoint={deploymentId:'private',releaseId:'green',localVerified:true,remoteVerified:true,
+    targetCommit:green.commit,captureMethod:'ONLINE_COHERENT_WAL',independentRestoreVerified:true,
+    sourceDatabase:{name:owner.databaseName,systemIdentifier:'22',oid:'11'},restoreVerified:true,
+    manifestReadable:true,compatibility:{local:{compatible:true},remote:{compatible:true}}};
+  Object.assign(owner,{deploymentId:'private',releaseId:'green',leaseToken:'secret',
+    checkpointSha256:sha(checkpointCanonicalBytes(checkpoint))});
   const postgres={port:5432,user:'qa',password:'fake',ca:'test'};
   const fixture={title:'Synthetic Green ERP contract',departmentId:'erp_road_fixture_department',
     customerId:'erp_road_fixture_customer',totalAmount:23071875,contractData:{
@@ -26,10 +34,19 @@ function scenario() {
     on() {}
     async connect() {}
     async end() {}
-    async query(sql) {
+    async query(sql,values) {
       if (['BEGIN','COMMIT','ROLLBACK'].includes(sql)) return {command:sql};
-      if (sql.includes('current_database')) return {rows:[{...owner,user:'qa'}]};
-      if (sql.includes('INSERT INTO public.contract_public_confirmations')) return {rows:[{id:'road-qa-confirmation-sale'}]};
+      if (sql.startsWith('SET LOCAL')) return {};
+      if (sql.includes('deployment_operations')) {
+        assert.match(sql,/FOR UPDATE/);
+        assert.deepEqual(values,['private','green',green.commit,'secret',phase]);
+        this.locked=true;
+        return {rows:lose==='sql'?[]:[{checkpointJson:checkpoint,database:owner.databaseName,system:'22',oid:'11'}]};
+      }
+      if (sql.includes('current_database')) return {rows:[{databaseName:owner.databaseName,
+        systemIdentifier:'22',databaseOid:'11',user:'qa'}]};
+      assert.ok(this.locked);
+      if (sql.includes('INSERT INTO public.contract_public_confirmations')) {writes.push('confirmation');return {rows:[{id:'road-qa-confirmation-sale'}]};}
       if (sql.includes('public.contract_cancellation_notices')) return {rows:[structuredClone(notice)]};
       throw Error(sql);
     }
@@ -40,10 +57,12 @@ function scenario() {
     if (path==='/api/sales/contracts') {
       assert.equal(method,'POST');
       assert.equal(headers['x-contract-lease-token'],'lease');
+      writes.push('create');
       sale.privateQualificationMarker=sale.notes=JSON.parse(body).notes;
       return json(sale,201);
     }
     if (path.endsWith('/cancel')) {
+      writes.push('cancel');
       sale.status='CANCELLED';
       receipts.push({contractNumber,providerMessageId:123456789,sequence:1,mobile:'09000000002',
         templateId:774074,path:'/send/verify',remoteIp:'127.0.0.1',workedAt:new Date().toISOString()});
@@ -55,26 +74,32 @@ function scenario() {
     assert.equal(path,'/api/sales/contracts/sale');
     return json({...sale,privateQualificationMarker:slot===blue?undefined:sale.privateQualificationMarker});
   }
-  return {sale,receipts,file,business:createPrivateBusiness({request,owner,postgres,expansion,fixture,
+  let phase;
+  async function check(expected) {
+    phase=expected;
+    if (lose===true && writes.length) throw Error('ERP_PRIVATE_LEASE_LOST');
+    return checkpoint;
+  }
+  return {writes,check,sale,receipts,file,business:createPrivateBusiness({request,owner,postgres,expansion,fixture,
     provider:{read:async()=>structuredClone(receipts)},candidateCommit:green.commit,servingCommit:blue.commit},Client)};
 }
 
 test('green creates and cancels one sale, blue reads its persisted PDF and delivered notice without the new field',async()=>{
-  const {sale,file,business}=scenario();
-  const {id,value,dataSha256,fileSha256,jobId}=await business.acknowledge(green);
+  const {sale,file,business,check}=scenario();
+  const {id,value,dataSha256,fileSha256,jobId}=await business.acknowledge(green,check);
   assert.match(value,/^road-qa-/);
   assert.equal(value,sale.privateQualificationMarker);
   assert.equal(fileSha256,sha(file));
   assert.equal(jobId,'notice');
-  assert.deepEqual(await business.observeWrite(blue,id),{id,commit:blue.commit,dataSha256,fileSha256,jobId,effects:1});
+  assert.deepEqual(await business.observeWrite(blue,id,check),{id,commit:blue.commit,dataSha256,fileSha256,jobId,effects:1});
 });
 
 test('a duplicate provider receipt or replay fails closed even when the API reports one delivery',async()=>{
-  const {business,receipts}=scenario();
-  const {id}=await business.acknowledge(green);
+  const {business,receipts,check}=scenario();
+  const {id}=await business.acknowledge(green,check);
   receipts.push({...receipts[0],sequence:2});
-  await assert.rejects(business.observeWrite(blue,id),/ERP_PRIVATE_EFFECT_COUNT/);
-  await assert.rejects(business.acknowledge(green),/ERP_PRIVATE_WRITE_ALREADY_ATTEMPTED/);
+  await assert.rejects(business.observeWrite(blue,id,check),/ERP_PRIVATE_EFFECT_COUNT/);
+  await assert.rejects(business.acknowledge(green,check),/ERP_PRIVATE_WRITE_ALREADY_ATTEMPTED/);
 });
 
 import {EventEmitter} from 'node:events';
@@ -112,4 +137,16 @@ test('provider shutdown requires a prior receipt observed while the green API wa
   assert.deepEqual(await provider.read(),[{sequence:1}]);
   await provider.close();
   assert.equal(custody.size,0);
+});
+
+test('authority lost after creation blocks confirmation and cancellation',async()=>{
+  const {business,writes,check}=scenario(true);
+  await assert.rejects(business.acknowledge(green,check),/ERP_PRIVATE_LEASE_LOST/);
+  assert.deepEqual(writes,['create']);
+});
+
+test('lost operation lock after creation blocks confirmation and cancellation',async()=>{
+  const {business,writes,check}=scenario('sql');
+  await assert.rejects(business.acknowledge(green,check),/ERP_PRIVATE_OWNERSHIP_CHANGED/);
+  assert.deepEqual(writes,['create']);
 });

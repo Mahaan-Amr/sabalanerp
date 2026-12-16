@@ -162,6 +162,21 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     await checkEpoch(current);
     handoffs.push({runtimeId:next.scope.runtimeId,predecessor});
   }
+  function businessCheck() {
+    const expected=current;
+    const expectedWorker=worker;
+    const running=active.has(worker);
+    return async expectedPhase=>{
+      assert.equal(phase,expectedPhase);
+      assert.equal(current,expected);
+      assert.equal(worker,expectedWorker);
+      assert.equal(active.has(worker),running);
+      assert.ok(running || (expected===returned && phase==='ONLINE_ROLLBACK_PUBLISHING'));
+      await host.verifyBusiness?.({...expected},expectedWorker.slot.runtimeId,running);
+      assert.deepEqual(await host.readEpoch(),expected,'ERP_PRIVATE_EPOCH_UNPROVEN');
+      return revalidate();
+    };
+  }
   let pendingReturn;
   const controller={
     revalidate(pin) {
@@ -171,7 +186,11 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     async observeWrite(id) {
       await checkEpoch(current);
       const process=current===candidate?greenHttp:blueHttp;
-      return host.observeWrite(structuredClone(process.slot),id);
+      return host.observeWrite(structuredClone(process.slot),id,businessCheck());
+    },
+    async drainReturned() {
+      await checkEpoch(returned);
+      await drain(worker);
     },
     async drain(commit) {
       assert.equal(commit,candidateCommit);
@@ -203,16 +222,10 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   await transfer(greenJobs,candidate,await drain(worker));
   await transition('ONLINE_SERVING');
   await checkEpoch(candidate);
-  const receipt=structuredClone(await host.acknowledge(structuredClone(greenHttp.slot)));
+  const receipt=structuredClone(await host.acknowledge(structuredClone(greenHttp.slot),businessCheck()));
   await checkEpoch(candidate);
   await transition('ONLINE_ROLLBACK_PUBLISHING');
   const rollback=await runner.rollback(receipt);
-  await checkEpoch(returned);
-  await drain(worker);
-  // A final scheduler tick may have settled while the returned owner drained.
-  const {id,dataSha256,fileSha256,jobId}=receipt;
-  assert.deepEqual(await controller.observeWrite(id),
-    {id,commit:servingCommit,dataSha256,fileSha256,jobId,effects:1},'ERP_PRIVATE_READBACK_CHANGED');
   await drain(blueHttp);
   await checkEpoch(returned);
   return {expansion,rollback,handoffs,productionAdmission:false};

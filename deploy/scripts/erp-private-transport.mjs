@@ -223,15 +223,29 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   assert.ok(proposal.candidateWorkers,'ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED');
   const {createPrivateBusiness}=await import('./erp-private-business.mjs');
   const {startPrivateProviders}=await import('./erp-private-provider.mjs');
-  const request=createPrivateRequest({credentials:business.credentials,ready,execute:execFile,async check({runtimeId}) {
-    const id=await pinned(runtimeId);
-    const version=runtimeId===green.scope.runtimeId?2:3;
-    assert.deepEqual(await transport.readEpoch(),{version,runtimeId});
+  transport.verifyBusiness=async ({version,runtimeId},jobsId,running)=>{
+    await pinned(runtimeId);
     const record=custody.get(runtimeId);
     assert.ok(record.active.equals(await native(runtimeId)));
     const {child}=record;
     assert.ok(child.exitCode===null && child.signalCode===null && !child.stdin.destroyed && !child.stdout.destroyed);
-    return id;
+    assert.equal(jobsId,(version===2?input.grants.greenJobs:input.grants.returnJobs).scope.runtimeId);
+    const jobs=custody.get(jobsId);
+    await pinned(jobsId);
+    const workerEvidence=await native(jobsId);
+    if (!running) {
+      assert.ok(version===3 && jobs.terminal.equals(workerEvidence));
+    } else {
+      assert.ok(jobs.active.equals(workerEvidence) && jobs.child.exitCode===null &&
+        jobs.child.signalCode===null && !jobs.child.stdin.destroyed && !jobs.child.stdout.destroyed);
+    }
+    assert.deepEqual(workerEvidence,await evidenceFile(path.join(coordination,'deployment-online-worker-native.json')));
+  };
+  const request=createPrivateRequest({credentials:business.credentials,ready,execute:execFile,async check({runtimeId},revalidate) {
+    const version=runtimeId===green.scope.runtimeId?2:3;
+    assert.deepEqual(await transport.readEpoch(),{version,runtimeId});
+    await revalidate();
+    return pins.get(runtimeId).id;
   }});
   const provider=await startPrivateProviders({containers:Object.fromEntries(keys.map((k,i)=>[k,ids[i]])),
     custody:business.providerCustody});
@@ -354,8 +368,8 @@ function businessMessage({method,path,body,headers={}}) {
 export function createPrivateRequest({credentials,ready,check,execute}) {
   const password=credentials?.password;
   assert.ok(typeof password==='string' && password.length>0 && password.length<=512,'ERP_PRIVATE_PASSWORD_REQUIRED');
-  async function send(slot,{method,path,headers,body}) {
-    const id=await check(slot);
+  async function send(slot,revalidate,{method,path,headers,body}) {
+    const id=await check(slot,revalidate);
     assert.match(id,/^[a-f0-9]{64}$/);
     const frame=JSON.stringify({port:slot.address.port,method,path,headers,body:body?.toString('base64')??''});
     let raw;
@@ -367,15 +381,15 @@ export function createPrivateRequest({credentials,ready,check,execute}) {
         child.stdin.on('error',reject);
         child.stdin.end(frame);
       });
-    } finally { assert.ok(await check(slot)===id); }
+    } finally { assert.ok(await check(slot,revalidate)===id); }
     const result=JSON.parse(raw);
     assert.ok(Number.isInteger(result.status) && result.status>=200 && result.status<300);
     const bodyBytes=Buffer.from(result.body,'base64');
     assert.ok(bodyBytes.length<=8388608 && bodyBytes.toString('base64')===result.body);
     return {...result,body:bodyBytes};
   }
-  async function login(slot) {
-    const {status,cookies,body}=await send(slot,{method:'POST',path:'/api/auth/login',
+  async function login(slot,revalidate) {
+    const {status,cookies,body}=await send(slot,revalidate,{method:'POST',path:'/api/auth/login',
       headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({
         identifier:'road-native',expectedUserId:erpQaActor,password}))});
     const result=JSON.parse(body);
@@ -388,15 +402,15 @@ export function createPrivateRequest({credentials,ready,check,execute}) {
       'x-sabalan-expected-session':result.session.id};
   }
   let session;
-  return async function request(target,message) {
+  return async function request(target,message,revalidate) {
     try {
       const slot=structuredClone(target);
       assert.deepEqual(slot,ready.get(slot.runtimeId));
       const {address,family,port}=slot.address;
       assert.ok(address==='127.0.0.1' && family==='IPv4' && Number.isInteger(port) && port>0 && port<=65535);
       const outbound=businessMessage(message);
-      const auth=await (session??=login(slot));
-      const {status,body}=await send(slot,{...outbound,headers:{...outbound.headers,...auth}});
+      const auth=await (session??=login(slot,revalidate));
+      const {status,body}=await send(slot,revalidate,{...outbound,headers:{...outbound.headers,...auth}});
       return {status,body};
     } catch { throw Error('ERP_PRIVATE_REQUEST_FAILED'); }
   };

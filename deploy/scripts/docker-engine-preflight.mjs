@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {lstatSync, readFileSync} from 'node:fs';
+import {mkdtempSync, writeFileSync, rmSync, lstatSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -30,21 +30,31 @@ export function verifyPackages(directory) {
   return {packageCount: packages.length, totalBytes, mutationAllowed:false};
 }
 
-export function reviewSimulation(output) {
+function reviewTransaction(output, from, to) {
   const expected = new Set();
   for (const [name, version] of packages) {
-    if (version === target) {
-      expected.add(`Inst ${name} [5:${previous}] (5:${target}`);
-      expected.add(`Conf ${name} (5:${target}`);
+    if (version === to) {
+      expected.add(`Inst ${name} [5:${from}] (5:${to} local-deb [amd64])`);
+      expected.add(`Conf ${name} (5:${to} local-deb [amd64])`);
     }
   }
   for (const line of output.split('\n')) {
-    if (!/^(Inst|Conf|Remv|Purg)\b/.test(line)) continue;
-    const prefix = line.split(' ').slice(0, line.startsWith('Inst ') ? 4 : 3).join(' ');
-    if (!expected.delete(prefix) || !line.endsWith('[amd64])')) throw Error('ENGINE_TRANSACTION_UNEXPECTED');
+    if (expected.delete(line)) continue;
+    if (/^(?:Reading package lists\.\.\.|Building dependency tree\.\.\.|Reading state information\.\.\.|The following packages will be (?:upgraded|DOWNGRADED):|  docker-ce docker-ce-cli docker-ce-rootless-extras)?$/.test(line)) continue;
+    const summary = to === target ? '3 upgraded, 0 newly installed' : '0 upgraded, 0 newly installed, 3 downgraded';
+    if (line.startsWith(summary) && /^, 0 to remove and \d+ not upgraded\.$/.test(line.slice(summary.length))) continue;
+    throw Error('ENGINE_TRANSACTION_UNEXPECTED');
   }
   if (expected.size) throw Error('ENGINE_TRANSACTION_INCOMPLETE');
-  return {simulation:'exact-upgrade', mutationAllowed:false};
+  return {simulation:to === target ? 'exact-upgrade' : 'exact-downgrade', mutationAllowed:false};
+}
+
+export function reviewSimulation(output) {
+  return reviewTransaction(output, previous, target);
+}
+
+export function reviewReverse(output) {
+  return reviewTransaction(output, target, previous);
 }
 
 export function reviewHost({release, architecture, inventory}, directory, execute) {
@@ -73,6 +83,47 @@ export function reviewHost({release, architecture, inventory}, directory, execut
   return {containerd, ...reviewSimulation(simulation)};
 }
 
+// Project package relationships only. This cannot establish runtime compatibility.
+export function projectTarget(status, records) {
+  const blocks = status.trimEnd().split(/\n\n+/);
+  const names = new Set(packages.map(([name]) => name));
+  for (const record of records) {
+    const name = /^Package: (.+)$/m.exec(record)?.[1];
+    const fields = record.trimEnd().split('\n');
+    const indices = blocks.flatMap((block, i) => block.startsWith(`Package: ${name}\n`) ? [i] : []);
+    const installed = blocks[indices[0]]?.split('\n');
+    if (!names.delete(name) || indices.length !== 1 || !installed.includes('Status: install ok installed')
+        || !installed.includes(`Version: 5:${previous}`) || !installed.includes('Architecture: amd64')
+        || !fields.includes(`Version: 5:${target}`) || !fields.includes('Architecture: amd64')
+        || fields.includes('') || /^Status:/m.test(record)) throw Error('ENGINE_PROJECTION_INVALID');
+    blocks[indices[0]] = [`Package: ${name}`, 'Status: install ok installed',
+      ...fields.filter(line => !line.startsWith('Package: '))].join('\n');
+  }
+  if (names.size) throw Error('ENGINE_PROJECTION_INCOMPLETE');
+  return blocks.join('\n\n') + '\n\n';
+}
+
+function simulateReverse(directory, projected) {
+  const files = version => packages.filter(([,v]) => v === version)
+    .map(([name]) => resolve(directory, `${name}_${version}_amd64.deb`));
+  const temp = mkdtempSync('/var/tmp/sabalan-reverse-');
+  try {
+    const options = [];
+    if (projected) {
+      const status = resolve(temp, 'status');
+      writeFileSync(status, projectTarget(readFileSync('/var/lib/dpkg/status', 'utf8'),
+        files(target).map(file => run('/usr/bin/dpkg-deb', ['--field', file]))), {mode:0o600, flag:'wx'});
+      options.push('-o', `Dir::State::status=${status}`, '-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache=');
+    }
+    return reviewReverse(run('/usr/bin/apt-get', [
+      '--simulate', '--no-download', '--no-remove', '--no-install-recommends', '--allow-downgrades',
+      ...options, 'install', ...files(previous),
+    ]));
+  } finally {
+    rmSync(temp, {recursive:true});
+  }
+}
+
 function run(command, args) {
   return execFileSync(command, args, {
     env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL:'C'}, encoding:'utf8', timeout:60000,
@@ -81,11 +132,11 @@ function run(command, args) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, directory] = process.argv.slice(2);
-  if (!['packages', 'host'].includes(mode) || !directory || process.argv.length !== 4) {
-    throw Error('Expected packages|host <directory>');
+  if (!['packages', 'host', 'roundtrip', 'reverse'].includes(mode) || !directory || process.argv.length !== 4) {
+    throw Error('Expected packages|host|roundtrip|reverse <directory>');
   }
   const report = verifyPackages(directory);
-  if (mode === 'host') {
+  if (mode === 'host' || mode === 'roundtrip') {
     const host = {
       release:readFileSync('/etc/os-release', 'utf8'),
       architecture:run('/usr/bin/dpkg', ['--print-architecture']).trim(),
@@ -93,6 +144,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         'docker-ce', 'docker-ce-cli', 'docker-ce-rootless-extras', 'containerd.io']),
     };
     Object.assign(report, reviewHost(host, directory, run));
+  }
+  if (mode === 'roundtrip' || mode === 'reverse') {
+    report.reverse = {...simulateReverse(directory, mode === 'roundtrip'), projected:mode === 'roundtrip'};
   }
   console.log(JSON.stringify(report));
 }

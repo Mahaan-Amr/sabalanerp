@@ -48,3 +48,26 @@ test('host review requires Noble amd64 with the exact installed baseline and a s
     assert.throws(() => reviewHost({...host, ...change}, '/private', execute), /ENGINE_HOST/);
   }
 });
+
+test('reverse simulation must start at the full target and restore exactly the pinned baseline', async () => {
+  const {reviewReverse} = await import('./docker-engine-preflight.mjs');
+  const reverse = plan.replaceAll(old, 'NEW').replaceAll(next, old).replaceAll('NEW', next);
+  assert.deepEqual(reviewReverse(reverse), {simulation:'exact-downgrade', mutationAllowed:false});
+  for (const bad of [plan, reverse.replace(next, old), reverse + '\nRemv containerd.io',
+    reverse + '\nUnknown step', reverse.replace('local-deb', 'untrusted-source')]) {
+    assert.throws(() => reviewReverse(bad), /ENGINE_TRANSACTION/);
+  }
+});
+
+test('offline reverse plan uses the target control records in a separate dpkg status file', async () => {
+  const {projectTarget} = await import('./docker-engine-preflight.mjs');
+  const status = ['containerd.io', ...names].map(name =>
+    `Package: ${name}\nStatus: install ok installed\nArchitecture: amd64\nVersion: ${old}\nDepends: original\n`).join('\n');
+  const records = names.map(name => `Package: ${name}\nVersion: ${next}\nArchitecture: amd64\nDepends: changed\n`);
+  const projected = projectTarget(status, records);
+  assert.equal(projected.match(/Depends: changed/g).length, 3);
+  assert.ok(projected.startsWith(status.split('\n\n')[0]));
+  for (const bad of [records.slice(1), [...records, records[0]], records.map(r => r.replace(next, old))]) {
+    assert.throws(() => projectTarget(status, bad), /ENGINE_PROJECTION/);
+  }
+});

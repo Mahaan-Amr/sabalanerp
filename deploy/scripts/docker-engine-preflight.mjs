@@ -38,7 +38,15 @@ function reviewTransaction(output, from, to) {
       expected.add(`Conf ${name} (5:${to} local-deb [amd64])`);
     }
   }
+  const advisory = [
+    'The following packages were automatically installed and are no longer required:',
+    '  libslirp0 slirp4netns',
+    "Use 'apt autoremove' to remove them.",
+    'Suggested packages:',
+    '  cgroupfs-mount | cgroup-lite docker-model-plugin',
+  ];
   for (const line of output.split('\n')) {
+    if (advisory.includes(line)) continue;
     if (expected.delete(line)) continue;
     if (/^(?:Reading package lists\.\.\.|Building dependency tree\.\.\.|Reading state information\.\.\.|The following packages will be (?:upgraded|DOWNGRADED):|  docker-ce docker-ce-cli docker-ce-rootless-extras)?$/.test(line)) continue;
     const summary = to === target ? '3 upgraded, 0 newly installed' : '0 upgraded, 0 newly installed, 3 downgraded';

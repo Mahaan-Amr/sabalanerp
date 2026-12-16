@@ -71,3 +71,9 @@ test('offline reverse plan uses the target control records in a separate dpkg st
     assert.throws(() => projectTarget(status, bad), /ENGINE_PROJECTION/);
   }
 });
+
+test('Noble apt advisory text does not authorize removal', () => {
+  const advisory = "The following packages were automatically installed and are no longer required:\n  libslirp0 slirp4netns\nUse 'apt autoremove' to remove them.\nSuggested packages:\n  cgroupfs-mount | cgroup-lite docker-model-plugin\n";
+  assert.equal(reviewSimulation(advisory + plan).mutationAllowed, false);
+  assert.throws(() => reviewSimulation(advisory + plan + '\nRemv slirp4netns'), /UNEXPECTED/);
+});

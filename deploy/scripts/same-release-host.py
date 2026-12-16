@@ -60,6 +60,32 @@ def identities(fleet, interrupted):
     return result
 
 
+def verify_retirement(receipt, observed, modified):
+    require(receipt['format'] == 'sabalan-retired-inquiry-archive/v1'
+            and re.fullmatch(r'deploy-[a-zA-Z0-9._-]{1,120}', receipt['deploymentId'])
+            and all(re.fullmatch('[a-f0-9]{64}', receipt[key]) for key in
+                    ('archiveSha256', 'rollbackCheckpointSha256', 'plaintextSqliteSha256'))
+            and type(receipt['remoteFingerprint']['size']) is int and receipt['remoteFingerprint']['size'] > 0
+            and type(receipt['remoteFingerprint']['mtimeMs']) in (int, float)
+            and observed['deploymentId'] == receipt['deploymentId']
+            and observed['archiveSha256'] == receipt['archiveSha256']
+            and observed['checksum'] == receipt['rollbackCheckpointSha256']
+            and 0 < modified <= observed['completed'])
+
+
+def retirement_pin(directory, database):
+    marker = directory / 'inquiry-stopped'
+    info = marker.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and info.st_size == 0 and not info.st_mode & 0o022)
+    receipt, raw = owner.read_state(directory / 'inquiry-retirement.json')
+    verify_retirement(receipt, database['retirement'], info.st_mtime_ns)
+    require(any(gate['name'] == 'retired-inquiry-ingress' and gate['details']['status'] == 410
+                for gate in database['report']['gates']))
+    return dict(receiptSha256=hashlib.sha256(raw).hexdigest(), device=info.st_dev, inode=info.st_ino,
+                modifiedNs=info.st_mtime_ns, changedNs=info.st_ctime_ns)
+
+
 def require_normal(names, state):
     require(state['mode'] == 'NORMAL' and 'operationId' not in state and not any(
         name.startswith(('deployment-maintenance', '.state-', 'pending-restore', 'restart-inquiry',
@@ -85,6 +111,18 @@ SQL = """SELECT json_build_object(
  'report', json_build_object('format',"reportJson"->'format','version',"reportJson"->'version',
    'mode',"reportJson"->'mode','applicationTopology',"reportJson"->'applicationTopology',
    'gates',"reportJson"->'gates'),
+ 'retirement', (SELECT json_build_object('deploymentId', r.id, 'checksum', r."checkpointJson"->>'checksum',
+     'archiveSha256', g->'details'->>'archiveSha256',
+     'completed', (extract(epoch from r."completedAt") * 1000000000)::bigint)
+   FROM jsonb_array_elements(current_deployment."reportJson"->'gates') g
+   JOIN public.deployment_operations r ON r.id = g->'details'->>'retirementDeploymentId'
+   WHERE g->>'name'='retired-inquiry-archive' AND r.phase='COMPLETED'
+     AND r."checkpointJson"->>'deploymentId'=r.id AND r."checkpointJson"->>'releaseId'=r."releaseId"
+     AND r."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+     AND r."reportJson"->>'applicationTopology'='erp-only' AND r."reportJson"->>'deploymentId'=r.id
+     AND EXISTS (SELECT FROM jsonb_array_elements(r."reportJson"->'gates') original
+       WHERE original->>'name'='retired-inquiry-archive' AND original->'passed'='true'::jsonb
+         AND original->'details'=g->'details')),
  'quiet', NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid<>pg_backend_pid()
    AND (backend_type='client backend' OR application_name LIKE 'sabalan-rt-%')),
  'deliveriesClear',
@@ -95,7 +133,7 @@ SQL = """SELECT json_build_object(
    AND NOT EXISTS (SELECT FROM public.accounting_tax_outbox_messages WHERE status IN ('PROCESSING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts
        WHERE "providerDeliveryState"='UNKNOWN' OR ("providerDeliveryState"='PENDING' AND "dispatchStartedAt" IS NOT NULL))
-) FROM public.deployment_operations ORDER BY "startedAt" DESC LIMIT 1"""
+) FROM public.deployment_operations current_deployment ORDER BY "startedAt" DESC LIMIT 1"""
 
 
 def docker(*args):
@@ -110,14 +148,19 @@ def verify_guardian(pid, claim):
             and birth['startTicks'] == Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19])
 
 
-def observe(interrupted):
+def require_host_idle(state, reports):
+    require(not {'system-recovery-backup-active.json', 'erp-blue-green', 'engine.active'}.intersection(state)
+            and not {'active-deployment-session.json', 'active-deployment.jsonl'}.intersection(reports))
+
+
+def observe(interrupted, *, listening=True):
     root = Path('/opt/sabalanerp')
     state = root / '.deploy-state'
-    require(not {'system-recovery-backup-active.json', 'erp-blue-green'}.intersection(os.listdir(state))
-            and not {'active-deployment-session.json', 'active-deployment.jsonl'}.intersection(
-                os.listdir(root / 'reports/deploy')))
+    trusted(root / 'reports/deploy', True)
+    require_host_idle(os.listdir(state), os.listdir(root / 'reports/deploy'))
     ids = docker('ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=sabalanerp').decode().split()
-    require(len(ids) == 4)
+    if len(ids) != 4:
+        raise SystemExit('CRITICAL RUNTIME_RECOVERY_BLOCKED expected four running ERP containers')
     fleet = json.loads(docker('inspect', '--type=container', *ids))
     identity = identities(fleet, interrupted)
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
@@ -126,6 +169,8 @@ def observe(interrupted):
     require(mount['Type'] == 'bind' and mount['RW'] is False
             and mount['Source'] == str(root / 'deploy/runtime-peer'))
     env = dict(pair.split('=', 1) for pair in backend['Config']['Env'])
+    require(not env.get('DEPLOYMENT_LEASE_TOKEN')
+            and not any(k.startswith(('LOCAL_NATIVE_', 'BACKEND_ONLINE_')) for k in env))
     require(env['NODE_ENV'] == 'production' and env['DEPLOYMENT_APPLICATION_TOPOLOGY'] == 'erp-only'
             and re.fullmatch('[0-9a-f]{40}', env['APP_COMMIT']) and env['DEPLOYMENT_RELEASE_ID']
             and not backend['HostConfig']['PidMode'] and not backend['HostConfig']['Privileged'])
@@ -137,7 +182,8 @@ def observe(interrupted):
         return Path(mount['Source'])
     directory = coordination('backend')
     require(directory == coordination('nginx') and directory.resolve(strict=True) == directory)
-    require_normal(os.listdir(directory), owner.read_state(directory / 'state.json')[0])
+    names = set(os.listdir(directory))
+    require_normal(names - {'inquiry-stopped'}, owner.read_state(directory / 'state.json')[0])
     for file, fmt in [('deployment-bootstrap-native.json', 'sabalan-bootstrap-native/v1'),
                       ('deployment-file-adoption-native.json', 'sabalan-protected-file-adoption-native/v1')]:
         boundary, _ = owner.read_state(directory / file)
@@ -153,8 +199,19 @@ def observe(interrupted):
         'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
     release['operation'] = database['operation']
     verify_database(release, database, interrupted)
+    if 'inquiry-stopped' in names:
+        release['retirement'] = retirement_pin(directory, database)
     pid = backend['State']['Pid']
     require(pid > 1)
+    container_root = Path(f'/proc/{pid}/root')
+    peer = root / 'deploy/runtime-peer'
+    mounted = container_root / 'run/sabalan-runtime'
+    if listening:
+        require((mounted / 'owner.sock').samefile(peer / 'owner.sock'))
+    require(mounted.samefile(peer) and backend['HostConfig']['RestartPolicy']['Name'] == 'unless-stopped')
+    release['host'] = installed()
+    require(hashlib.sha256((container_root / 'app/scripts/backend-runtime-owner.py').read_bytes()).hexdigest()
+            == release['host']['backend-runtime-owner.py'])
     verify_fd9(directory, pid, claim)
     if not interrupted:
         verify_guardian(pid, claim)
@@ -224,28 +281,165 @@ def verify_old_namespace(directory):
                     require(not entry.exists())
 
 
+def stage(files):
+    for target, raw in files.items():
+        if target.name in os.listdir(target.parent):
+            require(stat.S_ISREG(target.lstat().st_mode) and target.read_bytes() == raw)
+    for target, raw in files.items():
+        if not target.exists():
+            with target.open('xb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        require(target.read_bytes() == raw)
+
+
+SOCKET = 'sabalan-runtime.socket'
+SERVICE = 'sabalan-runtime@.service'
+UNITS = Path('/etc/systemd/system')
+SCRIPTS = Path('/etc/sabalan-runtime')
+
+
+def verify_units(listener, handler, active=True):
+    for unit, name in [(listener, SOCKET), (handler, SERVICE)]:
+        require(unit['LoadState'] == 'loaded' and unit['FragmentPath'] == (UNITS / name).as_posix()
+                and unit['DropInPaths'] == '' and unit['NeedDaemonReload'] == 'no')
+    if active:
+        require(listener['UnitFileState'] == 'enabled' and listener['ActiveState'] == 'active'
+                and listener['SubState'] == 'listening')
+
+
+def pin_digest(pin):
+    return hashlib.sha256(owner.encode(pin)).hexdigest()
+
+
+def verify_review(pin, digest):
+    require(digest == pin_digest(pin))
+
+
+def readiness(pin, existing, names):
+    require('runtime-recovery-closed.json' not in names and (existing is None or existing == pin))
+    return 'ARMED' if existing else 'READY_UNARMED'
+
+
+def trusted(path, directory=False):
+    for parent in path.parents:
+        info = parent.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+    info = path.lstat()
+    require(info.st_uid == 0 and not info.st_mode & 0o022)
+    if directory:
+        require(stat.S_ISDIR(info.st_mode))
+    else:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+
+
+def systemctl(*args):
+    return subprocess.run(['/usr/bin/systemctl', *args], check=True, capture_output=True,
+                          timeout=20, text=True).stdout
+
+
+def units(active):
+    def properties(name):
+        fields = 'LoadState,FragmentPath,DropInPaths,NeedDaemonReload,ActiveState,SubState,UnitFileState'
+        return dict(line.split('=', 1) for line in systemctl('show', '--all', '--property=' + fields, name).splitlines())
+    verify_units(properties(SOCKET), properties('sabalan-runtime@probe.service'), active)
+
+
+def installed():
+    hashes = {}
+    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py'):
+        file = SCRIPTS / name
+        trusted(file)
+        raw = file.read_bytes()
+        hashes[name] = hashlib.sha256(raw).hexdigest()
+        if name in (SOCKET, SERVICE):
+            trusted(UNITS / name)
+            require((UNITS / name).read_bytes() == raw)
+    return hashes
+
+
+def verify_peer_names(names, listening):
+    require(names - {'.gitignore'} == ({'owner.sock'} if listening else set()))
+
+
+def install(peer):
+    source = Path(__file__).parent
+    files = {}
+    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py'):
+        original = (source.parent / 'systemd' if name in (SOCKET, SERVICE) else source) / name
+        trusted(original)
+        files[SCRIPTS / name] = original.read_bytes()
+        if name in (SOCKET, SERVICE):
+            files[UNITS / name] = files[SCRIPTS / name]
+    trusted(UNITS, True)
+    trusted(peer.parent, True)
+    SCRIPTS.mkdir(mode=0o700, exist_ok=True)
+    trusted(SCRIPTS, True)
+    peer.mkdir(mode=0o700, exist_ok=True)
+    trusted(peer, True)
+    verify_peer_names(set(os.listdir(peer)), os.path.lexists(peer / 'owner.sock'))
+    require(set(os.listdir(SCRIPTS)) <= {p.name for p in files})
+    stage(files)
+    sync(SCRIPTS)
+    sync(UNITS)
+    installed()
+    systemctl('daemon-reload')
+    units(False)
+    print('INSTALLED', json.dumps(installed(), sort_keys=True))
+
+
 def main():
     import fcntl
-    require(os.getuid() == 0 and sys.argv[1:] in (['arm'], ['recover'], ['resume']))
+    require(os.getuid() == 0 and (
+        (len(sys.argv) == 2 and sys.argv[1] in ('install', 'activate', 'check', 'recover', 'resume'))
+        or (len(sys.argv) == 3 and sys.argv[1] == 'arm')))
+    os.umask(0o077)
+    os.environ.clear()
+    os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
     state = Path('/opt/sabalanerp/.deploy-state')
-    require(state.resolve(strict=True) == state and state.stat().st_uid == 0 and not state.stat().st_mode & 0o022)
     endpoint = state.parent / 'deploy/runtime-peer/owner.sock'
-    require(endpoint.resolve(strict=True) == endpoint and stat.S_ISSOCK(endpoint.lstat().st_mode)
-            and endpoint.stat().st_uid == 0 and endpoint.stat().st_nlink == 1
-            and stat.S_IMODE(endpoint.stat().st_mode) == 0o600
-            and endpoint.parent.stat().st_uid == 0 and not endpoint.parent.stat().st_mode & 0o022)
+    trusted(state, True)
     lock = os.open(state / 'deployment.lock', os.O_RDWR | os.O_NOFOLLOW)
     info = os.fstat(lock)
     require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
             and not info.st_mode & 0o022)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require_host_idle(os.listdir(state), os.listdir(state.parent / 'reports/deploy'))
+    if sys.argv[1] == 'install':
+        return install(endpoint.parent)
+    require(Path(__file__) == SCRIPTS / 'same-release-host.py')
+    trusted(endpoint.parent, True)
+    installed()
+    if sys.argv[1] == 'activate':
+        units(False)
+        verify_peer_names(set(os.listdir(endpoint.parent)), False)
+        require(not any(re.fullmatch(r'runtime-[a-f0-9]{64}\.json', name) for name in os.listdir(state)))
+        pin, directory, _ = observe(False, listening=False)
+        readiness(pin, None, os.listdir(directory))
+        systemctl('enable', '--now', SOCKET)
+    units(True)
+    verify_peer_names(set(os.listdir(endpoint.parent)), True)
+    require(stat.S_ISSOCK(endpoint.lstat().st_mode)
+            and endpoint.stat().st_uid == 0 and endpoint.stat().st_nlink == 1
+            and stat.S_IMODE(endpoint.stat().st_mode) == 0o600)
+    if sys.argv[1] == 'activate':
+        require(observe(False)[0] == pin)
+        print('LISTENING_UNARMED')
+        return
     recovering = sys.argv[1] == 'recover'
     pin, directory, pid = observe(recovering)
     armed = state / ('runtime-' + pin['activeSha256'] + '.json')
     marker = directory / 'runtime-recovery-closed.json'
-    if sys.argv[1] == 'arm':
-        require(marker.name not in os.listdir(directory) and observe(False) == (pin, directory, pid))
-        publish(armed, pin)
+    if sys.argv[1] in ('check', 'arm'):
+        status = readiness(pin, owner.read_state(armed)[0], os.listdir(directory))
+        require(observe(False) == (pin, directory, pid))
+        units(True)
+        if sys.argv[1] == 'arm':
+            verify_review(pin, sys.argv[2])
+            publish(armed, pin)
+            status = 'ARMED'
+        print(status, pin_digest(pin), json.dumps(pin, sort_keys=True))
         return
     if recovering:
         peer = socket.socket(fileno=0)
@@ -307,4 +501,8 @@ if __name__ == '__main__':
     try:
         main()
     except Exception:
-        sys.exit('CRITICAL RUNTIME_RECOVERY_BLOCKED')
+        # Report only the local check location. Subprocess errors may contain secrets.
+        trace = sys.exc_info()[2]
+        while trace.tb_next and trace.tb_next.tb_frame.f_code.co_filename == __file__:
+            trace = trace.tb_next
+        sys.exit(f'CRITICAL RUNTIME_RECOVERY_BLOCKED {trace.tb_frame.f_code.co_name}:{trace.tb_lineno}')

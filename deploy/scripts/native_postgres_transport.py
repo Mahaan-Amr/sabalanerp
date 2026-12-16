@@ -67,18 +67,24 @@ def inspect_transport(graph, identity):
     require(len(credentials) == 2)
 
 
-def verify_render(env_file):
-    sys.path.insert(0, str(HERE))
-    from native_postgres import verify
-    identity = verify()
+def render_graph(env_file, identity, repository):
     require(Path(env_file).is_absolute())
     result = subprocess.run(['/usr/bin/docker', 'compose', '-p', 'sabalanerp', '--env-file', env_file,
                              '-f', 'docker-compose.prod.yml', '-f', 'docker-compose.native-postgres.yml',
                              '-f', 'docker-compose.host-ingress.yml', '--profile', 'deployment',
-                             'config', '--format', 'json'], check=True, timeout=30, cwd=HERE.parents[1],
+                             'config', '--format', 'json'], check=True, timeout=30, cwd=repository,
                             stdin=subprocess.DEVNULL, capture_output=True,
                             env={'PATH': '/usr/bin:/bin', 'SABALAN_POSTGRES_SOCKET_GID': str(identity['socketGid'])})
-    inspect_transport(json.loads(result.stdout), identity)
+    graph = json.loads(result.stdout)
+    inspect_transport(graph, identity)
+    return graph
+
+
+def verify_render(env_file):
+    sys.path.insert(0, str(HERE))
+    from native_postgres import verify
+    identity = verify()
+    render_graph(env_file, identity, HERE.parents[1])
     require(identity == verify())
     return dict(transport=TRANSPORT, systemIdentifier=identity['systemIdentifier'],
                 databaseOid=identity['databaseOid'], releaseAdmitted=False)

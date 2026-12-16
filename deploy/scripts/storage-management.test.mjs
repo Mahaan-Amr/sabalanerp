@@ -85,3 +85,38 @@ test('manager remeasures both hosts after an interrupted retirement and preserve
   assert.match(result.stderr, /STORAGE_RETIREMENT_FAILED/);
   assert.equal(fs.readFileSync(path.join(root, 'trace'), 'utf8'), 'forecast\nretire\nforecast\n');
 });
+import { dockerStorageAdapter } from '../../scripts/deployment-storage.mjs';
+
+test('unattended storage rechecks durable ownership before every inventory and removal', async t => {
+  const repository = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'storage-owner-')));
+  t.after(() => fs.rmSync(repository, { recursive: true, force: true }));
+  const [state, reports, coordination] = ['.deploy-state', 'reports', 'coordination'].map(name => {
+    const dir = path.join(repository, name);
+    fs.mkdirSync(dir);
+    return dir;
+  });
+  const adapter = dockerStorageAdapter({ qualifiedRepository: repository, manageRetries: true,
+    scannerCoordination: coordination, journalRoots: [reports], checkpointRoots: [], documents: [],
+    assertLock() { throw new Error('docker must remain unreachable'); } });
+  for (const [dir, name] of [[state, 'engine.active'], [state, 'system-recovery-backup-active.json'],
+    [reports, 'active-deployment-session.json'], [reports, 'active-deployment.jsonl'],
+    [coordination, 'runtime-recovery-closed.json'], [coordination, 'pending-restore.json']]) {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, '');
+    await assert.rejects(adapter.snapshot(), /STORAGE_OPERATION_ACTIVE/);
+    await assert.rejects(adapter.removeImage('unused'), /STORAGE_OPERATION_ACTIVE/);
+    fs.unlinkSync(file);
+  }
+  assert.equal(adapter.collectLegacyScanner, undefined);
+});
+test('host mutation entry points refuse an interrupted engine operation', t => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-owner-'));
+  t.after(() => fs.rmSync(repository, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(repository, '.deploy-state'));
+  const check = () => spawnSync(process.execPath, [
+    fileURLToPath(new URL('../../scripts/deployment-storage.mjs', import.meta.url)), '--engine-idle', repository,
+  ]);
+  assert.equal(check().status, 0);
+  fs.writeFileSync(path.join(repository, '.deploy-state', 'engine.active'), '');
+  assert.equal(check().status, 1);
+});

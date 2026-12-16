@@ -162,5 +162,5 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
     const receiptSha256=sha(checkpointCanonicalBytes({id,value,dataSha256,fileSha256,jobId}));
     return {...proposal.rollback,rowSha256:after,receiptSha256,productionAdmission:false};
   }
-  return {expand,rollback};
+  return {expand,rollback,candidateWorkers:proposal.candidateWorkers};
 }

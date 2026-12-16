@@ -57,3 +57,25 @@ test('native run rejects duplicate container custody before contacting the engin
     ['blue','jobs','green','greenJobs','returnJobs'].map(key=>[key,sha('same')]))}),
     /ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED/);
 });
+
+test('private selector persists exactly two ordered publications across process restarts', async t=>{
+  const {openPrivateSelector}=await import('../../deploy/scripts/erp-private-transport.mjs');
+  const fs=await import('node:fs/promises');
+  const path=await import('node:path');
+  const os=await import('node:os');
+  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'private-selector-')));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const pins={blue:sha('blue'),green:sha('green'),reviewSha256:sha('review'),checkpointSha256:sha('checkpoint')};
+  const first={version:1,runtimeId:pins.blue}, second={version:2,runtimeId:pins.green};
+  const last={version:3,runtimeId:pins.blue};
+  const selector=await openPrivateSelector(root,pins,true);
+  await assert.rejects(selector.compareAndSwap(first,last));
+  const results=await Promise.allSettled([selector.compareAndSwap(first,second),selector.compareAndSwap(first,second)]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  const reopened=await openPrivateSelector(root,pins);
+  assert.deepEqual(await reopened.readEpoch(),second);
+  await assert.rejects(openPrivateSelector(root,{...pins,reviewSha256:sha('other')}));
+  await reopened.compareAndSwap(second,last);
+  assert.deepEqual(await selector.readEpoch(),last);
+  await assert.rejects(openPrivateSelector(root,pins,true));
+});

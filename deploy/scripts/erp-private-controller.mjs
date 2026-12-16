@@ -122,7 +122,8 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     await revalidate();
   }
   async function start(grant,predecessor) {
-    await revalidate();
+    if (grant.scope.purpose==='jobs') await checkEpoch(current);
+    else await revalidate();
     const process=await launch(host,grant,predecessor);
     active.add(process);
     return process;
@@ -152,14 +153,15 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   }
   let current=initial;
   const handoffs=[];
-  async function transfer(next) {
+  async function transfer(next,to,predecessor) {
     await checkEpoch(current);
-    const predecessor=await drain(worker);
-    await checkEpoch(current);
+    await publish(current,to);
+    current=to;
     worker=await start(next,predecessor);
     await checkEpoch(current);
     handoffs.push({runtimeId:next.scope.runtimeId,predecessor});
   }
+  let pendingReturn;
   const controller={
     revalidate(pin) {
       assert.equal(pin.phase,phase);
@@ -173,16 +175,17 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     async drain(commit) {
       assert.equal(commit,candidateCommit);
       await checkEpoch(candidate);
-      await transfer(returnJobs);
+      pendingReturn=await drain(worker);
     },
     async publishPrivateCode(from,to) {
       assert.deepEqual([from,to],[candidateCommit,servingCommit]);
-      await publish(candidate,returned);
-      current=returned;
+      assert.ok(pendingReturn);
+      await transfer(returnJobs,returned,pendingReturn);
       await drain(greenHttp);
     },
   };
   const runner=openPrivateExpansion({...input,owner,controller});
+  assert.ok(runner.candidateWorkers,'ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED');
   await checkEpoch(initial);
   const blueHttp=await start(blue);
   let worker=await start(jobs);
@@ -195,9 +198,8 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   }
   await transition('ONLINE_READY');
   await transition('ONLINE_PUBLISHING');
-  await transfer(greenJobs);
-  await publish(initial,candidate);
-  current=candidate;
+  await checkEpoch(initial);
+  await transfer(greenJobs,candidate,await drain(worker));
   await transition('ONLINE_SERVING');
   await checkEpoch(candidate);
   const receipt=structuredClone(await host.acknowledge(structuredClone(greenHttp.slot)));

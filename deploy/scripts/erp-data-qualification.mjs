@@ -81,9 +81,11 @@ export function plan(repository, servingCommit, candidateCommit, file, reviewSha
   if ((migration || schemaChanged) && !expansion) return maintenance('unsupported-schema-change');
   const expected = {format:'erp-data-review/v1', servingCommit, candidateCommit, stage:expansion ? 'expand' : 'api',
     supportedClients:'all', writes:'bidirectional', worker:'serving-only'};
-  if (!isDeepStrictEqual(review, expected)) return maintenance('compatibility-unproven');
+  const candidateWorkers = Boolean(expansion) && isDeepStrictEqual(review,
+    {...expected,format:'erp-data-review/v2',worker:'exclusive-after-publication'});
+  if (!candidateWorkers && !isDeepStrictEqual(review, expected)) return maintenance('compatibility-unproven');
   return {...identity, route:'private-data-qualification', stage:review.stage,
-    expansion, database:'shared', workerOwner:servingCommit, candidateWorkers:false, candidateStartupMutations:false,
+    expansion, database:'shared', workerOwner:candidateWorkers?'published-epoch':servingCommit, candidateWorkers, candidateStartupMutations:false,
     stages:expansion ? [
       {phase:'expand', requires:'verified-checkpoint-independent-readback-and-matching-ledger'},
       {phase:'backfill', requires:'verified-expansion-and-dual-writes', maxRowsPerTransaction:200,

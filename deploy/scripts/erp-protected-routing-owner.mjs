@@ -36,6 +36,10 @@ function native(repository, program, args, input) {
 // The standalone recovery pin covers a direct four-service fleet. Changing that
 // fleet must never implicitly retire an active or boot-enabled listener.
 export function assertErpEdgeRecoveryHandoff(repository) {
+  const stateRoot = path.join(repository,'.deploy-state');
+  assert.ok(fs.realpathSync(stateRoot)===stateRoot && !fs.readdirSync(stateRoot)
+    .some(name=>/^runtime-(?:pending-)?[a-f0-9]{64}\.json$/.test(name)),
+    'ERP_EDGE_STANDALONE_RECOVERY_ACTIVE');
   const peer = path.join(repository,'deploy/runtime-peer');
   assert.ok(fs.lstatSync(peer).isDirectory() && fs.realpathSync(peer)===peer &&
     fs.readdirSync(peer).every(name=>name==='.gitignore'),'ERP_EDGE_STANDALONE_RECOVERY_ACTIVE');

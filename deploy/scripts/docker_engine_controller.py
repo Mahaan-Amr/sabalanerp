@@ -76,7 +76,6 @@ def replace_engine(journal, site):
         result = _fenced_operation(journal, site, supervisor)
     # Reopening ends the protected lease. Never attempt reverse after this point.
     try:
-        _receipt(journal, site, "reopen")
         _receipt(journal, site, "both-public-origins-terminal-zero-leases")
         journal.record(result)
         journal.complete = True
@@ -145,7 +144,27 @@ def _fenced_operation(journal, site, supervisor):
             result = "ROLLED_BACK"
         journal.record("REOPEN_INTENT", outcome=result)
         guard()
-        require(result == "ROLLED_BACK" or time.monotonic() < deadline)
+        limit = deadline if result == "UPGRADED" else None
+        # The site prepares while watched. Its final, bounded compare-and-transfer
+        # must itself atomically enforce the pins and monotonic deadline, ending
+        # the lease and both fences together or leaving all three intact.
+        def transfer(commit):
+            with supervisor.lock:
+                supervisor.check()
+                require(limit is None or time.monotonic() < limit)
+                started = time.monotonic()
+                digest = commit()
+                require(time.monotonic() - started < 10)
+                require(limit is None or time.monotonic() < limit)
+                require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest))
+                supervisor.transferred = True
+                supervisor.stop.set()
+                journal.record("reopen", outcome=result, sha256=digest)
+
+        site.reopen(operation=journal.operation, outcome=result,
+                    version="29.10.2" if limit else "29.2.1",
+                    owner=supervisor.owner, fence=fence, deadline=limit, transfer=transfer)
+        require(supervisor.transferred)
         return result
     except BaseException:
         journal.record("CONTROLLED_RECOVERY")
@@ -261,7 +280,8 @@ class Supervisor:
     def __init__(self, renew):
         import threading
         self.renew = renew
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.transferred = False
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._watch)
         self.owner = None
@@ -299,7 +319,7 @@ class Supervisor:
 
     def __exit__(self, *exc):
         with self.lock:
-            lost = self.stop.is_set()
+            lost = self.stop.is_set() and not self.transferred
             self.stop.set()
         self.thread.join()
         if not exc[0]:

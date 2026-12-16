@@ -277,6 +277,7 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
       const {scope,sha256} = grant;
       const {runtimeId,image,purpose} = scope;
       const previous=runtimeId===sha('greenJobs')?'jobs':runtimeId===sha('returnJobs')?'greenJobs':null;
+      if (previous) assert.equal(epoch.version,previous==='jobs'?2:3);
       if (previous) assert.ok(drains.includes(sha(previous)));
       assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1',
         previous?sha('closed-'+sha(previous)):'first']);
@@ -324,12 +325,20 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
   const changed=structuredClone(grants);
   changed.jobs.scope.database.name='qa_application_restored_'+'3'.repeat(32);
   await assert.rejects(runPrivateExpansion({...input,grants:changed}),/ERP_PRIVATE_DATABASE_CHANGED/);
+  await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED/);
+  assert.deepEqual(launches,[]);
+  const review=JSON.stringify({format:'erp-data-review/v2',servingCommit:f.servingCommit,
+    candidateCommit:f.candidateCommit,stage:'expand',supportedClients:'all',writes:'bidirectional',
+    worker:'exclusive-after-publication'});
+  writeFileSync(input.reviewFile,review);
+  input.reviewSha256=sha(review);
   const wrongOid={...input.owner,databaseOid:'444'};
   await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
   assert.deepEqual(launches,[]);
   if (outcome==='stale') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_EPOCH_UNPROVEN/);
     assert.deepEqual(writes,[]);
+    assert.ok(!launches.includes(sha('greenJobs')));
     return;
   }
   if (outcome==='active') {

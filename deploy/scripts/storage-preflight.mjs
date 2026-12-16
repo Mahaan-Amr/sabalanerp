@@ -112,7 +112,7 @@ export async function storagePreflight(args) {
   const adapter = dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
     journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository, manageRetries,
-    scannerCoordination: manageRetries ? undefined : scannerCoordination,
+    scannerCoordination,
     protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
   });
   const mode = one('--mode');

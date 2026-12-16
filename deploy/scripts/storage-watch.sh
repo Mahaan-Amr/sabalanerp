@@ -25,6 +25,7 @@ flock -n -E 75 9 || {
   echo STORAGE_WATCH_BUSY
   exit 0
 }
+node "$operations/scripts/deployment-storage.mjs" --engine-idle "$repository"
 export SABALAN_STORAGE_WATCH=1 DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only DEPLOYMENT_STORAGE_STAGE=forecast
 if [ "$#" = 2 ]; then
   exec sh "$operations/deploy/scripts/storage-manage.sh" "$repository" "$operations"

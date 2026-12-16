@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
-[ "$(id -u)" = 0 ] && [ "$#" = 1 ] && [ "${#1}" = 40 ] || exit 64
+[ "$(id -u)" = 0 ] && [ "$#" -ge 1 ] && [ "${#1}" = 40 ] || exit 64
+[ "$#" = 1 ] || { [ "$#" = 2 ] && [ "$2" = --manage ]; } || exit 64
 case "$1" in *[!0-9a-f]*) exit 64 ;; esac
 operations=/opt/sabalanerp-storage-$1
 repository=/opt/sabalanerp
@@ -25,6 +26,9 @@ flock -n -E 75 9 || {
   exit 0
 }
 export SABALAN_STORAGE_WATCH=1 DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only DEPLOYMENT_STORAGE_STAGE=forecast
+if [ "$#" = 2 ]; then
+  exec sh "$operations/deploy/scripts/storage-manage.sh" "$repository" "$operations"
+fi
 # Keep the three original receipts private. Never pipe a failed probe into a successful consumer.
 receipts="$(sh "$operations/deploy/scripts/storage-preflight.sh" \
   "$repository/deploy/.env.prod" "$repository" "$operations" 0 0 docker-compose.prod.yml 2>/dev/null)" || {

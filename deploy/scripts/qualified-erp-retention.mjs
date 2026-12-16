@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { readPinnedContent, validateInstalledApplicationGraph } from './prebuilt-release-plan.mjs';
 import { manifestFrom, verifyArchiveBytes, syncDirectory, installPrivate, sha } from './qualified-erp-artifacts.mjs';
 import { readErpFrontendHistory } from './erp-edge-epochs.mjs';
-import { maintenanceImageBinding, readMaintenanceRecord } from '../../backend/scripts/maintenance-image-binding.mjs';
+import { maintenanceImageBinding, readMaintenanceRecord, validateMaintenanceRecord } from '../../backend/scripts/maintenance-image-binding.mjs';
 
 const roles = ['backend', 'frontend'];
 const bundleName = /^qualified-erp-([a-f0-9]{64})$/;
@@ -66,7 +67,55 @@ function provesAbort(entries) {
     !blockingPhase.has(entry.phase) && !['MUTATION_STARTED', 'TRAFFIC_OPENED'].includes(entry.phase));
 }
 
-function bundle(directory, pin, recordsByPlan) {
+export function verifyRetryRelease(receipt, identity, journals) {
+  const { supersedingMain } = receipt;
+  assert.match(supersedingMain, /^[a-f0-9]{40}$/);
+  assert.notEqual(supersedingMain, identity.commit);
+  assert.deepEqual(receipt, { ...identity, format: 'sabalan-unused-erp-retry/v1',
+    decision: 'release-never-started-retry', supersedingMain });
+  assert.ok(!journals.some(({ entries }) => JSON.stringify(entries).includes(identity.planSha256)));
+}
+
+function unusedRetry(release, { repository, journals, journalRoots }) {
+  const { directory, pin, planPin, manifest } = release;
+  const raw = readPinnedContent(path.join(directory, 'retry-released.json'), undefined, { privatePlan: true, maximum: 4096 });
+  const receipt = JSON.parse(raw);
+  verifyRetryRelease(receipt, { manifestSha256: pin, planSha256: planPin, commit: manifest.commit }, journals);
+  execFileSync('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', manifest.commit, receipt.supersedingMain],
+    { cwd: repository, stdio: 'ignore', timeout: 10000, env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: '1' } });
+  const identities = [manifest.commit, manifest.browserId, pin, planPin, ...roles.flatMap(role => {
+    const graph = manifest.images[role].archiveGraph;
+    return [graph.index, graph.config, graph.platform];
+  })];
+  const unrelated = value => {
+    const text = JSON.stringify(value);
+    assert.ok(!identities.some(id => text.includes(id)));
+  };
+  assert.ok(journalRoots.length && journals.length);
+  for (const { entries } of journals) {
+    // Historical recovery and rollback journals remain references even
+    // after their active sessions have closed.
+    assert.ok(entries.length);
+    unrelated(entries);
+  }
+  for (const root of journalRoots) {
+    for (const name of fs.readdirSync(root).filter(name => /^maintenance-images-.*\.json$/.test(name))) {
+      const saved = JSON.parse(readPinnedContent(path.join(root, name), undefined, { maximum: 12 * 1024 ** 2 }));
+      unrelated(validateMaintenanceRecord(saved, saved.binding).binding);
+    }
+  }
+  const state = path.dirname(directory);
+  for (const name of fs.readdirSync(state)) {
+    const otherPin = bundleName.exec(name)?.[1];
+    if (!otherPin || otherPin === pin) continue;
+    const other = readPinnedContent(path.join(state, name, 'release.json'), otherPin, { privatePlan: true, maximum: 64 * 1024 });
+    unrelated(manifestFrom(other, otherPin));
+  }
+  assert.ok(!fs.readdirSync(directory).some(name => name.startsWith('online-publication-')));
+  return { ...release, unused: true, retirementSha256: sha(raw) };
+}
+
+function bundle(directory, pin, recordsByPlan, retryContext) {
   safeDirectory(directory, true);
   const manifest = manifestFrom(readPinnedContent(path.join(directory, 'release.json'), pin, {
     privatePlan: true, maximum: 64 * 1024,
@@ -91,6 +140,9 @@ function bundle(directory, pin, recordsByPlan) {
   }
   assert.notEqual(plan.images.backend.image, plan.images.frontend.image);
   const records = recordsByPlan.get(planPin);
+  if (!records && retryContext && hasReceipt(path.join(directory, 'retry-released.json'))) {
+    return unusedRetry({ directory, pin, planPin, plan, manifest }, retryContext);
+  }
   assert.ok(records?.length, 'journal-unavailable');
   const successes = [];
   const aborts = [];
@@ -161,7 +213,7 @@ function hasReceipt(file) {
   return Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
 }
 
-export async function inspectQualifiedRetention({ repository, project, journalRoots, journals, documents, containers, images, protectedImages }) {
+export async function inspectQualifiedRetention({ repository, project, journalRoots, journals, documents, containers, images, protectedImages, manageRetries }) {
   const state = path.join(repository, '.deploy-state');
   safeDirectory(state);
   const result = { eligible: [], held: [], managedImages: new Set(), scannerFreeBoundary: false };
@@ -183,14 +235,17 @@ export async function inspectQualifiedRetention({ repository, project, journalRo
   }
   if (!directories.length) return result;
   const known = [];
+  const unused = [];
   const online = [];
   const history = await readErpFrontendHistory(repository, journalRoots);
   for (const name of directories) {
     const pin = bundleName.exec(name)[1];
     const directory = path.join(state, name);
     try {
-      if (hasReceipt(path.join(directory, 'maintenance-images.json'))) known.push(bundle(directory, pin, records));
-      else online.push(onlineBundle(directory, pin, history, result.managedImages));
+      if (hasReceipt(path.join(directory, 'maintenance-images.json'))) {
+        const release = bundle(directory, pin, records, manageRetries && { repository, journals, journalRoots });
+        (release.unused ? unused : known).push(release);
+      } else online.push(onlineBundle(directory, pin, history, result.managedImages));
     } catch (error) {
       result.held.push({ pin, reason: ['journal-unavailable', 'journal-does-not-prove-success', 'online-publication-unavailable', 'online-browser-still-enrolled'].includes(error.message)
         ? error.message : 'bundle-proof-unavailable' });
@@ -219,19 +274,25 @@ export async function inspectQualifiedRetention({ repository, project, journalRo
   result.scannerFreeBoundary = Boolean(activeHealthy && previous && !operationActive && !unboundSuccess);
   const provisional = new Set(known.filter(release => !previous || release.finished >= previous.finished)
     .flatMap(release => roles.map(role => release.plan.images[role].image)));
-  for (const release of [...known, ...online]) {
-    if (operationActive || (!release.online && (unboundSuccess || !activeHealthy || !previous || release.finished >= previous.finished))) {
+  for (const release of [...known, ...online, ...unused]) {
+    const retainedSuccess = !release.unused && (!previous || release.finished >= previous.finished);
+    if (operationActive || (!release.online && (unboundSuccess || !activeHealthy || retainedSuccess))) {
       result.held.push({ pin: release.pin, reason: operationActive ? 'deployment-active'
         : unboundSuccess ? 'recent-successful-release-history-ambiguous'
           : !activeHealthy ? 'serving-release-unproven' : 'active-or-previous-healthy-release' });
       continue;
     }
+    // Either role in use contradicts an assertion that the whole retry was unused.
+    const retryReferenced = release.unused && roles.some(role => {
+      const { index, platform, config } = release.plan.images[role].archiveGraph;
+      return [index, platform, config].some(id => referenced.has(id) || provisional.has(id));
+    });
     for (const role of release.online ? ['frontend'] : roles) {
       const selection = release.plan.images[role];
       const tags = releaseReferences(role, release.manifest.browserId);
       const native = imageById.get(selection.image);
       let reason;
-      if (referenced.has(selection.image) || provisional.has(selection.image)) reason = 'referenced';
+      if (retryReferenced || referenced.has(selection.image) || provisional.has(selection.image)) reason = 'referenced';
       else if (images.some(row => row.Id !== selection.image && (row.RepoTags ?? []).some(ref => tags.includes(ref)))) reason = 'qualified-tag-remapped';
       else if (native) {
         try {
@@ -271,7 +332,8 @@ function readReceipt(file, expected) {
 function recordReceipt(file, artifact, release, observation) {
   const raw = Buffer.from(JSON.stringify({ at: new Date().toISOString(), artifact,
     ...(release.online ? { publicationSha256: release.publicationSha256, retirementSha256: release.retirementSha256 }
-      : { deploymentId: release.deploymentId, terminalJournalSha256: release.journalSha256 }), observation }) + '\n');
+      : release.unused ? { retryReleaseSha256: release.retirementSha256 }
+        : { deploymentId: release.deploymentId, terminalJournalSha256: release.journalSha256 }), observation }) + '\n');
   installPrivate(file, raw, sha(raw));
   syncDirectory(path.dirname(file));
 }

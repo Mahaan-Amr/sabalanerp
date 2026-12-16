@@ -172,7 +172,7 @@ function newestCheckpointFirst(left, right) {
   return Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id);
 }
 
-export async function assertRetainedCheckpointPairs(packageRoot, backupRoot) {
+export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { minimum = 0 } = {}) {
   const local = await fs.realpath(packageRoot);
   const remote = await fs.realpath(backupRoot);
   if (local !== packageRoot || remote !== backupRoot) throw new Error('STORAGE_RETAINED_CHECKPOINT_PATH_INVALID');
@@ -200,6 +200,7 @@ export async function assertRetainedCheckpointPairs(packageRoot, backupRoot) {
 
   // This is the same newest-two ordering as enforceTwoNewestLocalCheckpoints.
   await checkIndependentInventory(remote, points);
+  if (points.length < minimum) throw new Error('STORAGE_RETAINED_CHECKPOINT_PAIRS_REQUIRED');
   points.sort(newestCheckpointFirst);
   for (const [index, point] of points.entries()) {
     const required = index < 2 || point.active === true || point.incidentOpen === true;
@@ -274,7 +275,7 @@ export async function readTerminalDeployments(roots) {
   return terminalDeployments(await readDeploymentJournals(roots));
 }
 
-export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock, qualifiedRepository, scannerCoordination }) {
+export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock, qualifiedRepository, scannerCoordination, manageRetries }) {
   const docker = async args => {
     await assertLock();
     const result = await exec('docker', args, { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
@@ -295,7 +296,7 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
       const held = [...evidence, ...await readBrowserImages(containers), ...protectedImages];
       const retention = qualifiedRepository ? await import('../deploy/scripts/qualified-erp-retention.mjs') : null;
       const qualified = retention ? await retention.inspectQualifiedRetention({
-        repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held,
+        repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held, manageRetries,
       }) : undefined;
       const scannerResidues = retention?.scannerResidues(project, containers, images, held);
       const scannerImages = new Set(scannerResidues?.images.map(image => image.id));

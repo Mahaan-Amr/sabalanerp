@@ -1,0 +1,10 @@
+[Unit]
+Description=Check production headroom and reconcile qualified storage daily
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

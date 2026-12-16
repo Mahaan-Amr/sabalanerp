@@ -8,8 +8,9 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import * as crypto from '../../backend/src/services/recoveryCrypto.ts';
 import { inventory } from '../../deploy/scripts/independent-role-inventory.cjs';
 
-const id = 'deployment-01';
-const sidecar = '/srv/sabalanerp-recovery/checkpoints/' + id + '/deploy-' + id + '.sabrec.json';
+const releaseId = 'deployment-01';
+const id = 'deploy-' + releaseId;
+const sidecar = '/srv/sabalanerp-recovery/checkpoints/' + releaseId + '/' + id + '.sabrec.json';
 const sourceDatabase = { name: 'erp', oid: '123', systemIdentifier: '234' };
 const roles = ['sabalan_allocation_controller', 'sabalan_application_runtime'].map((name, i) =>
   ({ name, login: Boolean(i), connectionLimit: -1, validUntil: null }));
@@ -36,8 +37,8 @@ async function fixture(t, changes = {}) {
     ['a', 'b'].map(keyId => ({ keyId, publicKeyPem: publicKey })));
   const checksum = await crypto.sha256File(files.archive);
   const size = fs.statSync(files.archive).size;
-  const metadata = { id, deploymentId: id, remoteVerified: true, sourceDatabase, size, checksum, manifest,
-    remotePath: '/app/deployment-remote/' + id + '/deploy-' + id + '.sabrec' };
+  const metadata = { id, releaseId, deploymentId: id, remoteVerified: true, sourceDatabase, size, checksum, manifest,
+    remotePath: '/app/deployment-remote/' + releaseId + '/' + id + '.sabrec' };
   fs.writeFileSync(files.metadata, JSON.stringify(metadata));
   return { files, checksum, size, sha256, metadata };
 }
@@ -64,7 +65,7 @@ test('refuses unsafe owners, unexpected role attributes, duplicate principals an
 test('host CLI refuses an untrusted source without disclosing arguments', () => {
   assert.throws(() => execFileSync(process.execPath, ['deploy/scripts/independent-role-inventory.cjs',
     '/untrusted', 'sensitive', 'latest', 'key', 'scratch'], { stdio: 'pipe' }),
-  error => error.status === 1 && !error.stdout.length && error.stderr.toString().trim() === 'INDEPENDENT_ROLE_INVENTORY_REJECTED');
+  error => error.status === 1 && !error.stdout.length && error.stderr.toString().trim() === 'INDEPENDENT_ROLE_INVENTORY_REJECTED INPUT');
 });
 
 test('rejects repointed, mispinned and mismatched sidecars and preserves prior output', async t => {

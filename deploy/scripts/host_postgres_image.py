@@ -86,6 +86,10 @@ def inventory(root):
     return result
 
 
+def verify_root(entries):
+    require(entries["."][:3] == (stat.S_IFDIR | 0o755, 0, 0), "invalid image root")
+
+
 def build(oci, output):
     require(os.getuid() == 0 and output.name == "runtime.raw", "root and runtime.raw required")
     os.umask(0o077)
@@ -117,10 +121,15 @@ def build(oci, output):
         data = root / "var/lib/postgresql/data"
         require(data.resolve(strict=True) == data and data.is_dir() and not any(data.iterdir()),
                 "empty PGDATA mountpoint required")
+        # Only the synthetic bundle root inherits the private build umask.
+        root.chmod(0o755)
         before = inventory(root)
+        verify_root(before)
         run("/usr/bin/mksquashfs", root, image, "-noappend", "-no-progress", "-processors", "2")
         run("/usr/bin/unsquashfs", "-strict-errors", "-processors", "2", "-d", restored, image)
-        require(before == inventory(restored), "runtime filesystem readback differs")
+        after = inventory(restored)
+        verify_root(after)
+        require(before == after, "runtime filesystem readback differs")
         image.chmod(0o600)
         identity = digest(image)
         os.link(image, output)

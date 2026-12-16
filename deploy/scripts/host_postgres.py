@@ -63,7 +63,20 @@ def unpack(archive, data):
             and (data / "global/pg_control").is_file(), "not PG15")
 
 
-def unit_command(source, image, data):
+def guest_identity(root, uid, gid):
+    files = {
+        "passwd": ("root:!:0:0:root:/root:/bin/false\n"
+                   f"postgres:!:{uid}:{gid}:postgres:/var/lib/postgresql:/bin/false\n"),
+        "group": f"root:!:0:\npostgres:!:{gid}:\n",
+    }
+    for name, content in files.items():
+        path = root / name
+        with path.open("x", encoding="ascii", newline="\n") as stream:
+            stream.write(content)
+        path.chmod(0o644)
+
+
+def unit_command(source, image, data, uid, gid):
 
     preflight(source)
     for path in (str(image), str(data)):
@@ -71,7 +84,9 @@ def unit_command(source, image, data):
     target = "/var/lib/postgresql/data"
     properties = [
         f"RootImage={image}", f"BindPaths={data}:{target}", f"ReadWritePaths={target}",
-        "User=70", "Group=70", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+        f"BindReadOnlyPaths={Path(data).parent.as_posix()}/passwd:/etc/passwd",
+        f"BindReadOnlyPaths={Path(data).parent.as_posix()}/group:/etc/group",
+        f"User={uid}", f"Group={gid}", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
         "ProtectSystem=strict", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectHome=yes",
         "NoNewPrivileges=yes", "CapabilityBoundingSet=", "KillMode=control-group",
         "RuntimeMaxSec=300", "UMask=0077", "MountAPIVFS=yes",
@@ -79,6 +94,8 @@ def unit_command(source, image, data):
     script = f"""
 export LC_ALL=C PATH=/usr/local/bin:/usr/bin:/bin PGDATA={target}
 test -f /etc/alpine-release
+test "$(id -un)" = postgres
+test "$(id -gn)" = postgres
 test "$(postgres --version)" = 'postgres (PostgreSQL) 15.16'
 check_control() {{
     pg_controldata | awk -F ': *' '
@@ -136,15 +153,46 @@ def rehearse(args):
 
     with tempfile.TemporaryDirectory(dir=root, prefix="pg-check-") as tmp:
         data = Path(tmp) / "data"
-        command = unit_command(source, image, data)
+        uid, gid = drill_account()
+        guest_identity(data.parent, uid, gid)
+        command = unit_command(source, image, data, uid, gid)
         unpack(archive, data)
         for path in data.rglob("*"):
-            os.chown(path, 70, 70)
-        os.chown(data, 70, 70)
+            os.chown(path, uid, gid)
+        os.chown(data, uid, gid)
         result = subprocess.run(command, input=b"", capture_output=True)
         require(result.returncode == 0, "private restore failed")
         verify_restore(source, json.loads(result.stdout))
     print("Private cold copy matched inventory and shut down. No cutover authorized.")
+
+
+ACCOUNT = "sabalan-pg-drill"
+
+
+def verify_account(user, group, memberships, password):
+    require(user.pw_name == group.gr_name == ACCOUNT and
+            user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin") and
+            0 < user.pw_uid < 65534 and 0 < user.pw_gid == group.gr_gid < 65534 and
+            set(memberships) == {group.gr_gid} and set(group.gr_mem) <= {ACCOUNT} and
+            password.startswith(("!", "*")), "locked dedicated drill account required")
+    return user.pw_uid, user.pw_gid
+
+
+def drill_account():
+    import grp
+    import os
+    import pwd
+    user = pwd.getpwnam(ACCOUNT)
+    group = grp.getgrnam(ACCOUNT)
+    require(pwd.getpwuid(user.pw_uid) == user and grp.getgrgid(group.gr_gid) == group and
+            all(p.pw_name == ACCOUNT or (p.pw_uid != user.pw_uid and p.pw_gid != group.gr_gid)
+                for p in pwd.getpwall()) and
+            all(g.gr_name == ACCOUNT or g.gr_gid != group.gr_gid for g in grp.getgrall()),
+            "account must have private IDs")
+    with Path("/etc/shadow").open() as stream:
+        locks = [line.split(":")[1] for line in stream if line.startswith(ACCOUNT + ":")]
+    require(len(locks) == 1, "local shadow entry required")
+    return verify_account(user, group, os.getgrouplist(ACCOUNT, user.pw_gid), locks[0])
 
 
 def main():
@@ -169,5 +217,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         raise SystemExit("PostgreSQL inventory or rehearsal rejected") from None

@@ -77,9 +77,11 @@ class Rehearsal(unittest.TestCase):
 
     def test_unit_has_no_network_or_existing_database_endpoint(self):
         from host_postgres import unit_command
-        cmd = unit_command(SOURCE, "/secure/runtime.raw", "/secure/private/data")
+        cmd = unit_command(SOURCE, "/secure/runtime.raw", "/secure/private/data", 975, 978)
         for setting in ["PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
-                        "ProtectSystem=strict", "User=70", "Group=70",
+                        "ProtectSystem=strict", "User=975", "Group=978",
+                        "BindReadOnlyPaths=/secure/private/passwd:/etc/passwd",
+                        "BindReadOnlyPaths=/secure/private/group:/etc/group",
                         "RootImage=/secure/runtime.raw",
                         "BindPaths=/secure/private/data:/var/lib/postgresql/data"]:
             self.assertIn("--property=" + setting, cmd)
@@ -151,3 +153,37 @@ class Rehearsal(unittest.TestCase):
             self.assertNotEqual(expected, inventory(root))
             (root / "postgres").unlink()
             self.assertNotEqual(expected, inventory(root))
+
+    def test_squashfs_root_requires_search_access(self):
+        from host_postgres_image import verify_root
+        verify_root({".": (0o40755, 0, 0)})
+        for mode, uid in [(0o40700, 0), (0o40777, 0), (0o40755, 70)]:
+            with self.assertRaises(ValueError):
+                verify_root({".": (mode, uid, 0)})
+
+    def test_only_a_locked_dedicated_nonlogin_account_can_own_the_copy(self):
+        from host_postgres import verify_account
+        from types import SimpleNamespace
+        name = "sabalan-pg-drill"
+        user = dict(pw_name=name, pw_uid=975, pw_gid=978, pw_shell="/usr/sbin/nologin")
+        group = SimpleNamespace(gr_name=name, gr_gid=978, gr_mem=[])
+        args = [SimpleNamespace(**user), group, [978], "!"]
+        self.assertEqual((975, 978), verify_account(*args))
+        for change in (dict(pw_uid=0), dict(pw_gid=0), dict(pw_shell="/bin/sh")):
+            with self.assertRaises(ValueError):
+                verify_account(SimpleNamespace(**{**user, **change}), *args[1:])
+        for groups, lock in [([978, 111], "!"), ([978], ""), ([978], "valid")]:
+            with self.assertRaises(ValueError):
+                verify_account(*args[:2], groups, lock)
+
+    def test_guest_maps_the_drill_ids_to_postgres_without_host_passwords(self):
+        import tempfile
+        from pathlib import Path
+        from host_postgres import guest_identity
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guest_identity(root, 975, 978)
+            self.assertIn("postgres:!:975:978:", (root / "passwd").read_text())
+            self.assertIn("postgres:!:978:", (root / "group").read_text())
+            with self.assertRaises(FileExistsError):
+                guest_identity(root, 975, 978)

@@ -43,7 +43,12 @@ class Packages(unittest.TestCase):
             self.adapter.install('29.10.2')
         self.launch.assert_not_called()
 
-    def exercise(self):
+    def test_stale_gate_digest_blocks_launch(self):
+        with self.assertRaises(Blocked):
+            self.exercise('a'*64)
+        self.launch.assert_not_called()
+
+    def exercise(self, digest='776bce88e616f46969e351c6c30df07e4230e47787385beb7618e4324d2028f5'):
         from docker_engine_controller import _replace_engine
         history = []
 
@@ -65,7 +70,7 @@ class Packages(unittest.TestCase):
             record('NATIVE_FENCE_INTENT')
 
         site = SimpleNamespace(ownership=lambda: (1, 2, 3), verify_fence=lambda: ('a', 'b'),
-                               evidence=lambda *args: 'a'*64, install=self.adapter.install,
+                               evidence=lambda *args: digest, install=self.adapter.install,
                                unchanged_release=lambda version: version == '29.2.1',
                                reopen=lambda **kw: kw['transfer'](lambda: 'b'*64))
         return _replace_engine(self.journal, site, activate)
@@ -96,11 +101,21 @@ class Packages(unittest.TestCase):
     def test_timeout_observes_original_exit_without_killing_or_reversing(self):
         child = self.launch.return_value
         child.returncode = None
-        child.wait.side_effect = [subprocess.TimeoutExpired('apt', 600), 0]
+        observations = []
+        def wait(timeout=None):
+            observations.append((timeout, self.history[-1]['phase']))
+            if len(observations) < 3:
+                raise subprocess.TimeoutExpired('apt', timeout)
+            return 0
+        child.wait.side_effect = wait
         with self.assertRaises(Blocked):
             self.exercise()
         self.assertEqual(self.launch.call_count, 1)
         child.kill.assert_not_called()
+        self.assertEqual(len(observations), 3)
+        self.assertTrue(all(0 < t <= 10 and phase == 'CONTROLLED_RECOVERY'
+                            for t, phase in observations[1:]))
+        self.assertNotIn('REVERSE_INTENT', [row['phase'] for row in self.history])
         self.assertIn('PACKAGE_LATE_EXIT', [row['phase'] for row in self.history])
         self.assertEqual(self.history[-1]['phase'], 'CONTROLLED_RECOVERY')
 

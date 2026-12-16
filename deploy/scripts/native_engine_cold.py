@@ -26,7 +26,7 @@ ROOTS = (DOCKER, CONTAINERD, 'etc/docker', 'etc/containerd',
 
 def _identity(s):
     return [s.st_dev, s.st_ino, s.st_uid, s.st_gid, s.st_mode, s.st_size,
-            s.st_mtime_ns, s.st_ctime_ns if os.name == 'posix' else 0]
+            s.st_nlink, getattr(s, 'st_rdev', None), s.st_mtime_ns, s.st_ctime_ns if os.name == 'posix' else 0]
 
 
 class _Digest:
@@ -47,9 +47,8 @@ def _read_only(path):
     return os.fdopen(os.open(path, flags), 'rb')
 
 
-def _render(root, ids, guard, destination=None):
+def _render(root, ids, guard, destination=None, *, inventory):
     stream = _Digest(guard, destination)
-    inventory = {}
     counts = dict(blobs=0, blob_bytes=0, snapshots=0, volumes=0)
 
     def visit(path):
@@ -57,6 +56,12 @@ def _render(root, ids, guard, destination=None):
             guard()
         name = path.relative_to(root).as_posix()
         s = path.lstat()
+        if name == VOLUMES + '/backingFsBlockDev':
+            require(stat.S_ISBLK(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o600
+                    and s.st_uid == s.st_gid == 0 and s.st_nlink == 1
+                    and s.st_rdev == path.parent.lstat().st_dev)
+            inventory[name] = ['backing-device', _identity(s)]
+            return
         require(stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode))
         kind = 'metadata'
         if name == BLOBS.rsplit('/', 1)[0]:
@@ -192,7 +197,7 @@ def capture_cold(directory, *, guard, container_ids, root=Path('/')):
     _offline(root, guard)
     path = directory / 'cold.tar'
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as out:
-        receipt = _render(root, container_ids, guard, out)
+        receipt = _render(root, container_ids, guard, out, inventory={})
         out.flush()
         os.fsync(out.fileno())
         created = os.fstat(out.fileno())
@@ -216,7 +221,8 @@ def verify_cold(directory, evidence, *, guard, container_ids, root=Path('/')):
     require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1)
     if os.name == 'posix':
         require(s.st_uid == os.geteuid() and stat.S_IMODE(s.st_mode) == 0o600)
-    actual = _render(root, container_ids, guard)
+    inventory = {}
+    actual = _render(root, container_ids, guard, inventory=inventory)
     with _read_only(path) as source:
         require(os.path.samestat(os.fstat(source.fileno()), s))
         actual['archive'] = _identity(s)
@@ -227,4 +233,11 @@ def verify_cold(directory, evidence, *, guard, container_ids, root=Path('/')):
     require(actual == evidence and actual['sha256'] == digest.hexdigest())
     require(actual['archive'] == _identity(path.lstat()))
     _offline(root, guard)
+    for name in ROOTS:
+        require((root / name).exists() == (name in inventory))
+    for index, (name, (_, identity)) in enumerate(inventory.items()):
+        if index % 512 == 0:
+            guard()
+        require(_identity((root / name).lstat()) == identity)
+    require(actual['archive'] == _identity(path.lstat()))
     return actual

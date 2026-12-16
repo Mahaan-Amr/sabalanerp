@@ -134,3 +134,35 @@ class ColdTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             capture_cold(self.destination, **self.options)
         self.assertNotIn(b'bulk', self.archive.read_bytes())
+
+    def test_closed_writer_during_readback_invalidates_receipt(self):
+        evidence = capture_cold(self.destination, **self.options)
+        from unittest.mock import patch
+        original = os.open
+        def opening(path, *args, **kwargs):
+            if path == self.archive:
+                self.put(self.config, b'changed')
+            return original(path, *args, **kwargs)
+        with patch('os.open', opening), self.assertRaises(Blocked):
+            verify_cold(self.destination, evidence, **self.options)
+
+    def test_only_verified_backing_device_is_inventory_only(self):
+        import stat
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        name = 'var/lib/docker/volumes/backingFsBlockDev'
+        self.put(name, b'never read')
+        path = self.root / name
+        device = SimpleNamespace(st_mode=stat.S_IFBLK | 0o600, st_uid=0, st_gid=0,
+                                 st_nlink=1, st_rdev=path.parent.stat().st_dev, st_size=0,
+                                 st_dev=path.stat().st_dev, st_ino=3, st_mtime_ns=1, st_ctime_ns=1)
+        original = Path.lstat
+        with patch.object(Path, 'lstat', lambda p: device if p == path else original(p)):
+            capture_cold(self.destination, **self.options)
+            with tarfile.open(self.archive) as tar:
+                self.assertNotIn(name, tar.getnames())
+                self.assertIn(name.encode(), tar.extractfile('inventory.json').read())
+            self.archive.unlink()
+            device.st_rdev += 1
+            with self.assertRaises(Blocked):
+                capture_cold(self.destination, **self.options)

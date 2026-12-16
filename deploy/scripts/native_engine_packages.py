@@ -184,6 +184,8 @@ class NativeEnginePackages:
             if not row['phase'].isupper():
                 require(re.fullmatch('[a-f0-9]{64}', row.get('sha256', '')))
 
+        return records[-2]['sha256']
+
     def install(self, version):
         self._guard(version)
 
@@ -223,7 +225,7 @@ class NativeEnginePackages:
             # journal unresolved and wait under the independent supervisor.
             require(self._inspect(version) == (digest, before))
             self.host.cold()
-            self._guard(version)
+            require(self._guard(version) == digest)
             journal.record('PACKAGE_STARTED', version=version, sha256=digest)
             child = subprocess.Popen(command, env=env, start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -231,12 +233,23 @@ class NativeEnginePackages:
             try:
                 journal.record('PACKAGE_PID', pid=child.pid)
                 status = child.wait(timeout=600)
-            except subprocess.TimeoutExpired:
-                journal.record('PACKAGE_TIMEOUT', pid=child.pid)
+            except BaseException as error:
+                try:
+                    if isinstance(error, subprocess.TimeoutExpired):
+                        journal.record('PACKAGE_TIMEOUT', pid=child.pid)
+                    journal.record('CONTROLLED_RECOVERY', pid=child.pid, unresolved=True)
+                finally:
+                    # Keep the independent watchdog alive until the exact child
+                    # exits, even if persisting the unresolved marker failed.
+                    while True:
+                        try:
+                            late_status = child.wait(timeout=10)
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+                    self.supervisor.stop.set()  # latch uncertainty before any reverse
+                    journal.record('PACKAGE_LATE_EXIT', status=late_status)
                 raise
-            finally:
-                if child.returncode is None:
-                    journal.record('PACKAGE_LATE_EXIT', status=child.wait())
 
         self.journal.record('PACKAGE_EXIT', status=status)
         self.supervisor.check()

@@ -42,7 +42,8 @@ class NativeReplacement(unittest.TestCase):
         self.assertEqual(self.phases()[-2:], ['pg-and-control-plane-independent', 'CONTROLLED_RECOVERY'])
         self.assertEqual(self.site.engine, '29.2.1')
 
-    def provision(self, certificate):
+    def provision(self, certificate, ready='a'*64):
+        self.enterContext(patch('native_boundary._leaf_digest', return_value='a'*64))
         self.site.enrollment = {}
         self.site.public_address = '8.8.8.8'
         self.site.observer_address = '1.1.1.1'
@@ -52,13 +53,24 @@ class NativeReplacement(unittest.TestCase):
 
         async def launch(*args, **kwargs):
             self.assertIn('-oStrictHostKeyChecking=yes', args)
-            self.assertEqual(args[-2:], ('observe@1.1.1.1', 'deploy-test'))
+            self.assertEqual(args[-2], 'observe@1.1.1.1')
             reader = asyncio.StreamReader()
             reply = [list(r[:2]) + ['8.8.8.8', [80, 443], certificate, r[-1]] for r in rows]
+            if args[-1] == 'readiness':
+                reply = {'readiness': [[r[0], '8.8.8.8', 301, code, ready]
+                                       for r, code in zip(rows, (200, 410))]}
+            else:
+                self.assertEqual(args[-1], 'deploy-test')
             reader.feed_data(json.dumps(reply).encode())
             reader.feed_eof()
             return Mock(stdout=reader, wait=AsyncMock(return_value=0), returncode=0)
         self.enterContext(patch('asyncio.create_subprocess_exec', side_effect=launch))
+
+    def test_wrong_live_certificate_prevents_closure(self):
+        self.provision('a'*64, ready='f'*64)
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.assertNotIn('NATIVE_FENCE_INTENT', self.phases())
 
     def test_unqualified_external_path_prevents_activation(self):
         self.provision('e'*64)
@@ -96,3 +108,33 @@ class IndependentObserver(unittest.TestCase):
             probe.assert_not_called()
             self.assertEqual(native_observer.observe('op-42'), ())
             probe.assert_called_once()
+
+    def test_readiness_is_distinct_from_fence_and_works_without_asyncio_timeout(self):
+        import native_observer
+        from hashlib import sha256
+        async def connect(address, port, **kwargs):
+            self.assertEqual(address, '8.8.8.8')
+            reader = asyncio.StreamReader(limit=kwargs['limit'])
+            writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+            writer.get_extra_info.return_value.getpeercert.return_value = b'cert'
+            def send(data):
+                host = data.split(b'Host: ')[1].split(b'\r')[0].decode()
+                if port == 443:
+                    self.assertEqual(host, kwargs['server_hostname'])
+                    self.assertTrue(data.startswith((b'GET /healthz ', b'GET /?maintenance_probe=')))
+                    status = '200 OK\r\nContent-Type: text/plain\r\nContent-Type: text/plain' if host == 'sabalanerp.com' else '410 Gone'
+                else:
+                    self.assertTrue(data.startswith(b'GET / '))
+                    status = '301 Moved Permanently\r\nLocation: https://' + host + '/'
+                reader.feed_data(('HTTP/1.1 ' + status + '\r\n\r\n').encode())
+                reader.feed_eof()
+            writer.write.side_effect = send
+            return reader, writer
+        with patch.object(Path, 'read_text', return_value='8.8.8.8'), \
+                patch('asyncio.open_connection', connect), patch('asyncio.timeout', None, create=True):
+            digest = sha256(b'cert').hexdigest()
+            self.assertEqual(native_observer.observe('readiness'), {'readiness': [
+                ['sabalanerp.com', '8.8.8.8', 301, 200, digest],
+                ['inquiry.sabalanerp.com', '8.8.8.8', 301, 410, digest]]})
+            with self.assertRaisesRegex(ValueError, 'Duplicate response header'):
+                native_observer.observe('deploy-test')

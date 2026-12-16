@@ -46,6 +46,15 @@ class GuardianTransport(unittest.TestCase):
         inspect_transport(graph, identity)
         with self.assertRaises(RuntimeError):
             inspect_transport(graph, dict(identity, auth='peer'))
+        for props in [dict(driver_opts={'device': '/var/lib/sabalan-postgres', 'o': 'bind'}),
+                      dict(driver='plugin'), dict(external=True), dict(name='other'), None]:
+            candidate = deepcopy(graph)
+            if props is not None:
+                candidate['volumes'] = {'backend_uploads': dict({'name': 'sabalanerp_backend_uploads'}, **props)}
+            candidate['services']['backend']['volumes'].append(
+                dict(type='volume', source='backend_uploads', target='/app/uploads'))
+            with self.subTest(props=props), self.assertRaises(RuntimeError):
+                inspect_transport(candidate, identity)
         # DEPLOYMENT_REMOTE_MOUNT_HOST in the rendered Compose graph.
         aliases = []
         if sys.platform == 'linux':

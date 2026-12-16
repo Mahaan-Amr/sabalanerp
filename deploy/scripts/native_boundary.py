@@ -2,6 +2,8 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address
+import hashlib
+import ssl
 import json
 import re
 from pathlib import Path
@@ -20,6 +22,12 @@ def _protected_site(advisory, operation, release, commit):
     raise Blocked("Native Engine site adapter not provisioned")
 
 
+def _leaf_digest():
+    chain = Path('/etc/letsencrypt/live/sabalanerp.com/fullchain.pem').read_text('ascii')
+    leaf, end, _ = chain.partition('-----END CERTIFICATE-----')
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(leaf + end)).hexdigest()
+
+
 class _Boundary:
     def __init__(self, site, lease):
         self.site = site
@@ -36,6 +44,11 @@ class _Boundary:
         require(observer.is_global and not observer.is_multicast and str(observer) != self.address)
         self.observer = str(observer)
         self.operation = journal.operation
+        require(self.operation != 'readiness')
+        digest = _leaf_digest()
+        require(asyncio.run(_external(self.observer, 'readiness')) == {'readiness': [
+            ['sabalanerp.com', self.address, 301, 200, digest],
+            ['inquiry.sabalanerp.com', self.address, 301, 410, digest]]})
         journal.record("NATIVE_FENCE_INTENT")
         self.local = native_fence.activate(supervisor, self.operation, self.site.enrollment)
 

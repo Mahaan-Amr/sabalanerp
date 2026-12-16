@@ -178,3 +178,18 @@ test('refuses special files masquerading as inventory roots', () => {
   f.files.set(docker + '/volumes/unexpected/_data', 1);
   assert.throws(() => forecast(f), /ENGINE_SOURCE_INVALID/);
 });
+
+test('accepts ctr usage column headers only with one matching numeric row', () => {
+  const f = fixture();
+  const run = f.run;
+  const header = 'KEY                                                              SIZE  INODES ';
+  let usage = key => header + '\n' + key + ' 32768 6\n';
+  f.run = (cmd, args) => cmd === 'ctr' && args[3] === 'usage' ? usage(args[5]) : run(cmd,args);
+  assert.equal(forecast(f).writableBytes, 229376);
+  for (const bad of [key => 'KEY INODES SIZE\n' + key + ' 6 32768',
+    () => header + '\nother 32768 6', key => header + '\n' + key + ' 32KiB 6',
+    key => header + '\n' + key + ' 32768 6\n' + key + ' 32768 6']) {
+    usage = bad;
+    assert.throws(() => forecast(f), /ENGINE_SNAPSHOT/);
+  }
+});

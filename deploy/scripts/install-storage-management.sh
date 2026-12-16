@@ -19,6 +19,8 @@ done
 for module in deploy/scripts/storage-preflight.mjs deploy/scripts/qualified-erp-retention.mjs scripts/deployment-storage.mjs; do
   node --check "$module"
 done
+# Import the offline identity gates from this pin without observing a live host.
+python3 -IB -c 'import runpy; runpy.run_path("deploy/scripts/storage-native.py")'
 install -o root -g root -m 0700 deploy/scripts/storage-watch.sh /usr/local/lib/sabalanerp-storage-manage.sh
 install -o root -g root -m 0644 deploy/systemd/sabalanerp-storage-manage@.service deploy/systemd/sabalanerp-storage-manage@.timer /etc/systemd/system/
 systemctl daemon-reload

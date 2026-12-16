@@ -9,6 +9,7 @@ Type=exec
 User=sabalan-postgres
 Group=sabalan-pg-client
 RootImage=/etc/sabalan-postgres/runtime.raw
+WorkingDirectory=/var/lib/postgresql/data
 MountAPIVFS=yes
 ProtectSystem=strict
 ProtectHome=yes

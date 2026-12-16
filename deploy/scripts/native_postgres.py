@@ -107,7 +107,7 @@ def owned(path, kind, mode, uid=0, gid=0):
 
 
 UNIT_DIGESTS = {
-    UNIT: "93423d0d2f41482e7e1f4995d3549ac9d11871d3f2a90e23f2916abbc1577aeb",
+    UNIT: "23cdb20d5d58d43ca67821cb141b2eafecb329003aa411bb224b839d3aa99b63",
     "sabalan-postgres-check.service": "9d1d2d8d1c54e8c168c8546575e1392a52556bdaa1233552d857679a50351451",
 }
 

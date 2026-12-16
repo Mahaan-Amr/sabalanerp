@@ -105,3 +105,7 @@ class NativePostgres(unittest.TestCase):
             directory.lstat.return_value = SimpleNamespace(**{**info, **change})
             with self.assertRaises(ValueError):
                 pg.check_socket_directory(directory, 900, 901)
+
+    def test_postmaster_starts_in_verified_guest_data_directory_before_exec(self):
+        service = (Path(__file__).parents[1] / "systemd/sabalan-postgres.service").read_text()
+        self.assertIn("WorkingDirectory=/var/lib/postgresql/data", service.splitlines())

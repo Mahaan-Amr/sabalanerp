@@ -237,7 +237,7 @@ test('changed files and duplicate effects prevent draining a candidate',async t=
   }
 });
 
-for (const outcome of ['confirmed','stale','active']) test(
+for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
   'private controller reconciles lost publication and requires terminal evidence: '+outcome,async t=>{
   const f = await privateFixture(t);
   const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
@@ -246,8 +246,8 @@ for (const outcome of ['confirmed','stale','active']) test(
   const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
   const grants = {};
   const launches = [], drains = [], writes = [];
-  for (const key of ['blue','jobs','green']) {
-    const green = key==='green', jobs = key==='jobs';
+  for (const key of ['blue','jobs','green','greenJobs','returnJobs']) {
+    const green = key.startsWith('green'), jobs = key.toLowerCase().endsWith('jobs');
     const scope = {format:'sabalan-online-runtime-scope/v2',runtimeId:sha(key),
       sourceCommit:green?f.candidateCommit:f.servingCommit,releaseId:green?'green':'blue',
       image:'sha256:'+sha(green?'green':'blue'),manifestSha256:sha(green?'green':'blue'),
@@ -264,13 +264,17 @@ for (const outcome of ['confirmed','stale','active']) test(
     async readEpoch() {return structuredClone(epoch);},
     async compareAndSwap(from,to) {
       assert.deepEqual(from,epoch);
+      assert.ok(!drains.includes(from.runtimeId) && !drains.includes(to.runtimeId));
       if (outcome!=='stale') epoch=structuredClone(to);
       if (epoch.version===2) throw Object.assign(Error('lost response'),{code:'PRIVATE_ACK_LOST'});
     },
     spawn(grant,argv) {
       const {scope,sha256} = grant;
       const {runtimeId,image,purpose} = scope;
-      assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1','first']);
+      const previous=runtimeId===sha('greenJobs')?'jobs':runtimeId===sha('returnJobs')?'greenJobs':null;
+      if (previous) assert.ok(drains.includes(sha(previous)));
+      assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1',
+        previous?sha('closed-'+sha(previous)):'first']);
       const port=5000+launches.push(runtimeId);
       const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),
         exitCode:null,signalCode:null});
@@ -289,9 +293,14 @@ for (const outcome of ['confirmed','stale','active']) test(
       });
       return child;
     },
+    async verifyActive(grant,child) {
+      assert.equal(child.exitCode,null);
+      assert.ok(launches.includes(grant.scope.runtimeId));
+    },
     async verifyQuiescence(grant) {
       assert.ok(drains.includes(grant.scope.runtimeId));
-      return outcome!=='active';
+      if (outcome==='active') return false;
+      return Buffer.from('closed-'+grant.scope.runtimeId);
     },
     async probe(slot) {return slot.address.port>5000;},
     async acknowledge(slot) {
@@ -301,7 +310,9 @@ for (const outcome of ['confirmed','stale','active']) test(
     },
     async observeWrite(slot,id) {
       assert.equal(slot.runtimeId,epoch.runtimeId);
-      return {...await f.controller.observeWrite(id),commit:slot.commit};
+      const observed={...await f.controller.observeWrite(id),commit:slot.commit};
+      if (outcome==='lateDuplicate' && drains.includes(sha('returnJobs'))) observed.effects=2;
+      return observed;
     },
   };
   const input={...f.input,host,grants};
@@ -318,14 +329,19 @@ for (const outcome of ['confirmed','stale','active']) test(
   }
   if (outcome==='active') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_DRAIN_UNPROVEN/);
-    assert.equal(epoch.version,2);
+    assert.equal(epoch.version,1);
+    return;
+  }
+  if (outcome==='lateDuplicate') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_READBACK_CHANGED/);
+    assert.ok(!drains.includes(sha('blue')));
     return;
   }
   const result=await runPrivateExpansion(input);
-  const ids=['blue','jobs','green'].map(key=>sha(key));
+  const ids=['blue','jobs','green','greenJobs','returnJobs'].map(key=>sha(key));
   assert.deepEqual(launches,ids);
   assert.deepEqual(writes,[sha('green')]);
-  assert.deepEqual(drains,[sha('green'),sha('blue'),sha('jobs')]);
+  assert.deepEqual(drains,['jobs','greenJobs','green','returnJobs','blue'].map(key=>sha(key)));
   assert.deepEqual(epoch,{version:3,runtimeId:sha('blue')});
   assert.equal(result.productionAdmission,false);
   assert.equal(result.rollback.code,f.servingCommit);

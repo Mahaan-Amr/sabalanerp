@@ -3,9 +3,11 @@ import {createInterface} from 'node:readline';
 import {checkpointCanonicalBytes,checkpointSha} from './online-checkpoint-finalization.mjs';
 import {assertPrivateCheckpoint,openPrivateExpansion} from './erp-private-expansion.mjs';
 
-function validateGrants({blue,jobs,green},owner,servingCommit,candidateCommit) {
+function validateGrants({blue,jobs,green,greenJobs,returnJobs},owner,servingCommit,candidateCommit) {
   const ids=new Set();
-  for (const grant of [blue,jobs,green]) {
+  for (const grant of [blue,jobs,green,greenJobs,returnJobs]) {
+    const isJobs=grant!==blue && grant!==green;
+    const slot=grant===green || grant===greenJobs?green:blue;
     const {scope,generation,sha256}=grant;
     assert.deepEqual(scope.database,{name:owner.databaseName,systemIdentifier:owner.systemIdentifier},
       'ERP_PRIVATE_DATABASE_CHANGED');
@@ -16,20 +18,21 @@ function validateGrants({blue,jobs,green},owner,servingCommit,candidateCommit) {
     ids.add(scope.runtimeId);
     assert.match(scope.image,/^sha256:[a-f0-9]{64}$/);
     assert.match(scope.manifestSha256,/^[a-f0-9]{64}$/);
-    assert.equal(scope.sourceCommit,grant===green?candidateCommit:servingCommit);
-    assert.equal(scope.purpose,grant===jobs?'jobs':'http');
-    assert.equal(scope.role,grant===jobs?'control':'serving');
-    assert.ok(grant===jobs?scope.worker?.inode:scope.worker===null);
+    assert.equal(scope.sourceCommit,slot===green?candidateCommit:servingCommit);
+    assert.equal(scope.purpose,isJobs?'jobs':'http');
+    assert.equal(scope.role,isJobs?'control':'serving');
+    assert.ok(isJobs?scope.worker?.inode:scope.worker===null);
+    if (isJobs) assert.deepEqual(scope.worker,jobs.scope.worker);
+    for (const key of ['releaseId','image','manifestSha256']) assert.equal(scope[key],slot.scope[key]);
     for (const name of ['admission','gate','interlock','coordinationDirectory']) {
       assert.ok(scope[name]);
       assert.deepEqual(scope[name],blue.scope[name]);
     }
   }
-  assert.equal(ids.size,3);
+  assert.equal(ids.size,5);
   assert.equal(green.scope.releaseId,owner.releaseId);
   assert.notEqual(blue.scope.releaseId,green.scope.releaseId);
   assert.notEqual(blue.scope.image,green.scope.image);
-  for (const key of ['releaseId','image','manifestSha256']) assert.equal(jobs.scope[key],blue.scope[key]);
 }
 
 async function bounded(work) {
@@ -43,11 +46,11 @@ async function bounded(work) {
 
 // The original host retains custody of every handle on error. Never synthesize
 // a terminal event, kill a stalled guardian or replace a missing worker.
-async function launch(host,grant) {
+async function launch(host,grant,predecessor='first') {
   const {runtimeId,image,purpose,sourceCommit}=grant.scope;
   const argv=['/usr/bin/python3','-I','-B','/app/scripts/online-runtime-owner.py',
-    '/usr/local/bin/node','/app/dist/privateRuntimeEntry.js',purpose,String(grant.generation),'first'];
-  const child=host.spawn(structuredClone(grant),argv);
+    '/usr/local/bin/node','/app/dist/privateRuntimeEntry.js',purpose,String(grant.generation),predecessor];
+  const child=await host.spawn(structuredClone(grant),argv);
   let failure;
   const failed=new Promise((_,reject)=>{
     const fail=error=>{failure=error;reject(error);};
@@ -77,6 +80,8 @@ async function launch(host,grant) {
       !child.stdout.destroyed,'ERP_PRIVATE_RUNTIME_LOST');
   };
   live();
+  await host.verifyActive(structuredClone(grant),child);
+  live();
   return {
     slot:{runtimeId,commit:sourceCommit,address},live,
     async drain() {
@@ -85,7 +90,9 @@ async function launch(host,grant) {
       assert.deepEqual((await next()).value,{...expected,event:'DRAINED'});
       assert.ok((await next()).done);
       assert.deepEqual(await bounded(Promise.race([failed,closed])),{code:0,signal:null});
-      assert.equal(await host.verifyQuiescence(structuredClone(grant),child),true,'ERP_PRIVATE_DRAIN_UNPROVEN');
+      const terminal=await host.verifyQuiescence(structuredClone(grant),child);
+      assert.ok(Buffer.isBuffer(terminal) && terminal.length>0,'ERP_PRIVATE_DRAIN_UNPROVEN');
+      return checkpointSha(terminal);
     },
   };
 }
@@ -94,7 +101,7 @@ async function launch(host,grant) {
 // readback, isolated image process transport and authenticated API scenario.
 export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   const grants=structuredClone(inputGrants);
-  const {blue,jobs,green}=grants;
+  const {blue,jobs,green,greenJobs,returnJobs}=grants;
   const {servingCommit,candidateCommit,reviewSha256}=input;
   const owner=structuredClone(input.owner);
   validateGrants(grants,owner,servingCommit,candidateCommit);
@@ -114,16 +121,17 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     phase=to;
     await revalidate();
   }
-  async function start(grant) {
+  async function start(grant,predecessor) {
     await revalidate();
-    const process=await launch(host,grant);
+    const process=await launch(host,grant,predecessor);
     active.add(process);
     return process;
   }
   async function drain(process) {
     await revalidate();
-    await process.drain();
+    const terminal=await process.drain();
     active.delete(process);
+    return terminal;
   }
   const initial={version:1,runtimeId:blue.scope.runtimeId};
   const candidate={version:2,runtimeId:green.scope.runtimeId};
@@ -133,6 +141,8 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     assert.deepEqual(await host.readEpoch(),expected,'ERP_PRIVATE_EPOCH_UNPROVEN');
   }
   async function publish(from,to) {
+    const target=to===candidate?greenHttp:blueHttp;
+    assert.equal(await host.probe(structuredClone(target.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
     await checkEpoch(from);
     try { await host.compareAndSwap({...from},{...to}); }
     catch (error) {
@@ -141,6 +151,15 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     await checkEpoch(to);
   }
   let current=initial;
+  const handoffs=[];
+  async function transfer(next) {
+    await checkEpoch(current);
+    const predecessor=await drain(worker);
+    await checkEpoch(current);
+    worker=await start(next,predecessor);
+    await checkEpoch(current);
+    handoffs.push({runtimeId:next.scope.runtimeId,predecessor});
+  }
   const controller={
     revalidate(pin) {
       assert.equal(pin.phase,phase);
@@ -154,18 +173,19 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     async drain(commit) {
       assert.equal(commit,candidateCommit);
       await checkEpoch(candidate);
-      await drain(greenHttp);
+      await transfer(returnJobs);
     },
     async publishPrivateCode(from,to) {
       assert.deepEqual([from,to],[candidateCommit,servingCommit]);
       await publish(candidate,returned);
       current=returned;
+      await drain(greenHttp);
     },
   };
   const runner=openPrivateExpansion({...input,owner,controller});
   await checkEpoch(initial);
   const blueHttp=await start(blue);
-  const worker=await start(jobs);
+  let worker=await start(jobs);
   assert.equal(await host.probe(structuredClone(blueHttp.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
   const expansion=await runner.expand();
   await transition('ONLINE_ACCEPTING');
@@ -175,6 +195,7 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   }
   await transition('ONLINE_READY');
   await transition('ONLINE_PUBLISHING');
+  await transfer(greenJobs);
   await publish(initial,candidate);
   current=candidate;
   await transition('ONLINE_SERVING');
@@ -184,7 +205,12 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   await transition('ONLINE_ROLLBACK_PUBLISHING');
   const rollback=await runner.rollback(receipt);
   await checkEpoch(returned);
-  await drain(blueHttp);
   await drain(worker);
-  return {expansion,rollback,productionAdmission:false};
+  // A final scheduler tick may have settled while the returned owner drained.
+  const {id,dataSha256,fileSha256,jobId}=receipt;
+  assert.deepEqual(await controller.observeWrite(id),
+    {id,commit:servingCommit,dataSha256,fileSha256,jobId,effects:1},'ERP_PRIVATE_READBACK_CHANGED');
+  await drain(blueHttp);
+  await checkEpoch(returned);
+  return {expansion,rollback,handoffs,productionAdmission:false};
 }

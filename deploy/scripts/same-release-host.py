@@ -42,6 +42,28 @@ def verify_database(release, observed, interrupted):
     require(all(observed[k] == release[k] for k in ('commit', 'release', 'system', 'oid', 'operation'))
             and observed['idle'] is True and observed['deliveriesClear'] is True
             and (not interrupted or observed['quiet'] is True))
+    if observed['heldBuyerSms'] is not None:
+        validate_held_sms(observed['heldBuyerSms'])
+
+
+def validate_held_sms(held):
+    require(isinstance(held, dict) and set(held) == {'count', 'sha256'}
+            and type(held['count']) is int and held['count'] > 0
+            and isinstance(held['sha256'], str) and re.fullmatch('[a-f0-9]{64}', held['sha256']))
+
+
+def buyer_sms_review(release, image, held):
+    return dict(release, backendImage=image, heldBuyerSms=held)
+
+
+def verify_buyer_sms_review(review, raw):
+    if review is None:
+        require(raw is None)
+        return None
+    require(raw == owner.encode(dict(review, format='sabalan-buyer-sms-hold/v1',
+                                     unknownExcludedFromWorkerAndDirectSend=True,
+                                     preserveForReconciliation=True)))
+    return hashlib.sha256(raw).hexdigest()
 
 
 def identities(fleet, interrupted):
@@ -125,10 +147,29 @@ SQL = """SELECT json_build_object(
          AND original->'details'=g->'details')),
  'quiet', NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid<>pg_backend_pid()
    AND (backend_type='client backend' OR application_name LIKE 'sabalan-rt-%')),
+ 'heldBuyerSms', (SELECT CASE
+     WHEN count(*)=0 THEN NULL
+     WHEN bool_and((i."physicalExitId" IS NOT NULL AND i."manualOutageExitId" IS NULL
+       AND i."sessionId" IS NOT NULL AND i."attemptCount">0
+       AND i."sentAt" IS NULL AND i."providerMessageId" IS NULL
+       AND i."unknownAt"<current_deployment."startedAt"
+       AND a."createdAt"<current_deployment."startedAt"
+       AND NOT EXISTS (SELECT FROM public.sales_invoice_buyer_confirmations c
+                       WHERE c."initialSmsIntentId"=i.id)) IS TRUE)
+     THEN jsonb_build_object('count',count(*),'sha256',
+       encode(sha256(convert_to(jsonb_agg(jsonb_build_array(to_jsonb(i),to_jsonb(a))
+         ORDER BY i.id COLLATE "C")::text,'UTF8')),'hex'))
+     ELSE 'false'::jsonb END
+   FROM public.dispatch_buyer_sms_intents i
+   LEFT JOIN public.dispatch_confirmation_alerts a ON a.id=(
+     SELECT alert.id FROM public.dispatch_confirmation_alerts alert
+     WHERE alert."sessionId"=i."sessionId" AND alert."alertType"='BUYER_EXIT_SMS_UNKNOWN'
+       AND alert.payload->>'smsIntentId'=i.id)
+   WHERE i.status='UNKNOWN'),
  'deliveriesClear',
    NOT EXISTS (SELECT FROM public.notification_outbox WHERE status IN ('PROCESSING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.dispatch_delivery_code_deliveries WHERE status IN ('SENDING','UNKNOWN'))
-   AND NOT EXISTS (SELECT FROM public.dispatch_buyer_sms_intents WHERE status IN ('SENDING','UNKNOWN'))
+   AND NOT EXISTS (SELECT FROM public.dispatch_buyer_sms_intents WHERE status='SENDING')
    AND NOT EXISTS (SELECT FROM public.contract_cancellation_notices WHERE status IN ('SENDING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.accounting_tax_outbox_messages WHERE status IN ('PROCESSING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts
@@ -153,7 +194,7 @@ def require_host_idle(state, reports):
             and not {'active-deployment-session.json', 'active-deployment.jsonl'}.intersection(reports))
 
 
-def observe(interrupted, *, listening=True):
+def collect(interrupted, *, listening):
     root = Path('/opt/sabalanerp')
     state = root / '.deploy-state'
     trusted(root / 'reports/deploy', True)
@@ -199,6 +240,9 @@ def observe(interrupted, *, listening=True):
         'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
     release['operation'] = database['operation']
     verify_database(release, database, interrupted)
+    require(re.fullmatch(r'deploy-[a-zA-Z0-9._-]{1,120}', release['operation']))
+    held = database['heldBuyerSms']
+    review = buyer_sms_review(release, identity['backend']['image'], held) if held else None
     if 'inquiry-stopped' in names:
         release['retirement'] = retirement_pin(directory, database)
     pid = backend['State']['Pid']
@@ -215,7 +259,26 @@ def observe(interrupted, *, listening=True):
     verify_fd9(directory, pid, claim)
     if not interrupted:
         verify_guardian(pid, claim)
-    return dict(release=release, fleet=identity, activeSha256=hashlib.sha256(raw).hexdigest()), directory, pid
+    return dict(release=release, fleet=identity, activeSha256=hashlib.sha256(raw).hexdigest()), directory, pid, review
+
+
+def report_holds(review, repeated):
+    require(review is not None and review == repeated)
+    print(owner.encode(review).decode(), end='')
+
+
+def observe(interrupted, *, listening=True):
+    pin, directory, pid, review = collect(interrupted, listening=listening)
+    operation = pin['release']['operation']
+    receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + operation + '.json')
+    _, raw = owner.read_state(receipt)
+    digest = verify_buyer_sms_review(review, raw)
+    if review is not None:
+        pin['release']['buyerSmsReviewSha256'] = digest
+        pin['release']['heldBuyerSms'] = review['heldBuyerSms']
+        print('RUNTIME_BUYER_SMS_HELD_FOR_RECONCILIATION', review['heldBuyerSms']['count'],
+              file=sys.stderr, flush=True)
+    return pin, directory, pid
 
 
 def sync(directory):
@@ -392,7 +455,7 @@ def install(peer):
 def main():
     import fcntl
     require(os.getuid() == 0 and (
-        (len(sys.argv) == 2 and sys.argv[1] in ('install', 'activate', 'check', 'recover', 'resume'))
+        (len(sys.argv) == 2 and sys.argv[1] in ('install', 'review-holds', 'activate', 'check', 'recover', 'resume'))
         or (len(sys.argv) == 3 and sys.argv[1] == 'arm')))
     os.umask(0o077)
     os.environ.clear()
@@ -411,10 +474,16 @@ def main():
     require(Path(__file__) == SCRIPTS / 'same-release-host.py')
     trusted(endpoint.parent, True)
     installed()
-    if sys.argv[1] == 'activate':
+    if sys.argv[1] in ('activate', 'review-holds'):
         units(False)
         verify_peer_names(set(os.listdir(endpoint.parent)), False)
         require(not any(re.fullmatch(r'runtime-[a-f0-9]{64}\.json', name) for name in os.listdir(state)))
+        if sys.argv[1] == 'review-holds':
+            first = collect(False, listening=False)
+            readiness(first[0], None, os.listdir(first[1]))
+            second = collect(False, listening=False)
+            require(first[:3] == second[:3])
+            return report_holds(first[3], second[3])
         pin, directory, _ = observe(False, listening=False)
         readiness(pin, None, os.listdir(directory))
         systemctl('enable', '--now', SOCKET)

@@ -30,9 +30,11 @@ def require(ok, message):
 
 def check_identity(pin, observed):
     names = ("database", "operator")
-    require(set(pin) - {"peerRole"} == {*names, "systemIdentifier", "databaseOid", "imageSha256"}
+    require(set(pin) - {"peerRole"} == {*names, "auth", "systemIdentifier", "databaseOid", "imageSha256"}
             and all(type(v) is str for v in pin.values())
             and all(re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,62}", pin[k]) for k in names)
+            and pin["auth"] in ("peer", "scram")
+            and (pin["auth"] != "scram" or pin.get("peerRole", pin["operator"]) == pin["operator"])
             and pin.get("peerRole", pin["operator"]) in (pin["operator"], "sabalan_host_admin")
             and re.fullmatch("[1-9][0-9]{0,19}", pin["systemIdentifier"])
             and re.fullmatch("[1-9][0-9]{0,9}", pin["databaseOid"])
@@ -46,6 +48,9 @@ def query_command(pin, sql=None):
         require(len(sql) <= 65536 and hashlib.sha256(sql.encode()).hexdigest() ==
                 "bb31bbeb4335f92548166c4376e36c029bcb07c4ef16fe21217491e764e0303d",
                 "unapproved observation")
+    database = pin["database"]
+    if pin["auth"] == "scram":
+        database = f"dbname={database} require_auth=scram-sha-256 passfile={BASE}/pgpass"
     statement = f"""BEGIN READ ONLY;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL statement_timeout='10s';
@@ -64,7 +69,7 @@ FROM pg_database d WHERE d.datname=current_database()
     AND current_setting('ident_file')='/mnt/pg_ident.conf'
     AND NOT pg_is_in_recovery() AND inet_server_addr() IS NULL"""
     return [PSQL, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-h", SOCKET, "-p", "5432",
-            "-U", pin.get("peerRole", pin["operator"]), "-d", pin["database"], "-c", statement]
+            "-U", pin.get("peerRole", pin["operator"]), "-d", database, "-c", statement]
 
 
 EXPECTED = dict(ActiveState="active", SubState="running", RootImage=IMAGE.as_posix(), DropInPaths="",
@@ -82,12 +87,14 @@ def unit_pid(properties):
 def config_files(pin, uid, gid):
     check_identity(pin, pin)
     peer = pin.get("peerRole", pin["operator"])
+    shared = pin["auth"] == "scram"
     return {
         "passwd": ("root:!:0:0:root:/root:/bin/false\n"
                    f"postgres:!:{uid}:{gid}:postgres:/var/lib/postgresql:/bin/false\n"),
         "group": f"root:!:0:\npostgres:!:{gid}:\n",
-        "pg_ident.conf": f"hostroot root {peer}\n",
-        "pg_hba.conf": f'local all "{peer}" peer map=hostroot\nlocal all all scram-sha-256\n',
+        "pg_ident.conf": "" if shared else f"hostroot root {peer}\n",
+        "pg_hba.conf": "local all all scram-sha-256\n" if shared else
+                       f'local all "{peer}" peer map=hostroot\nlocal all all scram-sha-256\n',
     }
 
 
@@ -109,6 +116,8 @@ def preflight(configure=False):
     pin = json.loads((BASE / "pin.json").read_text())
     check_identity(pin, pin)
     pin.setdefault("peerRole", pin["operator"])
+    if pin["auth"] == "scram":
+        owned(BASE / "pgpass", stat.S_ISREG, 0o600)
     with IMAGE.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == IMAGE_SHA, "wrong image")
 
@@ -206,6 +215,7 @@ def observe(sql=None):
     result = bounded_query(query_command(pin, sql))
     require(process(uid, gid) == first, "postmaster changed")
     result["imageSha256"] = IMAGE_SHA
+    result["auth"] = pin["auth"]
     check_identity(pin, result)
     if sql is not None:
         require(type(result["observation"]) is dict, "missing observation")

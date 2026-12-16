@@ -1,11 +1,10 @@
 import ast
-import json
 from pathlib import Path
 import unittest
 
 import native_postgres as pg
 
-PIN = dict(systemIdentifier="7382259864312345678", database="sabalan",
+PIN = dict(auth="peer", systemIdentifier="7382259864312345678", database="sabalan",
            databaseOid="16384", operator="admin",
            imageSha256="98c40bbcb9cceb65ebd9f6cb00e117f05e4ada0858ba3e78a8e98fdccb25ba4d")
 
@@ -49,3 +48,14 @@ class NativePostgres(unittest.TestCase):
         self.assertEqual(files["pg_hba.conf"].splitlines(), [
             'local all "sabalan_host_admin" peer map=hostroot', 'local all all scram-sha-256'])
         self.assertIn("postgres:!:900:901:", files["passwd"])
+
+    def test_shared_socket_has_no_peer_exception(self):
+        pin = {**PIN, "auth": "scram"}
+        files = pg.config_files(pin, 900, 901)
+        self.assertEqual(files["pg_hba.conf"], "local all all scram-sha-256\n")
+        self.assertEqual(files["pg_ident.conf"], "")
+        self.assertIn("require_auth=scram-sha-256", pg.query_command(pin)[-3])
+        with self.assertRaises(ValueError):
+            pg.config_files({k: v for k, v in pin.items() if k != "auth"}, 900, 901)
+        with self.assertRaises(ValueError):
+            pg.config_files({**pin, "auth": "trust"}, 900, 901)

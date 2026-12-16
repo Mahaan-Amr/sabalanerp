@@ -1,0 +1,34 @@
+# Qualification only. Apply after docker-compose.prod.yml. The host owns PGDATA.
+services:
+  postgres: !reset null
+  backend:
+    depends_on: !reset {}
+    group_add:
+      - "${SABALAN_POSTGRES_SOCKET_GID:?Verified client group required}"
+    volumes:
+      - type: bind
+        source: /run/sabalan-postgres
+        target: /run/sabalan-postgres
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      SABALAN_DATABASE_TRANSPORT: native-postgres-v1
+      DATABASE_URL: postgresql://sabalan_application_runtime:${BACKEND_DATABASE_PASSWORD:?Runtime credential required}@localhost:5432/sabalanerp?host=/run/sabalan-postgres&schema=public&connection_limit=${BACKEND_DB_CONNECTION_LIMIT:-10}&pool_timeout=${BACKEND_DB_POOL_TIMEOUT_SECONDS:-10}&application_name=sabalanerp-backend
+  deployment:
+    depends_on: !reset {}
+    group_add:
+      - "${SABALAN_POSTGRES_SOCKET_GID:?Verified client group required}"
+    volumes:
+      - type: bind
+        source: /run/sabalan-postgres
+        target: /run/sabalan-postgres
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      SABALAN_DATABASE_TRANSPORT: native-postgres-v1
+      DEPLOYMENT_CHECKPOINT_RUNTIME_USER: sabalan_application_runtime
+      DATABASE_URL: postgresql://${POSTGRES_USER:?Operator required}:${POSTGRES_PASSWORD:?Operator credential required}@localhost:5432/sabalanerp?host=/run/sabalan-postgres&schema=public&connection_limit=${BACKEND_DB_CONNECTION_LIMIT:-10}&pool_timeout=${BACKEND_DB_POOL_TIMEOUT_SECONDS:-10}&application_name=sabalanerp-backend
+volumes:
+  postgres_data: !reset null

@@ -1,9 +1,20 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
+  echo 'NATIVE_POSTGRES_RELEASE_NOT_ADMITTED' >&2
+  exit 1
+fi
+
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="${DEPLOYMENT_REPO_ROOT:-$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 OPERATIONS_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)"
+# Qualification is read-only. Legacy mutation and rollback still require a
+# container identity, TCP session attribution and a matching release set.
+if [ "${1:-}" = --verify-native-postgres ]; then
+  [ "$#" -eq 2 ] || exit 1
+  exec python3 -IB "${SCRIPT_DIR}/native_postgres_transport.py" "$2"
+fi
 SYSTEM_RECOVERY_BACKUP_HOST="${SCRIPT_DIR}/system-recovery-backup-host.mjs"
 SYSTEM_RECOVERY_BACKUP=0
 SYSTEM_RECOVERY_OWNER_HANDOFF=0
@@ -158,6 +169,10 @@ if [ "${1:-}" = "--offline-clamav-incident" ]; then
   OFFLINE_CLAMAV_INCIDENT=1
   OFFLINE_CLAMAV_MANIFEST="$2"
   OFFLINE_CLAMAV_MANIFEST_SHA256="$3"
+fi
+if [ -f "${ENV_FILE}" ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?SABALAN_DATABASE_TRANSPORT[[:space:]]*[:=]' "${ENV_FILE}"; then
+  echo 'NATIVE_POSTGRES_RELEASE_NOT_ADMITTED' >&2
+  exit 1
 fi
 DEPLOYMENT_MODE="${DEPLOYMENT_MODE:-release}"
 if [ "${FIRST_ROLE_FORWARD}" -eq 1 ] || [ "${FIRST_ROLE_FORWARD_RESUME}" -eq 1 ]; then DEPLOYMENT_MODE=configuration; fi

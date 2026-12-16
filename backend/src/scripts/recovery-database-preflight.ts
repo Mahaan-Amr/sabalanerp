@@ -1,3 +1,4 @@
+import { runtimePostgresHost } from '../services/nativePostgresCli';
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
@@ -20,7 +21,7 @@ if (!fs.existsSync(journalPath)) process.exit(0);
 const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')) as Journal;
 const parsed = new URL(process.env.DATABASE_URL || '');
 const baseArgs = [
-  '--host', parsed.hostname,
+  '--host', runtimePostgresHost(parsed, process.env.SABALAN_DATABASE_TRANSPORT),
   '--port', parsed.port || '5432',
   '--username', decodeURIComponent(parsed.username),
   '--dbname', 'postgres',

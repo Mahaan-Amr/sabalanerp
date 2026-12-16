@@ -15,3 +15,23 @@ export const nativePostgresCliConnection = (databaseUrl: string, databaseName?: 
   url.searchParams.delete('password');
   return { url: url.toString(), environment: { PGPASSWORD: password } };
 };
+
+/** Only the verified runtime URL may select the host socket. Private restore
+ * sandboxes supply their own isolated URLs to nativePostgresCliConnection. */
+export function runtimePostgresHost(url: URL, transport: string | undefined): string {
+  const hosts = url.searchParams.getAll('host');
+  if (transport === undefined && !hosts.length) return url.hostname.replace(/^\[|\]$/g, '');
+  if (transport !== 'native-postgres-v1' || hosts.length !== 1 || hosts[0] !== '/run/sabalan-postgres'
+    || url.hostname !== 'localhost' || url.port !== '5432' || !url.password || url.hash
+    || url.searchParams.getAll('schema').length !== 1 || url.searchParams.get('schema') !== 'public'
+    || [...url.searchParams.keys()].some(key => !['host', 'schema', 'connection_limit', 'pool_timeout', 'application_name'].includes(key))) {
+    throw new Error('RUNTIME_DATABASE_TRANSPORT_INVALID');
+  }
+  for (const [key, maximum] of [['connection_limit', 128], ['pool_timeout', 120]] as const) {
+    const values = url.searchParams.getAll(key);
+    if (values.length !== 1 || !/^[1-9][0-9]*$/.test(values[0]) || Number(values[0]) > maximum) {
+      throw new Error('RUNTIME_DATABASE_POOL_BOUNDS_REQUIRED');
+    }
+  }
+  return hosts[0];
+}

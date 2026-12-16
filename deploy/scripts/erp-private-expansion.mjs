@@ -69,10 +69,13 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
 
   async function inspect(tx) {
     const rows = await tx.$queryRaw`SELECT migration_name, checksum, finished_at IS NOT NULL AS finished,
-      rolled_back_at IS NOT NULL AS rolled_back FROM public._prisma_migrations`;
+      rolled_back_at IS NOT NULL AS rolled_back, applied_steps_count, logs FROM public._prisma_migrations`;
     const seen = new Set();
     for (const row of rows) {
       if (row.rolled_back && row.migration_name!==migration) continue;
+      if (row.migration_name===migration) {
+        assert.ok(row.applied_steps_count===1 && row.logs===null,'ERP_MIGRATION_HISTORY_CHANGED');
+      }
       assert.ok(row.finished && !row.rolled_back && !seen.has(row.migration_name)
         && checksums.get(row.migration_name)===row.checksum,'ERP_MIGRATION_HISTORY_CHANGED');
       seen.add(row.migration_name);
@@ -156,7 +159,8 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
     await verifyApi(servingCommit);
     const after = await verifyStoredWrite();
     assert.equal(after,before,'ERP_ACKNOWLEDGED_ROW_CHANGED');
-    return {...proposal.rollback,rowSha256:after,productionAdmission:false};
+    const receiptSha256=sha(checkpointCanonicalBytes({id,value,dataSha256,fileSha256,jobId}));
+    return {...proposal.rollback,rowSha256:after,receiptSha256,productionAdmission:false};
   }
   return {expand,rollback};
 }

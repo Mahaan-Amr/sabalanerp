@@ -24,6 +24,16 @@ export function qualifiedReference(reference) {
   return /^(?:docker\.io\/library\/)?sabalanerp-(?:backend|frontend):qualified-erp_[a-f0-9]{32}$/.test(reference);
 }
 
+export function ownedReferences(native, role, browser, index) {
+  const tags = native.RepoTags;
+  const digests = native.RepoDigests ?? [];
+  if (!Array.isArray(tags) || tags.length !== 1 || !releaseReferences(role, browser).includes(tags[0])
+    || !Array.isArray(digests)) return false;
+  // Only the canonical digest of this exact local OCI index can accompany its tag.
+  return digests.length === 0 || (digests.length === 1 && native.Id === index
+    && digests[0] === tags[0].split(':')[0] + '@' + index);
+}
+
 export function scannerResidues(project, containers, images, protectedImages) {
   const held = new Set(protectedImages);
   const relatedContainers = containers.filter(row => label(row, 'com.docker.compose.project') === project
@@ -302,7 +312,7 @@ export async function inspectQualifiedRetention({ repository, project, journalRo
           assert.ok(!nativeProject || nativeProject === project);
           assert.ok(!nativeRole || nativeRole === role);
         } catch { reason = 'native-image-identity-unproven'; }
-        if (!reason && ((native.RepoDigests?.length ?? 0) || native.RepoTags?.length !== 1 || !tags.includes(native.RepoTags[0]))) {
+        if (!reason && !ownedReferences(native, role, release.manifest.browserId, selection.archiveGraph.index)) {
           reason = 'foreign-or-unproven-image-reference';
         }
       }

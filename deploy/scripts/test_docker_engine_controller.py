@@ -40,6 +40,18 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((self.root / "engine-op.jsonl").read_text().count("REVERSE_INTENT"), 1)
 
 
+    def test_reopen_requires_same_live_owner_at_atomic_transfer(self):
+        class Lost(Site):
+            def reopen(self, **contract):
+                self.owner = ("host-lock", "replacement", "lease")
+                return super().reopen(**contract)
+
+        site = Lost()
+        with self.assertRaises(Blocked), Journal(self.root, "op") as journal:
+            replace_engine(journal, site)
+        self.assertIsNotNone(site.fence)
+        self.assertIn("CONTROLLED_RECOVERY", (self.root / "engine.active").read_text())
+
     def test_session_loss_during_install_leaves_target_fenced(self):
         class Lost(Site):
             def install(self, version):
@@ -117,9 +129,18 @@ class Site:
     def evidence(self, operation, gate):
         if gate == "independent-fence":
             self.fence = ("a", "b")
-        if gate == "reopen":
-            self.fence = None
+        assert gate != "reopen"
         return "a" * 64
+
+    def reopen(self, *, operation, outcome, version, owner, fence, deadline, transfer):
+        def commit():
+            assert operation == "op" and self.engine == version
+            assert outcome == ("UPGRADED" if version == "29.10.2" else "ROLLED_BACK")
+            assert self.owner == owner and self.fence == fence
+            assert (deadline is None) == (outcome == "ROLLED_BACK")
+            self.fence = self.owner = None
+            return "b" * 64
+        transfer(commit)
 
     def verify_fence(self):
         return self.fence

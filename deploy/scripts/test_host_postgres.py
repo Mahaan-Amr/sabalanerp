@@ -13,6 +13,67 @@ SOURCE = dict(version="150016", system="7382259864312345678", encoding="UTF8",
               ownership="2"*64, extensions=[["plpgsql", "1.0", "pg_catalog"], ["btree_gist", "1.7", "public"], ["pgcrypto", "1.3", "public"]])
 
 
+DRILL = dict(SOURCE, database="qa_host_drill", system="7719825179660621017",
+             databases=["postgres", "qa_host_drill", "template0", "template1"])
+
+
+class PhysicalHandoff(unittest.TestCase):
+    def test_only_the_synthetic_cluster_can_request_private_replication(self):
+        from host_postgres import unit_command
+        def launch(source):
+            return unit_command(source, "/secure/runtime.raw", "/secure/private/data",
+                                975, 978, handoff=True)
+        for other in (SOURCE, dict(DRILL, system="7719825179660621018"),
+                      dict(SOURCE, system=DRILL["system"])):
+            with self.assertRaises(ValueError):
+                launch(other)
+        command = launch(DRILL)
+        self.assertIn("--property=BindPaths=/secure/private/restored:/mnt",
+                      command)
+        self.assertIn("--property=RestrictAddressFamilies=AF_UNIX", command)
+        self.assertIn("--property=PrivateNetwork=yes", command)
+
+
+    def test_unit_checks_source_before_copy_and_both_locks_after_readback(self):
+        from host_postgres import unit_command
+        script = unit_command(DRILL, "/secure/runtime.raw", "/secure/private/data",
+                              975, 978, handoff=True)[-1]
+        phases = ["hold /tmp/check 55431", "readback /tmp/check 55431",
+                  "pg_basebackup ", "pg_verifybackup ", "start_copy",
+                  "hold /tmp/second 55432", "readback /tmp/second 55432",
+                  "confirm /tmp/second 55432", "confirm /tmp/check 55431"]
+        cursor = 0
+        for phase in phases:
+            cursor = script.index(phase, cursor) + len(phase)
+        for gate in ["pg_try_advisory_lock(741936425::bigint)", "-d postgres",
+                     "backend_start", "l.database", "l.granted", "16384", "public.rehearsal",
+                     "--wal-method=stream", "--manifest-checksums=SHA256"]:
+            self.assertIn(gate, script)
+
+
+    def test_cleanup_needs_both_inventories_and_both_stopped_clusters(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from host_postgres import verify_handoff
+        record = json.dumps(DRILL).encode() + b"\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("data", "restored"):
+                (root / name).mkdir()
+            verify_handoff(DRILL, record * 2, root)
+            changed = json.dumps(dict(DRILL, roles="0"*64)).encode() + b"\n"
+            for bad in (record, changed + record, record + changed, record * 3):
+                with self.assertRaises(ValueError):
+                    verify_handoff(DRILL, bad, root)
+            for name in ("data", "restored"):
+                pid = root / name / "postmaster.pid"
+                pid.touch()
+                with self.assertRaises(ValueError):
+                    verify_handoff(DRILL, record * 2, root)
+                pid.unlink()
+
+
 class Rehearsal(unittest.TestCase):
     @unittest.skipUnless(getattr(os, "getuid", lambda: -1)() == 0, "root filesystem")
     def test_cleanup_requires_success_and_independent_shutdown(self):

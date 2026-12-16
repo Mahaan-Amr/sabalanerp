@@ -75,7 +75,82 @@ def guest_identity(root, uid, gid):
         path.chmod(0o644)
 
 
-def unit_command(source, image, data, uid, gid):
+def handoff_script():
+    return r"""
+# A single psql connection sleeps with its session lock until fast shutdown.
+# Its PID and birth time must still match from a different observer session.
+observe() {
+    psql -X -w -qAt -h "$1" -p "$2" -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+SELECT a.pid, extract(epoch FROM a.backend_start)
+FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a USING(pid)
+WHERE a.datname='postgres' AND l.database=a.datid AND a.usename=current_user
+  AND a.application_name='qa-private-holder' AND l.locktype='advisory'
+  AND l.granted AND l.mode='ExclusiveLock' AND l.classid=0
+  AND l.objid=741936425 AND l.objsubid=1;
+SQL
+}
+confirm() {
+    actual=$(observe "$1" "$2")
+    test -n "$actual"
+    test "$actual" = "$(cat "$1/holder")"
+}
+hold() {
+    PGAPPNAME=qa-private-holder psql -X -w -qAt -h "$1" -p "$2" -d postgres \
+        -v ON_ERROR_STOP=1 -v proof="$1/holder" >/dev/null 2>"$1/holder.log" <<'SQL' &
+SELECT pid, extract(epoch FROM backend_start)
+FROM pg_catalog.pg_stat_activity
+WHERE pid=pg_backend_pid() AND pg_try_advisory_lock(741936425::bigint) \g :proof
+SELECT pg_sleep(300);
+SQL
+    owner=$!
+    attempts=0
+    while ! test -s "$1/holder"; do
+        kill -0 "$owner"
+        attempts=$((attempts+1))
+        test "$attempts" -le 50
+        sleep 0.1
+    done
+    confirm "$1" "$2"
+}
+readback() {
+    row=$(psql -X -w -qAt -h "$1" -p "$2" -d qa_host_drill -v ON_ERROR_STOP=1 <<'SQL'
+SELECT * FROM public.rehearsal
+WHERE current_setting('transaction_read_only')='on'
+  AND current_setting('listen_addresses')=''
+  AND (SELECT oid FROM pg_database WHERE datname=current_database())=16384
+  AND (SELECT system_identifier FROM pg_control_system())=7719825179660621017;
+SQL
+)
+    test "$row" = '1|سبلان'
+    inventory "$1" "$2" > "$1/inventory"
+}
+start_copy() {
+    pg_ctl -D "$copy" -w -t 90 -l /tmp/second/server.log \
+        -o "$options -c data_directory=$copy -k /tmp/second -p 55432" start >/dev/null
+}
+mkdir -m 700 /tmp/second
+hold /tmp/check 55431
+readback /tmp/check 55431
+pg_basebackup -w -h /tmp/check -p 55431 -D "$copy" --checkpoint=fast \
+    --wal-method=stream --manifest-checksums=SHA256
+pg_verifybackup --quiet "$copy"
+start_copy
+hold /tmp/second 55432
+readback /tmp/second 55432
+cmp /tmp/check/inventory /tmp/second/inventory
+confirm /tmp/second 55432
+confirm /tmp/check 55431
+pg_ctl -D "$copy" -w -m fast stop >/dev/null
+PGDATA="$copy" check_control
+confirm /tmp/check 55431
+cat /tmp/check/inventory /tmp/second/inventory
+"""
+
+
+RESTORED = "/mnt"
+
+
+def unit_command(source, image, data, uid, gid, *, handoff=False):
 
     preflight(source)
     for path in (str(image), str(data)):
@@ -90,6 +165,11 @@ def unit_command(source, image, data, uid, gid):
         "NoNewPrivileges=yes", "CapabilityBoundingSet=", "KillMode=control-group",
         "RuntimeMaxSec=300", "UMask=0077", "MountAPIVFS=yes",
     ]
+    if handoff:
+        require(source["system"] == "7719825179660621017" and
+                source["database"] == "qa_host_drill", "synthetic cluster only")
+        properties.extend([f"BindPaths={Path(data).parent.as_posix()}/restored:{RESTORED}",
+                           f"ReadWritePaths={RESTORED}"])
     script = f"""
 export LC_ALL=C PATH=/usr/local/bin:/usr/bin:/bin PGDATA={target}
 test -f /etc/alpine-release
@@ -104,12 +184,25 @@ check_control() {{
 }}
 check_control
 mkdir -m 700 /tmp/check
+export PGUSER={source['operator']} PGCLIENTENCODING=UTF8
+copy={RESTORED}
 echo 'local all all trust' > /tmp/check/hba
-pg_ctl -w -t 90 -l /tmp/check/server.log -o "-c listen_addresses= -k /tmp/check -c hba_file=/tmp/check/hba -c archive_mode=off -c autovacuum=off -c default_transaction_read_only=on -c shared_preload_libraries=" start >/dev/null
-trap 'pg_ctl -w -m fast stop >/dev/null' EXIT
-psql -X -w -qAt -h /tmp/check -U {source['operator']} -d {source['database']} -v ON_ERROR_STOP=1 <<'SQL'
+{"echo 'local replication all trust' >> /tmp/check/hba" if handoff else ""}
+options="-c listen_addresses= -c hba_file=/tmp/check/hba -c archive_mode=off -c autovacuum=off -c default_transaction_read_only=on -c shared_preload_libraries="
+cleanup() {{
+    if test -f "$copy/postmaster.pid"; then
+        pg_ctl -D "$copy" -w -m fast stop >/dev/null || true
+    fi
+    pg_ctl -w -m fast stop >/dev/null
+}}
+inventory() {{
+    psql -X -w -qAt -h "$1" -p "$2" -d {source['database']} -v ON_ERROR_STOP=1 <<'SQL'
 {Path(__file__).with_suffix('.sql').read_text(encoding='utf-8')}
 SQL
+}}
+pg_ctl -w -t 90 -l /tmp/check/server.log -o "$options -k /tmp/check -p 55431" start >/dev/null
+trap cleanup EXIT
+{handoff_script() if handoff else 'inventory /tmp/check 55431'}
 trap - EXIT
 pg_ctl -w -m fast stop >/dev/null
 check_control
@@ -123,6 +216,15 @@ def check_digest(path, expected):
     import hashlib
     with path.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "digest mismatch")
+
+
+def verify_handoff(source, stdout, root):
+    import json
+    import os
+    original, restored = stdout.splitlines()
+    for name, inventory in (("data", original), ("restored", restored)):
+        verify_restore(source, json.loads(inventory))
+        require("postmaster.pid" not in os.listdir(root / name), "shutdown unconfirmed")
 
 
 def rehearse(args):
@@ -158,7 +260,11 @@ def rehearse(args):
         data = tmp / "data"
         uid, gid = drill_account()
         guest_identity(data.parent, uid, gid)
-        command = unit_command(source, image, data, uid, gid)
+        handoff = getattr(args, "command", None) == "handoff"
+        command = unit_command(source, image, data, uid, gid, handoff=handoff)
+        if handoff:
+            (tmp / "restored").mkdir(mode=0o700)
+            os.chown(tmp / "restored", uid, gid)
         command.insert(1, "--unit=" + unit)
         unpack(archive, data)
         for path in data.rglob("*"):
@@ -166,15 +272,22 @@ def rehearse(args):
         os.chown(data, uid, gid)
         result = subprocess.run(command, input=b"", capture_output=True)
         require(result.returncode == 0, "private restore failed")
-        verify_restore(source, json.loads(result.stdout))
         status = subprocess.run(["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit],
                                 capture_output=True, timeout=15)
+        if handoff:
+            verify_handoff(source, result.stdout, tmp)
+        else:
+            verify_restore(source, json.loads(result.stdout))
         require(status.returncode == 0 and status.stdout == b"inactive\n"
                 and "postmaster.pid" not in os.listdir(data), "shutdown unconfirmed")
     except BaseException:
         print(f"Preserved {tmp} for operator review", file=sys.stderr)
         raise
     shutil.rmtree(tmp)
+    if handoff:
+        print("Synthetic base backup verified. Both inventories, rows and advisory holders "
+              "matched. Both clusters stopped. No cutover authorized.")
+        return
     print("Private cold copy matched inventory and shut down. No cutover authorized.")
 
 
@@ -214,12 +327,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("preflight").add_argument("source", type=Path)
-    drill = commands.add_parser("rehearse")
-    drill.add_argument("source", type=Path)
-    drill.add_argument("image_sha256")
-    drill.add_argument("archive_sha256")
+    for name in ("rehearse", "handoff"):
+        drill = commands.add_parser(name)
+        drill.add_argument("source", type=Path)
+        drill.add_argument("image_sha256")
+        drill.add_argument("archive_sha256")
     args = parser.parse_args()
-    if args.command == "rehearse":
+    if args.command in ("rehearse", "handoff"):
         return rehearse(args)
     source = json.loads(args.source.read_text(encoding="utf-8"))
     preflight(source)

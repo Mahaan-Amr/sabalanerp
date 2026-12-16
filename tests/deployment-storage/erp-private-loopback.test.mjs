@@ -112,3 +112,15 @@ test('both HTTP slots require the same QA-only contract bind without nested shad
   pin.contractStorage.directory='/live';
   assert.throws(()=>verify({...bind,Source:'/live'}));
 });
+
+test('authority is required again between successful login and the first business request',async()=>{
+  let checks=0;
+  const {calls,request}=fixture({async check(_,revalidate) {
+    await revalidate();
+    return 'c'.repeat(64);
+  }});
+  await assert.rejects(request(slot,read,async()=>{
+    if (++checks===3) throw Error('ERP_PRIVATE_LEASE_LOST');
+  }),/ERP_PRIVATE_REQUEST_FAILED/);
+  assert.deepEqual(calls.map(c=>c.input.path),['/api/auth/login']);
+});

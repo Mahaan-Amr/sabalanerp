@@ -51,16 +51,36 @@ export function assertPrivateCheckpoint(checkpoint,candidateCommit,
     checkpoint.sourceDatabase.oid===databaseOid && checkpoint.sourceDatabase.systemIdentifier===systemIdentifier,'ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED');
 }
 
+export function privateOperationTransaction({db,owner,candidateCommit,phase,checkpoint},work) {
+  const {deploymentId,releaseId,leaseToken,databaseName,systemIdentifier}=owner;
+  assertPrivateCheckpoint(checkpoint,candidateCommit,owner);
+  return db.$transaction(async tx=>{
+    await tx.$executeRawUnsafe("SET LOCAL search_path=pg_catalog");
+    await tx.$executeRawUnsafe("SET LOCAL lock_timeout='1000ms'");
+    await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");
+    const rows = await tx.$queryRaw`SELECT "checkpointJson",current_database()::text AS database,
+      (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
+      (SELECT system_identifier::text FROM pg_control_system()) AS system FROM public.deployment_operations
+      WHERE id=${deploymentId} AND "releaseId"=${releaseId} AND "targetCommit"=${candidateCommit}
+      AND "leaseToken"=${leaseToken} AND phase=${phase} AND "activeKey"='production'
+      AND "leaseExpiresAt">clock_timestamp()+interval '30 seconds' AND "completedAt" IS NULL FOR UPDATE`;
+    assert.deepEqual(rows,[{checkpointJson:checkpoint,database:databaseName,system:systemIdentifier,oid:checkpoint.sourceDatabase.oid}],
+      'ERP_PRIVATE_OWNERSHIP_CHANGED');
+    return work(tx);
+  },{maxWait:1000,timeout:12000});
+}
+
 // Controller-owned private qualification only. No connection factory, CLI,
 // phase transitions, admission flags or production routing live here.
 export function openPrivateExpansion({repository,servingCommit,candidateCommit,reviewFile,reviewSha256,
   db,owner,controller}) {
+  owner=structuredClone(owner);
   const proposal = plan(repository,servingCommit,candidateCommit,reviewFile,reviewSha256);
   assert.ok(proposal.route==='private-data-qualification' && proposal.stage==='expand','ERP_EXPANSION_REFUSED');
   const {expansion} = proposal;
   const {migration,sqlSha256} = expansion;
   const {checksums,table,column,type} = catalog(repository,candidateCommit,expansion);
-  const {deploymentId,releaseId,leaseToken,systemIdentifier,checkpointSha256} = owner;
+  const {deploymentId,releaseId,systemIdentifier,checkpointSha256} = owner;
   const {databaseName,databaseOid} = owner;
   assert.match(databaseName,/^qa_application_(?:native|restored)_[a-f0-9]{32}$/,'ERP_PRIVATE_DATABASE_REQUIRED');
   assert.match(databaseOid,/^[1-9]\d+$/);
@@ -95,23 +115,10 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
   async function transaction(phase,work) {
     const checkpoint = structuredClone(await controller.revalidate({phase,servingCommit,candidateCommit,reviewSha256,
       deploymentId,releaseId,systemIdentifier,checkpointSha256}));
-    assertPrivateCheckpoint(checkpoint,candidateCommit,
-      {deploymentId,releaseId,systemIdentifier,checkpointSha256,databaseName,databaseOid});
-    return db.$transaction(async tx=>{
-      await tx.$executeRawUnsafe("SET LOCAL search_path=pg_catalog");
-      await tx.$executeRawUnsafe("SET LOCAL lock_timeout='1000ms'");
-      await tx.$executeRawUnsafe("SET LOCAL statement_timeout='5000ms'");
-      const rows = await tx.$queryRaw`SELECT "checkpointJson",current_database()::text AS database,
-        (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
-        (SELECT system_identifier::text FROM pg_control_system()) AS system FROM public.deployment_operations
-        WHERE id=${deploymentId} AND "releaseId"=${releaseId} AND "targetCommit"=${candidateCommit}
-        AND "leaseToken"=${leaseToken} AND phase=${phase} AND "activeKey"='production'
-        AND "leaseExpiresAt">clock_timestamp()+interval '30 seconds' AND "completedAt" IS NULL FOR UPDATE`;
-      assert.deepEqual(rows,[{checkpointJson:checkpoint,database:databaseName,system:systemIdentifier,oid:checkpoint.sourceDatabase.oid}],
-        'ERP_PRIVATE_OWNERSHIP_CHANGED');
+    return privateOperationTransaction({db,owner,candidateCommit,phase,checkpoint},async tx=>{
       await tx.$executeRawUnsafe('LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE');
       return work(tx,await inspect(tx));
-    },{maxWait:1000,timeout:12000});
+    });
   }
 
   async function expand() {
@@ -159,6 +166,11 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
     await verifyApi(servingCommit);
     const after = await verifyStoredWrite();
     assert.equal(after,before,'ERP_ACKNOWLEDGED_ROW_CHANGED');
+    if (controller.drainReturned) {
+      await controller.drainReturned();
+      await verifyApi(servingCommit);
+      assert.equal(await verifyStoredWrite(),before,'ERP_ACKNOWLEDGED_ROW_CHANGED');
+    }
     const receiptSha256=sha(checkpointCanonicalBytes({id,value,dataSha256,fileSha256,jobId}));
     return {...proposal.rollback,rowSha256:after,receiptSha256,productionAdmission:false};
   }

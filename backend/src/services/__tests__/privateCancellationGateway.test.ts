@@ -4,8 +4,25 @@ import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { PrismaClient } from '@prisma/client';
-import { deliverPendingContractCancellationNotices } from '../contractCancellationNotice';
-import smsService from '../smsService';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+test.before(async t => {
+  const parent = await fs.realpath(os.tmpdir());
+  const directory = await fs.mkdtemp(path.join(parent, 'sabalan-private-cancellation-'));
+  const previous = process.env.RECOVERY_COORDINATION_DIR;
+  process.env.RECOVERY_COORDINATION_DIR = directory;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.RECOVERY_COORDINATION_DIR;
+    else process.env.RECOVERY_COORDINATION_DIR = previous;
+    assert.equal(path.dirname(await fs.realpath(directory)), parent);
+    await fs.rm(directory, { recursive: true });
+  });
+  const recovery = await import('../recoveryRuntime');
+  assert.equal(recovery.RECOVERY_COORDINATION_DIR, directory);
+  recovery.initializeRecoveryRuntime();
+});
 
 const fixture = { phoneNumber: '09000000002', contractNumber: '12345678' };
 const receipt = '{"status":1,"data":{"messageId":123456789}}';
@@ -89,6 +106,8 @@ function pendingNotice() {
 }
 
 test('pending scan records uncertain private attempts as UNKNOWN and keeps ordinary delivery on SMS', async t => {
+  const { deliverPendingContractCancellationNotices } = await import('../contractCancellationNotice');
+  const { default: smsService } = await import('../smsService');
   const ordinary = t.mock.method(smsService, 'sendContractCancellationMessage', async () => ({ success: true, messageId: 404 }));
   const pending = pendingNotice();
   const uncertain = t.mock.fn(async () => { throw Error('PRIVATE_RECEIPT_UNPROVEN'); });

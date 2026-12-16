@@ -242,7 +242,7 @@ test('changed files and duplicate effects prevent draining a candidate',async t=
   }
 });
 
-for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
+for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutation']) test(
   'private controller reconciles lost publication and requires terminal evidence: '+outcome,async t=>{
   const f = await privateFixture(t);
   const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
@@ -292,6 +292,7 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
       child.stdin.once('finish',()=>{
         assert.equal(child.stdin.read().toString(),'DRAIN '+sha256+'\n');
         drains.push(runtimeId);
+        if (outcome==='lateMutation' && runtimeId===sha('returnJobs')) f.state.rows.at(-1).hidden='changed';
         emit('DRAINED');
         child.stdout.end();
         child.exitCode=0;
@@ -309,12 +310,19 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
       return Buffer.from('closed-'+grant.scope.runtimeId);
     },
     async probe(slot) {return slot.address.port>5000;},
-    async acknowledge(slot) {
+    async verifyBusiness(expected,workerId,running) {
+      assert.deepEqual(expected,epoch);
+      assert.equal(workerId,sha(epoch.version===2?'greenJobs':'returnJobs'));
+      assert.equal(running,!drains.includes(workerId));
+    },
+    async acknowledge(slot,check) {
+      await check('ONLINE_SERVING');
       assert.equal(epoch.runtimeId,grants.green.scope.runtimeId);
       writes.push(slot.runtimeId);
       return candidateWrite(f);
     },
-    async observeWrite(slot,id) {
+    async observeWrite(slot,id,check) {
+      await check('ONLINE_ROLLBACK_PUBLISHING');
       assert.equal(slot.runtimeId,epoch.runtimeId);
       const observed={...await f.controller.observeWrite(id),commit:slot.commit};
       if (outcome==='lateDuplicate' && drains.includes(sha('returnJobs'))) observed.effects=2;
@@ -344,6 +352,11 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate']) test(
   if (outcome==='active') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_DRAIN_UNPROVEN/);
     assert.equal(epoch.version,1);
+    return;
+  }
+  if (outcome==='lateMutation') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_ACKNOWLEDGED_ROW_CHANGED/);
+    assert.ok(!drains.includes(sha('blue')));
     return;
   }
   if (outcome==='lateDuplicate') {

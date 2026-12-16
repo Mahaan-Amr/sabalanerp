@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
+import {privatePostgresTransactions} from './erp-private-postgres.mjs';
 import {runPrivateExpansion} from './erp-private-controller.mjs';
 import assert from 'node:assert/strict';
 import {checkpointCanonicalBytes,checkpointSha as sha} from './online-checkpoint-finalization.mjs';
@@ -104,17 +105,21 @@ async function evidenceFile(file) {
 
 // Only the fixed controller can supply argv. The original host keeps the Map
 // and child handles on all exits, including uncertain Docker transport loss.
-export async function runNativePrivateExpansion({host,containers,network,coordination,custody,...input}) {
+export async function runNativePrivateExpansion({host,containers,network,coordination,custody,postgres,...input}) {
   const keys=['blue','jobs','green','greenJobs','returnJobs'];
   const ids=keys.map(key=>containers[key]);
   assert.equal(new Set(ids).size,keys.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
   for (const id of [...ids,network]) assert.match(id,/^[a-f0-9]{64}$/);
   assert.ok(process.platform==='linux' && custody instanceof Map && custody.size===0);
+  input.grants=structuredClone(input.grants);
+  const owner=structuredClone(input.owner);
   assert.equal(path.resolve(coordination),coordination);
   assert.equal(await fs.realpath(coordination),coordination);
-  const databaseOid=input.owner.databaseOid;
+  const db=privatePostgresTransactions(owner,postgres);
+  const databaseOid=owner.databaseOid;
+  assert.equal(typeof host.probe,'function');
   const pins=new Map(keys.map((key,i)=>{
-    const {scope}=structuredClone(input.grants[key]);
+    const {scope}=input.grants[key];
     assert.match(scope.runtimeId,/^[a-f0-9]{64}$/);
     return [scope.runtimeId,{scope,id:ids[i],network,coordination}];
   }));
@@ -151,12 +156,13 @@ export async function runNativePrivateExpansion({host,containers,network,coordin
       record.active=await native(runtimeId);
       verifyActive(record);
     },
-    async probe({runtimeId,address:{port}}) {
+    async probe(slot) {
+      const {runtimeId,address:{port}}=slot;
       const id=await pinned(runtimeId);
       const result=await readEngine('exec',id,'/usr/local/bin/node','-e',
         "fetch('http://127.0.0.1:'+process.argv[1]+'/api/ready',{redirect:'error',signal:AbortSignal.timeout(5000)})"+
         ".then(async r=>console.log(JSON.stringify(r.status===200?await r.json():null)))",String(port));
-      return result?.ready===true && result.runtimeRole==='serving';
+      return result?.ready===true && result.runtimeRole==='serving' && await host.probe(slot)===true;
     },
     async verifyQuiescence({scope:{runtimeId,purpose}},child) {
       const record=custody.get(runtimeId);
@@ -175,5 +181,5 @@ export async function runNativePrivateExpansion({host,containers,network,coordin
   for (const method of ['revalidate','transition','readEpoch','compareAndSwap','acknowledge','observeWrite']) {
     transport[method]=host[method].bind(host);
   }
-  return runPrivateExpansion({...input,host:transport});
+  return runPrivateExpansion({...input,owner,db,host:transport});
 }

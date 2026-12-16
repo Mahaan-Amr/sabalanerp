@@ -68,6 +68,11 @@ class NativeAdvisory:
     def session(self):
         return self._session
 
+    def binding(self, operation):
+        """Return the verified host, session and application identity for this operation."""
+        require(operation == self._operation)
+        return self._lock, self.check(), self._pin.copy()
+
     def _query(self, *, acquire=False):
         proof = "pg_try_advisory_lock(741936425::bigint)" if acquire else """
             EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory'

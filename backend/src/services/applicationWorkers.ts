@@ -17,7 +17,8 @@ import {startSupportTicketMaintenance} from './supportTicketMaintenance';
 import {startHrVehicleAssignmentMaintenance} from './hrVehicleAssignmentWorker';
 import { startDispatchDeliverySmsDelivery } from './dispatchDeliverySmsWorker';
 import {startDispatchBuyerSmsDelivery} from './dispatchBuyerSmsWorker';
-import {startContractCancellationNoticeDelivery} from './contractCancellationNotice';
+import {privateCancellationGateway} from './privateCancellationGateway';
+import {startContractCancellationNoticeDelivery,type Gateway} from './contractCancellationNotice';
 import {startAccountingTaxpayerOutboxDelivery} from './accountingTaxpayerOutboxWorker';
 import {startCrossWorkspaceDutyDeadlineMaintenance} from './crossWorkspaceDutyModule';
 import {inquiryNotificationAccess,startPartnerInquiryNotificationDelivery} from './partnerSales/notifications/inquiryDelivery';
@@ -25,7 +26,7 @@ import {startPersonnelPerformanceMaintenance} from './personnelPerformanceMainte
 import {startOrdinaryContractExpiry} from './ordinaryContractLifecycle';
 import {registerPartnerNotificationAccess} from './partnerSales/notifications/access';
 let observed=false;
-async function startAll(database:PrismaClient,publish:RealtimeNotificationPublisher){
+async function startAll(database:PrismaClient,publish:RealtimeNotificationPublisher,cancellationGateway?:Gateway){
  if(observed||database!==prisma)throw Error('APPLICATION_WORKERS_ALREADY_BOUND_OR_WRONG_CLIENT');
  observed=true;if(getRecoveryRuntimeState().mode!=='NORMAL')throw Error('APPLICATION_WORKERS_RECOVERY_NOT_NORMAL');
  registerPartnerNotificationAccess(inquiryNotificationAccess);
@@ -42,7 +43,7 @@ async function startAll(database:PrismaClient,publish:RealtimeNotificationPublis
   stops.push(startDispatchBuyerSmsDelivery(database));
   stops.push(startDispatchDeliverySmsDelivery(database));
   stops.push(startHrVehicleAssignmentMaintenance(database));
-  stops.push(startContractCancellationNoticeDelivery(database));
+  stops.push(startContractCancellationNoticeDelivery(database,cancellationGateway));
   stops.push(startAccountingTaxpayerOutboxDelivery(database));
   stops.push(startCrossWorkspaceDutyDeadlineMaintenance(database));
   stops.push(startPersonnelPerformanceMaintenance(database));
@@ -71,5 +72,5 @@ export function startOrdinaryApplicationWorkers(database:PrismaClient,publish:Re
 export function startPrivateApplicationWorkers(boundary: RuntimeWorkBoundary, publish: RealtimeNotificationPublisher) {
   assertPrivateRuntimeOwner('jobs');
   bindScopedRecoveryBackgroundOwner(boundary);
-  return startAll(prisma, publish);
+  return startAll(prisma, publish, privateCancellationGateway);
 }

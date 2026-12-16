@@ -100,7 +100,7 @@ export async function retryContractCancellationNotice(tx: Transaction, input: {
   return updated;
 }
 
-type Gateway = Pick<typeof smsService, 'sendContractCancellationMessage'>;
+export type Gateway = Pick<typeof smsService, 'sendContractCancellationMessage'>;
 
 export async function deliverContractCancellationNotice(database: PrismaClient, noticeId: string, gateway: Gateway = smsService) {
   const claimed = await database.$transaction(async tx => {
@@ -161,7 +161,7 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
   }, { timeout: 45_000 });
 }
 
-export async function deliverPendingContractCancellationNotices(database: PrismaClient) {
+export async function deliverPendingContractCancellationNotices(database: PrismaClient, gateway: Gateway = smsService) {
   const stale = await database.contractCancellationNotice.findMany({ where: { status: 'SENDING',
     lastAttemptAt: { lt: new Date(Date.now() - 5 * 60_000) } }, take: 50 });
   for (const notice of stale) await database.$transaction(async tx => {
@@ -175,17 +175,17 @@ export async function deliverPendingContractCancellationNotices(database: Prisma
     availableAt: { lte: new Date() } }, orderBy: { availableAt: 'asc' }, take: 25 });
   for (const notice of ready) {
     if (getRecoveryRuntimeState().mode !== 'NORMAL') return;
-    try { await deliverContractCancellationNotice(database, notice.id); }
+    try { await deliverContractCancellationNotice(database, notice.id, gateway); }
     catch (error) { console.error('Contract cancellation notice worker failed', { noticeId: notice.id, error }); }
   }
 }
 
-export function startContractCancellationNoticeDelivery(database: PrismaClient) {
+export function startContractCancellationNoticeDelivery(database: PrismaClient, gateway: Gateway = smsService) {
   let running = false;
   const run = async () => {
     if (running || getRecoveryRuntimeState().mode !== 'NORMAL') return;
     running = true;
-    try { await withRecoveryBackgroundWrite(() => deliverPendingContractCancellationNotices(database)); }
+    try { await withRecoveryBackgroundWrite(() => deliverPendingContractCancellationNotices(database, gateway)); }
     catch (error) { console.error('Contract cancellation notice scan failed', error); }
     finally { running = false; }
   };

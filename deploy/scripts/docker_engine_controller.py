@@ -72,8 +72,12 @@ def replace_engine(journal, site):
     The site must supervise the lease and both independent fences continuously, including
     during blocking calls. No receipt files or hook commands are accepted from users.
     """
+    return _replace_engine(journal, site, None)
+
+
+def _replace_engine(journal, site, activate):
     with Supervisor(site.ownership) as supervisor:
-        result = _fenced_operation(journal, site, supervisor)
+        result = _fenced_operation(journal, site, supervisor, activate)
     # Reopening ends the protected lease. Never attempt reverse after this point.
     try:
         _receipt(journal, site, "both-public-origins-terminal-zero-leases")
@@ -91,7 +95,7 @@ def _receipt(journal, site, gate):
     journal.record(gate, sha256=digest)
 
 
-def _fenced_operation(journal, site, supervisor):
+def _fenced_operation(journal, site, supervisor, activate):
     guard = supervisor.check
 
     def verify(*gates):
@@ -104,10 +108,17 @@ def _fenced_operation(journal, site, supervisor):
         verify("owner-outage-and-vendor-coverage", "both-storage-hosts", "signed-package-chain",
                "29.2.1-runtime-and-immutable-release", "no-foreign-workloads",
                "native-serving-and-recovery", "pg-and-control-plane-independent",
-               "reverse-compatibility", "independent-fence")
+               "reverse-compatibility")
+        if activate is None:
+            verify("independent-fence")
+        else:
+            verify("observer-readiness")
+            activate(journal, supervisor)
         fence = identity(site.verify_fence(), 2)
         require(fence[0] != fence[1])
         supervisor.fence = (site.verify_fence, fence)
+        if activate is not None:
+            verify("independent-fence")
         verify("inhibit-workers-and-auto-restarts", "drain-writers", "assert-native-closed",
                "fresh-encrypted-checkpoint", "local-decrypt-and-readiness",
                "independent-full-readback-manifest-archive-sidecars", "mask-units-and-package-hooks",

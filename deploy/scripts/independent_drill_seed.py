@@ -8,7 +8,7 @@ import subprocess
 import sys
 import uuid
 
-from independent_drill_bootstrap import BACKUP, NUMBER, parse_inventory, private_directory, private_file, require
+from independent_drill_bootstrap import BACKUP, parse_inventory, private_directory, private_file, require, validate_target
 
 IMAGE = "sha256:07f908fe7958aa06f821958fbbccc1b83ad6a2df94ed77a08ffe2b2b735a3f63"
 WORKER = r"""
@@ -31,7 +31,7 @@ function verifier(password) {
 async function seed() {
   assert.equal(readFileSync('/app/.allocation-build-commit', 'utf8').trim(),
     '647c3d2651a7111e0d834b3458f22e5a60cac338')
-  const {target, password, marker, roles, runtimePassword} = JSON.parse(readFileSync(0, 'utf8'))
+  const {target, password, marker, roles, passwords} = JSON.parse(readFileSync(0, 'utf8'))
 
   async function check(database, verify) {
     const client = new Client({database, user:target.owner, password, host:'/mnt', port:5432,
@@ -85,10 +85,14 @@ async function seed() {
           SELECT count(*)=2 AS ready FROM pg_class WHERE relnamespace='public'::regnamespace
             AND relkind='r' AND relname IN ('recovery_operations','performance_erasure_operations')`)
         assert.deepEqual(result.rows, [{ready:true}])
-        // Fresh migrations require the dormant baseline. Only the authenticated
-        // new instance may acquire the archived runtime login after migration.
+        // Only fixed identifiers may reach ALTER ROLE, after the dormant seed.
         if (activate) {
-          await client.query("ALTER ROLE sabalan_application_runtime LOGIN PASSWORD '" + verifier(runtimePassword) + "'")
+          for (const name of ['sabalan_allocation_controller', 'sabalan_application_runtime',
+                              'sabalan_sepidar_opening_controller']) {
+            if (Object.hasOwn(passwords, name)) {
+              await client.query("ALTER ROLE " + name + " LOGIN PASSWORD '" + verifier(passwords[name]) + "'")
+            }
+          }
         }
       }
     })
@@ -101,7 +105,7 @@ async function seed() {
   execFileSync('sh', ['scripts/with-backend-control-ownership.sh','./node_modules/.bin/prisma','migrate','deploy'],
     {stdio:'ignore', env:{PATH:process.env.PATH, HOME:'/tmp', NODE_ENV:'test', BACKEND_RUNTIME_ROLE:'control',
       DATABASE_URL:url.href, PRISMA_HIDE_UPDATE_MESSAGE:'1', CHECKPOINT_DISABLE:'1'}})
-  if (runtimePassword) await observe(true, true)
+  if (Object.keys(passwords).length) await observe(true, true)
   await observe(true)
 }
 
@@ -127,10 +131,8 @@ def seed(scratch: Path, target: dict, inventory: Path, pin: str, work: Path = No
     host = observe_host()
     require(inventory.name == "role-inventory.json" and private_file(inventory, {0o400}) <= 16384)
     plan = parse_inventory(inventory.read_bytes(), pin)
-    require(set(target) == {"owner", "name", "oid", "systemIdentifier"}
-            and target["owner"] == plan.pop("owner") and target["name"] == "sabalan_drill"
-            and all(re.fullmatch(NUMBER, target[key]) for key in ("oid", "systemIdentifier"))
-            and target["systemIdentifier"] != plan["sourceDatabase"]["systemIdentifier"])
+    validate_target(target, plan)
+    del plan["owner"]
 
     def secret(path):
         require(private_file(path, {0o400}) == 64)
@@ -140,10 +142,8 @@ def seed(scratch: Path, target: dict, inventory: Path, pin: str, work: Path = No
 
     request = dict(target=target, roles=plan.pop("roles"), password=secret(scratch/"owner.password"),
                    marker=secret(scratch/"marker"))
-    for role in request["roles"]:
-        if role["login"]:
-            require(role["name"] == "sabalan_application_runtime")
-            request["runtimePassword"] = secret(scratch/"sabalan_application_runtime.password")
+    request["passwords"] = {role["name"]: secret(scratch/(role["name"]+".password"))
+                            for role in request["roles"] if role["login"]}
     if work is not None:
         private_directory(work)
         require(Path("/root") in work.parents)

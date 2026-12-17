@@ -36,6 +36,12 @@ class Seed(unittest.TestCase):
                 patch("os.chown", create=True), patch("subprocess.run", side_effect=launch):
             return drill.seed(self.root, self.target, self.inventory, self.pin)
 
+    def test_rejects_wrong_target_before_launch(self):
+        for key, value in (("owner", "other"), ("name", "source"), ("systemIdentifier", "123"),
+                           ("oid", "0"), ("extra", "unexpected")):
+            with self.subTest(key=key), patch.dict(self.target, {key: value}), self.assertRaises(ValueError):
+                self.exercise(lambda *args, **kwargs: self.fail("unexpected launch"))
+
     def test_only_socket_and_fresh_coordination_reach_pinned_worker(self):
         def launch(command, **options):
             for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--pull=never",
@@ -56,11 +62,32 @@ class Seed(unittest.TestCase):
             "format": "sabalan-independent-role-drill-target/v1"})
 
     def test_worker_migrates_only_after_admission_and_checks_both_tables(self):
+        for failure in ("marker", "occupied", "oid", "role", "schema"):
+            with self.subTest(failure=failure), self.assertRaises(ValueError):
+                self.run_worker(failure)
+            self.assertFalse((self.root/"role-target.json").exists())
+            (self.root/"coordination").rmdir()
+        self.assertTrue(self.run_worker().is_file())
+
+    def test_worker_enrolls_both_controllers_with_their_own_credentials(self):
+        (self.root/"sabalan_allocation_controller.password").write_bytes(b"a"*64)
+        (self.root/"sabalan_sepidar_opening_controller.password").write_bytes(b"c"*64)
+        for role in self.plan["roles"]:
+            role["login"] = True
+        self.assertTrue(self.run_worker().is_file())
+
+    def test_dormant_snapshot_needs_no_credentials(self):
+        (self.root/"sabalan_application_runtime.password").unlink()
+        self.plan["roles"][1]["login"] = False
+        self.assertTrue(self.run_worker().is_file())
+
+    def run_worker(self, failure=None):
         harness = r"""
 const assert = require('node:assert/strict')
 const input = JSON.parse(require('node:fs').readFileSync(0))
 const {target, marker, roles} = input.request
-let migrated = false, activated = false
+let migrated = false, ready = false
+const activated = new Set()
 class Client {
   constructor(options) {
     assert.equal(options.host, '/mnt')
@@ -78,14 +105,20 @@ class Client {
       return {rows:[{...target, oid:migrated && input.failure==='oid'?'43':target.oid}]}
     }
     if (sql.startsWith('ALTER ROLE')) {
-      assert(migrated && !activated && !sql.includes('e'.repeat(64)))
-      assert.match(sql, /^ALTER ROLE sabalan_application_runtime LOGIN PASSWORD 'SCRAM-SHA-256\$4096:/)
-      activated = true
+      assert(migrated && ready)
+      const [,name,salt,key] = sql.match(/^ALTER ROLE (\w+) LOGIN PASSWORD 'SCRAM-SHA-256\$4096:([^$]+)\$[^:]+:([^']+)'$/)
+      assert(roles.some(role=>role.name===name && role.login) && !activated.has(name))
+      const password = {sabalan_application_runtime:'e',sabalan_allocation_controller:'a',
+        sabalan_sepidar_opening_controller:'c'}[name].repeat(64)
+      const {pbkdf2Sync,createHmac} = require('node:crypto')
+      const derived = pbkdf2Sync(password,Buffer.from(salt,'base64'),4096,32,'sha256')
+      assert.equal(key,createHmac('sha256',derived).update('Server Key').digest('base64'))
+      activated.add(name)
       return {}
     }
     if (sql.includes('pg_authid')) {
-      if (!activated) return {rows:roles.map(role=>({...role,login:false}))}
-      return {rows: migrated && input.failure==='role'?[]:roles}
+      if (activated.size && input.failure==='role') return {rows:[]}
+      return {rows:roles.map(role=>({...role,login:activated.has(role.name)}))}
     }
     if (!migrated) {
       assert.match(sql, /pg_class/)
@@ -93,7 +126,8 @@ class Client {
     }
     assert.match(sql, /performance_erasure_operations/)
     assert.match(sql, /recovery_operations/)
-    return {rows:[{ready:input.failure!=='schema'}]}
+    ready = input.failure!=='schema'
+    return {rows:[{ready}]}
   }
 }
 function execFileSync(file, args, opts) {
@@ -118,12 +152,6 @@ new Function('require',input.script)(name=>modules[name] || require(name))
             self.assertEqual(b"migration" in result.stderr, failure not in ("marker", "occupied"))
             return result
 
-        for failure in ("marker", "occupied", "oid", "role", "schema", None):
-            with self.subTest(failure=failure):
-                if failure:
-                    with self.assertRaises(ValueError):
-                        self.exercise(launch)
-                    self.assertFalse((self.root/"role-target.json").exists())
-                    (self.root/"coordination").rmdir()
-                else:
-                    self.assertTrue(self.exercise(launch).is_file())
+        self.inventory.write_bytes(json.dumps(self.plan).encode())
+        self.pin = hashlib.sha256(self.inventory.read_bytes()).hexdigest()
+        return self.exercise(launch)

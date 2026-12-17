@@ -35,6 +35,7 @@ class HostInstall(unittest.TestCase):
             journal.record(gate, sha256=digest)
         journal.record('HOST_INSTALL_INTENT')
         supervisor = self.enterContext(Supervisor(lambda: ((1, 2), (43, '123.4', 'postgres', '5678'), 'bootstrap')))
+        self.bootstrap = host, journal, supervisor
         child = Mock(pid=47)
         child.wait.return_value = status
         if late:
@@ -58,7 +59,8 @@ class HostInstall(unittest.TestCase):
         self.enterContext(patch.object(install.review, 'review_archive', return_value=dict(scripts={})))
         self.enterContext(patch.object(install, '_sync'))
         self.enterContext(patch.object(install, '_trusted', side_effect=lambda p: SimpleNamespace(
-            st_size=p.stat().st_size, st_mode=0o600 if p == journal.path else 0o755,
+            st_size=p.stat().st_size,
+            st_mode=0o600 if p in (journal.path, root / "runtime.raw") else 0o755,
             st_dev=p.stat().st_dev, st_ino=p.stat().st_ino, st_ctime_ns=p.stat().st_ctime_ns)))
         self.enterContext(patch.object(install, '_parents'))
         self.enterContext(patch.object(install, '_mask_identity', return_value=(2, 3)))

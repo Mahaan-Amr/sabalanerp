@@ -35,7 +35,7 @@ PREFIX = ['BEGIN', 'both-storage-hosts', 'signed-host-package-chain', 'host-pack
           'HOST_INSTALL_INTENT']
 
 
-def _guard(host, journal, supervisor):
+def _history(host, journal, supervisor):
     require(type(host) in (HostOwner, InheritedHost) and type(journal) is Journal and type(supervisor) is Supervisor
             and journal.root == STATE and journal.path == STATE / 'engine.active'
             and not journal.complete and host.path == STATE / 'deployment.lock' and host.fd == 9
@@ -49,12 +49,28 @@ def _guard(host, journal, supervisor):
             and os.path.samestat(info, os.fstat(journal.fd)))
     data = journal.path.read_bytes()
     require(data.endswith(b'\n'))
-    return [json.loads(line) for line in data.splitlines()]
+    rows = [json.loads(line) for line in data.splitlines()]
+    digest = hashlib.sha256(json.dumps(supervisor.owner).encode()).hexdigest()
+    return rows, digest
+
+
+def _guard(host, journal, supervisor):
+    # A receipt cannot recreate the live supervisor or its latched loss state.
+    require(type(supervisor) is Supervisor and getattr(journal, '_bootstrap_supervisor', None) is supervisor)
+    rows, digest = _history(host, journal, supervisor)
+    require(journal._bootstrap_owner_sha256 == digest)
+    if len(rows) > len(PREFIX):
+        started = rows[len(PREFIX)]
+        require(started['phase'] == 'HOST_PACKAGE_STARTED' and started.get('ownerSha256') == digest)
+    return rows
 
 
 def install_host_packages(host, journal, supervisor, directory):
-    rows = _guard(host, journal, supervisor)
+    require(not hasattr(journal, '_bootstrap_supervisor'))
+    rows, digest = _history(host, journal, supervisor)
     _validate(rows, PREFIX, journal.operation)
+    journal._bootstrap_supervisor = supervisor
+    journal._bootstrap_owner_sha256 = digest
 
     try:
         _install(host, journal, supervisor, directory, rows)
@@ -115,7 +131,8 @@ def _install(host, journal, supervisor, directory, rows):
                 require(review.review_archive(directory / (name + '.deb'), name) == evidence['packages'][name])
             require(before == _inventory())
             guard()
-            journal.record('HOST_PACKAGE_STARTED', sha256=digest)
+            journal.record('HOST_PACKAGE_STARTED', sha256=digest,
+                           ownerSha256=journal._bootstrap_owner_sha256)
             phases.append('HOST_PACKAGE_STARTED')
             guard()
             _masked(mask)

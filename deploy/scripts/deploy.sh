@@ -1159,6 +1159,16 @@ require_bound_incident_target() {
   }
 }
 
+same_release_ingress() {
+  nginx_owner_id="$(compose ps -q nginx)" || return 1
+  python3 -EsB - "${OPERATIONS_ROOT}/deploy/scripts" "${nginx_owner_id}" "${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}" <<'PYTHON'
+import sys
+sys.path.insert(0, sys.argv[1])
+from native_source_fence import live_ingress
+print(live_ingress(*sys.argv[2:]))
+PYTHON
+}
+
 enter_maintenance() {
   verify_database_role_pin || return 1
   if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
@@ -1185,6 +1195,17 @@ enter_maintenance() {
       "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256}" || return 1
     MAINTENANCE_ACTIVE=1
     control maintenance-on || return 1
+  elif [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ] \
+    && [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = erp-only ] \
+    && [ "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" = "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" ] \
+    && [ "${DEPLOYMENT_FRONTEND_IMAGE}" = "${DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE}" ]; then
+    # Native PostgreSQL transfer borrows the exact still-running ingress and
+    # its marker mount. Recreating it would invalidate the source inventory.
+    ingress_birth="$(same_release_ingress)" || return 1
+    [ -n "${ingress_birth}" ] || return 1
+    MAINTENANCE_ACTIVE=1
+    control maintenance-on || return 1
+    [ "$(same_release_ingress)" = "${ingress_birth}" ] || return 1
   else
     compose up -d --no-deps --force-recreate nginx
     control maintenance-on

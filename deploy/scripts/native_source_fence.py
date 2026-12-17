@@ -150,6 +150,24 @@ def verify_nginx(root):
                 and hashlib.sha256(path.read_bytes()).hexdigest() == expected)
 
 
+def live_ingress(container, image):
+    """Pin the serving marker reader before the protected owner closes traffic."""
+    require(re.fullmatch('[0-9a-f]{64}', container) and re.fullmatch('sha256:[0-9a-f]{64}', image))
+    row, = json.loads(_docker('inspect', '--type=container', container))
+    labels, state = row['Config']['Labels'], row['State']
+    require(row['Id'] == container and row['Image'] == image
+            and labels['com.docker.compose.project'] == 'sabalanerp'
+            and labels['com.docker.compose.service'] == 'nginx'
+            and state['Running'] and state['Pid'] > 1 and not state['Restarting'] and not state['Paused'])
+    mount, = [m for m in row['Mounts'] if m['Destination'] == '/app/recovery-coordination']
+    require(mount['Type'] == 'volume' and mount['RW'] is False and mount['Source'] == str(DIRECTORY))
+    root = Path('/proc') / str(state['Pid']) / 'root'
+    require((root / 'app/recovery-coordination').samefile(DIRECTORY))
+    verify_nginx(root / 'etc/nginx')
+    return hashlib.sha256(owner.encode([container, image, state['StartedAt'], state['Pid'],
+                                        row['RestartCount'], NGINX])).hexdigest()
+
+
 def receipts(source, control):
     owner.assert_no_online_fleet(DIRECTORY)
     names = set(os.listdir(DIRECTORY))

@@ -13,6 +13,14 @@ from docker_engine_controller import require
 _SCRIPT = Path(__file__).resolve().with_name('deploy.sh')
 
 
+def _flock(process):
+    info = (process / 'fdinfo' / '9').read_text()
+    records = re.findall(r'^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+(\d+\s+\S+\s+0\s+EOF)$',
+                         info, re.M)
+    require(len(records) == 1)
+    return records[0]
+
+
 class _Parent:
     def __init__(self):
         self.pid = os.getppid()
@@ -28,6 +36,8 @@ class _Parent:
         require(self.pid > 1 and os.getppid() == self.pid and parent.stat().st_uid == 0
                 and (parent / 'exe').samefile('/bin/sh')
                 and (fds / '9').samefile('/proc/self/fd/9'))
+        # Reopening the same inode does not inherit the open description's flock.
+        require(_flock(parent) == _flock(Path('/proc/self')))
         argv = (parent / 'cmdline').read_bytes().split(b'\0')
         require((parent / 'cwd' / os.fsdecode(argv[1])).samefile(_SCRIPT)
                 and any(fd.samefile(_SCRIPT) for fd in fds.iterdir()))
@@ -67,6 +77,8 @@ def run(*, images, serving_release, serving_commit, directory, indexes, image,
         capture = re.fullmatch(rb'CAPTURE ([a-zA-Z0-9_-]{1,50}) ([a-zA-Z0-9_-]{1,160}) ([a-f0-9]{40})\n', frame)
         require(capture)
         bridge = native_owner_bridge.capture(*(part.decode('ascii') for part in capture.groups()), **serving)
+        # Parent checks use a separate, unguarded host to avoid recursion.
+        bridge.host.guard_parent(parent.check)
         plan.bind(bridge)
         parent.send(b'BOUND\n')
         validate = re.fullmatch(rb'VALIDATE ([a-f0-9]{64})\n', parent.receive(74, 7200))

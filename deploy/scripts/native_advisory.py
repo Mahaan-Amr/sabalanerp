@@ -23,10 +23,18 @@ class InheritedHost:
     def __init__(self):
         from native_host_packages import _lock
         self._identity = _lock()
+        self._parent_check = None
+
+    def guard_parent(self, check):
+        require(self._parent_check is None and callable(check))
+        self._parent_check = check
+        self.check()
 
     def check(self):
         from native_host_packages import _lock
         require(_lock() == self._identity)
+        if self._parent_check is not None:
+            self._parent_check()
         return self._identity
 
 

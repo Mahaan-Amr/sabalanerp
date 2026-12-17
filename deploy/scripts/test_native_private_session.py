@@ -26,7 +26,12 @@ class Proc(PurePosixPath):
     def iterdir(self):
         return [self / str(i) for i in (7, 8, 9, 10)]
 
+    flock = 'lock: 1: FLOCK ADVISORY WRITE 55 08:01:99 0 EOF\n'
+    parent_flock = flock
+
     def read_text(self):
+        if self.name == '9':
+            return self.parent_flock if '57' in self.parts else self.flock
         return 'flags:\t0000000' + ('1' if self.name == '7' else '0') + '\n'
 
 
@@ -46,7 +51,8 @@ class SessionTest(unittest.TestCase):
         self.capture_call.side_effect = lambda *a, **kw: self.events.append('capture') or self.capture_call.return_value
         self.plan.bind.side_effect = lambda bridge: self.events.append('bind')
         self.plan.validate_private.side_effect = lambda bridge, token: self.events.append('validate')
-        self.enterContext(patch('native_advisory.InheritedHost'))
+        self.enterContext(patch('native_host_packages._lock', return_value=(8, 99)))
+        self.capture_call.return_value.host = session.native_advisory.InheritedHost()
         self.os = self.enterContext(patch.object(session, 'os', wraps=os))
         self.os.O_ACCMODE = 3
         self.os.fsdecode = os.fsdecode
@@ -68,6 +74,12 @@ class SessionTest(unittest.TestCase):
         self.plan.bind.assert_called_once_with(self.capture_call.return_value)
         self.plan.validate_private.assert_called_once_with(self.capture_call.return_value, 'c'*64)
 
+    def test_same_inode_reopened_or_different_flock_cannot_prepare(self):
+        for record in ('', Proc.flock.replace('WRITE 55', 'WRITE 56')):
+            with patch.object(Proc, 'parent_flock', record), self.assertRaises(RuntimeError):
+                session.run(**self.args)
+        self.prepare.assert_not_called()
+
     def test_bad_parent_cannot_prepare(self):
         self.enterContext(patch.object(Proc, 'samefile', return_value=False))
         with self.assertRaises(RuntimeError):
@@ -83,6 +95,19 @@ class SessionTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             session.run(**self.args)
         self.plan.validate_private.assert_not_called()
+
+    def test_parent_loss_during_validation_blocks_next_protected_action(self):
+        def validate(bridge, token):
+            bridge.host.check()
+            self.events.append('validated')
+            self.os.getppid.return_value = 1
+            bridge.host.check()
+            self.events.append('reset')
+
+        self.plan.validate_private.side_effect = validate
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.assertEqual(self.events[-1], 'validated')
 
     def test_named_fifo_cannot_prepare(self):
         self.os.readlink.side_effect = None

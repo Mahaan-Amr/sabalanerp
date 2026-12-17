@@ -239,23 +239,43 @@ async function main() {
         : await finalize();
       assert.equal(finalized.status, 200, JSON.stringify(finalized.body));
       const detailCorrelationId = `${expected.caseId}-detail-during-write-locks`;
-      await prisma.$transaction(async tx => {
+      const previewCorrelationId = `${expected.caseId}-preview-during-write-locks`;
+      const readTimings = await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM partner_operations_controls WHERE id = 'partner-operations' FOR UPDATE`;
+        const owner = await tx.partnerSaleCase.findUniqueOrThrow({ where: { id: expected.caseId }, select: { profileId: true } });
+        await tx.$queryRaw`SELECT id FROM partner_profiles WHERE id = ${owner.profileId} FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${expected.caseId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM users WHERE id = ${actorId} FOR UPDATE`;
         await tx.$queryRaw`SELECT revision FROM effective_authorization_state WHERE id = 1 FOR UPDATE`;
-        // The separate HTTP request must complete before this transaction releases its locks.
-        const response = await fetch(`${base}/api/logistics/loadings/${loadingId}`, {
-          headers: { cookie: `${SESSION_COOKIE}=${logisticsSession.token}`, 'X-Correlation-Id': detailCorrelationId },
-          signal: AbortSignal.timeout(8_000),
-        });
-        const detail = await response.json() as { data?: { status: string } };
-        assert.equal(response.status, 200, JSON.stringify(detail));
-        assert.equal(detail.data?.status, 'FINALIZED');
-        const audited = await tx.effectiveAuthorizationAudit.count({ where: {
-          correlationId: detailCorrelationId, action: 'FULFILLMENT_READ', rootId: expected.caseId, allowed: true,
-        } });
-        assert.ok(audited > 0, 'loading details retain audited Case authorization while command rows are locked');
-      }, { timeout: 12_000 });
+        // Both HTTP requests must finish before this transaction releases its locks.
+        const read = async (suffix: string, correlationId: string) => {
+          const startedAt = performance.now();
+          const response = await fetch(`${base}/api/logistics/loadings/${loadingId}${suffix}`, {
+            headers: { cookie: `${SESSION_COOKIE}=${logisticsSession.token}`, 'X-Correlation-Id': correlationId },
+            signal: AbortSignal.timeout(8_000),
+          });
+          const body = await response.json() as { data?: { status?: string; documents?: unknown[]; canVoidDocuments?: boolean } };
+          assert.equal(response.status, 200, JSON.stringify(body));
+          assert.ok(body.data);
+          return { data: body.data, elapsedMs: Math.round(performance.now() - startedAt) };
+        };
+        const detail = await read('', detailCorrelationId);
+        assert.equal(detail.data.status, 'FINALIZED');
+        const preview = await read('/cancellation-documents', previewCorrelationId);
+        assert.deepEqual(preview.data.documents, []);
+        assert.equal(preview.data.canVoidDocuments, true);
+        for (const correlationId of [detailCorrelationId, previewCorrelationId]) {
+          const audited = await tx.effectiveAuthorizationAudit.count({ where: {
+            correlationId, action: 'FULFILLMENT_READ', rootId: expected.caseId, allowed: true,
+          } });
+          assert.ok(audited > 0, 'loading reads retain audited Case authorization while command rows are locked');
+        }
+        return { detailMs: detail.elapsedMs, previewMs: preview.elapsedMs };
+      }, { timeout: 20_000 });
+      if (process.env.PARTNER_LOADING_READ_CONCURRENCY_ONLY === '1') {
+        console.log(`Held write locks: finalized loading details HTTP 200 in ${readTimings.detailMs} ms, cancellation preview HTTP 200 in ${readTimings.previewMs} ms. Both audit decisions persisted before unlock.`);
+        return;
+      }
       if (!useBrowser) {
         const finalizedAgain = await finalize();
         assert.equal(finalizedAgain.status, 200, JSON.stringify(finalizedAgain.body));

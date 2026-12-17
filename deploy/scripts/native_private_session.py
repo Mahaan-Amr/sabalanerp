@@ -314,7 +314,6 @@ def _finish_transfer(parent, plan, bridge, token, addresses):
         target.check()
         require(time.monotonic() < deadline)
         journal.record('APPLICATION_VERIFIED', sha256=gates, fleet=apps)
-        retire()
         enrollment = prepare_admission(target, journal, captured, clean_stop, control, gates)
         address, observer = addresses
         digest = _leaf_digest()
@@ -327,6 +326,13 @@ def _finish_transfer(parent, plan, bridge, token, addresses):
         public_health()
         require(_check_apps(bridge, identity) == apps)
         with target.lock:
+            target.check()
+            require(time.monotonic() < deadline)
+            # The application marker is still mandatory on both origins.
+            # Keep the read-only, disconnected source and its live holder until
+            # the real nginx workers and independent observer have responded.
+            require(_check_gates(bridge, target, 'GATES_PASSED') == gates)
+            retire()
             target.check()
             require(time.monotonic() < deadline)
             journal.record('OPEN_INTENT', sha256=gates)

@@ -1,9 +1,11 @@
-"""Retire one successful supervised restore. Preview unless --apply is explicit."""
+"""Retire one successful supervised restore. Preview unless --apply <inventorySha256> is supplied."""
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -17,18 +19,56 @@ from independent_drill_restore import parse, read, require, same_json, sha
 def main(args):
     run, suffix, pin, *flags = args
     require(all(re.fullmatch("[a-zA-Z0-9]{8}", value) for value in (run, suffix))
-            and re.fullmatch("[a-f0-9]{64}", pin) and flags in ([], ["--apply"]))
+            and re.fullmatch("[a-f0-9]{64}", pin)
+            and (not flags or (len(flags) == 2 and flags[0] == "--apply"
+                               and re.fullmatch("[a-f0-9]{64}", flags[1]))))
     with ExitStack() as stack:
         host = restore.observe_host()
         bootstrap.hold_locks(stack)
-        return retire(run, suffix, pin, host, bool(flags))
+        return retire(stack, run, suffix, pin, host, flags[1] if flags else None)
 
 ROOT_UID = 0
 PG_UID = 70
 PROC = Path("/proc")
 
 
-def evidence(run, scratch, pin, host):
+def fingerprint(info):
+    return (*identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def verify_archive(stream, path, key):
+    require(fingerprint(os.fstat(stream.fileno()))[:7] == key[:7]
+            and fingerprint(restore.regular(path)) == key)
+
+
+def require_clear(metadata):
+    require(metadata.get("active", False) is False and metadata.get("incidentOpen", False) is False
+            and metadata.get("incidentHold") is None and metadata.get("drillHold") is None)
+
+
+def check_holds(run, release_dir):
+    qa = restore.PRIVATE/"native-qa"
+    shared = (restore.PRIVATE, qa, restore.STORE.parent, restore.STORE)
+    for folder in (*shared, run, run/"work"/"coordination", run/"work"/"reports"):
+        if folder == qa and qa.name not in os.listdir(restore.PRIVATE):
+            continue
+        require(folder.resolve(strict=True) == folder and stat.S_ISDIR(folder.lstat().st_mode))
+        for path in folder.iterdir():
+            # Shared custody roots also contain unrelated archived operations.
+            if folder in shared and not any(token in path.name for token in
+                                            (run.name, run.name.split(".")[1], release_dir.name+".")):
+                require(not re.fullmatch(r"\.?(incident([-_]hold|[-_]open)?|holds?|active)(\.json)?",
+                                         path.name, re.I))
+            else:
+                require(not re.search(r"(?:^|[-_.])(incident|hold|unproven|active)(?:$|[-_.])",
+                                      path.name, re.I))
+            if path.name == "operator-state.json":
+                state = parse(read(path))
+                require(state.get("incidentOpen") is False)
+                require_clear(state)
+
+
+def evidence(run, scratch, pin, host, stack=None):
     work = run/"work"
     raw = read(run/"result")
     require(sha(raw) == pin)
@@ -38,12 +78,15 @@ def evidence(run, scratch, pin, host):
     require(match)
     checkpoint, release = match.groups()
     side = restore.STORE/release/(checkpoint+".sabrec.json")
+    check_holds(run, side.parent)
+    require(set(side.parent.iterdir()) == {side, side.with_suffix("")})
     require(restore.regular(side).st_uid == restore.UID)
     updated = read(side)
     report = read(work/"reports"/(operation+".json"))
     require(same_json(result, dict(ok=True, stopped=True, operationId=operation,
                                    reportSha256=sha(report), sidecarSha256=sha(updated))))
     original = parse(read(work/"original.json"))
+    require_clear(original)
     record = parse(updated)["lastDrill"]
     require(same_json(parse(updated), dict(original, independentRestoreVerified=True, lastDrill=record))
             and same_json(parse(report), dict(metadata=original, drill=record)))
@@ -66,7 +109,20 @@ def evidence(run, scratch, pin, host):
                 recoveryHost=host, sourceDatabase=original["sourceDatabase"], targetDatabase=target,
                 ciphertextSha256=original["checksum"], ciphertextSize=original["size"],
                 snapshotSha256=roles["snapshotSha256"])))
-    return dict(result, resultSha256=pin, sealSha256=sha(seal), systemIdentifier=target["systemIdentifier"])
+    archive = side.with_suffix("")
+    key = fingerprint(restore.regular(archive))
+    require(type(original["size"]) is int and key[5] == original["size"] > 0)
+    if stack is not None:
+        flags = os.O_RDONLY if os.name == "nt" else os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        stream = stack.enter_context(os.fdopen(os.open(archive, flags), "rb"))
+        verify_archive(stream, archive, key)
+        digest = hashlib.sha256()
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+        require(digest.hexdigest() == original["checksum"])
+        verify_archive(stream, archive, key)
+    return dict(result, ciphertextIdentity=key, ciphertextSha256=original["checksum"],
+                resultSha256=pin, sealSha256=sha(seal), systemIdentifier=target["systemIdentifier"])
 
 
 def identity(info):
@@ -80,8 +136,10 @@ def inventory(work, scratch, proof):
                       work/"reports", scratch/"data", scratch/"socket"):
         require(stat.S_ISDIR(directory.lstat().st_mode))
     coordination = work/"coordination"
+    state = parse(read(coordination/"state.json"))
+    require_clear(state)
     require(not any(p.name.startswith("pending-restore") for p in coordination.iterdir())
-            and parse(read(coordination/"state.json"))["mode"] == "NORMAL"
+            and state["mode"] == "NORMAL"
             and restore.regular(coordination/"deployment-runtime-control.lock").st_size == 0)
     data = scratch/"data"
     require(not any((scratch/"socket").iterdir()) and "postmaster.pid" not in os.listdir(data))
@@ -111,7 +169,7 @@ def inventory(work, scratch, proof):
         else:
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
         if remove:
-            entries[path] = (*key, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            entries[path] = fingerprint(info)
 
     for base, folder, keep in ((restore.ROOT, work, {"reports","original.json","coordination"}),
                                (restore.SHM, scratch, {"role-target.json","socket"})):
@@ -130,12 +188,16 @@ def sync_directory(path):
         os.close(fd)
 
 
-def publish(path, document):
+def publish_bytes(path, data):
     with path.open("xb") as stream:
-        stream.write(json.dumps(document, sort_keys=True).encode())
+        stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
     sync_directory(path.parent)
+
+
+def publish(path, document):
+    publish_bytes(path, json.dumps(document, sort_keys=True).encode())
 
 
 def terminal(run_id):
@@ -189,26 +251,36 @@ def checked_idle(run_id, work, scratch):
     terminal(run_id)
 
 
-def retire(run_id, suffix, pin, host, apply):
+def retire(stack, run_id, suffix, pin, host, reviewed):
     run = restore.ROOT/("continuity."+run_id)
     scratch = restore.SHM/("drill-restore."+suffix)
     work = run/"work"
     before, after = run/"retire-before.json", run/"retire-after.json"
-    require(not any(os.path.lexists(p) for p in (before, after)))
+    durable = run/"role-target.json"
+    require(not any(os.path.lexists(p) for p in (before, after, durable)))
     for folder in (run, work, scratch):
         bootstrap.private_directory(folder)
-    proof = evidence(run, scratch, pin, host)
+    proof = evidence(run, scratch, pin, host, stack)
     entries = inventory(work, scratch, proof)
     manifest = dict(proof=proof, work=str(work), scratch=str(scratch), objects=len(entries),
+                    diskAvailableBytesBefore=shutil.disk_usage(work).free,
+                    shmAvailableBytesBefore=shutil.disk_usage(scratch).free,
                     bytes=sum(v[5] for v in entries.values() if stat.S_ISREG(v[2])),
                     inventorySha256=sha(json.dumps([(str(p), v) for p, v in entries.items()]).encode()))
     checked_idle(run_id, work, scratch)
-    if not apply:
+    require(evidence(run, scratch, pin, host) == proof)
+    if reviewed is None:
         return dict(manifest, status="PREVIEW")
+    require(reviewed == manifest["inventorySha256"] and inventory(work, scratch, proof) == entries)
+    seal = read(scratch/"role-target.json")
+    require(sha(seal) == proof["sealSha256"])
+    publish_bytes(durable, seal)
+    require(read(durable) == seal and inventory(work, scratch, proof) == entries)
     publish(before, dict(manifest, status="PLANNED", timeNs=time.time_ns(),
                          objectsByPath={str(path): key for path, key in entries.items()}))
-    require(inventory(work, scratch, proof) == entries and evidence(run, scratch, pin, host) == proof)
     checked_idle(run_id, work, scratch)
+    require(inventory(work, scratch, proof) == entries and evidence(run, scratch, pin, host) == proof)
+    require(read(durable) == seal)
     for path, key in entries.items():
         info = path.lstat()
         require(identity(info) == key[:5] and path.resolve(strict=True) == path)
@@ -221,8 +293,11 @@ def retire(run_id, suffix, pin, host, apply):
         sync_directory(path)
     require(set(os.listdir(work)) == {"coordination","reports","original.json"}
             and set(os.listdir(scratch)) == {"socket","role-target.json"}
-            and evidence(run, scratch, pin, host) == proof and restore.observe_host() == host)
-    receipt = dict(manifest, status="RETIRED", timeNs=time.time_ns())
+            and evidence(run, scratch, pin, host) == proof and restore.observe_host() == host
+            and read(durable) == seal)
+    receipt = dict(manifest, status="RETIRED", timeNs=time.time_ns(),
+                   diskAvailableBytesAfter=shutil.disk_usage(work).free,
+                   shmAvailableBytesAfter=shutil.disk_usage(scratch).free)
     publish(after, receipt)
     return receipt
 

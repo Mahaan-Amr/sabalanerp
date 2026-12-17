@@ -30,6 +30,30 @@ class MountProvision(unittest.TestCase):
         self.enterContext(patch.object(mounts, "UNITS", self.root))
         self.run = self.enterContext(patch.object(mounts.install.review, "_read"))
 
+    def reject_replacement(self, step):
+        from docker_engine_controller import Supervisor
+
+        host, journal, _ = self.owner
+        for pid in (44, 43):
+            with self.subTest(pid=pid):
+                owner = ((1, 2), (pid, "123.4", "postgres", "5678"), "bootstrap")
+                before = journal.path.read_bytes()
+                with Supervisor(lambda: owner) as replacement, self.assertRaises(RuntimeError):
+                    step(host, journal, replacement)
+                self.assertEqual(journal.path.read_bytes(), before)
+
+    def test_replacement_after_provisioning_cannot_mount(self):
+        self.linux()
+        self.reject_replacement(mounts.provision)
+        self.assertEqual(self.starts, [])
+
+    def test_replacement_after_mounting_cannot_install_ingress(self):
+        import native_ingress_install as ingress
+        self.linux()
+        mounts.provision(*self.owner)
+        with patch.object(mounts, "verify", side_effect=AssertionError("reached ingress")):
+            self.reject_replacement(ingress.install)
+
     def test_foreign_volume(self):
         self.ready()
         self.run.return_value = json.dumps([{"Name": "foreign"}]).encode()

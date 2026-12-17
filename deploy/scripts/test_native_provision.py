@@ -14,31 +14,12 @@ class Provision(unittest.TestCase):
     def prepare(self, system="5678"):
         import hashlib
         import json
-        from pathlib import Path
-        import tempfile
-        from types import SimpleNamespace
-        from docker_engine_controller import Journal, HostOwner, Supervisor
-        import native_host_install as install
+        from test_native_host_install import HostInstall
         import native_postgres as pg
 
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        host = HostOwner(root)
-        host.path = root / "deployment.lock"
-        host.fd = 9
-        journal = self.enterContext(Journal(root, "bootstrap"))
-        supervisor = self.enterContext(Supervisor(lambda: ((1, 2), (43, "123.4", "postgres", "5678"), "bootstrap")))
-        self.enterContext(patch.object(host, "check", return_value=(1, 2)))
-        self.enterContext(patch.object(install.review, "_lock", return_value=(1, 2)))
-        self.enterContext(patch.object(install, "STATE", root))
-        self.enterContext(patch.object(install, "_trusted", side_effect=lambda p: SimpleNamespace(
-            st_size=p.stat().st_size, st_mode=0o600, st_dev=p.stat().st_dev, st_ino=p.stat().st_ino)))
-        for phase in ("both-storage-hosts", "signed-host-package-chain", "host-package-review"):
-            journal.record(phase, sha256="1"*64)
-        journal.record("HOST_INSTALL_INTENT")
-        journal.record("HOST_PACKAGE_STARTED", sha256="1"*64)
-        journal.record("HOST_PACKAGE_PID", pid=42)
-        journal.record("HOST_PACKAGE_EXIT", status=0)
-        journal.record("HOST_PACKAGES_VERIFIED", sha256="1"*64)
+        HostInstall.exercise(self)
+        host, journal, supervisor = self.bootstrap
+        root = journal.root
         image = root / "runtime.raw"
         image.write_bytes(b"fixture")
         digest = hashlib.sha256(image.read_bytes()).hexdigest()
@@ -49,6 +30,18 @@ class Provision(unittest.TestCase):
                        sha256=hashlib.sha256(json.dumps(pin, sort_keys=True).encode()).hexdigest())
         self.args = (host, journal, supervisor, pin, image, b"secret:abc\\xyz")
         self.root, self.journal = root, journal
+
+    def test_replacement_is_rejected_before_renewal(self):
+        from unittest.mock import Mock
+        from docker_engine_controller import Supervisor
+
+        self.prepare()
+        renew = Mock(return_value=self.args[2].owner)
+        with Supervisor(renew) as replacement:
+            renew.reset_mock()
+            with self.assertRaises(RuntimeError):
+                provisioner.provision(*self.args[:2], replacement, *self.args[3:])
+            renew.assert_not_called()
 
     def test_pin_must_match_live_holder_before_install(self):
         self.prepare(system="1234")

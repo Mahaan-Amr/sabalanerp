@@ -77,6 +77,9 @@ class ReadbackTest(unittest.TestCase):
         del manifest['applicationTopology']
         manifest['components'].append(dict(path='inquiry/inquiry.db', size=42, sha256='f'*64))
         self.metadata['rollbackReleaseSet']['inquiry'] = 'sha256:'+'6'*64
+        receipt = dict(format='sabalan-retired-inquiry-archive/v1', deploymentId='deploy-test',
+                       rollbackCheckpointSha256=self.metadata['checksum'], plaintextSqliteSha256='f'*64)
+        self.metadata['inquiryRetirementArchive'] = receipt
         verify = self.supervised()
         paths = self.local, self.remote, self.coordination
         side = Path(str(self.remote)+'.json')
@@ -96,6 +99,24 @@ class ReadbackTest(unittest.TestCase):
             side.write_bytes(side.read_bytes() + b' ')
             with self.assertRaises(Blocked):
                 checkpoint.readback(*paths)
+
+        for field in receipt:
+            with self.subTest(field=field):
+                self.metadata['inquiryRetirementArchive'] = dict(receipt, **{field: 'a'*64})
+                self.seal(drilled=True)
+                with patch.object(checkpoint, '_DEC16_ARCHIVE', pins()), self.assertRaises(Blocked):
+                    checkpoint.readback(*paths)
+        self.metadata['inquiryRetirementArchive'] = receipt
+        manifest['inquiryRetirementArchive'] = receipt
+        self.seal(drilled=True)
+        with patch.object(checkpoint, '_DEC16_ARCHIVE', pins()), self.assertRaises(Blocked):
+            checkpoint.readback(*paths)
+
+    def test_v2_rejects_metadata_only_retirement_receipt(self):
+        self.metadata['inquiryRetirementArchive'] = dict(format='sabalan-retired-inquiry-archive/v1')
+        self.seal()
+        with self.assertRaises(Blocked):
+            checkpoint.readback(self.local, self.remote, self.coordination)
 
     def test_incomplete_manifest_is_rejected_even_with_matching_hashes(self):
         del self.metadata['manifest']['components'][0]

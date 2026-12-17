@@ -148,17 +148,23 @@ def _validate(metadata, *, historical=False):
             and all(re.fullmatch('sha256:[a-f0-9]{64}', value) for value in rollback.values()))
     manifest = metadata['manifest']
     if historical:
-        require(manifest['formatVersion'] == 1)
+        # Retirement produced the receipt after packaging the v1 checkpoint.
+        receipt = metadata.get('inquiryRetirementArchive')
+        require(manifest['formatVersion'] == 1 and 'inquiryRetirementArchive' not in manifest
+                and isinstance(receipt, dict) and receipt.get('format') == 'sabalan-retired-inquiry-archive/v1'
+                and receipt.get('deploymentId') == operation
+                and receipt.get('rollbackCheckpointSha256') == metadata['checksum'])
     else:
-        require(manifest['formatVersion'] == 2 and manifest['applicationTopology'] == 'erp-only')
+        require(manifest['formatVersion'] == 2 and manifest['applicationTopology'] == 'erp-only'
+                and manifest.get('inquiryRetirementArchive') == metadata.get('inquiryRetirementArchive'))
     require(manifest['format'] == 'sabalan-recovery' and manifest['packageType'] == 'COMPLETE'
-            and manifest['sanitized'] is False and manifest['commit'] == metadata['targetCommit']
-            and manifest.get('inquiryRetirementArchive') == metadata.get('inquiryRetirementArchive'))
+            and manifest['sanitized'] is False and manifest['commit'] == metadata['targetCommit'])
     paths = {}
     for component in manifest['components']:
         path = component['path']
         if path.startswith('inquiry/'):
-            require(historical and path == 'inquiry/inquiry.db')
+            require(historical and path == 'inquiry/inquiry.db'
+                    and receipt.get('plaintextSqliteSha256') == component['sha256'])
         require(path not in paths and chr(92) not in path
                 and all(part not in ('', '.', '..') for part in path.split('/'))
                 and re.fullmatch('[a-f0-9]{64}', component['sha256'])

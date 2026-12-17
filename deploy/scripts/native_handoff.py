@@ -1,5 +1,5 @@
 """Private physical-copy validation for the owner of a fenced maintenance operation."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import re
 import subprocess
 
@@ -34,7 +34,7 @@ def digest(value):
 
 
 @contextmanager
-def overlap(host, source, site, pin, operation, token, release, commit):
+def overlap(host, source, site, pin, operation, token, release, commit, *, closure=None):
     """Borrow a running source supervisor. Never transfer authority or reopen traffic.
 
     The protected site owns durable fencing, private copy lifecycle and verification.
@@ -53,8 +53,17 @@ def overlap(host, source, site, pin, operation, token, release, commit):
     source.check()
     boundary = digest(site.fenced(original, release, commit))
 
+    from native_source import DockerSource
+    binding = nullcontext()
+    if isinstance(source.renew, DockerSource) or closure is not None:
+        from native_source_close import _Closure
+        require(type(closure) is _Closure)
+        binding = closure._bind(host, source, site, pin, operation, token, release, commit, boundary)
+
     def guard():
         with source.lock:
+            if closure is not None:
+                closure._check()
             source.check()
             require(source.owner == original and host.check() == lock)
             require(type(session[0]) is int and session[0] > 0)
@@ -62,13 +71,15 @@ def overlap(host, source, site, pin, operation, token, release, commit):
         require(site.fenced(original, release, commit) == boundary)
         return original
 
-    with Supervisor(guard) as monitor:
+    with binding, Supervisor(guard) as monitor:
         check = monitor.check
         with source.lock:
             inventory = digest(site.source_inventory(original, pin.copy()))
         check()
         checkpoint = digest(site.remote_checkpoint(original, release, commit, inventory, check))
         check()
+        if closure is not None:
+            require((inventory, checkpoint) == closure._receipts)
         manifest = digest(site.capture(original, checkpoint, check))
         check()
         require(site.verify_backup(original, checkpoint, manifest, check) == manifest)

@@ -30,6 +30,7 @@ class DockerSource:
                 and pin['auth'] == 'scram' and pin['database'] != 'postgres')
         lease = LeaseSQL(operation, token, release, commit)
         self._pin = pin.copy()
+        self._lease = lease
         self._renewal = lease.renewal(pin, session, sleeping=True)
         self._holder = lease.holder(pin, session, sleeping=True)
         self._host = host
@@ -112,8 +113,21 @@ class DockerSource:
     def source_inventory(self, original, pin):
         require(not self._lost and original == self._owner and self._pin == pin)
         self.source_quiet(original, QUIET.format(holder=self._owner[1][0]))
+        return self._inventory()
+
+    def _inventory(self, *, without_closure=False):
+        require(not self._lost)
+        pin = self._pin
         self._lost = True
         sql = Path(__file__).with_name('host_postgres.sql').read_text('ascii')
+        if without_closure:
+            # Compare to the pre-change baseline separately. Physical copy
+            # comparisons always include the full catalog, including this row.
+            marker = 'FROM pg_db_role_setting s)'
+            require(sql.count(marker) == 1)
+            sql = sql.replace(marker, f"""FROM pg_db_role_setting s
+                WHERE NOT (s.setdatabase = {pin['databaseOid']} AND s.setrole = 0
+                           AND s.setconfig = ARRAY['default_transaction_read_only=on']))""")
         inventory = json.loads(self._query(sql))
         preflight(inventory)
         require(inventory['system'] == pin['systemIdentifier']

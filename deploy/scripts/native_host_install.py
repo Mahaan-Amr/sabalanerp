@@ -95,7 +95,7 @@ def reuse_review(directory):
     evidence = {}
     for name, (version, arch, _) in review.PINS.items():
         require(inventory.get(name) == (arch, 'install ok installed', version))
-        evidence[name] = review.review_archive(directory / (name + '.deb'), name)
+        evidence[name] = review.review_archive(directory / (name + '.deb'), name, installed=True)
         files = _Linux().installed('libpq5:amd64' if name == 'libpq5' else name)
         require({k: hashlib.sha256(v).hexdigest() for k, v in files.items()} == evidence[name]['scripts'])
     require(not review._read('/usr/bin/dpkg', '--verify', *review.PINS))

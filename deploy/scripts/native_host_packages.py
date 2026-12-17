@@ -79,7 +79,7 @@ def _read(*argv, env=ENV):
     return result.stdout
 
 
-def review_archive(path, name):
+def review_archive(path, name, *, installed=False):
     version, arch, digest = PINS[name]
     require(path.name == name + '.deb' and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
     fields = _read('/usr/bin/dpkg-deb', '-f', path, 'Package', 'Version', 'Architecture')
@@ -101,8 +101,15 @@ def review_archive(path, name):
             try:
                 current = target.lstat()
             except FileNotFoundError:
+                require(not installed)
                 continue
-            require(member.isdir() and stat.S_ISDIR(current.st_mode))
+            if installed and member.isfile():
+                require(stat.S_ISREG(current.st_mode) and current.st_uid == member.uid
+                        and not current.st_mode & 0o022 and target.read_bytes() == archive.extractfile(member).read())
+            elif installed and member.issym():
+                require(stat.S_ISLNK(current.st_mode) and os.readlink(target) == member.linkname)
+            else:
+                require(member.isdir() and stat.S_ISDIR(current.st_mode))
     return dict(version=version, architecture=arch, sha256=digest, scripts=scripts)
 
 

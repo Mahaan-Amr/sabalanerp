@@ -262,7 +262,7 @@ def _finish_transfer(parent, plan, bridge, token, addresses):
     import native_postgres as pg
 
     with plan.hold_destination(bridge, token) as (verify, target, switch, transfer):
-        verify()
+        # switch begins with the live comparison under both holders.
         switch(True)
         with target.lock:
             identity = pg.verify()

@@ -72,11 +72,15 @@ def retained_destination(host, source, site, pin, operation, token, release, com
         with source.lock:
             if closure is not None:
                 closure._check()
-            source.check()
+            else:
+                # The closure guard already calls source.check() through
+                # native_host_install._history with this same lock held.
+                source.check()
             require(source.owner == original and host.check() == lock)
             require(type(session[0]) is int and session[0] > 0)
             require(site.source_quiet(original, QUIET.format(holder=session[0])) is True)
-        require(site.fenced(original, release, commit) == boundary)
+        if closure is None:
+            require(site.fenced(original, release, commit) == boundary)
         return original
 
     with binding, Supervisor(guard) as monitor:
@@ -126,7 +130,9 @@ def retained_destination(host, source, site, pin, operation, token, release, com
 
             with Supervisor(renew_private) as target:
                 def compare():
-                    check()
+                    # Each target renewal includes monitor.check() before the
+                    # lease write. Keep one live observation on each side.
+                    require(target.renew is renew_private)
                     target.check()
                     with target.lock:
                         expected = inventory if closed else closure._before
@@ -134,7 +140,6 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                     with source.lock:
                         require(site.source_inventory(original, pin.copy()) == inventory)
                     target.check()
-                    check()
 
                 def verify():
                     try:

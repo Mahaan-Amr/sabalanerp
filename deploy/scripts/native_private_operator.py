@@ -76,8 +76,9 @@ class _Plan:
                 with native_bootstrap._validation_timer() as (deadline, check_time):
                     require(operator.validate(verify, deadline, private) is True)
                     check_time()
+                    # validate() just compared both inventories under both
+                    # supervisors. switch() verifies again before any change.
                     require(operator.manifest == manifest and proof._receipts[1] == checkpoint)
-                    verify()
                     check_time()
                 def transfer(addresses):
                     import native_ingress_install

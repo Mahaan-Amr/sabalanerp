@@ -141,7 +141,10 @@ def _install(host, journal, supervisor, directory, rows):
                             continue
                     journal.record('HOST_PACKAGE_LATE_EXIT', status=late)
                 raise RuntimeError('Host package completion uncertain') from error
-            exited = child.pid
+            # A signalled apt may leave a child in another process group
+            # that has yet to acquire the package locks. Retain the policy.
+            if status >= 0:
+                exited = child.pid
             journal.record('HOST_PACKAGE_EXIT', status=status)
             phases.extend(['HOST_PACKAGE_PID', 'HOST_PACKAGE_EXIT'])
             guard()

@@ -29,13 +29,16 @@ class SourceTest(unittest.TestCase):
                      for (service, (cid, image)), status in zip(self.containers.items(), ['running', 'exited'])]
         self.lock = self.enterContext(patch('native_host_packages._lock', return_value=(1, 2)))
         self.source = DockerSource(InheritedHost(), self.pin, self.session, self.containers,
-                                   'deploy-test', 'd'*64, 'current', 'c'*40)
+                                   'deploy-test', 'd'*64, 'candidate', 'e'*40,
+                                   serving_release='current', serving_commit='c'*40)
         self.run = self.enterContext(patch('subprocess.run', side_effect=self.docker))
 
     def docker(self, command, **options):
         if 'inspect' in command:
             output = json.dumps(self.rows).encode()
         elif b'UPDATE public.' in options['input']:
+            self.assertIn(b"\"releaseId\" = 'candidate'", options['input'])
+            self.assertIn(b"\"targetCommit\" = '" + b'e'*40 + b"'", options['input'])
             output = b'1\n'
         elif b'pg_authid' in options['input']:
             output = json.dumps(SOURCE).encode() + b'\n'
@@ -59,6 +62,18 @@ class SourceTest(unittest.TestCase):
         owner = self.source()
         with self.assertRaises(RuntimeError):
             self.source.source_quiet(owner, 'SELECT true')
+
+    def test_operation_release_cannot_replace_serving_release(self):
+        self.rows[1]['Config']['Env'][1] = 'DEPLOYMENT_RELEASE_ID=candidate'
+        with self.assertRaises(RuntimeError):
+            self.source()
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_operation_commit_cannot_replace_serving_commit(self):
+        self.rows[1]['Config']['Env'][0] = 'APP_COMMIT=' + 'e'*40
+        with self.assertRaises(RuntimeError):
+            self.source()
+        self.assertEqual(self.run.call_count, 1)
 
     def test_release_drift_prevents_renewal_even_if_restored(self):
         env = self.rows[1]['Config']['Env']

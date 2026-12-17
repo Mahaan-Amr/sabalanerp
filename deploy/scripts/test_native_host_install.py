@@ -100,15 +100,18 @@ class HostInstall(unittest.TestCase):
         self.assertCountEqual([Path(p).name for p in argv[argv.index('install') + 1:]],
                               [name + '.deb' for name in install.review.PINS])
         self.assertEqual(mask.read_text(), '/dev/null')
-        self.assertEqual(hook.exists(), late or orphan or busy)
+        self.assertEqual(hook.exists(), late or orphan or busy or status < 0)
         return [json.loads(row)['phase'] for row in journal.path.read_bytes().splitlines()]
 
     def test_exact_offline_install_leaves_persistent_mask(self):
         self.assertEqual(self.exercise()[-4:], ['HOST_PACKAGE_STARTED', 'HOST_PACKAGE_PID',
                                                 'HOST_PACKAGE_EXIT', 'HOST_PACKAGES_VERIFIED'])
 
-    def test_apt_death_with_live_package_group_retains_policy(self):
-        self.assertEqual(self.exercise(status=-9, orphan=True)[-1], 'CONTROLLED_RECOVERY')
+    def test_signalled_apt_retains_policy_even_with_clear_group_and_locks(self):
+        self.assertEqual(self.exercise(status=-9)[-2:], ['HOST_PACKAGE_EXIT', 'CONTROLLED_RECOVERY'])
+
+    def test_apt_exit_with_live_package_group_retains_policy(self):
+        self.assertEqual(self.exercise(status=1, orphan=True)[-1], 'CONTROLLED_RECOVERY')
 
     def test_dpkg_outside_apt_group_holding_database_lock_retains_policy(self):
         self.assertEqual(self.exercise(busy=True)[-1], 'CONTROLLED_RECOVERY')

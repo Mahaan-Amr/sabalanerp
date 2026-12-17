@@ -67,6 +67,18 @@ class Bootstrap(unittest.TestCase):
                 self.assertIn(b'NOLOGIN', payload)
                 self.assertIn(b'deployment_drill_environment_marker', payload)
 
+    def test_worker_creates_and_verifies_non_inheriting_roles(self):
+        plan = inventory()
+        plan["roles"].append(dict(name="sabalan_sepidar_opening_controller", login=False,
+                                  connectionLimit=-1, validUntil=None))
+        with tempfile.TemporaryDirectory() as tmp:
+            sql = drill.payload(Path(tmp), plan).decode().splitlines()[2]
+        for role in plan["roles"]:
+            self.assertIn(f'CREATE ROLE "{role["name"]}" NOINHERIT ', sql)
+        self.assertIn("NOT rolinherit", sql)
+        self.assertIn("SELECT count(*) FROM pg_catalog.pg_roles", sql)
+        self.assertIn(") = 3", sql)
+
     def test_existing_cluster_is_never_reused_or_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

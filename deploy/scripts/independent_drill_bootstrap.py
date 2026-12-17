@@ -100,14 +100,17 @@ def payload(root, plan):
         name = role["name"]
         login = f"LOGIN PASSWORD '{secret(root, name+'.password')}'" if role["login"] else "NOLOGIN"
         expiry = f" VALID UNTIL '{role['validUntil']}'" if role["validUntil"] else ""
-        sql.append(f'CREATE ROLE "{name}" {login} CONNECTION LIMIT {role["connectionLimit"]}{expiry};')
+        sql.append(f'CREATE ROLE "{name}" NOINHERIT {login} CONNECTION LIMIT {role["connectionLimit"]}{expiry};')
     sql.append(f'CREATE DATABASE sabalan_drill OWNER "{owner}";')
+    principals = ", ".join(f"'{role['name']}'" for role in plan["roles"])
     sql.append(f"""SELECT json_build_object('name',datname,'oid',oid::text,'owner',pg_get_userbyid(datdba),
         'systemIdentifier',(pg_control_system()).system_identifier::text)
         FROM pg_database WHERE datname='sabalan_drill' AND pg_get_userbyid(datdba)=session_user
         AND session_user=current_user AND current_user='{owner}' AND current_setting('is_superuser')='on'
         AND current_setting('server_version_num')='150016' AND current_setting('listen_addresses')=''
         AND current_setting('unix_socket_directories')='/mnt' AND inet_server_addr() IS NULL
+        AND (SELECT count(*) FROM pg_catalog.pg_roles
+             WHERE rolname IN ({principals}) AND NOT rolinherit) = {len(plan["roles"])}
         AND (SELECT marker FROM deployment_drill_environment_marker WHERE singleton)='{marker}';""")
     return (owner+"\n"+password+"\n"+" ".join(sql).replace("\n", " ")+"\n").encode()
 

@@ -15,6 +15,7 @@ import native_private_start
 
 from docker_engine_controller import require
 import native_bootstrap
+import native_handoff
 from native_handoff import digest
 import native_owner_bridge
 
@@ -47,15 +48,45 @@ class _Plan:
         self._identity = bridge.host, bridge._operation, bridge._release, bridge._commit, bridge._session
         self._bound = bridge
 
-    def validate_private(self, bridge, token):
+    @contextmanager
+    def _prepared(self, bridge):
         require(type(bridge) is native_owner_bridge._Bridge and self._bound is bridge)
         self._bound = False
         require(self._identity == (bridge.host, bridge._operation, bridge._release, bridge._commit, bridge._session))
         directory, image, backup_host, maximum_bytes = self._inputs
         with ExitStack() as resources:
             operator = _Operator(bridge, self._capacity, directory, self._indexes, resources)
-            native_bootstrap.validate_private(bridge, token, operator, directory=directory, image=image,
-                                              backup_host=backup_host, maximum_bytes=maximum_bytes)
+            yield operator, dict(directory=directory, image=image, backup_host=backup_host,
+                                 maximum_bytes=maximum_bytes)
+
+    def validate_private(self, bridge, token):
+        with self._prepared(bridge) as (operator, options):
+            native_bootstrap.validate_private(bridge, token, operator, **options)
+
+    @contextmanager
+    def hold_destination(self, bridge, token):
+        """Keep both holders through the decision. Abort only after a proven private stop."""
+        with self._prepared(bridge) as (operator, options), native_bootstrap.prepared_source(
+                bridge, token, operator, **options) as prepared:
+            host, source, site, binding, proof, private, check = prepared
+            with native_handoff.retained_destination(host, source, site, *binding, closure=proof) as pair:
+                verify, target, manifest, checkpoint = pair
+                with native_bootstrap._validation_timer() as (deadline, check_time):
+                    require(operator.validate(verify, deadline, private) is True)
+                    check_time()
+                    require(operator.manifest == manifest and proof._receipts[1] == checkpoint)
+                    verify()
+                    check_time()
+                yield verify, target
+                verify()
+            with native_bootstrap._validation_timer() as (_, check_time):
+                check()
+                operator.post_overlap(private, proof, check_time)
+                require(site.aborted_before_cutover(source.owner, *binding[-2:]) is True)
+                proof.abort(check_time=check_time)
+                check()
+                check_time()
+
 
 
 @contextmanager

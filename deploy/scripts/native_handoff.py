@@ -1,5 +1,6 @@
 """Private physical-copy validation for the owner of a fenced maintenance operation."""
 from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
 import re
 import subprocess
 
@@ -40,6 +41,13 @@ def overlap(host, source, site, pin, operation, token, release, commit, *, closu
     The protected site owns durable fencing, private copy lifecycle and verification.
     Its long operations must poll the supplied check and retain artifacts on loss.
     """
+    with retained_destination(host, source, site, pin, operation, token, release, commit, closure=closure) as pair:
+        yield pair[0]
+
+
+@contextmanager
+def retained_destination(host, source, site, pin, operation, token, release, commit, *, closure):
+    """The target lease and advisory process must outlive the final comparison."""
     pin = pin.copy()
     pg.check_identity(pin, pin)
     require(pin['auth'] == 'scram' and pin['database'] != 'postgres')
@@ -90,6 +98,9 @@ def overlap(host, source, site, pin, operation, token, release, commit, *, closu
             current, holder, observed = destination.binding(operation)
             require(current == lock and observed == dict(pin, peerRole=pin['operator']) and holder != session)
 
+            from native_source_close import _checkpoint_condition
+            copied = SimpleNamespace(_holder=lease._sql.holder(pin, holder), _lease=lease._sql)
+
             def renew_private():
                 with monitor.lock:
                     require(not monitor.stop.is_set())
@@ -97,6 +108,7 @@ def overlap(host, source, site, pin, operation, token, release, commit, *, closu
                            '-p', '5432', '-U', pin['operator'], '-d',
                            f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
                 sql = QUIET.format(holder=holder[0]) + f"""
+                   AND ({_checkpoint_condition(copied, checkpoint)})
                    AND current_database() = '{pin["database"]}'
                    AND (pg_control_system()).system_identifier::text = '{holder[3]}'
                    AND NOT pg_is_in_recovery() AND inet_server_addr() IS NULL;
@@ -128,6 +140,6 @@ def overlap(host, source, site, pin, operation, token, release, commit, *, closu
                         raise
 
                 verify()
-                yield verify
+                yield verify, target, manifest, checkpoint
                 verify()
         check()

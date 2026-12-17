@@ -76,6 +76,38 @@ def validate_private(bridge, token, operator, *, directory, image, backup_host, 
     aborted_before_cutover must prove the private copy is isolated and no
     handoff occurred. The caller retains maintenance and recovery throughout.
     """
+    with prepared_source(bridge, token, operator, directory=directory, image=image,
+                         backup_host=backup_host, maximum_bytes=maximum_bytes) as prepared:
+        host, supervisor, site, binding, proof, private, check = prepared
+        owner = supervisor.owner
+        release, commit = binding[-2:]
+        with ExitStack() as validation:
+            with native_handoff.overlap(host, supervisor, site, *binding, closure=proof) as verify:
+                # Arm only after capture and private startup, through overlap teardown.
+                deadline, check_time = validation.enter_context(_validation_timer())
+
+                def bounded_verify():
+                    check_time()
+                    verify()
+                    check_time()
+
+                require(operator.validate(bounded_verify, deadline, private) is True)
+                bounded_verify()
+            check_time()
+            check()
+            check_time()
+            operator.post_overlap(private, proof, check_time)
+            check_time()
+            require(site.aborted_before_cutover(owner, release, commit) is True)
+            check_time()
+            proof.abort(check_time=check_time)
+            check()
+            check_time()
+
+
+@contextmanager
+def prepared_source(bridge, token, operator, *, directory, image, backup_host, maximum_bytes):
+    """Keep the original maintenance owner, journal, source fence and closure alive."""
     require(type(bridge) is native_owner_bridge._Bridge)
     _require_free_timer()
     host, operation = bridge.host, bridge._operation
@@ -148,28 +180,7 @@ def validate_private(bridge, token, operator, *, directory, image, backup_host, 
                 journal.record('CHECKPOINT_REVERIFIED', sha256=checkpoint)
                 binding = pin, operation, token, release, commit
                 proof = native_source_close.close(*args, site, *binding)
-                with ExitStack() as validation:
-                    with native_handoff.overlap(host, supervisor, site, *binding, closure=proof) as verify:
-                        # Arm only after capture and private startup, through overlap teardown.
-                        deadline, check_time = validation.enter_context(_validation_timer())
-
-                        def bounded_verify():
-                            check_time()
-                            verify()
-                            check_time()
-
-                        require(operator.validate(bounded_verify, deadline, private) is True)
-                        bounded_verify()
-                    check_time()
-                    check()
-                    check_time()
-                    operator.post_overlap(private, proof, check_time)
-                    check_time()
-                    require(site.aborted_before_cutover(owner, release, commit) is True)
-                    check_time()
-                    proof.abort(check_time=check_time)
-                    check()
-                    check_time()
+                yield host, supervisor, site, binding, proof, private, check
             except BaseException:
                 journal.record('CONTROLLED_RECOVERY', unresolved=True)
                 raise

@@ -1589,7 +1589,8 @@ test('real-schema loading source selects canonical delivery evidence without cha
       throw new Error('Select either the Partner loading lock-order probe or the personal pickup acceptance flow');
     }
     const readConcurrencyOnly = process.env.PARTNER_LOADING_READ_CONCURRENCY_ONLY === '1';
-    if (!readConcurrencyOnly && process.env.PERSONAL_PICKUP_ACCEPTANCE !== '1') {
+    const cancellationOnly = ['BEFORE_EXIT', 'AFTER_EXIT'].includes(process.env.PARTNER_LOADING_CANCELLATION_SCENARIO ?? '');
+    if (!readConcurrencyOnly && !cancellationOnly && process.env.PERSONAL_PICKUP_ACCEPTANCE !== '1') {
       const loadingProbe = await promisify(execFile)(process.execPath, ['backend/node_modules/tsx/dist/cli.mjs',
         'backend/src/services/__tests__/partnerLoadingHttpProbe.ts'], { timeout: 120_000, env: { ...process.env,
           DATABASE_URL: temporary.databaseUrl, PARTNER_TEST_ACTOR_ID: actorId, PARTNER_TEST_OWNER: JSON.stringify(expected) } });
@@ -1611,7 +1612,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
       `backend/src/services/__tests__/${probe}.ts`], { timeout: 180_000, env: { ...process.env,
         DATABASE_URL: temporary.databaseUrl, PARTNER_TEST_ACTOR_ID: actorId, PARTNER_TEST_ACCOUNTANT_ID: accountantId,
         PARTNER_TEST_OWNER: JSON.stringify(expected) } });
-    if (readConcurrencyOnly || process.env.PERSONAL_PICKUP_ACCEPTANCE === '1') console.log(result.stdout.trim());
+    if (readConcurrencyOnly || cancellationOnly || process.env.PERSONAL_PICKUP_ACCEPTANCE === '1') console.log(result.stdout.trim());
   } finally {
     await database.$disconnect();
     await temporary.cleanup();

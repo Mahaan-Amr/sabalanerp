@@ -13,7 +13,8 @@ import { DeterministicBiometricSimulator } from '../biometricSimulator';
 import { ProtectedTemplateVault } from '../biometricTemplateVault';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { readPartnerShipmentQuantityProjection } from '../partnerSales/fulfillment/quantityStore';
 import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
 import { assessBoundAllocationPricingFreshness } from '../allocationPricingReadModel';
 import { normalizeStructuredNumeralsMiddleware } from '../../middleware/normalizeStructuredNumerals';
@@ -111,6 +112,7 @@ async function main() {
   const actorId = process.env.PARTNER_TEST_ACTOR_ID!;
   const accountantId = process.env.PARTNER_TEST_ACCOUNTANT_ID!;
   const expected = JSON.parse(process.env.PARTNER_TEST_OWNER!);
+  const cancellationScenario = process.env.PARTNER_LOADING_CANCELLATION_SCENARIO;
   try {
     const [logisticsSession, accountingSession] = await Promise.all([
       createAuthoritativeSession(prisma, actorId, { ipAddress: '127.0.0.1', userAgent: 'isolated-334-finalization' }),
@@ -281,6 +283,66 @@ async function main() {
         assert.equal(finalizedAgain.status, 200, JSON.stringify(finalizedAgain.body));
         assert.equal(finalizedAgain.body.data.id, finalized.body.data.id, 'authorized replay returns the same allocation batch');
       }
+      if (cancellationScenario === 'BEFORE_EXIT') {
+        const firstRevision = await prisma.logisticsAllocationRevision.findUniqueOrThrow({
+          where: { id: finalized.body.data.revisions[0].id }, include: { lines: true, candidate: true },
+        });
+        const [line] = firstRevision.lines;
+        const quantities = async () => {
+          const projection = await prisma.$transaction(tx => readPartnerShipmentQuantityProjection(tx, expected.caseId));
+          const current = projection.rows.find(value => value.productRowId === line.productRowId && value.unit === line.unit);
+          assert.equal(current?.health, 'CURRENT', JSON.stringify(current?.healthReasons));
+          assert.ok(current?.quantities);
+          return current.quantities;
+        };
+        const before = await quantities();
+        assert.equal(new Prisma.Decimal(before.finalizedReserved).equals(line.quantity), true);
+        const reason = 'لغو آزمایشی بارگیری نهایی‌شده قبل از خروج';
+        const cancel = () => request(`/loadings/${loadingId}/cancel`, 'POST', { reason, expectedDocumentIds: [] });
+        const cancelled = await cancel();
+        assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+        assert.equal(cancelled.body.data.loadingId, loadingId);
+        assert.equal((await cancel()).status, 200, 'a retried cancellation must succeed without another release');
+        const after = await quantities();
+        assert.equal(new Prisma.Decimal(after.availableToLoad).eq(new Prisma.Decimal(before.availableToLoad).add(line.quantity)), true);
+        assert.equal(new Prisma.Decimal(after.finalizedReserved).isZero(), true);
+        assert.equal(after.physicallyDispatched, before.physicallyDispatched);
+        const retained = await prisma.logisticsLoading.findUniqueOrThrow({ where: { id: loadingId } });
+        assert.equal(retained.status, 'CANCELLED');
+        assert.equal(retained.cancelledBy, actorId);
+        assert.equal(retained.cancellationReason, reason);
+        const immutable = await prisma.logisticsAllocationRevision.findUniqueOrThrow({
+          where: { id: firstRevision.id }, include: { lines: true, candidate: true },
+        });
+        const { candidate, ...allocationHistory } = firstRevision;
+        const { candidate: withdrawn, ...retainedHistory } = immutable;
+        assert.deepEqual(retainedHistory, allocationHistory);
+        assert.equal(withdrawn?.id, candidate?.id);
+        assert.equal(withdrawn?.status, 'WITHDRAWN');
+        const releases = await prisma.shipmentQuantityEvidence.findMany({ where: {
+          sourceType: 'FINALIZED_LOADING_CANCELLATION', sourceId: line.id, kind: 'ALLOCATION_RELEASED',
+        } });
+        assert.equal(releases.length, 1);
+        assert.equal(releases[0].quantity.eq(line.quantity), true);
+        assert.equal(releases[0].partnerLineageId, line.partnerLineageId);
+        assert.equal(await prisma.dispatchLifecycleAudit.count({ where: {
+          aggregateId: loadingId, eventType: 'FINALIZED_LOADING_CANCELLED', actorId,
+        } }), 1);
+        assert.equal(await prisma.guardDriverQueueEvent.count({ where: {
+          turnId, eventType: 'FINALIZED_LOADING_CANCELLED', reason,
+        } }), 1);
+        const freed = await prisma.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: turnId } });
+        assert.equal(freed.status, 'AVAILABLE_FOR_LOADING');
+        assert.equal(freed.loadingId, null);
+        const history = await request(`/loadings/${loadingId}`);
+        assert.equal(history.status, 200, JSON.stringify(history.body));
+        assert.equal(history.body.data.status, 'CANCELLED');
+        assert.ok(history.body.data.detail.drivers.some((driver: { allocation: { id: string } }) =>
+          driver.allocation.id === firstRevision.id));
+        console.log(`Before exit: cancellation HTTP 200, released ${line.quantity.toFixed()} ${line.unit} (${before.availableToLoad} → ${after.availableToLoad}); allocation and audit retained, retry recorded no duplicate release.`);
+
+        return;
+      }
       if (!repairFixture && !existingLoadingId) assert.equal((await prisma.partnerOperationsControl.findUniqueOrThrow({ where: { id: 'partner-operations' } })).operationalPaused,
         true, 'committed loading create, reserve, allocate, and finalize must survive the emergency pause');
       const revisionId = finalized.body.data.revisions[0].id;
@@ -446,6 +508,28 @@ async function main() {
       assert.equal(physicalEvidence.length, 1);
       assert.equal(physicalEvidence.every(row => row.contractId === null && row.contractItemId === null), true,
         'Partner physical evidence must retain Case lineage without fake ordinary contract identity');
+      if (cancellationScenario === 'AFTER_EXIT') {
+        const persistedExit = await prisma.guardPhysicalExit.findUniqueOrThrow({ where: { id: exited.body.data.id } });
+        const rejectedPreview = await request(`/loadings/${loadingId}/cancellation-documents`);
+        assert.equal(rejectedPreview.status, 409, JSON.stringify(rejectedPreview.body));
+        assert.match(rejectedPreview.body.error, /پیش از ثبت خروج/);
+        const rejectedCancel = await request(`/loadings/${loadingId}/cancel`, 'POST', {
+          reason: 'آزمون جلوگیری از لغو پس از خروج ثبت‌شده', expectedDocumentIds: [],
+        });
+        assert.equal(rejectedCancel.status, 409, JSON.stringify(rejectedCancel.body));
+        assert.match(rejectedCancel.body.error, /پیش از ثبت خروج/);
+        const stillFinal = await prisma.logisticsLoading.findUniqueOrThrow({ where: { id: loadingId } });
+        assert.equal(stillFinal.status, 'FINALIZED');
+        assert.equal(stillFinal.cancelledAt, null);
+        assert.deepEqual(await prisma.guardPhysicalExit.findUniqueOrThrow({ where: { id: persistedExit.id } }), persistedExit);
+        assert.equal((await prisma.accountingDispatchWaybill.findUniqueOrThrow({ where: { id: waybillId } })).status, 'EXIT_RECORDED');
+        assert.equal(await prisma.shipmentQuantityEvidence.count({ where: {
+          sourceType: 'FINALIZED_LOADING_CANCELLATION', sourceId: { in: revision.lines.map(line => line.id) },
+        } }), 0);
+        assert.equal(await prisma.dispatchLifecycleAudit.count({ where: { aggregateId: loadingId, eventType: 'FINALIZED_LOADING_CANCELLED' } }), 0);
+        console.log('After Guard physical exit: preview and cancellation HTTP 409; exit and waybill retained, no release or cancellation recorded.');
+        return;
+      }
       const replay = await replayPersistedDispatchDocumentChain(prisma, waybillId, createPrismaDispatchReplayTruthVerifier(prisma));
       assert.equal(replay.status, 'VERIFIED', JSON.stringify(replay.issues));
       await prisma.effectiveActionGrant.updateMany({ where: { principalId: accountantId, domain: 'PARTNER',

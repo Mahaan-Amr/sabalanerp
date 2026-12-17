@@ -46,11 +46,18 @@ def parse_inventory(raw, pin):
             and isinstance(roles, list) and len(roles) in (2, 3))
     for role, name in zip(roles, ROLES):
         require(set(role) == {"name", "login", "connectionLimit", "validUntil"} and role["name"] == name
-                and type(role["login"]) is bool and (not role["login"] or name == ROLES[1])
+                and type(role["login"]) is bool
                 and type(role["connectionLimit"]) is int
                 and -1 <= role["connectionLimit"] < 2**31
                 and (role["validUntil"] is None or re.fullmatch(EXPIRY, role["validUntil"], re.ASCII)))
     return plan
+
+
+def validate_target(target, plan):
+    require(set(target) == {"name", "oid", "owner", "systemIdentifier"}
+            and target["owner"] == plan["owner"] and target["name"] == "sabalan_drill"
+            and re.fullmatch(NUMBER, target["oid"]) and re.fullmatch(NUMBER, target["systemIdentifier"])
+            and target["systemIdentifier"] != plan["sourceDatabase"]["systemIdentifier"])
 
 
 # No service-name stop operation. Only the process which initialized PGDATA
@@ -100,9 +107,9 @@ def payload(root, plan):
            f"INSERT INTO deployment_drill_environment_marker(marker) VALUES ('{marker}');"]
     for role in plan["roles"]:
         name = role["name"]
+        require(name in ROLES)
         # The migration seed requires passwordless NOLOGIN roles until it completes.
         if role["login"]:
-            require(name == ROLES[1])
             secret(root, name + ".password")
         expiry = f" VALID UNTIL '{role['validUntil']}'" if role["validUntil"] else ""
         sql.append(f'CREATE ROLE "{name}" NOINHERIT NOLOGIN CONNECTION LIMIT {role["connectionLimit"]}{expiry};')
@@ -148,10 +155,7 @@ def service(image, root, plan):
         process.stdin.write(request)
         process.stdin.flush()
         target = json.loads(process.stdout.readline(1024))
-        require(set(target) == {"name", "oid", "owner", "systemIdentifier"}
-                and target["owner"] == plan["owner"] and target["name"] == "sabalan_drill"
-                and re.fullmatch(NUMBER, target["oid"]) and re.fullmatch(NUMBER, target["systemIdentifier"])
-                and target["systemIdentifier"] != plan["sourceDatabase"]["systemIdentifier"])
+        validate_target(target, plan)
         yield target
     finally:
         try:

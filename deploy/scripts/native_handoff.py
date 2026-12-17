@@ -91,6 +91,7 @@ def overlap(host, source, site, pin, operation, token, release, commit):
                                        stderr=subprocess.DEVNULL, env=env, timeout=8)
                 require(probe.returncode == 0 and probe.stdout == b't\n')
                 require(destination.check() == holder)
+                monitor.check()
                 return lease()
 
             with Supervisor(renew_private) as target:

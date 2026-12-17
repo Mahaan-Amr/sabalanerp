@@ -89,6 +89,20 @@ class HandoffTest(unittest.TestCase):
             pass
         self.site.start_private.assert_not_called()
 
+    def test_fence_loss_during_destination_probe_prevents_renewal(self):
+        respond = self.run.side_effect
+
+        def lose_fence(*args, **kwargs):
+            result = respond(*args, **kwargs)
+            if b'pg_prepared_xacts' in kwargs['input']:
+                self.site.fenced.return_value = '1'*64
+            return result
+
+        self.run.side_effect = lose_fence
+        with self.assertRaises(RuntimeError), self.overlap():
+            pass
+        self.assertNotIn('UPDATE public.deployment_operations', repr(self.run.call_args_list))
+
     def test_writable_destination_refuses_before_first_heartbeat(self):
         self.quiet = False
         with self.assertRaises(RuntimeError), self.overlap():

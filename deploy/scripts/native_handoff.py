@@ -1,0 +1,117 @@
+"""Private physical-copy validation for the owner of a fenced maintenance operation."""
+from contextlib import contextmanager
+import re
+import subprocess
+
+from docker_engine_controller import Supervisor, identity, require
+from native_advisory import NativeAdvisory
+from native_lease import NativeLease
+import native_postgres as pg
+
+
+# Execute on a fresh direct operator connection without a client override.
+# The sole permitted peer is the pinned advisory holder. A persistent external
+# ingress/worker fence is still mandatory between these observations.
+QUIET = """
+    SELECT current_setting('default_transaction_read_only') = 'on'
+       AND current_setting('transaction_read_only') = 'on'
+       AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+       AND NOT EXISTS (
+           SELECT FROM pg_stat_activity
+            WHERE pid NOT IN (pg_backend_pid(), {holder})
+              AND backend_type IN ('client backend', 'logical replication worker',
+                                   'parallel worker'))
+"""
+
+
+def digest(value):
+    require(type(value) is str and re.fullmatch('[a-f0-9]{64}', value))
+    return value
+
+
+@contextmanager
+def overlap(host, source, site, pin, operation, token, release, commit):
+    """Borrow a running source supervisor. Never transfer authority or reopen traffic.
+
+    The protected site owns durable fencing, private copy lifecycle and verification.
+    Its long operations must poll the supplied check and retain artifacts on loss.
+    """
+    pin = pin.copy()
+    pg.check_identity(pin, pin)
+    require(pin['auth'] == 'scram' and pin['database'] != 'postgres')
+    require(isinstance(source, Supervisor) and source.thread.is_alive())
+    original = identity(source.owner, 3)
+    lock, session, name = original
+    require(name == operation and lock == host.check()
+            and identity(session, 4)[2:] == ('postgres', pin['systemIdentifier']))
+    destination = NativeAdvisory(host, operation)
+    lease = NativeLease(destination, operation, token, release, commit)
+    source.check()
+    boundary = digest(site.fenced(original, release, commit))
+
+    def guard():
+        with source.lock:
+            source.check()
+            require(source.owner == original and host.check() == lock)
+            require(type(session[0]) is int and session[0] > 0)
+            require(site.source_quiet(original, QUIET.format(holder=session[0])) is True)
+        require(site.fenced(original, release, commit) == boundary)
+        return original
+
+    with Supervisor(guard) as monitor:
+        check = monitor.check
+        with source.lock:
+            inventory = digest(site.source_inventory(original, pin.copy()))
+        check()
+        checkpoint = digest(site.remote_checkpoint(original, release, commit, inventory, check))
+        check()
+        manifest = digest(site.capture(original, checkpoint, check))
+        check()
+        require(site.verify_backup(original, checkpoint, manifest, check) == manifest)
+        check()
+        require(site.start_private(original, manifest, check) == manifest)
+        check()
+        with destination:
+            current, holder, observed = destination.binding(operation)
+            require(current == lock and observed == pin and holder != session)
+
+            def renew_private():
+                with monitor.lock:
+                    require(not monitor.stop.is_set())
+                command = [pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                           '-p', '5432', '-U', pin['operator'], '-d',
+                           f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
+                sql = QUIET.format(holder=holder[0]) + f"""
+                   AND current_database() = '{pin["database"]}'
+                   AND (pg_control_system()).system_identifier::text = '{holder[3]}'
+                   AND NOT pg_is_in_recovery() AND inet_server_addr() IS NULL;
+                """
+                env = dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog')
+                probe = subprocess.run(command, input=sql.encode('ascii'), stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, env=env, timeout=8)
+                require(probe.returncode == 0 and probe.stdout == b't\n')
+                require(destination.check() == holder)
+                return lease()
+
+            with Supervisor(renew_private) as target:
+                def compare():
+                    check()
+                    target.check()
+                    with target.lock:
+                        require(site.destination_inventory(holder, manifest) == inventory)
+                    with source.lock:
+                        require(site.source_inventory(original, pin.copy()) == inventory)
+                    target.check()
+                    check()
+
+                def verify():
+                    try:
+                        compare()
+                    except BaseException:
+                        target.stop.set()
+                        raise
+
+                verify()
+                yield verify
+                verify()
+        check()

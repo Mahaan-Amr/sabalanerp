@@ -27,3 +27,13 @@ The protected root operator may run `/usr/bin/python3 -IBS deploy/scripts/native
 The two .mount files describe read-only views of existing local volumes under /var/lib/docker. Keep the units root-owned mode 0644. The nginx.service requirement depends on the units' RequiredBy links. Before any separately authorized activation recheck the complete paths and volume identities. Verify actual mount sources, ro/nodev/nosuid/noexec flags, absence of nested mounts, boot ordering and worker access before relying on them. Neither the preflight nor these offline inputs install or start units. Certbot in Compose retains exclusive renewal and challenge custody.
 
 Run the fixture tests as Linux root with OpenSSL using `python3 -B -m unittest discover -s deploy/scripts -p test_native_certificates.py`. They use a temporary tree and perform no mounts.
+
+## Offline nginx staging
+
+The protected provisioner can call `native_ingress_stage.stage(destination, operation)` as Linux root with the leased operation and an absolute Path under a root-owned 0700 scratch directory. Keep every ancestor root-controlled and free of symbolic links. Use a fresh name outside the live configuration tree. The helper pins LF bytes for nginx.conf, edge.conf and normal.inc, then writes only the first two files and a new fenced policy.inc. It returns SHA-256 digests by filename after file sync, readback and directory sync. On failure quarantine any partial directory. Never consume a stage without a successful return and independent verification.
+
+The intended final paths are /etc/nginx/nginx.conf and /etc/sabalan-ingress/{edge.conf,policy.inc}. This complete main file replaces the distribution configuration in the proposed topology. The stock systemd master reads root-only inputs and writes /run/nginx.pid. Workers run as www-data and need separate traversal rights for admission, challenges and the upstream socket. The dedicated main file excludes other sites and real-IP rules, disables access logging, restricts error logging to emergencies and streams proxied requests and responses. Treat diagnostics and configuration dumps as private. File digests from staging cannot substitute for enrolled live nginx -T evidence. Installation, ownership transfer, syntax checks at final paths, startup, enrollment and admission remain separate protected steps.
+
+As Linux root, set NGINX_BIN to the Ubuntu Noble 1.24 executable and run
+`python3 -B -m unittest discover -s deploy/scripts -p test_native_ingress_stage.py`.
+The optional nginx -T fixture redirects certificate, include, PID and temporary paths into private scratch. It compares both policy dumps without starting a service or binding ports.

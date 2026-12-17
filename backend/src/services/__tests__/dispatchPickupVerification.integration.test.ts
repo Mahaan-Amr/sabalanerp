@@ -111,12 +111,18 @@ async function main() {
       const candidate = batch.revisions[0].candidate;
       assert.ok(candidate);
       assert.equal((await tx.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: turn.id } })).status, 'LOADING_FINALIZED');
-      const issue = () => decideAccountingDispatchCandidate(client, {
+      await decideAccountingDispatchCandidate(client, {
         candidateId: candidate.id, action: 'ACCEPT', idempotencyKey: 'pickup-test', actorId,
       });
-      await assert.rejects(issue(), /کد پیامکی/);
       const check = () => requirePickupVerification(tx, candidate.id, turn.driverSource, Error);
       await assert.rejects(check(), /کد پیامکی/);
+
+      const waybill = await tx.accountingDispatchWaybill.findFirstOrThrow({ where: { candidateId: candidate.id, status: 'ISSUED' } });
+      const invoices = createSalesInvoiceService(client, async () => Buffer.from('test sales invoice'));
+      const invoiceContext = { actorId, workspace: 'accounting' as const };
+      await invoices.issue(invoiceContext, loading.id, 'pickup-test-invoice');
+      const invoiceList = await invoices.list(invoiceContext, loading.id);
+      assert.deepEqual(invoiceList.invoices.map(invoice => invoice.status), ['ISSUED']);
 
       let sentCode = '';
       const verification = { actorId, candidateId: candidate.id, secret: randomUUID(),
@@ -128,6 +134,20 @@ async function main() {
           return true;
         },
       };
+      const confirmation = new DispatchConfirmationService(client, {
+        connector: {} as never, vault: {} as never, otpSecret: verification.secret,
+        sendOtp: async () => assert.fail('Exit must reuse the pickup verification'),
+      });
+      const startExit = () => confirmation.startSession({ waybillId: waybill.id, actorId, workstationId: 'ACCOUNTING-WEB' });
+      await tx.$executeRaw`SAVEPOINT pickup_exit_before_verification`;
+      try {
+        await assert.rejects(startExit(), /کد پیامکی/);
+        assert.equal(await tx.dispatchExitAuthorization.count({ where: { waybillId: waybill.id } }), 0);
+      } finally {
+        await tx.$executeRaw`ROLLBACK TO SAVEPOINT pickup_exit_before_verification`;
+        await tx.$executeRaw`RELEASE SAVEPOINT pickup_exit_before_verification`;
+      }
+
       assert.deepEqual(await processPickupVerification(client, { ...verification, command: 'SEND' }), { verified: false });
       assert.match(sentCode, /^\d{6}$/);
       await assert.rejects(processPickupVerification(client, { ...verification, command: 'SEND' }), /بیش از حد/);
@@ -137,18 +157,7 @@ async function main() {
       assert.deepEqual(await processPickupVerification(client, { ...verification, command: 'VERIFY', code: sentCode }), { verified: true });
       assert.equal((await check())?.verifiedBy, actorId);
 
-      await issue();
-      const waybill = await tx.accountingDispatchWaybill.findFirstOrThrow({ where: { candidateId: candidate.id } });
-      const invoices = createSalesInvoiceService(client, async () => Buffer.from('test sales invoice'));
-      const invoiceContext = { actorId, workspace: 'accounting' as const };
-      await invoices.issue(invoiceContext, loading.id, 'pickup-test-invoice');
-      const invoiceList = await invoices.list(invoiceContext, loading.id);
-      assert.deepEqual(invoiceList.invoices.map(invoice => invoice.status), ['ISSUED']);
-      const confirmation = new DispatchConfirmationService(client, {
-        connector: {} as never, vault: {} as never, otpSecret: verification.secret,
-        sendOtp: async () => assert.fail('Exit must reuse the pickup verification'),
-      });
-      const exit = await confirmation.startSession({ waybillId: waybill.id, actorId, workstationId: 'ACCOUNTING-WEB' });
+      const exit = await startExit();
       assert.equal(exit.status, 'CONFIRMED');
       assert.equal(exit.method, 'CUSTOMER_PICKUP_OTP');
       const authorization = await tx.dispatchExitAuthorization.findUniqueOrThrow({ where: { sessionId: exit.id } });
@@ -158,7 +167,7 @@ async function main() {
     }, { timeout: 30_000 });
   } catch (error) {
     if (error !== rollback) throw error;
-    console.log('Customer pickup admission, finalization, OTP, waybill, invoice and exit authorization passed.');
+    console.log('Customer pickup documents before SMS verification and exit authorization after verification passed.');
   } finally {
     await db.$disconnect();
   }

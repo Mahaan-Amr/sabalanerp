@@ -42,12 +42,16 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ACCOUNTING_DISPATCH_CANDIDATE:${input.candidateId}`}))`;
     const candidate = await tx.accountingDispatchCandidate.findUnique({
       where: { id: input.candidateId },
-      include: { allocationRevision: { include: { queueTurn: true, loading: { select: { status: true, loadingNumber: true } } } } },
+      include: {
+        allocationRevision: { include: { queueTurn: true, loading: { select: { status: true, loadingNumber: true } } } },
+        waybills: { where: { status: 'ISSUED' }, select: { id: true }, take: 1 },
+      },
     });
     const revision = candidate?.allocationRevision;
-    if (!candidate || !revision || revision.queueTurn.driverSource !== 'CUSTOMER_PICKUP' ||
-        candidate.status !== 'PENDING' || !revision.sealedAt || revision.loading.status !== 'FINALIZED' ||
-        revision.queueTurn.status !== 'LOADING_FINALIZED') {
+    const canVerify = candidate?.status === 'PENDING' || (candidate?.status === 'ACCEPTED' && candidate.waybills.length > 0);
+    if (!candidate || !revision || !canVerify || revision.queueTurn.driverSource !== 'CUSTOMER_PICKUP' ||
+        !revision.sealedAt || revision.loading.status !== 'FINALIZED' || revision.queueTurn.status !== 'LOADING_FINALIZED' ||
+        revision.queueTurn.loadingId !== revision.loadingId) {
       throw new DispatchPickupVerificationError('تخصیص نهایی راننده متفرقه برای تأیید در دسترس نیست.');
     }
     if (revision.sourceKind === 'PARTNER_CASE' &&

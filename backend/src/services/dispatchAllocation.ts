@@ -1,6 +1,6 @@
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
 import { synchronizePartnerContractedQuantities } from './partnerSales/fulfillment/quantityStore';
-import { authorizeSellerDispatch, synchronizeSellerDispatchDuty } from './sellerDispatchWork';
+import { authorizeSellerDispatch, closeSellerDispatchDuties, synchronizeSellerDispatchDuty } from './sellerDispatchWork';
 import { assertDispatchCommercialPricingCurrent, bindDispatchCommercialPricing, readOrdinaryCommercialPricing, readPartnerCommercialPricing, type CommercialPricingPlan } from './dispatchCommercialPricing';
 import { personalPickupDisplayContext, releaseLoadingDraftReservations } from './personalLoadingPickup';
 import { requirePickupVerification } from './dispatchPickupVerification';
@@ -42,7 +42,7 @@ import { authorizePartnerLoading, validPartnerLoadingActor as validLoadingActor,
 import { allocateLoadingNumber } from './logisticsLoadingNumber';
 import type { PartnerLoadingSource } from './partnerSales/fulfillment/repository';
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
-import { preparePartnerLoadingQueueChange } from './partnerSales/fulfillment/loadingQueue';
+import { preparePartnerLoadingQueueChange, type ReservationSource } from './partnerSales/fulfillment/loadingQueue';
 import { PartnerLoadingCommandError } from './partnerSales/fulfillment/loadingAuthority';
 import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, readPartnerLoadingWidths, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
 import { randomUUID } from 'node:crypto';
@@ -51,7 +51,7 @@ import { PartnerShipmentPricingConflictError, readPartnerApprovedShipmentPricing
 import { allocatePricedRevision, pricedAllocationIntegrityHash,
   type LockedPartnerApprovedPricingVersion, type PartnerPricedRevisionLine } from './pricedAllocationLedger';
 import { readPartnerShipmentQuantityProjection } from './partnerSales/fulfillment/quantityStore';
-import { ordinaryAllocationLine } from './allocationSource';
+import { ordinaryAllocationLine, shipmentSourceForAllocationLine } from './allocationSource';
 import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 
 import { getEffectiveUserAccess } from './effectiveAccessService';
@@ -133,11 +133,11 @@ const lockPricingContracts = async (tx: Tx, contractIds: string[]) => {
     WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
 
-const serializable = async <T>(prisma: Database, work: (tx: Tx) => Promise<T>): Promise<T> => {
+const serializable = async <T>(prisma: Database, work: (tx: Tx) => Promise<T>, timeout?: number): Promise<T> => {
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout });
     } catch (error) {
       lastError = error;
       if (!isRetryableDispatchTransactionError(error)) throw error;
@@ -301,9 +301,8 @@ export const createPartnerCaseLoading = (prisma: Database, input: PartnerLoading
 
 export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingActor & {
   loadingId: string;
-}): Promise<Result<PartnerLoadingRead>> => serializable(prisma, async tx => {
+}): Promise<Result<PartnerLoadingRead>> => readPartnerSnapshot(prisma, async tx => {
   if (!validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success) return partnerFailure('INVALID_PAYLOAD');
-  await lockPartnerOperationsControl(tx);
   const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, include: {
     partnerCase: { select: {
       customerContract: { select: { contractNumber: true } },
@@ -1580,13 +1579,25 @@ type FinalizedLoadingCancellation = {
 export const cancelFinalizedOrdinaryLoading = (prisma: Database, input: FinalizedLoadingCancellation) =>
   serializable(prisma, tx => cancelFinalizedOrdinaryLoadingInTransaction(tx, input));
 
-export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input: FinalizedLoadingCancellation) => {
+export const cancelFinalizedPartnerLoading = (prisma: Database, input: FinalizedLoadingCancellation & PartnerLoadingActor) =>
+  retryDispatchCutoverContention(prisma, () => serializable(prisma, async tx => {
+    const source = await preparePartnerLoadingQueueChange(tx, input, 'CANCEL_FINALIZED');
+    if (!source.ok) throw new PartnerLoadingCommandError(source.error);
+    if (source.value.sourceKind !== 'PARTNER_CASE') throw new PartnerLoadingCommandError(partnerError('NOT_FOUND'));
+    return cancelFinalizedLoadingInTransaction(tx, input, source.value);
+  }, 30_000));
+
+export const cancelFinalizedOrdinaryLoadingInTransaction = (tx: Tx, input: FinalizedLoadingCancellation) =>
+  cancelFinalizedLoadingInTransaction(tx, input);
+
+const cancelFinalizedLoadingInTransaction = async (tx: Tx, input: FinalizedLoadingCancellation,
+  partnerSource?: Extract<ReservationSource, { sourceKind: 'PARTNER_CASE' }>) => {
   const reason = required(input.reason, 'reason');
-  if (input.expectedDocumentIds?.length) {
+  if (!partnerSource && input.expectedDocumentIds?.length) {
     await tx.$queryRaw`SELECT id FROM users WHERE id=${input.actorId} FOR UPDATE`;
     await tx.$queryRaw`SELECT revision FROM effective_authorization_state WHERE id=1 FOR UPDATE`;
   }
-  await assertCanonicalDispatchCommandAllowed(tx);
+  await assertCanonicalDispatchCommandAllowed(tx, partnerSource ? { partnerLocksHeld: true } : undefined);
   await lockKeys(tx, [`LOGISTICS_LOADING:${input.loadingId}`, `SALES_INVOICE:${input.loadingId}`]);
   const pending = await tx.crossWorkspaceDuty.findFirst({
     where: { sourceActionCode: LOADING_CANCELLATION_DUTY, sourceId: input.loadingId, status: 'OPEN' },
@@ -1607,8 +1618,10 @@ export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input:
       } },
     },
   });
-  if (!loading || loading.sourceKind !== 'SALES_CONTRACT') {
-    throw new DispatchAllocationConflictError('بارگیری فروش عادی پیدا نشد.');
+  if (!loading || loading.sourceKind !== (partnerSource?.sourceKind ?? 'SALES_CONTRACT') ||
+      (partnerSource && (loading.partnerCaseId !== partnerSource.owner.caseId ||
+        loading.partnerDeliveryId !== partnerSource.deliveryId || loading.partnerSourceHash !== partnerSource.sourceHash))) {
+    throw new DispatchAllocationConflictError('بارگیری قابل لغو پیدا نشد.');
   }
   const revisions = loading.canonicalAllocationRevisions;
   if (!revisions.length) throw new DispatchAllocationConflictError('تخصیص نهایی این بارگیری در گردش کار جدید ثبت نشده است.');
@@ -1644,6 +1657,10 @@ export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input:
   const issuedWaybills = waybills.filter(waybill => waybill.status === 'ISSUED');
   const activeInvoices = loading.salesDispatchInvoices.filter(invoice => !invoice.voidedAt);
   const documentIds = [...issuedWaybills.map(doc => doc.id), ...activeInvoices.map(doc => doc.id)].sort();
+  if (partnerSource && (documentIds.length || loading.sepidarLoadingReference ||
+      await tx.sepidarDispatchInvoice.count({ where: { loadingId: loading.id } }))) {
+    throw new DispatchAllocationConflictError('ابتدا اسناد فعال این بارگیری همکار را در حسابداری تعیین تکلیف کنید.');
+  }
   if (input.expectedDocumentIds) {
     // A duty reviews fixed document identities. Separate Accounting voids may finish
     // that work early, but must never authorize a replacement or unrelated document.
@@ -1678,8 +1695,17 @@ export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input:
     throw new DispatchAllocationConflictError('سوابق تخصیص این بارگیری کامل یا قابل لغو نیست.');
   }
 
-  const lines = current.flatMap(revision => revision.lines.map(ordinaryAllocationLine));
-  const itemIds = lines.map(line => line.sourceContractItemId);
+  const currentRows = current.flatMap(revision => revision.lines);
+  if (partnerSource && current.some(revision => revision.sourceKind !== 'PARTNER_CASE' ||
+      revision.partnerCaseId !== partnerSource.owner.caseId || revision.partnerDeliveryId !== partnerSource.deliveryId ||
+      revision.lines.some(row => row.sourceKind !== 'PARTNER_CASE' || row.partnerCaseId !== revision.partnerCaseId ||
+        row.partnerDeliveryId !== revision.partnerDeliveryId || row.partnerCaseRevision !== revision.partnerCaseRevision ||
+        row.partnerIntegrityHash !== revision.partnerIntegrityHash || !row.partnerLineageId))) {
+    throw new DispatchAllocationConflictError('منبع تخصیص بارگیری همکار با پرونده مطابقت ندارد.');
+  }
+  const ordinaryLines = partnerSource ? [] : currentRows.map(ordinaryAllocationLine);
+  if (partnerSource) await lockKeys(tx, currentRows.map(row => `PARTNER_SHIPMENT_LINEAGE:${row.partnerLineageId}`));
+  const itemIds = ordinaryLines.map(line => line.sourceContractItemId);
   await lockKeys(tx, itemIds.flatMap(id => [
     `SHIPMENT_CONTRACT_ITEM:${id}`, `SHIPMENT_EVIDENCE_HEAD:${id}`, `SHIPMENT_PROJECTION:${id}`,
   ]));
@@ -1702,18 +1728,18 @@ export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input:
     const candidate = revision.candidate!;
     if (!['REJECTED', 'RETURNED'].includes(candidate.status)) {
       for (const row of revision.lines) {
-        const line = ordinaryAllocationLine(row);
+        const source = shipmentSourceForAllocationLine(row);
         const evidence = {
-          id: row.id, contractId: line.sourceContractId, contractItemId: line.sourceContractItemId,
-          productRowId: line.productRowId, unit: line.unit, kind: 'ALLOCATION_RELEASED' as const,
-          quantity: exactQuantityText(line.quantity), effectiveAt: at.toISOString(), recordedAt: at.toISOString(),
+          id: row.id, ...source,
+          productRowId: row.productRowId, unit: row.unit, kind: 'ALLOCATION_RELEASED' as const,
+          quantity: exactQuantityText(row.quantity), effectiveAt: at.toISOString(), recordedAt: at.toISOString(),
           sourceType: 'FINALIZED_LOADING_CANCELLATION', sourceId: row.id, sourceVersion: 1,
           integrityHash: '', metadata: { loadingId: loading.id, revisionId: revision.id, revisionLineId: row.id },
         };
         evidence.integrityHash = shipmentQuantityEvidenceIntegrityHash(evidence);
         await tx.shipmentQuantityEvidence.create({ data: {
-          contractId: evidence.contractId, contractItemId: evidence.contractItemId, productRowId: evidence.productRowId,
-          unit: evidence.unit, kind: evidence.kind, quantity: line.quantity, effectiveAt: at, recordedAt: at,
+          ...source, productRowId: evidence.productRowId,
+          unit: evidence.unit, kind: evidence.kind, quantity: row.quantity, effectiveAt: at, recordedAt: at,
           sourceType: evidence.sourceType, sourceId: evidence.sourceId, sourceVersion: 1,
           integrityHash: evidence.integrityHash, metadata: json(evidence.metadata),
         } });
@@ -1737,7 +1763,7 @@ export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input:
     } });
     await appendQueueEvent(tx, {
       turnId: turn.id, eventType: 'FINALIZED_LOADING_CANCELLED', fromStatus: 'LOADING_FINALIZED', toStatus: turn.driverSource === 'PERSONAL_PICKUP' ? 'CLOSED_WITHOUT_LOADING' : 'AVAILABLE_FOR_LOADING',
-      actorId: input.actorId, reason, payload: { loadingId: loading.id },
+      actorId: input.actorId, reason, payload: { loadingId: loading.id, ...(partnerSource && { source: partnerSource }) },
     });
   }
   if (!alreadyCancelled) {
@@ -1745,7 +1771,8 @@ export const cancelFinalizedOrdinaryLoadingInTransaction = async (tx: Tx, input:
       status: 'CANCELLED', cancelledAt: at, cancelledBy: input.actorId, cancellationReason: reason,
     } });
   }
-  await refreshProjectionContracts(tx, lines.map(line => line.sourceContractId));
+  if (partnerSource) await closeSellerDispatchDuties(tx, input.actorId, 'CANCELLED', loading.id);
+  await refreshProjectionContracts(tx, ordinaryLines.map(line => line.sourceContractId));
   await appendAudit(tx, { aggregateType: 'LOGISTICS_LOADING', aggregateId: loading.id,
     eventType: 'FINALIZED_LOADING_CANCELLED', payload: { reason, alreadyCancelled, documentIds, queueTurnIds: turnIds, revisionIds: current.map(revision => revision.id) },
     actorId: input.actorId, recordedAt: at });

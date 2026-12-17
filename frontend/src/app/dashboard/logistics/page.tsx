@@ -108,7 +108,7 @@ export default function LogisticsDashboardPage() {
             ...(canEdit ? [{ label: 'ادامه پیش‌نویس', href: `/dashboard/logistics/loadings/new?draftId=${encodeURIComponent(row.id)}` }] : []),
             ...(availability.FINALIZE_LOADING?.enabled && loadingFinalizationPrerequisite(row) === 'CANONICAL_ALLOCATION_PRESENT'
               ? [{ label: 'نهایی‌سازی', icon: FaCheck, href: href + '?action=finalize' }] : []),
-            ...((partnerDraft || row.sourceKind !== 'PARTNER_CASE') && row.status !== 'CANCELLED' && availability.CANCEL_LOADING?.enabled
+            ...(row.status !== 'CANCELLED' && availability.CANCEL_LOADING?.enabled
               ? [{ label: 'لغو بارگیری', icon: FaBan, href: actionHref('cancel'), tone: 'danger' as const }] : []),
             ...(canEdit
               ? [{ label: 'حذف پیش‌نویس', icon: FaTrash, href: actionHref('delete'), tone: 'danger' as const }] : []),

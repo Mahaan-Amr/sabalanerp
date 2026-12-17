@@ -22,15 +22,17 @@ const lockLoading = (tx: CrossWorkspaceDutyDatabase, loadingId: string) =>
 type Document = { id: string; number: string; kind: 'INVOICE' | 'WAYBILL' };
 type RequestSnapshot = { loadingNumber: string | null; reason: string; documents: Document[] };
 
-export async function readLoadingCancellationDocuments(db: CrossWorkspaceDutyDatabase, loadingId: string) {
+export async function readLoadingCancellationDocuments(db: CrossWorkspaceDutyDatabase, loadingId: string,
+  sourceKind: 'SALES_CONTRACT' | 'PARTNER_CASE' = 'SALES_CONTRACT') {
   const loading = await db.logisticsLoading.findUnique({
-    where: { id: loadingId, sourceKind: 'SALES_CONTRACT' },
+    where: { id: loadingId, sourceKind },
     select: {
-      loadingNumber: true, status: true, finalizedAt: true,
+      loadingNumber: true, status: true, finalizedAt: true, sepidarLoadingReference: true,
+      _count: { select: { sepidarInvoices: true } },
       salesDispatchInvoices: { where: { voidedAt: null }, select: { id: true, number: true } },
-      guardQueueTurns: { select: { status: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } } } },
+      guardQueueTurns: { select: { id: true, driverSource: true, status: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } } } },
       canonicalAllocationRevisions: { select: {
-        physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } },
+        queueTurnId: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } },
         candidate: { select: { waybills: { select: {
           id: true, number: true, status: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } },
         } } } },
@@ -43,12 +45,17 @@ export async function readLoadingCancellationDocuments(db: CrossWorkspaceDutyDat
     ...loading.salesDispatchInvoices.map(doc => ({ id: doc.id, number: doc.number.toString(), kind: 'INVOICE' as const })),
     ...waybills.filter(doc => doc.status === 'ISSUED').map(doc => ({ id: doc.id, number: doc.number.toString(), kind: 'WAYBILL' as const })),
   ];
+  // Partner loadings can retain a closed personal-pickup selection from before finalization.
+  const finalizedTurnIds = new Set(loading.canonicalAllocationRevisions.map(revision => revision.queueTurnId));
+  const turns = loading.guardQueueTurns.filter(turn => sourceKind !== 'PARTNER_CASE' ||
+    turn.driverSource !== 'PERSONAL_PICKUP' || turn.status !== 'CLOSED_WITHOUT_LOADING' || finalizedTurnIds.has(turn.id));
   const eligible = (loading.status === 'FINALIZED' || loading.status === 'CANCELLED' && Boolean(loading.finalizedAt))
-    && loading.guardQueueTurns.length > 0 && loading.canonicalAllocationRevisions.length > 0
-    && loading.guardQueueTurns.every(turn => turn.status === 'LOADING_FINALIZED' && !turn.physicalExit && !turn.manualOutageExit)
+    && turns.length > 0 && loading.canonicalAllocationRevisions.length > 0
+    && turns.every(turn => turn.status === 'LOADING_FINALIZED' && !turn.physicalExit && !turn.manualOutageExit)
     && loading.canonicalAllocationRevisions.every(revision => !revision.physicalExit && !revision.manualOutageExit)
     && waybills.every(doc => doc.status !== 'EXIT_RECORDED' && !doc.physicalExit && !doc.manualOutageExit);
-  return { loadingNumber: loading.loadingNumber, documents, eligible };
+  return { loadingNumber: loading.loadingNumber, documents, eligible,
+    hasExternalInvoice: Boolean(loading.sepidarLoadingReference || loading._count.sepidarInvoices) };
 }
 
 export async function latestLoadingCancellationRequest(db: CrossWorkspaceDutyDatabase, loadingId: string) {

@@ -13,8 +13,8 @@ import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../mi
 import { requireFeatureAccess, requireNarrowFeatureAccess, FEATURE_PERMISSIONS, FEATURES } from '../middleware/feature';
 import { assertNoLegacyDispatchReferences } from '../services/dispatchMasterDataPolicy';
 import { GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCurrentlyReady, queueTurnDriverIdentity, releaseGuardQueueReservation, reserveGuardQueueTurn } from '../services/guardDriverQueue';
-import { cancelFinalizedOrdinaryLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
-import { PilotSafetyPauseError } from '../services/dispatchCutover';
+import { cancelFinalizedOrdinaryLoading, cancelFinalizedPartnerLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
+import { DispatchCutoverBusyError, PilotSafetyPauseError } from '../services/dispatchCutover';
 import { allocateLoadingNumber } from '../services/logisticsLoadingNumber';
 import { correctExitedLoadingMeasurement, createPartnerCaseLoading, isMeasurementManager, readExitedMeasurementRows, readLoadingMeasurementCorrections, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, savePartnerLoadingWizardDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +22,8 @@ import { partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
 import { ordinaryContractDispatchEligible, ordinaryLoadingEligible, assertOrdinaryContractsDispatchEligible } from '../services/ordinaryContractDispatchEligibility';
 import { readAccountingDispatchContinuity } from '../services/accountingDispatchContinuity';
 import { isCommerciallyFinal, commercialDeadlinePassed } from '../services/ordinaryContractLifecycle';
-import { PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
+import { authorizePartnerLoading, PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
+import { readPartnerSnapshot } from '../services/partnerSales/authorization/readSnapshot';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
 import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from '../services/logisticsContractRow';
@@ -1436,14 +1437,31 @@ router.post('/loadings/:id/finalize', canEdit, canFinalizeLoadings, async (req: 
 
 router.get('/loadings/:id/cancellation-documents', canEdit, canCancelLoadings, async (req: any, res: Response) => {
   try {
-    const loading = await readLoadingCancellationDocuments(prisma, req.params.id);
+    const loadingId = req.params.id;
+    const owner = await prisma.logisticsLoading.findUnique({ where: { id: loadingId },
+      select: { sourceKind: true } });
+    const loading = owner?.sourceKind === 'PARTNER_CASE'
+      ? await readPartnerSnapshot(prisma, async tx => {
+        const partner = await tx.logisticsLoading.findUnique({ where: { id: loadingId }, select: { partnerCaseId: true } });
+        if (!partner?.partnerCaseId) return null;
+        const authorized = await authorizePartnerLoading(tx, {
+          actorId: req.user.id, correlationId: req.get('X-Correlation-Id') || randomUUID(),
+        }, partner.partnerCaseId, 'READ');
+        if (!authorized.ok) throw new PartnerLoadingCommandError(authorized.error);
+        return readLoadingCancellationDocuments(tx, loadingId, 'PARTNER_CASE');
+      })
+      : await readLoadingCancellationDocuments(prisma, loadingId);
     if (!loading) return res.status(404).json({ success: false, error: 'بارگیری پیدا نشد.' });
     if (!loading.eligible) return res.status(409).json({ success: false, error: 'لغو بارگیری نهایی‌شده فقط پیش از ثبت خروج ممکن است.' });
     const { documents } = loading;
+    if (owner?.sourceKind === 'PARTNER_CASE' && (documents.length || loading.hasExternalInvoice)) {
+      return res.status(409).json({ success: false, error: 'ابتدا اسناد فعال این بارگیری همکار را در حسابداری تعیین تکلیف کنید.' });
+    }
     const canVoidDocuments = documents.length === 0 || Boolean(await loadingCancellationAccountingAuthority(prisma, req.user.id));
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json({ success: true, data: { documents, canVoidDocuments } });
   } catch (error) {
+    if (error instanceof PartnerLoadingCommandError) return respondPartnerLoading(res, { ok: false, error: error.error });
     console.error('Loading cancellation documents error:', error);
     return res.status(500).json({ success: false, error: 'بررسی اسناد بارگیری انجام نشد.' });
   }
@@ -1482,9 +1500,14 @@ router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
     const reason = String(req.body.reason || '').trim() ||
       (hasManagerialLoadingAuthority(req.user.role) ? 'لغو بارگیری با اختیار مدیریتی' : '');
     if (!reason) return res.status(400).json({ success: false, error: 'دلیل لغو لازم است.' });
-    if (loading.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
-      loadingId: loading.id, actorId: req.user.id, action: 'CANCEL_DRAFT', reason, correlationId: req.get('X-Correlation-Id') || randomUUID(),
-    }));
+    if (loading.sourceKind === 'PARTNER_CASE') {
+      const input = { loadingId: loading.id, actorId: req.user.id, reason, correlationId: req.get('X-Correlation-Id') || randomUUID() };
+      if (loading.status === 'DRAFT') {
+        return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, { ...input, action: 'CANCEL_DRAFT' }));
+      }
+      const loadingId = await cancelFinalizedPartnerLoading(prisma, { ...input, expectedDocumentIds: req.body.expectedDocumentIds });
+      return respondPartnerLoading(res, { ok: true, value: { loadingId } });
+    }
     if (loading._count.canonicalAllocationRevisions > 0) {
       const id = await cancelFinalizedOrdinaryLoading(prisma, { loadingId: loading.id, reason, actorId: req.user.id, expectedDocumentIds: req.body.expectedDocumentIds });
       return res.json({ success: true, data: await loadLoading(id) });
@@ -1503,6 +1526,10 @@ router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
 
     res.json({ success: true, data: await loadLoading(loading.id) });
   } catch (error: any) {
+    if (error instanceof PartnerLoadingCommandError) return respondPartnerLoading(res, { ok: false, error: error.error });
+    if (error instanceof DispatchCutoverBusyError) {
+      return res.status(409).json({ success: false, error: 'عملیات ارسال در حال تغییر است. دوباره تلاش کنید.' });
+    }
     if (error instanceof LoadingCancellationAccountingAccessError) {
       return res.status(403).json({ success: false, error: error.message });
     }

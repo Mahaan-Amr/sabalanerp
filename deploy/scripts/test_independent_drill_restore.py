@@ -95,8 +95,22 @@ class Restore(unittest.TestCase):
         self.docker.side_effect = docker
         self.launch.return_value.returncode = 0
 
+    def retirement(self):
+        self.extra = drill.STORE/"inquiry-retirement"/"deploy-r.sqlite.encrypted"
+        self.extra.parent.mkdir()
+        self.extra.write_bytes(b"retired")
+        receipt = dict(format="sabalan-retired-inquiry-archive/v1", deploymentId="deploy-r",
+                       rollbackCheckpointSha256=self.meta["checksum"], plaintextSqliteSha256="a"*64,
+                       archiveSha256=hashlib.sha256(b"retired").hexdigest(), remoteFingerprint=dict(size=7,mtimeMs=1))
+        self.meta["inquiryRetirementArchive"] = receipt
+        self.extra_side = self.extra.with_suffix(".encrypted.json")
+        self.extra_side.write_bytes(json.dumps(receipt).encode())
+        self.original = json.dumps(self.meta).encode()
+        self.side.write_bytes(self.original)
+
     def test_isolated_worker_receives_only_selected_secrets_and_verifies_report(self):
         self.fixture()
+        self.retirement()
         self.process()
         def restore(input, timeout):
             request = json.loads(input)
@@ -109,12 +123,17 @@ class Restore(unittest.TestCase):
                           verifiedDatabaseRoles=dict(snapshotSha256="a"*64, owner="owner",
                               targetSealSha256=hashlib.sha256(b"d"*64).hexdigest()),
                           verifiedProtectedCatalog={"sourceComponentSha256":"a"*64},
+                          verifiedRetiredInquiry=dict(archiveSha256=hashlib.sha256(b"retired").hexdigest(),
+                                                      plaintextSqliteSha256="a"*64),
                           recoveryMachineUuidSha256="a", recoveryKernelBootIdSha256="b")
             (self.work/"reports"/"drill-deploy-r-123.json").write_bytes(
                 json.dumps(dict(metadata=self.meta, drill=record)).encode())
             self.side.write_bytes(json.dumps(dict(self.meta, independentRestoreVerified=True, lastDrill=record)).encode())
         self.launch.return_value.communicate.side_effect = restore
         result = drill.run(*self.args)
+        for path in (self.extra, self.extra_side):
+            self.assertIn(f"type=bind,src={path},dst=/app/deployment-remote/inquiry-retirement/{path.name},readonly",
+                          self.docker.call_args_list[0].args[0])
         self.assertTrue(result["ok"] and result["stopped"])
         self.assertEqual(result["sidecarSha256"], hashlib.sha256(self.side.read_bytes()).hexdigest())
         self.assertEqual((self.work/"original.json").read_bytes(), self.original)
@@ -157,3 +176,19 @@ class Restore(unittest.TestCase):
         self.launch.return_value.communicate.return_value = (b"DEPLOYMENT_DRILL_INCOMPATIBLE", None)
         with self.assertRaisesRegex(ValueError, "^DEPLOYMENT_DRILL_INCOMPATIBLE$"):
             drill.run(*self.args)
+
+    def test_receipt_must_match_independent_copy(self):
+        self.fixture()
+        self.retirement()
+        self.extra_side.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        self.docker.assert_not_called()
+
+    def test_same_size_retired_archive_substitution_stops_before_seed(self):
+        self.fixture()
+        self.retirement()
+        self.extra.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        self.docker.assert_not_called()

@@ -1,6 +1,7 @@
 """Supervised, sealed independent recovery on the backup host only."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -38,7 +39,7 @@ def run(image, inventory, pin, scratch, work):
     with bootstrap(image, inventory, pin, scratch) as target:
         phase("SOURCE")
         plan = parse_inventory(inventory.read_bytes(), pin)
-        side, raw, catalog = source(plan)
+        side, raw, catalog, retired = source(plan)
         original = regular(side)
         with (work/"original.json").open("xb") as evidence:
             evidence.write(raw)
@@ -55,7 +56,7 @@ def run(image, inventory, pin, scratch, work):
         env.update(settings(scratch, target, side, seal_pin))
         try:
             phase("RESTORE")
-            supervise(options(scratch, work, side, seal), env, scratch, work)
+            supervise(options(scratch, work, side, seal, retired), env, scratch, work)
         except Exception:
             failed = read(side)
             if failed != raw:
@@ -80,6 +81,10 @@ def run(image, inventory, pin, scratch, work):
                 and record["verifiedDatabaseRoles"] == dict(snapshotSha256=plan["snapshotSha256"],
                                                             owner=target["owner"], targetSealSha256=seal_pin)
                 and record["verifiedProtectedCatalog"] == dict(sourceComponentSha256=catalog))
+        if retired:
+            receipt = json.loads(raw)["inquiryRetirementArchive"]
+            require(record["verifiedRetiredInquiry"] == dict(archiveSha256=receipt["archiveSha256"],
+                                                            plaintextSqliteSha256=receipt["plaintextSqliteSha256"]))
         restore_owner(side, original, updated)
     return dict(ok=True, stopped=True, operationId=operation, reportSha256=sha(report), sidecarSha256=sha(updated))
 
@@ -139,7 +144,6 @@ def source(plan):
             and meta["sourceDatabase"] == plan["sourceDatabase"]
             and meta["checksum"] == plan["ciphertextSha256"]
             and meta["size"] == plan["ciphertextSize"] == regular(archive).st_size
-            and not meta.get("inquiryRetirementArchive")
             and meta.get("lastDrill", {}).get("status") != "RUNNING")
     for other in STORE.glob("*/*.sabrec.json"):
         if other != side:
@@ -149,7 +153,29 @@ def source(plan):
     entries = {item["path"]: item["sha256"] for item in manifest["components"]}
     require(len(entries) == len(manifest["components"]) and "inquiry/inquiry.db" in entries
             and entries["database/protected-role-acls.json"] == plan["snapshotSha256"])
-    return side, raw, entries["recovery-coordination/deployment-protected-catalog-source.json"]
+    retired = ()
+    if "inquiryRetirementArchive" in meta:
+        phase("RETIREMENT")
+        receipt = meta["inquiryRetirementArchive"]
+        fingerprint = receipt["remoteFingerprint"]
+        encrypted = STORE/"inquiry-retirement"/(checkpoint+".sqlite.encrypted")
+        evidence = encrypted.with_suffix(".encrypted.json")
+        # Writer-mount timestamps need not match this host. The immutable
+        # worker also checks both local fingerprints across decryption.
+        require(receipt["format"] == "sabalan-retired-inquiry-archive/v1"
+                and receipt["deploymentId"] == checkpoint
+                and receipt["rollbackCheckpointSha256"] == plan["ciphertextSha256"]
+                and receipt["plaintextSqliteSha256"] == entries["inquiry/inquiry.db"]
+                and re.fullmatch("[a-f0-9]{64}", receipt["archiveSha256"])
+                and type(fingerprint["size"]) is int and fingerprint["size"] == regular(encrypted).st_size > 0
+                and math.isfinite(fingerprint["mtimeMs"]) and json.loads(read(evidence)) == receipt)
+        digest = hashlib.sha256()
+        with encrypted.open("rb") as stream:
+            while chunk := stream.read(MIB):
+                digest.update(chunk)
+        require(digest.hexdigest() == receipt["archiveSha256"])
+        retired = (encrypted, evidence)
+    return side, raw, entries["recovery-coordination/deployment-protected-catalog-source.json"], retired
 
 
 def runtime():
@@ -219,7 +245,7 @@ process.exit(result.status === 0 ? 0 : 1)
 """
 
 
-def options(scratch, work, side, seal):
+def options(scratch, work, side, seal, retired):
     release = f"{REMOTE}/{side.parent.name}"
     archive = side.with_suffix("")
     machine = "/sys/class/dmi/id/product_uuid"
@@ -236,6 +262,8 @@ def options(scratch, work, side, seal):
     bind(seal, "/role-target.json")
     bind(side.parent, release, False)
     bind(archive, release+"/"+archive.name)
+    for path in retired:
+        bind(path, f"{REMOTE}/inquiry-retirement/{path.name}")
     for name, dst in (("storage","storage"), ("uploads","uploads"), ("reports","deployment-reports"),
                       ("inquiry","recovery-sources/inquiry"), ("coordination","recovery-coordination")):
         (work/name).mkdir(mode=0o700, exist_ok=name == "coordination")

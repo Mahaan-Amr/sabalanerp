@@ -11,7 +11,7 @@ import uuid
 
 from independent_drill_bootstrap import BACKUP, parse_inventory, private_directory, private_file, require, validate_target
 
-IMAGE = "sha256:07f908fe7958aa06f821958fbbccc1b83ad6a2df94ed77a08ffe2b2b735a3f63"
+IMAGE = "sha256:bf4a159946b004448a6e5b717ca1c3400e306178a3ea029133385c51c4c916e7"
 WORKER = r"""
 const assert = require('node:assert/strict')
 const {readFileSync} = require('node:fs')
@@ -31,7 +31,7 @@ function verifier(password) {
 
 async function seed() {
   assert.equal(readFileSync('/app/.allocation-build-commit', 'utf8').trim(),
-    '647c3d2651a7111e0d834b3458f22e5a60cac338')
+    '362ee2fe330c54150a0a5aac7fcf2c8555959357')
   const {target, password, marker, roles, passwords} = JSON.parse(readFileSync(0, 'utf8'))
 
   async function check(database, verify) {

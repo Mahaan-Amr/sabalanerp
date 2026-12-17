@@ -114,7 +114,7 @@ class Seed(unittest.TestCase):
         def launch(command, **options):
             for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--pull=never",
                          "--security-opt=no-new-privileges", "--user=70:70",
-                         "sha256:07f908fe7958aa06f821958fbbccc1b83ad6a2df94ed77a08ffe2b2b735a3f63"):
+                         "sha256:bf4a159946b004448a6e5b717ca1c3400e306178a3ea029133385c51c4c916e7"):
                 self.assertIn(flag, command)
             self.assertEqual(command.count("--mount"), 2)
             self.assertIn(f"src={self.root/'socket'},dst=/mnt,readonly", " ".join(command))
@@ -210,7 +210,7 @@ function execFileSync(file, args, opts) {
   console.error('migration')
 }
 const modules = {'pg':{Client},'node:child_process':{execFileSync},'node:fs':{
-  readFileSync:file=>file===0?JSON.stringify(input.request):'647c3d2651a7111e0d834b3458f22e5a60cac338'}}
+  readFileSync:file=>file===0?JSON.stringify(input.request):'362ee2fe330c54150a0a5aac7fcf2c8555959357'}}
 new Function('require',input.script)(name=>modules[name] || require(name))
 """
         run = subprocess.run

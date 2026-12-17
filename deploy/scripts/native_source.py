@@ -30,6 +30,7 @@ class DockerSource:
                 and pin['auth'] == 'scram' and pin['database'] != 'postgres')
         lease = LeaseSQL(operation, token, release, commit)
         self._pin = pin.copy()
+        self._lease = lease
         self._renewal = lease.renewal(pin, session, sleeping=True)
         self._holder = lease.holder(pin, session, sleeping=True)
         self._host = host

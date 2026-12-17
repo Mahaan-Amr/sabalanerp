@@ -120,3 +120,11 @@ class HandoffTest(unittest.TestCase):
             pass
         self.site.verify_backup.assert_not_called()
         self.assertTrue(self.source.stop.is_set())
+
+    def test_scram_pin_with_implicit_peer_matches_normalized_host_pin(self):
+        pin = self.pin.copy()
+        del pin['peerRole']
+        with overlap(self.host, self.source, self.site, pin,
+                     'deploy-test', 'f'*64, 'release', 'c'*40):
+            pass
+        self.site.source_inventory.assert_called_with(self.original, pin)

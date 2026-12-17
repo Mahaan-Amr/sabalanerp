@@ -73,7 +73,7 @@ def overlap(host, source, site, pin, operation, token, release, commit):
         check()
         with destination:
             current, holder, observed = destination.binding(operation)
-            require(current == lock and observed == pin and holder != session)
+            require(current == lock and observed == dict(pin, peerRole=pin['operator']) and holder != session)
 
             def renew_private():
                 with monitor.lock:

@@ -58,6 +58,35 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(self.source.source_inventory(owner, self.pin),
                          hashlib.sha256(json.dumps(SOURCE, sort_keys=True).encode()).hexdigest())
 
+    def test_transient_startup_requires_a_second_fully_quiet_sample(self):
+        owner = self.source()
+        replies = iter([b'starting\n', b't\n'])
+
+        def docker(command, **options):
+            if b'pg_prepared_xacts' in options['input']:
+                return subprocess.CompletedProcess(command, 0, next(replies))
+            return self.docker(command, **options)
+
+        self.run.side_effect = docker
+        self.assertTrue(self.source.source_quiet(owner, QUIET.format(holder=125)))
+        self.assertIsNone(next(replies, None))
+
+    def test_persistent_startup_blocks_and_latches_after_one_retry(self):
+        owner = self.source()
+        replies = iter([b'starting\n', b'starting\n'])
+
+        def docker(command, **options):
+            if b'pg_prepared_xacts' in options['input']:
+                return subprocess.CompletedProcess(command, 0, next(replies))
+            return self.docker(command, **options)
+
+        self.run.side_effect = docker
+        with self.assertRaises(RuntimeError):
+            self.source.source_quiet(owner, QUIET.format(holder=125))
+        self.assertIsNone(next(replies, None))
+        with self.assertRaises(RuntimeError):
+            self.source()
+
     def test_rejects_unapproved_query(self):
         owner = self.source()
         with self.assertRaises(RuntimeError):

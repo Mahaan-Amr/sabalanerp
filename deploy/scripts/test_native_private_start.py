@@ -13,6 +13,8 @@ from test_host_postgres import SOURCE
 class PrivateStartTest(unittest.TestCase):
     def setUp(self):
         data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(pg, 'BASE', data))
+        (data / 'native_postgres.py').write_bytes(Path(pg.__file__).read_bytes())
         self.enterContext(patch.object(pg, 'DATA', data))
         self.enterContext(patch.object(pg, 'SOCKET', str(data / 'socket')))
         self.pin = dict(auth='scram', database='sabalan', databaseOid='12700', operator='admin',
@@ -40,6 +42,12 @@ class PrivateStartTest(unittest.TestCase):
 
     def start(self):
         return self.site.start_private(self.original, 'a'*64, self.check)
+
+    def test_replaced_startup_script_prevents_service_start(self):
+        (pg.BASE / 'native_postgres.py').write_bytes(b'changed')
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertFalse(any('start' in c.args[0] for c in self.system.call_args_list))
 
     def test_only_starts_private_service_with_fresh_configuration(self):
         self.assertEqual(self.start(), 'a'*64)

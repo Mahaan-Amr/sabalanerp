@@ -11,6 +11,7 @@ import time
 from docker_engine_controller import require
 from host_postgres import preflight
 from native_handoff import digest
+from native_provision import SCRIPT_SHA
 import native_postgres as pg
 
 
@@ -107,6 +108,9 @@ class PrivateStart:
         check()
         # Leave the isolated unit and copy in place on any uncertain outcome.
         deadline = time.monotonic() + 20
+        script = pg.BASE / 'native_postgres.py'
+        pg.owned(script, stat.S_ISREG, 0o644)
+        require(hashlib.sha256(script.read_bytes()).hexdigest() == SCRIPT_SHA)
         subprocess.check_output(['/usr/bin/systemctl', 'start', pg.UNIT], timeout=10, env=pg.ENV)
         self._account = uid, gid
         while time.monotonic() < deadline:

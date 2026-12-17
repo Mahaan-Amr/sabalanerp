@@ -4,16 +4,43 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import tarfile
 import time
 
-from docker_engine_controller import require
+from docker_engine_controller import Blocked, require
 from native_handoff import digest
 import native_postgres as pg
-from native_source import DockerSource
+from native_source import DockerSource, _docker
+
+
+# docker exec can outlive its CLI. Have the source shell wait for this exact
+# invocation and publish a private receipt only once the bounded child exits.
+_CAPTURE = """
+set -eu
+umask 077
+dir=/tmp/$PGAPPNAME
+mkdir "$dir"
+status=0
+/usr/bin/timeout -s KILL 1790 "$@" || status=$?
+mkdir "$dir/exited"
+exit "$status"
+"""
+
+_CONFIRM = """
+set -eu
+dir=/tmp/$1
+for i in 1 2 3 4 5; do
+    [ ! -L "$dir" ] && [ -d "$dir/exited" ] && break
+    sleep 1
+done
+[ ! -L "$dir" ] && [ "$(stat -c '%u:%g:%a' "$dir")" = 0:0:700 ]
+[ ! -L "$dir/exited" ] && [ "$(stat -c '%u:%g:%a' "$dir/exited")" = 0:0:700 ]
+rmdir "$dir/exited" "$dir"
+"""
 
 
 def _private_gid():
@@ -32,7 +59,6 @@ def _sync(directory):
 def _run(command, check, seconds, consume=None):
     """Keep checking the owner even when stdout stalls or the child hangs."""
     deadline = time.monotonic() + seconds
-    check()
     with ThreadPoolExecutor(max_workers=1) as pool:
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE if consume else subprocess.DEVNULL,
@@ -138,13 +164,18 @@ def _extract(stream, data, cap, uid, gid):
         _sync(directory)
 
 
-def _snapshot(data):
+def _snapshot(data, check):
     """Pin the verified tree until startup. Only the root is renamed."""
     records = {}
+    next_check = time.monotonic() + 2
 
     def visit(directory):
+        nonlocal next_check
         with os.scandir(directory) as entries:
             for entry in entries:
+                if time.monotonic() >= next_check:
+                    check()
+                    next_check = time.monotonic() + 2
                 info = os.lstat(entry.path)
                 require(stat.S_ISDIR(info.st_mode) or
                         (stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
@@ -218,12 +249,22 @@ class PhysicalBackup:
         self.stage.mkdir(mode=0o700)
         _sync(self.stage.parent)
         self.data.mkdir(mode=0o700)
+        name = 'sabalan-copy-' + secrets.token_hex(16)
         cmd = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'exec', self.container,
                '/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'PGCONNECT_TIMEOUT=3',
+               'PGAPPNAME=' + name, '/bin/sh', '-c', _CAPTURE, 'capture',
                '/usr/local/bin/pg_basebackup', '-w', '-h', '/var/run/postgresql', '-p', '5432',
                '-U', pin['operator'], '-Ft', '-D', '-', '-X', 'fetch', '--checkpoint=fast',
                '--manifest-checksums=SHA256']
-        _run(cmd, check, 1800, lambda stream: _extract(stream, self.data, self.cap, uid, gid))
+        check()
+        try:
+            _run(cmd, check, 1800, lambda stream: _extract(stream, self.data, self.cap, uid, gid))
+        finally:
+            try:
+                _docker('exec', self.container, '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin',
+                        '/bin/sh', '-c', _CONFIRM, 'confirm', name)
+            except Exception as error:
+                raise Blocked(f'source exit unconfirmed: {name}') from error
         self.source._inspect()
         _sync(self.stage)
         self.manifest = _manifest(self.data)
@@ -235,7 +276,8 @@ class PhysicalBackup:
         self.state = 'quarantined'
         require(original == self.owner and checkpoint == self.checkpoint
                 and manifest == self.manifest == _manifest(self.data))
-        self.snapshot = _snapshot(self.data)
+        self.snapshot = _snapshot(self.data, check)
+        check()
         _run(_verify(self.data), check, 25)
         require(_manifest(self.data) == manifest and not os.path.lexists(pg.DATA))
         # PG15 may emit an empty map for a cluster without tablespaces.
@@ -244,9 +286,11 @@ class PhysicalBackup:
         if os.path.lexists(mapping):
             info = mapping.lstat()
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0)
+            check()
             mapping.unlink()
             self.snapshot.pop('tablespace_map')
             _sync(self.data)
+        check()
         self.data.rename(pg.DATA)
         _sync(self.stage)
         _sync(pg.DATA.parent)
@@ -256,6 +300,7 @@ class PhysicalBackup:
     def revalidate(self, original, manifest, check):
         check()
         require(self.state == 'verified' and original == self.owner
-                and _snapshot(pg.DATA) == self.snapshot
+                and _snapshot(pg.DATA, check) == self.snapshot
                 and manifest == self.manifest == _manifest(pg.DATA))
+        check()
         return manifest

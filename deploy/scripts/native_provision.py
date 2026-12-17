@@ -29,6 +29,7 @@ def provision(host, journal, supervisor, pin, image, password):
         require(rows[-5]["sha256"] == rows[-2]["sha256"] == rows[3]["sha256"]
                 and rows[-4]["pid"] > 0 and rows[-3]["status"] == 0)
         pg.check_identity(pin, pin)
+        require(pin["systemIdentifier"] == supervisor.owner[1][3])
         require(pin["auth"] == "scram" and pin["database"] != "postgres")
         payload = json.dumps(pin, sort_keys=True).encode()
         digest = hashlib.sha256(payload).hexdigest()

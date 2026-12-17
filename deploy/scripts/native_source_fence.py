@@ -150,7 +150,7 @@ def verify_nginx(root):
                 and hashlib.sha256(path.read_bytes()).hexdigest() == expected)
 
 
-def receipts(source):
+def receipts(source, control):
     owner.assert_no_online_fleet(DIRECTORY)
     names = set(os.listdir(DIRECTORY))
     marker = 'deployment-maintenance.json'
@@ -162,6 +162,7 @@ def receipts(source):
     claim, raw = owner.assert_closed(DIRECTORY)
     pin = source._pin
     require(claim is not None and owner.encode(claim) == raw
+            and claim.get('lock') == dict(device=str(control[0]), inode=str(control[1]))
             and claim['clusterIdentifier'] == pin['systemIdentifier']
             and claim['initialDatabase'] == dict(name=pin['database'], oid=pin['databaseOid']))
     evidence.append(hashlib.sha256(raw).hexdigest())
@@ -201,6 +202,7 @@ def _native_plan(source, backend):
             and result['passResult'] is True and result['interrupted'] is False
             and result['signalDelivered'] is False and result['dockerContAttempted'] is False)
     plan, sha = legacy.private(path, 0o400)
+    require(result.get('planSha256') == sha)
     legacy.require_effect_receipt(plan)
     container = plan['snapshot']['container']
     require(plan['format'] == legacy.FORMAT and plan['deploymentId'] == lease._operation
@@ -213,7 +215,7 @@ def _native_plan(source, backend):
 
 def observe(file, pins, source):
     control = _control(file)
-    evidence = receipts(source)
+    evidence = receipts(source, control)
     only_edge_and_database(pins)
     rows = json.loads(_docker('inspect', '--type=container', *(cid for cid, image in pins.values())))
     fleet = verify_fleet(pins, rows)
@@ -234,7 +236,7 @@ def observe(file, pins, source):
     require((root / 'app/recovery-coordination').samefile(DIRECTORY))
     verify_nginx(root / 'etc/nginx')
     probe()
-    require(evidence == receipts(source) and control == _control(file))
+    require(evidence == receipts(source, control) and control == _control(file))
     lease = source._lease
     return hashlib.sha256(owner.encode([source._owner, lease._release, lease._commit,
                                        fleet, stopped, plan, control, evidence, NGINX])).hexdigest()

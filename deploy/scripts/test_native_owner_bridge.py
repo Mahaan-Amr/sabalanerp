@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import unittest
@@ -57,6 +58,9 @@ class OwnerTest(unittest.TestCase):
                     data = '1'
                 elif b'checkpointJson' in sql:
                     self.assertIn(b'REMOTE_CHECKPOINT_VERIFIED', sql)
+                    valid_digest = hashlib.sha256(b'd'*64).hexdigest().encode()
+                    if valid_digest not in sql:
+                        return subprocess.CompletedProcess(command, 0, b'')
                     data = json.dumps(self.checkpoint)
                 else:
                     data = 't'
@@ -118,6 +122,17 @@ class OwnerTest(unittest.TestCase):
                 self.fail()
         self.assertNotIn('UPDATE public.', repr(self.run.call_args_list))
 
+    def test_wrong_token_blocks_password_and_verifier_reads(self):
+        owner = self.capture()
+        self.drain()
+        with self.assertRaises(RuntimeError):
+            with owner.begin('a'*64):
+                self.fail()
+        calls = repr(self.run.call_args_list)
+        self.assertIn('checkpointJson', calls)
+        for forbidden in ('POSTGRES_PASSWORD', 'rolpassword', 'UPDATE public.'):
+            self.assertNotIn(forbidden, calls)
+
     def test_wrong_password_is_never_sent_to_the_server(self):
         owner = self.capture()
         self.drain()
@@ -130,6 +145,8 @@ class OwnerTest(unittest.TestCase):
         self.drain()
         self.checkpoint['rollbackReleaseSet']['nginx'] = 'sha256:'+'f'*64
         self.refuse(owner)
+        for forbidden in ('POSTGRES_PASSWORD', 'rolpassword'):
+            self.assertNotIn(forbidden, repr(self.run.call_args_list))
 
     def test_restarted_backend_even_if_exited_again_is_not_the_original_drain(self):
         owner = self.capture()

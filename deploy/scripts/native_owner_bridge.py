@@ -162,7 +162,6 @@ class _Bridge:
                                   self._operation, token, self._release, self._commit,
                                   serving_release=serving_release, serving_commit=serving_commit)
             require(source._query('SELECT ' + source._holder + ';') == b't\n')
-            password = _credential(self.containers['postgres'][0], self.pin)
             row = _checkpoint_row(source, source._owner, self._release, self._commit)
             metadata = _parse(row)
             source._checkpoint_digest = hashlib.sha256(row).digest()
@@ -172,11 +171,13 @@ class _Bridge:
                     and metadata['sourceDatabase'] == dict(name=self._pin['database'],
                         oid=self._pin['databaseOid'], systemIdentifier=self._pin['systemIdentifier']))
             require(_containers(*self._serving, drained=True) == self._snapshot)
+            password = _credential(self.containers['postgres'][0], self.pin)
         except Exception:
             raise RuntimeError('original deployment ownership unproven') from None
         with Supervisor(source) as supervisor:
             try:
                 _checkpoint_row(source, supervisor.owner, self._release, self._commit)
+                require(_containers(*self._serving, drained=True) == self._snapshot)
                 self._password = password
                 yield supervisor
             finally:

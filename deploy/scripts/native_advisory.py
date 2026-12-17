@@ -15,6 +15,21 @@ def require(condition):
         raise RuntimeError("native advisory ownership unproven")
 
 
+class InheritedHost:
+    """Borrow the deployment shell's open file description without closing it."""
+    fd = 9
+    path = Path('/opt/sabalanerp/.deploy-state/deployment.lock')
+
+    def __init__(self):
+        from native_host_packages import _lock
+        self._identity = _lock()
+
+    def check(self):
+        from native_host_packages import _lock
+        require(_lock() == self._identity)
+        return self._identity
+
+
 class NativeAdvisory:
     def __init__(self, host: HostOwner, operation: str):
         self._host = host
@@ -24,6 +39,8 @@ class NativeAdvisory:
         self._channel = self._child = None
 
     def _host_lock(self):
+        if type(self._host) is InheritedHost:
+            return self._host.check()
         require(isinstance(self._host, HostOwner))
         identity = self._host.check()
         info = Path(f"/proc/self/fdinfo/{self._host.fd}").read_text()

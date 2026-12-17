@@ -1,0 +1,97 @@
+"""Borrow the fenced Docker deployment's original locks. No acquisition or CLI."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from docker_engine_controller import require
+from native_advisory import InheritedHost
+from native_lease import LeaseSQL
+from native_handoff import QUIET
+from host_postgres import preflight
+
+
+def _docker(*args, sql=''):
+    result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock', *args],
+                            input=sql.encode('ascii'), stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'}, timeout=8)
+    require(result.returncode == 0)
+    return result.stdout
+
+
+class DockerSource:
+    """Supervisor callback pinned by the protected caller before handoff."""
+
+    def __init__(self, host, pin, session, containers, operation, token, release, commit):
+        require(type(host) is InheritedHost and type(session) is tuple
+                and pin['auth'] == 'scram' and pin['database'] != 'postgres')
+        lease = LeaseSQL(operation, token, release, commit)
+        self._pin = pin.copy()
+        self._renewal = lease.renewal(pin, session, sleeping=True)
+        self._holder = lease.holder(pin, session, sleeping=True)
+        self._host = host
+        self._owner = host.check(), session, operation
+        self._containers = {name: tuple(containers[name]) for name in ('postgres', 'backend')}
+        for cid, image in self._containers.values():
+            require(re.fullmatch('[a-f0-9]{64}', cid) and re.fullmatch('sha256:[a-f0-9]{64}', image))
+        self._release = {'DEPLOYMENT_RELEASE_ID': release, 'APP_COMMIT': commit}
+        self._lost = False
+
+    def _inspect(self):
+        require(self._host.check() == self._owner[0])
+        rows = json.loads(_docker('inspect', '--type=container',
+                                  *(cid for cid, image in self._containers.values())))
+        for (service, (cid, image)), row in zip(self._containers.items(), rows, strict=True):
+            labels = row['Config']['Labels']
+            require(row['Id'] == cid and row['Image'] == image
+                    and labels['com.docker.compose.project'] == 'sabalanerp'
+                    and labels['com.docker.compose.service'] == service)
+            if service == 'postgres':
+                require(row['State']['Status'] == 'running')
+            else:
+                require(row['State']['Status'] == 'exited')
+                for name, value in self._release.items():
+                    require([entry for entry in row['Config']['Env']
+                             if entry.partition('=')[0] == name] == [name + '=' + value])
+
+    def _query(self, sql):
+        return _docker('exec', '-i', self._containers['postgres'][0], '/usr/bin/env', '-i',
+                       'PATH=/usr/local/bin:/usr/bin:/bin', 'PGCONNECT_TIMEOUT=3',
+                       'PGOPTIONS=-c search_path=pg_catalog -c statement_timeout=4000',
+                       'psql', '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', '/var/run/postgresql',
+                       '-p', '5432', '-U', self._pin['operator'], '-d', self._pin['database'], sql=sql)
+
+    def __call__(self):
+        require(not self._lost)
+        self._lost = True
+        self._inspect()
+        require(self._query(self._renewal) == b'1\n')
+        require(self._query('SELECT ' + self._holder + ';') == b't\n')
+        self._inspect()
+        self._lost = False
+        return self._owner
+
+    def source_quiet(self, original, sql):
+        require(not self._lost and original == self._owner)
+        self._lost = True
+        require(sql == QUIET.format(holder=self._owner[1][0]))
+        self._inspect()
+        require(self._query(sql + ' AND ' + self._holder + ';') == b't\n')
+        self._inspect()
+        self._lost = False
+        return True
+
+    def source_inventory(self, original, pin):
+        require(not self._lost and original == self._owner and self._pin == pin)
+        self.source_quiet(original, QUIET.format(holder=self._owner[1][0]))
+        self._lost = True
+        sql = Path(__file__).with_name('host_postgres.sql').read_text('ascii')
+        inventory = json.loads(self._query(sql))
+        preflight(inventory)
+        require(inventory['system'] == pin['systemIdentifier']
+                and inventory['operator'] == pin['operator'] and inventory['database'] == pin['database'])
+        require(self._query('SELECT ' + self._holder + ';') == b't\n')
+        self._inspect()
+        self._lost = False
+        return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()

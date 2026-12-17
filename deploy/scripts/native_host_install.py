@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 
 from docker_engine_controller import HostOwner, Journal, Supervisor, identity, require
+from native_advisory import InheritedHost
 from native_engine_packages import _Linux, _trusted, _validate
 from native_engine_masks import _absent, _sync, POLICY
 import native_host_packages as review
@@ -33,7 +34,7 @@ PREFIX = ['BEGIN', 'both-storage-hosts', 'signed-host-package-chain', 'host-pack
 
 
 def _guard(host, journal, supervisor):
-    require(type(host) is HostOwner and type(journal) is Journal and type(supervisor) is Supervisor
+    require(type(host) in (HostOwner, InheritedHost) and type(journal) is Journal and type(supervisor) is Supervisor
             and journal.root == STATE and journal.path == STATE / 'engine.active'
             and not journal.complete and host.path == STATE / 'deployment.lock' and host.fd == 9
             and supervisor.thread.is_alive() and not supervisor.transferred)

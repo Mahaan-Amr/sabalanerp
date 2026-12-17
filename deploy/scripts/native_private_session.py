@@ -1,5 +1,10 @@
 """Single protected deploy.sh conversation. No CLI, promotion or recovery authority."""
 import os
+import fcntl
+import hashlib
+import json
+import stat
+import sys
 from pathlib import Path
 import re
 import select
@@ -65,7 +70,7 @@ class _Parent:
 
 
 def run(*, images, serving_release, serving_commit, directory, indexes, image,
-        backup_host, maximum_bytes):
+        backup_host, maximum_bytes, inspect_only=False):
     """Trusted inputs only. Parent writes fd7 and reads fd8. Both retain fd9."""
     try:
         parent = _Parent()
@@ -73,6 +78,10 @@ def run(*, images, serving_release, serving_commit, directory, indexes, image,
         plan = native_private_operator.prepare(**serving, directory=directory, indexes=indexes,
                                                image=image, backup_host=backup_host, maximum_bytes=maximum_bytes)
         parent.send(b'READY\n')
+        if inspect_only:
+            require(parent.receive(6, 10) == b'CLOSE\n')
+            parent.send(b'CLOSED\n')
+            return
         frame = parent.receive(261, 600)
         capture = re.fullmatch(rb'CAPTURE ([a-zA-Z0-9_-]{1,50}) ([a-zA-Z0-9_-]{1,160}) ([a-f0-9]{40})\n', frame)
         require(capture)
@@ -87,3 +96,44 @@ def run(*, images, serving_release, serving_commit, directory, indexes, image,
         parent.send(b'PRIVATE_RESET_MAINTENANCE_HELD\n')
     except Exception:
         raise RuntimeError('private session blocked') from None
+
+
+def _launch(args):
+    # Copy away from all destination slots before mapping either pipe.
+    require(os.geteuid() == 0 and args[0] == '--native-preflight' and len(args) == 7)
+    request, reply = os.pipe(), os.pipe()
+    copies = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10)
+              for fd in (request[0], reply[1], request[1], reply[0])]
+    for fd, source in enumerate(copies, 5):
+        os.dup2(source, fd, inheritable=True)
+    os.execv('/bin/sh', ['/bin/sh', str(_SCRIPT), '--native-piped', *args])
+
+
+def _inputs(receipt, sha, packages, indexes, image, limit):
+    import native_host_chain
+    import native_postgres as pg
+
+    state = Path('/opt/sabalanerp/.deploy-state')
+    path = Path(receipt)
+    require(path.parent == state and re.fullmatch(r'runtime-[a-f0-9]{64}\.json', path.name))
+    pg.owned(path, stat.S_ISREG, 0o600)
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == sha)
+    arm = json.loads(raw)
+    images = {k: arm['fleet'][k]['image'] for k in ('backend', 'frontend', 'nginx', 'postgres')}
+    host, = (line.split('=', 1)[1] for line in (state.parent / 'deploy/.env.prod').read_text().splitlines()
+             if line.startswith('DEPLOYMENT_BACKUP_HOST='))
+    native_host_chain.verify(Path(packages), Path(indexes))
+    with Path(image).open('rb') as stream:
+        require(hashlib.file_digest(stream, 'sha256').hexdigest() == pg.IMAGE_SHA)
+    return dict(images=images, serving_release=arm['release']['release'],
+                serving_commit=arm['release']['commit'], directory=packages, indexes=indexes,
+                image=image, backup_host=host, maximum_bytes=int(limit))
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'launch':
+        _launch(sys.argv[2:])
+    require(sys.argv[1] == '--native-preflight')
+    _Parent().check()
+    run(**_inputs(*sys.argv[2:]), inspect_only=True)

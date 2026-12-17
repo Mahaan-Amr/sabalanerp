@@ -15,6 +15,29 @@ if [ "${1:-}" = --verify-native-postgres ]; then
   [ "$#" -eq 2 ] || exit 1
   exec python3 -IB "${SCRIPT_DIR}/native_postgres_transport.py" "$2"
 fi
+native_start() {
+  env -i PATH=/usr/bin:/bin HOME=/root LC_ALL=C /usr/bin/python3 -EsB \
+    "${SCRIPT_DIR}/native_private_session.py" "$@" <&5 >&6 5<&- 6>&- 7>&- 8<&- &
+  native_pid=$!
+  exec 5<&- 6>&-
+  IFS= read -r status <&8 && [ "$status" = READY ] || exit 1
+}
+if [ "${1:-}" = --native-preflight ]; then
+  exec /usr/bin/python3 -EsB "${SCRIPT_DIR}/native_private_session.py" launch "$@"
+fi
+if [ "${1:-}" = --native-piped ]; then
+  shift
+  [ "$#" -eq 7 ] && [ "$1" = --native-preflight ] && [ "${REPO_ROOT}" = /opt/sabalanerp ] || exit 1
+  exec 9<"${REPO_ROOT}/.deploy-state/deployment.lock"
+  flock -xn 9 || exit 1
+  [ ! -e "${REPO_ROOT}/reports/deploy/active-deployment-session.json" ] && [ ! -e "${REPO_ROOT}/.deploy-state/engine.active" ] || exit 1
+  native_start "$@"
+  printf '%s\n' CLOSE >&7
+  IFS= read -r status <&8 && [ "$status" = CLOSED ] || exit 1
+  wait "$native_pid"
+  echo NATIVE_PREFLIGHT_OK
+  exit 0
+fi
 SYSTEM_RECOVERY_BACKUP_HOST="${SCRIPT_DIR}/system-recovery-backup-host.mjs"
 SYSTEM_RECOVERY_BACKUP=0
 SYSTEM_RECOVERY_OWNER_HANDOFF=0

@@ -37,3 +37,11 @@ The intended final paths are /etc/nginx/nginx.conf and /etc/sabalan-ingress/{edg
 As Linux root, set NGINX_BIN to the Ubuntu Noble 1.24 executable and run
 `python3 -B -m unittest discover -s deploy/scripts -p test_native_ingress_stage.py`.
 The optional nginx -T fixture redirects certificate, include, PID and temporary paths into private scratch. It compares both policy dumps without starting a service or binding ports.
+
+## Protected first mount installation
+
+Only the protected bootstrap owner can call `native_cert_mounts.provision(host, journal, supervisor)` immediately after `POSTGRES_PROVISION_VERIFIED` in the same live journal. Keep the original fd 9, advisory session and supervisor, the persistent nginx mask and quiescent renewal throughout. Require a fresh host with no existing destinations, mount units or nginx.service.requires directory. The local Docker daemon must still be available. The adapter checks both local Compose volume labels, paths and identities, checks the certificate against the host CA bundle and requires seven days of remaining leaf validity.
+
+The adapter records `CERT_MOUNTS_STARTED`, creates only the two pinned unit files and their persistent RequiredBy links, reloads systemd and requests both mounts together. It checks the kernel mount table, directory identities, hardening flags, absence of nested mounts, systemd fragments and link targets before recording `CERT_MOUNTS_VERIFIED`. Both records carry the same SHA-256 receipt covering unit pins, volume identities and the public chain digest. Compare the returned receipt with `native_cert_mounts.verify()` under the same ownership before continuing. This verifier needs Docker and is for bootstrap only. It is not a dependency of nginx at boot or a daemon outage probe.
+
+Leave partial state and the mask in place for controlled recovery on failure. No retry, renewal, nginx activation, public traffic change or release admission follows from this step. Run the offline simulated host tests with `python -B -m unittest discover -s deploy/scripts -p test_native_cert_mounts.py`. Live boot, renewal, worker access and daemon outage qualification remain separate.

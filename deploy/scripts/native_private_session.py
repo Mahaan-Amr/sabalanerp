@@ -62,8 +62,16 @@ class _Parent:
 
     def receive(self, maximum, timeout):
         # The shell must send one atomic line (well below PIPE_BUF) per reply.
-        require(select.select([0], [], [], timeout)[0])
-        frame = os.read(0, maximum + 1)
+        # Other shell children can inherit the pipe writer. EOF alone cannot
+        # identify loss of the original deployment shell during a long wait.
+        parent_fd = os.pidfd_open(self.pid)
+        try:
+            self.check()
+            ready, _, _ = select.select([0, parent_fd], [], [], timeout)
+            require(ready == [0])
+            frame = os.read(0, maximum + 1)
+        finally:
+            os.close(parent_fd)
         self.check()
         return frame
 

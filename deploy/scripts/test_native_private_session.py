@@ -57,11 +57,13 @@ class SessionTest(unittest.TestCase):
         self.os.O_ACCMODE = 3
         self.os.fsdecode = os.fsdecode
         self.os.getppid.return_value = 57
+        self.os.pidfd_open = Mock(return_value=20)
+        self.os.close = Mock()
         self.os.read.side_effect = lambda fd, size: self.frames.pop(0)
         self.os.write.side_effect = lambda fd, data: self.events.append(data) or len(data)
         self.os.fstat.side_effect = lambda fd: Mock(st_mode=stat.S_IFIFO, st_ino=100+fd, st_uid=0)
         self.os.readlink.side_effect = lambda path: 'pipe:[' + str(100+int(path.name) % 7) + ']'
-        self.select = self.enterContext(patch('select.select', side_effect=lambda r, w, x, t: (r if t else [], w, [])))
+        self.select = self.enterContext(patch('select.select', side_effect=lambda r, w, x, t: (r[:1] if t else [], w, [])))
         self.enterContext(patch.object(session, 'Path', Proc))
         self.enterContext(patch.object(session, '_SCRIPT', Proc('/trusted/deploy.sh')))
 
@@ -116,6 +118,16 @@ class SessionTest(unittest.TestCase):
             session.run(**self.args)
         self.prepare.assert_not_called()
 
+    def test_parent_exit_wins_over_open_writer_or_queued_frame(self):
+        for ready in ([20], [0, 20]):
+            with self.subTest(ready=ready):
+                self.select.side_effect = lambda r, w, x, t: (ready if t and r else [], w, [])
+                with self.assertRaises(RuntimeError):
+                    session.run(**self.args)
+                self.os.read.assert_not_called()
+                self.os.close.assert_called_with(20)
+                self.capture_call.assert_not_called()
+
     def test_timeout_does_not_read_or_capture(self):
         self.select.side_effect = lambda r, w, x, t: ([], w, [])
         with self.assertRaises(RuntimeError):
@@ -153,7 +165,7 @@ class SessionTest(unittest.TestCase):
         self.prepare.assert_not_called()
 
     def test_unsolicited_input_before_bound_stops_without_validation(self):
-        self.select.side_effect = lambda r, w, x, t: (r if t or 'bind' in self.events else [], w, [])
+        self.select.side_effect = lambda r, w, x, t: (r[:1] if t or 'bind' in self.events else [], w, [])
         with self.assertRaises(RuntimeError):
             session.run(**self.args)
         self.plan.bind.assert_called_once()

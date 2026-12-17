@@ -1,0 +1,128 @@
+"""One private rehearsal under the original deployment owner. No traffic or release entry point."""
+import hashlib
+import json
+from time import monotonic
+from types import SimpleNamespace
+
+from docker_engine_controller import Journal, require
+import native_cert_mounts
+import native_checkpoint
+import native_handoff
+from native_handoff import digest
+import native_host_install as install
+import native_host_packages
+import native_ingress_install
+import native_owner_bridge
+import native_physical
+import native_private_start
+import native_provision
+import native_source_close
+import native_source_fence
+
+
+def _hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def validate_private(bridge, token, operator, *, directory, image, backup_host, maximum_bytes):
+    """Trusted in-process operator only.
+
+    evidence(bridge, supervisor, gate) runs the original two-host storage or
+    signed chain check against these exact inputs and returns its live digest.
+    validate(verify, deadline) must bound all private probes by the supplied
+    monotonic deadline and poll verify. Late results cannot authorize reset.
+    aborted_before_cutover must prove the private copy is isolated and no
+    handoff occurred. The caller retains maintenance and recovery throughout.
+    """
+    require(type(bridge) is native_owner_bridge._Bridge)
+    host, operation = bridge.host, bridge._operation
+    release, commit = bridge._release, bridge._commit
+    with bridge.begin(token) as supervisor, native_source_fence.SourceFence(
+            supervisor, bridge.containers) as fence:
+        owner = supervisor.owner
+        source = supervisor.renew
+        monitor = (lambda: fence.fenced(owner, release, commit), digest(fence.boundary))
+        supervisor.fence = monitor
+
+        def check():
+            with supervisor.lock:
+                require(supervisor.fence is monitor and supervisor.renew is source
+                        and supervisor.owner == owner and supervisor.thread.is_alive()
+                        and not supervisor.transferred and source._host is host)
+                supervisor.check()
+
+        check()
+        with Journal(install.STATE, operation) as journal:
+            try:
+                args = host, journal, supervisor
+                rows, owner_sha = install._history(*args)
+                require(len(rows) == 1 and rows[0]['phase'] == 'BEGIN')
+
+                def record(phase, **details):
+                    check()
+                    require(install._history(*args) == (rows, owner_sha))
+                    journal.record(phase, **details)
+                    current, observed = install._history(*args)
+                    require(observed == owner_sha and current[:-1] == rows
+                            and current[-1]['phase'] == phase and current[-1]['operation'] == operation
+                            and all(current[-1][k] == v for k, v in details.items()))
+                    rows.append(current[-1])
+
+                remote = native_checkpoint.Checkpoint(supervisor, backup_host)
+                for gate in ('both-storage-hosts', 'signed-host-package-chain'):
+                    check()
+                    evidence = digest(operator.evidence(bridge, supervisor, gate))
+                    record(gate, sha256=evidence)
+                review = native_host_packages.review_host(directory)
+                require(review['verified'] is True)
+                record('host-package-review', sha256=_hash(review))
+                backup = native_physical.PhysicalBackup(source, maximum_bytes)
+                private = native_private_start.PrivateStart(backup, bridge.pin)
+                site = SimpleNamespace(
+                    fenced=fence.fenced, remote_checkpoint=remote.remote_checkpoint,
+                    source_inventory=source.source_inventory, source_quiet=source.source_quiet,
+                    capture=backup.capture, verify_backup=backup.verify_backup,
+                    start_private=private.start_private, destination_inventory=private.destination_inventory,
+                    aborted_before_cutover=operator.aborted_before_cutover)
+                with supervisor.lock:
+                    check()
+                    inventory = digest(source._inventory())
+                checkpoint = digest(remote.remote_checkpoint(owner, release, commit, inventory, check))
+                require(checkpoint == source._checkpoint_digest.hex())
+                record('HOST_INSTALL_INTENT')
+                install.install_host_packages(*args, directory)
+                check()
+                pin = bridge.pin
+                journal.record('POSTGRES_PROVISION_INTENT', sha256=_hash(pin))
+                native_provision.provision(*args, pin, image, bridge.password)
+                native_cert_mounts.provision(*args)
+                native_ingress_install.install(*args)
+                with supervisor.lock:
+                    check()
+                    require(source._inventory() == inventory)
+                require(remote.remote_checkpoint(owner, release, commit, inventory, check) == checkpoint)
+                check()
+                journal.record('CHECKPOINT_REVERIFIED', sha256=checkpoint)
+                binding = pin, operation, token, release, commit
+                proof = native_source_close.close(*args, site, *binding)
+                with native_handoff.overlap(host, supervisor, site, *binding, closure=proof) as verify:
+                    deadline = monotonic() + 60
+
+                    def bounded_verify():
+                        require(monotonic() < deadline)
+                        verify()
+                        require(monotonic() < deadline)
+
+                    require(operator.validate(bounded_verify, deadline) is True)
+                    bounded_verify()
+                check()
+                require(site.aborted_before_cutover(owner, release, commit) is True)
+                proof.abort()
+                check()
+            except BaseException:
+                journal.record('CONTROLLED_RECOVERY', unresolved=True)
+                raise
+            finally:
+                # The borrowed supervisor exits after the runtime lock is released.
+                with supervisor.lock:
+                    supervisor.fence = None

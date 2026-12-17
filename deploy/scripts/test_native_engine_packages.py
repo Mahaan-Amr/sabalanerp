@@ -13,6 +13,7 @@ class Packages(unittest.TestCase):
     def setUp(self):
         self.host = self.enterContext(patch('native_engine_packages._Linux')).return_value
         self.host.inventory.return_value = inventory('29.2.1')
+        self.enterContext(patch('native_engine_packages._cache_packages'))
         self.launch = self.enterContext(patch('subprocess.Popen'))
         self.launch.return_value.pid = 111
         self.launch.return_value.wait.return_value = 0
@@ -124,6 +125,7 @@ class Packages(unittest.TestCase):
         self.assertEqual(self.launch.call_args.kwargs['env']['NEEDRESTART_SUSPEND'], '1')
         forward, reverse = [call.args[0] for call in self.launch.call_args_list]
         for command, version in ((forward, '29.10.2'), (reverse, '29.2.1')):
+            self.assertIn('Dir::Cache::archives=/run/empty', command)
             self.assertIn('Dir::Etc::sourceparts=/run/empty', command)
             self.assertIn('Dir::Etc::sourcelist=/dev/null', command)
             self.assertIn('--no-download', command)

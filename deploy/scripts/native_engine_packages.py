@@ -182,6 +182,17 @@ def _validate(records, expected, operation):
             require(re.fullmatch('[a-f0-9]{64}', row.get('sha256', '')))
 
 
+def _cache_packages(directory, version, cache):
+    # APT encodes the epoch in its archive filename, unlike the signed-index URL.
+    for name in NAMES:
+        source = _deb(directory, name, version)
+        target = cache / source.name.replace(f'{name}_', f'{name}_5%3a', 1)
+        data = source.read_bytes()
+        with target.open('xb') as stream:
+            stream.write(data)
+        require(target.read_bytes() == data)
+
+
 class NativeEnginePackages:
     def __init__(self, journal, supervisor, directory):
         self.journal = journal
@@ -229,7 +240,11 @@ class NativeEnginePackages:
 
         # Exclude site APT hooks (including 99needrestart). Simulate the same
         # isolated argv immediately before execution, reusing the strict parser.
-        with tempfile.TemporaryDirectory(dir='/run') as empty, tempfile.NamedTemporaryFile(dir='/run') as config:
+        with (tempfile.TemporaryDirectory(dir='/run') as empty,
+              tempfile.TemporaryDirectory(dir='/run') as cache,
+              tempfile.NamedTemporaryFile(dir='/run') as config):
+            _cache_packages(self.directory, version, Path(cache))
+            command[1:1] = ['-o', f'Dir::Cache::archives={cache}']
             command[1:1] = ['-o', f'Dir::Etc::sourceparts={empty}']
             config.write(f'Dir::Etc::parts "{empty}";\nDir::Etc::main "/dev/null";\n'.encode())
             config.flush()

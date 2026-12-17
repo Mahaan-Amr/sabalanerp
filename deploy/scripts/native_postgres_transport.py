@@ -263,6 +263,30 @@ def verify_runtime_login(identity, graph):
         os.close(fd)
 
 
+def verify_control_graph(operation, graph, backend=None):
+    """Check the shell's actual render as well as the independently pinned one."""
+    import native_postgres as pg
+    from native_source import _docker
+
+    identity = pg.verify()
+    root = Path('/opt/sabalanerp')
+    expected = render_graph(root / 'deploy/.env.prod', identity, root)
+    verify_original_roles(identity, expected, operation)
+    verify_fleet_graph(graph['services'])
+    running = None
+    if backend:
+        import re
+        require(re.fullmatch('[a-f0-9]{64}', backend))
+        running, = json.loads(_docker('inspect', '--type=container', backend))
+        labels = running['Config']['Labels']
+        require(running['Id'] == backend and running['State']['Running']
+                and labels['com.docker.compose.project'] == 'sabalanerp'
+                and labels['com.docker.compose.service'] == 'backend'
+                and running['HostConfig']['GroupAdd'] == [str(identity['socketGid'])])
+    verify_original_roles(identity, graph, operation, running=running)
+    require(not graph['services']['nginx'].get('ports') and identity == pg.verify())
+
+
 def verify_render(env_file):
     sys.path.insert(0, str(HERE))
     from native_postgres import verify
@@ -280,6 +304,10 @@ def verify_render(env_file):
 
 if __name__ == '__main__':
     try:
+        if len(sys.argv) in (3, 4) and sys.argv[1] == '--check-control':
+            sys.path.insert(0, str(HERE))
+            verify_control_graph(sys.argv[2], json.load(sys.stdin), *sys.argv[3:])
+            sys.exit(0)
         require(len(sys.argv) == 2)
         print(json.dumps(verify_render(sys.argv[1])))
     except Exception:

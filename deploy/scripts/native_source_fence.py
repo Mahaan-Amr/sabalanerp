@@ -260,8 +260,8 @@ def observe(file, pins, source):
                                        fleet, stopped, plan, control, evidence, NGINX])).hexdigest()
 
 
-def retire_database(fence, target, lease, monitor, closure):
-    """Stop only the pinned source. Keep its PGDATA intact for controlled recovery."""
+def isolate_database(fence, target, lease, monitor, closure):
+    """Retain the original advisory session until the new release passes its gates."""
     from native_lease import NativeLease
     from native_source_close import _condition
     require(type(fence) is SourceFence and fence.active and type(lease) is NativeLease)
@@ -327,13 +327,18 @@ def retire_database(fence, target, lease, monitor, closure):
                 and int.from_bytes(raw[16:20], 'little') == 1)
         return hashlib.sha256(raw).hexdigest()
 
-    def retired():
-        clean_stop()
-        require(_docker('ps', '--no-trunc', '-q').decode().split() == [pins['nginx'][0]])
-        return protected()
+    network = 'sabalanerp_app_network'
+    aliases = ['sabalanerp-postgres-1', 'postgres']
+    network_id = row['NetworkSettings']['Networks'][network]['NetworkID']
+    require(re.fullmatch('[a-f0-9]{64}', network_id))
 
-    # With all three supervisors locked, hand renewal to the destination first.
-    # An uncertain Docker exit leaves the journal unresolved and traffic closed.
+    def attached(item):
+        links = item['NetworkSettings']['Networks']
+        require(set(links) == {network} and links[network]['NetworkID'] == network_id
+                and links[network]['Aliases'] == aliases and not links[network]['IPAMConfig']
+                and not links[network]['DriverOpts'] and not item['HostConfig']['PortBindings'])
+
+    attached(row)
     target.renew = lease
     target.fence = protected, ingress
     target.check()
@@ -342,18 +347,50 @@ def retire_database(fence, target, lease, monitor, closure):
     for old in (monitor, original):
         old.transferred = True
         old.stop.set()
-    command = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
-               'stop', '--time=-1', cid]
-    result = subprocess.run(command, env={'PATH': '/usr/bin:/bin'}, stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=20)
-    require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
-    target.fence = retired, ingress
-    target.check()
-    digest = clean_stop()
+    _docker('network', 'disconnect', network_id, cid)
+    digest = hashlib.sha256(owner.encode([cid, image, birth, network_id, aliases, source._owner])).hexdigest()
+    final = None
 
-    def stopped_source():
-        require(clean_stop() == digest)
+    def isolated():
+        if final is not None:
+            require(clean_stop() == final)
+            return digest
+        current = database()
+        state = current['State']
+        require((state['StartedAt'], current['RestartCount']) == birth and state['Running']
+                and state['Pid'] == row['State']['Pid'] and not current['NetworkSettings']['Networks']
+                and source._host.check() == original.owner[0])
+        require(source._query(source._renewal) == b'1\n')
+        require(source._query('SELECT ' + _condition(source, closure._receipts[1], True) + ';') == b't\n')
+        return digest
+
+    def before_apps():
+        require(isolated() == digest)
         writers()
         return digest
 
-    return stopped_source
+    def retire():
+        nonlocal final
+        with target.lock:
+            target.check()
+            require(final is None and isolated() == digest)
+            closure._journal.record('SOURCE_STOP_INTENT', sha256=digest)
+            result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
+                                     'stop', '--time=-1', cid], env={'PATH': '/usr/bin:/bin'},
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
+            final = clean_stop()
+            target.check()
+            closure._journal.record('SOURCE_STOP_VERIFIED', sha256=final)
+
+    def restore_source():
+        from native_source_close import _change_sql
+        require(final is None and isolated() == digest)
+        require(not os.path.lexists(Path('/run/sabalan-policy/admitted')))
+        _docker('network', 'connect', '--alias', aliases[0], '--alias', aliases[1], network_id, cid)
+        attached(database())
+        require(source._query(_change_sql(source, closure._receipts[1], True)) == b't\n')
+        require(source._query('SELECT ' + _condition(source, closure._receipts[1], False) + ';') == b't\n')
+        require(source._query(source._renewal) == b'1\n')
+
+    return before_apps, isolated, retire, restore_source

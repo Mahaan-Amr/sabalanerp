@@ -15,6 +15,11 @@ if [ "${1:-}" = --verify-native-postgres ]; then
   [ "$#" -eq 2 ] || exit 1
   exec python3 -IB "${SCRIPT_DIR}/native_postgres_transport.py" "$2"
 fi
+NATIVE_CONTROL=0
+NATIVE_TRANSFER=0
+NATIVE_STARTED=0
+NATIVE_RETURNING=0
+NATIVE_CAN_RETURN=0
 native_start() {
   env -i PATH=/usr/bin:/bin HOME=/root LC_ALL=C /usr/bin/python3 -EsB \
     "${SCRIPT_DIR}/native_private_session.py" "$@" <&5 >&6 5<&- 6>&- 7>&- 8<&- &
@@ -22,21 +27,29 @@ native_start() {
   exec 5<&- 6>&-
   IFS= read -r status <&8 && [ "$status" = READY ] || exit 1
 }
-if [ "${1:-}" = --native-preflight ]; then
+if [ "${1:-}" = --native-preflight ] || [ "${1:-}" = --native-transfer ]; then
   exec /usr/bin/python3 -EsB "${SCRIPT_DIR}/native_private_session.py" launch "$@"
 fi
 if [ "${1:-}" = --native-piped ]; then
   shift
-  [ "$#" -eq 7 ] && [ "$1" = --native-preflight ] && [ "${REPO_ROOT}" = /opt/sabalanerp ] || exit 1
-  exec 9<"${REPO_ROOT}/.deploy-state/deployment.lock"
-  flock -xn 9 || exit 1
-  [ ! -e "${REPO_ROOT}/reports/deploy/active-deployment-session.json" ] && [ ! -e "${REPO_ROOT}/.deploy-state/engine.active" ] || exit 1
-  native_start "$@"
-  printf '%s\n' CLOSE >&7
-  IFS= read -r status <&8 && [ "$status" = CLOSED ] || exit 1
-  wait "$native_pid"
-  echo NATIVE_PREFLIGHT_OK
-  exit 0
+  [ "$REPO_ROOT" = /opt/sabalanerp ] || exit 1
+  if [ "$1" = --native-transfer ]; then
+    [ "$#" -eq 11 ] && [ "$8" = --maintenance-images ] && [ "$9" = /opt/sabalanerp/deploy/.env.prod ] || exit 1
+    NATIVE_TRANSFER=1
+    native_arm="$2" native_hash="$3" native_debs="$4" native_indexes="$5" native_image="$6" native_limit="$7"
+    shift 7
+  else
+    [ "$#" -eq 7 ] && [ "$1" = --native-preflight ] && [ "${REPO_ROOT}" = /opt/sabalanerp ] || exit 1
+    exec 9<"${REPO_ROOT}/.deploy-state/deployment.lock"
+    flock -xn 9 || exit 1
+    [ ! -e "${REPO_ROOT}/reports/deploy/active-deployment-session.json" ] && [ ! -e "${REPO_ROOT}/.deploy-state/engine.active" ] || exit 1
+    native_start "$@"
+    printf '%s\n' CLOSE >&7
+    IFS= read -r status <&8 && [ "$status" = CLOSED ] || exit 1
+    wait "$native_pid"
+    echo NATIVE_PREFLIGHT_OK
+    exit 0
+  fi
 fi
 SYSTEM_RECOVERY_BACKUP_HOST="${SCRIPT_DIR}/system-recovery-backup-host.mjs"
 SYSTEM_RECOVERY_BACKUP=0
@@ -434,6 +447,9 @@ compose() {
 }
 
 run_compose() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml "$@"
+  fi
   if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
     set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-legacy.yml" \
       -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
@@ -482,6 +498,9 @@ run_control_compose() {
     [ "${DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY:-}" = legacy-inquiry ] ||
     [ "${DEPLOYMENT_RESTORE_INQUIRY_MODE:-}" = legacy-inquiry ]; then
     set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
+  fi
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml "$@"
   fi
   set -- docker compose --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" ${legacy_control_files} "$@"
   if [ -n "${control_timeout}" ]; then set -- timeout "${control_timeout}" "$@"; fi
@@ -685,12 +704,20 @@ prepare_cheque_admission() {
   [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" ]
 }
 
-verify_cheque_admission_readback() {
-  cheque_admission_readback="$(compose exec -T postgres sh -c '
+cheque_readback_client() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    python3 -EsB "$SCRIPT_DIR/native_private_session.py" cheque "$@"
+    return $?
+  fi
+  compose exec -T postgres sh -c '
     exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
       psql -XqAt -v ON_ERROR_STOP=1 -v deployment_id="$1" -v release_id="$2" \
         -v build_commit="$3" -v expected="$4" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
-  ' sh "${DEPLOYMENT_ID}" "${DEPLOYMENT_RELEASE_ID}" "${DEPLOYMENT_TARGET_COMMIT}" \
+  ' sh "$@"
+}
+
+verify_cheque_admission_readback() {
+  cheque_admission_readback="$(cheque_readback_client "${DEPLOYMENT_ID}" "${DEPLOYMENT_RELEASE_ID}" "${DEPLOYMENT_TARGET_COMMIT}" \
     "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" <<'SQL'
 SELECT 'READY' FROM public.deployment_operations AS d
 WHERE d.id = :'deployment_id' AND d."releaseId" = :'release_id' AND d."targetCommit" = :'build_commit'
@@ -753,6 +780,23 @@ capture_remaining_seconds() {
 start_release_services() {
   verify_database_role_pin || return 1
   wait_seconds="$1"
+  if [ "$NATIVE_RETURNING" -eq 1 ]; then
+    [ "$DEPLOYMENT_PHASE" = ROLLBACK_STARTED ] && [ ! -e /run/sabalan-policy/admitted ] || return 1
+    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" backend frontend || return 1
+    verify_public_maintenance || return 1
+    systemctl disable --now nginx.service || return 1
+    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
+    verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)" || return 1
+    verify_retired_inquiry_runtime
+    return $?
+  fi
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" backend frontend || return 1
+    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
+    verify_database_role_pin "$(compose ps -q backend)" || return 1
+    verify_retired_inquiry_runtime
+    return $?
+  fi
   if [ "${CAPTURE_ONLY}" -eq 1 ]; then
     [ "${MUTATION_STARTED}" -eq 0 ] && [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ -n "${CAPTURE_ONLY_SNAPSHOT:-}" ] && [ -n "${capture_pause_started:-}" ] || return 1
     capture_wait_seconds="$(capture_remaining_seconds "${wait_seconds}")" || return 1
@@ -1091,6 +1135,10 @@ database_role_pin_path() {
 }
 
 verify_database_role_pin() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    protected_compose_config | python3 -IB "$SCRIPT_DIR/native_postgres_transport.py" --check-control "$DEPLOYMENT_ID" "$@"
+    return $?
+  fi
   database_role_pin="$(database_role_pin_path)" || return 1
   protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" verify "${database_role_pin}" "$@"
 }
@@ -1901,6 +1949,31 @@ complete_capture_only() {
 recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
+  if [ "$NATIVE_CAN_RETURN" -eq 1 ] && [ "$MUTATION_STARTED" -eq 1 ] && [ "$PUBLIC_TRAFFIC_OPEN" -eq 0 ]; then
+    NATIVE_CAN_RETURN=0
+    verify_public_maintenance || exit 1
+    compose stop -t 300 backend frontend nginx || exit 1
+    assert_native_runtime_closed || exit 1
+    phase ROLLBACK_STARTED || exit 1
+    printf 'ROLLBACK\n' >&7
+    wait "$native_pid" || exit 1
+    kill -0 "$ADVISORY_PID" || exit 1
+    NATIVE_CONTROL=0
+    NATIVE_RETURNING=1
+    NATIVE_STARTED=0
+    verify_database_role_pin || exit 1
+    verify_public_maintenance || exit 1
+    # The source was frozen at the verified checkpoint. Record mutation there
+    # before the ordinary single rollback transition and authenticated restore.
+    phase MUTATION_STARTED || exit 1
+  fi
+  if [ "$NATIVE_STARTED" -eq 1 ]; then
+    # The Docker rollback runner cannot adopt either side of an interrupted
+    # physical transfer. Preserve both copies, the marker and the host journal.
+    exec 7>&- 8<&-
+    echo 'Native transfer unresolved. Retaining both databases and the protected journal.' >&2
+    exit 1
+  fi
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
   if [ "${SESSION_PREPARED}" -eq 1 ] && [ -e "${REPO_ROOT}/.deploy-state/erp-blue-green/ingress-transition.json" ]; then
     edge_recovery_transition="$(erp_edge_transition reconcile)" || {
@@ -2942,6 +3015,16 @@ if [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ]; then
   maintenance_binding="$(verify_prebuilt_release bind)" || exit 1
   eval "${maintenance_binding}"
 fi
+if [ "$NATIVE_TRANSFER" -eq 1 ]; then
+  [ "$COMPOSE_FILE" = docker-compose.prod.yml ] && [ "$MAINTENANCE_IMAGE_SELECTION" -eq 1 ] \
+    && [ "$DEPLOYMENT_APPLICATION_TOPOLOGY" = erp-only ] && [ "$DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY" = erp-only ] \
+    && [ "$DEPLOYMENT_PREVIOUS_BACKEND_IMAGE" = "$DEPLOYMENT_TARGET_BACKEND_IMAGE" ] \
+    && [ "$DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE" = "$DEPLOYMENT_FRONTEND_IMAGE" ] \
+    && [ "$LEGACY_RELEASE_GRAPH" -eq 0 ] && [ "$ERP_EDGE_FALLBACK" -eq 0 ] \
+    && [ -z "$ALLOCATION_EVIDENCE_DIR$SEPIDAR_OPENING_EVIDENCE_DIR" ] \
+    && [ "$protected_backend_role" = RESTRICTED ] || exit 1
+  native_start --native-transfer "$native_arm" "$native_hash" "$native_debs" "$native_indexes" "$native_image" "$native_limit"
+fi
 if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
   control prepare-first-database-role-cutover
 else
@@ -2950,6 +3033,7 @@ fi
 SESSION_PREPARED=1
 
 if ! try_acquire_advisory; then
+  [ "$NATIVE_TRANSFER" -eq 0 ] || exit 1
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'First-role cutover requires the PostgreSQL advisory lease before maintenance.' >&2; exit 1; }
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     echo 'ClamAV incident recovery requires the advisory lease before maintenance.' >&2; exit 1
@@ -2962,6 +3046,10 @@ if ! try_acquire_advisory; then
   try_acquire_advisory || { echo "PostgreSQL advisory lease is still unavailable after the old backend drained." >&2; exit 1; }
 fi
 
+if [ "$NATIVE_TRANSFER" -eq 1 ]; then
+  printf 'CAPTURE %s %s %s\n' "$DEPLOYMENT_ID" "$DEPLOYMENT_RELEASE_ID" "$DEPLOYMENT_TARGET_COMMIT" >&7
+  IFS= read -r status <&8 && [ "$status" = BOUND ] || exit 1
+fi
 run_backend node dist/scripts/deployment-notify.js retry-blocker || retry_code=$?
 retry_code="${retry_code:-0}"
 [ "${retry_code}" -eq 0 ] || [ "${retry_code}" -eq 4 ] || exit "${retry_code}"
@@ -3096,6 +3184,24 @@ if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
   case "${incident_capture_time}" in ''|*[!0-9]*) echo 'Invalid authenticated ClamAV capture time.' >&2; exit 1;; esac
   require_bound_incident_target "${REPO_ROOT}/.deploy-state/$(clamav_unit_name)/target.json" 900 "${incident_capture_time}"
 fi
+if [ "$NATIVE_TRANSFER" -eq 1 ]; then
+  [ "$DEPLOYMENT_PHASE" = REMOTE_CHECKPOINT_VERIFIED ] && [ "$MAINTENANCE_ACTIVE" = 1 ] || exit 1
+  verify_public_maintenance
+  control heartbeat
+  NATIVE_STARTED=1
+  printf 'TRANSFER %s\n' "$DEPLOYMENT_LEASE_TOKEN" >&7
+  IFS= read -r status <&8 && [ "$status" = PRIVATE ] || exit 1
+  verify_public_maintenance
+  printf 'COMMIT\n' >&7
+  read -r status SABALAN_POSTGRES_SOCKET_GID <&8 && [ "$status" = CONTROL ] || exit 1
+  case "$SABALAN_POSTGRES_SOCKET_GID" in ''|*[!0-9]*) exit 1;; esac
+  export SABALAN_POSTGRES_SOCKET_GID
+  NATIVE_CONTROL=1
+  NATIVE_CAN_RETURN=1
+  verify_database_role_pin
+  verify_public_maintenance
+fi
+
 phase MUTATION_STARTED
 MUTATION_STARTED=1
 mutation_started_at="$(date +%s)"
@@ -3390,11 +3496,31 @@ fi
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" mark-open "${REPO_ROOT}"
 fi
+if [ "$NATIVE_CONTROL" -eq 1 ]; then
+  remaining_mutation_seconds >/dev/null
+  NATIVE_CAN_RETURN=0
+  printf 'GATES\n' >&7
+  IFS= read -r status <&8 && [ "$status" = HELD ] || exit 1
+  wait "$ADVISORY_PID" || true
+  ADVISORY_PID="" ADVISORY_APPLICATION_NAME=""
+  remaining_mutation_seconds >/dev/null
+fi
+
 phase TRAFFIC_OPENED
+if [ "$NATIVE_CONTROL" -eq 1 ]; then
+  printf 'OPEN\n' >&7
+  IFS= read -r status <&8 && [ "$status" = ADMIT ] || exit 1
+  remaining_mutation_seconds >/dev/null
+fi
 PUBLIC_TRAFFIC_OPEN=1
 control maintenance-off
 MAINTENANCE_ACTIVE=0
 finish_with_notification_result COMPLETED
+if [ "$NATIVE_CONTROL" -eq 1 ]; then
+  printf 'DONE\n' >&7
+  IFS= read -r status <&8 && [ "$status" = COMPLETE ] || exit 1
+  wait "$native_pid"
+fi
 FINISHED=1
 trap 'cleanup_locks' EXIT
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ] || [ "${ERP_EDGE_ADOPTION_STARTED}" -eq 1 ]; then

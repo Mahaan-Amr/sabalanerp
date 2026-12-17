@@ -1,4 +1,4 @@
-"""Single protected deploy.sh conversation. No CLI, promotion or recovery authority."""
+"""Native transfer bound to the protected shell, its host lock and original session."""
 import os
 import hashlib
 import json
@@ -69,13 +69,17 @@ class _Parent:
 
 
 def run(*, images, serving_release, serving_commit, directory, indexes, image,
-        backup_host, maximum_bytes, inspect_only=False):
+        backup_host, maximum_bytes, inspect_only=False, transfer=False):
     """Trusted inputs only. Parent writes fd7 and reads fd8. Both retain fd9."""
     try:
         parent = _Parent()
         serving = dict(images=images.copy(), serving_release=serving_release, serving_commit=serving_commit)
         plan = native_private_operator.prepare(**serving, directory=directory, indexes=indexes,
                                                image=image, backup_host=backup_host, maximum_bytes=maximum_bytes)
+        if transfer:
+            from native_ingress_install import observer_addresses
+            addresses = observer_addresses()
+            require(addresses[1] == backup_host)
         parent.send(b'READY\n')
         if inspect_only:
             require(parent.receive(6, 10) == b'CLOSE\n')
@@ -89,18 +93,267 @@ def run(*, images, serving_release, serving_commit, directory, indexes, image,
         bridge.host.guard_parent(parent.check)
         plan.bind(bridge)
         parent.send(b'BOUND\n')
+        if transfer:
+            frame = re.fullmatch(rb'TRANSFER ([a-f0-9]{64})\n', parent.receive(74, 7200))
+            require(frame)
+            _finish_transfer(parent, plan, bridge, frame[1].decode('ascii'), addresses)
+            return
         validate = re.fullmatch(rb'VALIDATE ([a-f0-9]{64})\n', parent.receive(74, 7200))
         require(validate)
         plan.validate_private(bridge, validate[1].decode('ascii'))
         parent.send(b'PRIVATE_RESET_MAINTENANCE_HELD\n')
-    except Exception:
+    except Exception as error:
+        import traceback
+        locations = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)]
+        print('NATIVE_SESSION_BLOCKED', type(error).__name__, locations, file=sys.stderr)
         raise RuntimeError('private session blocked') from None
+
+
+def _runtime_directories():
+    import grp
+    import subprocess
+    from native_provision import _write
+    import native_postgres as pg
+
+    rules = Path('/etc/tmpfiles.d/sabalan-ingress.conf')
+    content = b'd /run/sabalan-ingress 0750 root www-data -\nd /run/sabalan-policy 0750 root www-data -\n'
+    _write(rules, content, 0o644)
+    subprocess.run(['/usr/bin/systemd-tmpfiles', '--create', rules], check=True,
+                   timeout=5, capture_output=True, env=pg.ENV)
+    for name in ('sabalan-ingress', 'sabalan-policy'):
+        path = Path('/run') / name
+        pg.owned(path, stat.S_ISDIR, 0o750, 0, grp.getgrnam('www-data').gr_gid)
+        require(not any(path.iterdir()))
+
+
+def _check_apps(bridge, identity):
+    from native_source_fence import recovery, owner, DIRECTORY
+    from native_source import _docker
+    import native_postgres_transport as transport
+    import native_postgres as pg
+
+    ids = _docker('ps', '--no-trunc', '-q').decode().split()
+    ids = [cid for cid in ids if cid != bridge.containers['postgres'][0]]
+    require(len(ids) == 3)
+    fleet = json.loads(_docker('inspect', '--type=container', *ids))
+    roles = recovery.identities(fleet, False, native=True)
+    require(all(row['image'] == bridge.containers[name][1] for name, row in roles.items()))
+    items = {v['Config']['Labels']['com.docker.compose.service']: v for v in fleet}
+    recovery.verify_native_mounts(items)
+    root = bridge.host.path.parent.parent
+    graph = transport.render_graph(root / 'deploy/.env.prod', identity, root)
+    backend = items['backend']
+    transport.verify_original_roles(identity, graph, bridge._operation, running=backend)
+    require(backend['HostConfig']['GroupAdd'] == [str(identity['socketGid'])])
+    for key, value in [('APP_COMMIT', bridge._commit), ('DEPLOYMENT_RELEASE_ID', bridge._release)]:
+        require([e for e in backend['Config']['Env'] if e.startswith(key + '=')] == [key + '=' + value])
+    claim, raw = owner.read_state(DIRECTORY / 'deployment-runtime-native.json')
+    owner.verify_standalone(claim, host=pg.SOCKET)
+    require(owner.encode(claim) == raw and claim['clusterIdentifier'] == identity['systemIdentifier']
+            and claim['initialDatabase']['oid'] == identity['databaseOid'])
+    recovery.verify_fd9(DIRECTORY, backend['State']['Pid'], claim)
+    recovery.verify_guardian(backend['State']['Pid'], claim)
+    require(pg.verify() == identity)
+    return roles
+
+
+def _check_gates(bridge, target, phase):
+    from native_source_fence import recovery, DIRECTORY
+    import native_postgres as pg
+    import subprocess
+
+    require(phase in ('GATES_PASSED', 'TRAFFIC_OPENED'))
+    lease = target.renew
+    pin = bridge.pin
+    owner = lease._sql.holder(pin, target.owner[1])
+    sql = f"""SELECT "reportJson"::text FROM public.deployment_operations
+               WHERE id='{bridge._operation}' AND "activeKey"='production' AND "completedAt" IS NULL
+                 AND phase='{phase}' AND "releaseId"='{bridge._release}' AND "targetCommit"='{bridge._commit}'
+                 AND sha256(convert_to("leaseToken",'UTF8'))=decode('{lease._sql._digest}','hex')
+                 AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '20 seconds'
+                 AND ({owner});"""
+    row = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                          '-U', pin['operator'], '-d',
+                          f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                         input=sql.encode('ascii'), capture_output=True, timeout=8, env=pg.ENV)
+    require(row.returncode == 0 and 0 < len(row.stdout) <= 8388608)
+    report = json.loads(row.stdout)
+    file = bridge.host.path.parent.parent / 'reports/deploy' / (bridge._operation + '.json')
+    raw = file.read_bytes()
+    require(raw == (DIRECTORY / 'deployment-report.json').read_bytes() and report == json.loads(raw))
+    gates = report['gates']
+    require(report['format'] == 'sabalan-deployment-report' and report['version'] == 2
+            and report['mode'] == 'RELEASE' and report['deploymentId'] == bridge._operation
+            and report['releaseId'] == bridge._release and report['targetCommit'] == bridge._commit
+            and report['applicationTopology'] == 'erp-only' and len(gates) == len(recovery.REQUIRED_GATES)
+            and all(g['passed'] is True for g in gates)
+            and {g['name'] for g in gates} == recovery.REQUIRED_GATES)
+    require(lease._advisory.check() == target.owner[1])
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _handback(bridge, target, journal, identity, isolated, control, restore):
+    """Only before an admission intent and after a protected drain."""
+    import subprocess
+    from native_source_fence import runtime_lock, DIRECTORY, owner, _docker, _control
+    import native_postgres as pg
+
+    require(not os.path.lexists('/run/sabalan-policy/admitted'))
+    require(_docker('ps', '--no-trunc', '-q').decode().split() == [bridge.containers['postgres'][0]])
+    with target.lock, runtime_lock() as lock:
+        target.check()
+        _control(lock)
+        owner.assert_closed(DIRECTORY)
+        marker, _ = owner.read_state(DIRECTORY / 'deployment-maintenance.json')
+        require(marker['deploymentId'] == bridge._operation and marker['releaseId'] == bridge._release
+                and pg.verify() == identity and isolated() == control)
+        pin = bridge.pin
+        sql = f"""SELECT ({target.renew._sql.holder(pin, target.owner[1])})
+            AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+            AND NOT EXISTS (SELECT FROM pg_stat_activity
+                WHERE pid NOT IN (pg_backend_pid(), {target.owner[1][0]})
+                  AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
+            AND EXISTS (SELECT FROM public.deployment_operations WHERE id='{bridge._operation}'
+                AND phase='ROLLBACK_STARTED' AND "activeKey"='production' AND "completedAt" IS NULL
+                AND sha256(convert_to("leaseToken",'UTF8'))=decode('{target.renew._sql._digest}','hex')
+                AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '20 seconds');"""
+        result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                                 '-U', pin['operator'], '-d',
+                                 f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                                input=sql.encode('ascii'), capture_output=True, timeout=8, env=pg.ENV)
+        require(result.returncode == 0 and result.stdout == b't\n')
+        journal.record('RETURN_TO_SOURCE_INTENT', sha256=control)
+        target.check()
+        target.transferred = True
+        target.stop.set()
+
+    def after_advisory():
+        from native_private_start import _inactive
+        from native_source_fence import probe
+        with runtime_lock() as lock:
+            _control(lock)
+            owner.assert_closed(DIRECTORY)
+            require(isolated() == control and pg.verify() == identity)
+            probe()
+            subprocess.run(['/usr/bin/systemctl', 'disable', '--now', pg.UNIT], env=pg.ENV,
+                           timeout=20, check=True, capture_output=True)
+            _inactive()
+            raw = (pg.DATA / 'global/pg_control').read_bytes()
+            require(len(raw) == 8192 and int.from_bytes(raw[:8], 'little') == int(pin['systemIdentifier'])
+                    and int.from_bytes(raw[8:12], 'little') == 1300
+                    and int.from_bytes(raw[16:20], 'little') == 1
+                    and not os.path.lexists(pg.DATA / 'postmaster.pid'))
+            probe()
+            require(isolated() == control)
+            restore()
+            journal.record('RETURNED_FOR_PROTECTED_ROLLBACK', sha256=control)
+            journal.complete = True
+
+    return after_advisory
+
+
+def _finish_transfer(parent, plan, bridge, token, addresses):
+    import asyncio
+    import subprocess
+    import time
+    from native_source_fence import recovery, DIRECTORY
+    from native_ingress_install import prepare_admission
+    from native_boundary import _external, _leaf_digest
+    import native_postgres as pg
+
+    with plan.hold_destination(bridge, token) as (verify, target, switch, transfer):
+        verify()
+        switch(True)
+        with target.lock:
+            identity = pg.verify()
+        try:
+            _runtime_directories()
+            parent.send(b'PRIVATE\n')
+            require(parent.receive(7, 15) == b'COMMIT\n')
+        except Exception:
+            # A proven private inverse is only valid before source retirement.
+            switch(False)
+            raise
+        deadline = time.monotonic() + 900
+        journal, clean_stop, control, captured, retire, restore = transfer(addresses)
+        target.check()
+        subprocess.run(['/usr/bin/systemctl', 'enable', pg.UNIT], env=pg.ENV, check=True,
+                       capture_output=True, timeout=8)
+        pg.verify_units()
+        require(subprocess.check_output(['/usr/bin/systemctl', 'is-enabled', pg.UNIT],
+                                        timeout=5, env=pg.ENV) == b'enabled\n')
+        target.check()
+        parent.send(f"CONTROL {identity['socketGid']}\n".encode('ascii'))
+        frame = parent.receive(9, 900)
+        if frame == b'ROLLBACK\n':
+            journal.handback = _handback(bridge, target, journal, identity, clean_stop, control, restore)
+            return
+        require(frame == b'GATES\n')
+        target.check()
+        apps = _check_apps(bridge, identity)
+        gates = _check_gates(bridge, target, 'GATES_PASSED')
+        require(time.monotonic() < deadline)
+        journal.record('APPLICATION_VERIFIED', sha256=gates, fleet=apps)
+        retire()
+        enrollment = prepare_admission(target, journal, captured, clean_stop, control, gates)
+        address, observer = addresses
+        digest = _leaf_digest()
+
+        def public_health():
+            require(asyncio.run(_external(observer, 'readiness')) == {'readiness': [
+                ['sabalanerp.com', address, 301, 200, digest],
+                ['inquiry.sabalanerp.com', address, 301, 410, digest]]})
+
+        public_health()
+        require(_check_apps(bridge, identity) == apps)
+        with target.lock:
+            target.check()
+            require(time.monotonic() < deadline)
+            journal.record('OPEN_INTENT', sha256=gates)
+            parent.send(b'HELD\n')
+            require(parent.receive(5, 20) == b'OPEN\n')
+            require(_check_gates(bridge, target, 'TRAFFIC_OPENED') == gates
+                    and target.fence[0]() == gates and time.monotonic() < deadline)
+            # The protected controller now owns terminal heartbeat and finish.
+            # Keep the original advisory process until its terminal row is observed.
+            parent.send(b'ADMIT\n')
+            require(parent.receive(5, 120) == b'DONE\n')
+            require(target.renew._advisory.check() == target.owner[1]
+                    and clean_stop() == control and not os.path.lexists(DIRECTORY / 'deployment-maintenance.json'))
+            require(_check_apps(bridge, identity) == apps)
+            require(recovery.owner.encode(recovery.ingress_evidence(enrollment)) == enrollment)
+            recovery.probe_ingress(False)
+            public_health()
+            _terminal(bridge, target)
+            target.transferred = True
+            target.stop.set()
+            journal.record('TRANSFER_COMPLETED', sha256=gates)
+            journal.complete = True
+    parent.send(b'COMPLETE\n')
+
+
+def _terminal(bridge, target):
+    import subprocess
+    import native_postgres as pg
+    pin = bridge.pin
+    sql = f"""SELECT phase='COMPLETED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+          AND "releaseId"='{bridge._release}' AND "targetCommit"='{bridge._commit}'
+          AND NOT EXISTS (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL)
+          AND ({target.renew._sql.holder(pin, target.owner[1])})
+          FROM public.deployment_operations WHERE id='{bridge._operation}';"""
+    result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                             '-U', pin['operator'], '-d',
+                             f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                            input=sql.encode('ascii'), capture_output=True, timeout=8, env=pg.ENV)
+    require(result.returncode == 0 and result.stdout == b't\n')
+    require(target.renew._advisory.check() == target.owner[1])
 
 
 def _launch(args):
     import fcntl
     # Copy away from all destination slots before mapping either pipe.
-    require(os.geteuid() == 0 and args[0] == '--native-preflight' and len(args) == 7)
+    require(os.geteuid() == 0 and ((args[0] == '--native-preflight' and len(args) == 7)
+            or (args[0] == '--native-transfer' and len(args) == 11 and args[7] == '--maintenance-images')))
     request, reply = os.pipe(), os.pipe()
     copies = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10)
               for fd in (request[0], reply[1], request[1], reply[0])]
@@ -133,9 +386,34 @@ def _inputs(receipt, sha, packages, indexes, image, limit):
                 image=image, backup_host=host, maximum_bytes=int(limit))
 
 
+def _cheque(args):
+    import subprocess
+    import native_postgres as pg
+
+    require(len(args) == 4)
+    host = native_advisory.InheritedHost()
+    expected = _SCRIPT.read_bytes().split(b'cheque_admission_readback="$(cheque_readback_client ', 1)[1]
+    sql = expected.split(b"<<'SQL'\n", 1)[1].split(b'\nSQL\n', 1)[0] + b'\n'
+    require(sys.stdin.buffer.read(len(sql) + 1) == sql)
+    identity = pg.verify()
+    command = [pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+               '-U', identity['operator'], '-d',
+               f"dbname={identity['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
+    for key, value in zip(['deployment_id', 'release_id', 'build_commit', 'expected'], args, strict=True):
+        command.extend(['-v', key + '=' + value])
+    result = subprocess.run(command, input=sql, capture_output=True, timeout=12, env=pg.ENV)
+    require(result.returncode == 0 and result.stdout == b'READY\n' and pg.verify() == identity)
+    host.check()
+    print('READY')
+
+
 if __name__ == '__main__':
     if sys.argv[1] == 'launch':
         _launch(sys.argv[2:])
-    require(sys.argv[1] == '--native-preflight')
+    if sys.argv[1] == 'cheque':
+        _cheque(sys.argv[2:])
+        sys.exit(0)
+    require(sys.argv[1] in ('--native-preflight', '--native-transfer'))
     _Parent().check()
-    run(**_inputs(*sys.argv[2:]), inspect_only=True)
+    run(**_inputs(*sys.argv[2:]), inspect_only=sys.argv[1] == '--native-preflight',
+        transfer=sys.argv[1] == '--native-transfer')

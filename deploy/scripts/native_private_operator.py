@@ -1,4 +1,4 @@
-"""In-process private rehearsal only. Keep the active journal and maintenance fence."""
+"""Keep the original maintenance owner through private copy and native handoff."""
 from contextlib import ExitStack, contextmanager
 import ctypes
 from pathlib import Path
@@ -79,16 +79,34 @@ class _Plan:
                     check_time()
                 def transfer(addresses):
                     import native_ingress_install
-                    stopped = take_ownership()
-                    captured = native_ingress_install.take_ports(target, proof._journal, stopped,
+                    stopped, clean_stop, retire, restore = take_ownership()
+                    captured, maintenance, expected = native_ingress_install.take_ports(target, proof._journal, stopped,
                                                                  bridge.containers, addresses)
-                    return proof._journal, stopped, captured
+                    control = stopped()
+                    def observed():
+                        require(clean_stop() == control)
+                        return maintenance()
+
+                    with target.lock:
+                        target.check()
+                        target.fence = observed, expected
+                        target.check()
+                        # The protected control client now needs the runtime
+                        # lock. The old cluster is isolated and both origins
+                        # are closed by the independent host service.
+                        site.source_fence.file.close()
+                    return proof._journal, clean_stop, control, captured, retire, restore
 
                 yield verify, target, lambda serving: switch(private, serving=serving), transfer
                 if source.transferred:
-                    require(target.transferred and proof._journal.complete)
-                    return
-                verify()
+                    require(target.transferred)
+                else:
+                    verify()
+            if source.transferred:
+                if not proof._journal.complete:
+                    proof._journal.handback()
+                require(proof._journal.complete)
+                return
             with native_bootstrap._validation_timer() as (_, check_time):
                 check()
                 operator.post_overlap(private, proof, check_time)

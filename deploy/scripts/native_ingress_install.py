@@ -166,7 +166,7 @@ def take_ports(target, journal, stopped, pins, addresses):
     require(type(target.renew) is NativeLease and target.owner[2] == journal.operation)
     target.check()
     rows = [json.loads(line) for line in journal.path.read_bytes().splitlines()]
-    require(rows[-1]['phase'] == 'SOURCE_RETIRED' and rows[-1]['control'] == stopped()
+    require(rows[-1]['phase'] == 'SOURCE_ISOLATED' and rows[-1]['control'] == stopped()
             and all(row['operation'] == journal.operation for row in rows))
     expected, = [r['sha256'] for r in rows if r['phase'] == 'INGRESS_CONFIG_VERIFIED']
     cert, = [r['sha256'] for r in rows if r['phase'] == 'CERT_MOUNTS_VERIFIED']
@@ -205,7 +205,7 @@ def take_ports(target, journal, stopped, pins, addresses):
     require(live_ingress(cid, image) == born)
 
     def closed():
-        require(stopped() == rows[-1]['control'] and not _docker('ps', '--no-trunc', '-q'))
+        require(stopped() == rows[-1]['control'] and _docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
         row, = json.loads(_docker('inspect', '--type=container', cid))
         require(row['Image'] == image and row['Id'] == cid and row['State']['ExitCode'] == 0
                 and row['State']['Status'] == 'exited' and not row['State']['OOMKilled']
@@ -220,7 +220,7 @@ def take_ports(target, journal, stopped, pins, addresses):
                                  'stop', '--time=-1', cid], env=ENV, timeout=12,
                                 stdin=subprocess.DEVNULL, capture_output=True)
         require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
-        require(not _docker('ps', '--no-trunc', '-q'))
+        require(_docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
         service('start')
         captured = closed()
         target.fence = closed, captured
@@ -230,4 +230,91 @@ def take_ports(target, journal, stopped, pins, addresses):
             and all(row[4] == native_boundary._leaf_digest() for row in observed))
     target.check()
     journal.record('INGRESS_TRANSFER_VERIFIED', sha256=expected, pid=captured[0])
-    return captured
+    def maintenance():
+        verify_files()
+        require(recovery.verify_nginx_master(binary, unit) == captured[0])
+        require(local() == captured[1])
+        return expected
+
+    return captured, maintenance, expected
+
+
+def prepare_admission(target, journal, captured, clean_stop, control, gates):
+    """Expose the real private vhosts only behind the still-active application marker."""
+    import time
+    import tempfile
+    from types import SimpleNamespace
+    import native_fence
+    from native_source_fence import recovery, owner, DIRECTORY
+    from native_provision import _write
+
+    pid, local = captured
+    policy = Path('/etc/sabalan-ingress/policy.inc')
+    normal = _read(staging._SOURCE / 'normal.inc',
+                   '8ebeea0c40ffc691094c39c1861734ba216aedd2bfe40884095a944e4f58927d',
+                   stat.S_IMODE((staging._SOURCE / 'normal.inc').stat().st_mode))
+    admitted = Path('/run/sabalan-policy/admitted')
+    binary, unit = Path('/usr/sbin/nginx'), Path('/usr/lib/systemd/system/nginx.service')
+    verify = recovery.verify_nginx_master
+    require(verify(binary, unit) == pid and clean_stop() == control)
+    holder = SimpleNamespace(pid=pid, birth=native_fence._birth(pid))
+    workers = native_fence._Host.workers
+    previous = workers(holder)
+    require(previous and all(row[1] == journal.operation for row in local))
+    marker = DIRECTORY / 'deployment-maintenance.json'
+    value, raw = owner.read_state(marker)
+    require(value['deploymentId'] == journal.operation and value['releaseId'] == target.renew._sql._release)
+    _absent(admitted)
+    _absent(recovery.SCRIPTS / 'native-recovery.json')
+    target.check()
+    journal.record('INGRESS_NORMAL_INTENT', sha256=gates)
+    with tempfile.NamedTemporaryFile(dir=policy.parent, delete=False) as staged:
+        require(staged.write(normal) == len(normal))
+        staged.flush()
+        os.fsync(staged.fileno())
+    with target.lock:
+        target.check()
+        require(owner.read_state(marker)[1] == raw and workers(holder) == previous)
+        os.replace(staged.name, policy)
+        _sync(policy.parent)
+        config = subprocess.run([binary, '-T'], check=True, capture_output=True, env=ENV, timeout=5).stdout
+        require(b'# configuration file /etc/sabalan-ingress/policy.inc:\n' + normal in config)
+        native_fence._Host.reload(holder)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            current = workers(holder)
+            if current and current.isdisjoint(previous):
+                break
+            time.sleep(.1)
+        else:
+            raise TimeoutError('Host ingress worker replacement unconfirmed')
+        require(verify(binary, unit) == pid and clean_stop() == control and owner.read_state(marker)[1] == raw)
+        require(target.renew() == target.owner)
+        enrollment = dict(format='sabalan-native-recovery/v1',
+                          postgresPinSha256=recovery.file_digest(recovery.POSTGRES_PIN),
+                          nginxBinarySha256=BIN, nginxUnitSha256=UNIT,
+                          nginxConfigSha256=hashlib.sha256(config).hexdigest(),
+                          policySha256=hashlib.sha256(normal).hexdigest())
+        encoded = owner.encode(enrollment)
+        _write(recovery.SCRIPTS / 'native-recovery.json', encoded, 0o600)
+        # Admission depends on the application maintenance marker until the
+        # original controller records TRAFFIC_OPENED and removes it.
+        _write(admitted, (journal.operation + '\n').encode(), 0o600)
+
+        def observe():
+            require(clean_stop() == control and verify(binary, unit) == pid
+                    and workers(holder) == current and recovery.ingress_evidence(encoded) == enrollment
+                    and owner.read_state(marker)[1] == raw)
+            recovery.probe_ingress(True)
+            return gates
+
+        try:
+            target.fence = observe, gates
+            target.check()
+        except BaseException:
+            if admitted.read_bytes() == (journal.operation + '\n').encode():
+                admitted.unlink()
+                _sync(admitted.parent)
+            raise
+    journal.record('INGRESS_NORMAL_MAINTENANCE_HELD', sha256=gates)
+    return encoded

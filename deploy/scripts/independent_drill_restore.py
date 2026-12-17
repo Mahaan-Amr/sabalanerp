@@ -41,7 +41,7 @@ def run(image, inventory, pin, scratch, work):
     with bootstrap(image, inventory, pin, scratch) as target:
         phase("SOURCE")
         plan = parse_inventory(inventory.read_bytes(), pin)
-        side, raw, catalog, retired = source(plan)
+        side, raw, catalog, retired, mode = source(plan)
         original = regular(side)
         with (work/"original.json").open("xb") as evidence:
             evidence.write(raw)
@@ -55,7 +55,7 @@ def run(image, inventory, pin, scratch, work):
         host = observe_host()
         capacity(scratch, work)
         require(read(side) == raw and os.path.samestat(original, regular(side)))
-        env.update(settings(scratch, target, side, seal_pin))
+        env.update(settings(scratch, target, side, seal_pin, mode))
         issued = time.time_ns() // 1_000_000
         try:
             phase("RESTORE")
@@ -72,6 +72,9 @@ def run(image, inventory, pin, scratch, work):
         operation = record["operationId"]
         report = read(work/"reports"/(operation+".json"))
         require(same_json(parse(report), dict(metadata=parse(raw), drill=record)) and read(side) == updated)
+        if mode == "erp-only":
+            restored = parse(read(work/"coordination"/"inquiry-retirement.json"))
+            require(same_json(restored, parse(raw)["inquiryRetirementArchive"]))
     return dict(ok=True, stopped=True, operationId=operation, reportSha256=sha(report), sidecarSha256=sha(updated))
 
 
@@ -127,12 +130,16 @@ def verify_publication(raw, updated, issued, stopped, plan, owner, seal_pin, hos
                         completedAt=record["completedAt"], durationMs=end-start,
                         recoveryMachineUuidSha256=host["machineUuidSha256"],
                         recoveryKernelBootIdSha256=host["kernelBootIdSha256"],
-                        stagedSqliteIntegrity=True, stagedPostgresRestore=True, verifiedFiles=True,
+                        stagedPostgresRestore=True, verifiedFiles=True,
                         verifiedBusinessData=True, verifiedApplicationPayloads=True, promoted=True,
                         compatibility=dict(compatible=True, reasons=[]),
                         verifiedDatabaseRoles=dict(snapshotSha256=plan["snapshotSha256"], owner=owner,
                                                    targetSealSha256=seal_pin),
                         verifiedProtectedCatalog=dict(sourceComponentSha256=catalog))
+        if env["INQUIRY_RECOVERY_MODE"] == "erp-only":
+            expected["retiredInquiryExcluded"] = True
+        else:
+            expected["stagedSqliteIntegrity"] = True
         if retired:
             receipt = original["inquiryRetirementArchive"]
             expected["verifiedRetiredInquiry"] = dict(archiveSha256=receipt["archiveSha256"],
@@ -190,7 +197,7 @@ def source(plan):
     side = archive.with_suffix(".sabrec.json")
     require(set(archive.parent.iterdir()) == {archive, side} and regular(side).st_uid == UID)
     raw = read(side)
-    meta = json.loads(raw)
+    meta = parse(raw)
     require(meta["id"] == meta["deploymentId"] == checkpoint and meta["releaseId"] == release
             and meta["remotePath"] == f"{REMOTE}/{release}/{archive.name}" and meta["remoteVerified"] is True
             and meta["sourceDatabase"] == plan["sourceDatabase"]
@@ -201,33 +208,52 @@ def source(plan):
         if other != side:
             require(json.loads(read(other))["createdAt"] < meta["createdAt"])
     manifest = meta["manifest"]
-    require(manifest["packageType"] == "COMPLETE" and manifest["formatVersion"] == 1)
+    version = manifest["formatVersion"]
+    require(manifest["packageType"] == "COMPLETE" and type(version) is int and version in (1, 2))
     entries = {item["path"]: item["sha256"] for item in manifest["components"]}
-    require(len(entries) == len(manifest["components"]) and "inquiry/inquiry.db" in entries
-            and entries["database/protected-role-acls.json"] == plan["snapshotSha256"])
+    require(len(entries) == len(manifest["components"]) and "database/main.dump" in entries)
+    inquiry = [path for path in entries if path.startswith("inquiry/")]
+    if version == 2:
+        mode = "erp-only"
+        require(manifest.get("applicationTopology") == mode and not inquiry
+                and "inquiryRetirementArchive" in meta
+                and same_json(manifest.get("inquiryRetirementArchive"), meta["inquiryRetirementArchive"]))
+    else:
+        mode = "legacy-inquiry"
+        require("applicationTopology" not in manifest and inquiry == ["inquiry/inquiry.db"])
+    active = "database/protected-role-acls.json"
+    dormant = "recovery-coordination/deployment-protected-dormant-acl.json"
+    require((active in entries) != (dormant in entries))
+    require(entries.get(active, entries.get(dormant)) == plan["snapshotSha256"])
+    if dormant in entries:
+        require(len(plan["roles"]) == 3 and all(role["login"] is False for role in plan["roles"]))
     retired = ()
     if "inquiryRetirementArchive" in meta:
         phase("RETIREMENT")
         receipt = meta["inquiryRetirementArchive"]
         fingerprint = receipt["remoteFingerprint"]
-        encrypted = STORE/"inquiry-retirement"/(checkpoint+".sqlite.encrypted")
+        deployment = receipt["deploymentId"]
+        require(re.fullmatch(r"deploy-[A-Za-z0-9._-]{1,120}", deployment))
+        if version == 1:
+            require(deployment == checkpoint and receipt["rollbackCheckpointSha256"] == plan["ciphertextSha256"]
+                    and receipt["plaintextSqliteSha256"] == entries["inquiry/inquiry.db"])
+        encrypted = STORE/"inquiry-retirement"/(deployment+".sqlite.encrypted")
         evidence = encrypted.with_suffix(".encrypted.json")
         # Writer-mount timestamps need not match this host. The immutable
         # worker also checks both local fingerprints across decryption.
         require(receipt["format"] == "sabalan-retired-inquiry-archive/v1"
-                and receipt["deploymentId"] == checkpoint
-                and receipt["rollbackCheckpointSha256"] == plan["ciphertextSha256"]
-                and receipt["plaintextSqliteSha256"] == entries["inquiry/inquiry.db"]
-                and re.fullmatch("[a-f0-9]{64}", receipt["archiveSha256"])
+                and all(re.fullmatch("[a-f0-9]{64}", receipt[field]) for field in
+                        ("rollbackCheckpointSha256", "plaintextSqliteSha256", "archiveSha256"))
                 and type(fingerprint["size"]) is int and fingerprint["size"] == regular(encrypted).st_size > 0
-                and math.isfinite(fingerprint["mtimeMs"]) and json.loads(read(evidence)) == receipt)
+                and type(fingerprint["mtimeMs"]) in (int, float) and math.isfinite(fingerprint["mtimeMs"])
+                and same_json(parse(read(evidence)), receipt))
         digest = hashlib.sha256()
         with encrypted.open("rb") as stream:
             while chunk := stream.read(MIB):
                 digest.update(chunk)
         require(digest.hexdigest() == receipt["archiveSha256"])
         retired = (encrypted, evidence)
-    return side, raw, entries["recovery-coordination/deployment-protected-catalog-source.json"], retired
+    return side, raw, entries["recovery-coordination/deployment-protected-catalog-source.json"], retired, mode
 
 
 def runtime():
@@ -246,7 +272,7 @@ def runtime():
     return values
 
 
-def settings(scratch, target, side, seal_pin):
+def settings(scratch, target, side, seal_pin, mode):
     def secret(name):
         path = scratch/name
         require(private_file(path, {0o400}) == 64)
@@ -262,7 +288,7 @@ def settings(scratch, target, side, seal_pin):
                 DEPLOYMENT_REMOTE_RECOVERY_PRIVATE_KEY_FILE="/key.pem", DEPLOYMENT_REMOTE_MOUNT=REMOTE,
                 DEPLOYMENT_DRILL_METADATA_PATH=f"{REMOTE}/{side.parent.name}/{side.name}",
                 RECOVERY_STORAGE_DIR="/app/storage/recovery", RECOVERY_COORDINATION_DIR="/app/recovery-coordination",
-                INQUIRY_RECOVERY_SOURCE_DIR="/app/recovery-sources/inquiry", INQUIRY_RECOVERY_MODE="legacy-inquiry",
+                INQUIRY_RECOVERY_SOURCE_DIR="/app/recovery-sources/inquiry", INQUIRY_RECOVERY_MODE=mode,
                 DEPLOYMENT_REPORT_DIR="/app/deployment-reports")
 
 

@@ -22,34 +22,7 @@ class LeaseSQL:
         self._digest = hashlib.sha256(token.encode("ascii")).hexdigest()
 
     def holder(self, pin, session, *, sleeping=False):
-        pg.check_identity(pin, pin)
-        pid, birth, database, cluster = session
-        require(database == "postgres" and cluster == pin["systemIdentifier"]
-                and type(pid) is int and pid > 0 and re.fullmatch(r"[0-9]+\.[0-9]{6}", birth))
-        sleeper = ""
-        if sleeping:
-            sleeper = f"""
-                      AND a.state = 'active' AND a.wait_event = 'PgSleep'
-                      AND a.client_addr IS NULL
-                      AND a.query = 'SELECT pg_advisory_lock(741936425); SELECT ''SABALAN_DEPLOYMENT_LOCK_{self._operation}''; SELECT pg_sleep(21600);'
-            """
-        return f"""
-               current_database() = '{pin["database"]}'
-               AND EXISTS (SELECT FROM pg_database WHERE datname = current_database()
-                           AND oid = {pin["databaseOid"]})
-               AND current_user = '{pin["operator"]}' AND session_user = current_user
-               AND (pg_control_system()).system_identifier::text = '{cluster}'
-               AND NOT pg_is_in_recovery() AND inet_server_addr() IS NULL
-               AND EXISTS (
-                   SELECT FROM pg_stat_activity a JOIN pg_locks k USING (pid)
-                    WHERE a.pid = {pid} AND extract(epoch FROM a.backend_start) = {birth}
-                      AND a.datname = 'postgres' AND a.usename = current_user
-                      AND a.application_name = 'sabalan-lock-{self._operation}'
-                      {sleeper}
-                      AND k.database = a.datid AND k.locktype = 'advisory'
-                      AND k.granted AND k.mode = 'ExclusiveLock'
-                      AND k.classid = 0 AND k.objid = 741936425 AND k.objsubid = 1)
-        """
+        return holder_sql(self._operation, pin, session, sleeping=sleeping)
 
     def renewal(self, pin, session, *, sleeping=False):
         # Never submit the token, even in stdin SQL which may appear in server logs.
@@ -114,3 +87,35 @@ class NativeLease:
         require(result.returncode == 0 and result.stdout == b"1\n")
         require(self._advisory.check() == session)
         return host, session, self._operation
+
+
+def holder_sql(operation, pin, session, *, sleeping=False):
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,50}", operation))
+    pg.check_identity(pin, pin)
+    pid, birth, database, cluster = session
+    require(database == "postgres" and cluster == pin["systemIdentifier"]
+            and type(pid) is int and pid > 0 and re.fullmatch(r"[0-9]+\.[0-9]{6}", birth))
+    sleeper = ""
+    if sleeping:
+        sleeper = f"""
+                  AND a.state = 'active' AND a.wait_event = 'PgSleep'
+                  AND a.client_addr IS NULL
+                  AND a.query = 'SELECT pg_advisory_lock(741936425); SELECT ''SABALAN_DEPLOYMENT_LOCK_{operation}''; SELECT pg_sleep(21600);'
+        """
+    return f"""
+           current_database() = '{pin["database"]}'
+           AND EXISTS (SELECT FROM pg_database WHERE datname = current_database()
+                       AND oid = {pin["databaseOid"]})
+           AND current_user = '{pin["operator"]}' AND session_user = current_user
+           AND (pg_control_system()).system_identifier::text = '{cluster}'
+           AND NOT pg_is_in_recovery() AND inet_server_addr() IS NULL
+           AND EXISTS (
+               SELECT FROM pg_stat_activity a JOIN pg_locks k USING (pid)
+                WHERE a.pid = {pid} AND extract(epoch FROM a.backend_start) = {birth}
+                  AND a.datname = 'postgres' AND a.usename = current_user
+                  AND a.application_name = 'sabalan-lock-{operation}'
+                  {sleeper}
+                  AND k.database = a.datid AND k.locktype = 'advisory'
+                  AND k.granted AND k.mode = 'ExclusiveLock'
+                  AND k.classid = 0 AND k.objid = 741936425 AND k.objsubid = 1)
+    """

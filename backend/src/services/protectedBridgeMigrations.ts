@@ -79,6 +79,7 @@ const crmFirstSaleName = '20261213108000_crm_first_sale_profile';
 const deliveryAndTeamRuntimeName = '20261213109000_dispatch_and_team_goal_runtime_permissions';
 const performanceErpReleaseIdentityName = '20261214090000_performance_erp_release_identity';
 const historicalBuyerConfirmationName = '20261214120000_historical_buyer_confirmation';
+const reusableAllocationPricingName = '20261217120000_reuse_partner_approved_allocation_pricing';
 const customerAllocationPlanName = '20261215120000_customer_allocation_confirmed_plan';
 const historicalBuyerConfirmationRuntimeName = '20261214121000_historical_buyer_confirmation_runtime_read';
 const historicalBuyerConfirmationTable = 'historical_movement_buyer_confirmations';
@@ -93,6 +94,7 @@ const nextReleaseCatalog = {
   // The native catalog receipt binds both identity columns and the topology constraint.
   [performanceErpReleaseIdentityName]: { tables: ['performance_promotion_evidence'], functions: [] },
   [historicalBuyerConfirmationName]: { tables: ['dispatch_delivery_receipts', historicalBuyerConfirmationTable], functions: [] },
+  [reusableAllocationPricingName]: { tables: ['partner_allocation_revision_pricing'], functions: [] },
   [customerAllocationPlanName]: { tables: ['accounting_settlement_allocations', 'accounting_customer_allocation_intents'], functions: ['require_active_grouped_allocation_child'] },
   [historicalBuyerConfirmationRuntimeName]: { tables: [historicalBuyerConfirmationTable], functions: [] },
   [crmProspectiveContactsName]: {
@@ -356,10 +358,11 @@ const currentRelease = {
   [historicalBuyerConfirmationName]: ['7000c420306d80b4fe8a4f180348659e0e0cd2e8c9475c6212f5897f78aea7f9', 2],
   [historicalBuyerConfirmationRuntimeName]: ['314b7253d339126dc097d03672c198fb2a2e509d058bdc0dd0b0cd42a657f5b1', 1],
   [customerAllocationPlanName]: ['749b8f5036a9961b56abbaade7fd1158caf34f686fd2971de2a5c278119fa151', 1],
+  [reusableAllocationPricingName]: ['45e0b852b88e8371cdac455e8311741c86e285302cb19ac526c1ebe8accbeda9', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105, 107, 108]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105, 107, 108, 109]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,

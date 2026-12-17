@@ -5,7 +5,7 @@ import { body, validationResult } from 'express-validator';
 import { PrismaClient } from '@prisma/client';
 import { protect, authorize } from '../middleware/auth';
 import { requireFeatureAccess, FEATURE_PERMISSIONS, FEATURES, FEATURE_LABELS, FEATURE_WORKSPACE_MAP } from '../middleware/feature';
-import { ACCOUNTING_OPERATION_LEVELS } from '../middleware/featureCatalog';
+import { getAccountingFeaturePermission } from '../middleware/featureCatalog';
 import { expandFeaturePrerequisites, featurePrerequisites } from '../services/featurePermissionPrerequisites';
 import { expandHrActionPermissionSelection, getHrActionPermissionDefinition } from '../services/hrActionPermissionCatalog';
 
@@ -55,13 +55,17 @@ const validateFeatureWorkspacePair = (feature: string, workspace: string): strin
 router.get('/features/definitions', protect, authorize('ADMIN', 'MANAGER'), async (req: any, res: Response) => {
   try {
     const availableFeatures = Object.values(FEATURES);
-    const data = Object.values(FEATURES).map((feature) => ({
-      key: feature,
-      label: FEATURE_LABELS[feature] || feature,
-      workspace: FEATURE_WORKSPACE_MAP[feature],
-      requiredLevel: ACCOUNTING_OPERATION_LEVELS[feature],
-      prerequisites: featurePrerequisites(feature, availableFeatures),
-    }));
+    const data = availableFeatures.map((feature) => {
+      const accountingPermission = getAccountingFeaturePermission(feature);
+      return {
+        key: feature,
+        label: FEATURE_LABELS[feature] || feature,
+        workspace: FEATURE_WORKSPACE_MAP[feature],
+        requiredLevel: accountingPermission?.level,
+        requiresOperationGrant: accountingPermission?.requiresNarrowGrant,
+        prerequisites: featurePrerequisites(feature, availableFeatures),
+      };
+    });
 
     data.sort((a, b) => {
       const workspaceCompare = a.workspace.localeCompare(b.workspace);

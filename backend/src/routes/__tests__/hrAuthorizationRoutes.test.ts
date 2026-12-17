@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { RequestHandler } from 'express';
 import { prisma } from '../../lib/prisma';
+import { getAccountingFeaturePermission, FEATURES, FEATURE_WORKSPACE_MAP } from '../../middleware/featureCatalog';
 import router, { viewAuthorizationContext } from '../hr-authorization';
 
 const registeredRoutes = (router as unknown as {
@@ -116,16 +117,22 @@ const verifyAccountingOperationsAreSavedWithWorkspaceEdit = async () => {
     stack: Array<{ route?: { path: string; stack: Array<{ handle: RequestHandler }> } }>;
   }).stack.find(layer => layer.route?.path === '/user-access/:userId')!.route!.stack.at(-1)!.handle;
   const workspace = { workspace: 'accounting', permissionLevel: 'edit', isActive: true };
-  const features = [
-    { key: 'accounting_invoice_candidates_manage', level: 'edit' },
-    { key: 'accounting_receivables_manage', level: 'edit' },
-    { key: 'accounting_actions_manage', level: 'edit' },
-    { key: 'accounting_corrections_create', level: 'edit' },
-    { key: 'accounting_dispatch_candidates_view', level: 'view' },
-    { key: 'accounting_dispatch_candidates_manage', level: 'edit' },
-    { key: 'accounting_dispatch_confirmation_manage', level: 'edit' },
-  ];
-  const saved = new Map([['accounting_actions_manage', 'view']]);
+  const features = Object.values(FEATURES).filter(feature => FEATURE_WORKSPACE_MAP[feature] === 'accounting')
+    .map(key => {
+      const definition = getAccountingFeaturePermission(key);
+      assert.ok(definition, `missing access editor definition for ${key}`);
+      return { key, level: definition.level };
+    });
+  assert.equal(features.find(({ key }) => key === FEATURES.ACCOUNTING_STONE_RETURNS)?.level, 'edit');
+  const inherited = new Set<string>([
+    FEATURES.ACCOUNTING_DASHBOARD_VIEW,
+    FEATURES.ACCOUNTING_BIOMETRIC_DIAGNOSTICS_VIEW,
+    FEATURES.ACCOUNTING_PARTNER_TERMS_MANAGE,
+  ]);
+  const saved = new Map<string, string>([
+    [FEATURES.ACCOUNTING_ACTIONS_MANAGE, 'view'],
+    [FEATURES.ACCOUNTING_STONE_RETURNS, 'view'],
+  ]);
   const empty = { findMany: async () => [] };
   const originalTransaction = prisma.$transaction;
   try {
@@ -165,7 +172,7 @@ const verifyAccountingOperationsAreSavedWithWorkspaceEdit = async () => {
         },
       } as any, { json: () => resolve() } as any, reject);
     });
-    assert.deepEqual(saved, new Map(features.map(({ key, level }) => [key, level])));
+    assert.deepEqual(saved, new Map(features.filter(({ key }) => !inherited.has(key)).map(({ key, level }) => [key, level])));
   } finally {
     (prisma as any).$transaction = originalTransaction;
   }

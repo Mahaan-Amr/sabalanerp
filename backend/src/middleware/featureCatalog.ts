@@ -287,28 +287,40 @@ export const FEATURES = {
 
 export type Feature = typeof FEATURES[keyof typeof FEATURES];
 
-// Accounting operations whose authorization checks require a narrow feature grant.
-export const ACCOUNTING_OPERATION_LEVELS: Readonly<Partial<Record<string, 'view' | 'edit'>>> = {
-  [FEATURES.ACCOUNTING_INVOICE_CANDIDATES_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_RECEIVABLES_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_PAYMENTS_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_TAX_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_CORRECTIONS_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_CORRECTIONS_CREATE]: 'edit',
-  [FEATURES.ACCOUNTING_CORRECTIONS_APPROVE]: 'edit',
-  [FEATURES.ACCOUNTING_CORRECTIONS_VERIFY]: 'edit',
-  [FEATURES.ACCOUNTING_AUDIT_VIEW]: 'view',
-  [FEATURES.ACCOUNTING_RECORDS_APPROVE_VOID]: 'edit',
-  [FEATURES.ACCOUNTING_ACTIONS_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_VIEW]: 'view',
-  [FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_DISPATCH_CONFIRMATION_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_TREASURY_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_EVIDENCE_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_TAX_SUBMISSIONS_MANAGE]: 'edit',
-  [FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT]: 'view',
+type AccountingFeature = Extract<Feature, `accounting_${string}`>;
+type AccountingFeaturePermission = { level: 'view' | 'edit'; requiresNarrowGrant: boolean };
+
+const ACCOUNTING_FEATURE_PERMISSIONS: Readonly<Record<AccountingFeature, AccountingFeaturePermission>> = {
+  [FEATURES.ACCOUNTING_STONE_RETURNS]: { level: 'edit', requiresNarrowGrant: false },
+  [FEATURES.ACCOUNTING_DASHBOARD_VIEW]: { level: 'view', requiresNarrowGrant: false },
+  [FEATURES.ACCOUNTING_CONTRACTS_VIEW]: { level: 'view', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_INVOICE_CANDIDATES_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_RECEIVABLES_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_PAYMENTS_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_TAX_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_CORRECTIONS_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_CORRECTIONS_CREATE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_CORRECTIONS_APPROVE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_CORRECTIONS_VERIFY]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_AUDIT_VIEW]: { level: 'view', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_RECORDS_APPROVE_VOID]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_ACTIONS_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_BIOMETRIC_DIAGNOSTICS_VIEW]: { level: 'view', requiresNarrowGrant: false },
+  [FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_VIEW]: { level: 'view', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_DISPATCH_CANDIDATES_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_DISPATCH_CONFIRMATION_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_PARTNER_TERMS_MANAGE]: { level: 'edit', requiresNarrowGrant: false },
+  [FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_TREASURY_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_EVIDENCE_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_TAX_SUBMISSIONS_MANAGE]: { level: 'edit', requiresNarrowGrant: true },
+  [FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT]: { level: 'view', requiresNarrowGrant: true },
 };
+
+export const getAccountingFeaturePermission = (feature: string): AccountingFeaturePermission | undefined =>
+  Object.prototype.hasOwnProperty.call(ACCOUNTING_FEATURE_PERMISSIONS, feature)
+    ? ACCOUNTING_FEATURE_PERMISSIONS[feature as AccountingFeature]
+    : undefined;
 
 // Feature to workspace mapping
 export const FEATURE_WORKSPACE_MAP: Record<Feature, string> = {

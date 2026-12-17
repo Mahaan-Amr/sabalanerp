@@ -87,7 +87,7 @@ const normalizeLegacyDefinition = (definition: any): FeatureDefinition => ({
   workspace: definition.workspace,
   label: definition.label || definition.key,
   requiredLevel: definition.requiredLevel ?? recommendedLevel(definition.key),
-  requiresOperationGrant: Boolean(definition.requiredLevel),
+  requiresOperationGrant: Boolean(definition.requiresOperationGrant),
   prerequisites: definition.prerequisites || [],
   source: 'legacy',
 });

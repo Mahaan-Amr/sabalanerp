@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { authorize, type AuthRequest } from '../middleware/auth';
 import { FEATURES, FEATURE_WORKSPACE_MAP } from '../middleware/feature';
-import { ACCOUNTING_OPERATION_LEVELS } from '../middleware/featureCatalog';
+import { getAccountingFeaturePermission } from '../middleware/featureCatalog';
 import { requireHrFeature } from '../middleware/hrAuthorization';
 import { activeCompanyManagerUserIds, activeHrActionPermissionsForUser, activeHrAuthoritiesForUser, authorizeHrUser } from '../services/hrAuthorizationService';
 import { expandFeaturePrerequisites } from '../services/featurePermissionPrerequisites';
@@ -256,7 +256,7 @@ router.post('/user-access/:userId', administer, asyncHandler(async (req, res) =>
       || (requestedWorkspaces.accounting || null) !== (currentAccountingLevel ?? null))) {
       // Changing the role or workspace can remove an inherited operation that the editor kept selected.
       for (const { feature } of previousAccess.features) {
-        if (ACCOUNTING_OPERATION_LEVELS[feature] && desiredLegacy.includes(feature) && !managedFeatures.includes(feature)) {
+        if (getAccountingFeaturePermission(feature) && desiredLegacy.includes(feature) && !managedFeatures.includes(feature)) {
           managedFeatures.push(feature);
         }
       }

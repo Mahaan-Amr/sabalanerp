@@ -20,6 +20,14 @@ export async function readPartnerSnapshot<T>(database: PrismaClient, read: (tx: 
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 }), signal);
 }
 
+// Loading details and their cancellation preview render one fresh snapshot.
+// The cancellation command reauthorizes under its own locks.
+export function readPartnerLoadingSnapshot<T>(database: PrismaClient, read: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return retryReadSnapshot(() => database.$transaction(read, {
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000,
+  }));
+}
+
 export async function retryReadSnapshot<T>(read: () => Promise<T>, signal?: AbortSignal) {
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();

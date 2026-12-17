@@ -3882,7 +3882,7 @@ model PartnerAllocationRevisionPricing {
   grossAmount                 Decimal                        @db.Decimal(38, 12)
   discountAmount              Decimal                        @db.Decimal(38, 12)
   netAmount                   Decimal                        @db.Decimal(38, 12)
-  pricingIntegrityHash        String                         @unique
+  pricingIntegrityHash        String
   createdAt                   DateTime                       @default(now()) @db.Timestamptz(3)
   allocationRevision          LogisticsAllocationRevision    @relation(fields: [allocationRevisionId], references: [id], onDelete: Restrict)
   revision                    PartnerCaseRevision            @relation(fields: [caseId, caseRevision, integrityHash], references: [caseId, revision, integrityHash], onDelete: Restrict, onUpdate: NoAction, map: "partner_allocation_pricing_revision_owner")

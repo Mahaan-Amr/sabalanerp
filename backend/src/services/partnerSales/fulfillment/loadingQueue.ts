@@ -7,7 +7,7 @@ import { authorizePartnerLoading } from './loadingAuthority';
 import { createPartnerFulfillmentAdapter } from './adapter';
 import { createPrismaPartnerFulfillmentRepository } from './prismaRepository';
 
-type ReservationSource = { sourceKind: 'SALES_CONTRACT' } | {
+export type ReservationSource = { sourceKind: 'SALES_CONTRACT' } | {
   sourceKind: 'PARTNER_CASE'; owner: RevisionRef; deliveryId: string; sourceHash: string;
 };
 
@@ -15,7 +15,7 @@ type ReservationSource = { sourceKind: 'SALES_CONTRACT' } | {
  * grant authority; every Partner owner is reread after the global/Case locks. */
 export async function preparePartnerLoadingQueueChange(tx: Prisma.TransactionClient, input: {
   loadingId: string; actorId: string; expected?: RevisionRef; correlationId?: string; reason?: string;
-}, operation: 'RESERVE' | 'ALLOCATE' | 'FINALIZE' | 'RELEASE' | 'GUARD_RELEASE' | 'DELETE_DRAFT' | 'CANCEL_DRAFT'): Promise<Result<ReservationSource>> {
+}, operation: 'RESERVE' | 'ALLOCATE' | 'FINALIZE' | 'RELEASE' | 'GUARD_RELEASE' | 'DELETE_DRAFT' | 'CANCEL_DRAFT' | 'CANCEL_FINALIZED'): Promise<Result<ReservationSource>> {
   const target = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, select: { sourceKind: true, partnerCaseId: true } });
   if (!target || target.sourceKind === 'SALES_CONTRACT') return { ok: true, value: { sourceKind: 'SALES_CONTRACT' } };
   const fail = (code: Parameters<typeof partnerError>[0]): Result<never> => ({ ok: false, error: partnerError(code) });
@@ -37,7 +37,7 @@ export async function preparePartnerLoadingQueueChange(tx: Prisma.TransactionCli
   if (loading.partnerSourceHash !== await canonicalHash(historical.value) ||
       canonicalJson(loading.partnerSourceSnapshot) !== canonicalJson(historical.value) ||
       loading.customerId !== historical.value.recipient.customerId) return fail('INTEGRITY_CONFLICT');
-  if (['RELEASE', 'GUARD_RELEASE', 'DELETE_DRAFT', 'CANCEL_DRAFT'].includes(operation)) return { ok: true, value: { sourceKind: 'PARTNER_CASE', owner: origin.data,
+  if (['RELEASE', 'GUARD_RELEASE', 'DELETE_DRAFT', 'CANCEL_DRAFT', 'CANCEL_FINALIZED'].includes(operation)) return { ok: true, value: { sourceKind: 'PARTNER_CASE', owner: origin.data,
     deliveryId: loading.partnerDeliveryId, sourceHash: await canonicalHash(historical.value) } };
   const expected = RevisionRefSchema.safeParse(input.expected);
   if (!expected.success || expected.data.caseId !== target.partnerCaseId) return fail('INVALID_PAYLOAD');

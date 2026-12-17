@@ -41,10 +41,11 @@ export async function synchronizeCorrectedPartnerDraftQuantities(tx: Prisma.Tran
 
 /** Shared selection rule for customer search, the delivery picker and a fresh
  * draft request. Selection reads existing quantity evidence only. */
-export async function readLoadablePartnerDraftDeliveries(tx: Prisma.TransactionClient, caseId: string) {
+export async function readLoadablePartnerDraftDeliveries(tx: Prisma.TransactionClient, caseId: string,
+  rolloutOperation: 'COMMITTED_FULFILLMENT' | 'READ_COMMITTED_FULFILLMENT' = 'COMMITTED_FULFILLMENT') {
   const draftCase = await readPartnerDraftCase(tx, caseId);
   const absence = Boolean((await readAccountingDispatchContinuity(tx)).activatedAt);
-  if (!draftCase || !(await authorizePartnerTechnicalRollout(tx, draftCase.row.profileId, 'COMMITTED_FULFILLMENT')).ok ||
+  if (!draftCase || !(await authorizePartnerTechnicalRollout(tx, draftCase.row.profileId, rolloutOperation)).ok ||
       await partnerPredecessorIsFrozen(tx, caseId, draftCase.view.owner.revision)) return [];
   if (!absence) {
     const record = await tx.accountingFinancialRecord.findFirst({ where: {

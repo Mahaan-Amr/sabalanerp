@@ -180,8 +180,12 @@ export const readBoundPricedAllocation = async (
         quantity: payload.quantity, grossAmount: payload.grossAmount, discountAmount: payload.discountAmount,
         netAmount: payload.netAmount, ledgerSequence, ...(options.includeQuantityBasis ? { quantityBasis: quantityBasis(evidence) } : {}) };
     }).sort((left, right) => left.productRowId.localeCompare(right.productRowId) || left.ledgerSequence - right.ledgerSequence);
-    for (const values of sequences.values()) if (values.sort((a, b) => a - b).some((value, index) => value !== index + 1)) {
-      throw new Error('Partner priced allocation row has a non-contiguous ledger sequence.');
+    // Each approval row's sequence continues across allocation revisions.
+    for (const values of sequences.values()) {
+      values.sort((a, b) => a - b);
+      if (values.some((value, index) => value !== values[0] + index)) {
+        throw new Error('Partner priced allocation row has a non-contiguous ledger sequence.');
+      }
     }
     const totals = { grossAmount: sumExactMoney(lines.map(line => line.grossAmount)),
       discountAmount: sumExactMoney(lines.map(line => line.discountAmount)), netAmount: sumExactMoney(lines.map(line => line.netAmount)) };

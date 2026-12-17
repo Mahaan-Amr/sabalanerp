@@ -5,7 +5,7 @@ import { appendAuthorizationDecision, readAuthorizationDecisions, type Authoriza
 import type { AuthorizationBinding, AuthorizationEvidence, AuthorizationRoot, AuthorizationSource } from './contracts';
 import { prismaAuthorizationSource } from './prisma';
 import type { PartnerAuthorizationTarget } from './prisma';
-import { readResponderScopedAuthority, resolvePartnerAccountingScopedAuthority, resolvePartnerScopedAuthority,
+import { readFulfillmentScopedAuthority, readResponderScopedAuthority, resolvePartnerAccountingScopedAuthority, resolvePartnerScopedAuthority,
   resolvePartnerTechnicalRecoveryAuthority } from './centralAuthority';
 import { createPartnerAuthorizationV2 } from './service';
 import { readActions } from './capabilities';
@@ -37,6 +37,13 @@ export function createAuditedResponderProjection(tx: Prisma.TransactionClient, a
   const policy = auditedPartnerPolicy(tx, { actorId, purpose: 'RESPONDER', channel: 'API' }, audit, source);
   return (action: 'INQUIRY_READ' | 'INQUIRY_RESPOND', inquiryId: string) =>
     policy.authorize(action, { kind: 'INQUIRY', id: inquiryId });
+}
+
+export function createAuditedFulfillmentProjection(tx: Prisma.TransactionClient, actorId: string,
+  audit: { correlationId: string; reason?: string }) {
+  const source = prismaAuthorizationSource(tx, readFulfillmentScopedAuthority, undefined, 'FULFILLMENT_SNAPSHOT');
+  const policy = auditedPartnerPolicy(tx, { actorId, purpose: 'FULFILLMENT', channel: 'API' }, audit, source);
+  return (caseId: string) => policy.authorize('FULFILLMENT_READ', { kind: 'CASE', id: caseId });
 }
 
 function auditedPartnerPolicy(tx: Prisma.TransactionClient, binding: AuthorizationBinding,

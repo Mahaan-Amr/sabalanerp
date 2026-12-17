@@ -72,6 +72,22 @@ class Bootstrap(unittest.TestCase):
                 self.assertIn(b'NOLOGIN', payload)
                 self.assertIn(b'deployment_drill_environment_marker', payload)
 
+    def test_private_postgres_uses_small_wal_targets(self):
+        startup = next(line for line in drill.WORKER.splitlines() if line.startswith("pg_ctl "))
+        for option in ("max_wal_size=128MB", "min_wal_size=32MB", "checkpoint_timeout=60s"):
+            self.assertIn("-c " + option, startup)
+
+    def test_bootstrap_requires_live_wal_targets_and_durability_before_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sql = drill.payload(Path(tmp), inventory()).decode().splitlines()[2]
+        guard = sql.split("CREATE TABLE", 1)[0]
+        for setting, value in (("max_wal_size", "128MB"), ("min_wal_size", "32MB"),
+                               ("checkpoint_timeout", "1min"), ("fsync", "on"),
+                               ("full_page_writes", "on"), ("synchronous_commit", "on")):
+            self.assertIn(f"current_setting('{setting}') <> '{value}'", guard)
+        self.assertIn("RAISE EXCEPTION", guard)
+        self.assertIn("ON_ERROR_STOP=1", drill.WORKER)
+
     def test_worker_creates_and_verifies_non_inheriting_roles(self):
         plan = inventory()
         plan["roles"].append(dict(name="sabalan_sepidar_opening_controller", login=False,

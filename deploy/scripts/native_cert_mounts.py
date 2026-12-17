@@ -23,15 +23,19 @@ VIEWS = {
 }
 
 
+def validate_prefix(rows, operation):
+    _validate(rows, PREFIX, operation)
+    require(rows[5]["sha256"] == rows[8]["sha256"] == rows[3]["sha256"]
+            and type(rows[6]["pid"]) is int and rows[6]["pid"] > 0
+            and type(rows[7]["status"]) is int and rows[7]["status"] == 0
+            and rows[9]["sha256"] == rows[10]["sha256"] == rows[11]["sha256"]
+            and re.fullmatch("[0-9a-f]{64}", rows[9]["sha256"]))
+
+
 def provision(host, journal, supervisor):
     rows = install._guard(host, journal, supervisor)
     try:
-        _validate(rows, PREFIX, journal.operation)
-        require(rows[5]["sha256"] == rows[8]["sha256"] == rows[3]["sha256"]
-                and type(rows[6]["pid"]) is int and rows[6]["pid"] > 0
-                and type(rows[7]["status"]) is int and rows[7]["status"] == 0
-                and rows[9]["sha256"] == rows[10]["sha256"] == rows[11]["sha256"]
-                and re.fullmatch("[0-9a-f]{64}", rows[9]["sha256"]))
+        validate_prefix(rows, journal.operation)
         mask = install._mask_identity()
 
         def guard():

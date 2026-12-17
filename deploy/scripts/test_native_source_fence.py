@@ -1,0 +1,174 @@
+from contextlib import nullcontext
+import copy
+import unittest
+
+from native_source_fence import verify_fleet
+
+
+class SourceFenceTest(unittest.TestCase):
+    def setUp(self):
+        self.pins = {}
+        self.rows = []
+        for i, service in enumerate(('postgres', 'backend', 'frontend', 'nginx', 'clamav', 'inquiry')):
+            cid, image = self.pins[service] = (str(i)*64, 'sha256:' + str(i)*64)
+            live = service in ('postgres', 'nginx')
+            self.rows.append(dict(Id=cid, Image=image, RestartCount=0,
+                Config=dict(Labels={'com.docker.compose.project': 'sabalanerp',
+                                    'com.docker.compose.service': service}),
+                HostConfig=dict(RestartPolicy=dict(Name='unless-stopped', MaximumRetryCount=0)),
+                State=dict(Status='running' if live else 'exited', Running=live,
+                           Restarting=False, Paused=False, Pid=i+10 if live else 0,
+                           StartedAt='start', FinishedAt='end')))
+
+    def test_only_original_database_and_edge_can_run(self):
+        original = verify_fleet(self.pins, self.rows)
+        self.assertEqual(original, verify_fleet(self.pins, self.rows[::-1]))
+        for i in [1, 2, 4, 5]:
+            rows = copy.deepcopy(self.rows)
+            rows[i]['State'].update(Status='running', Running=True, Pid=18)
+            with self.assertRaises(RuntimeError):
+                verify_fleet(self.pins, rows)
+        with self.assertRaises(RuntimeError):
+            verify_fleet(self.pins, self.rows + [self.rows[1]])
+        self.rows[1]['RestartCount'] += 1
+        self.assertNotEqual(original, verify_fleet(self.pins, self.rows))
+
+    def test_only_the_target_operation_can_hold_maintenance(self):
+        from native_source_fence import verify_maintenance
+        marker = dict(deploymentId='deploy-123', releaseId='candidate',
+                      message='maintenance', activatedAt='2026-12-01T10:00:00.000Z')
+        verify_maintenance(marker, 'deploy-123', 'candidate')
+        for change in (dict(deploymentId='other'), dict(releaseId='old'), dict(activatedAt='')):
+            with self.assertRaises(RuntimeError):
+                verify_maintenance(dict(marker, **change), 'deploy-123', 'candidate')
+
+    def test_no_reuse_after_probe_loss(self):
+        from native_source_fence import SourceFence
+        from test_native_source import SourceTest
+        from docker_engine_controller import Supervisor
+        from unittest.mock import patch
+        fixture = SourceTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.pins.update(fixture.containers)
+        with Supervisor(fixture.source) as supervisor:
+            with patch('native_source_fence.observe', side_effect=['a'*64, 'a'*64, 'b'*64, 'a'*64]), \
+                    patch('native_source_fence.runtime_lock', return_value=nullcontext(10)):
+                with SourceFence(supervisor, self.pins) as fence:
+                    args = supervisor.owner, 'candidate', 'e'*40
+                    self.assertEqual(fence.fenced(*args), 'a'*64)
+                    for _ in range(2):
+                        with self.assertRaises(RuntimeError):
+                            fence.fenced(*args)
+                with self.assertRaises(RuntimeError):
+                    fence.fenced(*args)
+
+    def test_https_maintenance_requires_both_origins_and_readiness(self):
+        import native_source_fence as fence
+        from unittest.mock import patch
+        with patch('subprocess.check_output', return_value=b'503') as curl:
+            fence.probe()
+            self.assertEqual({call.args[0][-1] for call in curl.call_args_list},
+                             {'https://' + domain + path for domain in
+                              ('sabalanerp.com', 'inquiry.sabalanerp.com') for path in ('/', '/api/ready')})
+            curl.side_effect = [b'503', b'503', b'503', b'410']
+            with self.assertRaises(RuntimeError):
+                fence.probe()
+
+    def test_exact_erp_only_nginx_config(self):
+        from native_source_fence import verify_nginx
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            template = Path(__file__).parent.parent / 'nginx'
+            for name in ['maintenance-check.conf', 'nginx.conf']:
+                (root / name).write_bytes((template / name).read_bytes())
+            (root / 'conf.d').mkdir()
+            conf = root / 'conf.d/default.conf'
+            conf.write_bytes((template / 'conf.d/erp-only.conf.template').read_bytes()
+                             .replace(b'${DOMAIN}', b'sabalanerp.com')
+                             .replace(b'${INQUIRY_DOMAIN}', b'inquiry.sabalanerp.com'))
+            verify_nginx(root)
+            extra = root / 'conf.d/extra.conf'
+            extra.touch()
+            with self.assertRaises(RuntimeError):
+                verify_nginx(root)
+            extra.unlink()
+            conf.write_bytes(b'changed')
+            with self.assertRaises(RuntimeError):
+                verify_nginx(root)
+
+    def test_requires_stable_closed_receipts(self):
+        import native_source_fence as fence
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        source = SimpleNamespace(_lease=SimpleNamespace(_operation='deploy-test', _release='candidate'),
+                                 _pin=dict(database='erp', databaseOid='42', systemIdentifier='100'))
+        marker = dict(deploymentId='deploy-test', releaseId='candidate',
+                      message='maintenance', activatedAt='2026-12-01T10:00:00.000Z')
+        claim = dict(clusterIdentifier='100', initialDatabase=dict(name='erp', oid='42'))
+        values = {'deployment-maintenance.json': marker,
+                  'state.json': dict(mode='NORMAL', updatedAt=marker['activatedAt'])}
+        def read(path):
+            value = values.get(path.name)
+            return value, fence.owner.encode(value) if value else None
+        with patch.object(fence.owner, 'read_state', side_effect=read), \
+                patch.object(fence.owner, 'assert_closed', return_value=(claim, fence.owner.encode(claim))) as check, \
+                patch.object(fence.os, 'listdir', return_value=list(values)), \
+                patch.object(fence.owner, 'assert_no_online_fleet'):
+            fence.receipts(source)
+            values['deployment-bootstrap-native.json'] = dict(phase='ACTIVE')
+            with self.assertRaises(RuntimeError):
+                fence.receipts(source)
+            del values['deployment-bootstrap-native.json']
+            check.return_value = None, None
+            with self.assertRaises(RuntimeError):
+                fence.receipts(source)
+
+    def test_persisted_stop_cannot_be_inferred_from_exited(self):
+        import native_source_fence as fence
+        from unittest.mock import patch
+        row = self.rows[1]
+        row['Created'] = 'birth'
+        state = dict(ID=row['Id'], Image=row['Image'], RestartCount=0, Created='birth',
+                     HasBeenManuallyStopped=True, State=row['State'])
+        with patch.object(fence.legacy, 'private', return_value=(state, 'receipt')):
+            self.assertEqual(fence.manual_stop(row), 'receipt')
+            state['HasBeenManuallyStopped'] = False
+            with self.assertRaises(RuntimeError):
+                fence.manual_stop(row)
+
+    def test_extra_worker_outside_the_project_is_also_rejected(self):
+        import native_source_fence as fence
+        from unittest.mock import patch
+        output = ' '.join(self.pins[k][0] for k in ('nginx', 'postgres'))
+        with patch.object(fence, '_docker', return_value=output.encode()) as docker:
+            fence.only_edge_and_database(self.pins)
+            docker.return_value += b' ' + b'f'*64
+            with self.assertRaises(RuntimeError):
+                fence.only_edge_and_database(self.pins)
+
+    def test_native_forward_receipt_is_required_without_signal_intent(self):
+        import native_source_fence as fence
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        source = SimpleNamespace(_lease=SimpleNamespace(_operation='deploy-test', _release='candidate'),
+                                 _host=SimpleNamespace(path=Path('/state/deployment.lock')))
+        backend = self.rows[1]
+        backend['Config']['Cmd'] = fence.legacy.NATIVE_COMMAND
+        container = dict(kind='NATIVE_WRAPPER_NOT_REQUIRED', containerId=backend['Id'],
+                         image=backend['Image'], startedAt='start')
+        identity = dict(format=fence.legacy.FORMAT, deploymentId='deploy-test', releaseId='candidate')
+        plan = dict(identity, snapshot=dict(container=container))
+        result = dict(identity, passResult=True, action='NOT_REQUIRED', interrupted=False,
+                      signalDelivered=False, dockerContAttempted=False)
+        def read(path, mode):
+            return (result, 'result') if path.name.endswith('.signal-result.json') else (plan, 'plan')
+        with patch.object(fence.legacy, 'private', side_effect=read), \
+                patch.object(fence.os.path, 'lexists', side_effect=lambda p: p.name.endswith('.signal-result.json')):
+            fence._native_plan(source, backend)
+            result['interrupted'] = True
+            with self.assertRaises(RuntimeError):
+                fence._native_plan(source, backend)

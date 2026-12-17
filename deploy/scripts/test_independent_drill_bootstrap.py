@@ -86,15 +86,20 @@ class Bootstrap(unittest.TestCase):
         self.assertIn("SELECT count(*) FROM pg_catalog.pg_authid", sql)
         self.assertIn(") = 3", sql)
 
-    def test_controller_logins_are_rejected(self):
-        for index in (0, 2):
-            plan = inventory()
-            plan["roles"].append(dict(name="sabalan_sepidar_opening_controller", login=False,
-                                      connectionLimit=-1, validUntil=None))
-            plan["roles"][index]["login"] = True
-            raw = json.dumps(plan).encode()
-            with self.assertRaises(ValueError):
-                drill.parse_inventory(raw, hashlib.sha256(raw).hexdigest())
+    def test_enrolled_controllers_get_distinct_secrets_but_start_dormant(self):
+        plan = inventory()
+        plan["roles"][0]["login"] = True
+        plan["roles"].append(dict(name="sabalan_sepidar_opening_controller", login=True,
+                                  connectionLimit=-1, validUntil=None))
+        raw = json.dumps(plan).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = drill.payload(root, drill.parse_inventory(raw, hashlib.sha256(raw).hexdigest()))
+            values = {(root/(role["name"]+".password")).read_bytes() for role in plan["roles"]}
+            self.assertEqual(len(values), 3)
+            self.assertEqual(payload.count(b" NOLOGIN "), 3)
+            for value in values:
+                self.assertNotIn(value, payload)
 
     def test_existing_cluster_is_never_reused_or_removed(self):
         with tempfile.TemporaryDirectory() as tmp:

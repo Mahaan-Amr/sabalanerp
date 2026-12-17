@@ -34,7 +34,7 @@ class HostInstall(unittest.TestCase):
         for gate in ('both-storage-hosts', 'signed-host-package-chain', 'host-package-review'):
             journal.record(gate, sha256=digest)
         journal.record('HOST_INSTALL_INTENT')
-        supervisor = self.enterContext(Supervisor(lambda: ((1, 2), 'session', 'bootstrap')))
+        supervisor = self.enterContext(Supervisor(lambda: ((1, 2), (43, '123.4', 'postgres', '5678'), 'bootstrap')))
         child = Mock(pid=47)
         child.wait.return_value = status
         if late:

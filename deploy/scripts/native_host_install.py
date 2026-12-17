@@ -20,7 +20,7 @@ import stat
 import subprocess
 import tempfile
 
-from docker_engine_controller import HostOwner, Journal, Supervisor, require
+from docker_engine_controller import HostOwner, Journal, Supervisor, identity, require
 from native_engine_packages import _Linux, _trusted, _validate
 from native_engine_masks import _absent, _sync, POLICY
 import native_host_packages as review
@@ -38,8 +38,9 @@ def _guard(host, journal, supervisor):
             and not journal.complete and host.path == STATE / 'deployment.lock' and host.fd == 9
             and supervisor.thread.is_alive() and not supervisor.transferred)
     supervisor.check()
-    owner, session, operation = supervisor.owner
-    require(operation == journal.operation and session and owner == host.check() == review._lock())
+    owner, session, operation = identity(supervisor.owner, 3)
+    require(operation == journal.operation and identity(session, 4)[2] == 'postgres'
+            and owner == host.check() == review._lock())
     info = _trusted(journal.path)
     require(info.st_size < 65536 and not info.st_mode & 0o077
             and os.path.samestat(info, os.fstat(journal.fd)))

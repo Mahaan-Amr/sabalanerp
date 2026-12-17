@@ -162,6 +162,7 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                         pg.check_identity(pin, identity_pin)
                         repository = host.path.parent.parent
                         graph = transport.render_graph(repository / 'deploy/.env.prod', identity_pin, repository)
+                        transport.verify_original_roles(identity_pin, graph, operation)
                         transport.verify_backing(transport.fleet_names(), _docker)
                         with target.lock:
                             target.check()
@@ -190,7 +191,29 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                     verify()
                     closure._record(phase + '_VERIFIED', sha256=manifest)
 
-                yield verify, target, manifest, checkpoint, switch
-                require(closed)
-                verify()
-        check()
+                def take_ownership():
+                    from native_source_fence import retire_database
+                    require(not closed and closure._active and closure._busy)
+                    verify()
+                    closure._record('SOURCE_RETIRE_INTENT', sha256=manifest)
+                    # Follow the same lock order as renew_private -> guard -> source.
+                    with target.lock, monitor.lock, source.lock:
+                        target.check()
+                        closure._check()
+                        require(source.owner == original and target.owner == (lock, holder, operation))
+                        require(not source.stop.is_set() and not monitor.stop.is_set())
+                        # No public admission here. Keep the same target thread,
+                        # lease, parent and advisory session through the stop.
+                        stopped = retire_database(site.source_fence, target, lease, monitor, closure)
+                    target.check()
+                    closure._journal.record('SOURCE_RETIRED', sha256=manifest, control=stopped())
+                    return stopped
+
+                yield verify, target, manifest, checkpoint, switch, take_ownership
+                if source.transferred:
+                    require(monitor.transferred and target.transferred and closure._journal.complete)
+                else:
+                    require(closed)
+                    verify()
+        if not source.transferred:
+            check()

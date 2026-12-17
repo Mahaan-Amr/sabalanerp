@@ -258,3 +258,102 @@ def observe(file, pins, source):
     lease = source._lease
     return hashlib.sha256(owner.encode([source._owner, lease._release, lease._commit,
                                        fleet, stopped, plan, control, evidence, NGINX])).hexdigest()
+
+
+def retire_database(fence, target, lease, monitor, closure):
+    """Stop only the pinned source. Keep its PGDATA intact for controlled recovery."""
+    from native_lease import NativeLease
+    from native_source_close import _condition
+    require(type(fence) is SourceFence and fence.active and type(lease) is NativeLease)
+    source = fence.source
+    original = fence.supervisor
+    operation = source._owner[2]
+    require(original.renew is source and original.owner == source._owner
+            and lease._operation == operation == closure._journal.operation
+            and lease._advisory._host is source._host and target.owner[1] == lease._advisory.check()
+            and vars(lease._sql) == vars(source._lease))
+    pins = fence.pins
+    cid, image = pins['postgres']
+    data = Path('/var/lib/docker/volumes/sabalanerp_postgres_data/_data')
+    control = data / 'global/pg_control'
+
+    def database():
+        row, = json.loads(_docker('inspect', '--type=container', cid))
+        mount, = row['Mounts']
+        require(row['Id'] == cid and row['Image'] == image and row['Config']['StopSignal'] == 'SIGINT'
+                and row['HostConfig']['RestartPolicy'] == dict(Name='unless-stopped', MaximumRetryCount=0)
+                and mount['Type'] == 'volume' and mount['Name'] == 'sabalanerp_postgres_data'
+                and mount['Source'] == str(data) and mount['Destination'] == '/var/lib/postgresql/data'
+                and data.resolve(strict=True) == data and control.resolve(strict=True) == control)
+        return row
+
+    row = database()
+    birth = row['State']['StartedAt'], row['RestartCount']
+    require(row['State']['Running'] and row['State']['Status'] == 'running')
+    marker = receipts(source, _control(fence.lock))
+    ingress = live_ingress(*pins['nginx'])
+    stopped = {k: manual_stop(json.loads(_docker('inspect', '--type=container', pins[k][0]))[0])
+               for k in ('backend', 'frontend', 'clamav', 'inquiry')}
+    require(source._query('SELECT ' + _condition(source, closure._receipts[1], True) + ';') == b't\n')
+    closure._check()
+    target.check()
+
+    def writers():
+        require(fence.active and source._host.check() == original.owner[0]
+                and receipts(source, _control(fence.lock)) == marker)
+        for k, expected in stopped.items():
+            current, = json.loads(_docker('inspect', '--type=container', pins[k][0]))
+            require(manual_stop(current) == expected)
+        return marker
+
+    def protected():
+        writers()
+        require(live_ingress(*pins['nginx']) == ingress)
+        probe()
+        return ingress
+
+    def clean_stop():
+        current = database()
+        state = current['State']
+        require((state['StartedAt'], current['RestartCount']) == birth and not state['Running']
+                and state['Status'] == 'exited' and state['ExitCode'] == 0 and not state['OOMKilled']
+                and not state['Error'] and not os.path.lexists(data / 'postmaster.pid'))
+        manual_stop(current)
+        info = control.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_size == 8192 and info.st_nlink == 1)
+        raw = control.read_bytes()
+        require(int.from_bytes(raw[:8], 'little') == int(source._pin['systemIdentifier'])
+                and int.from_bytes(raw[8:12], 'little') == 1300
+                and int.from_bytes(raw[16:20], 'little') == 1)
+        return hashlib.sha256(raw).hexdigest()
+
+    def retired():
+        clean_stop()
+        require(_docker('ps', '--no-trunc', '-q').decode().split() == [pins['nginx'][0]])
+        return protected()
+
+    # With all three supervisors locked, hand renewal to the destination first.
+    # An uncertain Docker exit leaves the journal unresolved and traffic closed.
+    target.renew = lease
+    target.fence = protected, ingress
+    target.check()
+    original.check()
+    closure._active = False
+    for old in (monitor, original):
+        old.transferred = True
+        old.stop.set()
+    command = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
+               'stop', '--time=-1', cid]
+    result = subprocess.run(command, env={'PATH': '/usr/bin:/bin'}, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=20)
+    require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
+    target.fence = retired, ingress
+    target.check()
+    digest = clean_stop()
+
+    def stopped_source():
+        require(clean_stop() == digest)
+        writers()
+        return digest
+
+    return stopped_source

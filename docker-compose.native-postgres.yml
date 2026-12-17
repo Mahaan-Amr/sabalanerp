@@ -14,7 +14,7 @@ services:
           create_host_path: false
     environment:
       SABALAN_DATABASE_TRANSPORT: native-postgres-v1
-      DATABASE_URL: postgresql://sabalan_application_runtime:${BACKEND_DATABASE_PASSWORD:?Runtime credential required}@localhost:5432/sabalanerp?host=/run/sabalan-postgres&schema=public&connection_limit=${BACKEND_DB_CONNECTION_LIMIT:-10}&pool_timeout=${BACKEND_DB_POOL_TIMEOUT_SECONDS:-10}&application_name=sabalanerp-backend
+      DATABASE_URL: postgresql://sabalan_application_runtime:${BACKEND_DATABASE_PASSWORD:?Runtime credential required}@localhost:5432/sabalanerp?host=/run/sabalan-postgres&schema=public&connection_limit=${BACKEND_DB_CONNECTION_LIMIT:-10}&pool_timeout=${BACKEND_DB_POOL_TIMEOUT_SECONDS:-10}&application_name=${DATABASE_APPLICATION_NAME:-sabalanerp-backend}
   deployment:
     depends_on: !reset {}
     group_add:
@@ -29,6 +29,6 @@ services:
     environment:
       SABALAN_DATABASE_TRANSPORT: native-postgres-v1
       DEPLOYMENT_CHECKPOINT_RUNTIME_USER: sabalan_application_runtime
-      DATABASE_URL: postgresql://${POSTGRES_USER:?Operator required}:${POSTGRES_PASSWORD:?Operator credential required}@localhost:5432/sabalanerp?host=/run/sabalan-postgres&schema=public&connection_limit=${BACKEND_DB_CONNECTION_LIMIT:-10}&pool_timeout=${BACKEND_DB_POOL_TIMEOUT_SECONDS:-10}&application_name=sabalanerp-backend
+      DATABASE_URL: postgresql://${POSTGRES_USER:?Operator required}:${POSTGRES_PASSWORD:?Operator credential required}@localhost:5432/sabalanerp?host=/run/sabalan-postgres&schema=public&connection_limit=${BACKEND_DB_CONNECTION_LIMIT:-10}&pool_timeout=${BACKEND_DB_POOL_TIMEOUT_SECONDS:-10}&application_name=${DATABASE_APPLICATION_NAME:-sabalanerp-backend}
 volumes:
   postgres_data: !reset null

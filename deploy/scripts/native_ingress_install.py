@@ -1,4 +1,4 @@
-"""Private, one-way nginx preparation. No service activation or admission."""
+"""Prepare nginx and transfer public sockets under a durable maintenance policy."""
 import hashlib
 import os
 from pathlib import Path
@@ -137,3 +137,97 @@ def _install(host, journal, supervisor, rows):
     require(result is not None and result.returncode == 0 and result.stdout == expected)
     verify()
     journal.record('INGRESS_CONFIG_VERIFIED', sha256=hashlib.sha256(expected).hexdigest())
+
+
+def observer_addresses():
+    """Only the fixed observer key and one public address shared by both names."""
+    import socket
+    from ipaddress import IPv4Address
+
+    peer, = Path('/etc/sabalan-observer/known_hosts').read_text('ascii').splitlines()
+    observer = IPv4Address(peer.split()[0])
+    address, = {item[4][0] for name in ('sabalanerp.com', 'inquiry.sabalanerp.com')
+                for item in socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)}
+    public = IPv4Address(address)
+    require(public != observer and all(x.is_global and not x.is_multicast for x in (public, observer)))
+    return str(public), str(observer)
+
+
+def take_ports(target, journal, stopped, pins, addresses):
+    """Start only the persistent 503 policy. Admission remains absent."""
+    import json
+    from types import SimpleNamespace
+    from host_ingress import NativeBinding
+    import native_boundary
+    from native_lease import NativeLease
+    from native_source import _docker
+    from native_source_fence import recovery, manual_stop, live_ingress
+
+    require(type(target.renew) is NativeLease and target.owner[2] == journal.operation)
+    target.check()
+    rows = [json.loads(line) for line in journal.path.read_bytes().splitlines()]
+    require(rows[-1]['phase'] == 'SOURCE_RETIRED' and rows[-1]['control'] == stopped()
+            and all(row['operation'] == journal.operation for row in rows))
+    expected, = [r['sha256'] for r in rows if r['phase'] == 'INGRESS_CONFIG_VERIFIED']
+    cert, = [r['sha256'] for r in rows if r['phase'] == 'CERT_MOUNTS_VERIFIED']
+    binary, unit = Path('/usr/sbin/nginx'), Path('/usr/lib/systemd/system/nginx.service')
+    require(mounts.verify() == cert and addresses == observer_addresses())
+    cid, image = pins['nginx']
+    born = live_ingress(cid, image)
+    old, = json.loads(_docker('inspect', '--type=container', cid))
+    require(old['Config']['StopSignal'] == 'SIGQUIT' and old['HostConfig']['PortBindings'] ==
+            {p + '/tcp': [dict(HostIp='0.0.0.0', HostPort=p)] for p in ('80', '443')})
+    address, observer = addresses
+    local = NativeBinding(('sabalanerp.com', 'inquiry.sabalanerp.com'),
+                          journal.operation, '127.0.0.1').check
+    probes = SimpleNamespace(operation=journal.operation, local=local, address=address, observer=observer)
+
+    def verify_files():
+        _absent(Path('/run/sabalan-policy/admitted'))
+        _read(binary, BIN, 0o755)
+        _read(unit, UNIT, 0o644)
+        dump = subprocess.run([binary, '-T', '-e', 'stderr'], check=True, capture_output=True,
+                              stdin=subprocess.DEVNULL, env=ENV, timeout=5)
+        require(hashlib.sha256(dump.stdout).hexdigest() == expected)
+
+    def service(*args):
+        subprocess.run(['/usr/bin/systemctl', *args, 'nginx.service'], check=True, env=ENV,
+                       timeout=8, stdin=subprocess.DEVNULL, capture_output=True)
+
+    verify_files()
+    packages._masked(packages._mask_identity())
+    target.check()
+    journal.record('INGRESS_TRANSFER_INTENT', sha256=expected, predecessor=born)
+    service('unmask')
+    service('enable')
+    target.check()
+    verify_files()
+    require(live_ingress(cid, image) == born)
+
+    def closed():
+        require(stopped() == rows[-1]['control'] and not _docker('ps', '--no-trunc', '-q'))
+        row, = json.loads(_docker('inspect', '--type=container', cid))
+        require(row['Image'] == image and row['Id'] == cid and row['State']['ExitCode'] == 0
+                and row['State']['Status'] == 'exited' and not row['State']['OOMKilled']
+                and row['State']['StartedAt'] == old['State']['StartedAt'])
+        manual_stop(row)
+        verify_files()
+        return recovery.verify_nginx_master(binary, unit), local()
+
+    with target.lock:
+        target.check()
+        result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
+                                 'stop', '--time=-1', cid], env=ENV, timeout=12,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
+        require(not _docker('ps', '--no-trunc', '-q'))
+        service('start')
+        captured = closed()
+        target.fence = closed, captured
+        target.check()
+    observed, hosts = native_boundary._Boundary.verify_fence(probes)
+    require(observed == captured[1] and hosts == (observer, address)
+            and all(row[4] == native_boundary._leaf_digest() for row in observed))
+    target.check()
+    journal.record('INGRESS_TRANSFER_VERIFIED', sha256=expected, pid=captured[0])
+    return captured

@@ -176,6 +176,34 @@ def render_graph(env_file, identity, repository):
     return graph
 
 
+def verify_original_roles(identity, graph, operation, *, running=None):
+    """Reconstruct the original role pin, permitting only the Unix socket transport change."""
+    import hashlib
+    import re
+    import stat
+    import native_postgres as pg
+
+    require(re.fullmatch('[a-zA-Z0-9_-]{1,50}', operation))
+    pin = Path('/opt/sabalanerp/.deploy-state') / f'database-roles-{operation}.sha256'
+    pg.owned(pin, stat.S_ISREG, 0o400)
+    inspect_transport(graph, identity)
+    urls = []
+    for service in ('backend', 'deployment'):
+        url = graph['services'][service]['environment']['DATABASE_URL']
+        uri, _, _ = owner.database_transport(url, TRANSPORT)
+        socket = '@localhost:5432/sabalanerp?host=/run/sabalan-postgres&'
+        require(url.count(socket) == 1)
+        urls.append(url.replace(socket, '@postgres:5432/sabalanerp?'))
+        if service == 'backend' and running is not None:
+            values = running['Config']['Env']
+            for key, expected in [('DATABASE_URL', url), ('SABALAN_DATABASE_TRANSPORT', TRANSPORT)]:
+                require([v for v in values if v.startswith(key + '=')] == [key + '=' + expected])
+    original = dict(runtime=urls[0], control=urls[1],
+                    bootstrap=[identity['operator'], unquote(uri.password), identity['database']])
+    raw = json.dumps(original, ensure_ascii=False, separators=(',', ':')).encode()
+    require(pin.read_bytes() == hashlib.sha256(raw).hexdigest().encode() + b'\n')
+
+
 def verify_runtime_login(identity, graph):
     """Bounded, read-only SCRAM login while the overlap owns the client census."""
     import os

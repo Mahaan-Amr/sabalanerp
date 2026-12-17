@@ -70,14 +70,24 @@ class _Plan:
                 bridge, token, operator, **options) as prepared:
             host, source, site, binding, proof, private, check = prepared
             with native_handoff.retained_destination(host, source, site, *binding, closure=proof) as pair:
-                verify, target, manifest, checkpoint, switch = pair
+                verify, target, manifest, checkpoint, switch, take_ownership = pair
                 with native_bootstrap._validation_timer() as (deadline, check_time):
                     require(operator.validate(verify, deadline, private) is True)
                     check_time()
                     require(operator.manifest == manifest and proof._receipts[1] == checkpoint)
                     verify()
                     check_time()
-                yield verify, target, lambda serving: switch(private, serving=serving)
+                def transfer(addresses):
+                    import native_ingress_install
+                    stopped = take_ownership()
+                    captured = native_ingress_install.take_ports(target, proof._journal, stopped,
+                                                                 bridge.containers, addresses)
+                    return proof._journal, stopped, captured
+
+                yield verify, target, lambda serving: switch(private, serving=serving), transfer
+                if source.transferred:
+                    require(target.transferred and proof._journal.complete)
+                    return
                 verify()
             with native_bootstrap._validation_timer() as (_, check_time):
                 check()

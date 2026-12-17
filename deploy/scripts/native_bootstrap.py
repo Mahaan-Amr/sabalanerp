@@ -154,7 +154,7 @@ def prepared_source(bridge, token, operator, *, directory, image, backup_host, m
                 backup = native_physical.PhysicalBackup(source, maximum_bytes)
                 private = native_private_start.PrivateStart(backup, bridge.pin)
                 site = SimpleNamespace(
-                    fenced=fence.fenced, remote_checkpoint=remote.remote_checkpoint,
+                    fenced=fence.fenced, source_fence=fence, remote_checkpoint=remote.remote_checkpoint,
                     source_inventory=source.source_inventory, source_quiet=source.source_quiet,
                     capture=backup.capture, verify_backup=backup.verify_backup,
                     start_private=private.start_private, destination_inventory=private.destination_inventory,

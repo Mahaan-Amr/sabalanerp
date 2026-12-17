@@ -21,7 +21,7 @@ def directories(root, path):
                 and not info.st_mode & 0o022)
 
 
-def check_sources(root):
+def check_sources(root, *, mounted=False):
     volumes = root / 'var/lib/docker/volumes'
     conf = volumes / 'sabalanerp_certbot_conf/_data'
     directories(root, conf)
@@ -30,8 +30,9 @@ def check_sources(root):
     directories(root, root / 'var')
     if os.path.lexists(root / 'var/www'):
         directories(root, root / 'var/www')
-    require(not os.path.lexists(root / 'etc/letsencrypt')
-            and not os.path.lexists(root / 'var/www/certbot'))
+    if not mounted:
+        require(not os.path.lexists(root / 'etc/letsencrypt')
+                and not os.path.lexists(root / 'var/www/certbot'))
 
     live = conf / 'live/sabalanerp.com'
     archive = conf / 'archive/sabalanerp.com'

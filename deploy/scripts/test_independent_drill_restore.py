@@ -53,12 +53,12 @@ class Restore(unittest.TestCase):
                          remoteVerified=True, remotePath="/app/deployment-remote/r/deploy-r.sabrec", size=7,
                          checksum=hashlib.sha256(b"archive").hexdigest(), sourceDatabase={"name":"source"},
                          manifest=dict(formatVersion=1, packageType="COMPLETE", components=[
-                             dict(path=p, sha256="a"*64) for p in ("database/protected-role-acls.json",
+                             dict(path=p, sha256="a"*64) for p in ("database/protected-role-acls.json","database/main.dump",
                                  "recovery-coordination/deployment-protected-catalog-source.json","inquiry/inquiry.db")]))
         self.side.write_bytes(json.dumps(self.meta).encode())
         self.original = self.side.read_bytes()
         plan = dict(checkpointId="deploy-r", ciphertextSha256=self.meta["checksum"], ciphertextSize=7,
-                    sourceDatabase=self.meta["sourceDatabase"], snapshotSha256="a"*64)
+                    sourceDatabase=self.meta["sourceDatabase"], snapshotSha256="a"*64, roles=[dict(login=False)]*3)
         stack.enter_context(patch.object(drill, "parse_inventory", return_value=plan))
         stack.enter_context(patch.object(drill, "private_file", side_effect=lambda p,m: p.stat().st_size))
         stack.enter_context(patch.object(drill, "observe_host", return_value={"machineUuidSha256":"a","kernelBootIdSha256":"b"}))
@@ -95,14 +95,19 @@ class Restore(unittest.TestCase):
         self.docker.side_effect = docker
         self.launch.return_value.returncode = 0
 
-    def retirement(self):
-        self.extra = drill.STORE/"inquiry-retirement"/"deploy-r.sqlite.encrypted"
+    def retirement(self, deployment="deploy-r"):
+        self.extra = drill.STORE/"inquiry-retirement"/(deployment+".sqlite.encrypted")
         self.extra.parent.mkdir()
         self.extra.write_bytes(b"retired")
-        receipt = dict(format="sabalan-retired-inquiry-archive/v1", deploymentId="deploy-r",
-                       rollbackCheckpointSha256=self.meta["checksum"], plaintextSqliteSha256="a"*64,
+        receipt = dict(format="sabalan-retired-inquiry-archive/v1", deploymentId=deployment,
+                       rollbackCheckpointSha256=self.meta["checksum"] if deployment=="deploy-r" else "b"*64, plaintextSqliteSha256="a"*64,
                        archiveSha256=hashlib.sha256(b"retired").hexdigest(), remoteFingerprint=dict(size=7,mtimeMs=1))
         self.meta["inquiryRetirementArchive"] = receipt
+        if deployment != "deploy-r":
+            manifest = self.meta["manifest"]
+            manifest.update(formatVersion=2, applicationTopology="erp-only", inquiryRetirementArchive=receipt)
+            manifest["components"].pop()
+            manifest["components"][0]["path"] = "recovery-coordination/deployment-protected-dormant-acl.json"
         self.extra_side = self.extra.with_suffix(".encrypted.json")
         self.extra_side.write_bytes(json.dumps(receipt).encode())
         self.original = json.dumps(self.meta).encode()
@@ -111,21 +116,38 @@ class Restore(unittest.TestCase):
     def test_isolated_worker_receives_only_selected_secrets_and_verifies_report(self):
         self.fixture()
         self.retirement()
+        self.verify_restore("legacy-inquiry", dict(stagedSqliteIntegrity=True))
+
+    def test_erp_only_restores_dormant_snapshot_and_original_retirement_archive(self):
+        self.fixture()
+        self.retirement("deploy-retirement")
+        self.verify_restore("erp-only", dict(retiredInquiryExcluded=True))
+
+    def test_erp_only_rejects_substituted_restored_receipt(self):
+        self.fixture()
+        self.retirement("deploy-retirement")
+        with self.assertRaises(ValueError):
+            self.verify_restore("erp-only", dict(retiredInquiryExcluded=True), b"{}")
+
+    def verify_restore(self, mode, evidence, restored=None):
         self.process()
         def restore(input, timeout):
             request = json.loads(input)
+            self.assertEqual(request["INQUIRY_RECOVERY_MODE"], mode)
             self.assertEqual(request["PATH"], "/usr/local/bin:/usr/bin:/bin")
             self.assertNotIn("discard", str(request))
             self.assertIn("host=/mnt", request["DATABASE_URL"])
             self.assertEqual(request["PRODUCTION_DATABASE_URL"], "postgres://identity")
             record = dict(status="HEALTHY", phase="COMPLETE", operationId="drill-deploy-r-123",
-                          checkpointId="deploy-r", checksum=self.meta["checksum"], stagedSqliteIntegrity=True,
+                          checkpointId="deploy-r", checksum=self.meta["checksum"], **evidence,
                           verifiedDatabaseRoles=dict(snapshotSha256="a"*64, owner="owner",
                               targetSealSha256=hashlib.sha256(b"d"*64).hexdigest()),
                           verifiedProtectedCatalog={"sourceComponentSha256":"a"*64},
                           verifiedRetiredInquiry=dict(archiveSha256=hashlib.sha256(b"retired").hexdigest(),
                                                       plaintextSqliteSha256="a"*64),
                           recoveryMachineUuidSha256="a", recoveryKernelBootIdSha256="b")
+            if mode == "erp-only":
+                (self.work/"coordination"/"inquiry-retirement.json").write_bytes(restored or self.extra_side.read_bytes())
             (self.work/"reports"/"drill-deploy-r-123.json").write_bytes(
                 json.dumps(dict(metadata=self.meta, drill=record)).encode())
             self.side.write_bytes(json.dumps(dict(self.meta, independentRestoreVerified=True, lastDrill=record)).encode())
@@ -176,6 +198,20 @@ class Restore(unittest.TestCase):
         self.launch.return_value.communicate.return_value = (b"DEPLOYMENT_DRILL_INCOMPATIBLE", None)
         with self.assertRaisesRegex(ValueError, "^DEPLOYMENT_DRILL_INCOMPATIBLE$"):
             drill.run(*self.args)
+
+    def test_erp_only_rejects_mixed_scope_or_unbound_receipts_before_seed(self):
+        self.fixture()
+        self.retirement("deploy-retirement")
+        manifest = self.meta["manifest"]
+        for change in (dict(applicationTopology="legacy-inquiry"),
+                       dict(components=manifest["components"]+[dict(path="inquiry/inquiry.db", sha256="a"*64)]),
+                       dict(components=manifest["components"]+[dict(path="database/protected-role-acls.json", sha256="a"*64)]),
+                       dict(inquiryRetirementArchive=dict(self.meta["inquiryRetirementArchive"], remoteFingerprint=dict(size=7,mtimeMs=True)))):
+            with self.subTest(change=change):
+                self.side.write_bytes(json.dumps(dict(self.meta, manifest=dict(manifest, **change))).encode())
+                with self.assertRaises(ValueError):
+                    drill.run(*self.args)
+                self.docker.assert_not_called()
 
     def test_receipt_must_match_independent_copy(self):
         self.fixture()

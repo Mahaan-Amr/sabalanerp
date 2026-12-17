@@ -1,0 +1,135 @@
+import os
+from pathlib import PurePosixPath
+import stat
+import traceback
+import unittest
+from unittest.mock import Mock, patch
+
+import native_private_session as session
+
+
+class Proc(PurePosixPath):
+    def stat(self):
+        return Mock(st_uid=0)
+
+    def samefile(self, other):
+        return (str(self), str(other)) in {
+            ('/proc/57/exe', '/bin/sh'),
+            ('/proc/57/fd/9', '/proc/self/fd/9'),
+            ('/proc/57/fd/10', '/trusted/deploy.sh'),
+            ('/proc/57/cwd/deploy/scripts/deploy.sh', '/trusted/deploy.sh'),
+        }
+
+    def read_bytes(self):
+        return b'sh\0deploy/scripts/deploy.sh\0'
+
+    def iterdir(self):
+        return [self / str(i) for i in (7, 8, 9, 10)]
+
+    def read_text(self):
+        return 'flags:\t0000000' + ('1' if self.name == '7' else '0') + '\n'
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.serving = dict(images={'backend': 'image'}, serving_release='old', serving_commit='a'*40)
+        self.args = dict(self.serving, directory='/package', indexes='/indexes', image='/image',
+                         backup_host='backup', maximum_bytes=8192)
+        self.capture = b'CAPTURE op target ' + b'b'*40 + b'\n'
+        self.validate = b'VALIDATE ' + b'c'*64 + b'\n'
+        self.frames = [self.capture, self.validate]
+        self.prepare = self.enterContext(patch('native_private_operator.prepare'))
+        self.capture_call = self.enterContext(patch('native_owner_bridge.capture'))
+        self.plan = self.prepare.return_value
+        self.prepare.side_effect = lambda **kw: self.events.append('prepare') or self.plan
+        self.capture_call.side_effect = lambda *a, **kw: self.events.append('capture') or self.capture_call.return_value
+        self.plan.bind.side_effect = lambda bridge: self.events.append('bind')
+        self.plan.validate_private.side_effect = lambda bridge, token: self.events.append('validate')
+        self.enterContext(patch('native_advisory.InheritedHost'))
+        self.os = self.enterContext(patch.object(session, 'os', wraps=os))
+        self.os.O_ACCMODE = 3
+        self.os.fsdecode = os.fsdecode
+        self.os.getppid.return_value = 57
+        self.os.read.side_effect = lambda fd, size: self.frames.pop(0)
+        self.os.write.side_effect = lambda fd, data: self.events.append(data) or len(data)
+        self.os.fstat.side_effect = lambda fd: Mock(st_mode=stat.S_IFIFO, st_ino=100+fd, st_uid=0)
+        self.os.readlink.side_effect = lambda path: 'pipe:[' + str(100+int(path.name) % 7) + ']'
+        self.select = self.enterContext(patch('select.select', side_effect=lambda r, w, x, t: (r if t else [], w, [])))
+        self.enterContext(patch.object(session, 'Path', Proc))
+        self.enterContext(patch.object(session, '_SCRIPT', Proc('/trusted/deploy.sh')))
+
+    def test_retains_original_plan_and_owner_across_two_barriers(self):
+        session.run(**self.args)
+        self.assertEqual(self.events, ['prepare', b'READY\n', 'capture', 'bind', b'BOUND\n',
+                                       'validate', b'PRIVATE_RESET_MAINTENANCE_HELD\n'])
+        self.prepare.assert_called_once_with(**self.args)
+        self.capture_call.assert_called_once_with('op', 'target', 'b'*40, **self.serving)
+        self.plan.bind.assert_called_once_with(self.capture_call.return_value)
+        self.plan.validate_private.assert_called_once_with(self.capture_call.return_value, 'c'*64)
+
+    def test_bad_parent_cannot_prepare(self):
+        self.enterContext(patch.object(Proc, 'samefile', return_value=False))
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.prepare.assert_not_called()
+
+    def test_parent_lost_after_bound(self):
+        def read(fd, size):
+            if len(self.frames) == 1:
+                self.os.getppid.return_value = 1
+            return self.frames.pop(0)
+        self.os.read.side_effect = read
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.plan.validate_private.assert_not_called()
+
+    def test_named_fifo_cannot_prepare(self):
+        self.os.readlink.side_effect = None
+        self.os.readlink.return_value = '/tmp/fifo'
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.prepare.assert_not_called()
+
+    def test_timeout_does_not_read_or_capture(self):
+        self.select.side_effect = lambda r, w, x, t: ([], w, [])
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.os.read.assert_not_called()
+        self.capture_call.assert_not_called()
+
+    def test_partial_status_stops_before_capture(self):
+        self.os.write.side_effect = lambda fd, data: len(data) - 1
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.capture_call.assert_not_called()
+
+    def test_truncated_oversized_repeated_or_misordered_frames_cannot_validate(self):
+        for frames in ([b''], [self.validate], [self.capture + self.validate],
+                       [self.capture, self.capture], [self.capture, self.validate[:-1]],
+                       [self.capture, self.validate + b'x']):
+            with self.subTest(), self.assertRaises(RuntimeError):
+                self.frames = frames
+                session.run(**self.args)
+            self.plan.validate_private.assert_not_called()
+
+    def test_operator_failure_is_redacted_and_terminal(self):
+        self.plan.validate_private.side_effect = ValueError('c'*64)
+        with self.assertRaises(RuntimeError) as error:
+            session.run(**self.args)
+        self.assertNotIn('c'*64, ''.join(traceback.format_exception(error.exception)))
+        self.plan.validate_private.assert_called_once()
+        self.assertEqual(self.events[-1], b'BOUND\n')
+
+    def test_wrong_direction_or_redirected_peer_cannot_prepare(self):
+        for method, result in [('read_text', 'flags:\t0000000\n'), ('read_bytes', b'sh\0-c\0')]:
+            with patch.object(Proc, method, return_value=result), self.assertRaises(RuntimeError):
+                session.run(**self.args)
+        self.prepare.assert_not_called()
+
+    def test_unsolicited_input_before_bound_stops_without_validation(self):
+        self.select.side_effect = lambda r, w, x, t: (r if t or 'bind' in self.events else [], w, [])
+        with self.assertRaises(RuntimeError):
+            session.run(**self.args)
+        self.plan.bind.assert_called_once()
+        self.plan.validate_private.assert_not_called()

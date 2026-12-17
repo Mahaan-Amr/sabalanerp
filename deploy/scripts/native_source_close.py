@@ -20,8 +20,21 @@ def _hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _condition(source, checkpoint, closed):
+def _checkpoint_condition(source, checkpoint):
     lease = source._lease
+    return f"""
+        ({source._holder}) AND EXISTS (
+            SELECT FROM public.deployment_operations
+             WHERE id = '{lease._operation}' AND "activeKey" = 'production'
+               AND "completedAt" IS NULL AND phase = 'REMOTE_CHECKPOINT_VERIFIED'
+               AND "releaseId" = '{lease._release}' AND "targetCommit" = '{lease._commit}'
+               AND sha256(convert_to("leaseToken", 'UTF8')) = decode('{lease._digest}', 'hex')
+               AND sha256(convert_to("checkpointJson"::text, 'UTF8')) = decode('{checkpoint}', 'hex')
+               AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '20 seconds')
+    """
+
+
+def _base(source, checkpoint, closed):
     oid = source._pin['databaseOid']
     default = 'on' if closed else 'off'
     setting = f"""SELECT FROM pg_db_role_setting
@@ -29,8 +42,7 @@ def _condition(source, checkpoint, closed):
     if closed:
         setting += " AND setconfig = ARRAY['default_transaction_read_only=on']"
     return f"""
-        ({source._holder})
-        AND EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND rolsuper AND rolcanlogin)
+        EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND rolsuper AND rolcanlogin)
         AND current_setting('default_transaction_read_only') = '{default}'
         AND EXISTS (SELECT FROM pg_settings WHERE name = 'default_transaction_read_only'
                      AND source = '{"database" if closed else "default"}' AND boot_val = 'off')
@@ -40,19 +52,26 @@ def _condition(source, checkpoint, closed):
              WHERE setdatabase IN (0, {oid}) AND (setrole <> 0 OR setdatabase = 0)
                AND split_part(config, '=', 1) = 'default_transaction_read_only')
         AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
-        AND NOT EXISTS (SELECT FROM pg_stat_activity
+        AND ({_checkpoint_condition(source, checkpoint)})
+    """
+
+
+def _peers(source):
+    return f"""SELECT * FROM pg_stat_activity
                          WHERE pid NOT IN (pg_backend_pid(), {source._owner[1][0]})
                            AND backend_type IN ('client backend','logical replication worker',
-                                                'parallel worker','walsender'))
-        AND EXISTS (
-            SELECT FROM public.deployment_operations
-             WHERE id = '{lease._operation}' AND "activeKey" = 'production'
-               AND "completedAt" IS NULL AND phase = 'REMOTE_CHECKPOINT_VERIFIED'
-               AND "releaseId" = '{lease._release}' AND "targetCommit" = '{lease._commit}'
-               AND sha256(convert_to("leaseToken", 'UTF8')) = decode('{lease._digest}', 'hex')
-               AND sha256(convert_to("checkpointJson"::text, 'UTF8')) = decode('{checkpoint}', 'hex')
-               AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '20 seconds')
-    """
+                                                'parallel worker','walsender')"""
+
+
+def _condition(source, checkpoint, closed):
+    return f"({_base(source, checkpoint, closed)}) AND NOT EXISTS ({_peers(source)})"
+
+
+def _sample(source, checkpoint, closed):
+    mode = 'on' if closed else 'off'
+    setting = f"current_setting('transaction_read_only') = '{mode}'"
+    base = f"{setting} AND ({_base(source, checkpoint, closed)})"
+    source._quiet_probe(base, _peers(source), f"SELECT {setting} AND {_condition(source, checkpoint, closed)};")
 
 
 def _change(source, checkpoint, reset):
@@ -74,6 +93,7 @@ def _change(source, checkpoint, reset):
         SELECT true;
     """
     source._inspect()
+    _sample(source, checkpoint, reset)
     require(source._query(sql) == b't\n')
     source._inspect()
 
@@ -130,9 +150,7 @@ class _Closure:
 
         def sample(closed):
             guard()
-            mode = 'on' if closed else 'off'
-            sql = f"SELECT current_setting('transaction_read_only') = '{mode}' AND "
-            require(source._query(sql + _condition(source, checkpoint, closed) + ';') == b't\n')
+            _sample(source, checkpoint, closed)
             return source._inventory()
 
         def aborted():
@@ -166,7 +184,13 @@ class _Closure:
         except BaseException:
             journal.record('CONTROLLED_RECOVERY', unresolved=True)
             raise
-        self._guard = guard
+        def ongoing():
+            with supervisor.lock:
+                guard()
+                # A base backup can have a walsender. Only recheck the pinned row and holder.
+                require(source._query(f"SELECT {_checkpoint_condition(source, checkpoint)};") == b't\n')
+
+        self._guard = ongoing
         self._binding = (host, supervisor, site, pin, operation, lease._digest, release, commit, boundary)
         self._receipts = (after, checkpoint)
         self._abort = abort
@@ -196,6 +220,7 @@ class _Closure:
             self._guard()
         except BaseException:
             self._active = False
+            self._journal.record("CONTROLLED_RECOVERY", unresolved=True)
             raise
 
     def abort(self):

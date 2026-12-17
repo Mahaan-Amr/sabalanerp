@@ -10,6 +10,9 @@ const accountingLoadingFeatures = new Set([
   'accounting_dispatch_confirmation_manage',
 ]);
 
+export const isAccountingDispatchFeature = (workspace: string, feature: string) =>
+  workspace === 'accounting' && accountingLoadingFeatures.has(feature);
+
 export const isManagerialLoadingFeature = (workspace: string, feature: string) =>
-  (workspace === 'accounting' && accountingLoadingFeatures.has(feature)) ||
+  isAccountingDispatchFeature(workspace, feature) ||
   (workspace === 'logistics' && (feature.startsWith('logistics_loadings_') || feature === 'logistics_corrections_create'));

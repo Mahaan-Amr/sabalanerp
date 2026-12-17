@@ -76,7 +76,7 @@ export default function LogisticsLoadingsPage() {
   const needsAllocation = (row: any) => loadingFinalizationPrerequisite(row) === "CANONICAL_ALLOCATION_REQUIRED";
   const canDelete = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
   const canCancel = (row: any) =>
-    may("CANCEL_LOADING") && (row.sourceKind === "PARTNER_CASE" ? row.status === "DRAFT" : row.status !== "CANCELLED");
+    may("CANCEL_LOADING") && row.status !== "CANCELLED";
   const canEdit = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
 
   const load = async () => {

@@ -557,57 +557,107 @@ for (const width of [1280, 390]) {
   });
 }
 
-test("Accounting verifies a customer pickup before issuing its waybill and sales invoice", async ({ page }) => {
-  await loginAsAdmin(page);
-  await setViewportAndZoom(page, { width: 390, height: 900 });
-  const loadingId = "qa-pickup-loading";
-  const candidateId = "qa-pickup-candidate";
-  let sent = false;
-  let verified = false;
-  let issued = false;
-  await page.route(candidateList, route => reply(route, [{
-    id: candidateId, loadingId, status: issued ? "ACCEPTED" : "PENDING", canManage: true,
-    summary: { loadingNumber: "14", driverName: "راننده متفرقه", driverSource: "CUSTOMER_PICKUP", plate: "۱۲ ب ۳۴۵ ایران ۶۷" },
-    pickupVerification: verified ? { verifiedAt: new Date().toISOString() } : null,
-    waybills: issued ? [{ id: "pickup-waybill", number: "21", status: "ISSUED", legacyReconstruction: { id: "pickup-pdf" } }] : [],
-  }]));
-  await page.route("**/api/dispatch-confirmation/capabilities", route => reply(route, {
-    canManageAccountingCandidates: true, canManageAccountingConfirmation: true,
-  }));
-  await page.route(`**/api/accounting/dispatch-candidates/${candidateId}/pickup-verification/send`, route => {
-    expect(route.request().postDataJSON()).toEqual({});
-    sent = true;
-    return reply(route, { verified: false });
+for (const width of [390, 1280]) {
+  test(`Accounting issues customer pickup documents before SMS verification and requires the code for exit at ${width}px`, async ({ page }) => {
+    await installAccountingSessionFixture(page);
+    await setViewportAndZoom(page, { width, height: 900 });
+    const loadingId = "qa-pickup-loading";
+    const candidateId = "qa-pickup-candidate";
+    const waybillId = "pickup-waybill";
+    const actions: string[] = [];
+    let verified = false;
+    let issued = false;
+    await page.route(candidateList, route => route.fulfill({ json: {
+      success: true,
+      capabilities: { canManageAccountingCandidates: true, canManageAccountingConfirmation: true },
+      data: [{
+        id: candidateId, loadingId, status: issued ? "ACCEPTED" : "PENDING", canManage: true,
+        summary: { loadingNumber: "14", driverName: "راننده متفرقه", driverSource: "CUSTOMER_PICKUP", plate: "۱۲ ب ۳۴۵ ایران ۶۷" },
+        pickupVerification: verified ? { verifiedAt: new Date().toISOString() } : null,
+        waybills: issued ? [{ id: waybillId, number: "21", status: "ISSUED", hasWaybillArtifact: true }] : [],
+      }],
+    } }));
+    await page.route("**/api/dispatch-confirmation/capabilities", route => reply(route, {
+      canManageAccountingCandidates: true, canManageAccountingConfirmation: true,
+    }));
+    await page.route(`**/api/accounting/dispatch-candidates/${candidateId}/pickup-verification/send`, route => {
+      expect(issued).toBe(true);
+      expect(route.request().postDataJSON()).toEqual({});
+      actions.push("send-code");
+      return reply(route, { verified: false });
+    });
+    await page.route(`**/api/accounting/dispatch-candidates/${candidateId}/pickup-verification/verify`, route => {
+      expect(actions).toContain("send-code");
+      const { code } = route.request().postDataJSON();
+      if (code === "111111") {
+        actions.push("reject-wrong-code");
+        return route.fulfill({ status: 409, json: { success: false, error: "کد پیامکی درست نیست." } });
+      }
+      expect(code).toBe("123456");
+      verified = true;
+      actions.push("verify-code");
+      return reply(route, { verified: true });
+    });
+    await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices`, route => reply(route, {
+      ready: issued, documentsComplete: issued, invoices: issued ? [{ id: "pickup-invoice", number: "22", status: "ISSUED" }] : [],
+    }));
+    await page.route(`**/api/accounting/loadings/${loadingId}/issue-dispatch-documents`, route => {
+      expect(actions).toEqual([]);
+      expect(verified).toBe(false);
+      actions.push("issue-documents");
+      issued = true;
+      return replyWithIssueReceipt(route, { id: "pickup-invoice", number: "22" });
+    });
+    await page.route(`**/api/dispatch-confirmation/waybills/${waybillId}/sessions`, route => {
+      expect(verified).toBe(true);
+      actions.push("issue-exit-permit");
+      return reply(route, {
+        id: "pickup-session", waybillId, method: "CUSTOMER_PICKUP_OTP",
+        driverSource: "CUSTOMER_PICKUP", status: "CONFIRMED", authorization: { id: "pickup-permit" },
+      });
+    });
+    await page.goto("/dashboard/accounting/dispatch");
+    await page.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
+    const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
+    const code = details.getByRole("textbox", { name: "کد پیامکی راننده متفرقه" });
+    const verify = details.getByRole("button", { name: "تأیید کد", exact: true });
+    const issue = details.getByRole("button", { name: "صدور بارنامه‌ها و فاکتور فروش" });
+    await expect(code).toHaveValue("");
+    await expect(issue).toBeEnabled();
+    await issue.click();
+    await expect(details.getByText("فاکتور ۲۲ · صادرشده", { exact: true })).toBeVisible();
+    expect(actions).toEqual(["issue-documents"]);
+
+    const closeDetails = async () => {
+      await page.keyboard.press("Escape");
+      await expect(details).toBeHidden();
+    };
+    const openActions = async () => {
+      await page.getByRole("button", { name: "سایر عملیات", exact: true }).click();
+      return page.getByRole("dialog", { name: "سایر عملیات" });
+    };
+    await closeDetails();
+    const exitActions = await openActions();
+    await expect(exitActions.getByRole("button", { name: "صدور مجوز خروج", exact: true })).toHaveCount(0);
+    await exitActions.getByRole("button", { name: "تأیید شماره همراه برای خروج", exact: true }).click();
+    await expect(verify).toBeDisabled();
+    await details.getByRole("button", { name: "ارسال کد پیامکی" }).click();
+    await expect(details.getByText("کد به شماره همراه ثبت‌شده در پذیرش ارسال شد.")).toBeVisible();
+    await code.fill("۱۱۱۱۱۱");
+    await verify.click();
+    await expect(details.getByText("کد پیامکی درست نیست.", { exact: true })).toBeVisible();
+    expect(actions).toEqual(["issue-documents", "send-code", "reject-wrong-code"]);
+    await code.fill("۱۲۳۴۵۶");
+    await verify.click();
+    await expect(details.getByText("شماره همراه تأیید شده است")).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    await closeDetails();
+    await (await openActions()).getByRole("button", { name: "صدور مجوز خروج", exact: true }).click();
+    await expect(page.getByText("مجوز خروج برای گارد صادر شده است.", { exact: true })).toBeVisible();
+    expect(actions).toEqual(["issue-documents", "send-code", "reject-wrong-code", "verify-code", "issue-exit-permit"]);
   });
-  await page.route(`**/api/accounting/dispatch-candidates/${candidateId}/pickup-verification/verify`, route => {
-    expect(sent).toBe(true);
-    expect(route.request().postDataJSON()).toEqual({ code: "123456" });
-    verified = true;
-    return reply(route, { verified: true });
-  });
-  await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices`, route => reply(route, {
-    ready: issued, documentsComplete: issued, invoices: issued ? [{ id: "pickup-invoice", number: "22", status: "ISSUED" }] : [],
-  }));
-  await page.route(`**/api/accounting/loadings/${loadingId}/issue-dispatch-documents`, route => {
-    expect(verified).toBe(true);
-    issued = true;
-    return replyWithIssueReceipt(route, { id: "pickup-invoice", number: "22" });
-  });
-  await page.goto("/dashboard/accounting/dispatch");
-  await page.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
-  const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
-  const issue = details.getByRole("button", { name: "صدور بارنامه‌ها و فاکتور فروش" });
-  await expect(issue).toBeDisabled();
-  await details.getByRole("button", { name: "ارسال کد پیامکی" }).click();
-  await expect(details.getByText("کد به شماره همراه ثبت‌شده در پذیرش ارسال شد.")).toBeVisible();
-  await details.getByRole("textbox", { name: "کد پیامکی راننده متفرقه" }).fill("۱۲۳۴۵۶");
-  await details.getByRole("button", { name: "تأیید کد", exact: true }).click();
-  await expect(details.getByText("شماره همراه تأیید شده است")).toBeVisible();
-  await assertNoHorizontalOverflow(page);
-  await expect(issue).toBeEnabled();
-  await issue.click();
-  await expect(details.getByText("فاکتور ۲۲ · صادرشده", { exact: true })).toBeVisible();
-});
+}
 
 test("Accounting shows confirmation and exit permit issuance after verifying the fallback OTP", async ({ page }) => {
   await loginAsAdmin(page);

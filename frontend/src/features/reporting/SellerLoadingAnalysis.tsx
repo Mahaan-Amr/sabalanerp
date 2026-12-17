@@ -1,10 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { FaFilePdf } from 'react-icons/fa';
 import { ErpButton, ErpEmptyState, ErpField, ErpGlassDropdowns, ErpInlineState, ErpInput,
-  ErpListContent, ErpLoading, ErpPage, ErpSection, ErpSearchableSelect, ErpSegmentedControl } from '@/components/erp';
+  ErpListContent, ErpLoading, ErpPage, ErpSection, ErpSearchableSelect, ErpSegmentedControl, ErpSheet } from '@/components/erp';
 import PersianCalendar from '@/components/PersianCalendar';
 import api from '@/lib/api';
 import { downloadBlobResponse } from '@/lib/downloadFile';
@@ -48,6 +47,16 @@ function metricsColumns<T extends Metrics>(exit: boolean) {
 
 const buyerOutcome: Record<string, string> = { confirmed: 'تأیید خریدار', historical: 'تأیید تاریخی به اعلام مدیریت', returned: 'برگشت خورده' };
 
+const detailViews = [
+  { value: 'stone', label: 'نوع سنگ' },
+  { value: 'product', label: 'محصولات' },
+  { value: 'events', label: 'سوابق خروج' },
+] as const;
+type DetailView = typeof detailViews[number]['value'];
+
+const productLabel = (product: Product) =>
+  [product.code, product.name].filter(Boolean).join(' · ') || 'محصول ثبت‌نشده';
+
 const defaultFilters: Filters = { mode: 'exit' };
 
 export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logistics' | 'sales' }) {
@@ -62,6 +71,8 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
   const [downloadError, setDownloadError] = useState('');
   const [retry, setRetry] = useState(0);
   const [sellerId, setSellerId] = useState<string>();
+  const detailNavigation = useRef<HTMLDivElement>(null);
+  const [detailView, setDetailView] = useState<DetailView>('stone');
   const [stoneName, setStoneName] = useState<string>();
   const [productKey, setProductKey] = useState<string>();
 
@@ -109,6 +120,22 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
   const stone = seller?.stones.find(item => item.name === stoneName);
   const product = stone?.products.find(item => item.key === productKey);
   const exit = report?.filters.mode !== 'finalized';
+  const products = (stone ? [stone] : seller?.stones ?? []).flatMap(group =>
+    group.products.map(item => ({ ...item, stone: group.name, rowKey: JSON.stringify([group.name, item.key]) })));
+  const events = (product ? products.filter(item => item.key === product.key) : products)
+    .flatMap(item => item.events.map(event => ({ ...event, productName: productLabel(item),
+      rowKey: JSON.stringify([item.rowKey, event.id]) })))
+    .sort((left, right) => right.date.localeCompare(left.date));
+  const selectDetailView = (view: DetailView) => {
+    setStoneName(undefined);
+    setProductKey(undefined);
+    setDetailView(view);
+  };
+  const drillTo = (view: 'product' | 'events') => {
+    const index = detailViews.findIndex(option => option.value === view);
+    detailNavigation.current?.querySelectorAll('button')[index]?.focus({ preventScroll: true });
+    setDetailView(view);
+  };
   const empty = <ErpEmptyState title="بارگیری منطبق با فیلترها پیدا نشد." />;
 
   if (denied) return <ErpPage appearance="glass" title="تحلیل بارگیری فروشندگان" backHref={`/dashboard/${workspace}/reports`}>
@@ -175,33 +202,49 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
       <ErpSection title="فروشنده‌ها" description={`${date(report.filters.from!)} تا ${date(report.filters.to!)}`}>
         <ErpListContent rows={[...report.sellers, { ...report.totals, id: 'total', name: 'جمع یکتای کل', partner: false, stones: [] }]} rowKey={row => row.id}
           columns={[{ id: 'seller', header: 'فروشنده', cell: (row: Seller) => row.id === 'total' ? row.name :
-            <ErpButton label={row.partner ? row.name + ' · همکار' : row.name} variant={sellerId === row.id ? 'soft' : 'ghost'} onClick={() => {
-              setSellerId(row.id); setStoneName(undefined); setProductKey(undefined);
+            <ErpButton label={row.partner ? row.name + ' · همکار' : row.name} variant={sellerId === row.id ? 'soft' : 'ghost'} opensDialog onClick={() => {
+              setSellerId(row.id);
+              selectDetailView('stone');
             }} /> }, ...metricsColumns<Seller>(exit)]} density="compact" />
       </ErpSection>
-      {seller && <ErpSection title={`نوع سنگ · ${seller.name}`}>
-        <ErpListContent rows={seller.stones} rowKey={row => row.name} density="compact" emptyState={empty}
-          columns={[{ id: 'stone', header: 'نوع سنگ', cell: (row: Stone) =>
-            <ErpButton label={row.name} variant={stoneName === row.name ? 'soft' : 'ghost'} onClick={() => {
-              setStoneName(row.name); setProductKey(undefined);
-            }} /> }, ...metricsColumns<Stone>(exit)]} />
-      </ErpSection>}
-      {stone && <ErpSection title={`محصولات · ${stone.name}`}>
-        <ErpListContent rows={stone.products} rowKey={row => row.key} density="compact" emptyState={empty}
-          columns={[{ id: 'product', header: 'شماره محصول', cell: (row: Product) =>
-            <ErpButton label={[row.code, row.name].filter(Boolean).join(' · ') || 'محصول ثبت‌نشده'}
-              variant={productKey === row.key ? 'soft' : 'ghost'} onClick={() => setProductKey(row.key)} /> }, ...metricsColumns<Product>(exit)]} />
-      </ErpSection>}
-      {product && <ErpSection title={`سوابق · ${product.code || product.name}`}>
-        <ErpListContent rows={product.events} rowKey={row => row.id} density="compact" emptyState={empty} columns={[
-          { id: 'loading', header: 'شماره بارگیری', cell: (row: Event) => row.loading || '—' },
-          { id: 'date', header: 'تاریخ رویداد', cell: (row: Event) => date(row.date, true) },
-          { id: 'event', header: 'رویداد', cell: (row: Event) => eventName[row.kind] },
-          ...(exit ? [{ id: 'buyer', header: 'وضعیت تحویل', cell: (row: Event) => buyerOutcome[row.buyerOutcome ?? ''] || '—' }] : []),
-          { id: 'volume', header: 'مقدار', cell: (row: Event) => row.kind === 'review' ? '—' :
-            amount(row, row.kind === 'return' ? 'returned' : row.kind === 'correction' ? 'corrections' : 'loaded') },
-        ]} />
-      </ErpSection>}
+      <ErpSheet open={Boolean(seller)} onClose={() => setSellerId(undefined)} title={seller?.name}
+        presentation="bottom" size="wide">
+        {seller && <div className="space-y-3">
+          <p className="text-sm sds-text-secondary">{date(report.filters.from!)} تا {date(report.filters.to!)} · {exit ? 'خروج ثبت‌شده' : 'بارگیری نهایی‌شده'}</p>
+          <div ref={detailNavigation}>
+            <ErpSegmentedControl value={detailView} onChange={selectDetailView}
+              options={detailViews.map(view => ({ ...view, label: view.value === 'events' && !exit ? 'سوابق بارگیری' : view.label }))} />
+          </div>
+          {(stone || product) && <p className="text-sm sds-text-secondary">
+            {[stone?.name, product && productLabel(product)].filter(Boolean).join(' · ')}
+          </p>}
+          {detailView === 'stone' && <ErpListContent rows={seller.stones} rowKey={row => row.name} density="compact" emptyState={empty}
+            columns={[{ id: 'stone', header: 'نوع سنگ', cell: (row: Stone) =>
+              <ErpButton label={row.name} variant="ghost" onClick={() => {
+                setStoneName(row.name);
+                setProductKey(undefined);
+                drillTo('product');
+              }} /> }, ...metricsColumns<Stone>(exit)]} />}
+          {detailView === 'product' && <ErpListContent rows={products} rowKey={row => row.rowKey} density="compact" emptyState={empty}
+            columns={[{ id: 'product', header: 'شماره محصول', cell: row => <>
+              <ErpButton label={productLabel(row)} variant="ghost" onClick={() => {
+                setStoneName(row.stone);
+                setProductKey(row.key);
+                drillTo('events');
+              }} />
+              {!stone && <p className="text-xs sds-text-secondary">{row.stone}</p>}
+            </> }, ...metricsColumns<typeof products[number]>(exit)]} />}
+          {detailView === 'events' && <ErpListContent rows={events} rowKey={row => row.rowKey} density="compact" emptyState={empty} columns={[
+            { id: 'loading', header: 'شماره بارگیری', cell: row => row.loading || '—' },
+            ...(!product ? [{ id: 'product', header: 'محصول', cell: (row: typeof events[number]) => row.productName }] : []),
+            { id: 'date', header: 'تاریخ رویداد', cell: row => date(row.date, true) },
+            { id: 'event', header: 'رویداد', cell: row => eventName[row.kind] },
+            ...(exit ? [{ id: 'buyer', header: 'وضعیت تحویل', cell: (row: Event) => buyerOutcome[row.buyerOutcome ?? ''] || '—' }] : []),
+            { id: 'volume', header: 'مقدار', cell: row => row.kind === 'review' ? '—' :
+              amount(row, row.kind === 'return' ? 'returned' : row.kind === 'correction' ? 'corrections' : 'loaded') },
+          ]} />}
+        </div>}
+      </ErpSheet>
     </>}
   </ErpPage></ErpGlassDropdowns>;
 }

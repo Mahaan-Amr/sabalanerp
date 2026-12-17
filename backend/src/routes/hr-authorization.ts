@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { authorize, type AuthRequest } from '../middleware/auth';
 import { FEATURES, FEATURE_WORKSPACE_MAP } from '../middleware/feature';
+import { getAccountingFeaturePermission } from '../middleware/featureCatalog';
 import { requireHrFeature } from '../middleware/hrAuthorization';
 import { activeCompanyManagerUserIds, activeHrActionPermissionsForUser, activeHrAuthoritiesForUser, authorizeHrUser } from '../services/hrAuthorizationService';
 import { expandFeaturePrerequisites } from '../services/featurePermissionPrerequisites';
@@ -166,6 +167,7 @@ router.get('/effective-access/:userId', viewAuthorizationContext, asyncHandler(a
   const effective = await getEffectiveUserAccess(prisma, {
     userId: target.id,
     userRole: target.role,
+    forPermissionEditor: true,
   });
   res.json({ success: true, data: {
     ...effective,
@@ -206,7 +208,9 @@ router.post('/user-access/:userId', administer, asyncHandler(async (req, res) =>
   const updated = await prisma.$transaction(async (tx) => {
     const target = await tx.user.findUniqueOrThrow({ where: { id: targetUserId }, select: { id: true, role: true, isActive: true } });
     if (!target.isActive) throw conflict('حساب کاربر غیرفعال است.');
-    const previousAccess = await getEffectiveUserAccess(tx, { userId: targetUserId, userRole: target.role });
+    const previousAccess = await getEffectiveUserAccess(tx, {
+      userId: targetUserId, userRole: target.role, forPermissionEditor: true,
+    });
     if (!canAssignSystemRole({ actorRole: req.user!.role, targetRole: target.role, requestedRole })) {
       throw forbidden('مدیر نمی‌تواند حساب مدیر سامانه را تغییر دهد یا نقش مدیر سامانه بسازد.');
     }
@@ -245,6 +249,18 @@ router.post('/user-access/:userId', administer, asyncHandler(async (req, res) =>
     if (requestedRole !== target.role) await tx.user.update({ where: { id: targetUserId }, data: { role: requestedRole as never } });
 
     const existingWorkspacePermissions = await tx.workspacePermission.findMany({ where: { userId: targetUserId } });
+    const currentAccountingLevel = existingWorkspacePermissions.find(
+      grant => grant.workspace === 'accounting' && grant.isActive && (!grant.expiresAt || grant.expiresAt > now),
+    )?.permissionLevel;
+    if (preserveFeatureInheritance && (requestedRole !== target.role
+      || (requestedWorkspaces.accounting || null) !== (currentAccountingLevel ?? null))) {
+      // Changing the role or workspace can remove an inherited operation that the editor kept selected.
+      for (const { feature } of previousAccess.features) {
+        if (getAccountingFeaturePermission(feature) && desiredLegacy.includes(feature) && !managedFeatures.includes(feature)) {
+          managedFeatures.push(feature);
+        }
+      }
+    }
     for (const workspace of ['crm', 'sales', 'inventory', 'security', 'accounting', 'bi', 'logistics', 'purchasing']) {
       const level = requestedWorkspaces[workspace];
       const existing = existingWorkspacePermissions.find((permission) => permission.workspace === workspace);
@@ -331,9 +347,10 @@ router.post('/user-access/:userId', administer, asyncHandler(async (req, res) =>
       if (enabled.has(feature)) {
         await tx.featurePermission.deleteMany({ where: { userId: targetUserId, workspace, feature, permissionLevel: 'none' } });
         if (preserveFeatureInheritance) {
-          // Restore inheritance before considering a new direct grant. Untouched
-          // permissions never enter this branch and retain their original source.
-          const restored = await getEffectiveUserAccess(tx, { userId: targetUserId, userRole: requestedRole as never });
+          // Use the editor's operation-level projection to decide whether inheritance is sufficient.
+          const restored = await getEffectiveUserAccess(tx, {
+            userId: targetUserId, userRole: requestedRole, forPermissionEditor: true,
+          });
           const level = requestedLevelByFeature.get(feature) || 'view';
           const rank: Record<string, number> = { view: 1, edit: 2, admin: 3 };
           const inherited = restored.features.find(row => row.feature === feature);

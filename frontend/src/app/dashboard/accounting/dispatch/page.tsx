@@ -227,6 +227,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       }
       if (dispatchAccessDenied(error)) {
         discardCandidates();
+        setDispatchNotice(dispatchDeniedNotice);
         const capabilityRead = registry.beginList();
         const capabilities = await dispatchConfirmationAPI.getCapabilities().catch(() => null);
         if (!registry.isCurrentList(capabilityRead)) return;
@@ -450,10 +451,11 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     { id: "dispatch-sepidar", label: "فاکتور سپیدار", value: invoiceFilter, onChange: value => { setInvoiceFilter(value); setPage(1); } },
   );
   const hasFilters = Boolean(search.trim() || statusFilter || invoiceFilter);
-  const noRows = (title: string) => <ErpEmptyState title={hasFilters ? "بارگیری مطابق جست‌وجو و فیلترها پیدا نشد" : title}
-    action={hasFilters ? { label: "پاک‌کردن جست‌وجو و فیلترها", variant: "outline", onClick: () => {
-      setSearch(""); setStatusFilter(""); setInvoiceFilter(""); setPage(1);
-    } } : undefined} />;
+  const noRows = (title: string) => dispatchNotice === dispatchDeniedNotice ? null
+    : <ErpEmptyState title={hasFilters ? "بارگیری مطابق جست‌وجو و فیلترها پیدا نشد" : title}
+        action={hasFilters ? { label: "پاک‌کردن جست‌وجو و فیلترها", variant: "outline", onClick: () => {
+          setSearch(""); setStatusFilter(""); setInvoiceFilter(""); setPage(1);
+        } } : undefined} />;
   const selectedCandidate = dispatchCandidates.find(candidate => candidate.id === detailCandidateId);
   const selectedId = selectedCandidate?.id;
   const selectedWaybillId = selectedCandidate?.waybills.at(-1)?.id;
@@ -632,8 +634,6 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       setDispatchPending(false);
     }
   };
-  const pendingPickupVerification = (candidate: any) =>
-    candidate.summary?.driverSource === "CUSTOMER_PICKUP" && candidate.status === "PENDING" && !candidate.pickupVerification?.verifiedAt;
   const showCandidate = (id: string) => {
     setPickupCode("");
     setDispatchNotice(null);
@@ -695,6 +695,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   const activeWaybillFor = (candidate: any) => candidate.waybills?.find(
     (waybill: any) => waybill.status === "ISSUED" || waybill.status === "EXIT_RECORDED",
   );
+  const pendingPickupVerification = (candidate: any) =>
+    candidate.summary?.driverSource === "CUSTOMER_PICKUP" && !candidate.pickupVerification?.verifiedAt &&
+    (candidate.status === "PENDING" || (candidate.status === "ACCEPTED" && activeWaybillFor(candidate)?.status === "ISSUED"));
   const invoiceOnlyRows = new Map<string, any>();
   for (const { owner } of filteredCandidateRows) {
     const candidate: any = owner;
@@ -752,8 +755,13 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     if (waybill?.status === "ISSUED") {
       if (dispatchCapabilities.canManageAccountingConfirmation) {
         const pickup = ["CUSTOMER_PICKUP", "PERSONAL_PICKUP"].includes(candidate.summary?.driverSource);
-        actions.push({ label: pickup ? "صدور مجوز خروج" : "تأیید هویت راننده", icon: pickup ? FaTruck : FaFingerprint,
-          disabled: actionsBlocked, onClick: () => void beginConfirmation(waybill.id, pickup, candidate.loadingId) });
+        if (canManage && pendingPickupVerification(candidate)) {
+          actions.push({ label: "تأیید شماره همراه برای خروج", icon: FaTruck,
+            disabled: actionsBlocked, onClick: () => showCandidate(candidate.id) });
+        } else {
+          actions.push({ label: pickup ? "صدور مجوز خروج" : "تأیید هویت راننده", icon: pickup ? FaTruck : FaFingerprint,
+            disabled: actionsBlocked, onClick: () => void beginConfirmation(waybill.id, pickup, candidate.loadingId) });
+        }
       }
       if (canManage) {
         if (!waybill.legacyReconstruction && !waybill.hasWaybillArtifact) {
@@ -1053,7 +1061,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
               {pendingPickupVerification(selectedCandidate) && selectedCandidate.canManage && (
                 <ErpCard className="space-y-3 p-3 sm:p-4">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    <h3 className="font-semibold">تأیید شماره همراه</h3>
+                    <h3 className="font-semibold">تأیید شماره همراه برای خروج</h3>
                     <ErpButton label="ارسال کد پیامکی" variant="outline" disabled={actionsBlocked}
                       onClick={() => void pickupVerification(selectedCandidate.id, "send")} />
                   </div>
@@ -1118,7 +1126,6 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           {loadingId && <SalesDispatchInvoices key={loadingId} workspace="accounting" loadingId={loadingId}
             canManage={canManageLoadingInvoices(loadingId)}
             onVoided={loadDispatch}
-            issuanceBlockReason={group.some(pendingPickupVerification) ? "کد پیامکی همه راننده‌های متفرقه این بارگیری را تأیید کنید." : undefined}
             documentBlockReason={group.some(candidate => candidate.status === 'ACCEPTED' &&
               !candidate.waybills?.some((waybill: any) =>
                 ['ISSUED', 'EXIT_RECORDED'].includes(waybill.status) && (waybill.legacyReconstruction || waybill.hasWaybillArtifact)))

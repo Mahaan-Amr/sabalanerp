@@ -1,7 +1,9 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { FEATURES, FEATURE_WORKSPACE_MAP, type Feature } from '../middleware/featureCatalog';
+import { getAccountingFeaturePermission, FEATURES, FEATURE_WORKSPACE_MAP, type Feature } from '../middleware/featureCatalog';
 import { HR_REDESIGN_CATALOG } from './hrRedesignDataContracts';
 import { AUTHORIZABLE_HR_ACTION_PERMISSIONS } from './hrActionPermissionCatalog';
+import { hasManagerialLoadingAuthority, isAccountingDispatchFeature } from './managerialLoadingAuthority';
+import { evaluateNarrowFeatureAccess } from './narrowFeatureAccess';
 // Explicit resource-scoped actions use the same central access entry point.
 // Domain adapters may translate reviewed effective workspace features into a
 // fixed resource scope; callers can never supply that scope themselves.
@@ -84,7 +86,7 @@ const capAtWorkspaceLevel = (featureLevel: string, workspaceLevel: string): Effe
 
 export const getEffectiveUserAccess = async (
   client: EffectiveAccessClient,
-  input: { userId: string; userRole: string; at?: Date },
+  input: { userId: string; userRole: string; at?: Date; forPermissionEditor?: boolean },
 ): Promise<EffectiveUserAccess> => {
   const at = input.at ?? new Date();
   if (input.userRole === 'ADMIN') {
@@ -177,14 +179,29 @@ export const getEffectiveUserAccess = async (
     const directWorkspace = activeDirect.find((grant) => grant.workspace === workspace);
     const roleFeature = activeRoleFeatures.find((grant) => grant.feature === feature);
     const roleWorkspace = roleWorkspaces.find((grant) => grant.workspace === workspace && activeLegacyGrant(grant, at));
+    const accountingPermission = input.forPermissionEditor ? getAccountingFeaturePermission(feature) : undefined;
+    const dispatchFeature = isAccountingDispatchFeature(workspace, feature);
+    if ((accountingPermission?.requiresNarrowGrant || dispatchFeature) && !(dispatchFeature && hasManagerialLoadingAuthority(input.userRole))) {
+      const { permissionLevel } = evaluateNarrowFeatureAccess({
+        role: input.userRole, requiredPermission: accountingPermission?.level ?? 'view',
+        userFeature: directFeature ?? null, roleFeature: roleFeature ?? null,
+        userWorkspace: directWorkspace ?? null, roleWorkspace: roleWorkspace ?? null,
+      }, at);
+      return permissionLevel ? [{ feature, permission: permissionLevel, workspace }] : [];
+    }
     if (EXPLICIT_FEATURES.has(feature)) {
       const explicit = directFeature ?? roleFeature;
       return explicit ? [{ feature, permission: permission(explicit.permissionLevel), workspace }] : [];
     }
-    const effective = directWorkspace?.permissionLevel.toLowerCase() === 'admin'
+    // The returns middleware honors a direct feature restriction before workspace administration.
+    const returnsRestriction = input.forPermissionEditor && feature === FEATURES.ACCOUNTING_STONE_RETURNS && directFeature;
+    const effective = directWorkspace?.permissionLevel.toLowerCase() === 'admin' && !returnsRestriction
       ? directWorkspace
       : directFeature ?? directWorkspace ?? roleFeature ?? roleWorkspace;
-    return effective ? [{ feature, permission: permission(effective.permissionLevel), workspace }] : [];
+    if (!effective) return [];
+    const level = permission(effective.permissionLevel);
+    if (accountingPermission && PERMISSION_RANK[level] < PERMISSION_RANK[accountingPermission.level]) return [];
+    return [{ feature, permission: level, workspace }];
   });
 
   const effectiveHrWorkspaceLevel = canonicalHr?.level ?? inheritedHr?.permissionLevel;

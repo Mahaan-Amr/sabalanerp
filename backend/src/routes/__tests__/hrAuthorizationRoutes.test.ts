@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { RequestHandler } from 'express';
 import { prisma } from '../../lib/prisma';
+import { getAccountingFeaturePermission, FEATURES, FEATURE_WORKSPACE_MAP } from '../../middleware/featureCatalog';
 import router, { viewAuthorizationContext } from '../hr-authorization';
 
 const registeredRoutes = (router as unknown as {
@@ -111,6 +112,72 @@ try {
 }
 };
 
+const verifyAccountingOperationsAreSavedWithWorkspaceEdit = async () => {
+  const handler = (router as unknown as {
+    stack: Array<{ route?: { path: string; stack: Array<{ handle: RequestHandler }> } }>;
+  }).stack.find(layer => layer.route?.path === '/user-access/:userId')!.route!.stack.at(-1)!.handle;
+  const workspace = { workspace: 'accounting', permissionLevel: 'edit', isActive: true };
+  const features = Object.values(FEATURES).filter(feature => FEATURE_WORKSPACE_MAP[feature] === 'accounting')
+    .map(key => {
+      const definition = getAccountingFeaturePermission(key);
+      assert.ok(definition, `missing access editor definition for ${key}`);
+      return { key, level: definition.level };
+    });
+  assert.equal(features.find(({ key }) => key === FEATURES.ACCOUNTING_STONE_RETURNS)?.level, 'edit');
+  const inherited = new Set<string>([
+    FEATURES.ACCOUNTING_DASHBOARD_VIEW,
+    FEATURES.ACCOUNTING_BIOMETRIC_DIAGNOSTICS_VIEW,
+    FEATURES.ACCOUNTING_PARTNER_TERMS_MANAGE,
+  ]);
+  const saved = new Map<string, string>([
+    [FEATURES.ACCOUNTING_ACTIONS_MANAGE, 'view'],
+    [FEATURES.ACCOUNTING_STONE_RETURNS, 'view'],
+  ]);
+  const empty = { findMany: async () => [] };
+  const originalTransaction = prisma.$transaction;
+  try {
+    (prisma as any).$transaction = async (operation: (tx: any) => Promise<unknown>) => operation({
+      user: { findUniqueOrThrow: async () => ({ id: 'qa-accountant', role: 'USER', isActive: true }) },
+      workspacePermission: {
+        findMany: async () => [workspace],
+        deleteMany: async () => ({ count: 0 }),
+        upsert: async () => assert.fail('Accounting workspace access should never need to change'),
+      },
+      roleWorkspacePermission: empty,
+      roleFeaturePermission: empty,
+      featurePermission: {
+        findMany: async () => Array.from(saved, ([feature, permissionLevel]) => ({
+          feature, workspace: 'accounting', permissionLevel, isActive: true,
+        })),
+        deleteMany: async () => ({ count: 0 }),
+        upsert: async ({ create }: any) => {
+          assert.equal(create.userId, 'qa-accountant');
+          assert.equal(create.workspace, 'accounting');
+          saved.set(create.feature, create.permissionLevel);
+        },
+      },
+      hrFeatureCatalog: empty,
+      hrWorkspaceAccessGrant: empty,
+      hrFeatureAccessGrant: empty,
+      hrAuthorizationAuditEvent: { create: async () => ({}) },
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      handler({
+        params: { userId: 'qa-accountant' },
+        user: { id: 'qa-admin', role: 'ADMIN' },
+        body: {
+          role: 'USER', workspaceLevels: { accounting: 'edit' }, preserveFeatureInheritance: true,
+          managedFeatures: features.map(({ key }) => key), features, reason: 'ثبت مجوزهای حسابداری',
+        },
+      } as any, { json: () => resolve() } as any, reject);
+    });
+    assert.deepEqual(saved, new Map(features.filter(({ key }) => !inherited.has(key)).map(({ key, level }) => [key, level])));
+  } finally {
+    (prisma as any).$transaction = originalTransaction;
+  }
+};
+
 const verifyActiveWorkspaceGrantsCannotFallOutOfTheContextWindow = async () => {
   const contextLayer = (router as unknown as {
     stack: Array<{ route?: { path: string; stack: Array<{ handle: RequestHandler }> } }>;
@@ -153,6 +220,7 @@ const verifyActiveWorkspaceGrantsCannotFallOutOfTheContextWindow = async () => {
 };
 
 void verifyContractPermissionsRemainSavableDuringCatalogDrift()
+  .then(verifyAccountingOperationsAreSavedWithWorkspaceEdit)
   .then(verifyActiveWorkspaceGrantsCannotFallOutOfTheContextWindow)
   .then(() => console.log('HR authorization administration route tests passed.'))
   .catch((error) => {

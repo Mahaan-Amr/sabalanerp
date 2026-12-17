@@ -29,7 +29,7 @@ import { personnelSearchWhere } from '../services/hrPersonnelBoundary';
 import { completeGuardInboundMovement, GuardInboundMovementConflictError, guardInboundMovementInclude,
   GuardInboundMovementNotFoundError, GuardInboundMovementValidationError, presentGuardInboundMovement,
   recordGuardInboundMovement } from '../services/guardInboundMovement';
-import { readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
+import { readGuardLoadingInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import canonicalGuardQueueRoutes from './canonical-guard-queue';
 import { attendanceDeviceManage, attendanceDeviceReview } from '../middleware/attendanceDeviceAccess';
 import { applyAttendanceCorrection } from '../services/attendanceCorrection';
@@ -871,17 +871,17 @@ router.get('/vehicle-movements', protect, securityView, async (req: WorkspaceReq
         (movement.purpose === 'SALES_EXIT' || movement.purpose === 'CUSTOMER_PERSONAL_CAR_EXIT') &&
         (movement.status === 'EXITED' || movement.status === 'EXIT_VOIDED') ? movement.loadingId : null,
     }));
-    const invoices = await readGuardSepidarInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
+    const invoices = await readGuardLoadingInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
       req.workspacePermission === WORKSPACE_PERMISSIONS.VIEW ? [] : history.flatMap(({ loadingId }) => loadingId ?? []));
     res.set('Cache-Control', 'private, no-store');
     res.json({ success: true, data: history.map(({ movement, loadingId }) => {
-      const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
+      const invoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
       const snapshot = movement.driverSnapshot;
       const snapshotPhone = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) &&
         typeof snapshot.phone === 'string' ? snapshot.phone.trim() : '';
       return { ...movement, ...(req.workspacePermission !== WORKSPACE_PERMISSIONS.VIEW && {
         driverPhone: snapshotPhone || movement.vehiclePair?.phone.trim() || null,
-      }), ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }) };
+      }), ...invoiceNumbers };
     }) });
   } catch (error) {
     console.error('Vehicle movements list error:', error);

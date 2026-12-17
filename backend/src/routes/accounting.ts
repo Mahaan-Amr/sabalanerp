@@ -4,7 +4,7 @@ import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispat
 import { readSellerDispatchInvoicePdf } from '../services/salesDispatchInvoice/sellerAccess';
 import { dispatchDeliveryReceiptsAreActive } from '../services/dispatchDeliveryReceipts';
 import { buyerInvoiceResendAvailableAt, resendBuyerInvoiceCodeByInvoice } from '../services/salesDispatchInvoice/buyerConfirmation';
-import { DispatchPickupVerificationError, processPickupVerification, requirePickupVerification } from '../services/dispatchPickupVerification';
+import { DispatchPickupVerificationError, processPickupVerification } from '../services/dispatchPickupVerification';
 import smsService from '../services/smsService';
 import { reportAccountingRequestFailure } from '../middleware/accountingRequestObserver';
 import { databaseWriteFailure, reportWriteRequestFailure } from '../middleware/writeRequestObserver';
@@ -481,7 +481,7 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
     const [loading, cutover, control] = await Promise.all([
       prisma.logisticsLoading.findUnique({ where: { id: loadingId }, select: { status: true,
         canonicalAllocationRevisions: { orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
-          include: { queueTurn: { select: { driverSource: true } }, candidate: { include: { waybills: { include: { documentArtifacts: { select: { kind: true } },
+          include: { candidate: { include: { waybills: { include: { documentArtifacts: { select: { kind: true } },
             legacyReconstruction: { select: { id: true } } } } } } } } } }),
       prisma.shipmentStatementCutover.findUnique({ where: { id: 'customer-shipment-statements' }, select: { enabled: true, cutoverAt: true } }),
       prisma.shipmentStatementOperationsControl.findUnique({ where: { id: 'customer-shipment-statements' }, select: { paused: true } }),
@@ -491,8 +491,6 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
     for (const revision of loading.canonicalAllocationRevisions) if (!latest.has(revision.queueTurnId)) latest.set(revision.queueTurnId, revision);
     const gate = cutover ? { ...cutover, operationalPaused: control?.paused ?? true } : null;
     if (!gate || !control) throw new LoadingDocumentIssuanceError('وضعیت گذار اسناد قابل بررسی نیست.');
-    await Promise.all([...latest.values()].map(revision => revision.candidate && requirePickupVerification(
-      prisma, revision.candidate.id, revision.queueTurn.driverSource, LoadingDocumentIssuanceError)));
     const parts = [...latest.values()].map(revision => {
       const legacy = revision.sourceKind === 'SALES_CONTRACT' && (!gate?.cutoverAt || !isPostCutoverFinalization(revision.finalizedAt, gate.cutoverAt));
       return classifyLoadingDocumentPart(revision, revision.sourceKind === 'PARTNER_CASE' || Boolean(gate && gate.cutoverAt &&

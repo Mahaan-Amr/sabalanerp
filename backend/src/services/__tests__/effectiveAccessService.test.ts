@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { getEffectiveUserAccess } from '../effectiveAccessService';
+import { FEATURES, FEATURE_WORKSPACE_MAP } from '../../middleware/featureCatalog';
 import { evaluateHrAuthorization } from '../hrAuthorizationPolicy';
 import { activeHrActionPermissionsForUser, loadHrAuthorizationSnapshot } from '../hrAuthorizationService';
 import { HR_QA_ACCESS_MATRIX, HR_REDESIGN_CATALOG } from '../hrRedesignDataContracts';
@@ -66,6 +67,57 @@ const run = async () => {
     access.provenance.features.find(({ feature }) => feature === 'accounting_contracts_view'),
     { feature: 'accounting_contracts_view', permission: 'view', workspace: 'accounting', source: 'DIRECT_FEATURE', grantId: 'accounting-feature' },
   );
+  const dispatchViewFeature = 'accounting_dispatch_candidates_view';
+  assert.equal(access.features.some(({ feature }) => feature === dispatchViewFeature), false,
+    'an Accounting workspace editor without the dispatch grant must see it unchecked');
+
+  const operationEditorAccess = await getEffectiveUserAccess({
+    ...client,
+    featurePermission: { findMany: async () => [
+      { workspace: 'accounting', feature: 'accounting_actions_manage', permissionLevel: 'view', isActive: true },
+      { workspace: 'accounting', feature: 'accounting_receivables_manage', permissionLevel: 'edit', isActive: true },
+    ] },
+  } as never, { userId: 'accounting-editor', userRole: 'USER', at, forPermissionEditor: true });
+  assert.equal(operationEditorAccess.features.some(({ feature }) => feature === 'accounting_invoice_candidates_manage'), false,
+    'the workspace level alone must not select invoice issuance');
+  assert.equal(operationEditorAccess.features.some(({ feature }) => feature === 'accounting_actions_manage'), false,
+    'a legacy view grant must not select an edit-only operation');
+  assert.equal(operationEditorAccess.features.find(({ feature }) => feature === 'accounting_receivables_manage')?.permission, 'edit');
+
+  const accountingFeatures = Object.values(FEATURES).filter(feature => FEATURE_WORKSPACE_MAP[feature] === 'accounting');
+  const inheritedAccountingFeatures = [
+    FEATURES.ACCOUNTING_STONE_RETURNS, FEATURES.ACCOUNTING_DASHBOARD_VIEW,
+    FEATURES.ACCOUNTING_BIOMETRIC_DIAGNOSTICS_VIEW, FEATURES.ACCOUNTING_PARTNER_TERMS_MANAGE,
+  ];
+  const workspaceOnly = await getEffectiveUserAccess({
+    ...client, featurePermission: { findMany: async () => [] },
+  } as never, { userId: 'accounting-editor', userRole: 'USER', at, forPermissionEditor: true });
+  assert.deepEqual(
+    new Set(workspaceOnly.features.filter(({ workspace }) => workspace === 'accounting').map(({ feature }) => feature)),
+    new Set(inheritedAccountingFeatures),
+    `only the workspace-inherited permissions should be checked out of all ${accountingFeatures.length} Accounting permissions`,
+  );
+  const returnsViewer = await getEffectiveUserAccess({
+    ...client, featurePermission: { findMany: async () => [{
+      workspace: 'accounting', feature: FEATURES.ACCOUNTING_STONE_RETURNS, permissionLevel: 'view', isActive: true,
+    }] },
+  } as never, { userId: 'accounting-editor', userRole: 'USER', at, forPermissionEditor: true });
+  assert.equal(returnsViewer.features.some(({ feature }) => feature === FEATURES.ACCOUNTING_STONE_RETURNS), false,
+    'view-only stone returns access must not be shown as permission to process returns');
+
+  const dispatchViewGrant = {
+    id: 'dispatch-view-direct', workspace: 'accounting', feature: dispatchViewFeature,
+    permissionLevel: 'view', isActive: true, expiresAt: null,
+  };
+  const dispatchAccess = await getEffectiveUserAccess({
+    ...client,
+    featurePermission: { findMany: async () => [dispatchViewGrant] },
+  } as never, { userId: 'accounting-dispatch-reader', userRole: 'ACCOUNTING', at });
+  assert.deepEqual(dispatchAccess.provenance.features.find(({ feature }) => feature === dispatchViewFeature), {
+    workspace: 'accounting', feature: dispatchViewFeature, permission: 'view',
+    source: 'DIRECT_FEATURE', grantId: dispatchViewGrant.id,
+  });
+
   const workspaceAdmin = await getEffectiveUserAccess({
     ...client,
     workspacePermission: { findMany: async () => [{

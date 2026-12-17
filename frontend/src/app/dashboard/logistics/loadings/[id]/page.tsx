@@ -79,7 +79,8 @@ export default function LoadingDetailPage() {
   const [measurement, setMeasurement] = useState<{
     productRowId: string; expectedQuantity: string; reason: string;
   } | null>(null);
-  const usesUnifiedCancellation = Boolean(loading?.canonicalAllocationRevisions?.length);
+  const usesUnifiedCancellation = Boolean(loading?.canonicalAllocationRevisions?.length) ||
+    (loading?.sourceKind === "PARTNER_CASE" && loading.status === "FINALIZED");
   useEffect(() => {
     setCancellationPreview(null);
     setPreviewError("");
@@ -212,7 +213,7 @@ export default function LoadingDetailPage() {
     const requested = searchParams.get('action');
     if (requested === 'finalize' && canFinalize) setAction('finalize');
     if (requested === 'delete' && loading.status === 'DRAFT' && actionAvailability.EDIT_LOADING?.enabled === true) setAction('delete');
-    if (requested === 'cancel' && loading.sourceKind !== 'PARTNER_CASE' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
+    if (requested === 'cancel' && loading.cancellationRequest?.status !== "PENDING" && loading.status !== 'CANCELLED' && actionAvailability.CANCEL_LOADING?.enabled === true) setAction('cancel');
   }, [isLoading, loading, actionAvailability, canFinalize, searchParams]);
 
   if (isLoading && loading?.id !== params.id) return <ErpLoading />;
@@ -269,7 +270,7 @@ export default function LoadingDetailPage() {
   const partnerLoading = loading.sourceKind === "PARTNER_CASE";
   const needsAccountingReview = cancellationPreview?.canVoidDocuments === false;
   const canCancel =
-    !partnerLoading && cancellationRequest?.status !== "PENDING" &&
+    cancellationRequest?.status !== "PENDING" &&
     actionAvailability.CANCEL_LOADING?.enabled === true &&
     (loading.status !== "CANCELLED" || canCompleteCancellation);
   const canCorrect =

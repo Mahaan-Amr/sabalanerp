@@ -905,6 +905,52 @@ test('freezes scale-three quantity, all-in attached costs, discount, context, an
   });
 });
 
+test('replays a longitudinal centimetre conversion artifact without changing commercial evidence', () => {
+  const source = approvedPricingSourceFixture();
+  const data = source.contract.contractData as { products: Record<string, unknown>[] };
+  const snapshot = data.products[0]!;
+  Object.assign(snapshot, {
+    originalLength: 0.55,
+    length: 0.55 * 100,
+    lengthUnit: 'cm',
+    quantity: 25,
+  });
+  const graph = source.contract.productGraph!;
+  graph.rows = [{ ...graph.rows[0]!, requestedLengthMeters: '0.55', requestedQuantity: '25' }];
+  source.contract.items = [{ ...source.contract.items[0]!, quantity: '25' }];
+  source.contract.currentItems = structuredClone(source.contract.items);
+  source.leaf.invoiceItems = [{ ...source.leaf.invoiceItems[0]!, quantity: '25' }];
+  const frozen = structuredClone(source);
+
+  const version = buildApprovedPricingVersion(source, 1, 'longitudinal-centimetre-replay');
+  assert.equal(version.rows[0]!.contractedQuantity, '13.750');
+  assert.equal(version.netAmount, '1150.000000000000');
+  assert.deepEqual(version.sourceEvidence.longitudinalLengthConversionEvidence, [{
+    rule: 'LONGITUDINAL_NUMERIC_METRES_TO_CENTIMETRES_V1',
+    productRowId: 'row-1',
+    rawLengthCentimetres: '55.00000000000001',
+    originalLengthMetres: '0.55',
+    pieceCount: '25.000',
+    rawQuantityMetres: '13.7500000000000025',
+    reconciledQuantityMetres: '13.750',
+  }]);
+  assert.deepEqual(source, frozen);
+
+  for (const length of [55.00000000000002, '55.00000000000001', 55.01]) {
+    snapshot.length = length;
+    assert.throws(() => buildApprovedPricingVersion(source, 1), /canonical quantity conflicts/);
+  }
+  snapshot.length = 0.55 * 100;
+  snapshot.originalLength = 0.551;
+  assert.throws(() => buildApprovedPricingVersion(source, 1), /canonical quantity conflicts/);
+  snapshot.originalLength = 0.55;
+  graph.rows = [{ ...graph.rows[0]!, requestedQuantity: '26' }];
+  assert.throws(() => buildApprovedPricingVersion(source, 1), /canonical quantity conflicts/);
+  graph.rows = [{ ...graph.rows[0]!, requestedQuantity: '25' }];
+  source.leaf.invoiceItems = [{ ...source.leaf.invoiceItems[0]!, quantity: '24' }];
+  assert.throws(() => buildApprovedPricingVersion(source, 1), /invoice item quantity conflicts/i);
+});
+
 test('seals an existing longitudinal contract from complete canonical pricing components without repricing it', () => {
   const source = approvedPricingSourceFixture();
   (source.contract.contractData as any).discount = {

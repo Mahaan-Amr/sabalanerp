@@ -12,6 +12,10 @@ from native_engine_transfer import transfer_sealed
 
 class TransferTest(unittest.TestCase):
     def setUp(self):
+        if not hasattr(os, 'statvfs'):
+            from types import SimpleNamespace
+            self.enterContext(patch.object(os, 'statvfs', create=True,
+                                           return_value=SimpleNamespace(f_frsize=4096, f_bavail=1000)))
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.artifacts = {}
         for name in ('cold.enc', 'writable.enc', 'metadata.enc'):
@@ -22,6 +26,7 @@ class TransferTest(unittest.TestCase):
         self.options = dict(operation='engine-1', artifacts=self.artifacts, user='backup',
                             host='backup.example', port=2222, identity='/private/id',
                             known_hosts='/private/hosts', guard=lambda: None)
+        self.popen = subprocess.Popen
         self.launch = self.enterContext(patch('subprocess.Popen'))
         self.child = self.launch.return_value
         self.child.returncode = 0
@@ -53,6 +58,14 @@ class TransferTest(unittest.TestCase):
     def transfer(self, **changes):
         return transfer_sealed(self.directory, **(self.options | changes))
 
+    def test_insufficient_readback_space_blocks_before_remote_creation(self):
+        from types import SimpleNamespace
+        fs = SimpleNamespace(f_frsize=4096, f_bavail=4)
+        with patch.object(os, 'statvfs', return_value=fs, create=True):
+            with self.assertRaises(Blocked):
+                self.transfer()
+        self.launch.assert_not_called()
+
     def test_existing_operation_aborts_before_upload(self):
         self.remote[self.root] = {'cold.enc': b'preserved'}
         with self.assertRaises(Blocked):
@@ -66,7 +79,11 @@ class TransferTest(unittest.TestCase):
         result = self.transfer()
         self.assertEqual(result, dict(operation='engine-1', artifacts=self.artifacts, complete_recovery=False))
         self.assertEqual(set(self.remote[self.root]), set(self.artifacts))
-        self.assertEqual(len(self.sessions), 2)
+        self.assertEqual(len(self.sessions), 4)
+        self.assertEqual(self.sessions[1:], [self.sessions[1]] * 3)
+        for call, item in zip(self.launch.call_args_list[1:], self.artifacts.values(), strict=True):
+            self.assertEqual(call.args[0][:4], ['/usr/bin/prlimit', f"--fsize={item['size']}",
+                                                '--', '/usr/bin/sftp'])
         self.assertFalse(self.sessions[1].exists())
         for call in self.launch.call_args_list:
             argv = call.args[0]
@@ -80,6 +97,23 @@ class TransferTest(unittest.TestCase):
                 self.assertEqual(argv[argv.index(flag) + 1], value)
             self.assertTrue(call.kwargs['start_new_session'])
             self.assertNotIn('SSH_AUTH_SOCK', call.kwargs['env'])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+    def test_oversize_remote_hits_kernel_limit_during_write(self):
+        from native_engine_transfer import retrieve_sealed
+
+        def oversized(argv, **kwargs):
+            # Keep the actual resource limiter, replace only the network client.
+            prefix = argv[:argv.index('/usr/bin/sftp')]
+            script = "from pathlib import Path; Path('cold.enc').write_bytes(b'x' * 65536)"
+            return self.popen([*prefix, '/usr/bin/python3', '-c', script], **kwargs)
+
+        self.launch.side_effect = oversized
+        scratch = self.directory / 'retrieved'
+        with self.assertRaises(Blocked):
+            retrieve_sealed(scratch, **self.options)
+        self.launch.assert_called_once()
+        self.assertEqual((scratch / 'cold.enc').stat().st_size, self.artifacts['cold.enc']['size'])
 
     def test_equal_length_readback_corruption_never_receives_a_receipt(self):
         def damaged(batch, timeout):

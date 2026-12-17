@@ -205,12 +205,13 @@ def _scratch(directory):
 
 
 @_protected
-def recover_cold(source, directory, *, operation, evidence, private_pem, pin, guard):
+def recover_cold(source, directory, *, operation, evidence, receipt, private_pem, pin, guard):
     """Publish one authenticated archive in supervised private Linux scratch.
 
-    Raw evidence must include name at sealing time. Caller discards failed scratch.
+    Receipt pins the exact ciphertext. Raw evidence must include name at sealing time. Caller discards failed scratch.
     """
     frozen = deepcopy(evidence)
+    pinned = _canonical(receipt)
     name = frozen['name']
     require(name in ('cold.tar', 'writable.tar'))
     original = frozen.get('original', frozen)
@@ -222,7 +223,8 @@ def recover_cold(source, directory, *, operation, evidence, private_pem, pin, gu
     try:
         require(os.path.samestat(owner, os.fstat(fd)))
         with os.fdopen(os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=fd), 'w+b') as out:
-            _decrypt(source, operation, frozen, private_pem, pin, guard, out)
+            sealed = _decrypt(source, operation, frozen, private_pem, pin, guard, out)
+            require(_canonical(sealed) == pinned)
             out.flush()
             os.fsync(out.fileno())
             created = os.fstat(out.fileno())
@@ -238,6 +240,7 @@ def recover_cold(source, directory, *, operation, evidence, private_pem, pin, gu
             guard()
             require(digest.hexdigest() == original['sha256']
                     and _identity(created) == _identity(os.fstat(out.fileno())))
+            require(_canonical(receipt) == pinned)
             require(_canonical(evidence) == _canonical(frozen) and os.path.samestat(owner, _scratch(directory)))
             # linkat follows the proc fd to the unnamed inode, never replacing an entry.
             os.link(f'/proc/self/fd/{out.fileno()}', name, dst_dir_fd=fd, follow_symlinks=True)

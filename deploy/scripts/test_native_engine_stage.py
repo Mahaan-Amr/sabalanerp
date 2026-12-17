@@ -57,32 +57,52 @@ class StageTest(unittest.TestCase):
         self.assertEqual(file.stat().st_mtime_ns, 1700000000123456789)
         self.assertEqual(os.getxattr(file.parent, 'trusted.overlay.origin'), b'\xff\x00\n')
 
-    def test_reverse_accepts_recovered_gzip_pair(self):
-        from io import BytesIO
+    def test_reverse_from_fresh_remote_retrieval(self):
+        import test_native_engine_transfer as transport
+        from native_engine_bundle import seal_pair, read_metadata
+        from native_engine_transfer import transfer_sealed, retrieve_sealed
         from cryptography.hazmat.primitives import serialization as pem
         from cryptography.hazmat.primitives.asymmetric import rsa
         from native_engine_pack import pack_cold
-        from native_engine_seal import recover_cold, seal_cold
+        from native_engine_seal import recover_cold
 
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         private = key.private_bytes(pem.Encoding.PEM, pem.PrivateFormat.PKCS8, pem.NoEncryption())
         spki = pem.PublicFormat.SubjectPublicKeyInfo
         public = key.public_key().public_bytes(pem.Encoding.PEM, spki)
         pin = hashlib.sha256(key.public_key().public_bytes(pem.Encoding.DER, spki)).hexdigest()
+        guard = self.options['guard']
+        remote = transport.TransferTest()
+        self.addCleanup(remote.doCleanups)
+        remote.setUp()
+        options = dict(operation='engine-1', pin=pin, guard=guard)
+        receipt = seal_pair(self.private, public_pem=public, **options,
+                            cold=pack_cold(self.private, self.cold, name='cold.tar', guard=guard),
+                            writable=pack_cold(self.private, self.writable, name='writable.tar', guard=guard),
+                            inventory=self.options['inventory'], container_ids=self.options['container_ids'])
+        endpoint = dict(remote.options, artifacts=receipt['artifacts'])
+        sent = transfer_sealed(self.private, **endpoint)
+        for path in self.private.iterdir():
+            path.unlink()
+
         scratch = self.private / 'scratch'
-        scratch.mkdir(mode=0o700)
+        self.assertEqual(retrieve_sealed(scratch, **endpoint), sent)
+        self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
+        with self.assertRaises(Blocked):
+            retrieve_sealed(scratch, **endpoint)
+        options['private_pem'] = private
+        metadata = read_metadata((scratch / 'metadata.enc').read_bytes(), receipt=receipt, **options)
         recovered = []
-        for name, receipt in [('cold.tar', self.cold), ('writable.tar', self.writable)]:
-            guard = self.options['guard']
-            packed = pack_cold(self.private, receipt, name=name, guard=guard)
-            options = dict(operation='engine-1', pin=pin, evidence=packed, guard=guard)
-            sealed = BytesIO()
-            with (self.private / (name + '.gz')).open('rb') as source:
-                seal_cold(source, sealed, public_pem=public, **options)
-            sealed.seek(0)
-            recovered.append(recover_cold(sealed, scratch, private_pem=private, **options))
-        self.assertFalse(stage_reverse(scratch, *recovered, **self.options)['complete_recovery'])
+        for role in ('cold', 'writable'):
+            name = role + '.enc'
+            with (scratch / name).open('rb') as source:
+                recovered.append(recover_cold(source, scratch, evidence=metadata[role],
+                                              receipt=metadata['artifacts'][name], **options))
+        result = stage_reverse(scratch, *recovered, guard=guard, inventory=metadata['inventory'],
+                               container_ids=metadata['container_ids'])
+        self.assertFalse(result['complete_recovery'])
         self.assertEqual((scratch / 'reverse/writable' / self.upper).read_bytes(), b'payload')
+        self.assertEqual((scratch / 'reverse/metadata' / DOCKER / 'engine-id').read_bytes(), b'fixture')
 
     def test_pins_before_creation(self):
 

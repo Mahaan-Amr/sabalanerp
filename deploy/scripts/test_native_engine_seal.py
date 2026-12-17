@@ -38,21 +38,34 @@ class SealTest(unittest.TestCase):
         return verify_sealed(BytesIO(data), private_pem=self.private, **(self.options | changes))
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+    def test_resealed_identical_plaintext_cannot_replace_pinned_ciphertext(self):
+        from native_engine_seal import recover_cold
+
+        self.evidence['name'] = 'cold.tar'
+        _, pinned = self.seal()
+        replacement, _ = self.seal()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(Blocked):
+                recover_cold(BytesIO(replacement), Path(tmp), receipt=pinned,
+                             private_pem=self.private, **self.options)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
     def test_authenticated_recovery_returns_fresh_private_archive_identity(self):
         from native_engine_seal import recover_cold
         from native_engine_pack import _private
 
         self.evidence['name'] = 'cold.tar'
-        data, _ = self.seal()
+        data, pinned = self.seal()
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             path = directory / 'cold.tar'
-            receipt = recover_cold(BytesIO(data), directory, private_pem=self.private, **self.options)
+            receipt = recover_cold(BytesIO(data), directory, receipt=pinned, private_pem=self.private, **self.options)
             self.assertEqual(path.read_bytes(), self.data)
             self.assertEqual(receipt, dict(self.evidence, archive=_private(path)))
             self.assertNotEqual(receipt['archive'], self.evidence['archive'])
             with self.assertRaises(Blocked):
-                recover_cold(BytesIO(data), directory, private_pem=self.private, **self.options)
+                recover_cold(BytesIO(data), directory, receipt=pinned, private_pem=self.private, **self.options)
             self.assertEqual(_private(path), receipt['archive'])
 
     def test_guest_authenticates_fresh_ciphertext_and_reports_only_sealed_identity(self):
@@ -97,10 +110,10 @@ class SealTest(unittest.TestCase):
             sync(fd)
 
         self.evidence['name'] = 'cold.tar'
-        data, _ = self.seal()
+        data, pinned = self.seal()
         with tempfile.TemporaryDirectory() as tmp, patch('os.fsync', faulty_sync):
             with self.assertRaises(Blocked):
-                recover_cold(BytesIO(data), Path(tmp), private_pem=self.private, **self.options)
+                recover_cold(BytesIO(data), Path(tmp), receipt=pinned, private_pem=self.private, **self.options)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
@@ -114,7 +127,7 @@ class SealTest(unittest.TestCase):
                       archive=[*original['archive'][:5], len(self.data), *original['archive'][6:]],
                       sha256=hashlib.sha256(self.data).hexdigest())
         self.options['evidence'] = packed
-        data, _ = self.seal()
+        data, pinned = self.seal()
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
 
@@ -123,7 +136,7 @@ class SealTest(unittest.TestCase):
 
             def reject(payload, **changes):
                 with self.assertRaises(Blocked):
-                    recover_cold(BytesIO(payload), directory, private_pem=self.private,
+                    recover_cold(BytesIO(payload), directory, receipt=pinned, private_pem=self.private,
                                  **(self.options | dict(guard=guard) | changes))
                 guard()
 
@@ -142,7 +155,8 @@ class SealTest(unittest.TestCase):
             for change in (dict(name='extra.tar'), dict(original=dict(original, sha256='0'*64)),
                            dict(original=dict(original, archive=[0]*5 + [1]))):
                 self.options['evidence'] = dict(packed, **change)
-                reject(self.seal()[0])
+                payload, pinned = self.seal()
+                reject(payload)
 
     def test_guest_rejects_substitution_damage_and_trailing_bytes(self):
         data, _ = self.seal()

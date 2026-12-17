@@ -11,11 +11,7 @@ import stat
 from docker_engine_controller import Blocked, require
 from native_engine_cold import _identity, _read_only
 from native_engine_pack import _private
-from native_engine_seal import METADATA_LIMIT, seal_cold, verify_metadata
-
-
-def _canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+from native_engine_seal import METADATA_LIMIT, _canonical, seal_cold, verify_metadata
 
 
 def _seal_file(path, source, evidence, options):

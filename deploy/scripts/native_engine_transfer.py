@@ -14,6 +14,16 @@ from docker_engine_controller import Blocked, require
 _NAMES = ('cold.enc', 'writable.enc', 'metadata.enc')
 
 
+def _capacity(directory, artifacts):
+    # Local preflight complements the caller's independent capacity gate.
+    require(hasattr(os, 'statvfs'))
+    fs = os.statvfs(directory)
+    block = fs.f_frsize
+    require(block > 0)
+    blocks = sum((item['size'] + block - 1) // block for item in artifacts.values())
+    require(fs.f_bavail >= blocks + (blocks + 19) // 20 + 16)
+
+
 def _verify(directory, artifacts, guard):
     for name in _NAMES:
         guard()
@@ -74,6 +84,42 @@ def transfer_sealed(directory, *, operation, artifacts, host, user, port, identi
     Caller owns private staging, authenticates the metadata and supplies trusted
     endpoint pins. Failed operations leave remote data for operator review.
     """
+    argv, root, artifacts, check = _plan(operation, artifacts, host, user, port, identity,
+                                         known_hosts, guard, timeout)
+    _capacity(directory, artifacts)
+    _verify(directory, artifacts, check)
+    upload = [f'mkdir {root}'] + [f'put -f {name} {root}/{name}' for name in _NAMES]
+    _session(argv, directory, upload, check)
+    with tempfile.TemporaryDirectory(dir=directory) as readback:
+        _download(argv, readback, root, artifacts, check)
+    check()
+    return dict(operation=operation, artifacts=artifacts, complete_recovery=False)
+
+
+@_protected
+def retrieve_sealed(directory, *, operation, artifacts, host, user, port, identity, known_hosts,
+                    guard, timeout=3600):
+    """Retrieve pinned ciphertext into a new Linux scratch directory.
+
+    Caller owns the private parent and discards failed scratch. No upload or
+    original staging data is needed. Authenticate metadata separately.
+    """
+    from native_engine_seal import _scratch
+
+    argv, root, artifacts, check = _plan(operation, artifacts, host, user, port, identity,
+                                         known_hosts, guard, timeout)
+    check()
+    directory = Path(directory)
+    _scratch(directory.parent)
+    directory.mkdir(mode=0o700)
+    owner = _scratch(directory)
+    _download(argv, directory, root, artifacts, check)
+    check()
+    require(os.path.samestat(owner, _scratch(directory)))
+    return dict(operation=operation, artifacts=artifacts, complete_recovery=False)
+
+
+def _plan(operation, artifacts, host, user, port, identity, known_hosts, guard, timeout):
     require(type(timeout) in (float, int) and 0 < timeout <= 86400)
     deadline = time.monotonic() + timeout
 
@@ -94,18 +140,21 @@ def transfer_sealed(directory, *, operation, artifacts, host, user, port, identi
     for receipt in artifacts.values():
         require(set(receipt) == {'sha256', 'size', 'complete_recovery'})
         require(receipt['complete_recovery'] is False)
-    _verify(directory, artifacts, check)
+        require(type(receipt['size']) is int and 0 < receipt['size'] < 2**63)
+        require(re.fullmatch('[a-f0-9]{64}', receipt['sha256']))
     argv = ['/usr/bin/sftp', '-b', '-', '-F', '/dev/null', '-P', str(port),
             f'-oIdentityFile={identity}', '-oPreferredAuthentications=publickey',
             '-oIdentitiesOnly=yes', '-oIdentityAgent=none', '-oForwardAgent=no', '-oBatchMode=yes',
             '-oStrictHostKeyChecking=yes', '-oGlobalKnownHostsFile=/dev/null', '-oUpdateHostKeys=no',
             f'-oUserKnownHostsFile={known_hosts}', f'{user}@{host}']
     root = f'/engine-recovery/{operation}'
-    upload = [f'mkdir {root}'] + [f'put -f {name} {root}/{name}' for name in _NAMES]
-    _session(argv, directory, upload, check)
-    download = [f'get {root}/{name} {name}' for name in _NAMES]
-    with tempfile.TemporaryDirectory(dir=directory) as readback:
-        _session(argv, readback, download, check)
-        _verify(readback, artifacts, check)
-    check()
-    return dict(operation=operation, artifacts=artifacts, complete_recovery=False)
+    return argv, root, artifacts, check
+
+
+def _download(argv, directory, root, artifacts, check):
+    _capacity(directory, artifacts)
+    for name in _NAMES:
+        size = artifacts[name]['size']
+        limited = ['/usr/bin/prlimit', f'--fsize={size}', '--', *argv]
+        _session(limited, directory, [f'get {root}/{name} {name}'], check)
+    _verify(directory, artifacts, check)

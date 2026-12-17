@@ -84,6 +84,9 @@ class PackageReview(unittest.TestCase):
         def apt(argv, *, env, **kwargs):
             self.assertEqual(argv[:5], ('/usr/bin/apt-get', '--simulate', '--no-download',
                                         '--no-remove', '--no-install-recommends'))
+            cache, = [Path(arg.split('=', 1)[1]) for arg in argv if arg.startswith('Dir::Cache::archives=')]
+            self.assertCountEqual([p.name for p in cache.iterdir()],
+                                  [f'{k}_{v}_{a}.deb' for k, (v, a, _) in packages.PINS.items()])
             config = Path(env['APT_CONFIG']).read_text()
             self.assertIn('Dir::Etc::main "/dev/null";', config)
             self.assertIn('Dir::Etc::sourcelist=/dev/null', argv)
@@ -96,6 +99,10 @@ class PackageReview(unittest.TestCase):
             return type('Output', (), dict(stdout=PLAN.encode(), stderr=b''))
 
         with tempfile.TemporaryDirectory() as root, patch('subprocess.run', side_effect=apt) as run:
+            import hashlib
+            for name, (version, arch, _) in list(packages.PINS.items()):
+                Path(root, name + '.deb').write_bytes(b'deb')
+                self.enterContext(patch.dict(packages.PINS, {name: (version, arch, hashlib.sha256(b'deb').hexdigest())}))
             self.assertFalse(packages.simulate(Path(root), runtime=root)['mutationAllowed'])
             self.assertEqual(run.call_count, 1)
 

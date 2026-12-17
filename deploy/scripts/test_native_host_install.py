@@ -89,6 +89,9 @@ class HostInstall(unittest.TestCase):
                 self.assertTrue('daemon-reload' in argv or '--audit' in argv)
             return SimpleNamespace(stdout=output, stderr=b'')
 
+        for name, (version, arch, _) in list(install.review.PINS.items()):
+            (root / (name + '.deb')).write_bytes(b'deb')
+            self.enterContext(patch.dict(install.review.PINS, {name: (version, arch, hashlib.sha256(b'deb').hexdigest())}))
         with patch('subprocess.run', side_effect=command):
             if status or drift or late or changed_script or busy:
                 with self.assertRaises(RuntimeError):

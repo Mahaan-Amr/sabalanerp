@@ -113,8 +113,17 @@ def _isolated_apt(directory, runtime):
         empty.mkdir()
         config = Path(workspace) / 'apt.conf'
         config.write_text(f'Dir::Etc::parts "{empty}";\nDir::Etc::main "/dev/null";\n')
+        # With --no-download APT hands dpkg a relative filename unless the
+        # exact archive is already present in its cache. Never use a shared cache.
+        cache = Path(workspace) / 'archives'
+        cache.mkdir()
+        for name, (version, arch, digest) in PINS.items():
+            data = (directory / (name + '.deb')).read_bytes()
+            require(hashlib.sha256(data).hexdigest() == digest)
+            (cache / f'{name}_{version}_{arch}.deb').write_bytes(data)
         options = ('--no-download', '--no-remove',
-                   '--no-install-recommends', '-o', 'Dir::Etc::sourcelist=/dev/null',
+                   '--no-install-recommends', '-o', f'Dir::Cache::archives={cache}',
+                   '-o', 'Dir::Etc::sourcelist=/dev/null',
                    '-o', f'Dir::Etc::sourceparts={empty}', '-o', 'Dir::Cache::pkgcache=',
                    '-o', 'Dir::Cache::srcpkgcache=', 'install',
                    *(str(directory / (name + '.deb')) for name in PINS))

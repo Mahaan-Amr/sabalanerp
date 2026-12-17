@@ -69,8 +69,10 @@ def validate_private(bridge, token, operator, *, directory, image, backup_host, 
     Requires the main thread with unblocked, unused SIGALRM and ITIMER_REAL.
     evidence(bridge, supervisor, gate) runs the original two-host storage or
     signed chain check against these exact inputs and returns its live digest.
-    validate(verify, deadline) must bound all private probes by the supplied
+    validate(verify, deadline, private) must bound all private probes by the supplied
     monotonic deadline and poll verify. Late results cannot authorize reset.
+    post_overlap(private, proof, check_time) may stop the private copy only
+    after successful overlap teardown, under the same validation deadline.
     aborted_before_cutover must prove the private copy is isolated and no
     handoff occurred. The caller retains maintenance and recovery throughout.
     """
@@ -156,10 +158,12 @@ def validate_private(bridge, token, operator, *, directory, image, backup_host, 
                             verify()
                             check_time()
 
-                        require(operator.validate(bounded_verify, deadline) is True)
+                        require(operator.validate(bounded_verify, deadline, private) is True)
                         bounded_verify()
                     check_time()
                     check()
+                    check_time()
+                    operator.post_overlap(private, proof, check_time)
                     check_time()
                     require(site.aborted_before_cutover(owner, release, commit) is True)
                     check_time()

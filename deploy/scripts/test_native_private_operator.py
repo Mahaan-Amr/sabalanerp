@@ -96,6 +96,9 @@ class OperatorTest(unittest.TestCase):
         (self.root / 'global/pg_control').write_bytes(
             control + (1300).to_bytes(4, 'little') + bytes(4) + b'\x01' + bytes(8192-17))
         self.commands.run.return_value = Mock(returncode=0, stdout=b't\n')
+        self.bus = self.enterContext(patch('ctypes.CDLL')).return_value
+        self.bus.sd_bus_open_system.return_value = 0
+        self.bus.sd_bus_call_method.return_value = 1
         def signal(fd, sig):
             self.properties.return_value = ('UnitFileState=disabled\nMainPID=0\nActiveState=inactive\n'
                 'SubState=dead\nResult=success\nExecMainPID=99\nExecMainCode=1\nExecMainStatus=0\n')
@@ -104,9 +107,25 @@ class OperatorTest(unittest.TestCase):
 
     def test_exact_private_pidfd_only_then_recheck_stopped_before_and_after_reset(self):
         proof, _ = self.stop_fixture()
+        def show(*args, **kwargs):
+            if self.send.called:
+                self.bus.sd_bus_call_method.assert_called_once()
+                self.bus.sd_bus_close_unref.assert_not_called()
+            return self.properties.return_value
+        self.properties.side_effect = show
         self.plan.validate_private(self.bridge, 'd'*64)
+        self.bus.sd_bus_close_unref.assert_called_once()
         self.send.assert_called_once_with(123, signal.SIGINT)
         proof.abort.assert_called_once()
+
+    def test_reference_denial_closes_bus_without_signalling_or_reset(self):
+        proof, _ = self.stop_fixture()
+        self.bus.sd_bus_call_method.return_value = -13
+        with self.assertRaises(RuntimeError):
+            self.plan.validate_private(self.bridge, 'd'*64)
+        self.bus.sd_bus_close_unref.assert_called_once()
+        self.send.assert_not_called()
+        proof.abort.assert_not_called()
 
     def test_postmaster_replaced_after_open_does_not_receive_a_signal(self):
         proof, process = self.stop_fixture()

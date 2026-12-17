@@ -26,6 +26,16 @@ class LeaseTest(unittest.TestCase):
                           run.call_args.args[0])
             self.assertLessEqual(run.call_args.kwargs['timeout'], 10)
 
+    def test_only_closed_source_gets_physical_copy_window(self):
+        self.server([self.row] * 5)
+        with self.owner as owner:
+            lease = NativeLease(owner, 'deploy-test', 'a'*64, 'release', 'c'*40)
+            _, session, pin = owner.binding('deploy-test')
+            source = lease._sql.renewal(pin, session, sleeping=True)
+            self.assertIn("l.phase = 'REMOTE_CHECKPOINT_VERIFIED' AND current_setting('default_transaction_read_only') = 'on' THEN interval '300 seconds'", source)
+            self.assertNotIn("300 seconds", lease._sql.renewal(pin, session))
+            self.assertIn('l."leaseExpiresAt" >', source)
+
     def test_inconclusive_renewal_permanently_stops_heartbeats(self):
         for status, data in [(0, b''), (1, b'1\n'), (0, b'1\n1\n')]:
             with self.subTest(status=status, data=data):

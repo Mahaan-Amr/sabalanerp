@@ -25,6 +25,15 @@ class LeaseSQL:
         return holder_sql(self._operation, pin, session, sleeping=sleeping)
 
     def renewal(self, pin, session, *, sleeping=False):
+        # The physical copy contains only heartbeats committed before the WAL
+        # cutoff. Give the closed Docker source time for verification and private
+        # startup. Both supervisors still check continuously. The destination
+        # returns to the ordinary TTL on its first successful renewal.
+        ttl = "interval '60 seconds'"
+        if sleeping:
+            ttl = ("CASE WHEN l.phase = 'REMOTE_CHECKPOINT_VERIFIED' "
+                   "AND current_setting('default_transaction_read_only') = 'on' "
+                   "THEN interval '300 seconds' ELSE interval '60 seconds' END")
         # Never submit the token, even in stdin SQL which may appear in server logs.
         # Take the row lock before sampling remaining time. No wait or lease acquisition.
         return f"""
@@ -38,7 +47,7 @@ class LeaseSQL:
             UPDATE public.deployment_operations d
                SET "heartbeatAt" = clock_timestamp() AT TIME ZONE 'UTC',
                    "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC',
-                   "leaseExpiresAt" = (clock_timestamp() AT TIME ZONE 'UTC') + interval '60 seconds'
+                   "leaseExpiresAt" = (clock_timestamp() AT TIME ZONE 'UTC') + {ttl}
               FROM locked l
              WHERE d.id = l.id AND l."activeKey" = 'production' AND l."completedAt" IS NULL
                AND l."releaseId" = '{self._release}' AND l."targetCommit" = '{self._commit}'

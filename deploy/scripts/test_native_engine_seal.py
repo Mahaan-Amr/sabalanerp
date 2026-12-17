@@ -63,6 +63,26 @@ class SealTest(unittest.TestCase):
                                       complete_recovery=False))
         self.assertEqual(receipt, self.verify(data))
 
+    def test_metadata_is_returned_only_after_authentication(self):
+        from native_engine_seal import verify_metadata
+
+        self.evidence['name'] = 'metadata.json'
+        data, receipt = self.seal()
+        self.assertEqual(verify_metadata(BytesIO(data), private_pem=self.private, **self.options),
+                         (receipt, self.data))
+        with self.assertRaises(Blocked):
+            verify_metadata(BytesIO(data[:-1] + bytes([data[-1] ^ 1])),
+                            private_pem=self.private, **self.options)
+        self.evidence['name'] = 'cold.tar'
+        with self.assertRaises(Blocked):
+            verify_metadata(BytesIO(self.seal()[0]), private_pem=self.private, **self.options)
+        self.evidence['name'] = 'metadata.json'
+        self.data = b'x' * (8 * 1024 * 1024 + 1)
+        self.evidence['archive'][5] = len(self.data)
+        self.evidence['sha256'] = hashlib.sha256(self.data).hexdigest()
+        with self.assertRaises(Blocked):
+            verify_metadata(BytesIO(self.seal()[0]), private_pem=self.private, **self.options)
+
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
     def test_corruption_at_storage_boundary_blocks_publication(self):
         import stat

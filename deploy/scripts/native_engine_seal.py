@@ -4,6 +4,7 @@ out of band, owns binary streams and must discard failed output.
 from copy import deepcopy
 import functools
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from native_engine_pack import _private
 
 _MAGIC = b'SABALAN-COLD-1\0'
 _CHUNK = 1024 * 1024
+METADATA_LIMIT = 8 * _CHUNK
 
 
 def _oaep():
@@ -136,6 +138,18 @@ class _Original:
 def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
     """Hash plaintext internally. Release only ciphertext identity after authentication."""
     return _decrypt(source, operation, evidence, private_pem, pin, guard, None)
+
+
+@_protected
+def verify_metadata(source, *, operation, evidence, private_pem, pin, guard):
+    """Return ciphertext receipt and authenticated, bounded raw metadata bytes."""
+    frozen = deepcopy(evidence)
+    require(frozen['name'] == 'metadata.json' and 'compression' not in frozen
+            and 'original' not in frozen and frozen['archive'][5] <= METADATA_LIMIT)
+    with BytesIO() as output:
+        receipt = _decrypt(source, operation, frozen, private_pem, pin, guard, output)
+        require(_canonical(frozen) == _canonical(evidence))
+        return receipt, output.getvalue()
 
 
 def _decrypt(source, operation, evidence, private_pem, pin, guard, output):

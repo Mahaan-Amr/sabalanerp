@@ -1,4 +1,6 @@
 """In-process private rehearsal only. Keep the active journal and maintenance fence."""
+from contextlib import ExitStack, contextmanager
+import ctypes
 from pathlib import Path
 import os
 import signal
@@ -50,13 +52,37 @@ class _Plan:
         self._bound = False
         require(self._identity == (bridge.host, bridge._operation, bridge._release, bridge._commit, bridge._session))
         directory, image, backup_host, maximum_bytes = self._inputs
-        operator = _Operator(bridge, self._capacity, directory, self._indexes)
-        native_bootstrap.validate_private(bridge, token, operator, directory=directory, image=image,
-                                          backup_host=backup_host, maximum_bytes=maximum_bytes)
+        with ExitStack() as resources:
+            operator = _Operator(bridge, self._capacity, directory, self._indexes, resources)
+            native_bootstrap.validate_private(bridge, token, operator, directory=directory, image=image,
+                                              backup_host=backup_host, maximum_bytes=maximum_bytes)
+
+
+@contextmanager
+def _unit_reference():
+    """Keep systemd's exit evidence resident until the last reset check."""
+    systemd = ctypes.CDLL('libsystemd.so.0')
+    ptr, string = ctypes.c_void_p, ctypes.c_char_p
+    systemd.sd_bus_open_system.argtypes = [ctypes.POINTER(ptr)]
+    systemd.sd_bus_call_method.argtypes = [ptr, string, string, string, string, ptr, ptr, string]
+    systemd.sd_bus_close_unref.argtypes = [ptr]
+    systemd.sd_bus_close_unref.restype = ptr
+    bus = ptr()
+    try:
+        require(systemd.sd_bus_open_system(ctypes.byref(bus)) >= 0)
+        require(systemd.sd_bus_call_method(
+            bus, b'org.freedesktop.systemd1', b'/org/freedesktop/systemd1',
+            b'org.freedesktop.systemd1.Manager', b'RefUnit', None, None,
+            b's', pg.UNIT.encode('ascii')) >= 0)
+        yield
+    finally:
+        # RefUnit is scoped to the calling bus peer.
+        systemd.sd_bus_close_unref(bus)
 
 
 class _Operator:
-    def __init__(self, bridge, capacity, directory, indexes):
+    def __init__(self, bridge, capacity, directory, indexes, resources):
+        self.resources = resources
         self.bridge, self.capacity = bridge, capacity
         self.directory, self.indexes = directory, indexes
         self.receipts = []
@@ -111,6 +137,7 @@ class _Operator:
                 and self.rows[-2]['sha256'] == digest(self.rows[-1]['sha256']))
         proof._check()
         self._running()
+        self.resources.enter_context(_unit_reference())
         # A pidfd cannot be redirected by a PID reuse or a replacement unit.
         fd = os.pidfd_open(self.server[0])
         try:

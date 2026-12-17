@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 
 from docker_engine_controller import Supervisor, require
@@ -26,11 +27,24 @@ def _digest(value):
 
 def _forecast():
     require(hashlib.sha256(_SCRIPT.read_bytes()).hexdigest() == _SHA)
-    result = subprocess.run(['/usr/bin/node', str(_SCRIPT)], env=_ENV, pass_fds=(9,),
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=420)
-    require(result.returncode == 0 and hashlib.sha256(_SCRIPT.read_bytes()).hexdigest() == _SHA)
-    return _parse(result.stdout)
+    # Helpers inherit the host lock on fd 9. Kill the whole private group on
+    # interruption before reaping Node, even if a helper still owns the pipe.
+    child = subprocess.Popen(['/usr/bin/node', str(_SCRIPT)], env=_ENV, pass_fds=(9,),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        output, _ = child.communicate(timeout=420)
+    except BaseException:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        finally:
+            child.stdout.close()
+            child.wait()
+        raise
+    require(child.returncode == 0 and hashlib.sha256(_SCRIPT.read_bytes()).hexdigest() == _SHA)
+    return _parse(output)
 
 
 def _bytes(value):

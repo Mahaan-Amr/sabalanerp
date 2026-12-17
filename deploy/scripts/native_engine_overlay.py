@@ -30,12 +30,22 @@ def _ids(container_ids):
     return ids
 
 
-def _pin(root, number):
-    path = root / SNAPSHOTS / number / 'fs'
+def _directory_pin(path):
     require(path.resolve(strict=True) == path)
     s = path.lstat()
     require(stat.S_ISDIR(s.st_mode))
     return [s.st_dev, s.st_ino]
+
+
+def _snapshot_pins(root, guard):
+    base = root / SNAPSHOTS
+    pins = {}
+    for index, path in enumerate(base.iterdir()):
+        if index % 128 == 0:
+            guard()
+        require(re.fullmatch('[1-9][0-9]*', path.name))
+        pins[path.name] = [_directory_pin(path), _directory_pin(path / 'fs')]
+    return pins
 
 
 def discover_writable(*, guard, container_ids, root=Path('/')):
@@ -50,6 +60,7 @@ def discover_writable(*, guard, container_ids, root=Path('/')):
 
     def sample():
         ids = _ids(container_ids)
+        pins = _snapshot_pins(root, guard)
         rows = ctr('ls').splitlines()
         require(rows and rows[0].split() == ['KEY', 'PARENT', 'KIND'])
         entries = {}
@@ -67,11 +78,12 @@ def discover_writable(*, guard, container_ids, root=Path('/')):
             match = re.fullmatch(MOUNT, description)
             require(match)
             number = match[1]
+            require(number in pins)
             entries[key] = dict(parent=fields[1:-1], number=number, mount=_sha(description),
-                                pin=_pin(root, number))
+                                pin=pins[number][1])
         require(set(ids) <= entries.keys())
         require(len({tuple(e['pin']) for e in entries.values()}) == len(entries))
-        return dict(ids=ids, entries=entries)
+        return dict(ids=ids, entries=entries, snapshots=pins)
 
     try:
         inventory = sample()
@@ -85,8 +97,10 @@ def discover_writable(*, guard, container_ids, root=Path('/')):
 def _scan(root, inventory, ids, guard):
     require(isinstance(inventory, dict))
     entries = inventory.get('entries')
+    pins = _snapshot_pins(root, guard)
     require(isinstance(entries, dict) and inventory.get('ids') == _ids(ids)
-            and inventory.get('sha256') == _sha(dict(ids=inventory['ids'], entries=entries))
+            and inventory.get('snapshots') == pins
+            and inventory.get('sha256') == _sha(dict(ids=inventory['ids'], entries=entries, snapshots=pins))
             and set(ids) <= entries.keys())
     containers = root / DOCKER / 'containers'
     require(containers.resolve(strict=True) == containers
@@ -110,7 +124,7 @@ def _scan(root, inventory, ids, guard):
         require(re.fullmatch(KEY, key) and isinstance(entry, dict))
         number = entry.get('number')
         require(isinstance(number, str) and re.fullmatch('[1-9][0-9]*', number)
-                and _pin(root, number) == entry.get('pin'))
+                and number in pins and pins[number][1] == entry.get('pin'))
         name = f'{SNAPSHOTS}/{number}/fs'
         require(name not in roots)
         roots.append(name)

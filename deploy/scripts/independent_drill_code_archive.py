@@ -16,7 +16,7 @@ import independent_drill_bootstrap as bootstrap
 import independent_drill_seed as seed
 from independent_drill_bootstrap import require
 from independent_drill_retire import require_clear, sync_directory
-from independent_drill_restore import PRIVATE, STORE, parse, read
+from independent_drill_restore import PRIVATE, ROOT, STORE, parse, read
 
 PROC = Path("/proc")
 PINS = {
@@ -78,6 +78,8 @@ def main(args):
         if not args:
             return review
         require(args == ["--apply", pin])
+        # Leave 6 GiB for ordinary operations while both copies coexist.
+        require(before >= 6 * 1024**3 + 2 * sum(item["size"] for item in files.values()))
         times = {name: (PRIVATE/name).lstat().st_atime_ns for name in files}
         for name, output in outputs.items():
             with read_source(PRIVATE/name) as source, exclusive(output) as target:
@@ -96,15 +98,17 @@ def main(args):
         seal = publish(manifest, record)
         check_idle()
         require(seed.observe_host() == host)
-        for name in files:
-            require(dict(metadata(PRIVATE/name, 0o644), sha256=PINS[name]) == files[name])
-        for output in outputs.values():
-            require(metadata(output, 0o600) == compressed[output.name])
-        for name in files:
-            require(read(manifest) == seal)
+
+        def verify_pair(name):
             require(dict(metadata(PRIVATE/name, 0o644), sha256=PINS[name]) == files[name])
             output = outputs[name]
             require(metadata(output, 0o600) == compressed[output.name])
+
+        for name in files:
+            verify_pair(name)
+        for name in files:
+            require(read(manifest) == seal)
+            verify_pair(name)
             (PRIVATE/name).unlink()
         sync_directory(PRIVATE)
         result = dict(record, diskAvailableBytesAfter=shutil.disk_usage(PRIVATE).free,
@@ -163,8 +167,18 @@ def check_idle():
         for line in lines:
             fields = line.split()
             require(len(fields) >= 10)
-            for value in fields[3:5]:
+            for index, value in enumerate(fields[3:5], start=3):
                 unused(value)
+                if value == ROOT.as_posix():
+                    # ProtectHome hides /root in another process without binding our source.
+                    require(index == 4 and proc.name.isdigit() and int(proc.name) != os.getpid()
+                            and fields[3] == "/systemd/inaccessible/dir"
+                            and fields[-4:-2] == ["-", "tmpfs"] and "-" not in fields[:-4]
+                            and re.fullmatch(r"0:[1-9][0-9]{0,6}", fields[2]))
+                    device = PRIVATE.stat().st_dev
+                    minor = int(fields[2][2:])
+                    require(minor < 2**20 and (0, minor) != (os.major(device), os.minor(device)))
+                    continue
                 require(value not in (str(PRIVATE.parent), str(PRIVATE), "/"+PRIVATE.name))
         return lines
 

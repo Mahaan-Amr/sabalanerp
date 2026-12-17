@@ -25,6 +25,8 @@ class CodeArchive(unittest.TestCase):
         for pid in ("self", "123"):
             (self.proc/pid/"mountinfo").write_text("1 0 8:1 / / rw - ext4 root rw\n")
         (self.proc/"123"/"maps").write_text("")
+        usage = self.enterContext(patch("shutil.disk_usage"))
+        usage.return_value.free = 8 * 1024**3
         self.files = {}
         for name in archive.PINS:
             path = self.root/name
@@ -51,6 +53,33 @@ class CodeArchive(unittest.TestCase):
         with self.assertRaises(ValueError):
             archive.main([])
 
+    @patch("os.getpid", return_value=456)
+    @patch("os.major", return_value=8, create=True)
+    @patch("os.minor", return_value=1, create=True)
+    def test_preview_accepts_only_another_process_systemd_root_mask(self, minor, major, pid):
+        mask = "2 1 0:26 /systemd/inaccessible/dir /root ro - tmpfs tmpfs rw"
+        other = self.proc/"123"/"mountinfo"
+        other.write_text(mask)
+        self.assertIn("previewSha256", archive.main([]))
+        major.return_value, minor.return_value = 0, 26
+        with self.assertRaises(ValueError):
+            archive.main([])
+        major.return_value, minor.return_value = 8, 1
+        pid.return_value = 123
+        with self.assertRaises(ValueError):
+            archive.main([])
+        pid.return_value = 456
+        for invalid in (mask.replace("0:26", "8:1"), mask.replace("0:26", "?"),
+                        mask.replace("tmpfs", "ext4"), mask.replace("dir", "directory"),
+                        mask.replace(" - ", " ? "), mask + "\n3 1 8:1 /root /alias rw - ext4 root rw"):
+            with self.subTest(line=invalid), self.assertRaises(ValueError):
+                other.write_text(invalid)
+                archive.main([])
+        other.write_text(mask)
+        (self.proc/"self"/"mountinfo").write_text(mask)
+        with self.assertRaises(ValueError):
+            archive.main([])
+
     def test_apply_requires_pin_and_preserves_every_byte(self):
         pin = archive.main([])["previewSha256"]
         with self.assertRaises(ValueError):
@@ -63,6 +92,17 @@ class CodeArchive(unittest.TestCase):
         self.assertIn("diskAvailableBytesBefore", result)
         self.assertIn("diskAvailableBytesAfter", result)
         self.assertEqual(json.loads((self.root/"drill-code-20261014.receipt.json").read_text()), result)
+
+    def test_insufficient_peak_space_blocks_apply_before_writing(self):
+        pin = archive.main([])["previewSha256"]
+        required = 6 * 1024**3 + 2 * sum(map(len, self.files.values()))
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = required - 1
+            with self.assertRaises(ValueError):
+                archive.main(["--apply", pin])
+        self.assertEqual(set(self.root.iterdir()), set(self.files))
+        for path, data in self.files.items():
+            self.assertEqual(path.read_bytes(), data)
 
     def test_activity_after_preview_blocks_apply(self):
         pin = archive.main([])["previewSha256"]

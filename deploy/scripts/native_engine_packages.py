@@ -141,6 +141,31 @@ class _Linux:
         return scripts
 
 
+def _install_phases(version):
+    expected = """BEGIN owner-outage-and-vendor-coverage both-storage-hosts signed-package-chain
+        29.2.1-runtime-and-immutable-release no-foreign-workloads native-serving-and-recovery
+        pg-and-control-plane-independent reverse-compatibility observer-readiness NATIVE_FENCE_INTENT
+        independent-fence inhibit-workers-and-auto-restarts drain-writers assert-native-closed
+        fresh-encrypted-checkpoint local-decrypt-and-readiness
+        independent-full-readback-manifest-archive-sidecars mask-units-and-package-hooks
+        stop-engine-and-socket cold-state-independent-recovery both-storage-hosts
+        reverify-six-and-roundtrip FORWARD_INTENT""".split()
+    if version == OLD:
+        expected += """PACKAGE_STARTED PACKAGE_PID PACKAGE_EXIT PACKAGES_FORWARD_VERIFIED TARGET_FAILED drain-writers assert-native-closed
+            mask-units-and-package-hooks stop-engine-and-socket checkpoint-still-valid-and-no-later-writes
+            verify-cold-state-and-original-release both-storage-hosts
+            reverify-six-and-installed-target-reverse REVERSE_INTENT""".split()
+    return expected
+
+
+def _validate(records, expected, operation):
+    require([row['phase'] for row in records] == expected)
+    for row in records:
+        require(row['operation'] == operation)
+        if not row['phase'].isupper():
+            require(re.fullmatch('[a-f0-9]{64}', row.get('sha256', '')))
+
+
 class NativeEnginePackages:
     def __init__(self, journal, supervisor, directory):
         self.journal = journal
@@ -164,26 +189,8 @@ class NativeEnginePackages:
 
     def _guard(self, version):
         require(version in (NEW, OLD))
-        expected = """BEGIN owner-outage-and-vendor-coverage both-storage-hosts signed-package-chain
-            29.2.1-runtime-and-immutable-release no-foreign-workloads native-serving-and-recovery
-            pg-and-control-plane-independent reverse-compatibility observer-readiness NATIVE_FENCE_INTENT
-            independent-fence inhibit-workers-and-auto-restarts drain-writers assert-native-closed
-            fresh-encrypted-checkpoint local-decrypt-and-readiness
-            independent-full-readback-manifest-archive-sidecars mask-units-and-package-hooks
-            stop-engine-and-socket cold-state-independent-recovery both-storage-hosts
-            reverify-six-and-roundtrip FORWARD_INTENT""".split()
-        if version == OLD:
-            expected += """PACKAGE_STARTED PACKAGE_PID PACKAGE_EXIT PACKAGES_FORWARD_VERIFIED TARGET_FAILED drain-writers assert-native-closed
-                mask-units-and-package-hooks stop-engine-and-socket checkpoint-still-valid-and-no-later-writes
-                verify-cold-state-and-original-release both-storage-hosts
-                reverify-six-and-installed-target-reverse REVERSE_INTENT""".split()
         records = self.host.history(self.journal, self.supervisor)
-        require([row['phase'] for row in records] == expected)
-        for row in records:
-            require(row['operation'] == self.journal.operation)
-            if not row['phase'].isupper():
-                require(re.fullmatch('[a-f0-9]{64}', row.get('sha256', '')))
-
+        _validate(records, _install_phases(version), self.journal.operation)
         return records[-2]['sha256']
 
     def install(self, version):

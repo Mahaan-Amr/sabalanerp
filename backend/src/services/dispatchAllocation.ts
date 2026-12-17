@@ -485,8 +485,11 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
     const priorRows = await tx.partnerPricedAllocationEvent.findMany({ where: {
       approvalEvidenceId: { in: pricing.rows.map(row => row.id) },
       pricingReference: { caseId: pricing.caseId, internalRecordId: pricing.internalRecordId } },
-      include: { allocationRevisionLine: true, pricingReference: true }, orderBy: [{ recordedAt: 'asc' }, { id: 'asc' }] });
+      include: { allocationRevisionLine: true, pricingReference: { include: {
+        allocationRevision: { select: { candidate: { select: { status: true } } } },
+      } } }, orderBy: [{ recordedAt: 'asc' }, { id: 'asc' }] });
     const prior = priorRows.map(row => {
+      const status = row.pricingReference.allocationRevision.candidate?.status;
       const sequence = Number((row.evidence as Prisma.JsonObject).ledgerSequence);
       const payload = { sourceKind: 'PARTNER_CASE' as const, caseId: row.pricingReference.caseId,
         internalRecordId: row.pricingReference.internalRecordId,
@@ -498,6 +501,8 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
         evidence: row.evidence, recordedBy: row.recordedBy };
       return { pricingRowId: row.approvalEvidenceId, pricingVersionId: row.pricingReference.financialApprovalEvidenceId,
         quantity: payload.quantity, grossAmount: payload.grossAmount, discountAmount: payload.discountAmount,
+        // These dispositions release the physical allocation in the same transaction.
+        released: status === 'WITHDRAWN' || status === 'REJECTED' || status === 'RETURNED',
         ledgerSequence: sequence, integrityVerified: Number.isSafeInteger(sequence) && sequence > 0 &&
           row.integrityHash === pricedAllocationIntegrityHash(payload) };
     });

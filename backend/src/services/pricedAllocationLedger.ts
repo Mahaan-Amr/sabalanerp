@@ -63,6 +63,7 @@ export type PriorPricedAllocationEvent = {
   discountAmount: string;
   integrityVerified?: boolean;
   ledgerSequence?: number;
+  released?: boolean;
 };
 
 export type PricedAllocationEvidence = {
@@ -216,10 +217,12 @@ const prepareStates = (
       || prior.ledgerSequence !== state.ledgerSequence + 1) {
       throw new PricedAllocationInvariantError('PRIOR_EVENT_HASH_MISMATCH', `Prior event for pricing row ${prior.pricingRowId} failed integrity verification.`);
     }
+    // Released allocations keep their original sequence and integrity checks.
+    state.ledgerSequence = prior.ledgerSequence;
+    if (prior.released) continue;
     state.quantity += parseFixed(prior.quantity, QUANTITY_SCALE);
     state.gross += parseFixed(prior.grossAmount, MONEY_SCALE);
     state.discount += parseFixed(prior.discountAmount, MONEY_SCALE);
-    state.ledgerSequence = prior.ledgerSequence;
   }
   return { versionsBySource, statesByRow };
 };

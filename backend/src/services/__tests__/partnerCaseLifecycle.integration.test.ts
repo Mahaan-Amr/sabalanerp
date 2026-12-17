@@ -1589,7 +1589,7 @@ test('real-schema loading source selects canonical delivery evidence without cha
       throw new Error('Select either the Partner loading lock-order probe or the personal pickup acceptance flow');
     }
     const readConcurrencyOnly = process.env.PARTNER_LOADING_READ_CONCURRENCY_ONLY === '1';
-    const cancellationOnly = ['BEFORE_EXIT', 'AFTER_EXIT'].includes(process.env.PARTNER_LOADING_CANCELLATION_SCENARIO ?? '');
+    const cancellationOnly = ['BEFORE_EXIT', 'AFTER_EXIT', 'RELOAD_AFTER_CANCELLATION'].includes(process.env.PARTNER_LOADING_CANCELLATION_SCENARIO ?? '');
     if (!readConcurrencyOnly && !cancellationOnly && process.env.PERSONAL_PICKUP_ACCEPTANCE !== '1') {
       const loadingProbe = await promisify(execFile)(process.execPath, ['backend/node_modules/tsx/dist/cli.mjs',
         'backend/src/services/__tests__/partnerLoadingHttpProbe.ts'], { timeout: 120_000, env: { ...process.env,

@@ -11,12 +11,12 @@ import { createPrismaDispatchReplayTruthVerifier, replayPersistedDispatchDocumen
 import { DispatchConfirmationService } from '../dispatchConfirmation';
 import { DeterministicBiometricSimulator } from '../biometricSimulator';
 import { ProtectedTemplateVault } from '../biometricTemplateVault';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Prisma } from '@prisma/client';
 import { readPartnerShipmentQuantityProjection } from '../partnerSales/fulfillment/quantityStore';
 import { createReadyPartnerLoadingDriver } from './partnerLoadingDriverFixture';
-import { assessBoundAllocationPricingFreshness } from '../allocationPricingReadModel';
+import { assessBoundAllocationPricingFreshness, readBoundPricedAllocation } from '../allocationPricingReadModel';
 import { normalizeStructuredNumeralsMiddleware } from '../../middleware/normalizeStructuredNumerals';
 
 async function finalizeAreaLoadingInBrowser(input: { base: string; loadingId: string; token: string }) {
@@ -283,7 +283,7 @@ async function main() {
         assert.equal(finalizedAgain.status, 200, JSON.stringify(finalizedAgain.body));
         assert.equal(finalizedAgain.body.data.id, finalized.body.data.id, 'authorized replay returns the same allocation batch');
       }
-      if (cancellationScenario === 'BEFORE_EXIT') {
+      if (cancellationScenario === 'BEFORE_EXIT' || cancellationScenario === 'RELOAD_AFTER_CANCELLATION') {
         const firstRevision = await prisma.logisticsAllocationRevision.findUniqueOrThrow({
           where: { id: finalized.body.data.revisions[0].id }, include: { lines: true, candidate: true },
         });
@@ -341,6 +341,55 @@ async function main() {
           driver.allocation.id === firstRevision.id));
         console.log(`Before exit: cancellation HTTP 200, released ${line.quantity.toFixed()} ${line.unit} (${before.availableToLoad} → ${after.availableToLoad}); allocation and audit retained, retry recorded no duplicate release.`);
 
+        if (cancellationScenario === 'RELOAD_AFTER_CANCELLATION') {
+          const originalPrice = await prisma.$transaction(tx => readBoundPricedAllocation(tx, firstRevision.id,
+            { includeQuantityBasis: true }));
+          // Apply the migration on a database that already contains the cancelled allocation and its price.
+          const migration = await readFile('backend/prisma/migrations/20261217120000_reuse_partner_approved_allocation_pricing/migration.sql', 'utf8');
+          await prisma.$executeRawUnsafe(migration);
+          const replacement = await request('/loadings', 'POST', payload, logisticsSession.token, `${expected.caseId}-replacement-loading`);
+          assert.equal(replacement.status, 201, JSON.stringify(replacement.body));
+          const replacementId: string = replacement.body.data.loadingId;
+          assert.notEqual(replacementId, loadingId);
+          const reloadReason = 'بارگیری دوباره همان مقدار پس از لغو';
+          const reserved = await request(`/canonical-driver-queue/${turnId}/reserve`, 'POST', {
+            loadingId: replacementId, expected, reason: reloadReason,
+          });
+          assert.equal(reserved.status, 200, JSON.stringify(reserved.body));
+          const reallocated = await request(`/loadings/${replacementId}/canonical-allocations/${turnId}`, 'PUT', {
+            expected, reason: reloadReason, lines: [{ sourceKind: 'PARTNER_CASE', productRowId: line.productRowId,
+              quantity: line.quantity.toFixed(), unit: line.unit }],
+          }, logisticsSession.token, `${expected.caseId}-replacement-allocation`);
+          assert.equal(reallocated.status, 200, JSON.stringify(reallocated.body));
+          const finishReplacement = () => request(`/loadings/${replacementId}/finalize`, 'POST', {
+            expected, reason: reloadReason,
+          }, logisticsSession.token, `${expected.caseId}-replacement-finalize`);
+          const refinalized = await finishReplacement();
+          assert.equal(refinalized.status, 200, JSON.stringify(refinalized.body));
+          const replay = await finishReplacement();
+          assert.equal(replay.status, 200, JSON.stringify(replay.body));
+          assert.equal(replay.body.data.id, refinalized.body.data.id);
+          const replacementRevision = await prisma.logisticsAllocationRevision.findUniqueOrThrow({
+            where: { id: refinalized.body.data.revisions[0].id }, include: { lines: true },
+          });
+          assert.notEqual(replacementRevision.id, firstRevision.id);
+          assert.equal(replacementRevision.partnerCaseId, firstRevision.partnerCaseId);
+          assert.equal(replacementRevision.partnerCaseRevision, firstRevision.partnerCaseRevision);
+          assert.equal(replacementRevision.partnerDeliveryId, firstRevision.partnerDeliveryId);
+          assert.equal(replacementRevision.lines[0].partnerLineageId, line.partnerLineageId);
+          assert.equal(replacementRevision.lines[0].quantity.eq(line.quantity), true);
+          const newPrice = await prisma.$transaction(tx => readBoundPricedAllocation(tx, replacementRevision.id,
+            { includeQuantityBasis: true }));
+          assert.deepEqual(newPrice.pricingVersions, originalPrice.pricingVersions, 'both revisions reference the same approved price');
+          assert.deepEqual(newPrice.totals, originalPrice.totals);
+          assert.deepEqual(newPrice.lines[0].quantityBasis, originalPrice.lines[0].quantityBasis,
+            'the cancelled allocation does not consume any of the new pricing quantity basis');
+          assert.equal(newPrice.lines[0].ledgerSequence, originalPrice.lines[0].ledgerSequence + 1);
+          assert.deepEqual(await prisma.$transaction(tx => readBoundPricedAllocation(tx, firstRevision.id,
+            { includeQuantityBasis: true })), originalPrice, 'replacement does not rewrite the cancelled allocation pricing');
+          assert.deepEqual(await quantities(), before);
+          console.log(`Reload after cancellation: new finalized loading HTTP 200 on the same Case, reserved ${line.quantity.toFixed()} ${line.unit} at the same approved price; original pricing and audit retained.`);
+        }
         return;
       }
       if (!repairFixture && !existingLoadingId) assert.equal((await prisma.partnerOperationsControl.findUniqueOrThrow({ where: { id: 'partner-operations' } })).operationalPaused,

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { PrismaClient } from '@prisma/client';
 import { createDispatchDocumentsTemporaryDatabase } from './dispatchDocumentsTemporaryDatabase';
 
 const sourceDatabaseUrl = process.env.DATABASE_URL
@@ -13,7 +12,9 @@ assert.equal(sourceTarget.pathname, '/sabalanerp');
 
 const run = async () => {
   const repositoryRoot = path.resolve(process.cwd(), '..');
-  const database = await createDispatchDocumentsTemporaryDatabase({ repositoryRoot, sourceDatabaseUrl });
+  const database = await createDispatchDocumentsTemporaryDatabase({
+    repositoryRoot, sourceDatabaseUrl, schemaOnly: true, referenceDataTables: ['departments', 'products'],
+  });
   const client = database.client();
   try {
     const migrations = await client.$queryRaw<Array<{ migration_name: string }>>`
@@ -21,6 +22,9 @@ const run = async () => {
     for (const name of ['20261116100000_customer_pickup_driver_source', '20261116100100_customer_pickup_dispatch']) {
       assert.ok(migrations.some(row => row.migration_name === name), `Missing pickup migration ${name}`);
     }
+    await client.accountingDispatchContinuity.upsert({
+      where: { id: 'company' }, create: { id: 'company' }, update: {},
+    });
     execFileSync(process.execPath, [require.resolve('tsx/cli'), 'src/services/__tests__/dispatchPickupVerification.integration.test.ts'], {
       cwd: path.join(repositoryRoot, 'backend'), env: { ...process.env, DATABASE_URL: database.databaseUrl },
       stdio: 'inherit', timeout: 120_000,
@@ -35,7 +39,6 @@ const run = async () => {
       } catch (error) {
         if (!(error instanceof Error) || !error.message.includes('still has sessions or prepared transactions')
           || attempt === 11) throw error;
-        // A full-data clone can trigger autovacuum after the test clients disconnect.
         await new Promise(resolve => setTimeout(resolve, 5_000));
       }
     }

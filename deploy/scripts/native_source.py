@@ -21,6 +21,14 @@ def _docker(*args, sql=''):
     return result.stdout
 
 
+def _direct(cid, pin, sql):
+    return _docker('exec', '-i', cid, '/usr/bin/env', '-i',
+                   'PATH=/usr/local/bin:/usr/bin:/bin', 'PGCONNECT_TIMEOUT=3',
+                   'PGOPTIONS=-c search_path=pg_catalog -c statement_timeout=4000',
+                   'psql', '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', '/var/run/postgresql',
+                   '-p', '5432', '-U', pin['operator'], '-d', pin['database'], sql=sql)
+
+
 class DockerSource:
     """Supervisor callback pinned by the protected caller before handoff."""
 
@@ -31,6 +39,7 @@ class DockerSource:
         lease = LeaseSQL(operation, token, release, commit)
         self._pin = pin.copy()
         self._lease = lease
+        self._checkpoint_digest = None
         self._renewal = lease.renewal(pin, session, sleeping=True)
         self._holder = lease.holder(pin, session, sleeping=True)
         self._host = host
@@ -62,11 +71,7 @@ class DockerSource:
                              if entry.partition('=')[0] == name] == [name + '=' + value])
 
     def _query(self, sql):
-        return _docker('exec', '-i', self._containers['postgres'][0], '/usr/bin/env', '-i',
-                       'PATH=/usr/local/bin:/usr/bin:/bin', 'PGCONNECT_TIMEOUT=3',
-                       'PGOPTIONS=-c search_path=pg_catalog -c statement_timeout=4000',
-                       'psql', '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', '/var/run/postgresql',
-                       '-p', '5432', '-U', self._pin['operator'], '-d', self._pin['database'], sql=sql)
+        return _direct(self._containers['postgres'][0], self._pin, sql)
 
     def __call__(self):
         require(not self._lost)

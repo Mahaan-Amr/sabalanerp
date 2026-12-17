@@ -223,23 +223,7 @@ class Checkpoint:
             require(source.thread.is_alive() and source.renew is callback
                     and original == source.owner == callback._owner)
             source.check()
-            lease = callback._lease
-            require((original[2], release, commit) == (lease._operation, lease._release, lease._commit))
-            sql = f"""
-                SELECT "checkpointJson"::text FROM public.deployment_operations
-                 WHERE id = '{lease._operation}' AND "activeKey" = 'production'
-                   AND "completedAt" IS NULL AND phase = 'REMOTE_CHECKPOINT_VERIFIED'
-                   AND "releaseId" = '{lease._release}' AND "targetCommit" = '{lease._commit}'
-                   AND sha256(convert_to("leaseToken", 'UTF8')) = decode('{lease._digest}', 'hex')
-                   AND "leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '20 seconds'
-                   AND ("checkpointJson"->'manifest'->>'createdAt')::timestamptz
-                       BETWEEN ("startedAt" AT TIME ZONE 'UTC') AND ("checkpointJson"->>'createdAt')::timestamptz
-                   AND ("checkpointJson"->>'createdAt')::timestamptz <= clock_timestamp()
-                   AND ({callback._holder});
-            """
-            row = callback._query(sql)
-            require(row.endswith(b'\n') and row.count(b'\n') == 1)
-            return row[:-1]
+            return _checkpoint_row(callback, original, release, commit)
 
     def remote_checkpoint(self, original, release, commit, inventory, check):
         # The default read-only setting changes inventory. Its independent proof
@@ -268,3 +252,25 @@ class Checkpoint:
         require(self._row(original, release, commit) == row)
         check()
         return hashlib.sha256(row).hexdigest()
+
+
+def _checkpoint_row(callback, original, release, commit):
+    lease = callback._lease
+    require((original[2], release, commit) == (lease._operation, lease._release, lease._commit))
+    sql = f"""
+        SELECT "checkpointJson"::text FROM public.deployment_operations
+         WHERE id = '{lease._operation}' AND "activeKey" = 'production'
+           AND "completedAt" IS NULL AND phase = 'REMOTE_CHECKPOINT_VERIFIED'
+           AND "releaseId" = '{lease._release}' AND "targetCommit" = '{lease._commit}'
+           AND sha256(convert_to("leaseToken", 'UTF8')) = decode('{lease._digest}', 'hex')
+           AND "leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '20 seconds'
+           AND ("checkpointJson"->'manifest'->>'createdAt')::timestamptz
+               BETWEEN ("startedAt" AT TIME ZONE 'UTC') AND ("checkpointJson"->>'createdAt')::timestamptz
+           AND ("checkpointJson"->>'createdAt')::timestamptz <= clock_timestamp()
+           AND ({callback._holder});
+    """
+    row = callback._query(sql)
+    require(row.endswith(b'\n') and row.count(b'\n') == 1)
+    if callback._checkpoint_digest is not None:
+        require(hashlib.sha256(row[:-1]).digest() == callback._checkpoint_digest)
+    return row[:-1]

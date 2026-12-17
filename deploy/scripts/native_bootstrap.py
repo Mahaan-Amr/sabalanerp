@@ -177,6 +177,24 @@ def prepared_source(bridge, token, operator, *, directory, image, backup_host, m
                     require(source._inventory() == inventory)
                 require(remote.remote_checkpoint(owner, release, commit, inventory, check) == checkpoint)
                 check()
+                # The operations tree may differ from the serving application.
+                # Preserve the frozen checkout and stage only the two pinned overlays.
+                import native_postgres_transport as transport
+                from pathlib import Path
+                import stat
+                runtime = Path('/etc/sabalan-runtime')
+                require(runtime.resolve(strict=True) == runtime)
+                info = runtime.lstat()
+                require(info.st_uid == info.st_gid == 0 and stat.S_ISDIR(info.st_mode)
+                        and stat.S_IMODE(info.st_mode) == 0o700)
+                for path in transport.pinned_overlays(Path(__file__).resolve().parents[2]):
+                    check()
+                    file = Path(path)
+                    content = file.read_bytes()
+                    require(hashlib.sha256(content).hexdigest() == transport.OVERLAYS[file.name])
+                    native_provision._write(runtime / file.name, content, 0o600)
+                transport.pinned_overlays()
+                check()
                 journal.record('CHECKPOINT_REVERIFIED', sha256=checkpoint)
                 binding = pin, operation, token, release, commit
                 proof = native_source_close.close(*args, site, *binding)

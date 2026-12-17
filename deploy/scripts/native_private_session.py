@@ -111,6 +111,8 @@ def _launch(args):
 
 def _inputs(receipt, sha, packages, indexes, image, limit):
     import native_host_chain
+    from native_postgres_transport import pinned_overlays
+    pinned_overlays(_SCRIPT.parents[2])
     import native_postgres as pg
 
     state = Path('/opt/sabalanerp/.deploy-state')

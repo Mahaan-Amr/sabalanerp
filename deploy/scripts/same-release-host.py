@@ -67,8 +67,9 @@ def verify_buyer_sms_review(review, raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-NATIVE_COMPOSE = ','.join('/opt/sabalanerp/docker-compose.' + variant + '.yml'
-                          for variant in ('prod', 'native-postgres', 'host-ingress'))
+NATIVE_OVERLAYS = ('docker-compose.native-postgres.yml', 'docker-compose.host-ingress.yml')
+NATIVE_COMPOSE = ','.join(['/opt/sabalanerp/docker-compose.prod.yml',
+                           *('/etc/sabalan-runtime/' + name for name in NATIVE_OVERLAYS)])
 PG_SOCKET = '/run/sabalan-postgres'
 EDGE_SOCKET = '/run/sabalan-ingress'
 
@@ -581,6 +582,9 @@ def installed():
         if name in (SOCKET, SERVICE):
             trusted(UNITS / name)
             require((UNITS / name).read_bytes() == raw)
+    if os.path.lexists(SCRIPTS / 'native-recovery.json'):
+        for name in NATIVE_OVERLAYS:
+            hashes[name] = file_digest(SCRIPTS / name)
     return hashes
 
 

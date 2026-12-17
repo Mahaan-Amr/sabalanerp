@@ -1,5 +1,6 @@
 """Read-only controller transport preflight. Never start, stop or promote anything."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -162,11 +163,31 @@ def inspect_transport(graph, identity):
     require(len(credentials) == 2)
 
 
+OVERLAYS = {
+    'docker-compose.native-postgres.yml': 'ad19d1f47b60bb537c092d08233ee116727455cdc2d635156c12a50ed1a4d8ae',
+    'docker-compose.host-ingress.yml': 'd7ec94a6e23f4201ad6546458f1c27932226edfe400724787f5d5ed4a6cd8b90',
+}
+
+
+def pinned_overlays(root=Path('/etc/sabalan-runtime')):
+    import stat
+    paths = []
+    require(root.resolve(strict=True) == root)
+    for name, sha in OVERLAYS.items():
+        path = root / name
+        info = path.lstat()
+        require(info.st_uid == info.st_gid == 0 and stat.S_ISREG(info.st_mode)
+                and not info.st_mode & 0o022 and info.st_nlink == 1
+                and hashlib.sha256(path.read_bytes()).hexdigest() == sha)
+        paths.append(str(path))
+    return paths
+
+
 def render_graph(env_file, identity, repository):
+    database, ingress = pinned_overlays()
     require(Path(env_file).is_absolute())
     result = subprocess.run(['/usr/bin/docker', 'compose', '-p', 'sabalanerp', '--env-file', env_file,
-                             '-f', 'docker-compose.prod.yml', '-f', 'docker-compose.native-postgres.yml',
-                             '-f', 'docker-compose.host-ingress.yml', '--profile', 'deployment',
+                             '-f', 'docker-compose.prod.yml', '-f', database, '-f', ingress, '--profile', 'deployment',
                              'config', '--format', 'json'], check=True, timeout=30, cwd=repository,
                             stdin=subprocess.DEVNULL, capture_output=True,
                             env={'PATH': '/usr/bin:/bin', 'SABALAN_POSTGRES_SOCKET_GID': str(identity['socketGid'])})
@@ -178,7 +199,6 @@ def render_graph(env_file, identity, repository):
 
 def verify_original_roles(identity, graph, operation, *, running=None):
     """Reconstruct the original role pin, permitting only the Unix socket transport change."""
-    import hashlib
     import re
     import stat
     import native_postgres as pg

@@ -19,3 +19,11 @@ Run from repository root with Python 3.12, PyYAML, OpenSSL, sh and Ubuntu Nginx 
     python3 -B -m unittest discover -s deploy/scripts -p test_host_ingress.py
 
 The isolated fixture uses ephemeral loopback ports and a temporary certificate. It adapts the private template for Noble by removing the newer http2 directive and replacing container dependencies. It covers private TLS, health, retirement, missing socket, missing admission and operation-bound maintenance. Real Compose recreation, container image syntax, WebSocket upgrade traffic, client identity at the backend, boot ordering, renewal, protected controller wiring and full outage rehearsal remain unqualified.
+
+## Certbot source preflight (before first mount only)
+
+The protected root operator may run `/usr/bin/python3 -IBS deploy/scripts/native_certificates.py` with the original exclusive deployment flock inherited on fd 9. There are no path or lock overrides. Keep renewal quiescent for the check. Both host destinations must still be absent, including dangling links. Failure stops preparation. The check validates the pinned source paths, archive generation, key permissions, current leaf validity and both DNS SANs. OpenSSL compares only public keys. Chain trust, remaining renewal margin and actual Docker volume identity require separate verification.
+
+The two .mount files describe read-only views of existing local volumes under /var/lib/docker. Keep the units root-owned mode 0644. The nginx.service requirement depends on the units' RequiredBy links. Before any separately authorized activation recheck the complete paths and volume identities. Verify actual mount sources, ro/nodev/nosuid/noexec flags, absence of nested mounts, boot ordering and worker access before relying on them. Neither the preflight nor these offline inputs install or start units. Certbot in Compose retains exclusive renewal and challenge custody.
+
+Run the fixture tests as Linux root with OpenSSL using `python3 -B -m unittest discover -s deploy/scripts -p test_native_certificates.py`. They use a temporary tree and perform no mounts.

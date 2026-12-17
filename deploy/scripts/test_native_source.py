@@ -205,6 +205,27 @@ class SourceCloseTest(unittest.TestCase):
         return close(self.source._host, self.journal, self.supervisor, self.site, self.pin,
                      'deploy-test', 'd'*64, 'candidate', 'e'*40)
 
+    def test_destination_record_excludes_monitor_until_journal_matches(self):
+        import threading
+        proof = self.close()
+        observed = []
+        append = self.journal.record
+
+        def record(*args, **kwargs):
+            append(*args, **kwargs)
+            def monitor():
+                acquired = self.supervisor.lock.acquire(blocking=False)
+                observed.append(acquired)
+                if acquired:
+                    self.supervisor.lock.release()
+            thread = threading.Thread(target=monitor)
+            thread.start()
+            thread.join(2)
+        with patch.object(self.journal, 'record', side_effect=record):
+            proof._record('DESTINATION_ENABLE_VERIFIED', sha256='c'*64)
+        self.assertEqual(observed, [False])
+        proof._check()
+
     def test_expiry_during_last_abort_confirmation_never_sends_reset(self):
         proof = self.close()
         expired = False

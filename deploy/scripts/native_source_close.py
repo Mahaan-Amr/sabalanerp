@@ -145,14 +145,17 @@ class _Closure:
                 require(site.fenced(owner, release, commit) == boundary)
 
         def record(phase, **details):
-            guard()
-            journal.record(phase, **details)
-            current = install._guard(host, journal, supervisor)
-            require(current[:-1] == rows and current[-1]['phase'] == phase
-                    and current[-1]['operation'] == operation
-                    and all(current[-1][k] == v for k, v in details.items()))
-            rows.append(current[-1])
-            guard()
+            # The overlap monitor checks the journal under this lock. It must
+            # never observe the durable append before rows is advanced.
+            with supervisor.lock:
+                guard()
+                journal.record(phase, **details)
+                current = install._guard(host, journal, supervisor)
+                require(current[:-1] == rows and current[-1]['phase'] == phase
+                        and current[-1]['operation'] == operation
+                        and all(current[-1][k] == v for k, v in details.items()))
+                rows.append(current[-1])
+                guard()
 
         def sample(closed):
             guard()

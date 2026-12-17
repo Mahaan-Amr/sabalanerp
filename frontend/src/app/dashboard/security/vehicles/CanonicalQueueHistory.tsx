@@ -15,7 +15,7 @@ import {
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { createSecurityAPI } from "@/lib/api";
-import GuardSepidarInvoiceNumbers from "./GuardSepidarInvoiceNumbers";
+import GuardInvoiceNumbers from "./GuardInvoiceNumbers";
 import GuardDriverPhone from "./GuardDriverPhone";
 import GuardDeliveryReceipts, { type GuardDeliveryReceipt } from "./GuardDeliveryReceipts";
 
@@ -59,6 +59,7 @@ type HistoryTurn = {
   admittedAt: string;
   driverSource: string;
   driverPhone?: string | null;
+  salesInvoiceNumber?: string;
   sepidarInvoiceNumbers?: string[];
   deliveryReceipts?: GuardDeliveryReceipt[];
   projectReturnStatus?: "CANCELLED_WITHOUT_DELIVERY" | "RECEIVED" | "AWAITING_RECEIPT" | null;
@@ -157,7 +158,7 @@ export default function CanonicalQueueHistory({ refresh, securityAPI, receiptMan
                   <p className="text-sm sds-text-primary">{turnLabel(turn)}</p>
                   <GuardDriverPhone phone={turn.driverPhone} />
                   <p className="mt-1 text-xs sds-text-muted">پذیرش {formatTime(turn.admittedAt)}</p>
-                  <GuardSepidarInvoiceNumbers numbers={turn.sepidarInvoiceNumbers} />
+                  <GuardInvoiceNumbers salesInvoiceNumber={turn.salesInvoiceNumber} sepidarInvoiceNumbers={turn.sepidarInvoiceNumbers} />
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {turn.projectReturnStatus === "CANCELLED_WITHOUT_DELIVERY" && <ErpBadge tone="neutral">مرجوعی لغو شد</ErpBadge>}

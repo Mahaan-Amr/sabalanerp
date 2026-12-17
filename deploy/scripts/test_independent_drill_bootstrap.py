@@ -53,14 +53,19 @@ class Bootstrap(unittest.TestCase):
                     exercise()
                 service.stdin.close.assert_called_once()
                 command = launch.call_args.args[0]
-                for prop in ['PrivateNetwork=yes', 'RestrictAddressFamilies=AF_UNIX', 'User=70', 'Group=70',
+                for prop in ['PrivateNetwork=yes', 'RestrictAddressFamilies=AF_UNIX', 'CapabilityBoundingSet=CAP_SETUID CAP_SETGID',
                              'RootImage=/dev/shm/test/runtime.raw']:
                     self.assertIn('--property='+prop, command)
+                start = command.index('/usr/local/bin/gosu')
+                self.assertEqual(command[start:start+3], ['/usr/local/bin/gosu', '70:70', '/bin/sh'])
+                self.assertFalse(any(arg.startswith(('--property=User=', '--property=Group=')) for arg in command))
+                self.assertIn('CapEff:', drill.WORKER)
                 payload = service.stdin.write.call_args.args[0]
                 values = [(root / filename).read_bytes().strip() for filename in
                           ('marker', 'owner.password', 'sabalan_application_runtime.password')]
                 self.assertEqual(len(set(values)), 3)
-                for secret in values:
+                self.assertNotIn(values[2], payload)
+                for secret in values[:2]:
                     self.assertIn(secret, payload)
                     self.assertNotIn(secret.decode(), str(command))
                 self.assertFalse((root / 'sabalan_allocation_controller.password').exists())
@@ -74,10 +79,22 @@ class Bootstrap(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sql = drill.payload(Path(tmp), plan).decode().splitlines()[2]
         for role in plan["roles"]:
-            self.assertIn(f'CREATE ROLE "{role["name"]}" NOINHERIT ', sql)
+            self.assertIn(f'CREATE ROLE "{role["name"]}" NOINHERIT NOLOGIN ', sql)
+        self.assertNotIn("PASSWORD", sql)
+        self.assertIn("NOT rolcanlogin AND rolpassword IS NULL", sql)
         self.assertIn("NOT rolinherit", sql)
-        self.assertIn("SELECT count(*) FROM pg_catalog.pg_roles", sql)
+        self.assertIn("SELECT count(*) FROM pg_catalog.pg_authid", sql)
         self.assertIn(") = 3", sql)
+
+    def test_controller_logins_are_rejected(self):
+        for index in (0, 2):
+            plan = inventory()
+            plan["roles"].append(dict(name="sabalan_sepidar_opening_controller", login=False,
+                                      connectionLimit=-1, validUntil=None))
+            plan["roles"][index]["login"] = True
+            raw = json.dumps(plan).encode()
+            with self.assertRaises(ValueError):
+                drill.parse_inventory(raw, hashlib.sha256(raw).hexdigest())
 
     def test_existing_cluster_is_never_reused_or_removed(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -46,7 +46,8 @@ def parse_inventory(raw, pin):
             and isinstance(roles, list) and len(roles) in (2, 3))
     for role, name in zip(roles, ROLES):
         require(set(role) == {"name", "login", "connectionLimit", "validUntil"} and role["name"] == name
-                and type(role["login"]) is bool and type(role["connectionLimit"]) is int
+                and type(role["login"]) is bool and (not role["login"] or name == ROLES[1])
+                and type(role["connectionLimit"]) is int
                 and -1 <= role["connectionLimit"] < 2**31
                 and (role["validUntil"] is None or re.fullmatch(EXPIRY, role["validUntil"], re.ASCII)))
     return plan
@@ -59,6 +60,7 @@ export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C
 export PGDATA=/var/lib/postgresql/data PGHOST=/mnt PGPORT=5432
 test "$(id -u)" = 70
 test "$(id -g)" = 70
+grep -Eq '^CapEff:[[:space:]]+0+$' /proc/$$/status
 test "$(postgres --version)" = 'postgres (PostgreSQL) 15.16'
 IFS= read -r PGUSER
 export PGUSER
@@ -98,9 +100,12 @@ def payload(root, plan):
            f"INSERT INTO deployment_drill_environment_marker(marker) VALUES ('{marker}');"]
     for role in plan["roles"]:
         name = role["name"]
-        login = f"LOGIN PASSWORD '{secret(root, name+'.password')}'" if role["login"] else "NOLOGIN"
+        # The migration seed requires passwordless NOLOGIN roles until it completes.
+        if role["login"]:
+            require(name == ROLES[1])
+            secret(root, name + ".password")
         expiry = f" VALID UNTIL '{role['validUntil']}'" if role["validUntil"] else ""
-        sql.append(f'CREATE ROLE "{name}" NOINHERIT {login} CONNECTION LIMIT {role["connectionLimit"]}{expiry};')
+        sql.append(f'CREATE ROLE "{name}" NOINHERIT NOLOGIN CONNECTION LIMIT {role["connectionLimit"]}{expiry};')
     sql.append(f'CREATE DATABASE sabalan_drill OWNER "{owner}";')
     principals = ", ".join(f"'{role['name']}'" for role in plan["roles"])
     sql.append(f"""SELECT json_build_object('name',datname,'oid',oid::text,'owner',pg_get_userbyid(datdba),
@@ -109,8 +114,9 @@ def payload(root, plan):
         AND session_user=current_user AND current_user='{owner}' AND current_setting('is_superuser')='on'
         AND current_setting('server_version_num')='150016' AND current_setting('listen_addresses')=''
         AND current_setting('unix_socket_directories')='/mnt' AND inet_server_addr() IS NULL
-        AND (SELECT count(*) FROM pg_catalog.pg_roles
-             WHERE rolname IN ({principals}) AND NOT rolinherit) = {len(plan["roles"])}
+        AND (SELECT count(*) FROM pg_catalog.pg_authid
+             WHERE rolname IN ({principals}) AND NOT rolinherit
+             AND NOT rolcanlogin AND rolpassword IS NULL) = {len(plan["roles"])}
         AND (SELECT marker FROM deployment_drill_environment_marker WHERE singleton)='{marker}';""")
     return (owner+"\n"+password+"\n"+" ".join(sql).replace("\n", " ")+"\n").encode()
 
@@ -122,9 +128,9 @@ def service(image, root, plan):
     properties = [
         f"RootImage={image}", f"BindPaths={root}/data:{data}", f"ReadWritePaths={data}",
         f"BindPaths={root}/socket:/mnt", "ReadWritePaths=/mnt",
-        "User=70", "Group=70", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+        "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
         "ProtectSystem=strict", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectHome=yes",
-        "NoNewPrivileges=yes", "CapabilityBoundingSet=", "KillMode=control-group",
+        "NoNewPrivileges=yes", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID", "KillMode=control-group",
         "UMask=0077", "MountAPIVFS=yes", "LimitCORE=0", "RuntimeMaxSec=14400",
     ]
     # systemd 249 expands dollar references in command lines. Encode only
@@ -132,7 +138,7 @@ def service(image, root, plan):
     script = base64.b64encode(WORKER.encode()).decode()
     command = ["/usr/bin/systemd-run", "--wait", "--collect", "--quiet", "--pipe",
                "--unit=sabalan-drill-"+secrets.token_hex(16),
-               *["--property="+prop for prop in properties], "/bin/sh", "-eu", "-c",
+               *["--property="+prop for prop in properties], "/usr/local/bin/gosu", "70:70", "/bin/sh", "-eu", "-c",
                f"echo {script} | /bin/busybox base64 -d > /tmp/start && exec /bin/sh -eu /tmp/start"]
     prepare_empty(root)
     request = payload(root, plan)

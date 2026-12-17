@@ -132,3 +132,19 @@ class Restore(unittest.TestCase):
         self.assertIn(["kill", "f"*64], actions)
         self.assertTrue(any(args[0]=="inspect" for args in actions))
         self.assertEqual(self.side.read_bytes(), self.original)
+
+    def test_interrupted_restore_preserves_running_record_and_original_owner(self):
+        self.fixture()
+        self.process()
+        record = dict(format="sabalan-independent-checkpoint-drill/v1", status="RUNNING", phase="RESTORING",
+                      operationId="drill-deploy-r-123", checkpointId="deploy-r", releaseId="r",
+                      checksum=self.meta["checksum"], size=7, startedAt="2026-01-02T00:00:00.000Z")
+        failed = json.dumps(dict(self.meta, independentRestoreVerified=False, lastDrill=record)).encode()
+        def restore(input, timeout):
+            self.side.write_bytes(failed)
+        self.launch.return_value.communicate.side_effect = restore
+        self.launch.return_value.returncode = 1
+        with patch("os.chown") as chown, self.assertRaises(ValueError):
+            drill.run(*self.args)
+        chown.assert_called_once()
+        self.assertEqual(self.side.read_bytes(), failed)

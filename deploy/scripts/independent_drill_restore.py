@@ -48,7 +48,14 @@ def run(image, inventory, pin, scratch, work):
         capacity(scratch, work)
         require(read(side) == raw and os.path.samestat(original, regular(side)))
         env.update(settings(scratch, target, side, seal_pin))
-        supervise(options(scratch, work, side, seal), env, scratch, work)
+        try:
+            supervise(options(scratch, work, side, seal), env, scratch, work)
+        except Exception:
+            failed = read(side)
+            if failed != raw:
+                verify_running(raw, failed)
+                restore_owner(side, original, failed)
+            raise
         require(observe_host() == host)
         updated = read(side)
         meta = json.loads(updated)
@@ -66,10 +73,7 @@ def run(image, inventory, pin, scratch, work):
                 and record["verifiedDatabaseRoles"] == dict(snapshotSha256=plan["snapshotSha256"],
                                                             owner=target["owner"], targetSealSha256=seal_pin)
                 and record["verifiedProtectedCatalog"] == dict(sourceComponentSha256=catalog))
-        with side.open("rb") as stream:
-            require(os.path.samestat(os.fstat(stream.fileno()), regular(side)) and stream.read() == updated)
-            os.chown(stream.fileno(), original.st_uid, original.st_gid)
-            os.fsync(stream.fileno())
+        restore_owner(side, original, updated)
     return dict(ok=True, stopped=True, operationId=operation, reportSha256=sha(report), sidecarSha256=sha(updated))
 
 
@@ -80,6 +84,24 @@ ENV = PRIVATE/"drill-current-6e8-8bf-tools-20261117/runtime.env"
 STORE = Path("/srv/sabalanerp-recovery/checkpoints")
 UID = 997
 REMOTE = "/app/deployment-remote"
+
+
+def verify_running(raw, failed):
+    original, changed = json.loads(raw), json.loads(failed)
+    record = changed["lastDrill"]
+    require(re.fullmatch("drill-"+original["id"]+"-[0-9]+", record["operationId"])
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{3}Z", record["startedAt"]))
+    expected = dict(format="sabalan-independent-checkpoint-drill/v1", status="RUNNING", phase="RESTORING",
+                    operationId=record["operationId"], checkpointId=original["id"], releaseId=original["releaseId"],
+                    checksum=original["checksum"], size=original["size"], startedAt=record["startedAt"])
+    require(changed == dict(original, independentRestoreVerified=False, lastDrill=expected))
+
+
+def restore_owner(side, original, updated):
+    with side.open("rb") as stream:
+        require(os.path.samestat(os.fstat(stream.fileno()), regular(side)) and stream.read() == updated)
+        os.chown(stream.fileno(), original.st_uid, original.st_gid)
+        os.fsync(stream.fileno())
 
 
 def sha(data):

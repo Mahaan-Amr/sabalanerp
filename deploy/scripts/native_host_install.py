@@ -12,6 +12,7 @@ separate protected decision. No caller-supplied receipt files are accepted.
 The caller owns recovery and journal completion. Never enable or start nginx
 here, including after a successful install.
 """
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ from native_engine_masks import _absent, _sync, POLICY
 import native_host_packages as review
 
 STATE = Path('/opt/sabalanerp/.deploy-state')
+DPKG = Path('/var/lib/dpkg')
 MASK = Path('/etc/systemd/system/nginx.service')
 HOOK = Path('/usr/sbin/policy-rc.d')
 PREFIX = ['BEGIN', 'both-storage-hosts', 'signed-host-package-chain', 'host-package-review',
@@ -99,6 +101,8 @@ def _install(host, journal, supervisor, directory, rows):
         os.unlink(stream.name)
     _sync(HOOK.parent)
     hook = _hook_identity()
+    launched = False
+    exited = None
     try:
         with review._isolated_apt(directory, RUNTIME) as (options, env):
             env.update(DEBIAN_FRONTEND='noninteractive', NEEDRESTART_SUSPEND='1', NEEDRESTART_MODE='l')
@@ -115,6 +119,7 @@ def _install(host, journal, supervisor, directory, rows):
             guard()
             _masked(mask)
             require(_hook_identity() == hook)
+            launched = True
             child = subprocess.Popen([apt, '--yes', *options], env=env, start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
@@ -135,6 +140,7 @@ def _install(host, journal, supervisor, directory, rows):
                             continue
                     journal.record('HOST_PACKAGE_LATE_EXIT', status=late)
                 raise RuntimeError('Host package completion uncertain') from error
+            exited = child.pid
             journal.record('HOST_PACKAGE_EXIT', status=status)
             phases.extend(['HOST_PACKAGE_PID', 'HOST_PACKAGE_EXIT'])
             guard()
@@ -148,15 +154,40 @@ def _install(host, journal, supervisor, directory, rows):
     finally:
         _masked(mask)
         guard()
-        require(_hook_identity() == hook)
-        HOOK.unlink()
-        _sync(HOOK.parent)
+        require(not launched or exited is not None)
+        _release_policy(hook, exited)
     guard()
     _masked(mask)
     journal.record('HOST_PACKAGES_VERIFIED', sha256=digest)
 
 
 RUNTIME = '/run'
+
+
+def _release_policy(hook, group):
+    import fcntl
+
+    # apt can die before dpkg. Check its session's original process group
+    # and hold both POSIX package locks through durable policy removal.
+    with ExitStack() as stack:
+        for path in (DPKG / 'lock-frontend', DPKG / 'lock'):
+            info = _trusted(path)
+            stream = stack.enter_context(path.open('r+b'))
+            require(os.path.samestat(info, os.fstat(stream.fileno())))
+            try:
+                fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise RuntimeError('Host package lock unavailable') from error
+        if group is not None:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise RuntimeError('Host package process group still active')
+        require(_hook_identity() == hook)
+        HOOK.unlink()
+        _sync(HOOK.parent)
 
 
 def _parents():

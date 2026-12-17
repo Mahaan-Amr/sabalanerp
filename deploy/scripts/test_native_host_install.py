@@ -10,7 +10,7 @@ class HostInstall(unittest.TestCase):
             install.install_host_packages(None, None, None, None)
         spawn.assert_not_called()
 
-    def exercise(self, status=0, drift=False, late=False, changed_script=False):
+    def exercise(self, status=0, drift=False, late=False, changed_script=False, orphan=False, busy=False):
         import hashlib
         import json
         import os
@@ -40,6 +40,15 @@ class HostInstall(unittest.TestCase):
         if late:
             import subprocess
             child.wait.side_effect = [subprocess.TimeoutExpired('apt', 600), 0]
+        self.enterContext(patch.object(os, 'killpg', create=True,
+                                       side_effect=None if orphan else ProcessLookupError))
+        for lock in ('lock-frontend', 'lock'):
+            (root / lock).touch()
+        self.enterContext(patch.object(install, 'DPKG', root, create=True))
+        locks = Mock(LOCK_EX=2, LOCK_NB=4)
+        if busy:
+            locks.lockf.side_effect = [None, BlockingIOError()]
+        self.enterContext(patch.dict('sys.modules', fcntl=locks))
         spawn = self.enterContext(patch('subprocess.Popen', return_value=child))
         self.enterContext(patch.multiple(install, STATE=root, MASK=mask, HOOK=hook))
         self.enterContext(patch.object(host, 'check', return_value=(1, 2)))
@@ -79,7 +88,7 @@ class HostInstall(unittest.TestCase):
             return SimpleNamespace(stdout=output, stderr=b'')
 
         with patch('subprocess.run', side_effect=command):
-            if status or drift or late or changed_script:
+            if status or drift or late or changed_script or busy:
                 with self.assertRaises(RuntimeError):
                     install.install_host_packages(host, journal, supervisor, root)
             else:
@@ -91,12 +100,18 @@ class HostInstall(unittest.TestCase):
         self.assertCountEqual([Path(p).name for p in argv[argv.index('install') + 1:]],
                               [name + '.deb' for name in install.review.PINS])
         self.assertEqual(mask.read_text(), '/dev/null')
-        self.assertEqual(hook.exists(), late)
+        self.assertEqual(hook.exists(), late or orphan or busy)
         return [json.loads(row)['phase'] for row in journal.path.read_bytes().splitlines()]
 
     def test_exact_offline_install_leaves_persistent_mask(self):
         self.assertEqual(self.exercise()[-4:], ['HOST_PACKAGE_STARTED', 'HOST_PACKAGE_PID',
                                                 'HOST_PACKAGE_EXIT', 'HOST_PACKAGES_VERIFIED'])
+
+    def test_apt_death_with_live_package_group_retains_policy(self):
+        self.assertEqual(self.exercise(status=-9, orphan=True)[-1], 'CONTROLLED_RECOVERY')
+
+    def test_dpkg_outside_apt_group_holding_database_lock_retains_policy(self):
+        self.assertEqual(self.exercise(busy=True)[-1], 'CONTROLLED_RECOVERY')
 
     def test_partial_install_requires_recovery(self):
         self.assertEqual(self.exercise(status=1)[-1], 'CONTROLLED_RECOVERY')

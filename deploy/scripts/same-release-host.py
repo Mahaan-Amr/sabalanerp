@@ -203,7 +203,22 @@ SQL = """SELECT json_build_object(
    AND NOT EXISTS (SELECT FROM public.accounting_tax_outbox_messages WHERE status IN ('PROCESSING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts
        WHERE "providerDeliveryState"='UNKNOWN' OR ("providerDeliveryState"='PENDING' AND "dispatchStartedAt" IS NOT NULL))
-) FROM public.deployment_operations current_deployment ORDER BY "startedAt" DESC LIMIT 1"""
+ ) FROM public.deployment_operations current_deployment
+ -- Only a verified pre-mutation abort of this same build can follow the
+ -- serving release. Never take the aborted operation's identity or report.
+ WHERE phase='COMPLETED' AND NOT EXISTS (
+   SELECT FROM public.deployment_operations later
+   WHERE later.id<>current_deployment.id AND later."startedAt">=current_deployment."startedAt"
+   AND (later.phase='ABORTED' AND later."activeKey" IS NULL AND later."completedAt" IS NOT NULL
+        AND later."startedAt">current_deployment."completedAt"
+        AND later."targetCommit"=current_deployment."targetCommit"
+        AND later."reportJson" IS NULL
+        AND later."checkpointJson"->>'deploymentId'=later.id
+        AND later."checkpointJson"->>'releaseId'=later."releaseId"
+        AND later."checkpointJson"->>'targetCommit'=later."targetCommit"
+        AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+       ) IS NOT TRUE)
+ ORDER BY "startedAt" DESC LIMIT 1"""
 
 
 def docker(*args):

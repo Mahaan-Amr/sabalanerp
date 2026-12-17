@@ -1,11 +1,14 @@
 """Private cold metadata envelope. Caller supplies trusted evidence and key pin
 out of band, owns binary streams and must discard failed output.
 """
+from copy import deepcopy
 import functools
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import stat
 import zlib
 
 from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
@@ -14,6 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from docker_engine_controller import Blocked, require
+from native_engine_cold import ROOTS, _identity
+from native_engine_pack import _private
 
 _MAGIC = b'SABALAN-COLD-1\0'
 _CHUNK = 1024 * 1024
@@ -21,6 +26,10 @@ _CHUNK = 1024 * 1024
 
 def _oaep():
     return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
 
 def _aad(operation, evidence, pin, public):
@@ -31,8 +40,7 @@ def _aad(operation, evidence, pin, public):
     require(evidence['complete_recovery'] is False and re.fullmatch('[a-f0-9]{64}', evidence['sha256']))
     size = evidence['archive'][5]
     require(type(size) is int and 0 < size <= (1 << 36) - 32)  # GCM per-message limit
-    aad = json.dumps([operation, evidence, pin], sort_keys=True, separators=(',', ':'), allow_nan=False)
-    return aad.encode(), size, evidence['sha256']
+    return _canonical([operation, evidence, pin]), size, evidence['sha256']
 
 
 def _read(source, size, guard):
@@ -108,7 +116,7 @@ class _Original:
         self.decoder = zlib.decompressobj(wbits=31)
         self.digest = hashlib.sha256()
 
-    def update(self, data, guard):
+    def update(self, data, guard, output):
         while data:
             guard()
             require(not self.decoder.eof)
@@ -116,6 +124,8 @@ class _Original:
             self.remaining -= len(chunk)
             require(self.remaining >= 0 and not self.decoder.unused_data)
             self.digest.update(chunk)
+            if output is not None:
+                _write(output, chunk, guard)
             data = self.decoder.unconsumed_tail
 
     def verify(self):
@@ -125,6 +135,10 @@ class _Original:
 @_protected
 def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
     """Hash plaintext internally. Release only ciphertext identity after authentication."""
+    return _decrypt(source, operation, evidence, private_pem, pin, guard, None)
+
+
+def _decrypt(source, operation, evidence, private_pem, pin, guard, output):
     guard()
     private = serialization.load_pem_private_key(private_pem, password=None)
     require(isinstance(private, rsa.RSAPrivateKey))
@@ -146,7 +160,9 @@ def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
         decrypted = cipher.update(chunk)
         clear.update(decrypted)
         if original:
-            original.update(decrypted, guard)
+            original.update(decrypted, guard, output)
+        elif output is not None:
+            _write(output, decrypted, guard)
         remaining -= len(chunk)
     tag = _read(source, 16, guard)
     require(cipher.finalize_with_tag(tag) == b'')
@@ -159,3 +175,61 @@ def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
     guard()
     return dict(sha256=sealed.hexdigest(), size=len(header) + size + 16,
                 complete_recovery=False)
+
+
+def _scratch(directory):
+    require(hasattr(os, 'O_TMPFILE') and os.geteuid() == 0 and isinstance(directory, Path)
+            and directory.is_absolute() and '..' not in directory.parts
+            and not any(directory.is_relative_to(Path('/') / root) for root in ROOTS)
+            and directory.resolve(strict=True) == directory)
+    owner = directory.lstat()
+    require(stat.S_ISDIR(owner.st_mode) and owner.st_uid == 0 and stat.S_IMODE(owner.st_mode) == 0o700)
+    for parent in directory.parents:
+        p = parent.lstat()
+        require(p.st_uid == 0 and (not p.st_mode & 0o022 or p.st_mode & stat.S_ISVTX))
+    return owner
+
+
+@_protected
+def recover_cold(source, directory, *, operation, evidence, private_pem, pin, guard):
+    """Publish one authenticated archive in supervised private Linux scratch.
+
+    Raw evidence must include name at sealing time. Caller discards failed scratch.
+    """
+    frozen = deepcopy(evidence)
+    name = frozen['name']
+    require(name in ('cold.tar', 'writable.tar'))
+    original = frozen.get('original', frozen)
+    require(isinstance(original, dict) and original.get('name', name) == name
+            and 'compression' not in original and 'original' not in original)
+    guard()
+    owner = _scratch(directory)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        require(os.path.samestat(owner, os.fstat(fd)))
+        with os.fdopen(os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=fd), 'w+b') as out:
+            _decrypt(source, operation, frozen, private_pem, pin, guard, out)
+            out.flush()
+            os.fsync(out.fileno())
+            created = os.fstat(out.fileno())
+            require(created.st_size == original['archive'][5] and created.st_nlink == 0
+                    and stat.S_IMODE(created.st_mode) == 0o600)
+            out.seek(0)
+            digest = hashlib.sha256()
+            remaining = created.st_size
+            while remaining:
+                chunk = _read(out, min(remaining, _CHUNK), guard)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            guard()
+            require(digest.hexdigest() == original['sha256']
+                    and _identity(created) == _identity(os.fstat(out.fileno())))
+            require(_canonical(evidence) == _canonical(frozen) and os.path.samestat(owner, _scratch(directory)))
+            # linkat follows the proc fd to the unnamed inode, never replacing an entry.
+            os.link(f'/proc/self/fd/{out.fileno()}', name, dst_dir_fd=fd, follow_symlinks=True)
+            os.fsync(fd)
+            identity = _private(directory / name)
+            require(identity == _identity(os.fstat(out.fileno())))
+            return dict(original, archive=identity)
+    finally:
+        os.close(fd)

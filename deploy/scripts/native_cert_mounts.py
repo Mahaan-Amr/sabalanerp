@@ -24,11 +24,9 @@ VIEWS = {
 
 
 def validate_prefix(rows, operation):
-    _validate(rows, PREFIX, operation)
-    require(rows[5]["sha256"] == rows[8]["sha256"] == rows[3]["sha256"]
-            and type(rows[6]["pid"]) is int and rows[6]["pid"] > 0
-            and type(rows[7]["status"]) is int and rows[7]["status"] == 0
-            and rows[9]["sha256"] == rows[10]["sha256"] == rows[11]["sha256"]
+    postgres.validate_packages(rows[:10], operation)
+    _validate(rows[10:], PREFIX[10:], operation)
+    require(rows[9]["sha256"] == rows[10]["sha256"] == rows[11]["sha256"]
             and re.fullmatch("[0-9a-f]{64}", rows[9]["sha256"]))
 
 
@@ -42,6 +40,15 @@ def provision(host, journal, supervisor):
             require(install._guard(host, journal, supervisor) == rows)
             install._masked(mask)
 
+        if postgres.reused(rows):
+            guard()
+            digest = verify()
+            journal.record('CERT_MOUNTS_STARTED', sha256=digest)
+            require(install._guard(host, journal, supervisor)[:-1] == rows)
+            install._masked(mask)
+            require(verify() == digest)
+            journal.record('CERT_MOUNTS_VERIFIED', sha256=digest)
+            return digest
         return _install(guard, journal, rows)
     except BaseException:
         journal.record("CONTROLLED_RECOVERY", unresolved=True)

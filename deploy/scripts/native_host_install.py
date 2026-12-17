@@ -61,8 +61,53 @@ def _guard(host, journal, supervisor):
     require(journal._bootstrap_owner_sha256 == digest)
     if len(rows) > len(PREFIX):
         started = rows[len(PREFIX)]
-        require(started['phase'] == 'HOST_PACKAGE_STARTED' and started.get('ownerSha256') == digest)
+        require(started['phase'] in ('HOST_PACKAGE_STARTED', 'HOST_REUSE_STARTED') and started.get('ownerSha256') == digest)
     return rows
+
+
+def reuse_review(directory):
+    """Match the installed host to the authenticated archives after an aborted copy."""
+    import grp
+    import pwd
+    import native_cert_mounts as mounts
+    import native_ingress_install as ingress
+    import native_postgres as pg
+    identity = review._lock()
+    _parents()
+    _absent(HOOK)
+    mask = _mask_identity()
+    _masked(mask)
+    for path in (pg.BASE, pg.DATA.parent, Path(pg.SOCKET), Path('/run/nginx.pid'),
+                 Path('/etc/sabalan-ingress'), Path('/etc/.sabalan-ingress-install')):
+        _absent(path)
+    user = pwd.getpwnam(pg.ACCOUNT)
+    group = grp.getgrnam(pg.ACCOUNT)
+    clients = grp.getgrnam(pg.CLIENTS)
+    require(0 < user.pw_uid < 1000 and user.pw_gid == group.gr_gid > 0
+            and group.gr_gid != clients.gr_gid and clients.gr_gid > 0
+            and user.pw_dir == '/nonexistent' and user.pw_shell == '/usr/sbin/nologin'
+            and not group.gr_mem and not clients.gr_mem
+            and not any(g.gr_name != pg.ACCOUNT and user.pw_name in g.gr_mem for g in grp.getgrall())
+            and not any(u.pw_name != pg.ACCOUNT and (u.pw_uid == user.pw_uid or
+                        u.pw_gid in (group.gr_gid, clients.gr_gid)) for u in pwd.getpwall()))
+    review.verify_directory(directory)
+    inventory = _inventory()
+    evidence = {}
+    for name, (version, arch, _) in review.PINS.items():
+        require(inventory.get(name) == (arch, 'install ok installed', version))
+        evidence[name] = review.review_archive(directory / (name + '.deb'), name)
+        files = _Linux().installed('libpq5:amd64' if name == 'libpq5' else name)
+        require({k: hashlib.sha256(v).hexdigest() for k, v in files.items()} == evidence[name]['scripts'])
+    require(not review._read('/usr/bin/dpkg', '--verify', *review.PINS))
+    ingress._read(Path('/etc/nginx/nginx.conf'), ingress.STOCK, 0o644)
+    ingress._read(Path('/usr/sbin/nginx'), ingress.BIN, 0o755)
+    ingress._read(Path('/usr/lib/systemd/system/nginx.service'), ingress.UNIT, 0o644)
+    cert = mounts.verify()
+    _masked(mask)
+    require(review._lock() == identity and inventory == _inventory())
+    return dict(verified=True, reuse=True, packages=evidence, certificate=cert,
+                account=[user.pw_uid, group.gr_gid, clients.gr_gid],
+                inventorySha256=hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest())
 
 
 def install_host_packages(host, journal, supervisor, directory):
@@ -73,7 +118,19 @@ def install_host_packages(host, journal, supervisor, directory):
     journal._bootstrap_owner_sha256 = digest
 
     try:
-        _install(host, journal, supervisor, directory, rows)
+        if os.path.lexists(MASK):
+            evidence = reuse_review(directory)
+            receipt = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+            require(rows[3]['sha256'] == receipt)
+            journal.record('HOST_REUSE_STARTED', sha256=receipt, ownerSha256=digest)
+            require(_guard(host, journal, supervisor)[:-1] == rows)
+            require(reuse_review(directory) == evidence)
+            journal.record('HOST_ARCHIVES_VERIFIED', sha256=receipt)
+            journal.record('HOST_INVENTORY_VERIFIED', sha256=receipt)
+            journal.record('HOST_PACKAGES_VERIFIED', sha256=receipt)
+            _guard(host, journal, supervisor)
+        else:
+            _install(host, journal, supervisor, directory, rows)
     except BaseException:
         journal.record('CONTROLLED_RECOVERY', unresolved=True)
         raise

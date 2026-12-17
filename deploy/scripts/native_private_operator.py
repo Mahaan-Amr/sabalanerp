@@ -31,6 +31,8 @@ def prepare(*, images, serving_release, serving_commit, directory, indexes, imag
     capacity = native_bootstrap_capacity.preflight(
         images=images, serving_release=serving_release, serving_commit=serving_commit,
         backup_host=backup_host, maximum_bytes=maximum_bytes)
+    if install.MASK.is_symlink():
+        install.reuse_review(directory)
     return _Plan(capacity, indexes, directory, image, backup_host, maximum_bytes)
 
 

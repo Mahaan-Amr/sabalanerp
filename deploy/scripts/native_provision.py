@@ -16,6 +16,22 @@ PREFIX = install.PREFIX + ["HOST_PACKAGE_STARTED", "HOST_PACKAGE_PID", "HOST_PAC
                            "HOST_PACKAGES_VERIFIED", "POSTGRES_PROVISION_INTENT"]
 
 
+def reused(rows):
+    return len(rows) > 5 and rows[5]['phase'] == 'HOST_REUSE_STARTED'
+
+
+def validate_packages(rows, operation):
+    if reused(rows):
+        _validate(rows, install.PREFIX + ['HOST_REUSE_STARTED', 'HOST_ARCHIVES_VERIFIED',
+                  'HOST_INVENTORY_VERIFIED', 'HOST_PACKAGES_VERIFIED', 'POSTGRES_PROVISION_INTENT'], operation)
+        require(all(row['sha256'] == rows[3]['sha256'] for row in rows[5:9]))
+    else:
+        _validate(rows, PREFIX, operation)
+        require(rows[5]['sha256'] == rows[8]['sha256'] == rows[3]['sha256']
+                and type(rows[6]['pid']) is int and rows[6]['pid'] > 0
+                and type(rows[7]['status']) is int and rows[7]['status'] == 0)
+
+
 def provision(host, journal, supervisor, pin, image, password):
     """Require POSTGRES_PROVISION_INTENT immediately after HOST_PACKAGES_VERIFIED.
 
@@ -24,10 +40,8 @@ def provision(host, journal, supervisor, pin, image, password):
     This creates only fresh resources. Preserve partial state on any failure.
     """
     rows = install._guard(host, journal, supervisor)
-    _validate(rows, PREFIX, journal.operation)
+    validate_packages(rows, journal.operation)
     try:
-        require(rows[-5]["sha256"] == rows[-2]["sha256"] == rows[3]["sha256"]
-                and rows[-4]["pid"] > 0 and rows[-3]["status"] == 0)
         pg.check_identity(pin, pin)
         require(pin["systemIdentifier"] == supervisor.owner[1][3])
         require(pin["auth"] == "scram" and pin["database"] != "postgres")
@@ -93,13 +107,14 @@ def _install(guard, journal, rows, payload, digest, image, credentials):
     _parents()
     for path in (pg.BASE, pg.DATA.parent, Path(pg.SOCKET)):
         _absent(path)
-    for name in (pg.ACCOUNT, pg.CLIENTS):
-        for lookup in (grp.getgrnam, pwd.getpwnam):
-            try:
-                lookup(name)
-            except KeyError:
-                continue
-            require(False)
+    if not reused(rows):
+        for name in (pg.ACCOUNT, pg.CLIENTS):
+            for lookup in (grp.getgrnam, pwd.getpwnam):
+                try:
+                    lookup(name)
+                except KeyError:
+                    continue
+                require(False)
     source = Path(pg.__file__)
     script = source.read_bytes()
     require(hashlib.sha256(script).hexdigest() == SCRIPT_SHA)
@@ -121,13 +136,14 @@ def _install(guard, journal, rows, payload, digest, image, credentials):
     require(current["phase"] == "POSTGRES_PROVISION_STARTED" and current["sha256"] == digest
             and current["operation"] == journal.operation)
     rows.append(current)
-    for name in (pg.ACCOUNT, pg.CLIENTS):
+    if not reused(rows):
+        for name in (pg.ACCOUNT, pg.CLIENTS):
+            guard()
+            install.review._read("/usr/sbin/groupadd", "--system", name)
         guard()
-        install.review._read("/usr/sbin/groupadd", "--system", name)
-    guard()
-    install.review._read("/usr/sbin/useradd", "--system", "--no-create-home", "--no-user-group",
-                         "--home-dir", "/nonexistent", "--gid", pg.ACCOUNT, "--shell", "/usr/sbin/nologin",
-                         "--no-log-init", pg.ACCOUNT)
+        install.review._read("/usr/sbin/useradd", "--system", "--no-create-home", "--no-user-group",
+                             "--home-dir", "/nonexistent", "--gid", pg.ACCOUNT, "--shell", "/usr/sbin/nologin",
+                             "--no-log-init", pg.ACCOUNT)
     for directory in (pg.BASE, pg.DATA.parent):
         guard()
         directory.mkdir(mode=0o700)

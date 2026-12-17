@@ -161,3 +161,153 @@ flock -xn "$1" true
         with tempfile.TemporaryDirectory() as directory:
             subprocess.run(['/bin/sh', '-c', shell, 'proof', str(Path(directory).resolve() / 'lock'),
                             sys.executable, child], cwd=Path(__file__).parent, check=True, timeout=10)
+
+class SourceCloseTest(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        import native_cert_mounts as mounts
+        from docker_engine_controller import Journal
+        import native_host_install as install
+        SourceTest.setUp(self)
+        self.closed = False
+        self.actions = []
+        self.supervisor = self.enterContext(Supervisor(self.source))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.journal = self.enterContext(Journal(root, 'deploy-test'))
+        for phase in mounts.PREFIX[1:] + ['CERT_MOUNTS_STARTED', 'CERT_MOUNTS_VERIFIED',
+                                         'INGRESS_CONFIG_STARTED', 'INGRESS_CONFIG_VERIFIED',
+                                         'CHECKPOINT_REVERIFIED']:
+            pin_hash = hashlib.sha256(json.dumps(self.pin, sort_keys=True).encode()).hexdigest()
+            self.journal.record(phase, sha256=pin_hash if phase.startswith('POSTGRES_') else 'a'*64,
+                                pid=42, status=0)
+        self.enterContext(patch.object(install, '_guard', side_effect=lambda *_: self.history()))
+        self.site = Mock()
+        self.site.fenced.return_value = 'b'*64
+        self.site.remote_checkpoint.return_value = 'a'*64
+        self.site.aborted_before_cutover.return_value = True
+
+    def history(self):
+        return [json.loads(line) for line in self.journal.path.read_bytes().splitlines()]
+
+    def docker(self, command, **options):
+        sql = options['input']
+        if b'ALTER DATABASE' in sql:
+            self.actions.append((self.history()[-1]['phase'], sql))
+            self.closed = b' SET default_transaction_read_only' in sql
+        if b'pg_authid' in sql and self.closed and b's.setconfig' not in sql:
+            return subprocess.CompletedProcess(command, 0, json.dumps(dict(SOURCE, roles='3'*64)).encode())
+        if b'checkpointJson' in sql and b'ALTER DATABASE' not in sql:
+            return subprocess.CompletedProcess(command, 0, b't\n')
+        return SourceTest.docker(self, command, **options)
+
+    def close(self):
+        from native_source_close import close
+        return close(self.source._host, self.journal, self.supervisor, self.site, self.pin,
+                     'deploy-test', 'd'*64, 'candidate', 'e'*40)
+
+    def test_scoped_close_then_proven_abort_restores_original_inventory(self):
+        proof = self.close()
+        self.assertTrue(self.closed)
+        self.assertEqual(self.history()[-1]['phase'], 'SOURCE_CLOSE_VERIFIED')
+        proof.abort()
+        self.assertFalse(self.closed)
+        self.assertEqual(self.history()[-1]['phase'], 'SOURCE_RESET_VERIFIED')
+        self.assertEqual([phase for phase, _ in self.actions], ['SOURCE_CLOSE_STARTED', 'SOURCE_RESET_STARTED'])
+        for (_, sql), action in zip(self.actions, (b'SET default_transaction_read_only = on', b'RESET default_transaction_read_only')):
+            self.assertIn(b'ALTER DATABASE "sabalan" '+action, sql)
+            for term in (b'BEGIN READ WRITE', b'FOR UPDATE NOWAIT', b'REMOTE_CHECKPOINT_VERIFIED',
+                         b'pg_db_role_setting', b'pg_prepared_xacts', b'pg_advisory_lock', b'rolsuper'):
+                self.assertIn(term, sql)
+        with self.assertRaises(RuntimeError):
+            proof.abort()
+        self.assertEqual(len(self.actions), 2)
+
+    def test_overlap_refuses_changed_checkpoint_before_capture(self):
+        from native_handoff import overlap
+        proof = self.close()
+        self.site.source_quiet.side_effect = self.source.source_quiet
+        self.site.source_inventory.side_effect = self.source.source_inventory
+        self.site.remote_checkpoint.return_value = 'f'*64
+        with self.assertRaises(RuntimeError), overlap(
+                self.source._host, self.supervisor, self.site, self.pin,
+                'deploy-test', 'd'*64, 'candidate', 'e'*40, closure=proof):
+            pass
+        self.site.capture.assert_not_called()
+        self.assertEqual(self.site.remote_checkpoint.call_count, 2)
+        self.assertTrue(self.closed)
+
+    def test_explicit_setting_or_peer_blocks_mutation(self):
+        def reject(command, **options):
+            if b'pg_db_role_setting' in options['input'] and b'pg_authid' not in options['input']:
+                return subprocess.CompletedProcess(command, 0, b'f\n')
+            return self.docker(command, **options)
+        self.run.side_effect = reject
+        with self.assertRaises(RuntimeError):
+            self.close()
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')
+
+    def test_prechange_checkpoint_mismatch_preserves_defaults(self):
+        self.site.remote_checkpoint.return_value = 'f'*64
+        with self.assertRaises(RuntimeError):
+            self.close()
+        self.assertEqual(self.actions, [])
+
+    def test_fence_loss_during_reverification_blocks_mutation(self):
+        def reverify(*args):
+            self.site.fenced.return_value = 'f'*64
+            return 'a'*64
+        self.site.remote_checkpoint.side_effect = reverify
+        with self.assertRaises(RuntimeError):
+            self.close()
+        self.assertEqual(self.actions, [])
+
+    def test_proof_cannot_reset_after_transition(self):
+        proof = self.close()
+        self.journal.record('SWITCH_INTENT')
+        with self.assertRaises(RuntimeError):
+            proof.abort()
+        self.assertTrue(self.closed)
+        self.assertEqual(len(self.actions), 1)
+
+    def test_without_verified_abort_source_stays_closed(self):
+        proof = self.close()
+        self.site.aborted_before_cutover.return_value = False
+        with self.assertRaises(RuntimeError):
+            proof.abort()
+        self.assertTrue(self.closed)
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')
+
+    def test_source_pins_must_remain_exact_through_reset(self):
+        proof = self.close()
+        replacement = ('f'*64, self.containers['postgres'][1])
+        self.source._containers['postgres'] = replacement
+        self.rows[0]['Id'] = replacement[0]
+        with self.assertRaises(RuntimeError):
+            proof.abort()
+        self.assertTrue(self.closed)
+
+    def test_consumed_proof_cannot_reenter_overlap(self):
+        from native_handoff import overlap
+        proof = self.close()
+        self.site.source_quiet.side_effect = self.source.source_quiet
+        self.site.source_inventory.side_effect = self.source.source_inventory
+        self.site.capture.side_effect = RuntimeError('copy failed')
+        for _ in range(2):
+            with self.assertRaises(RuntimeError), overlap(
+                    self.source._host, self.supervisor, self.site, self.pin,
+                    'deploy-test', 'd'*64, 'candidate', 'e'*40, closure=proof):
+                pass
+        self.site.capture.assert_called_once()
+
+    def test_unrelated_inventory_drift_prevents_verified_close(self):
+        def drift(command, **options):
+            if self.closed and b'pg_authid' in options['input']:
+                changed = dict(SOURCE, ownership='4'*64)
+                return subprocess.CompletedProcess(command, 0, json.dumps(changed).encode())
+            return self.docker(command, **options)
+        self.run.side_effect = drift
+        with self.assertRaises(RuntimeError):
+            self.close()
+        self.assertTrue(self.closed)
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')

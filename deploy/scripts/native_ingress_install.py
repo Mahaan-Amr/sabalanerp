@@ -214,11 +214,33 @@ def take_ports(target, journal, stopped, pins, addresses):
         verify_files()
         return recovery.verify_nginx_master(binary, unit), local()
 
+    def draining():
+        # SIGQUIT closes the old listeners before the last connection drains.
+        # Neither application may start and the old database must stay isolated.
+        _absent(Path('/run/sabalan-policy/admitted'))
+        require(stopped() == rows[-1]['control'])
+        row, = json.loads(_docker('inspect', '--type=container', cid))
+        state = row['State']
+        require(row['Id'] == cid and row['Image'] == image
+                and row['RestartCount'] == old['RestartCount']
+                and state['StartedAt'] == old['State']['StartedAt']
+                and not state['OOMKilled'] and not state['Error']
+                and (state['Status'], state['Running']) in (('running', True), ('exited', False)))
+        running = sorted(_docker('ps', '--no-trunc', '-q').decode().split())
+        require(running in ([pins['postgres'][0]], sorted([pins['postgres'][0], cid])))
+        return expected
+
     with target.lock:
         target.check()
-        result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
-                                 'stop', '--time=-1', cid], env=ENV, timeout=12,
-                                stdin=subprocess.DEVNULL, capture_output=True)
+        target.fence = draining, expected
+        target.check()
+    # Allow the independent 10s supervisor to renew both leases during drain.
+    # Docker must never escalate a graceful stop to SIGKILL.
+    result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
+                             'stop', '--time=-1', cid], env=ENV, timeout=110,
+                            stdin=subprocess.DEVNULL, capture_output=True)
+    with target.lock:
+        target.check()
         require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
         require(_docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
         service('start')

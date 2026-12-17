@@ -1,4 +1,5 @@
 """Read-only review of the five signed-index Noble host dependencies."""
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -105,18 +106,24 @@ def review_archive(path, name):
     return dict(version=version, architecture=arch, sha256=digest, scripts=scripts)
 
 
-def simulate(directory, *, runtime='/run'):
+@contextmanager
+def _isolated_apt(directory, runtime):
     with tempfile.TemporaryDirectory(dir=runtime) as workspace:
         empty = Path(workspace) / 'empty'
         empty.mkdir()
         config = Path(workspace) / 'apt.conf'
         config.write_text(f'Dir::Etc::parts "{empty}";\nDir::Etc::main "/dev/null";\n')
-        output = _read('/usr/bin/apt-get', '--simulate', '--no-download', '--no-remove',
-                       '--no-install-recommends', '-o', 'Dir::Etc::sourcelist=/dev/null',
-                       '-o', f'Dir::Etc::sourceparts={empty}', '-o', 'Dir::Cache::pkgcache=',
-                       '-o', 'Dir::Cache::srcpkgcache=', 'install',
-                       *(str(directory / (name + '.deb')) for name in PINS),
-                       env=dict(ENV, APT_CONFIG=str(config)))
+        options = ('--no-download', '--no-remove',
+                   '--no-install-recommends', '-o', 'Dir::Etc::sourcelist=/dev/null',
+                   '-o', f'Dir::Etc::sourceparts={empty}', '-o', 'Dir::Cache::pkgcache=',
+                   '-o', 'Dir::Cache::srcpkgcache=', 'install',
+                   *(str(directory / (name + '.deb')) for name in PINS))
+        yield options, dict(ENV, APT_CONFIG=str(config))
+
+
+def simulate(directory, *, runtime='/run'):
+    with _isolated_apt(directory, runtime) as (options, env):
+        output = _read('/usr/bin/apt-get', '--simulate', *options, env=env)
     return review_simulation(output.decode())
 
 

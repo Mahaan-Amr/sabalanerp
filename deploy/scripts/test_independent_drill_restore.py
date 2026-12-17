@@ -1,0 +1,194 @@
+"""Offline host and Docker boundary tests."""
+from contextlib import ExitStack, nullcontext
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+import independent_drill_restore as drill
+
+
+class Restore(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.work = root/"work"
+        self.scratch = root/"scratch"
+        for path in (self.work, self.scratch):
+            path.mkdir()
+        self.args = (root/"runtime.raw", root/"role-inventory.json", "pin", self.scratch, self.work)
+        self.bootstrap = stack.enter_context(patch.object(drill, "bootstrap", return_value=nullcontext({"owner": "owner"})))
+        stack.enter_context(patch.object(drill, "private_directory"))
+        stack.enter_context(patch.object(drill, "ROOT", root))
+        stack.enter_context(patch.object(drill, "SHM", root))
+        self.usage = stack.enter_context(patch("shutil.disk_usage", return_value=Mock(free=100)))
+
+    def test_refuse_insufficient_space_before_database_start(self):
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        self.bootstrap.assert_not_called()
+
+    def fixture(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = self.work.parent
+        self.usage.return_value.free = 8192*1024**2
+        (root/"meminfo").write_text("MemAvailable: 3145728 kB\n")
+        (root/"key").write_bytes(b"test")
+        (root/"env").write_text("PRODUCTION_DATABASE_URL=postgres://identity\nUNRELATED=discard\n" +
+            "".join("PERSONNEL_PERFORMANCE_" + prefix + "ENCRYPTION_KEY_" + suffix + "=private\n"
+                    for prefix in ("", "EXPORT_") for suffix in ("ID", "BASE64")))
+        for key, value in dict(KEY=root/"key", KEY_PIN=hashlib.sha256(b"test").hexdigest(),
+                               ENV=root/"env", MEMINFO=root/"meminfo", STORE=root/"store", UID=0).items():
+            stack.enter_context(patch.object(drill, key, value))
+        self.archive = root/"store"/"r"/"deploy-r.sabrec"
+        self.archive.parent.mkdir(parents=True)
+        self.archive.write_bytes(b"archive")
+        self.side = self.archive.with_suffix(".sabrec.json")
+        self.meta = dict(id="deploy-r", deploymentId="deploy-r", releaseId="r", createdAt="2026-01-01T00:00:00.000Z",
+                         remoteVerified=True, remotePath="/app/deployment-remote/r/deploy-r.sabrec", size=7,
+                         checksum=hashlib.sha256(b"archive").hexdigest(), sourceDatabase={"name":"source"},
+                         manifest=dict(formatVersion=1, packageType="COMPLETE", components=[
+                             dict(path=p, sha256="a"*64) for p in ("database/protected-role-acls.json",
+                                 "recovery-coordination/deployment-protected-catalog-source.json","inquiry/inquiry.db")]))
+        self.side.write_bytes(json.dumps(self.meta).encode())
+        self.original = self.side.read_bytes()
+        plan = dict(checkpointId="deploy-r", ciphertextSha256=self.meta["checksum"], ciphertextSize=7,
+                    sourceDatabase=self.meta["sourceDatabase"], snapshotSha256="a"*64)
+        stack.enter_context(patch.object(drill, "parse_inventory", return_value=plan))
+        stack.enter_context(patch.object(drill, "private_file", side_effect=lambda p,m: p.stat().st_size))
+        stack.enter_context(patch.object(drill, "observe_host", return_value={"machineUuidSha256":"a","kernelBootIdSha256":"b"}))
+        def prepare(*args):
+            for file in ("owner.password","marker","role-target.json"):
+                (self.scratch/file).write_bytes(b"d"*64)
+            return self.scratch/"role-target.json"
+        self.args[1].write_bytes(b"{}")
+        stack.enter_context(patch.object(drill, "seed", side_effect=prepare))
+        stack.enter_context(patch("os.chown", create=True))
+        stack.enter_context(patch("os.fsync"))
+        self.docker = stack.enter_context(patch("subprocess.run"))
+        self.launch = stack.enter_context(patch("subprocess.Popen"))
+
+    def test_running_sidecar_blocks_retry(self):
+        self.fixture()
+        self.side.write_bytes(json.dumps(dict(self.meta, lastDrill={"status":"RUNNING"})).encode())
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        self.docker.assert_not_called()
+
+    def process(self):
+        def docker(command, **kwargs):
+            if "create" in command:
+                for flag in ("--network=none", "--read-only", "--pull=never", "--log-driver=none",
+                             "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", drill.IMAGE):
+                    self.assertIn(flag, command)
+                for secret in ("d"*64, "private", "identity"):
+                    self.assertNotIn(secret, str(command))
+                self.assertIn(f"type=bind,src={self.archive},dst={self.meta['remotePath']},readonly", command)
+                self.assertIn(f"type=bind,src={self.scratch/'socket'},dst=/mnt,readonly", command)
+            output = b"exited 0 false" if "inspect" in command else b"f"*64
+            return subprocess.CompletedProcess(command, 0, stdout=output)
+        self.docker.side_effect = docker
+        self.launch.return_value.returncode = 0
+
+    def retirement(self):
+        self.extra = drill.STORE/"inquiry-retirement"/"deploy-r.sqlite.encrypted"
+        self.extra.parent.mkdir()
+        self.extra.write_bytes(b"retired")
+        receipt = dict(format="sabalan-retired-inquiry-archive/v1", deploymentId="deploy-r",
+                       rollbackCheckpointSha256=self.meta["checksum"], plaintextSqliteSha256="a"*64,
+                       archiveSha256=hashlib.sha256(b"retired").hexdigest(), remoteFingerprint=dict(size=7,mtimeMs=1))
+        self.meta["inquiryRetirementArchive"] = receipt
+        self.extra_side = self.extra.with_suffix(".encrypted.json")
+        self.extra_side.write_bytes(json.dumps(receipt).encode())
+        self.original = json.dumps(self.meta).encode()
+        self.side.write_bytes(self.original)
+
+    def test_isolated_worker_receives_only_selected_secrets_and_verifies_report(self):
+        self.fixture()
+        self.retirement()
+        self.process()
+        def restore(input, timeout):
+            request = json.loads(input)
+            self.assertEqual(request["PATH"], "/usr/local/bin:/usr/bin:/bin")
+            self.assertNotIn("discard", str(request))
+            self.assertIn("host=/mnt", request["DATABASE_URL"])
+            self.assertEqual(request["PRODUCTION_DATABASE_URL"], "postgres://identity")
+            record = dict(status="HEALTHY", phase="COMPLETE", operationId="drill-deploy-r-123",
+                          checkpointId="deploy-r", checksum=self.meta["checksum"], stagedSqliteIntegrity=True,
+                          verifiedDatabaseRoles=dict(snapshotSha256="a"*64, owner="owner",
+                              targetSealSha256=hashlib.sha256(b"d"*64).hexdigest()),
+                          verifiedProtectedCatalog={"sourceComponentSha256":"a"*64},
+                          verifiedRetiredInquiry=dict(archiveSha256=hashlib.sha256(b"retired").hexdigest(),
+                                                      plaintextSqliteSha256="a"*64),
+                          recoveryMachineUuidSha256="a", recoveryKernelBootIdSha256="b")
+            (self.work/"reports"/"drill-deploy-r-123.json").write_bytes(
+                json.dumps(dict(metadata=self.meta, drill=record)).encode())
+            self.side.write_bytes(json.dumps(dict(self.meta, independentRestoreVerified=True, lastDrill=record)).encode())
+        self.launch.return_value.communicate.side_effect = restore
+        result = drill.run(*self.args)
+        for path in (self.extra, self.extra_side):
+            self.assertIn(f"type=bind,src={path},dst=/app/deployment-remote/inquiry-retirement/{path.name},readonly",
+                          self.docker.call_args_list[0].args[0])
+        self.assertTrue(result["ok"] and result["stopped"])
+        self.assertEqual(result["sidecarSha256"], hashlib.sha256(self.side.read_bytes()).hexdigest())
+        self.assertEqual((self.work/"original.json").read_bytes(), self.original)
+
+
+    def test_capacity_loss_stops_only_exact_worker_and_resolves_exit(self):
+        self.fixture()
+        self.process()
+        def pressure(input, timeout):
+            self.usage.return_value.free = 128
+            raise subprocess.TimeoutExpired("docker", 2)
+        self.launch.return_value.communicate.side_effect = pressure
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        actions = [call.args[0][2:] for call in self.docker.call_args_list]
+        self.assertIn(["kill", "f"*64], actions)
+        self.assertTrue(any(args[0]=="inspect" for args in actions))
+        self.assertEqual(self.side.read_bytes(), self.original)
+
+    def test_interrupted_restore_preserves_running_record_and_original_owner(self):
+        self.fixture()
+        self.process()
+        record = dict(format="sabalan-independent-checkpoint-drill/v1", status="RUNNING", phase="RESTORING",
+                      operationId="drill-deploy-r-123", checkpointId="deploy-r", releaseId="r",
+                      checksum=self.meta["checksum"], size=7, startedAt="2026-01-02T00:00:00.000Z")
+        failed = json.dumps(dict(self.meta, independentRestoreVerified=False, lastDrill=record)).encode()
+        def restore(input, timeout):
+            self.side.write_bytes(failed)
+        self.launch.return_value.communicate.side_effect = restore
+        self.launch.return_value.returncode = 1
+        with patch("os.chown") as chown, self.assertRaises(ValueError):
+            drill.run(*self.args)
+        chown.assert_called_once()
+        self.assertEqual(self.side.read_bytes(), failed)
+
+    def test_only_application_code_survives_failed_worker(self):
+        self.fixture()
+        self.process()
+        self.launch.return_value.returncode = 1
+        self.launch.return_value.communicate.return_value = (b"DEPLOYMENT_DRILL_INCOMPATIBLE", None)
+        with self.assertRaisesRegex(ValueError, "^DEPLOYMENT_DRILL_INCOMPATIBLE$"):
+            drill.run(*self.args)
+
+    def test_receipt_must_match_independent_copy(self):
+        self.fixture()
+        self.retirement()
+        self.extra_side.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        self.docker.assert_not_called()
+
+    def test_same_size_retired_archive_substitution_stops_before_seed(self):
+        self.fixture()
+        self.retirement()
+        self.extra.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        self.docker.assert_not_called()

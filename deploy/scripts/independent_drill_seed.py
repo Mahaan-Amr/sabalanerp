@@ -8,7 +8,7 @@ import subprocess
 import sys
 import uuid
 
-from independent_drill_bootstrap import BACKUP, parse_inventory, private_file, require, validate_target
+from independent_drill_bootstrap import BACKUP, parse_inventory, private_directory, private_file, require, validate_target
 
 IMAGE = "sha256:07f908fe7958aa06f821958fbbccc1b83ad6a2df94ed77a08ffe2b2b735a3f63"
 WORKER = r"""
@@ -127,7 +127,7 @@ def observe_host():
     return dict(machineUuidSha256=machine, kernelBootIdSha256=digest("/proc/sys/kernel/random/boot_id"))
 
 
-def seed(scratch: Path, target: dict, inventory: Path, pin: str) -> Path:
+def seed(scratch: Path, target: dict, inventory: Path, pin: str, work: Path = None) -> Path:
     host = observe_host()
     require(inventory.name == "role-inventory.json" and private_file(inventory, {0o400}) <= 16384)
     plan = parse_inventory(inventory.read_bytes(), pin)
@@ -144,7 +144,10 @@ def seed(scratch: Path, target: dict, inventory: Path, pin: str) -> Path:
                    marker=secret(scratch/"marker"))
     request["passwords"] = {role["name"]: secret(scratch/(role["name"]+".password"))
                             for role in request["roles"] if role["login"]}
-    coordination = scratch/"coordination"
+    if work is not None:
+        private_directory(work)
+        require(Path("/root") in work.parents)
+    coordination = (work or scratch)/"coordination"
     coordination.mkdir(mode=0o700)
     os.chown(coordination, 70, 70)
     command = [

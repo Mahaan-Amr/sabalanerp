@@ -205,6 +205,48 @@ class SourceCloseTest(unittest.TestCase):
         return close(self.source._host, self.journal, self.supervisor, self.site, self.pin,
                      'deploy-test', 'd'*64, 'candidate', 'e'*40)
 
+    def test_expiry_during_last_abort_confirmation_never_sends_reset(self):
+        proof = self.close()
+        expired = False
+
+        def confirm(*_):
+            nonlocal expired
+            expired = self.history()[-1]['phase'] == 'SOURCE_RESET_STARTED'
+            return True
+
+        def check_time():
+            if expired:
+                raise RuntimeError('expired')
+
+        self.site.aborted_before_cutover.side_effect = confirm
+        with self.assertRaisesRegex(RuntimeError, 'expired'):
+            proof.abort(check_time=check_time)
+        self.assertTrue(self.closed)
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')
+
+    def test_expiry_in_final_quiet_probe_never_sends_reset(self):
+        proof = self.close()
+        expired = False
+
+        def delayed_probe(command, **options):
+            nonlocal expired
+            if (b'WITH peers' in options['input']
+                    and self.history()[-1]['phase'] == 'SOURCE_RESET_STARTED'):
+                expired = True
+            return self.docker(command, **options)
+
+        def check_time():
+            if expired:
+                raise RuntimeError('expired')
+
+        self.run.side_effect = delayed_probe
+        with self.assertRaisesRegex(RuntimeError, 'expired'):
+            proof.abort(check_time=check_time)
+        self.assertTrue(self.closed)
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')
+
     def test_scoped_close_then_proven_abort_restores_original_inventory(self):
         proof = self.close()
         self.assertTrue(self.closed)

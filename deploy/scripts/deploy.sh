@@ -3500,7 +3500,13 @@ if [ "$NATIVE_CONTROL" -eq 1 ]; then
   remaining_mutation_seconds >/dev/null
   NATIVE_CAN_RETURN=0
   printf 'GATES\n' >&7
-  IFS= read -r status <&8 && [ "$status" = HELD ] || exit 1
+  IFS= read -r status <&8 || exit 1
+  if [ "$status" = RETURNABLE ]; then
+    NATIVE_CAN_RETURN=1
+    echo 'Native private verification failed before source retirement. Requesting protected rollback.' >&2
+    exit 1
+  fi
+  [ "$status" = HELD ] || exit 1
   wait "$ADVISORY_PID" || true
   ADVISORY_PID="" ADVISORY_APPLICATION_NAME=""
   remaining_mutation_seconds >/dev/null

@@ -290,8 +290,28 @@ def _finish_transfer(parent, plan, bridge, token, addresses):
             return
         require(frame == b'GATES\n')
         target.check()
-        apps = _check_apps(bridge, identity)
-        gates = _check_gates(bridge, target, 'GATES_PASSED')
+        try:
+            apps = _check_apps(bridge, identity)
+            gates = _check_gates(bridge, target, 'GATES_PASSED')
+            # Prove both private vhosts under the application maintenance
+            # marker while the isolated source can still be handed back.
+            for domain, health in [('sabalanerp.com', b'200'), ('inquiry.sabalanerp.com', b'410')]:
+                for path, code in [('/healthz', health), ('/', b'503'), ('/api/ready', b'503')]:
+                    require(subprocess.check_output(
+                        ['/usr/bin/curl', '-q', '--noproxy', '*', '-sS', '--max-time', '5',
+                         '--unix-socket', recovery.EDGE_SOCKET + '/upstream.sock',
+                         '-o', '/dev/null', '-w', '%{http_code}', 'https://' + domain + path],
+                        env=pg.ENV, timeout=6) == code)
+        except Exception:
+            # Only the original shell may drain and advance to ROLLBACK_STARTED.
+            target.check()
+            require(clean_stop() == control and time.monotonic() < deadline
+                    and not os.path.lexists('/run/sabalan-policy/admitted'))
+            parent.send(b'RETURNABLE\n')
+            require(parent.receive(9, max(0, deadline - time.monotonic())) == b'ROLLBACK\n')
+            journal.handback = _handback(bridge, target, journal, identity, clean_stop, control, restore)
+            return
+        target.check()
         require(time.monotonic() < deadline)
         journal.record('APPLICATION_VERIFIED', sha256=gates, fleet=apps)
         retire()

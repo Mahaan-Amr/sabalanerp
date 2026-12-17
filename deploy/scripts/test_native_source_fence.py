@@ -107,7 +107,7 @@ class SourceFenceTest(unittest.TestCase):
                                  _pin=dict(database='erp', databaseOid='42', systemIdentifier='100'))
         marker = dict(deploymentId='deploy-test', releaseId='candidate',
                       message='maintenance', activatedAt='2026-12-01T10:00:00.000Z')
-        claim = dict(clusterIdentifier='100', initialDatabase=dict(name='erp', oid='42'))
+        claim = dict(lock=dict(device='3', inode='7'), clusterIdentifier='100', initialDatabase=dict(name='erp', oid='42'))
         values = {'deployment-maintenance.json': marker,
                   'state.json': dict(mode='NORMAL', updatedAt=marker['activatedAt'])}
         def read(path):
@@ -117,14 +117,24 @@ class SourceFenceTest(unittest.TestCase):
                 patch.object(fence.owner, 'assert_closed', return_value=(claim, fence.owner.encode(claim))) as check, \
                 patch.object(fence.os, 'listdir', return_value=list(values)), \
                 patch.object(fence.owner, 'assert_no_online_fleet'):
-            fence.receipts(source)
+            fence.receipts(source, (3, 7))
             values['deployment-bootstrap-native.json'] = dict(phase='ACTIVE')
             with self.assertRaises(RuntimeError):
-                fence.receipts(source)
+                fence.receipts(source, (3, 7))
             del values['deployment-bootstrap-native.json']
+            for lock in (None, dict(device='4', inode='7'), dict(device='3', inode='8')):
+                with self.subTest(lock=lock):
+                    stale = claim.copy()
+                    if lock is None:
+                        del stale['lock']
+                    else:
+                        stale['lock'] = lock
+                    check.return_value = stale, fence.owner.encode(stale)
+                    with self.assertRaises(RuntimeError):
+                        fence.receipts(source, (3, 7))
             check.return_value = None, None
             with self.assertRaises(RuntimeError):
-                fence.receipts(source)
+                fence.receipts(source, (3, 7))
 
     def test_persisted_stop_cannot_be_inferred_from_exited(self):
         import native_source_fence as fence
@@ -162,13 +172,19 @@ class SourceFenceTest(unittest.TestCase):
                          image=backend['Image'], startedAt='start')
         identity = dict(format=fence.legacy.FORMAT, deploymentId='deploy-test', releaseId='candidate')
         plan = dict(identity, snapshot=dict(container=container))
-        result = dict(identity, passResult=True, action='NOT_REQUIRED', interrupted=False,
+        result = dict(identity, planSha256='a'*64, passResult=True, action='NOT_REQUIRED', interrupted=False,
                       signalDelivered=False, dockerContAttempted=False)
         def read(path, mode):
-            return (result, 'result') if path.name.endswith('.signal-result.json') else (plan, 'plan')
+            return (result, 'result') if path.name.endswith('.signal-result.json') else (plan, 'a'*64)
         with patch.object(fence.legacy, 'private', side_effect=read), \
                 patch.object(fence.os.path, 'lexists', side_effect=lambda p: p.name.endswith('.signal-result.json')):
             fence._native_plan(source, backend)
-            result['interrupted'] = True
+            result.pop('planSha256')
+            with self.assertRaises(RuntimeError):
+                fence._native_plan(source, backend)
+            result['planSha256'] = 'b'*64
+            with self.assertRaises(RuntimeError):
+                fence._native_plan(source, backend)
+            result.update(planSha256='a'*64, interrupted=True)
             with self.assertRaises(RuntimeError):
                 fence._native_plan(source, backend)

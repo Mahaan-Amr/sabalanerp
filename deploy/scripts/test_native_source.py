@@ -222,6 +222,41 @@ class SourceCloseTest(unittest.TestCase):
             proof.abort()
         self.assertEqual(len(self.actions), 2)
 
+    def test_checkpoint_drift_during_capture_stops_overlap_and_latches_recovery(self):
+        from native_handoff import overlap
+        proof = self.close()
+        self.site.source_quiet.side_effect = self.source.source_quiet
+        self.site.source_inventory.side_effect = self.source.source_inventory
+
+        def changed(command, **options):
+            sql = options["input"]
+            if b'checkpointJson' in sql:
+                for term in (b'REMOTE_CHECKPOINT_VERIFIED', b'a'*64, b'pg_advisory_lock',
+                             hashlib.sha256(b'd'*64).hexdigest().encode(), b'leaseExpiresAt'):
+                    self.assertIn(term, sql)
+                self.assertNotIn(b'walsender', sql)
+                return subprocess.CompletedProcess(command, 0, b'f\n')
+            return self.docker(command, **options)
+
+        def capture(owner, checkpoint, check):
+            self.run.side_effect = changed
+            check()
+            return 'c'*64
+
+        self.site.capture.side_effect = capture
+        with self.assertRaises(RuntimeError), overlap(
+                self.source._host, self.supervisor, self.site, self.pin,
+                'deploy-test', 'd'*64, 'candidate', 'e'*40, closure=proof):
+            self.fail('unexpected handoff')
+        self.site.capture.assert_called_once()
+        self.site.verify_backup.assert_not_called()
+        self.run.side_effect = self.docker
+        with self.assertRaises(RuntimeError):
+            proof.abort()
+        self.assertTrue(self.closed)
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')
+        self.assertTrue(self.history()[-1]['unresolved'])
+
     def test_overlap_refuses_changed_checkpoint_before_capture(self):
         from native_handoff import overlap
         proof = self.close()
@@ -235,6 +270,36 @@ class SourceCloseTest(unittest.TestCase):
         self.site.capture.assert_not_called()
         self.assertEqual(self.site.remote_checkpoint.call_count, 2)
         self.assertTrue(self.closed)
+
+    def test_transient_probe_gets_one_strict_resample_before_each_change(self):
+        observations = []
+        def probe(command, **options):
+            sql = options["input"]
+            if b"checkpointJson" in sql and b"ALTER DATABASE" not in sql:
+                observations.append(b"'starting'" in sql)
+                if observations[-1]:
+                    self.assertIn(b'walsender', sql)
+                    return subprocess.CompletedProcess(command, 0, b'starting\n')
+            return self.docker(command, **options)
+        self.run.side_effect = probe
+        with patch("native_source.time.sleep"):
+            self.close().abort()
+        self.assertEqual(observations, [True, False]*7)
+        self.assertEqual(len(self.actions), 2)
+
+    def test_uncertain_close_is_never_retried(self):
+        def lost_reply(command, **options):
+            result = self.docker(command, **options)
+            if b'ALTER DATABASE' in options['input']:
+                raise TimeoutError
+            return result
+
+        self.run.side_effect = lost_reply
+        with self.assertRaises(TimeoutError):
+            self.close()
+        self.assertTrue(self.closed)
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.history()[-1]['phase'], 'CONTROLLED_RECOVERY')
 
     def test_explicit_setting_or_peer_blocks_mutation(self):
         def reject(command, **options):

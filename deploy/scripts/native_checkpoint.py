@@ -12,6 +12,14 @@ import time
 from docker_engine_controller import Supervisor, require
 
 
+# Canonical metadata, encrypted payload and independent post-drill sidecar.
+_DEC16_ARCHIVE = (
+    '50f14d0417dd9500744f03850f2276c8a6f42ba9ec556c4bd4fb0018f665536e',
+    '6018f4e369055469ed48ae698434faa663864d019e2f30a5864d842a8c34b464',
+    'e3ce5d90858324e98ab94a9f76b5e32eed86f28ff5c29d9c25cd37f980b35e49',
+)
+
+
 def _unique(items):
     result = dict(items)
     require(len(items) == len(result))
@@ -72,7 +80,11 @@ def _verify(local, remote, coordination, check, *, current=None):
     expected = dict(metadata, canonicalMetadata=metadata, canonicalMetadataSha256=seal)
     require(_canonical(envelope) == _canonical(dict(expected, metadataPath=metadata['localPath']+'.json')))
     del expected['archivePath'], expected['localPath']
-    transport = _parse(other.read_bytes())
+    independent = other.read_bytes()
+    transport = _parse(independent)
+    historical = current is None and (
+        seal, metadata['checksum'], hashlib.sha256(independent).hexdigest()
+    ) == _DEC16_ARCHIVE
     if current is None and 'lastDrill' in transport:
         # Historical transport annotations carry no authority here.
         del transport['lastDrill']
@@ -80,7 +92,7 @@ def _verify(local, remote, coordination, check, *, current=None):
     require(_canonical(transport) == _canonical(expected))
     if current is not None:
         require(_canonical(metadata) == _canonical(current))
-    _validate(metadata)
+    _validate(metadata, historical=historical)
     size = metadata['size']
     fingerprint = metadata['remoteFingerprint']
     require(type(size) is int and size > 0 and fingerprint['size'] == size
@@ -112,7 +124,7 @@ def readback(local, remote, coordination):
     _verify(local, remote, coordination, lambda: None)
 
 
-def _validate(metadata):
+def _validate(metadata, *, historical=False):
     operation = metadata['id']
     release = metadata['releaseId']
     local = f'/app/storage/recovery/packages/{operation}.sabrec'
@@ -129,22 +141,31 @@ def _validate(metadata):
     require(compatibility['local'] == compatibility['remote']
             and compatibility['local']['compatible'] is True)
     rollback = metadata['rollbackReleaseSet']
-    require({'backend', 'frontend', 'postgres', 'nginx'} <= rollback.keys()
-            and rollback.keys() <= {'backend', 'frontend', 'postgres', 'nginx', 'clamav'}
+    required = {'backend', 'frontend', 'postgres', 'nginx'}
+    if historical:
+        required.add('inquiry')
+    require(required <= rollback.keys() <= required | {'clamav'}
             and all(re.fullmatch('sha256:[a-f0-9]{64}', value) for value in rollback.values()))
     manifest = metadata['manifest']
-    require(manifest['format'] == 'sabalan-recovery' and manifest['formatVersion'] == 2
-            and manifest['applicationTopology'] == 'erp-only' and manifest['packageType'] == 'COMPLETE'
+    if historical:
+        require(manifest['formatVersion'] == 1)
+    else:
+        require(manifest['formatVersion'] == 2 and manifest['applicationTopology'] == 'erp-only')
+    require(manifest['format'] == 'sabalan-recovery' and manifest['packageType'] == 'COMPLETE'
             and manifest['sanitized'] is False and manifest['commit'] == metadata['targetCommit']
             and manifest.get('inquiryRetirementArchive') == metadata.get('inquiryRetirementArchive'))
     paths = {}
     for component in manifest['components']:
         path = component['path']
-        require(path not in paths and not path.startswith('inquiry/') and chr(92) not in path
+        if path.startswith('inquiry/'):
+            require(historical and path == 'inquiry/inquiry.db')
+        require(path not in paths and chr(92) not in path
                 and all(part not in ('', '.', '..') for part in path.split('/'))
                 and re.fullmatch('[a-f0-9]{64}', component['sha256'])
                 and type(component['size']) is int and component['size'] >= 0)
         paths[path] = component['size']
+    if historical:
+        require(paths.get('inquiry/inquiry.db', 0) > 0)
     roles = {'database/protected-role-acls.json',
              'recovery-coordination/deployment-protected-dormant-acl.json'} & paths.keys()
     require(len(roles) == 1 and paths[roles.pop()] > 0 and paths.get('database/main.dump', 0) > 0

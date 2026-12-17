@@ -70,6 +70,33 @@ class ReadbackTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             checkpoint.readback(self.local, self.remote, self.coordination)
 
+    def test_only_pinned_inquiry_archive_is_readable_offline_and_never_admitted(self):
+        from unittest.mock import patch
+        manifest = self.metadata['manifest']
+        manifest['formatVersion'] = 1
+        del manifest['applicationTopology']
+        manifest['components'].append(dict(path='inquiry/inquiry.db', size=42, sha256='f'*64))
+        self.metadata['rollbackReleaseSet']['inquiry'] = 'sha256:'+'6'*64
+        verify = self.supervised()
+        paths = self.local, self.remote, self.coordination
+        side = Path(str(self.remote)+'.json')
+        def pins():
+            return (hashlib.sha256(encode(self.metadata)).hexdigest(), self.metadata['checksum'],
+                    hashlib.sha256(side.read_bytes()).hexdigest())
+
+        with self.assertRaises(Blocked):
+            checkpoint.readback(*paths)
+        with patch.object(checkpoint, '_DEC16_ARCHIVE', pins()):
+            self.assertIsNone(checkpoint.readback(*paths))
+            with self.assertRaises(Blocked):
+                verify('a'*64, lambda: None)
+        self.seal(drilled=True)
+        with patch.object(checkpoint, '_DEC16_ARCHIVE', pins()):
+            self.assertIsNone(checkpoint.readback(*paths))
+            side.write_bytes(side.read_bytes() + b' ')
+            with self.assertRaises(Blocked):
+                checkpoint.readback(*paths)
+
     def test_incomplete_manifest_is_rejected_even_with_matching_hashes(self):
         del self.metadata['manifest']['components'][0]
         self.seal()

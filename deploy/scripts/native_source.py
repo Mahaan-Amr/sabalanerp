@@ -83,13 +83,18 @@ class DockerSource:
         self._lost = True
         require(sql == QUIET.format(holder=self._owner[1][0]))
         self._inspect()
+        self._quiet_probe(f"({QUIET_BASE}) AND ({self._holder})", PEERS.format(holder=self._owner[1][0]),
+                          sql + ' AND ' + self._holder + ';')
+        self._lost = False
+        return True
+
+    def _quiet_probe(self, base, peers, strict):
         # A local health probe may briefly connect without ever sending SQL.
         # Only a single newborn, queryless client merits a fresh observation.
-        peers = PEERS.format(holder=self._owner[1][0])
         probe = f"""
             WITH peers AS MATERIALIZED ({peers})
             SELECT CASE
-              WHEN (({QUIET_BASE}) AND ({self._holder})) IS NOT TRUE THEN 'f'
+              WHEN ({base}) IS NOT TRUE THEN 'f'
               WHEN NOT EXISTS (SELECT FROM peers) THEN 't'
               WHEN (SELECT count(*) FROM peers) = 1 AND EXISTS (
                   SELECT FROM peers WHERE backend_type = 'client backend'
@@ -104,11 +109,9 @@ class DockerSource:
         if result == b'starting\n':
             time.sleep(0.2)
             self._inspect()
-            result = self._query(sql + ' AND ' + self._holder + ';')
+            result = self._query(strict)
         require(result == b't\n')
         self._inspect()
-        self._lost = False
-        return True
 
     def source_inventory(self, original, pin):
         require(not self._lost and original == self._owner and self._pin == pin)

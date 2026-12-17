@@ -139,7 +139,7 @@ def check_socket_directory(directory, uid, gid):
         pass
 
 
-def preflight(configure=False):
+def preflight(configure=False, *, before_capture=False):
     import grp
     import pwd
     require(os.geteuid() == 0, "root only")
@@ -172,7 +172,10 @@ def preflight(configure=False):
             and any(s.startswith((ACCOUNT + ":!", ACCOUNT + ":*"))
                     for s in Path("/etc/shadow").read_text().splitlines()), "unsafe service account")
     check_socket_directory(Path(SOCKET), uid, gid)
-    owned(DATA, stat.S_ISDIR, 0o700, uid, private.gr_gid)
+    if before_capture:
+        require(not os.path.lexists(DATA), 'existing PostgreSQL data')
+    else:
+        owned(DATA, stat.S_ISDIR, 0o700, uid, private.gr_gid)
     if configure:
         CONFIG.mkdir()
         CONFIG.chmod(0o755)

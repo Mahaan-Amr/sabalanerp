@@ -1,6 +1,5 @@
 """Single protected deploy.sh conversation. No CLI, promotion or recovery authority."""
 import os
-import fcntl
 import hashlib
 import json
 import stat
@@ -99,6 +98,7 @@ def run(*, images, serving_release, serving_commit, directory, indexes, image,
 
 
 def _launch(args):
+    import fcntl
     # Copy away from all destination slots before mapping either pipe.
     require(os.geteuid() == 0 and args[0] == '--native-preflight' and len(args) == 7)
     request, reply = os.pipe(), os.pipe()

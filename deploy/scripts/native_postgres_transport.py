@@ -176,6 +176,45 @@ def render_graph(env_file, identity, repository):
     return graph
 
 
+def verify_runtime_login(identity, graph):
+    """Bounded, read-only SCRAM login while the overlap owns the client census."""
+    import os
+    import native_postgres as pg
+
+    inspect_transport(graph, identity)
+    env = graph['services']['backend']['environment']
+    uri, _, _ = owner.database_transport(env['DATABASE_URL'], TRANSPORT)
+    password = unquote(uri.password)
+    require(uri.username == RUNTIME and uri.path == '/sabalanerp'
+            and password and not any(c in password for c in '\r\n\0'))
+    # libpq can read a regular, mode-0600 anonymous file through the child fd.
+    # No secret in the process environment, arguments, or persistent storage.
+    secret = password.replace('\\', '\\\\').replace(':', '\\:')
+    entry = f'*:5432:sabalanerp:{RUNTIME}:{secret}\n'.encode()
+    fd = os.memfd_create('runtime-login', os.MFD_CLOEXEC)
+    try:
+        os.fchmod(fd, 0o600)
+        require(os.write(fd, entry) == len(entry))
+        os.lseek(fd, 0, os.SEEK_SET)
+        sql = f"""BEGIN READ ONLY;
+            SELECT current_user = '{RUNTIME}' AND session_user = current_user
+               AND current_database() = 'sabalanerp' AND inet_server_addr() IS NULL
+               AND current_setting('default_transaction_read_only') = 'on'
+               AND (SELECT oid FROM pg_database WHERE datname=current_database()) = {identity['databaseOid']}
+               AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+               AND has_table_privilege(current_user, 'public.users', 'SELECT')
+              FROM pg_roles WHERE rolname=current_user;
+            ROLLBACK;"""
+        result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                                 '-p', '5432', '-U', RUNTIME, '-d',
+                                 f'dbname=sabalanerp require_auth=scram-sha-256 passfile=/proc/self/fd/{fd}'],
+                                input=sql.encode('ascii'), capture_output=True, timeout=8, pass_fds=(fd,),
+                                env=dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog'))
+        require(result.returncode == 0 and result.stdout == b't\n')
+    finally:
+        os.close(fd)
+
+
 def verify_render(env_file):
     sys.path.insert(0, str(HERE))
     from native_postgres import verify

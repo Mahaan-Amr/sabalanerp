@@ -83,6 +83,39 @@ def _configure(uid, system):
             os.close(directory)
 
 
+# Remove the two private overrides. PostgreSQL then uses the normal defaults.
+# The separate database-level fence stays in force until the guarded SQL reset.
+SERVING_CONFIG = CONFIG.replace(b'default_transaction_read_only = on\n', b'').replace(
+    b'autovacuum = off\n', b'')
+
+
+def replace_defaults(private, *, serving):
+    uid, gid = private._account
+    require(pg.process(uid, gid) == private._server)
+    current, wanted = (CONFIG, SERVING_CONFIG) if serving else (SERVING_CONFIG, CONFIG)
+    path = pg.DATA / 'postgresql.conf'
+    group = pg.DATA.lstat().st_gid
+    pg.owned(pg.DATA, stat.S_ISDIR, 0o700, uid, group)
+    pg.owned(path, stat.S_ISREG, 0o600, uid, group)
+    require(path.read_bytes() == current)
+    staging = pg.DATA / '.sabalan-postgresql.conf.new'
+    with staging.open('xb') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        os.fchown(stream.fileno(), uid, group)
+        stream.write(wanted)
+        stream.flush()
+        os.fsync(stream.fileno())
+        pg.owned(staging, stat.S_ISREG, 0o600, uid, group)
+        require(os.path.samestat(os.fstat(stream.fileno()), staging.lstat()))
+        os.replace(staging, path)
+        directory = os.open(pg.DATA, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    require(path.read_bytes() == wanted and pg.process(uid, gid) == private._server)
+
+
 class PrivateStart:
     def __init__(self, backup, pin):
         pg.check_identity(pin, pin)

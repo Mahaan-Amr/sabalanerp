@@ -98,25 +98,28 @@ def retained_destination(host, source, site, pin, operation, token, release, com
             current, holder, observed = destination.binding(operation)
             require(current == lock and observed == dict(pin, peerRole=pin['operator']) and holder != session)
 
-            from native_source_close import _checkpoint_condition
-            copied = SimpleNamespace(_holder=lease._sql.holder(pin, holder), _lease=lease._sql)
+            from native_source_close import _checkpoint_condition, _condition, _change_sql
+            copied = SimpleNamespace(_holder=lease._sql.holder(pin, holder), _lease=lease._sql,
+                                     _pin=pin, _owner=(lock, holder, operation))
+            closed = True
+
+            def query(sql):
+                command = [pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                           '-p', '5432', '-U', pin['operator'], '-d',
+                           f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
+                env = dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog')
+                probe = subprocess.run(command, input=sql.encode('ascii'), stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, env=env, timeout=8)
+                require(probe.returncode == 0)
+                return probe.stdout
 
             def renew_private():
                 with monitor.lock:
                     require(not monitor.stop.is_set())
-                command = [pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
-                           '-p', '5432', '-U', pin['operator'], '-d',
-                           f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
-                sql = QUIET.format(holder=holder[0]) + f"""
-                   AND ({_checkpoint_condition(copied, checkpoint)})
-                   AND current_database() = '{pin["database"]}'
-                   AND (pg_control_system()).system_identifier::text = '{holder[3]}'
-                   AND NOT pg_is_in_recovery() AND inet_server_addr() IS NULL;
-                """
-                env = dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog')
-                probe = subprocess.run(command, input=sql.encode('ascii'), stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, env=env, timeout=8)
-                require(probe.returncode == 0 and probe.stdout == b't\n')
+                mode = 'on' if closed else 'off'
+                sql = f"""SELECT current_setting('transaction_read_only') = '{mode}'
+                          AND ({_condition(copied, checkpoint, closed)});"""
+                require(query(sql) == b't\n')
                 require(destination.check() == holder)
                 monitor.check()
                 return lease()
@@ -126,7 +129,8 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                     check()
                     target.check()
                     with target.lock:
-                        require(site.destination_inventory(holder, manifest) == inventory)
+                        expected = inventory if closed else closure._before
+                        require(site.destination_inventory(holder, manifest) == expected)
                     with source.lock:
                         require(site.source_inventory(original, pin.copy()) == inventory)
                     target.check()
@@ -140,6 +144,53 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                         raise
 
                 verify()
-                yield verify, target, manifest, checkpoint
+
+                def switch(private, *, serving):
+                    # Only while the original Docker ingress and worker fence is
+                    # held. Both advisory sessions remain live for the inverse.
+                    import time
+                    from native_private_start import PrivateStart, replace_defaults
+                    nonlocal closed
+                    require(type(private) is PrivateStart and private._manifest == manifest
+                            and closure is not None and closed is serving
+                            and private.destination_inventory == site.destination_inventory)
+                    verify()
+                    if serving:
+                        import native_postgres_transport as transport
+                        from native_source import _docker
+                        identity_pin = pg.verify()
+                        pg.check_identity(pin, identity_pin)
+                        repository = host.path.parent.parent
+                        graph = transport.render_graph(repository / 'deploy/.env.prod', identity_pin, repository)
+                        transport.verify_backing(transport.fleet_names(), _docker)
+                        with target.lock:
+                            target.check()
+                            transport.verify_runtime_login(identity_pin, graph)
+                            target.check()
+                        verify()
+                    phase = 'DESTINATION_ENABLE' if serving else 'DESTINATION_DISABLE'
+                    closure._record(phase + '_STARTED', sha256=manifest)
+                    with target.lock:
+                        target.check()
+                        if not serving:
+                            require(query(_change_sql(copied, checkpoint, False)) == b't\n')
+                            closed = True
+                        replace_defaults(private, serving=serving)
+                        require(query('SELECT pg_reload_conf();') == b't\n')
+                        until = time.monotonic() + 5
+                        vacuum = 'on' if serving else 'off'
+                        while query(f"SELECT current_setting('autovacuum') = '{vacuum}';") != b't\n':
+                            require(time.monotonic() < until)
+                            time.sleep(.1)
+                        target.check()
+                        if serving:
+                            require(query(_change_sql(copied, checkpoint, True)) == b't\n')
+                            closed = False
+                        target.check()
+                    verify()
+                    closure._record(phase + '_VERIFIED', sha256=manifest)
+
+                yield verify, target, manifest, checkpoint, switch
+                require(closed)
                 verify()
         check()

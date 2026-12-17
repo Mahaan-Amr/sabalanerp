@@ -74,9 +74,9 @@ def _sample(source, checkpoint, closed):
     source._quiet_probe(base, _peers(source), f"SELECT {setting} AND {_condition(source, checkpoint, closed)};")
 
 
-def _change(source, checkpoint, reset, check_time=None):
+def _change_sql(source, checkpoint, reset):
     action = 'RESET default_transaction_read_only' if reset else 'SET default_transaction_read_only = on'
-    sql = f"""
+    return f"""
         BEGIN READ WRITE;
         SET LOCAL lock_timeout = '1s';
         LOCK TABLE pg_db_role_setting IN SHARE ROW EXCLUSIVE MODE NOWAIT;
@@ -92,6 +92,10 @@ def _change(source, checkpoint, reset, check_time=None):
         COMMIT;
         SELECT true;
     """
+
+
+def _change(source, checkpoint, reset, check_time=None):
+    sql = _change_sql(source, checkpoint, reset)
     source._inspect()
     _sample(source, checkpoint, reset)
     if check_time is not None:
@@ -194,6 +198,8 @@ class _Closure:
                 # A base backup can have a walsender. Only recheck the pinned row and holder.
                 require(source._query(f"SELECT {_checkpoint_condition(source, checkpoint)};") == b't\n')
 
+        self._record = record
+        self._before = before
         self._guard = ongoing
         self._binding = (host, supervisor, site, pin, operation, lease._digest, release, commit, boundary)
         self._receipts = (after, checkpoint)

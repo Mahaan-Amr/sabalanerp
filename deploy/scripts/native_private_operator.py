@@ -70,14 +70,14 @@ class _Plan:
                 bridge, token, operator, **options) as prepared:
             host, source, site, binding, proof, private, check = prepared
             with native_handoff.retained_destination(host, source, site, *binding, closure=proof) as pair:
-                verify, target, manifest, checkpoint = pair
+                verify, target, manifest, checkpoint, switch = pair
                 with native_bootstrap._validation_timer() as (deadline, check_time):
                     require(operator.validate(verify, deadline, private) is True)
                     check_time()
                     require(operator.manifest == manifest and proof._receipts[1] == checkpoint)
                     verify()
                     check_time()
-                yield verify, target
+                yield verify, target, lambda serving: switch(private, serving=serving)
                 verify()
             with native_bootstrap._validation_timer() as (_, check_time):
                 check()
@@ -162,10 +162,18 @@ class _Operator:
         require(private is self.private and proof._consumed and not proof._busy and not self.stopped)
         self.journal = proof._journal
         self.rows = install._guard(self.bridge.host, self.journal, self.supervisor)
+        if self.rows[-1]['phase'] == 'DESTINATION_DISABLE_VERIFIED':
+            require([r['phase'] for r in self.rows[-4:]] == [
+                'DESTINATION_ENABLE_STARTED', 'DESTINATION_ENABLE_VERIFIED',
+                'DESTINATION_DISABLE_STARTED', 'DESTINATION_DISABLE_VERIFIED'])
+            require(all(r['sha256'] == self.manifest for r in self.rows[-4:]))
+            self.close_rows = self.rows[:-4]
+        else:
+            self.close_rows = self.rows
         require([row['sha256'] for row in self.rows[1:3]] == self.receipts
-                and self.rows[-2]['phase'] == 'SOURCE_CLOSE_STARTED'
-                and self.rows[-1]['phase'] == 'SOURCE_CLOSE_VERIFIED'
-                and self.rows[-2]['sha256'] == digest(self.rows[-1]['sha256']))
+                and self.close_rows[-2]['phase'] == 'SOURCE_CLOSE_STARTED'
+                and self.close_rows[-1]['phase'] == 'SOURCE_CLOSE_VERIFIED'
+                and self.close_rows[-2]['sha256'] == digest(self.close_rows[-1]['sha256']))
         proof._check()
         self._running()
         self.resources.enter_context(_unit_reference())
@@ -197,7 +205,7 @@ class _Operator:
         require(rows[:len(self.rows)] == self.rows)
         tail = rows[len(self.rows):]
         require([row['phase'] for row in tail] == ['SOURCE_RESET_STARTED', 'SOURCE_RESET_VERIFIED'][:len(tail)]
-                and all(row['operation'] == self.owner[2] and row['sha256'] == self.rows[-1]['sha256']
+                and all(row['operation'] == self.owner[2] and row['sha256'] == self.close_rows[-1]['sha256']
                         for row in tail))
         if not self.stopped:
             require(not tail)

@@ -23,7 +23,8 @@ def _docker(*args, sql=''):
 class DockerSource:
     """Supervisor callback pinned by the protected caller before handoff."""
 
-    def __init__(self, host, pin, session, containers, operation, token, release, commit):
+    def __init__(self, host, pin, session, containers, operation, token, release, commit,
+                 *, serving_release, serving_commit):
         require(type(host) is InheritedHost and type(session) is tuple
                 and pin['auth'] == 'scram' and pin['database'] != 'postgres')
         lease = LeaseSQL(operation, token, release, commit)
@@ -35,7 +36,10 @@ class DockerSource:
         self._containers = {name: tuple(containers[name]) for name in ('postgres', 'backend')}
         for cid, image in self._containers.values():
             require(re.fullmatch('[a-f0-9]{64}', cid) and re.fullmatch('sha256:[a-f0-9]{64}', image))
-        self._release = {'DEPLOYMENT_RELEASE_ID': release, 'APP_COMMIT': commit}
+        # A fresh operation can drain a backend still serving the previous release.
+        require(re.fullmatch(r'[a-zA-Z0-9_-]{1,160}', serving_release)
+                and re.fullmatch(r'[a-f0-9]{40}', serving_commit))
+        self._serving = {'DEPLOYMENT_RELEASE_ID': serving_release, 'APP_COMMIT': serving_commit}
         self._lost = False
 
     def _inspect(self):
@@ -51,7 +55,7 @@ class DockerSource:
                 require(row['State']['Status'] == 'running')
             else:
                 require(row['State']['Status'] == 'exited')
-                for name, value in self._release.items():
+                for name, value in self._serving.items():
                     require([entry for entry in row['Config']['Env']
                              if entry.partition('=')[0] == name] == [name + '=' + value])
 

@@ -23,7 +23,7 @@ import { ordinaryContractDispatchEligible, ordinaryLoadingEligible, assertOrdina
 import { readAccountingDispatchContinuity } from '../services/accountingDispatchContinuity';
 import { isCommerciallyFinal, commercialDeadlinePassed } from '../services/ordinaryContractLifecycle';
 import { authorizePartnerLoading, PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
-import { readPartnerSnapshot } from '../services/partnerSales/authorization/readSnapshot';
+import { readPartnerLoadingSnapshot } from '../services/partnerSales/authorization/readSnapshot';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
 import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from '../services/logisticsContractRow';
@@ -1440,17 +1440,19 @@ router.get('/loadings/:id/cancellation-documents', canEdit, canCancelLoadings, a
     const loadingId = req.params.id;
     const owner = await prisma.logisticsLoading.findUnique({ where: { id: loadingId },
       select: { sourceKind: true } });
-    const loading = owner?.sourceKind === 'PARTNER_CASE'
-      ? await readPartnerSnapshot(prisma, async tx => {
+    const result = owner?.sourceKind === 'PARTNER_CASE'
+      ? await readPartnerLoadingSnapshot(prisma, async tx => {
         const partner = await tx.logisticsLoading.findUnique({ where: { id: loadingId }, select: { partnerCaseId: true } });
-        if (!partner?.partnerCaseId) return null;
+        if (!partner?.partnerCaseId) return { ok: false as const, error: partnerError('NOT_FOUND') };
         const authorized = await authorizePartnerLoading(tx, {
           actorId: req.user.id, correlationId: req.get('X-Correlation-Id') || randomUUID(),
-        }, partner.partnerCaseId, 'READ');
-        if (!authorized.ok) throw new PartnerLoadingCommandError(authorized.error);
-        return readLoadingCancellationDocuments(tx, loadingId, 'PARTNER_CASE');
+        }, partner.partnerCaseId, 'SNAPSHOT_READ');
+        if (!authorized.ok) return authorized;
+        return { ok: true as const, value: await readLoadingCancellationDocuments(tx, loadingId, 'PARTNER_CASE') };
       })
-      : await readLoadingCancellationDocuments(prisma, loadingId);
+      : { ok: true as const, value: await readLoadingCancellationDocuments(prisma, loadingId) };
+    if (!result.ok) return respondPartnerLoading(res, result);
+    const loading = result.value;
     if (!loading) return res.status(404).json({ success: false, error: 'بارگیری پیدا نشد.' });
     if (!loading.eligible) return res.status(409).json({ success: false, error: 'لغو بارگیری نهایی‌شده فقط پیش از ثبت خروج ممکن است.' });
     const { documents } = loading;
@@ -1461,7 +1463,6 @@ router.get('/loadings/:id/cancellation-documents', canEdit, canCancelLoadings, a
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json({ success: true, data: { documents, canVoidDocuments } });
   } catch (error) {
-    if (error instanceof PartnerLoadingCommandError) return respondPartnerLoading(res, { ok: false, error: error.error });
     console.error('Loading cancellation documents error:', error);
     return res.status(500).json({ success: false, error: 'بررسی اسناد بارگیری انجام نشد.' });
   }

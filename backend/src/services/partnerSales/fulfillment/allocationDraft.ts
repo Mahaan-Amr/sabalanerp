@@ -4,9 +4,7 @@ import { parseCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import { canonicalHash, canonicalJson, IdSchema, RevisionRefSchema, partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
 import { canonicalPartnerQuantity } from './lineage';
 import type { PartnerLoadingSource } from './repository';
-import { createPartnerFulfillmentAdapter } from './adapter';
-import { createPrismaPartnerFulfillmentRepository } from './prismaRepository';
-import type { PartnerLoadingActor } from './loadingAuthority';
+import type { createPartnerFulfillmentAdapter } from './adapter';
 
 type AreaCalculation = { khatRas: string; pieceCount: string; plus: string; minus: string };
 export type PartnerAllocationLineInput = {
@@ -85,11 +83,11 @@ Promise<Result<Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'd
 
 /** Current authority is established by the loading reader. Rebuild each
  * retained draft source before presenting a price-free, allowlisted view. */
-export async function readPartnerAllocationDrafts(tx: Prisma.TransactionClient, actor: PartnerLoadingActor,
+export async function readPartnerAllocationDrafts(tx: Prisma.TransactionClient,
+  adapter: Pick<ReturnType<typeof createPartnerFulfillmentAdapter>, 'readLoadingEvidence'>,
   loadingId: string, loadingSource: PartnerLoadingSource) {
   const drafts = await tx.logisticsAllocationDraft.findMany({ where: { loadingId },
     include: { lines: true, queueTurn: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
-  const adapter = createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({ database: tx, ...actor }));
   const result: Array<{ id: string; queueTurnId: string; queueStatus: string; reservationActive: boolean; lines: Array<{
     id: string; sourceKind: 'PARTNER_CASE'; productRowId: string; description: string; quantity: string; unit: string;
     areaCalculation?: AreaCalculation;

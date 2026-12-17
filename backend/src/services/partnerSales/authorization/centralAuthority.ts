@@ -18,6 +18,9 @@ export const resolvePartnerScopedAuthority: ResolvePartnerAuthority<PartnerActio
 export const resolvePartnerTechnicalRecoveryAuthority: ResolvePartnerAuthority<PartnerActionV2> = (tx, input) =>
   resolvePartnerScopedAuthorityInPurpose(tx, input, undefined, readFencedScopedActions);
 
+export const readFulfillmentScopedAuthority: ResolvePartnerAuthority<PartnerActionV2> = (tx, input) =>
+  resolvePartnerScopedAuthorityInPurpose(tx, input, undefined, readScopedActions);
+
 export const readResponderScopedAuthority: ResolvePartnerAuthority<PartnerActionV2> = (tx, input) =>
   resolvePartnerScopedAuthorityInPurpose(tx, input, 'RESPONDER');
 

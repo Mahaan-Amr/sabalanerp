@@ -238,6 +238,24 @@ async function main() {
         ? await finalizeAreaLoadingInBrowser({ base, loadingId, token: logisticsSession.token })
         : await finalize();
       assert.equal(finalized.status, 200, JSON.stringify(finalized.body));
+      const detailCorrelationId = `${expected.caseId}-detail-during-write-locks`;
+      await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM partner_operations_controls WHERE id = 'partner-operations' FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${expected.caseId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT revision FROM effective_authorization_state WHERE id = 1 FOR UPDATE`;
+        // The separate HTTP request must complete before this transaction releases its locks.
+        const response = await fetch(`${base}/api/logistics/loadings/${loadingId}`, {
+          headers: { cookie: `${SESSION_COOKIE}=${logisticsSession.token}`, 'X-Correlation-Id': detailCorrelationId },
+          signal: AbortSignal.timeout(8_000),
+        });
+        const detail = await response.json() as { data?: { status: string } };
+        assert.equal(response.status, 200, JSON.stringify(detail));
+        assert.equal(detail.data?.status, 'FINALIZED');
+        const audited = await tx.effectiveAuthorizationAudit.count({ where: {
+          correlationId: detailCorrelationId, action: 'FULFILLMENT_READ', rootId: expected.caseId, allowed: true,
+        } });
+        assert.ok(audited > 0, 'loading details retain audited Case authorization while command rows are locked');
+      }, { timeout: 12_000 });
       if (!useBrowser) {
         const finalizedAgain = await finalize();
         assert.equal(finalizedAgain.status, 200, JSON.stringify(finalizedAgain.body));

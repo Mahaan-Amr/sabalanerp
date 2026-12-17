@@ -6,7 +6,7 @@ import {
   FulfillmentViewSchema, canonicalHash, partnerError,
   type Result,
 } from '@sabalanerp/partner-sales-contracts';
-import { createAuditedPartnerAuthorization } from '../authorization/audited';
+import { createAuditedFulfillmentProjection, createAuditedPartnerAuthorization } from '../authorization/audited';
 import { hasSharedOperationAuthority } from '../authorization/sharedOperationAuthority';
 import { lockPartnerOperationsControl } from '../authorization/technicalRollout';
 import { readCurrentPartnerCaseViews, readPartnerRevisionProjections } from '../cases/lifecycle';
@@ -72,23 +72,23 @@ export function createPartnerPhysicalLineageValidator(tx: Prisma.TransactionClie
 }
 
 export function createPrismaPartnerFulfillmentRepository(input: {
-  database: PrismaClient | Prisma.TransactionClient;
   actorId: string;
   correlationId: string;
   reason?: string;
-}): PartnerFulfillmentRepository {
+} & ({ database: PrismaClient | Prisma.TransactionClient; loadingSnapshot?: false } |
+     { database: Prisma.TransactionClient; loadingSnapshot: true })): PartnerFulfillmentRepository {
   return { async transaction(operation) {
     try {
       const run = async (tx: Prisma.TransactionClient) => {
         let mutating = false;
-        await lockPartnerOperationsControl(tx);
+        if (!input.loadingSnapshot) await lockPartnerOperationsControl(tx);
         const validateLineage = createPartnerPhysicalLineageValidator(tx);
         const source = async (expected: PartnerFulfillmentSource['view']['owner'], action: 'MATERIALIZE' | 'SELECT_DELIVERY' | 'SELECT_DRAFT_DELIVERY' | 'INSPECT_LOADING' | 'INSPECT_DEPENDENCIES' | 'INSPECT_VOIDING',
           authenticatedActorId?: string): Promise<Result<PartnerFulfillmentSource>> => {
           if (authenticatedActorId && authenticatedActorId !== input.actorId) return { ok: false, error: partnerError('FORBIDDEN') };
-          // A draft reader already owns the operations fence and a consistent
-          // snapshot. Its writer also holds the Case before authorizing.
-          if (action !== 'SELECT_DRAFT_DELIVERY') {
+          if (input.loadingSnapshot && action !== 'INSPECT_LOADING') return { ok: false, error: partnerError('FORBIDDEN') };
+          // Loading snapshots read only historical evidence and use snapshot authority.
+          if (!input.loadingSnapshot && action !== 'SELECT_DRAFT_DELIVERY') {
             await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${expected.caseId} FOR UPDATE`;
           }
           const row = await tx.partnerSaleCase.findUnique({ where: { id: expected.caseId }, select: {
@@ -97,9 +97,10 @@ export function createPrismaPartnerFulfillmentRepository(input: {
           } });
           if (!row) return { ok: false, error: partnerError('NOT_FOUND') };
           const authAction = action === 'MATERIALIZE' ? 'FULFILLMENT_WRITE' : 'FULFILLMENT_READ';
-          const authorization = await createAuditedPartnerAuthorization(tx, { actorId: input.actorId,
-            purpose: 'FULFILLMENT', channel: 'API' }, { correlationId: input.correlationId, reason: input.reason })
-            .authorize(authAction, { kind: 'CASE', id: row.id });
+          const authorization = input.loadingSnapshot
+            ? await createAuditedFulfillmentProjection(tx, input.actorId, input)(row.id)
+            : await createAuditedPartnerAuthorization(tx, { actorId: input.actorId,
+              purpose: 'FULFILLMENT', channel: 'API' }, input).authorize(authAction, { kind: 'CASE', id: row.id });
           if (!authorization.ok) return authorization;
           if (action === 'MATERIALIZE' && !await hasSharedOperationAuthority(tx, input.actorId, 'logistics', 'logistics_loadings_create')) {
             return { ok: false, error: partnerError('FORBIDDEN') };
@@ -160,6 +161,7 @@ export function createPrismaPartnerFulfillmentRepository(input: {
             return new Map(validated.flatMap(lineage => lineage ? [[lineage.productRowId, lineage] as const] : []));
           },
           commitLineages: async ({ command, intentHash, lineages }) => {
+            if (input.loadingSnapshot) return { ok: false, error: partnerError('FORBIDDEN') };
             mutating = true;
             const current = await tx.partnerSaleCase.findUnique({ where: { id: command.expected.caseId },
               select: { state: true, headRevision: true, integrityHash: true } });

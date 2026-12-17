@@ -41,7 +41,7 @@ import { readLoadablePartnerDraftDeliveries } from './partnerSales/fulfillment/d
 import { authorizePartnerLoading, validPartnerLoadingActor as validLoadingActor, type PartnerLoadingActor } from './partnerSales/fulfillment/loadingAuthority';
 import { allocateLoadingNumber } from './logisticsLoadingNumber';
 import type { PartnerLoadingSource } from './partnerSales/fulfillment/repository';
-import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
+import { readPartnerLoadingSnapshot, readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
 import { preparePartnerLoadingQueueChange, type ReservationSource } from './partnerSales/fulfillment/loadingQueue';
 import { PartnerLoadingCommandError } from './partnerSales/fulfillment/loadingAuthority';
 import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, readPartnerLoadingWidths, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
@@ -301,7 +301,7 @@ export const createPartnerCaseLoading = (prisma: Database, input: PartnerLoading
 
 export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingActor & {
   loadingId: string;
-}): Promise<Result<PartnerLoadingRead>> => readPartnerSnapshot(prisma, async tx => {
+}): Promise<Result<PartnerLoadingRead>> => readPartnerLoadingSnapshot(prisma, async tx => {
   if (!validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success) return partnerFailure('INVALID_PAYLOAD');
   const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, include: {
     partnerCase: { select: {
@@ -311,24 +311,26 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
     guardQueueTurns: { where: { driverSource: 'PERSONAL_PICKUP', status: 'RESERVED_FOR_LOADING' }, select: { id: true } },
   } });
   if (!loading || loading.sourceKind !== 'PARTNER_CASE' || !loading.partnerCaseId) return partnerFailure('NOT_FOUND');
-  const authorized = await authorizePartnerLoading(tx, input, loading.partnerCaseId, 'READ');
+  const authorized = await authorizePartnerLoading(tx, input, loading.partnerCaseId, 'SNAPSHOT_READ');
   if (!authorized.ok) return authorized;
   const expected = RevisionRefSchema.safeParse({ caseId: loading.partnerCaseId,
     revision: loading.partnerCaseRevision, integrityHash: loading.partnerIntegrityHash });
   if (!expected.success || !loading.partnerDeliveryId) return partnerFailure('INTEGRITY_CONFLICT');
-  const source = await createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({ database: tx, ...input }))
-    .readLoadingEvidence(expected.data, loading.partnerDeliveryId);
+  const adapter = createPartnerFulfillmentAdapter(createPrismaPartnerFulfillmentRepository({
+    database: tx, ...input, loadingSnapshot: true,
+  }));
+  const source = await adapter.readLoadingEvidence(expected.data, loading.partnerDeliveryId);
   if (!source.ok) return source;
   if (loading.partnerSourceHash !== await canonicalHash(source.value) ||
       canonicalJson(loading.partnerSourceSnapshot) !== canonicalJson(source.value)) return partnerFailure('INTEGRITY_CONFLICT');
-  const allocations = await readPartnerAllocationDrafts(tx, input, loading.id, source.value);
+  const allocations = await readPartnerAllocationDrafts(tx, adapter, loading.id, source.value);
   if (!allocations.ok) return allocations;
   const selectedRowIds = loading.partnerDraftRowIds;
   if (selectedRowIds !== null && (!Array.isArray(selectedRowIds) ||
       !selectedRowIds.every((id): id is string => typeof id === 'string'))) {
     return partnerFailure('INTEGRITY_CONFLICT');
   }
-  const deliveries = loading.status === 'DRAFT' ? await readLoadablePartnerDraftDeliveries(tx, expected.data.caseId) : [];
+  const deliveries = loading.status === 'DRAFT' ? await readLoadablePartnerDraftDeliveries(tx, expected.data.caseId, 'READ_COMMITTED_FULFILLMENT') : [];
   const delivery = deliveries.find(item => item.deliveryId === source.value.deliveryId);
   return { ok: true, value: { loadingId: loading.id, loadingNumber: loading.loadingNumber, status: loading.status,
     partnerName: [loading.partnerCase?.profile.user.firstName, loading.partnerCase?.profile.user.lastName].filter(Boolean).join(' ') || null,

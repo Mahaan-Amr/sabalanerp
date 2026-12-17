@@ -66,6 +66,36 @@ const run = async () => {
     access.provenance.features.find(({ feature }) => feature === 'accounting_contracts_view'),
     { feature: 'accounting_contracts_view', permission: 'view', workspace: 'accounting', source: 'DIRECT_FEATURE', grantId: 'accounting-feature' },
   );
+  const dispatchViewFeature = 'accounting_dispatch_candidates_view';
+  assert.equal(access.features.some(({ feature }) => feature === dispatchViewFeature), false,
+    'an Accounting workspace editor without the dispatch grant must see it unchecked');
+
+  const operationEditorAccess = await getEffectiveUserAccess({
+    ...client,
+    featurePermission: { findMany: async () => [
+      { workspace: 'accounting', feature: 'accounting_actions_manage', permissionLevel: 'view', isActive: true },
+      { workspace: 'accounting', feature: 'accounting_receivables_manage', permissionLevel: 'edit', isActive: true },
+    ] },
+  } as never, { userId: 'accounting-editor', userRole: 'USER', at, forPermissionEditor: true });
+  assert.equal(operationEditorAccess.features.some(({ feature }) => feature === 'accounting_invoice_candidates_manage'), false,
+    'the workspace level alone must not select invoice issuance');
+  assert.equal(operationEditorAccess.features.some(({ feature }) => feature === 'accounting_actions_manage'), false,
+    'a legacy view grant must not select an edit-only operation');
+  assert.equal(operationEditorAccess.features.find(({ feature }) => feature === 'accounting_receivables_manage')?.permission, 'edit');
+
+  const dispatchViewGrant = {
+    id: 'dispatch-view-direct', workspace: 'accounting', feature: dispatchViewFeature,
+    permissionLevel: 'view', isActive: true, expiresAt: null,
+  };
+  const dispatchAccess = await getEffectiveUserAccess({
+    ...client,
+    featurePermission: { findMany: async () => [dispatchViewGrant] },
+  } as never, { userId: 'accounting-dispatch-reader', userRole: 'ACCOUNTING', at });
+  assert.deepEqual(dispatchAccess.provenance.features.find(({ feature }) => feature === dispatchViewFeature), {
+    workspace: 'accounting', feature: dispatchViewFeature, permission: 'view',
+    source: 'DIRECT_FEATURE', grantId: dispatchViewGrant.id,
+  });
+
   const workspaceAdmin = await getEffectiveUserAccess({
     ...client,
     workspacePermission: { findMany: async () => [{

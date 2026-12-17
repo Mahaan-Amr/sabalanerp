@@ -42,7 +42,7 @@ type EffectiveAccess = {
   workspaces: Array<{ workspace: string; permission: AccessLevel }>;
   features: Array<{ feature: string; permission: AccessLevel; workspace: string }>;
 };
-type FeatureDefinition = AccessFeatureDefinition & { source: 'legacy' | 'hr' };
+type FeatureDefinition = AccessFeatureDefinition & { source: 'legacy' | 'hr'; requiresOperationGrant?: boolean };
 type Feedback = { kind: 'success' | 'error' | 'stale'; title: string; description?: string };
 
 const WORKSPACES = [
@@ -86,7 +86,8 @@ const normalizeLegacyDefinition = (definition: any): FeatureDefinition => ({
   key: definition.key,
   workspace: definition.workspace,
   label: definition.label || definition.key,
-  requiredLevel: recommendedLevel(definition.key),
+  requiredLevel: definition.requiredLevel ?? recommendedLevel(definition.key),
+  requiresOperationGrant: Boolean(definition.requiredLevel),
   prerequisites: definition.prerequisites || [],
   source: 'legacy',
 });
@@ -197,16 +198,20 @@ export default function PermissionsPage() {
       setDirectFeatures(features.filter(permission => String(permission.permissionLevel) !== 'none'));
       setHrWorkspaces(activeHrWorkspaces);
       setHrFeatures(activeHrFeatures);
-      setEffectiveAccess(effectiveResponse.data.data as EffectiveAccess);
+      const savedAccess = effectiveResponse.data.data as EffectiveAccess;
+      const savedFeatures = new Set(savedAccess.features.map(({ feature }) => feature));
+      setEffectiveAccess(savedAccess);
       let loadedDraft = createAccessDraft({
         workspaceLevels: levels,
-        explicitlySelectedFeatures: (effectiveResponse.data.data as EffectiveAccess).features.map(({ feature }) => feature),
+        explicitlySelectedFeatures: savedFeatures,
       }, definitions);
-      for (const feature of (effectiveResponse.data.data as EffectiveAccess).disabledFeatures ?? []) {
+      for (const feature of savedAccess.disabledFeatures ?? []) {
         loadedDraft = setFeatureSelection(loadedDraft, definitions, feature, false);
       }
       setDraft(loadedDraft);
-      setBaselineFeatures(new Set(loadedDraft.selectedFeatures));
+      setBaselineFeatures(new Set(definitions.filter(({ key, requiresOperationGrant }) =>
+        loadedDraft.selectedFeatures.has(key) && (!requiresOperationGrant || savedFeatures.has(key)))
+        .map(({ key }) => key)));
       setExpiresAt('');
       setReason('');
     } catch (error: any) {

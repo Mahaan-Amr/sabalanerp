@@ -5,6 +5,7 @@ import { body, validationResult } from 'express-validator';
 import { PrismaClient } from '@prisma/client';
 import { protect, authorize } from '../middleware/auth';
 import { requireFeatureAccess, FEATURE_PERMISSIONS, FEATURES, FEATURE_LABELS, FEATURE_WORKSPACE_MAP } from '../middleware/feature';
+import { ACCOUNTING_OPERATION_LEVELS } from '../middleware/featureCatalog';
 import { expandFeaturePrerequisites, featurePrerequisites } from '../services/featurePermissionPrerequisites';
 import { expandHrActionPermissionSelection, getHrActionPermissionDefinition } from '../services/hrActionPermissionCatalog';
 
@@ -58,6 +59,7 @@ router.get('/features/definitions', protect, authorize('ADMIN', 'MANAGER'), asyn
       key: feature,
       label: FEATURE_LABELS[feature] || feature,
       workspace: FEATURE_WORKSPACE_MAP[feature],
+      requiredLevel: ACCOUNTING_OPERATION_LEVELS[feature],
       prerequisites: featurePrerequisites(feature, availableFeatures),
     }));
 

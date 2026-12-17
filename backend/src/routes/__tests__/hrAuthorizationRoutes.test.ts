@@ -111,6 +111,66 @@ try {
 }
 };
 
+const verifyAccountingOperationsAreSavedWithWorkspaceEdit = async () => {
+  const handler = (router as unknown as {
+    stack: Array<{ route?: { path: string; stack: Array<{ handle: RequestHandler }> } }>;
+  }).stack.find(layer => layer.route?.path === '/user-access/:userId')!.route!.stack.at(-1)!.handle;
+  const workspace = { workspace: 'accounting', permissionLevel: 'edit', isActive: true };
+  const features = [
+    { key: 'accounting_invoice_candidates_manage', level: 'edit' },
+    { key: 'accounting_receivables_manage', level: 'edit' },
+    { key: 'accounting_actions_manage', level: 'edit' },
+    { key: 'accounting_corrections_create', level: 'edit' },
+    { key: 'accounting_dispatch_candidates_view', level: 'view' },
+    { key: 'accounting_dispatch_candidates_manage', level: 'edit' },
+    { key: 'accounting_dispatch_confirmation_manage', level: 'edit' },
+  ];
+  const saved = new Map([['accounting_actions_manage', 'view']]);
+  const empty = { findMany: async () => [] };
+  const originalTransaction = prisma.$transaction;
+  try {
+    (prisma as any).$transaction = async (operation: (tx: any) => Promise<unknown>) => operation({
+      user: { findUniqueOrThrow: async () => ({ id: 'qa-accountant', role: 'USER', isActive: true }) },
+      workspacePermission: {
+        findMany: async () => [workspace],
+        deleteMany: async () => ({ count: 0 }),
+        upsert: async () => assert.fail('Accounting workspace access should never need to change'),
+      },
+      roleWorkspacePermission: empty,
+      roleFeaturePermission: empty,
+      featurePermission: {
+        findMany: async () => Array.from(saved, ([feature, permissionLevel]) => ({
+          feature, workspace: 'accounting', permissionLevel, isActive: true,
+        })),
+        deleteMany: async () => ({ count: 0 }),
+        upsert: async ({ create }: any) => {
+          assert.equal(create.userId, 'qa-accountant');
+          assert.equal(create.workspace, 'accounting');
+          saved.set(create.feature, create.permissionLevel);
+        },
+      },
+      hrFeatureCatalog: empty,
+      hrWorkspaceAccessGrant: empty,
+      hrFeatureAccessGrant: empty,
+      hrAuthorizationAuditEvent: { create: async () => ({}) },
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      handler({
+        params: { userId: 'qa-accountant' },
+        user: { id: 'qa-admin', role: 'ADMIN' },
+        body: {
+          role: 'USER', workspaceLevels: { accounting: 'edit' }, preserveFeatureInheritance: true,
+          managedFeatures: features.map(({ key }) => key), features, reason: 'ثبت مجوزهای حسابداری',
+        },
+      } as any, { json: () => resolve() } as any, reject);
+    });
+    assert.deepEqual(saved, new Map(features.map(({ key, level }) => [key, level])));
+  } finally {
+    (prisma as any).$transaction = originalTransaction;
+  }
+};
+
 const verifyActiveWorkspaceGrantsCannotFallOutOfTheContextWindow = async () => {
   const contextLayer = (router as unknown as {
     stack: Array<{ route?: { path: string; stack: Array<{ handle: RequestHandler }> } }>;
@@ -153,6 +213,7 @@ const verifyActiveWorkspaceGrantsCannotFallOutOfTheContextWindow = async () => {
 };
 
 void verifyContractPermissionsRemainSavableDuringCatalogDrift()
+  .then(verifyAccountingOperationsAreSavedWithWorkspaceEdit)
   .then(verifyActiveWorkspaceGrantsCannotFallOutOfTheContextWindow)
   .then(() => console.log('HR authorization administration route tests passed.'))
   .catch((error) => {

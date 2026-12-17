@@ -1,7 +1,9 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { FEATURES, FEATURE_WORKSPACE_MAP, type Feature } from '../middleware/featureCatalog';
+import { ACCOUNTING_OPERATION_LEVELS, FEATURES, FEATURE_WORKSPACE_MAP, type Feature } from '../middleware/featureCatalog';
 import { HR_REDESIGN_CATALOG } from './hrRedesignDataContracts';
 import { AUTHORIZABLE_HR_ACTION_PERMISSIONS } from './hrActionPermissionCatalog';
+import { hasManagerialLoadingAuthority, isAccountingDispatchFeature } from './managerialLoadingAuthority';
+import { evaluateNarrowFeatureAccess } from './narrowFeatureAccess';
 // Explicit resource-scoped actions use the same central access entry point.
 // Domain adapters may translate reviewed effective workspace features into a
 // fixed resource scope; callers can never supply that scope themselves.
@@ -84,7 +86,7 @@ const capAtWorkspaceLevel = (featureLevel: string, workspaceLevel: string): Effe
 
 export const getEffectiveUserAccess = async (
   client: EffectiveAccessClient,
-  input: { userId: string; userRole: string; at?: Date },
+  input: { userId: string; userRole: string; at?: Date; forPermissionEditor?: boolean },
 ): Promise<EffectiveUserAccess> => {
   const at = input.at ?? new Date();
   if (input.userRole === 'ADMIN') {
@@ -177,6 +179,16 @@ export const getEffectiveUserAccess = async (
     const directWorkspace = activeDirect.find((grant) => grant.workspace === workspace);
     const roleFeature = activeRoleFeatures.find((grant) => grant.feature === feature);
     const roleWorkspace = roleWorkspaces.find((grant) => grant.workspace === workspace && activeLegacyGrant(grant, at));
+    const operationLevel = input.forPermissionEditor ? ACCOUNTING_OPERATION_LEVELS[feature] : undefined;
+    const dispatchFeature = isAccountingDispatchFeature(workspace, feature);
+    if ((operationLevel || dispatchFeature) && !(dispatchFeature && hasManagerialLoadingAuthority(input.userRole))) {
+      const { permissionLevel } = evaluateNarrowFeatureAccess({
+        role: input.userRole, requiredPermission: operationLevel ?? 'view',
+        userFeature: directFeature ?? null, roleFeature: roleFeature ?? null,
+        userWorkspace: directWorkspace ?? null, roleWorkspace: roleWorkspace ?? null,
+      }, at);
+      return permissionLevel ? [{ feature, permission: permissionLevel, workspace }] : [];
+    }
     if (EXPLICIT_FEATURES.has(feature)) {
       const explicit = directFeature ?? roleFeature;
       return explicit ? [{ feature, permission: permission(explicit.permissionLevel), workspace }] : [];

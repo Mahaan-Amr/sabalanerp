@@ -38,13 +38,29 @@ def _read(*command):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
+UNITS = ('docker.service', 'docker.socket', 'containerd.service')
+BOOT_DROP = '90-sabalan-engine.conf'
+
+
+def _boot_condition(operation):
+    return f'[Unit]\nConditionPathExists=/run/sabalan-engine-{operation}.start\n'.encode()
+
+
 class _Linux:
-    def cold(self):
+    def cold(self, operation):
+        # The controlled-start permit must never survive a reboot.
+        require(any(line.split()[4] == '/run' and ' - tmpfs ' in line
+                    for line in Path('/proc/self/mountinfo').read_text().splitlines()))
+        require(not os.path.lexists(f'/run/sabalan-engine-{operation}.start'))
         policy = Path('/usr/sbin/policy-rc.d')
         require(_trusted(policy).st_mode & stat.S_IXUSR
                 and policy.read_bytes() == b'#!/bin/sh\nexit 101\n')
-        for unit in ('docker.service', 'docker.socket', 'containerd.service'):
+        for unit in UNITS:
             mask = Path('/etc/systemd/system') / unit
+            drop = mask.parent / (unit + '.d') / BOOT_DROP
+            require(stat.S_IMODE(_trusted(drop).st_mode) == 0o644
+                    and drop.read_bytes() == _boot_condition(operation)
+                    and list(drop.parent.iterdir()) == [drop])
             for parent in mask.parents:
                 info = parent.lstat()
                 require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
@@ -196,7 +212,7 @@ class NativeEnginePackages:
     def install(self, version):
         self._guard(version)
 
-        self.host.cold()
+        self.host.cold(self.journal.operation)
         digest, before = self._inspect(version)
         expected = before.copy()
         for name in NAMES:
@@ -231,7 +247,7 @@ class NativeEnginePackages:
             # Never signal a live dpkg or infer exit from a timeout. Leave the
             # journal unresolved and wait under the independent supervisor.
             require(self._inspect(version) == (digest, before))
-            self.host.cold()
+            self.host.cold(self.journal.operation)
             require(self._guard(version) == digest)
             journal.record('PACKAGE_STARTED', version=version, sha256=digest)
             child = subprocess.Popen(command, env=env, start_new_session=True,
@@ -260,7 +276,7 @@ class NativeEnginePackages:
 
         self.journal.record('PACKAGE_EXIT', status=status)
         self.supervisor.check()
-        self.host.cold()
+        self.host.cold(self.journal.operation)
         require(status == 0 and self.host.inventory() == expected)
         for name in NAMES:
             require(self.host.installed(name) == self.host.scripts(_deb(self.directory, name, version)))

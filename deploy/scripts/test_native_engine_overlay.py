@@ -62,6 +62,21 @@ class OverlayTest(unittest.TestCase):
         self.file = self.base / '9/fs/data'
         self.file.write_bytes(b'payload')
 
+    def test_rejects_late_snapshot_or_replaced_unmapped_directory_before_archiving(self):
+        (self.base / '44/fs').mkdir(parents=True)
+        self.offline()
+        with patch('subprocess.Popen', side_effect=AssertionError('unexpected archive')):
+            (self.base / '10/fs').mkdir(parents=True)
+            with self.assertRaises(Blocked):
+                overlay.capture_writable(self.private, **self.options)
+            (self.private / 'writable.tar').unlink(missing_ok=True)
+            (self.base / '10/fs').rmdir()
+            (self.base / '10').rmdir()
+            (self.base / '44').rename(self.root / 'prior')
+            (self.base / '44/fs').mkdir(parents=True)
+            with self.assertRaises(Blocked):
+                overlay.capture_writable(self.private, **self.options)
+
     @unittest.skipUnless(os.name == 'posix', 'Linux GNU tar')
     def test_roundtrip_metadata_and_detect_drift(self):
         self.offline()

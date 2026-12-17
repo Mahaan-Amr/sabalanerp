@@ -1,4 +1,6 @@
 """Supervised, sealed independent recovery on the backup host only."""
+import calendar
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -54,40 +56,25 @@ def run(image, inventory, pin, scratch, work):
         capacity(scratch, work)
         require(read(side) == raw and os.path.samestat(original, regular(side)))
         env.update(settings(scratch, target, side, seal_pin, mode))
+        issued = time.time_ns() // 1_000_000
         try:
             phase("RESTORE")
             supervise(options(scratch, work, side, seal, retired), env, scratch, work)
-        except Exception:
-            failed = read(side)
-            if failed != raw:
-                verify_running(raw, failed)
-                restore_owner(side, original, failed)
-            raise
+        finally:
+            stopped = time.time_ns() // 1_000_000
+            updated = read(side)
+            if updated != raw:
+                record = verify_publication(raw, updated, issued, stopped, plan, target["owner"],
+                                            seal_pin, host, catalog, retired, env)
+                restore_owner(side, original, updated)
         phase("READBACK")
-        require(observe_host() == host)
-        updated = read(side)
-        meta = json.loads(updated)
-        record = meta["lastDrill"]
+        require(updated != raw and record["status"] == "HEALTHY" and observe_host() == host)
         operation = record["operationId"]
-        require(re.fullmatch("drill-"+plan["checkpointId"]+"-[0-9]+", operation))
         report = read(work/"reports"/(operation+".json"))
-        require(json.loads(report) == dict(metadata=json.loads(raw), drill=record)
-                and meta == dict(json.loads(raw), independentRestoreVerified=True, lastDrill=record)
-                and record["status"] == "HEALTHY" and record["phase"] == "COMPLETE"
-                and record["checkpointId"] == plan["checkpointId"] and record["checksum"] == plan["ciphertextSha256"]
-                and record["recoveryMachineUuidSha256"] == host["machineUuidSha256"]
-                and record["recoveryKernelBootIdSha256"] == host["kernelBootIdSha256"]
-                and record.get("retiredInquiryExcluded" if mode == "erp-only" else "stagedSqliteIntegrity") is True
-                and record["verifiedDatabaseRoles"] == dict(snapshotSha256=plan["snapshotSha256"],
-                                                            owner=target["owner"], targetSealSha256=seal_pin)
-                and record["verifiedProtectedCatalog"] == dict(sourceComponentSha256=catalog))
-        if retired:
-            receipt = json.loads(raw)["inquiryRetirementArchive"]
-            require(record["verifiedRetiredInquiry"] == dict(archiveSha256=receipt["archiveSha256"],
-                                                            plaintextSqliteSha256=receipt["plaintextSqliteSha256"]))
-            if mode == "erp-only":
-                require(json.loads(read(work/"coordination"/"inquiry-retirement.json")) == receipt)
-        restore_owner(side, original, updated)
+        require(same_json(parse(report), dict(metadata=parse(raw), drill=record)) and read(side) == updated)
+        if mode == "erp-only":
+            restored = parse(read(work/"coordination"/"inquiry-retirement.json"))
+            require(same_json(restored, parse(raw)["inquiryRetirementArchive"]))
     return dict(ok=True, stopped=True, operationId=operation, reportSha256=sha(report), sidecarSha256=sha(updated))
 
 
@@ -100,15 +87,85 @@ UID = 997
 REMOTE = "/app/deployment-remote"
 
 
-def verify_running(raw, failed):
-    original, changed = json.loads(raw), json.loads(failed)
+def parse(data):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs))
+        return obj
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def same_json(actual, expected):
+    # Python equality alone treats booleans as integer counts.
+    return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(expected, sort_keys=True, allow_nan=False)
+
+
+def milliseconds(value):
+    require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", value))
+    stamp = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
+    return calendar.timegm(stamp.timetuple()) * 1000 + stamp.microsecond // 1000
+
+
+def verify_publication(raw, updated, issued, stopped, plan, owner, seal_pin, host, catalog, retired, env):
+    original, changed = parse(raw), parse(updated)
     record = changed["lastDrill"]
-    require(re.fullmatch("drill-"+original["id"]+"-[0-9]+", record["operationId"])
-            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{3}Z", record["startedAt"]))
+    operation = record["operationId"]
+    # The sealed worker generates Date.now() immediately after startedAt.
+    match = re.fullmatch("drill-" + re.escape(plan["checkpointId"]) + "-([1-9][0-9]*)", operation)
+    start = milliseconds(record["startedAt"])
+    require(match and issued <= start <= int(match[1]) <= stopped
+            and operation != original.get("lastDrill", {}).get("operationId"))
     expected = dict(format="sabalan-independent-checkpoint-drill/v1", status="RUNNING", phase="RESTORING",
-                    operationId=record["operationId"], checkpointId=original["id"], releaseId=original["releaseId"],
+                    operationId=operation, checkpointId=original["id"], releaseId=original["releaseId"],
                     checksum=original["checksum"], size=original["size"], startedAt=record["startedAt"])
-    require(changed == dict(original, independentRestoreVerified=False, lastDrill=expected))
+    healthy = record["status"] == "HEALTHY"
+    if healthy:
+        end = milliseconds(record["completedAt"])
+        require(int(match[1]) <= end <= stopped)
+        for key, observed in (("sourceMachineUuidSha256", host["machineUuidSha256"]),
+                              ("sourceKernelBootIdSha256", host["kernelBootIdSha256"])):
+            require(re.fullmatch("[a-f0-9]{64}", original[key]) and original[key] != observed)
+            expected[key] = original[key]
+        expected.update(status="HEALTHY", phase="COMPLETE", packageType="COMPLETE",
+                        completedAt=record["completedAt"], durationMs=end-start,
+                        recoveryMachineUuidSha256=host["machineUuidSha256"],
+                        recoveryKernelBootIdSha256=host["kernelBootIdSha256"],
+                        stagedPostgresRestore=True, verifiedFiles=True,
+                        verifiedBusinessData=True, verifiedApplicationPayloads=True, promoted=True,
+                        compatibility=dict(compatible=True, reasons=[]),
+                        verifiedDatabaseRoles=dict(snapshotSha256=plan["snapshotSha256"], owner=owner,
+                                                   targetSealSha256=seal_pin),
+                        verifiedProtectedCatalog=dict(sourceComponentSha256=catalog))
+        if env["INQUIRY_RECOVERY_MODE"] == "erp-only":
+            expected["retiredInquiryExcluded"] = True
+        else:
+            expected["stagedSqliteIntegrity"] = True
+        if retired:
+            receipt = original["inquiryRetirementArchive"]
+            expected["verifiedRetiredInquiry"] = dict(archiveSha256=receipt["archiveSha256"],
+                                                       plaintextSqliteSha256=receipt["plaintextSqliteSha256"])
+
+        def counts(field, *keys):
+            values = {key: record[field][key] for key in keys}
+            require(all(type(value) is int and value >= 0 for value in values.values()))
+            return values
+
+        expected["initialPromotedFiles"] = counts("initialPromotedFiles", "files", "bytes")
+        expected["promotedFiles"] = counts("promotedFiles", "files", "bytes")
+        if "erasedFiles" in record["promotedFiles"]:
+            expected["promotedFiles"].update(counts("promotedFiles", "erasedFiles"))
+        expected["verifiedErasureReplay"] = counts("verifiedErasureReplay", "operations", "erasedArtifacts")
+        expected["liveFileReferences"] = counts("liveFileReferences", "checkedColumns", "readyPerformanceExports",
+                                                "dispatchArtifacts")
+        expected["applicationPayloads"] = dict(counts("applicationPayloads", "payloads"),
+            vaultKeyId=env["PERSONNEL_PERFORMANCE_ENCRYPTION_KEY_ID"],
+            exportKeyId=env["PERSONNEL_PERFORMANCE_EXPORT_ENCRYPTION_KEY_ID"])
+        business = record["businessData"]
+        require(re.fullmatch("[0-9]+", business["records"]) and re.fullmatch("[a-f0-9]{64}", business["sha256"]))
+        expected["businessData"] = dict(counts("businessData", "tables"), records=business["records"],
+                                        sha256=business["sha256"])
+    require(same_json(changed, dict(original, independentRestoreVerified=healthy, lastDrill=expected)))
+    return record
 
 
 def restore_owner(side, original, updated):
@@ -140,7 +197,7 @@ def source(plan):
     side = archive.with_suffix(".sabrec.json")
     require(set(archive.parent.iterdir()) == {archive, side} and regular(side).st_uid == UID)
     raw = read(side)
-    meta = json.loads(raw)
+    meta = parse(raw)
     require(meta["id"] == meta["deploymentId"] == checkpoint and meta["releaseId"] == release
             and meta["remotePath"] == f"{REMOTE}/{release}/{archive.name}" and meta["remoteVerified"] is True
             and meta["sourceDatabase"] == plan["sourceDatabase"]
@@ -160,7 +217,7 @@ def source(plan):
         mode = "erp-only"
         require(manifest.get("applicationTopology") == mode and not inquiry
                 and "inquiryRetirementArchive" in meta
-                and json.dumps(manifest.get("inquiryRetirementArchive"), sort_keys=True) == json.dumps(meta["inquiryRetirementArchive"], sort_keys=True))
+                and same_json(manifest.get("inquiryRetirementArchive"), meta["inquiryRetirementArchive"]))
     else:
         mode = "legacy-inquiry"
         require("applicationTopology" not in manifest and inquiry == ["inquiry/inquiry.db"])
@@ -188,7 +245,8 @@ def source(plan):
                 and all(re.fullmatch("[a-f0-9]{64}", receipt[field]) for field in
                         ("rollbackCheckpointSha256", "plaintextSqliteSha256", "archiveSha256"))
                 and type(fingerprint["size"]) is int and fingerprint["size"] == regular(encrypted).st_size > 0
-                and math.isfinite(fingerprint["mtimeMs"]) and json.loads(read(evidence)) == receipt)
+                and type(fingerprint["mtimeMs"]) in (int, float) and math.isfinite(fingerprint["mtimeMs"])
+                and same_json(parse(read(evidence)), receipt))
         digest = hashlib.sha256()
         with encrypted.open("rb") as stream:
             while chunk := stream.read(MIB):
@@ -335,11 +393,13 @@ def supervise(args, env, scratch, work):
                     except subprocess.CalledProcessError:
                         pass  # May already be stopped. Require independent readback.
                 state = docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", cid)
-                if state.startswith(("exited ", "created ")) and docker("rm", cid) == cid:
-                    break
+                if state.startswith(("exited ", "created ")):
+                    if docker("rm", cid) == cid:
+                        break
+                else:
+                    completed = False  # A nonterminal worker still needs to be stopped.
             except (OSError, subprocess.SubprocessError):
-                pass
-            completed = False
+                pass  # Retry readback without discarding the worker exit result.
             time.sleep(5)
         phase("EXIT")
         process.wait()

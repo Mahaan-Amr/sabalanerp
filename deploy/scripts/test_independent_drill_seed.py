@@ -1,6 +1,8 @@
 """Offline boundary tests. No Docker daemon or database access."""
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -30,11 +32,77 @@ class Seed(unittest.TestCase):
         (self.root/"sabalan_application_runtime.password").write_bytes(b"e"*64)
         self.host = dict(machineUuidSha256="1"*64, kernelBootIdSha256="2"*64)
 
-    def exercise(self, launch):
+    def exercise(self, launch, work=None):
         with patch.object(drill, "observe_host", return_value=self.host), \
                 patch.object(drill, "private_file", side_effect=lambda path, modes: path.stat().st_size), \
                 patch("os.chown", create=True), patch("subprocess.run", side_effect=launch):
-            return drill.seed(self.root, self.target, self.inventory, self.pin)
+            return drill.seed(self.root, self.target, self.inventory, self.pin, work)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux lock ownership")
+    def test_restore_inherits_the_original_private_lock(self):
+        self.exercise_handoff()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux lock ownership")
+    def test_unsafe_coordination_blocks_plan_without_transfer(self):
+        for fault in ("busy", "extra", "content", "mode", "hardlink", "symlink", "owner"):
+            with self.subTest(fault=fault):
+                self.exercise_handoff(fault)
+
+    def exercise_handoff(self, fault=None):
+        import fcntl
+
+        work = self.root/(fault or "work")
+        work.mkdir(mode=0o700)
+        directory = work/"coordination"
+        lock = directory/"deployment-runtime-control.lock"
+        owners = {}
+        real_stat = os.fstat
+
+        def launch(command, **options):
+            lock.touch(mode=0o600)
+            if fault == "busy":
+                holder = lock.open()
+                self.addCleanup(holder.close)
+                fcntl.flock(holder, fcntl.LOCK_EX)
+            elif fault == "extra":
+                (directory/"extra").touch()
+            elif fault == "content":
+                lock.write_bytes(b"x")
+            elif fault == "mode":
+                lock.chmod(0o644)
+            elif fault == "hardlink":
+                os.link(lock, work/"alias")
+            elif fault == "symlink":
+                lock.rename(work/"other")
+                lock.symlink_to(work/"other")
+            owners.update({path.stat().st_ino: (70, 70) for path in (directory, lock)})
+            if fault == "owner":
+                owners[lock.stat().st_ino] = (70, 71)
+            return subprocess.CompletedProcess(command, 0, stdout=b"verified\n")
+
+        def metadata(fd):
+            info = real_stat(fd)
+            if info.st_ino not in owners:
+                return info
+            fields = list(info)
+            fields[4:6] = owners[info.st_ino]
+            return os.stat_result(fields)
+
+        def transfer(fd, uid, gid):
+            with lock.open() as contender, self.assertRaises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            owners[real_stat(fd).st_ino] = (uid, gid)
+
+        with patch.object(drill, "Path", return_value=self.root), patch.object(drill, "private_directory"), \
+                patch("os.fstat", side_effect=metadata), patch("os.fchown", side_effect=transfer) as chown:
+            if fault:
+                with self.assertRaises((ValueError, OSError)):
+                    self.exercise(launch, work)
+                chown.assert_not_called()
+                self.assertFalse((self.root/"role-target.json").exists())
+                return
+            self.assertTrue(self.exercise(launch, work).is_file())
+        self.assertEqual(owners, {path.stat().st_ino: (0, 0) for path in (directory, lock)})
 
     def test_rejects_wrong_target_before_launch(self):
         for key, value in (("owner", "other"), ("name", "source"), ("systemIdentifier", "123"),

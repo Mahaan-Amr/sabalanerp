@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import uuid
@@ -127,6 +128,40 @@ def observe_host():
     return dict(machineUuidSha256=machine, kernelBootIdSha256=digest("/proc/sys/kernel/random/boot_id"))
 
 
+def transfer_coordination(directory: Path, original):
+    """Hand the seed worker's existing lock to the root restore worker."""
+    import fcntl
+
+    name = "deployment-runtime-control.lock"
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    parent = os.open(directory, flags | os.O_DIRECTORY)
+    try:
+        require(os.path.samestat(original, os.fstat(parent)))
+        lock = os.open(name, flags | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def verify(owner):
+                folder, entry = os.fstat(parent), os.fstat(lock)
+                require(os.path.samestat(folder, directory.lstat())
+                        and os.path.samestat(entry, (directory/name).lstat())
+                        and folder.st_mode == stat.S_IFDIR | 0o700
+                        and entry.st_mode == stat.S_IFREG | 0o600
+                        and entry.st_nlink == 1 and entry.st_size == 0
+                        and folder.st_uid == folder.st_gid == entry.st_uid == entry.st_gid == owner
+                        and os.listdir(parent) == [name])
+
+            verify(70)
+            for fd in (lock, parent):
+                os.fchown(fd, 0, 0)
+                os.fsync(fd)
+            verify(0)
+        finally:
+            os.close(lock)
+    finally:
+        os.close(parent)
+
+
 def seed(scratch: Path, target: dict, inventory: Path, pin: str, work: Path = None) -> Path:
     host = observe_host()
     require(inventory.name == "role-inventory.json" and private_file(inventory, {0o400}) <= 16384)
@@ -149,6 +184,7 @@ def seed(scratch: Path, target: dict, inventory: Path, pin: str, work: Path = No
         require(Path("/root") in work.parents)
     coordination = (work or scratch)/"coordination"
     coordination.mkdir(mode=0o700)
+    original = coordination.lstat()
     os.chown(coordination, 70, 70)
     command = [
         "/usr/bin/docker", "--host=unix:///var/run/docker.sock", "run", "--rm", "-i", "--pull=never",
@@ -162,6 +198,8 @@ def seed(scratch: Path, target: dict, inventory: Path, pin: str, work: Path = No
     result = subprocess.run(command, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
     require(result.returncode == 0 and result.stdout == b"verified\n" and observe_host() == host)
+    if work is not None:
+        transfer_coordination(coordination, original)
     plan.update(format="sabalan-independent-role-drill-target/v1", recoveryHost=host, targetDatabase=target)
     destination = scratch/"role-target.json"
     with os.fdopen(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as stream:

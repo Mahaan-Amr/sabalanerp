@@ -82,7 +82,7 @@ printf '*:5432:*:%s:%s\n' "$PGUSER" "$password" > "$PGPASSFILE"
 chmod 600 "$PGPASSFILE"
 unset password
 rm /tmp/bootstrap/pw
-pg_ctl -w -t 90 -l /dev/null -o "-c listen_addresses= -k /mnt -p 5432 -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256" start </dev/null >/dev/null
+pg_ctl -w -t 90 -l /dev/null -o "-c listen_addresses= -k /mnt -p 5432 -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c max_wal_size=128MB -c min_wal_size=32MB -c checkpoint_timeout=60s" start </dev/null >/dev/null
 trap 'pg_ctl -w -t 90 -m fast stop </dev/null >/dev/null' EXIT
 IFS= read -r sql
 printf '%s\n' "$sql" | psql -XwqAt -v ON_ERROR_STOP=1 -d postgres
@@ -102,7 +102,18 @@ def payload(root, plan):
     owner = plan["owner"]
     password = secret(root, "owner.password")
     marker = secret(root, "marker")
-    sql = ["CREATE TABLE deployment_drill_environment_marker "
+    # Abort psql on mismatch before setup. A filtered-out identity row would
+    # leave the controller waiting on the worker's open output pipe.
+    sql = ["""DO $$ BEGIN
+           IF current_setting('max_wal_size') <> '128MB'
+              OR current_setting('min_wal_size') <> '32MB'
+              OR current_setting('checkpoint_timeout') <> '1min'
+              OR current_setting('fsync') <> 'on'
+              OR current_setting('full_page_writes') <> 'on'
+              OR current_setting('synchronous_commit') <> 'on'
+           THEN RAISE EXCEPTION 'Unexpected drill WAL or durability settings';
+           END IF; END $$;""",
+           "CREATE TABLE deployment_drill_environment_marker "
            "(singleton boolean primary key default true check (singleton), marker text not null);",
            f"INSERT INTO deployment_drill_environment_marker(marker) VALUES ('{marker}');"]
     for role in plan["roles"]:

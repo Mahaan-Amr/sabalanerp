@@ -115,3 +115,25 @@ class SealTest(unittest.TestCase):
         self.options['guard'] = guard
         with self.assertRaises(Blocked):
             seal_cold(BytesIO(changed), out, public_pem=self.public, **self.options)
+
+    def test_guest_requires_one_intact_member_matching_original_length_and_digest(self):
+        import gzip
+
+        original = self.evidence
+        member = gzip.compress(self.data)
+        for payload in (member, member + b'x', member + gzip.compress(b''), member[:-1],
+                        member[:-8] + bytes(8), gzip.compress(self.data[:-1]),
+                        gzip.compress(self.data + b'x'), gzip.compress(b'x' + self.data[1:])):
+            self.data = payload
+            packed = dict(original, compression='gzip', original=original, name='cold.tar',
+                          archive=[*original['archive'][:5], len(payload), *original['archive'][6:]],
+                          sha256=hashlib.sha256(payload).hexdigest())
+            self.options['evidence'] = packed
+            data, receipt = self.seal()
+            if payload == member:
+                self.assertEqual(self.verify(data), receipt)
+                with self.assertRaises(Blocked):
+                    self.verify(data, evidence=dict(packed, original=dict(original, volumes=2)))
+            else:
+                with self.assertRaises(Blocked):
+                    self.verify(data)

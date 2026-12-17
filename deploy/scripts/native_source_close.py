@@ -74,7 +74,7 @@ def _sample(source, checkpoint, closed):
     source._quiet_probe(base, _peers(source), f"SELECT {setting} AND {_condition(source, checkpoint, closed)};")
 
 
-def _change(source, checkpoint, reset):
+def _change(source, checkpoint, reset, check_time=None):
     action = 'RESET default_transaction_read_only' if reset else 'SET default_transaction_read_only = on'
     sql = f"""
         BEGIN READ WRITE;
@@ -94,6 +94,8 @@ def _change(source, checkpoint, reset):
     """
     source._inspect()
     _sample(source, checkpoint, reset)
+    if check_time is not None:
+        check_time()
     require(source._query(sql) == b't\n')
     source._inspect()
 
@@ -153,19 +155,21 @@ class _Closure:
             _sample(source, checkpoint, closed)
             return source._inventory()
 
-        def aborted():
+        def aborted(check_time):
             require(site.aborted_before_cutover(owner, release, commit) is True)
+            if check_time is not None:
+                check_time()
             guard()
 
-        def abort():
+        def abort(check_time):
             with supervisor.lock:
-                aborted()
+                aborted(check_time)
                 require(sample(True) == after)
                 record('SOURCE_RESET_STARTED', sha256=manifest)
-                aborted()
-                _change(source, checkpoint, True)
+                aborted(check_time)
+                _change(source, checkpoint, True, check_time)
                 require(sample(False) == before)
-                aborted()
+                aborted(check_time)
                 record('SOURCE_RESET_VERIFIED', sha256=manifest, inventory=before)
 
         try:
@@ -223,12 +227,12 @@ class _Closure:
             self._journal.record("CONTROLLED_RECOVERY", unresolved=True)
             raise
 
-    def abort(self):
+    def abort(self, *, check_time=None):
         with self._lock:
             require(self._active and not self._busy)
             self._active = False
         try:
-            self._abort()
+            self._abort(check_time)
         except BaseException:
             self._journal.record('CONTROLLED_RECOVERY', unresolved=True)
             raise

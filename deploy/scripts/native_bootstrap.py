@@ -1,6 +1,9 @@
 """One private rehearsal under the original deployment owner. No traffic or release entry point."""
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
+import signal
+import threading
 from time import monotonic
 from types import SimpleNamespace
 
@@ -20,6 +23,42 @@ import native_source_close
 import native_source_fence
 
 
+VALIDATION_SECONDS = 60
+
+
+def _require_free_timer():
+    require(threading.current_thread() is threading.main_thread()
+            and hasattr(signal, 'setitimer')
+            and signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+            and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+            and signal.SIGALRM not in signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+
+
+@contextmanager
+def _validation_timer():
+    _require_free_timer()
+    expired = False
+
+    def interrupt(*_):
+        nonlocal expired
+        expired = True
+        raise RuntimeError('Private validation timed out')
+
+    def check_time():
+        require(not expired and monotonic() < deadline)
+
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        deadline = monotonic() + VALIDATION_SECONDS
+        signal.setitimer(signal.ITIMER_REAL, VALIDATION_SECONDS)
+        yield deadline, check_time
+    finally:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        finally:
+            signal.signal(signal.SIGALRM, previous)
+
+
 def _hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -27,6 +66,7 @@ def _hash(value):
 def validate_private(bridge, token, operator, *, directory, image, backup_host, maximum_bytes):
     """Trusted in-process operator only.
 
+    Requires the main thread with unblocked, unused SIGALRM and ITIMER_REAL.
     evidence(bridge, supervisor, gate) runs the original two-host storage or
     signed chain check against these exact inputs and returns its live digest.
     validate(verify, deadline) must bound all private probes by the supplied
@@ -35,6 +75,7 @@ def validate_private(bridge, token, operator, *, directory, image, backup_host, 
     handoff occurred. The caller retains maintenance and recovery throughout.
     """
     require(type(bridge) is native_owner_bridge._Bridge)
+    _require_free_timer()
     host, operation = bridge.host, bridge._operation
     release, commit = bridge._release, bridge._commit
     with bridge.begin(token) as supervisor, native_source_fence.SourceFence(
@@ -105,20 +146,26 @@ def validate_private(bridge, token, operator, *, directory, image, backup_host, 
                 journal.record('CHECKPOINT_REVERIFIED', sha256=checkpoint)
                 binding = pin, operation, token, release, commit
                 proof = native_source_close.close(*args, site, *binding)
-                with native_handoff.overlap(host, supervisor, site, *binding, closure=proof) as verify:
-                    deadline = monotonic() + 60
+                with ExitStack() as validation:
+                    with native_handoff.overlap(host, supervisor, site, *binding, closure=proof) as verify:
+                        # Arm only after capture and private startup, through overlap teardown.
+                        deadline, check_time = validation.enter_context(_validation_timer())
 
-                    def bounded_verify():
-                        require(monotonic() < deadline)
-                        verify()
-                        require(monotonic() < deadline)
+                        def bounded_verify():
+                            check_time()
+                            verify()
+                            check_time()
 
-                    require(operator.validate(bounded_verify, deadline) is True)
-                    bounded_verify()
-                check()
-                require(site.aborted_before_cutover(owner, release, commit) is True)
-                proof.abort()
-                check()
+                        require(operator.validate(bounded_verify, deadline) is True)
+                        bounded_verify()
+                    check_time()
+                    check()
+                    check_time()
+                    require(site.aborted_before_cutover(owner, release, commit) is True)
+                    check_time()
+                    proof.abort(check_time=check_time)
+                    check()
+                    check_time()
             except BaseException:
                 journal.record('CONTROLLED_RECOVERY', unresolved=True)
                 raise

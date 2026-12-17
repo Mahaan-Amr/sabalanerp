@@ -1,5 +1,7 @@
 import json
-from contextlib import nullcontext
+import signal
+import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -12,6 +14,12 @@ import test_native_owner_bridge as fixtures
 
 class BootstrapTest(unittest.TestCase):
     def setUp(self):
+        if not hasattr(signal, 'setitimer'):
+            self.timer = self.enterContext(patch('native_bootstrap.signal'))
+            self.timer.getitimer.return_value = (0, 0)
+            self.timer.pthread_sigmask.return_value = set()
+            self.timer.getsignal.return_value = self.timer.SIG_DFL
+
         fixture = fixtures.OwnerTest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -69,7 +77,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.readback.call_count, 2)
         self.assertIs(overlap.call_args.kwargs['closure'], proof)
         self.assertGreaterEqual(verify.call_count, 1)
-        proof.abort.assert_called_once_with()
+        proof.abort.assert_called_once()
+        self.assertTrue(callable(proof.abort.call_args.kwargs["check_time"]))
         self.assertEqual(self.phases()[-1], 'CHECKPOINT_REVERIFIED')
 
     def test_operator_cannot_replace_the_live_fence(self):
@@ -98,6 +107,68 @@ class BootstrapTest(unittest.TestCase):
                 self.attempt()
         proof.abort.assert_not_called()
         self.operator.aborted_before_cutover.assert_not_called()
+
+    def test_blocked_operator_is_interrupted_and_cannot_swallow_expiry(self):
+        proof, _, _ = self.private_copy()
+        interrupted = []
+
+        def stall(*_):
+            try:
+                if hasattr(signal, 'setitimer'):
+                    time.sleep(1)
+                else:
+                    self.timer.signal.call_args.args[1](None, None)
+            except RuntimeError:
+                interrupted.append(True)
+            return True
+
+        self.operator.validate.side_effect = stall
+        with patch('native_bootstrap.VALIDATION_SECONDS', 0.1), patch('native_bootstrap.monotonic', return_value=100):
+            with self.assertRaises(RuntimeError):
+                self.attempt()
+        self.assertTrue(interrupted)
+        if hasattr(signal, 'setitimer'):
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+            self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+        proof.abort.assert_not_called()
+        self.assertEqual(self.phases()[-1], 'CONTROLLED_RECOVERY')
+
+    def test_late_overlap_exit_blocks_abort_confirmation(self):
+        proof, verify, overlap = self.private_copy()
+        with patch('native_bootstrap.monotonic', return_value=100) as clock:
+            @contextmanager
+            def delayed_exit():
+                yield verify
+                clock.return_value = 160
+
+            overlap.return_value = delayed_exit()
+            with self.assertRaises(RuntimeError):
+                self.attempt()
+        self.operator.aborted_before_cutover.assert_not_called()
+        proof.abort.assert_not_called()
+        self.assertEqual(self.phases()[-1], 'CONTROLLED_RECOVERY')
+
+    def test_late_abort_confirmation_blocks_reset(self):
+        proof, _, _ = self.private_copy()
+        with patch('native_bootstrap.monotonic', return_value=100) as clock:
+            def delayed_abort(*_):
+                clock.return_value = 160
+                return True
+
+            self.operator.aborted_before_cutover.side_effect = delayed_abort
+            with self.assertRaises(RuntimeError):
+                self.attempt()
+        proof.abort.assert_not_called()
+        self.assertEqual(self.phases()[-1], 'CONTROLLED_RECOVERY')
+
+    def test_competing_timer_blocks_bootstrap_without_replacing_it(self):
+        with patch('native_bootstrap.signal') as busy:
+            busy.getitimer.return_value = (10, 0)
+            with self.assertRaises(RuntimeError):
+                self.attempt()
+            busy.signal.assert_not_called()
+            busy.setitimer.assert_not_called()
+        self.operator.evidence.assert_not_called()
 
     def test_journal_drift_during_storage_blocks_chain_review(self):
         def drift(bridge, supervisor, gate):

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import zlib
 
 from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
@@ -58,14 +59,14 @@ def _protected(fn):
     def checked(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (KeyError, IndexError, InvalidTag, UnsupportedAlgorithm, ValueError, TypeError, OSError):
+        except (KeyError, IndexError, InvalidTag, UnsupportedAlgorithm, zlib.error, ValueError, TypeError, OSError):
             raise Blocked('Cold envelope unavailable') from None
     return checked
 
 
 @_protected
 def seal_cold(source, destination, *, operation, evidence, public_pem, pin, guard):
-    """Encrypt an already verified cold.tar. No path, transport or durability authority."""
+    """Encrypt a verified archive or its verified gzip representation. No path, transport or durability authority."""
     guard()
     public = serialization.load_pem_public_key(public_pem)
     aad, size, expected = _aad(operation, evidence, pin, public)
@@ -95,6 +96,32 @@ def seal_cold(source, destination, *, operation, evidence, public_pem, pin, guar
                 complete_recovery=False)
 
 
+class _Original:
+    """Consume exactly one gzip member internally, with a bounded expansion per guard."""
+    def __init__(self, evidence):
+        require(evidence['compression'] == 'gzip' and evidence['name'] in ('cold.tar', 'writable.tar'))
+        original = evidence['original']
+        self.remaining = original['archive'][5]
+        self.expected = original['sha256']
+        require(original['complete_recovery'] is False and re.fullmatch('[a-f0-9]{64}', self.expected))
+        require(type(self.remaining) is int and self.remaining > 0)
+        self.decoder = zlib.decompressobj(wbits=31)
+        self.digest = hashlib.sha256()
+
+    def update(self, data, guard):
+        while data:
+            guard()
+            require(not self.decoder.eof)
+            chunk = self.decoder.decompress(data, min(_CHUNK, self.remaining + 1))
+            self.remaining -= len(chunk)
+            require(self.remaining >= 0 and not self.decoder.unused_data)
+            self.digest.update(chunk)
+            data = self.decoder.unconsumed_tail
+
+    def verify(self):
+        require(self.decoder.eof and self.remaining == 0 and self.digest.hexdigest() == self.expected)
+
+
 @_protected
 def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
     """Hash plaintext internally. Release only ciphertext identity after authentication."""
@@ -102,6 +129,7 @@ def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
     private = serialization.load_pem_private_key(private_pem, password=None)
     require(isinstance(private, rsa.RSAPrivateKey))
     aad, size, expected = _aad(operation, evidence, pin, private.public_key())
+    original = _Original(evidence) if 'compression' in evidence or 'original' in evidence else None
     start = len(_MAGIC) + 12
     header = _read(source, start + (private.key_size + 7) // 8, guard)
     require(header.startswith(_MAGIC))
@@ -115,14 +143,19 @@ def verify_sealed(source, *, operation, evidence, private_pem, pin, guard):
     while remaining:
         chunk = _read(source, min(remaining, _CHUNK), guard)
         sealed.update(chunk)
-        clear.update(cipher.update(chunk))
+        decrypted = cipher.update(chunk)
+        clear.update(decrypted)
+        if original:
+            original.update(decrypted, guard)
         remaining -= len(chunk)
     tag = _read(source, 16, guard)
-    clear.update(cipher.finalize_with_tag(tag))
+    require(cipher.finalize_with_tag(tag) == b'')
     guard()
     require(source.read(1) == b'')
     sealed.update(tag)
     require(clear.hexdigest() == expected)
+    if original:
+        original.verify()
     guard()
     return dict(sha256=sealed.hexdigest(), size=len(header) + size + 16,
                 complete_recovery=False)

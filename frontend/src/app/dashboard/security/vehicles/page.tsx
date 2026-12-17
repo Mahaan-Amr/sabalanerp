@@ -44,7 +44,7 @@ import { projectReturnStatuses, type ProjectReturnStatus } from "@/features/ston
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
 import { useAuth } from "@/contexts/AuthContext";
 import CanonicalQueueHistory, { canonicalQueueStatusLabel } from "./CanonicalQueueHistory";
-import GuardSepidarInvoiceNumbers from "./GuardSepidarInvoiceNumbers";
+import GuardInvoiceNumbers from "./GuardInvoiceNumbers";
 import GuardDriverPhone from "./GuardDriverPhone";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import CompanyPlateFields from "@/features/dispatch-master-data/CompanyPlateFields";
@@ -69,6 +69,7 @@ type AuthorizedExit = {
   id: string;
   dispatchNumber: string;
   validUntil: string;
+  salesInvoiceNumber?: string;
   sepidarInvoiceNumbers?: string[];
   admissionSnapshot?: {
     driver?: { firstName?: string; lastName?: string };
@@ -1426,7 +1427,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                               : "تردد متفرقه"}
                         </p>
                         <GuardDriverPhone phone={movement.driverPhone} />
-                        <GuardSepidarInvoiceNumbers numbers={movement.sepidarInvoiceNumbers} />
+                        <GuardInvoiceNumbers salesInvoiceNumber={movement.salesInvoiceNumber} sepidarInvoiceNumbers={movement.sepidarInvoiceNumbers} />
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <ErpBadge

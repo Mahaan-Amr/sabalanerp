@@ -15,7 +15,7 @@ import { PhysicalGateExitConflictError, PhysicalGateExitService, PhysicalGateExi
 import { approveManualOutageExit, DispatchRecoveryConflictError, DispatchRecoveryValidationError,
   registerManualOutageExit, reportMissingManualOutagePaper, spoilManualOutageExit, verifyGuardPhysicalReturn } from '../services/dispatchCorrectionOutage';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
-import { readGuardQueueTurnEvidence, readGuardSepidarInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
+import { readGuardQueueTurnEvidence, readGuardLoadingInvoiceNumbers } from '../services/partnerSales/fulfillment/guardReadScope';
 import { randomUUID } from 'node:crypto';
 import { changeGuardDeliveryReceipt, DeliveryReceiptOutcomeError } from '../services/dispatchDeliveryReceiptOutcome';
 import { canRecoverGuardReceipt, DispatchDeliveryRecoveryError, resendGuardDeliveryCode } from '../services/dispatchDeliveryRecovery';
@@ -269,7 +269,7 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
       }
       return { history, total };
     });
-    const invoices = await readGuardSepidarInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
+    const invoices = await readGuardLoadingInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
       redacted ? [] : history.flatMap(({ loadingId }) => loadingId ?? []));
     const data = history.map(({ turn, loadingId, driverPhone, deliveryReceipts }) => {
       if (managerOnly) {
@@ -280,9 +280,9 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
             plate: { plate: original?.plate?.plate },
           }, deliveryReceipts };
       }
-      const sepidarInvoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
+      const invoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
       return { ...responseTurn(turn, redacted), ...(driverPhone !== undefined && { driverPhone }),
-        ...(sepidarInvoiceNumbers && { sepidarInvoiceNumbers }),
+        ...invoiceNumbers,
         ...(deliveryReceipts.length && { deliveryReceipts }) };
     });
     return res.json({ success: true, data,

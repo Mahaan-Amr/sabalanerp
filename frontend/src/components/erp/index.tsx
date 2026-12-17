@@ -2018,7 +2018,7 @@ export function useErpOverlayPortalContainer() {
   return React.useContext(ErpOverlayPortalContext);
 }
 
-export function ErpSheet({ open, onClose, title, children, footer, presentation = 'sheet', size = 'default', scope, dismissible = true, pending = false, returnFocusElement = null, appearance }: WithChildren & { open: boolean; onClose: () => void; title: React.ReactNode; footer?: React.ReactNode; presentation?: 'sheet' | 'modal'; size?: 'default' | 'wide'; scope?: 'default' | 'workspace'; dismissible?: boolean; pending?: boolean; returnFocusElement?: HTMLElement | null; appearance?: 'form' | 'preview' }) {
+export function ErpSheet({ open, onClose, title, children, footer, presentation = 'sheet', size = 'default', scope, dismissible = true, pending = false, returnFocusElement = null, appearance }: WithChildren & { open: boolean; onClose: () => void; title: React.ReactNode; footer?: React.ReactNode; presentation?: 'sheet' | 'modal' | 'bottom'; size?: 'default' | 'wide'; scope?: 'default' | 'workspace'; dismissible?: boolean; pending?: boolean; returnFocusElement?: HTMLElement | null; appearance?: 'form' | 'preview' }) {
   const [viewport, setViewport] = React.useState({ height: '100dvh', width: '100vw', top: '0px', left: '0px' });
   React.useEffect(() => {
     if (!open) return;
@@ -2062,6 +2062,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
   const titleId = React.useId();
   const reduceMotion = usePrefersReducedMotion();
   const isModal = presentation === 'modal';
+  const isBottom = presentation === 'bottom';
   const effectiveDismissible = dismissible && !pending;
   React.useEffect(() => setMounted(true), []);
   React.useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
@@ -2109,8 +2110,8 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
           data-erp-material={glassMaterial || appearance === 'preview' ? 'glass' : undefined}
           data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
           style={{ ...viewport, right: 'auto', bottom: 'auto', '--erp-overlay-viewport-height': viewport.height } as React.CSSProperties}
-          className={`${presentationScope === 'workspace' ? 'sds-neumorphic-scope ' : ''}${presentationScope === 'workspace' && inheritedScope === 'workspace' ? 'sds-neumorphic-workflow-scope ' : ''}${isModal ? "fixed inset-0 z-[80] !m-0 flex items-center justify-center p-3 sm:p-4" : "fixed inset-0 z-[80] !m-0 flex items-end justify-center sm:items-stretch sm:justify-start"}`} role="presentation">
-          <motion.button type="button" aria-label="بستن" disabled={!effectiveDismissible} onClick={onClose}
+          className={`${presentationScope === 'workspace' ? 'sds-neumorphic-scope ' : ''}${presentationScope === 'workspace' && inheritedScope === 'workspace' ? 'sds-neumorphic-workflow-scope ' : ''}${isModal ? "fixed inset-0 z-[80] !m-0 flex items-center justify-center p-3 sm:p-4" : isBottom ? "fixed inset-0 z-[80] !m-0 flex items-end justify-center sm:p-4" : "fixed inset-0 z-[80] !m-0 flex items-end justify-center sm:items-stretch sm:justify-start"}`} role="presentation">
+          <motion.button type="button" aria-label="بستن" tabIndex={isBottom ? -1 : undefined} disabled={!effectiveDismissible} onClick={onClose}
             className="absolute inset-0 bg-[var(--sds-surface-overlay)] backdrop-blur-sm disabled:cursor-wait"
             initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             transition={reduceMotion ? { duration: 0 } : undefined} />
@@ -2128,7 +2129,9 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
             data-erp-sheet-appearance={appearance}
             className={isModal
               ? `relative z-10 flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] ${size === 'wide' ? (appearance === 'preview' ? 'max-w-3xl' : 'max-w-6xl') : 'max-w-xl'}`
-              : "relative flex max-h-[calc(var(--erp-overlay-viewport-height,100dvh)*0.92)] w-full flex-col rounded-t-3xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:mr-auto sm:h-full sm:max-h-[var(--erp-overlay-viewport-height,100dvh)] sm:max-w-lg sm:rounded-none sm:rounded-r-3xl"}
+              : isBottom
+                ? `relative z-10 flex max-h-[calc(var(--erp-overlay-viewport-height,100dvh)*0.85)] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] sm:rounded-2xl ${size === 'wide' ? 'max-w-5xl' : 'max-w-xl'}`
+                : "relative flex max-h-[calc(var(--erp-overlay-viewport-height,100dvh)*0.92)] w-full flex-col rounded-t-3xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:mr-auto sm:h-full sm:max-h-[var(--erp-overlay-viewport-height,100dvh)] sm:max-w-lg sm:rounded-none sm:rounded-r-3xl"}
           >
             <ErpOverlayPortalContext.Provider value={dialogRef}>
             <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-[var(--sds-border-default)] px-4 dark:border-[var(--sds-border-strong)]">

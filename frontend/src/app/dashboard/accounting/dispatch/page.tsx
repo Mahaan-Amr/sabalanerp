@@ -227,6 +227,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       }
       if (dispatchAccessDenied(error)) {
         discardCandidates();
+        setDispatchNotice(dispatchDeniedNotice);
         const capabilityRead = registry.beginList();
         const capabilities = await dispatchConfirmationAPI.getCapabilities().catch(() => null);
         if (!registry.isCurrentList(capabilityRead)) return;
@@ -450,10 +451,11 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     { id: "dispatch-sepidar", label: "فاکتور سپیدار", value: invoiceFilter, onChange: value => { setInvoiceFilter(value); setPage(1); } },
   );
   const hasFilters = Boolean(search.trim() || statusFilter || invoiceFilter);
-  const noRows = (title: string) => <ErpEmptyState title={hasFilters ? "بارگیری مطابق جست‌وجو و فیلترها پیدا نشد" : title}
-    action={hasFilters ? { label: "پاک‌کردن جست‌وجو و فیلترها", variant: "outline", onClick: () => {
-      setSearch(""); setStatusFilter(""); setInvoiceFilter(""); setPage(1);
-    } } : undefined} />;
+  const noRows = (title: string) => dispatchNotice === dispatchDeniedNotice ? null
+    : <ErpEmptyState title={hasFilters ? "بارگیری مطابق جست‌وجو و فیلترها پیدا نشد" : title}
+        action={hasFilters ? { label: "پاک‌کردن جست‌وجو و فیلترها", variant: "outline", onClick: () => {
+          setSearch(""); setStatusFilter(""); setInvoiceFilter(""); setPage(1);
+        } } : undefined} />;
   const selectedCandidate = dispatchCandidates.find(candidate => candidate.id === detailCandidateId);
   const selectedId = selectedCandidate?.id;
   const selectedWaybillId = selectedCandidate?.waybills.at(-1)?.id;

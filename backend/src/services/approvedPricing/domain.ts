@@ -269,6 +269,7 @@ const projectApprovedPricingRows = (input: {
   roundingPolicy: string;
 }) => {
   const slabQuantityEvidence: NonNullable<ReturnType<typeof slabAccountingQuantity>>[] = [];
+  const longitudinalLengthConversionEvidence: Record<string, string>[] = [];
   let selectedEligibleBase = new Prisma.Decimal(0);
   let gross = new Prisma.Decimal(0);
   const rows = input.graphRows.map((graphRow, index) => {
@@ -292,17 +293,41 @@ const projectApprovedPricingRows = (input: {
     const quantityPolicy = quantityEvidence || slabEvidence
       ? null
       : productQuantityPolicy(graphRow.productType, `Product ${graphRow.productRowId}`);
-    const contracted = quantityEvidence
+    let contracted = quantityEvidence
       ? { unit: quantityEvidence.unit, quantity: quantityEvidence.sealedQuantity }
       : slabEvidence ? { unit: slabEvidence.unit, quantity: slabEvidence.sealedQuantity }
       : quantityPolicy!.snapshot(snapshot, `Product ${graphRow.productRowId}`);
     if (!new Prisma.Decimal(contracted.quantity).gt(0)) throw new ApprovedPricingEvidenceError(`Product ${graphRow.productRowId} quantity must be positive`);
-    const snapshotItemQuantity = graphRow.productType === 'prepared' ? snapshot.preparedQuantity ?? snapshot.quantity : snapshot.quantity;
-    if (quantity(snapshotItemQuantity, `Product ${graphRow.productRowId} item quantity`) !== quantity(item.quantity, `Contract item ${item.id} quantity`)) {
+    const snapshotItemQuantity = quantity(
+      graphRow.productType === 'prepared' ? snapshot.preparedQuantity ?? snapshot.quantity : snapshot.quantity,
+      `Product ${graphRow.productRowId} item quantity`,
+    );
+    if (snapshotItemQuantity !== quantity(item.quantity, `Contract item ${item.id} quantity`)) {
       throw new ApprovedPricingEvidenceError(`Product ${graphRow.productRowId} contract item quantity conflicts with snapshot`);
     }
-    if (quantityPolicy && quantityPolicy.canonical(graphRow, `Canonical row ${graphRow.productRowId}`) !== contracted.quantity) {
-      throw new ApprovedPricingEvidenceError(`Product ${graphRow.productRowId} canonical quantity conflicts with contract snapshot`);
+    const canonicalQuantity = quantityPolicy?.canonical(graphRow, `Canonical row ${graphRow.productRowId}`);
+    if (canonicalQuantity !== undefined && canonicalQuantity !== contracted.quantity) {
+      const { length, lengthUnit, originalLength } = snapshot;
+      const { requestedLengthMeters, requestedQuantity } = graphRow;
+      // Reproduce the numeric display conversion exactly and independently bind
+      // both the original metre length and piece count to the canonical row.
+      if (graphRow.productType !== 'longitudinal' || lengthUnit !== 'cm' ||
+          typeof length !== 'number' || typeof originalLength !== 'number' ||
+          !Number.isFinite(originalLength) || length !== originalLength * 100 ||
+          requestedLengthMeters === null || !new Prisma.Decimal(String(originalLength)).eq(requestedLengthMeters) ||
+          snapshotItemQuantity !== quantity(requestedQuantity, `Canonical row ${graphRow.productRowId} piece count`)) {
+        throw new ApprovedPricingEvidenceError(`Product ${graphRow.productRowId} canonical quantity conflicts with contract snapshot`);
+      }
+      longitudinalLengthConversionEvidence.push({
+        rule: 'LONGITUDINAL_NUMERIC_METRES_TO_CENTIMETRES_V1',
+        productRowId: graphRow.productRowId,
+        rawLengthCentimetres: String(length),
+        originalLengthMetres: String(originalLength),
+        pieceCount: snapshotItemQuantity,
+        rawQuantityMetres: contracted.quantity,
+        reconciledQuantityMetres: canonicalQuantity,
+      });
+      contracted = { unit: contracted.unit, quantity: canonicalQuantity };
     }
     const base = money(graphRow.baseAmountToman, `Product ${graphRow.productRowId} base amount`);
     const total = money(graphRow.totalAmountToman, `Product ${graphRow.productRowId} all-in amount`);
@@ -374,7 +399,7 @@ const projectApprovedPricingRows = (input: {
     };
     return { id: randomUUID(), ...rowPayload, integrityHash: approvedPricingRowIntegrityHash(rowPayload) };
   });
-  return { rows, selectedEligibleBase, gross, slabQuantityEvidence };
+  return { rows, selectedEligibleBase, gross, slabQuantityEvidence, longitudinalLengthConversionEvidence };
 };
 
 const validateApprovalEnvelope = (source: ApprovedPricingSource, versionNumber: number) => {
@@ -665,7 +690,7 @@ export const buildApprovedPricingVersion = (
     }
   }
 
-  const { rows, selectedEligibleBase, gross, slabQuantityEvidence } = projectApprovedPricingRows({
+  const { rows, selectedEligibleBase, gross, slabQuantityEvidence, longitudinalLengthConversionEvidence } = projectApprovedPricingRows({
     graphRows: selectedGraphRows,
     itemByRow,
     snapshotByRow,
@@ -869,6 +894,7 @@ export const buildApprovedPricingVersion = (
       : {}),
     ...(quantityNormalizations.length > 0 ? { quantityNormalizations } : {}),
     ...(slabQuantityEvidence.length > 0 ? { quantityPrecisionEvidence: slabQuantityEvidence } : {}),
+    ...(longitudinalLengthConversionEvidence.length > 0 ? { longitudinalLengthConversionEvidence } : {}),
     ...(financialAmountNormalizations.length > 0 ? { financialAmountNormalizations } : {}),
     financialApproval: {
       financialRecordId: source.leaf.id,

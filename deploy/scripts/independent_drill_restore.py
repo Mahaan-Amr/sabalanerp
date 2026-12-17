@@ -28,12 +28,15 @@ def capacity(scratch, work, starting=False):
 
 
 def run(image, inventory, pin, scratch, work):
+    phase("PREFLIGHT")
     for directory, base in ((scratch, SHM), (work, ROOT)):
         private_directory(directory)
         require(base in directory.parents and not any(directory.iterdir())
                 and directory.stat().st_dev == base.stat().st_dev)
     capacity(scratch, work, True)
+    phase("BOOTSTRAP")
     with bootstrap(image, inventory, pin, scratch) as target:
+        phase("SOURCE")
         plan = parse_inventory(inventory.read_bytes(), pin)
         side, raw, catalog = source(plan)
         original = regular(side)
@@ -41,7 +44,9 @@ def run(image, inventory, pin, scratch, work):
             evidence.write(raw)
             evidence.flush()
             os.fsync(evidence.fileno())
+        phase("CONFIGURATION")
         env = runtime()
+        phase("SEED")
         seal = seed(scratch, target, inventory, pin, work)
         seal_pin = sha(read(seal))
         host = observe_host()
@@ -49,6 +54,7 @@ def run(image, inventory, pin, scratch, work):
         require(read(side) == raw and os.path.samestat(original, regular(side)))
         env.update(settings(scratch, target, side, seal_pin))
         try:
+            phase("RESTORE")
             supervise(options(scratch, work, side, seal), env, scratch, work)
         except Exception:
             failed = read(side)
@@ -56,6 +62,7 @@ def run(image, inventory, pin, scratch, work):
                 verify_running(raw, failed)
                 restore_owner(side, original, failed)
             raise
+        phase("READBACK")
         require(observe_host() == host)
         updated = read(side)
         meta = json.loads(updated)
@@ -181,11 +188,33 @@ def settings(scratch, target, side, seal_pin):
                 DEPLOYMENT_REPORT_DIR="/app/deployment-reports")
 
 
-WORKER = """
+class WorkerError(ValueError):
+    pass
+
+
+def phase(name):
+    if __name__ == "__main__":
+        try:
+            print(json.dumps({"phase": name}), file=sys.stderr, flush=True)
+        except OSError:
+            pass  # Lost supervision output must never interrupt lock ownership.
+
+
+WORKER = r"""
 const env = JSON.parse(require('node:fs').readFileSync(0,'utf8'))
 const result = require('node:child_process').spawnSync('sh',
   ['scripts/with-backend-control-ownership.sh','node','dist/scripts/deployment-recovery-drill.js'],
-  {env, stdio:'ignore'})
+  {env, stdio:['ignore','ignore','pipe'], encoding:'utf8', maxBuffer:4*1024*1024})
+if (result.status !== 0) {
+  // Native stderr can include credentials. Never forward a line or message.
+  try {
+    const failure = JSON.parse(result.stderr.trim().split('\n').pop())
+    if (failure.ok === false && typeof failure.code === 'string' &&
+        /^[A-Z][A-Z0-9_]{2,95}$/.test(failure.code)) {
+      require('node:fs').writeSync(1, failure.code)
+    }
+  } catch {}
+}
 process.exit(result.status === 0 ? 0 : 1)
 """
 
@@ -224,10 +253,12 @@ def docker(*args):
 
 
 def supervise(args, env, scratch, work):
+    phase("CREATE")
     cid = docker("create", *args)
     require(re.fullmatch("[0-9a-f]{64}", cid))
+    phase("START")
     process = subprocess.Popen([*DOCKER, "start", "-ai", cid], env=SAFE, stdin=subprocess.PIPE,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     # Keep both locks while Docker cannot prove the worker stopped.
     deadline = time.monotonic() + 3*3600
@@ -236,12 +267,16 @@ def supervise(args, env, scratch, work):
     try:
         while True:
             try:
-                process.communicate(input=data, timeout=2)
+                output = process.communicate(input=data, timeout=2)
                 completed = process.returncode == 0
                 break
             except subprocess.TimeoutExpired:
                 data = None
-                capacity(scratch, work)
+                try:
+                    capacity(scratch, work)
+                except Exception:
+                    phase("CAPACITY")
+                    raise
                 require(time.monotonic() < deadline)
     finally:
         while True:
@@ -258,8 +293,13 @@ def supervise(args, env, scratch, work):
                 pass
             completed = False
             time.sleep(5)
+        phase("EXIT")
         process.wait()
-    require(completed and state == "exited 0 false")
+    if not completed or state != "exited 0 false":
+        code = output[0] if isinstance(output, tuple) else None
+        if code and re.fullmatch(rb"[A-Z][A-Z0-9_]{2,95}", code):
+            raise WorkerError(code.decode("ascii"))
+        raise WorkerError("WORKER_FAILED")
 
 
 if __name__ == "__main__":
@@ -269,5 +309,7 @@ if __name__ == "__main__":
             signal.signal(sig, signal.SIG_IGN)
         _, image, inventory, pin, scratch, work = sys.argv
         print(json.dumps(run(Path(image), Path(inventory), pin, Path(scratch), Path(work))))
+    except WorkerError as error:
+        sys.exit("INDEPENDENT_DRILL_RESTORE_REJECTED " + str(error))
     except Exception:
         sys.exit("INDEPENDENT_DRILL_RESTORE_REJECTED")

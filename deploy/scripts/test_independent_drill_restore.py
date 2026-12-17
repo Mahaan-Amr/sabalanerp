@@ -100,6 +100,7 @@ class Restore(unittest.TestCase):
         self.process()
         def restore(input, timeout):
             request = json.loads(input)
+            self.assertEqual(request["PATH"], "/usr/local/bin:/usr/bin:/bin")
             self.assertNotIn("discard", str(request))
             self.assertIn("host=/mnt", request["DATABASE_URL"])
             self.assertEqual(request["PRODUCTION_DATABASE_URL"], "postgres://identity")
@@ -148,3 +149,11 @@ class Restore(unittest.TestCase):
             drill.run(*self.args)
         chown.assert_called_once()
         self.assertEqual(self.side.read_bytes(), failed)
+
+    def test_only_application_code_survives_failed_worker(self):
+        self.fixture()
+        self.process()
+        self.launch.return_value.returncode = 1
+        self.launch.return_value.communicate.return_value = (b"DEPLOYMENT_DRILL_INCOMPATIBLE", None)
+        with self.assertRaisesRegex(ValueError, "^DEPLOYMENT_DRILL_INCOMPATIBLE$"):
+            drill.run(*self.args)

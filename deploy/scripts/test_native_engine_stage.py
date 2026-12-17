@@ -57,6 +57,33 @@ class StageTest(unittest.TestCase):
         self.assertEqual(file.stat().st_mtime_ns, 1700000000123456789)
         self.assertEqual(os.getxattr(file.parent, 'trusted.overlay.origin'), b'\xff\x00\n')
 
+    def test_reverse_accepts_recovered_gzip_pair(self):
+        from io import BytesIO
+        from cryptography.hazmat.primitives import serialization as pem
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from native_engine_pack import pack_cold
+        from native_engine_seal import recover_cold, seal_cold
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        private = key.private_bytes(pem.Encoding.PEM, pem.PrivateFormat.PKCS8, pem.NoEncryption())
+        spki = pem.PublicFormat.SubjectPublicKeyInfo
+        public = key.public_key().public_bytes(pem.Encoding.PEM, spki)
+        pin = hashlib.sha256(key.public_key().public_bytes(pem.Encoding.DER, spki)).hexdigest()
+        scratch = self.private / 'scratch'
+        scratch.mkdir(mode=0o700)
+        recovered = []
+        for name, receipt in [('cold.tar', self.cold), ('writable.tar', self.writable)]:
+            guard = self.options['guard']
+            packed = pack_cold(self.private, receipt, name=name, guard=guard)
+            options = dict(operation='engine-1', pin=pin, evidence=packed, guard=guard)
+            sealed = BytesIO()
+            with (self.private / (name + '.gz')).open('rb') as source:
+                seal_cold(source, sealed, public_pem=public, **options)
+            sealed.seek(0)
+            recovered.append(recover_cold(sealed, scratch, private_pem=private, **options))
+        self.assertFalse(stage_reverse(scratch, *recovered, **self.options)['complete_recovery'])
+        self.assertEqual((scratch / 'reverse/writable' / self.upper).read_bytes(), b'payload')
+
     def test_pins_before_creation(self):
 
         self.cold['sha256'] = '0'*64

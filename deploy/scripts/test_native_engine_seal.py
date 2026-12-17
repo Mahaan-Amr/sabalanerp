@@ -1,5 +1,8 @@
 import hashlib
 from io import BytesIO
+import os
+from pathlib import Path
+import tempfile
 import unittest
 
 from cryptography.hazmat.primitives import serialization as pem
@@ -34,6 +37,24 @@ class SealTest(unittest.TestCase):
     def verify(self, data, **changes):
         return verify_sealed(BytesIO(data), private_pem=self.private, **(self.options | changes))
 
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+    def test_authenticated_recovery_returns_fresh_private_archive_identity(self):
+        from native_engine_seal import recover_cold
+        from native_engine_pack import _private
+
+        self.evidence['name'] = 'cold.tar'
+        data, _ = self.seal()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / 'cold.tar'
+            receipt = recover_cold(BytesIO(data), directory, private_pem=self.private, **self.options)
+            self.assertEqual(path.read_bytes(), self.data)
+            self.assertEqual(receipt, dict(self.evidence, archive=_private(path)))
+            self.assertNotEqual(receipt['archive'], self.evidence['archive'])
+            with self.assertRaises(Blocked):
+                recover_cold(BytesIO(data), directory, private_pem=self.private, **self.options)
+            self.assertEqual(_private(path), receipt['archive'])
+
     def test_guest_authenticates_fresh_ciphertext_and_reports_only_sealed_identity(self):
         data, receipt = self.seal()
         self.assertNotEqual(data, self.seal()[0])
@@ -41,6 +62,87 @@ class SealTest(unittest.TestCase):
         self.assertEqual(receipt, dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(),
                                       complete_recovery=False))
         self.assertEqual(receipt, self.verify(data))
+
+    def test_metadata_is_returned_only_after_authentication(self):
+        from native_engine_seal import verify_metadata
+
+        self.evidence['name'] = 'metadata.json'
+        data, receipt = self.seal()
+        self.assertEqual(verify_metadata(BytesIO(data), private_pem=self.private, **self.options),
+                         (receipt, self.data))
+        with self.assertRaises(Blocked):
+            verify_metadata(BytesIO(data[:-1] + bytes([data[-1] ^ 1])),
+                            private_pem=self.private, **self.options)
+        self.evidence['name'] = 'cold.tar'
+        with self.assertRaises(Blocked):
+            verify_metadata(BytesIO(self.seal()[0]), private_pem=self.private, **self.options)
+        self.evidence['name'] = 'metadata.json'
+        self.data = b'x' * (8 * 1024 * 1024 + 1)
+        self.evidence['archive'][5] = len(self.data)
+        self.evidence['sha256'] = hashlib.sha256(self.data).hexdigest()
+        with self.assertRaises(Blocked):
+            verify_metadata(BytesIO(self.seal()[0]), private_pem=self.private, **self.options)
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+    def test_corruption_at_storage_boundary_blocks_publication(self):
+        import stat
+        from unittest.mock import patch
+        from native_engine_seal import recover_cold
+
+        sync = os.fsync
+
+        def faulty_sync(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.pwrite(fd, b'X', 0)
+            sync(fd)
+
+        self.evidence['name'] = 'cold.tar'
+        data, _ = self.seal()
+        with tempfile.TemporaryDirectory() as tmp, patch('os.fsync', faulty_sync):
+            with self.assertRaises(Blocked):
+                recover_cold(BytesIO(data), Path(tmp), private_pem=self.private, **self.options)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+    def test_failed_recovery_never_names_plaintext(self):
+        import gzip
+        from native_engine_seal import recover_cold
+
+        original = self.evidence
+        self.data = gzip.compress(self.data)
+        packed = dict(original, compression='gzip', original=original, name='writable.tar',
+                      archive=[*original['archive'][:5], len(self.data), *original['archive'][6:]],
+                      sha256=hashlib.sha256(self.data).hexdigest())
+        self.options['evidence'] = packed
+        data, _ = self.seal()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+
+            def guard():
+                self.assertEqual(list(directory.iterdir()), [])
+
+            def reject(payload, **changes):
+                with self.assertRaises(Blocked):
+                    recover_cold(BytesIO(payload), directory, private_pem=self.private,
+                                 **(self.options | dict(guard=guard) | changes))
+                guard()
+
+            reject(data[:-1] + bytes([data[-1] ^ 1]))
+            reject(data + b'x')
+            reject(data, operation='engine-2')
+            reject(data, pin='0' * 64)
+            reject(data, evidence=dict(packed, name='cold.tar'))
+
+            def revoked():
+                guard()
+                packed['original']['volumes'] = True
+
+            reject(data, guard=revoked)
+            original['volumes'] = 1
+            for change in (dict(name='extra.tar'), dict(original=dict(original, sha256='0'*64)),
+                           dict(original=dict(original, archive=[0]*5 + [1]))):
+                self.options['evidence'] = dict(packed, **change)
+                reject(self.seal()[0])
 
     def test_guest_rejects_substitution_damage_and_trailing_bytes(self):
         data, _ = self.seal()

@@ -122,6 +122,56 @@ class PhysicalTest(unittest.TestCase):
         process.kill.assert_called_once()
         self.assertFalse(pg.DATA.exists())
 
+    def test_ownership_loss_after_empty_map_removal_blocks_rename(self):
+        self.files.append(('tablespace_map', b''))
+        self.backup.capture(self.owner, self.checkpoint, self.check)
+
+        def guard():
+            if not (self.backup.data / 'tablespace_map').exists():
+                raise Blocked('lost')
+
+        with self.assertRaisesRegex(Blocked, 'lost'):
+            self.backup.verify_backup(self.owner, self.checkpoint, self.digest, guard)
+        self.assertFalse(pg.DATA.exists())
+
+    def test_lost_custody_requires_matching_source_exit_after_cli_kill(self):
+        def launch(command, **options):
+            self.process = self.child(command, **options)
+            self.process.wait.side_effect = [subprocess.TimeoutExpired('copy', 2), 1]
+            return self.process
+
+        def docker(command, **options):
+            if 'exec' in command and '/bin/sh' in command:
+                self.confirm = command
+                self.killed_before_confirmation = self.process.kill.call_count
+                return subprocess.CompletedProcess(command, 1, b'')
+            return self.docker(command, **options)
+
+        self.run.side_effect = docker
+        self.popen.side_effect = launch
+        self.check.side_effect = [None, None, Blocked('lost')]
+        with self.assertRaisesRegex(Blocked, 'source exit unconfirmed'):
+            self.backup.capture(self.owner, self.checkpoint, self.check)
+        self.assertEqual(self.killed_before_confirmation, 1)
+        self.assertEqual(self.confirm[3], self.source._containers['postgres'][0])
+        self.assertRegex(self.confirm[-1], '^sabalan-copy-[a-f0-9]{32}$')
+        self.assertIn('PGAPPNAME=' + self.confirm[-1], self.popen.call_args.args[0])
+        self.assertFalse(pg.DATA.exists())
+
+    def test_unconfirmed_source_exit_prevents_capture_even_after_cli_success(self):
+        def docker(command, **options):
+            if 'exec' in command and '/bin/sh' in command:
+                return subprocess.CompletedProcess(command, 1, b'')
+            return self.docker(command, **options)
+
+        self.run.side_effect = docker
+        with self.assertRaisesRegex(Blocked, 'source exit unconfirmed'):
+            self.backup.capture(self.owner, self.checkpoint, self.check)
+        self.assertFalse(pg.DATA.exists())
+        self.assertTrue((self.backup.data / 'backup_manifest').exists())
+        with self.assertRaises(Blocked):
+            self.backup.verify_backup(self.owner, self.checkpoint, self.digest, self.check)
+
     def test_checkpoint_cannot_be_substituted(self):
         self.backup.capture(self.owner, self.checkpoint, self.check)
         with self.assertRaises(Blocked):

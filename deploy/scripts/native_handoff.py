@@ -12,16 +12,20 @@ import native_postgres as pg
 # Execute on a fresh direct operator connection without a client override.
 # The sole permitted peer is the pinned advisory holder. A persistent external
 # ingress/worker fence is still mandatory between these observations.
-QUIET = """
+QUIET_BASE = """
     SELECT current_setting('default_transaction_read_only') = 'on'
        AND current_setting('transaction_read_only') = 'on'
        AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
-       AND NOT EXISTS (
-           SELECT FROM pg_stat_activity
+"""
+
+PEERS = """
+           SELECT * FROM pg_stat_activity
             WHERE pid NOT IN (pg_backend_pid(), {holder})
               AND backend_type IN ('client backend', 'logical replication worker',
-                                   'parallel worker'))
+                                   'parallel worker')
 """
+
+QUIET = QUIET_BASE + ' AND NOT EXISTS (' + PEERS + ')'
 
 
 def digest(value):

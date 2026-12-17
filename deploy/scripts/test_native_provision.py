@@ -11,7 +11,7 @@ class Provision(unittest.TestCase):
             provisioner.provision(None, None, None, {}, None, b"secret")
         run.assert_not_called()
 
-    def prepare(self):
+    def prepare(self, system="5678"):
         import hashlib
         import json
         from pathlib import Path
@@ -43,12 +43,20 @@ class Provision(unittest.TestCase):
         image.write_bytes(b"fixture")
         digest = hashlib.sha256(image.read_bytes()).hexdigest()
         self.enterContext(patch.object(pg, "IMAGE_SHA", digest))
-        pin = dict(auth="scram", database="qa", operator="postgres", systemIdentifier="1234",
+        pin = dict(auth="scram", database="qa", operator="postgres", systemIdentifier=system,
                    databaseOid="16384", imageSha256=digest)
         journal.record("POSTGRES_PROVISION_INTENT",
                        sha256=hashlib.sha256(json.dumps(pin, sort_keys=True).encode()).hexdigest())
         self.args = (host, journal, supervisor, pin, image, b"secret:abc\\xyz")
         self.root, self.journal = root, journal
+
+    def test_pin_must_match_live_holder_before_install(self):
+        self.prepare(system="1234")
+        self.linux()
+        with self.assertRaises(RuntimeError):
+            provisioner.provision(*self.args)
+        self.run.assert_not_called()
+        self.assertIn("CONTROLLED_RECOVERY", self.journal.path.read_text())
 
     def test_password_line_injection_stops_in_recovery(self):
         self.prepare()

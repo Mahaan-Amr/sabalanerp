@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from docker_engine_controller import require
 from native_advisory import InheritedHost
 from native_lease import LeaseSQL
-from native_handoff import QUIET
+from native_handoff import PEERS, QUIET, QUIET_BASE
 from host_postgres import preflight
 
 
@@ -81,7 +82,29 @@ class DockerSource:
         self._lost = True
         require(sql == QUIET.format(holder=self._owner[1][0]))
         self._inspect()
-        require(self._query(sql + ' AND ' + self._holder + ';') == b't\n')
+        # A local health probe may briefly connect without ever sending SQL.
+        # Only a single newborn, queryless client merits a fresh observation.
+        peers = PEERS.format(holder=self._owner[1][0])
+        probe = f"""
+            WITH peers AS MATERIALIZED ({peers})
+            SELECT CASE
+              WHEN (({QUIET_BASE}) AND ({self._holder})) IS NOT TRUE THEN 'f'
+              WHEN NOT EXISTS (SELECT FROM peers) THEN 't'
+              WHEN (SELECT count(*) FROM peers) = 1 AND EXISTS (
+                  SELECT FROM peers WHERE backend_type = 'client backend'
+                    AND client_addr IS NULL AND state = 'idle'
+                    AND backend_start BETWEEN statement_timestamp() - interval '1 second'
+                                          AND statement_timestamp()
+                    AND xact_start IS NULL AND query_start IS NULL AND coalesce(query, '') = ''
+              ) THEN 'starting'
+              ELSE 'f' END;
+        """
+        result = self._query(probe)
+        if result == b'starting\n':
+            time.sleep(0.2)
+            self._inspect()
+            result = self._query(sql + ' AND ' + self._holder + ';')
+        require(result == b't\n')
         self._inspect()
         self._lost = False
         return True

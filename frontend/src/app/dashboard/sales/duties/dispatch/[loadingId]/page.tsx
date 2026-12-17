@@ -67,7 +67,7 @@ export default function SellerDispatchTaskPage() {
     finally { setBusy(false); inFlight.current = false; }
   };
 
-  const field = (id: string) => <ErpField label="کد پیامکی راننده">
+  const field = (id: string, label = "کد پیامکی راننده") => <ErpField label={label}>
     <ErpInput inputMode="numeric" dir="ltr" autoComplete="one-time-code" disabled={busy}
       value={codes[id] || ''} onChange={event => setCodes(current => ({ ...current,
         [id]: normalizeDigits(event.target.value).replace(/\D/g, '').slice(0, 6) }))} />
@@ -166,7 +166,7 @@ export default function SellerDispatchTaskPage() {
         ]} />
       </ErpDisclosure>
       {task.canAct && part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified && <>
-        {field(part.id)}
+        {field(part.id, "کد پیامکی راننده برای خروج")}
         <div className="flex flex-wrap gap-2">
           <ErpButton label="ارسال کد راننده" disabled={busy}
             onClick={() => void run(async () => { await api.post(`${url}/candidates/${part.id}/pickup/send`); }, 'کد راننده ارسال شد.')} />
@@ -176,7 +176,8 @@ export default function SellerDispatchTaskPage() {
       </>}
       {task.invoice && part.waybills.map(waybill => <div key={waybill.id} className="space-y-2">
         <p>بارنامه {waybill.number}</p>
-        {waybill.closed ? <ErpInlineState kind="success" title="مجوز خروج صادر شده است." /> : !task.canAct ? null : sessions[waybill.id] ? <>
+        {waybill.closed ? <ErpInlineState kind="success" title="مجوز خروج صادر شده است." /> :
+          !task.canAct || (part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified) ? null : sessions[waybill.id] ? <>
           {field(waybill.id)}
           <div className="flex flex-wrap gap-2">
             <ErpButton label="تأیید کد و صدور مجوز خروج" disabled={busy || codes[waybill.id]?.length !== 6}
@@ -197,8 +198,7 @@ export default function SellerDispatchTaskPage() {
       </div>)}
       </div>
     </ErpSection>)}
-    {task?.canAct && !task.invoice && <ErpButton label="تأیید بارگیری و صدور فاکتور" disabled={busy ||
-      task.parts.some(part => part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified)}
+    {task?.canAct && !task.invoice && <ErpButton label="تأیید بارگیری و صدور فاکتور" disabled={busy}
       onClick={() => void run(async () => {
         await api.post(`${url}/issue-dispatch-documents`, { commandId: crypto.randomUUID() });
       }, 'فاکتور فروش صادر شد.')} />}

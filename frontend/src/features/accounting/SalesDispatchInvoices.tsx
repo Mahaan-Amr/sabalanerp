@@ -54,7 +54,6 @@ export default function SalesDispatchInvoices({
   onVoided,
   onPrintAll,
   documentBlockReason,
-  issuanceBlockReason,
   groupedIssueBlocked,
   confirmedInvoiceId,
   onCloseVoid,
@@ -68,7 +67,6 @@ export default function SalesDispatchInvoices({
   onIssueAll?: (recovery?: RecoveryRequest) => Promise<void>;
   onPrintAll?: () => Promise<void>;
   documentBlockReason?: string;
-  issuanceBlockReason?: string;
   groupedIssueBlocked?: boolean;
   confirmedInvoiceId?: string;
   onCloseVoid?: () => void;
@@ -224,7 +222,6 @@ export default function SalesDispatchInvoices({
               disabled={
                 pending ||
                 issueBlocked ||
-                Boolean(issuanceBlockReason) ||
                 Boolean(data?.replacementNeedsCorrection) ||
                 hasInvalidInvoice ||
                 (!onIssueAll && !data?.ready) ||
@@ -300,7 +297,6 @@ export default function SalesDispatchInvoices({
         </div>
       )}
       {error && <ErpInlineState kind="error" title={error} />}
-      {!recovery && issuanceBlockReason && <ErpInlineState kind="stale" title={issuanceBlockReason} />}
       {!recovery && documentBlockReason && <ErpInlineState kind="stale" title={documentBlockReason} />}
       {!data && !error && <ErpLoading />}
       {!recovery && data?.blockedReason && (

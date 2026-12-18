@@ -161,7 +161,7 @@ def take_ports(target, journal, stopped, pins, addresses):
     import native_boundary
     from native_lease import NativeLease
     from native_source import _docker
-    from native_source_fence import recovery, manual_stop, live_ingress
+    from native_source_fence import recovery, manual_stop, live_ingress, stop_exact
 
     require(type(target.renew) is NativeLease and target.owner[2] == journal.operation)
     target.check()
@@ -204,14 +204,18 @@ def take_ports(target, journal, stopped, pins, addresses):
     verify_files()
     require(live_ingress(cid, image) == born)
 
-    def closed():
+    def verify_predecessor_stopped():
         require(stopped() == rows[-1]['control'] and _docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
         row, = json.loads(_docker('inspect', '--type=container', cid))
         require(row['Image'] == image and row['Id'] == cid and row['State']['ExitCode'] == 0
+                and row['RestartCount'] == old['RestartCount'] and not row['State']['Error']
                 and row['State']['Status'] == 'exited' and not row['State']['OOMKilled']
                 and row['State']['StartedAt'] == old['State']['StartedAt'])
         manual_stop(row)
         verify_files()
+
+    def closed():
+        verify_predecessor_stopped()
         return recovery.verify_nginx_master(binary, unit), local()
 
     def draining():
@@ -235,15 +239,18 @@ def take_ports(target, journal, stopped, pins, addresses):
         target.fence = draining, expected
         target.check()
     # Allow the independent 10s supervisor to renew both leases during drain.
-    # Docker must never escalate a graceful stop to SIGKILL.
-    result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
-                             'stop', '--time=-1', cid], env=ENV, timeout=110,
-                            stdin=subprocess.DEVNULL, capture_output=True)
+    try:
+        stop_exact(cid, 110)
+    finally:
+        # Even a lost Engine response can leave the old listener closed.
+        # Restore only the pinned 503 policy. A failed stop acknowledgement
+        # still propagates and can never authorize application admission.
+        with target.lock:
+            target.check()
+            verify_predecessor_stopped()
+            service('start')
     with target.lock:
         target.check()
-        require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
-        require(_docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
-        service('start')
         captured = closed()
         target.fence = closed, captured
         target.check()

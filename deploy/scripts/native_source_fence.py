@@ -194,6 +194,21 @@ def receipts(source, control):
     return evidence
 
 
+def stop_exact(cid, timeout):
+    """Use the daemon acknowledgement, then require the caller's independent stop proof."""
+    require(re.fullmatch('[a-f0-9]{64}', cid) and timeout in (20, 110))
+    # Preserve the already inspected image stop signal. Only the client times
+    # out. Docker must never escalate the graceful stop to a forced kill.
+    status = subprocess.check_output([
+        '/usr/bin/curl', '-q', '--noproxy', '*', '--silent', '--show-error',
+        '--unix-socket', '/var/run/docker.sock', '--request', 'POST',
+        '--output', '/dev/null', '--write-out', '%{http_code}',
+        f'http://localhost/v1.44/containers/{cid}/stop?t=-1'],
+        env={'PATH': '/usr/bin:/bin'}, stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=timeout)
+    require(status == b'204')
+
+
 def manual_stop(row):
     state, sha = legacy.private(Path('/var/lib/docker/containers') / row['Id'] / 'config.v2.json',
                                 0o600, 16 * 1024**2)
@@ -375,10 +390,7 @@ def isolate_database(fence, target, lease, monitor, closure):
             target.check()
             require(final is None and isolated() == digest)
             closure._journal.record('SOURCE_STOP_INTENT', sha256=digest)
-            result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
-                                     'stop', '--time=-1', cid], env={'PATH': '/usr/bin:/bin'},
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
-            require(result.returncode == 0 and result.stdout == (cid + '\n').encode())
+            stop_exact(cid, 20)
             final = clean_stop()
             target.check()
             closure._journal.record('SOURCE_STOP_VERIFIED', sha256=final)

@@ -28,6 +28,12 @@ NATIVE_TRANSFER=0
 NATIVE_STARTED=0
 NATIVE_RETURNING=0
 NATIVE_CAN_RETURN=0
+native_preflight_proof() {
+  journal="$(control verify-host-journal)" || return 1
+  printf '%s' "$journal" | env -i PATH=/usr/bin:/bin HOME=/root LC_ALL=C /usr/bin/python3 -EsB \
+    "$SCRIPT_DIR/native_private_session.py" preflight-proof "$native_arm" "$native_hash" \
+    "$SESSION_HOST_PATH" "$DEPLOYMENT_ID" "$DEPLOYMENT_RELEASE_ID" "$DEPLOYMENT_TARGET_COMMIT"
+}
 native_start() {
   env -i PATH=/usr/bin:/bin HOME=/root LC_ALL=C /usr/bin/python3 -EsB \
     "${SCRIPT_DIR}/native_private_session.py" "$@" <&5 >&6 5<&- 6>&- 7>&- 8<&- &
@@ -3091,8 +3097,29 @@ if ! try_acquire_advisory; then
 fi
 
 if [ "$NATIVE_TRANSFER" -eq 1 ]; then
-  printf 'CAPTURE %s %s %s\n' "$DEPLOYMENT_ID" "$DEPLOYMENT_RELEASE_ID" "$DEPLOYMENT_TARGET_COMMIT" >&7
-  IFS= read -r status <&8 && [ "$status" = BOUND ] || exit 1
+  # Only an explicit handshake failure can cancel. Signals, unexpected replies
+  # and all failures after BOUND retain the ordinary recovery trap.
+  status=
+  if ! (printf 'CAPTURE %s %s %s\n' "$DEPLOYMENT_ID" "$DEPLOYMENT_RELEASE_ID" "$DEPLOYMENT_TARGET_COMMIT" >&7) \
+    || ! IFS= read -r status <&8; then
+    exec 7>&- 8<&-
+    native_exit=0
+    wait "$native_pid" || native_exit=$?
+    if [ "$native_exit" -eq 1 ] && [ -z "$status" ] \
+      && [ "$SESSION_PREPARED" -eq 1 ] && [ "$NATIVE_STARTED" -eq 0 ] \
+      && [ "$DB_LEASE_ACQUIRED" -eq 0 ] && [ "$DRAINED_EARLY" -eq 0 ] \
+      && [ "$MAINTENANCE_ACTIVE" -eq 0 ] && [ "$MUTATION_STARTED" -eq 0 ] \
+      && [ "$PUBLIC_TRAFFIC_OPEN" -eq 0 ] && [ "$CONFIGURATION_ACTIVE" -eq 0 ] \
+      && [ "$ERP_EDGE_TRANSITION" = NONE ] && kill -0 "$ADVISORY_PID" \
+      && [ -z "${DEPLOYMENT_PREMUTATION_MAINTENANCE_HANDOFF_SHA256:-}" ] && native_preflight_proof \
+      && control cancel-preflight; then
+      trap - EXIT INT TERM
+      cleanup_locks
+      echo 'Native CAPTURE failed. Cancelled untouched preflight before database lease.' >&2
+    fi
+    exit 1
+  fi
+  [ "$status" = BOUND ] || exit 1
 fi
 run_backend node dist/scripts/deployment-notify.js retry-blocker || retry_code=$?
 retry_code="${retry_code:-0}"

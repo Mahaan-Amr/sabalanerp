@@ -370,6 +370,13 @@ def isolate_database(fence, target, lease, monitor, closure):
     final = None
 
     def isolated():
+        # Both the supervisor fence and foreground handoff use this probe.
+        # Keep renewal and the strict peer snapshot together even after ingress
+        # transfer, when application checks also sample the isolated source.
+        with target.lock:
+            return observe_isolated()
+
+    def observe_isolated():
         if final is not None:
             require(clean_stop() == final)
             return digest

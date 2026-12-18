@@ -188,3 +188,98 @@ class SourceFenceTest(unittest.TestCase):
             result.update(planSha256='a'*64, interrupted=True)
             with self.assertRaises(RuntimeError):
                 fence._native_plan(source, backend)
+
+    def isolated_callbacks(self):
+        import json
+        import threading
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        from native_advisory import NativeAdvisory
+        from native_lease import NativeLease
+        from native_source_fence import SourceFence, isolate_database
+        from test_native_source import SourceTest
+
+        fixture = SourceTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        source = fixture.source
+        self.pins.update(fixture.containers)
+        original = Mock(renew=source, owner=source._owner)
+        fence = SourceFence(original, self.pins)
+        fence.active, fence.lock = True, 10
+        advisory = Mock(spec=NativeAdvisory, _host=source._host)
+        lease = NativeLease(advisory, 'deploy-test', 'd'*64, 'candidate', 'e'*40)
+        target = Mock(lock=threading.RLock(), owner=((1, 2), advisory.check(), 'deploy-test'))
+        closure = Mock(_receipts=('a'*64, 'b'*64))
+        closure._journal.operation = 'deploy-test'
+
+        db = self.rows[0]
+        db['Id'], db['Image'] = self.pins['postgres']
+        db['Config']['StopSignal'] = 'SIGINT'
+        db['Mounts'] = [dict(Type='volume', Name='sabalanerp_postgres_data',
+                             Source='/var/lib/docker/volumes/sabalanerp_postgres_data/_data',
+                             Destination='/var/lib/postgresql/data')]
+        links = {'sabalanerp_app_network': dict(NetworkID='a'*64, IPAMConfig=None,
+                 DriverOpts=None, Aliases=['sabalanerp-postgres-1', 'postgres'])}
+        db['NetworkSettings'] = dict(Networks=links)
+        db['HostConfig']['PortBindings'] = {}
+
+        def docker(command, *args):
+            if command == 'network':
+                links.clear()
+            else:
+                return json.dumps([db]).encode()
+
+        self.enterContext(patch('native_source_fence._docker', side_effect=docker))
+        self.enterContext(patch.object(Path, 'resolve', lambda path, **kwargs: path))
+        for name in ('manual_stop', 'receipts', '_control', 'live_ingress'):
+            self.enterContext(patch('native_source_fence.' + name))
+        before_apps, isolated, *_ = isolate_database(fence, target, lease, Mock(), closure)
+        return fixture, target, before_apps, isolated
+
+    def test_ingress_and_application_checks_wait_for_supervisor_source_probe(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        fixture, target, before_apps, isolated = self.isolated_callbacks()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for observe in (before_apps, isolated):
+                started, queried = Event(), Event()
+
+                def docker(command, **options):
+                    queried.set()
+                    return fixture.docker(command, **options)
+
+                def transfer():
+                    started.set()
+                    return observe()
+
+                fixture.run.side_effect = docker
+                with target.lock:
+                    expected = before_apps()
+                    queried.clear()
+                    result = pool.submit(transfer)
+                    self.assertTrue(started.wait(2))
+                    self.assertFalse(queried.wait(.2))
+                self.assertEqual(result.result(timeout=2), expected)
+
+    def test_isolated_source_rejects_an_additional_peer_without_retry(self):
+        import subprocess
+        fixture, _, before_apps, isolated = self.isolated_callbacks()
+        probes = []
+
+        def docker(command, **options):
+            sql = options['input']
+            if b'pg_stat_activity' in sql and b'pg_prepared_xacts' in sql:
+                self.assertIn(b'NOT EXISTS (SELECT * FROM pg_stat_activity', sql)
+                self.assertIn(b'pid NOT IN (pg_backend_pid(), 125)', sql)
+                probes.append(sql)
+                return subprocess.CompletedProcess(command, 0, b'f\n')
+            return fixture.docker(command, **options)
+
+        fixture.run.side_effect = docker
+        for observe in (before_apps, isolated):
+            probes.clear()
+            with self.assertRaises(RuntimeError):
+                observe()
+            self.assertEqual(len(probes), 1)

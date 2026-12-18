@@ -67,6 +67,43 @@ class SessionTest(unittest.TestCase):
         self.enterContext(patch.object(session, 'Path', Proc))
         self.enterContext(patch.object(session, '_SCRIPT', Proc('/trusted/deploy.sh')))
 
+    def transfer_session(self, *commands):
+        from threading import Lock
+        self.frames = [self.capture, b'TRANSFER ' + b'c'*64 + b'\n', b'COMMIT\n', *commands]
+        self.enterContext(patch('native_ingress_install.observer_addresses', return_value=('ip', 'backup')))
+        self.enterContext(patch.object(session, '_runtime_directories'))
+        self.enterContext(patch('native_postgres.verify', return_value={'socketGid': 42}))
+        self.enterContext(patch('native_postgres.verify_units'))
+        self.enterContext(patch('subprocess.run'))
+        self.enterContext(patch('subprocess.check_output', return_value=b'enabled\n'))
+        self.enterContext(patch.object(session, '_check_apps'))
+        self.os.path.lexists.return_value = False
+        target = Mock(lock=Lock())
+        transfer = Mock(return_value=(Mock(), lambda: 'proof', 'proof', Mock(), Mock(), Mock(), True))
+        self.plan.hold_destination.return_value.__enter__.return_value = (Mock(), target, Mock(), transfer)
+        return target
+
+    def test_gate_advisory_query_excludes_background_socket_use(self):
+        target = self.transfer_session(b'GATES\n')
+        bridge = self.capture_call.return_value
+        bridge.pin = dict(operator='operator', database='app')
+        bridge._operation = 'op'
+        report = dict(format='sabalan-deployment-report', version=2, mode='RELEASE',
+                      deploymentId='op', releaseId='target', targetCommit='b'*40,
+                      applicationTopology='erp-only')
+        from native_source_fence import recovery
+        report['gates'] = [dict(name=name, passed=True) for name in recovery.REQUIRED_GATES]
+        raw = session.json.dumps(report).encode()
+        bridge._release, bridge._commit = 'target', 'b'*40
+        target.owner = ('host', 'socket', 'op')
+        observations = []
+        target.renew._advisory.check.side_effect = lambda: observations.append(target.lock.locked()) or 'socket'
+        with patch('subprocess.run', return_value=Mock(returncode=0, stdout=raw)), \
+                patch('pathlib.Path.read_bytes', return_value=raw), self.assertRaises(RuntimeError):
+            session.run(**self.args, transfer=True)
+        self.assertIn(b'RETURNABLE\n', self.events)
+        self.assertEqual(observations, [True])
+
     def test_retains_original_plan_and_owner_across_two_barriers(self):
         session.run(**self.args)
         self.assertEqual(self.events, ['prepare', b'READY\n', 'capture', 'bind', b'BOUND\n',

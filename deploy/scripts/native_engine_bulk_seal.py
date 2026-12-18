@@ -74,23 +74,15 @@ def seal_bulk(destination, *, public_pem, pin, guard, **options):
         _write(destination, frame, check)
         stream.record(frame)
 
-    pending = bytearray()
-
     class Sink:
         def write(self, data):
-            rest = memoryview(data)
-            while rest:
-                count = min(len(rest), _BLOCK - len(pending))
-                pending.extend(rest[:count])
-                rest = rest[count:]
-                if len(pending) == _BLOCK:
-                    emit(pending)
-                    pending.clear()
+            # Keep metadata and each file independent of preceding records.
+            # The capacity probe relies on these v1 framing boundaries.
+            for offset in range(0, len(data), _BLOCK):
+                emit(data[offset:offset+_BLOCK])
             return len(data)
 
     bulk = pack_bulk(Sink(), guard=check, **options)
-    if pending:
-        emit(pending)
     emit(b'')
     destination.flush()
     check()

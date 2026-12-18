@@ -322,7 +322,9 @@ def _finish_transfer(parent, plan, bridge, token, addresses):
         target.check()
         try:
             apps = _check_apps(bridge, identity)
-            gates = _check_gates(bridge, target, 'GATES_PASSED')
+            with target.lock:
+                target.check()
+                gates = _check_gates(bridge, target, 'GATES_PASSED')
             # Prove both private vhosts under the application maintenance
             # marker while the isolated source can still be handed back.
             for domain, health in [('sabalanerp.com', b'200'), ('inquiry.sabalanerp.com', b'410')]:

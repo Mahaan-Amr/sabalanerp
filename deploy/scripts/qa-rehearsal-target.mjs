@@ -205,7 +205,7 @@ export function validateQaRuntimeEnvironment(environment, inherited) {
   }
 }
 
-export function validateQaTargetBinding(plan, observed) {
+export function validateQaTargetIdentity(plan, observed) {
   assert.deepEqual(keys(plan), [
     'applicationCommit', 'applicationTree', 'backupHost', 'composeSha256', 'domain', 'engineId', 'environmentSha256', 'format',
     'hostname', 'inquiryDomain', 'machineId', 'networkNamespace', 'networkNamespaceIdentity',
@@ -237,6 +237,10 @@ export function validateQaTargetBinding(plan, observed) {
   assert.match(plan.backupHost, /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/);
   assert.match(plan.productionBackupHost, /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/);
   assert.notEqual(plan.backupHost, plan.productionBackupHost);
+}
+
+export function validateQaTargetBinding(plan, observed) {
+  validateQaTargetIdentity(plan, observed);
   const env = observed.environment;
   assert.equal(env.DOMAIN, plan.domain);
   assert.equal(env.INQUIRY_DOMAIN, plan.inquiryDomain);

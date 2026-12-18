@@ -27,6 +27,8 @@ class TransferTest(unittest.TestCase):
                             host='backup.example', port=2222, identity='/private/id',
                             known_hosts='/private/hosts', guard=lambda: None)
         self.popen = subprocess.Popen
+        # A mocked PID must never be passed to a real process-group signal.
+        self.enterContext(patch.object(os, 'killpg', create=True))
         self.launch = self.enterContext(patch('subprocess.Popen'))
         self.child = self.launch.return_value
         self.child.returncode = 0

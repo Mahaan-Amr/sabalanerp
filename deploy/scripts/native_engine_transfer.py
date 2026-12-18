@@ -120,6 +120,18 @@ def retrieve_sealed(directory, *, operation, artifacts, host, user, port, identi
 
 
 def _plan(operation, artifacts, host, user, port, identity, known_hosts, guard, timeout):
+    argv, root, check = _endpoint(operation, host, user, port, identity, known_hosts, guard, timeout)
+    require(set(artifacts) == set(_NAMES))
+    artifacts = {name: dict(artifacts[name]) for name in _NAMES}
+    for receipt in artifacts.values():
+        require(set(receipt) == {'sha256', 'size', 'complete_recovery'})
+        require(receipt['complete_recovery'] is False)
+        require(type(receipt['size']) is int and 0 < receipt['size'] < 2**63)
+        require(re.fullmatch('[a-f0-9]{64}', receipt['sha256']))
+    return argv, root, artifacts, check
+
+
+def _endpoint(operation, host, user, port, identity, known_hosts, guard, timeout):
     require(type(timeout) in (float, int) and 0 < timeout <= 86400)
     deadline = time.monotonic() + timeout
 
@@ -135,20 +147,13 @@ def _plan(operation, artifacts, host, user, port, identity, known_hosts, guard, 
     require(type(port) is int and 0 < port <= 65535)
     for path in (identity, known_hosts):
         require(re.fullmatch(r'/[a-zA-Z0-9_./-]+', os.fspath(path)))
-    require(set(artifacts) == set(_NAMES))
-    artifacts = {name: dict(artifacts[name]) for name in _NAMES}
-    for receipt in artifacts.values():
-        require(set(receipt) == {'sha256', 'size', 'complete_recovery'})
-        require(receipt['complete_recovery'] is False)
-        require(type(receipt['size']) is int and 0 < receipt['size'] < 2**63)
-        require(re.fullmatch('[a-f0-9]{64}', receipt['sha256']))
     argv = ['/usr/bin/sftp', '-b', '-', '-F', '/dev/null', '-P', str(port),
             f'-oIdentityFile={identity}', '-oPreferredAuthentications=publickey',
             '-oIdentitiesOnly=yes', '-oIdentityAgent=none', '-oForwardAgent=no', '-oBatchMode=yes',
             '-oStrictHostKeyChecking=yes', '-oGlobalKnownHostsFile=/dev/null', '-oUpdateHostKeys=no',
             f'-oUserKnownHostsFile={known_hosts}', f'{user}@{host}']
     root = f'/engine-recovery/{operation}'
-    return argv, root, artifacts, check
+    return argv, root, check
 
 
 def _download(argv, directory, root, artifacts, check):

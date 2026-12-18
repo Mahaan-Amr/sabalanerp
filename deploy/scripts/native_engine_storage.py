@@ -213,7 +213,7 @@ def _independent(transfer):
     return int(available)*1024
 
 
-def _forecast():
+def _forecast(*, include_available=False):
     data = _run(['/bin/sh', OPS/'deploy/scripts/storage-preflight.sh', ENV, REPO, OPS,
                  '0', '0', 'docker-compose.prod.yml'], DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only',
                 DEPLOYMENT_STORAGE_STAGE='forecast', SABALAN_STORAGE_WATCH='1')
@@ -234,7 +234,10 @@ def _forecast():
             and {'/var/lib/docker', PG, PG+'/pg_wal', RECOVERY+'/packages',
                  '/'+SNAPSHOTS.rsplit('/',1)[0], REPORTS.as_posix()} <= set(peak['roots']))
     required, checkpoint = _engine_peak(peak, backup['requiredBytes'])
-    return required, backup['requiredBytes'], _digest(data), checkpoint
+    result = required, backup['requiredBytes'], _digest(data), checkpoint
+    if include_available:
+        return (*result, local['availableBytes'], backup['availableBytes'])
+    return result
 
 
 def _engine_peak(peak, remote):

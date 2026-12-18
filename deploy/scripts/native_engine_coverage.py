@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import time
 
 from docker_engine_controller import Blocked, require
@@ -84,13 +85,18 @@ def _references(points, checkpoint, check):
     require(archive._mount(checkpoint.backup, archive._REMOTE) == checkpoint.mount)
     older = _older_archive(points[1], checkpoint, check)
     pins = {older: archive._identity(archive._snapshot(older))}
-    refs = {}
     current = archive._parse(checkpoint.row.encode())
     archive._validate(current)
     require(current['id'] == checkpoint.fleet.operation and current['releaseId'] == checkpoint.fleet.release)
     # The producer sorts healthy replacements newest first. The fresh checkpoint
     # is active and independently read back, but has no independent drill yet.
-    for point in (current, points[0]):
+    refs = _reference_pair(current, points[0], checkpoint, check, pins, completed=False)
+    return refs, older, pins
+
+
+def _reference_pair(current, previous, checkpoint, check, pins, *, completed):
+    refs = {}
+    for point in (current, previous):
         check()
         name = point['id']
         local = ROOT / VOLUMES / 'sabalanerp_backend_recovery/_data/packages' / (name+'.sabrec')
@@ -98,6 +104,11 @@ def _references(points, checkpoint, check):
         require(archive._snapshot(side).st_size <= 64 * 1024**2)
         envelope = archive._parse(side.read_bytes())
         metadata = envelope['canonicalMetadata']
+        if completed:
+            archive._validate(metadata)
+            require(type(metadata['size']) is int and metadata['size'] > 0
+                    and not {'lastDrill', 'metadataPath', 'canonicalMetadata',
+                             'canonicalMetadataSha256'} & metadata.keys())
         seal = _sha(archive._canonical(metadata))
         expected = dict(metadata, canonicalMetadata=metadata, canonicalMetadataSha256=seal)
         locator = f'/app/storage/recovery/packages/{local.name}'
@@ -114,22 +125,37 @@ def _references(points, checkpoint, check):
         other = Path(str(remote)+'.json')
         for path in (remote, other):
             require(archive._mount(checkpoint.backup, path) == checkpoint.mount)
+        if completed:
+            info = archive._snapshot(remote)
+            fingerprint = metadata['remoteFingerprint']
+            require(info.st_size == fingerprint['size'] == metadata['size']
+                    and info.st_mtime_ns // 1000000 == int(fingerprint['mtimeMs']))
         require(archive._snapshot(other).st_size <= 64 * 1024**2)
         raw = other.read_bytes()
         transport = archive._parse(raw)
         del expected['archivePath'], expected['localPath']
         if point is current:
             require(archive._canonical(metadata) == archive._canonical(current))
+            if completed:
+                # A completed release has since been drilled. This annotation
+                # is never accepted for the fresh maintenance checkpoint.
+                require(transport['lastDrill']['status'] == 'HEALTHY')
+                expected.update(lastDrill=transport['lastDrill'], independentRestoreVerified=True)
         else:
             # Retention verified the complete drill, including this exact annotation.
             require(_sha(raw) == point['metadataSha256'] and transport['lastDrill']['status'] == 'HEALTHY')
             expected.update(lastDrill=transport['lastDrill'], independentRestoreVerified=True)
         require(archive._canonical(transport) == archive._canonical(expected))
         for path in (local, side, remote, other):
-            pins[path] = archive._identity(archive._snapshot(path))
+            info = archive._snapshot(path)
+            if completed:
+                owner = 997 if path.is_relative_to(archive._REMOTE) else 0
+                modes = (0o600, 0o644) if path == local else (0o600,)
+                require(info.st_uid == info.st_gid == owner and stat.S_IMODE(info.st_mode) in modes)
+            pins[path] = archive._identity(info)
         refs[local.relative_to(ROOT).as_posix()] = (
             point['checksum'], point['size'], lambda path=remote: _package(path, checkpoint))
-    return refs, older, pins
+    return refs
 
 
 @contextmanager

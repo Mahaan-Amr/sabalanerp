@@ -311,7 +311,7 @@ system_recovery_checkpoint
 test('native preflight rejects paths the original service restart could not use', () => {
   const script = fixture.slice(0, fixture.lastIndexOf('run_system_recovery_backup')) + String.raw`
 NATIVE_CONTROL=1
-NATIVE_CHECKPOINT_PREFLIGHT=1
+NATIVE_CHECKPOINT_PREFLIGHT="$6"
 LEGACY_RELEASE_GRAPH=0
 SCRIPT_DIR=/fake
 protected_backend_role=RESTRICTED
@@ -319,11 +319,16 @@ ERP_EDGE_FALLBACK=0
 ENV_FILE="$4"
 SESSION_HOST_PATH="$5"
 observe_running_application_topology() { echo erp-only; }
+verify_database_role_pin() {
+  if [ "$BACKUP_FIXTURE_FAILURE" = role-drift ]; then echo role-drift; return 42; fi
+  echo roles-verified
+}
 python3() {
   case "$*" in
     *backup-runtime) printf '42 sha256:%064d\n' 0 ;;
     *pin-backup-roles*) cat >/dev/null ;;
     *--preflight*) echo drain-preflight ;;
+    *hold-backup*) echo advisory-start; exit 1 ;;
     *) exit 1 ;;
   esac
 }
@@ -332,10 +337,15 @@ run_system_recovery_backup
   const env = '/opt/sabalanerp/deploy/.env.prod';
   const session = '/opt/sabalanerp/reports/deploy/active-deployment-session.json';
   for (const [file, report, expected] of [[env, session, 0], ['/fake/env', session, 1], [env, '/fake/session', 1]]) {
-    const result = runShell(['-c', script, 'sh', backupRunner, '', 'BACKUP', file, report], {encoding: 'utf8', timeout: 15000});
+    const result = runShell(['-c', script, 'sh', backupRunner, '', 'BACKUP', file, report, '1'], {encoding: 'utf8', timeout: 15000});
     assert.equal(result.status, expected, result.stderr);
     assert.doesNotMatch(result.stdout, /maintenance-on|control acquire|checkpoint\n/);
     if (!expected) assert.match(result.stdout, /storage-preflight[\s\S]*drain-preflight[\s\S]*NATIVE_CHECKPOINT_PREFLIGHT_OK/);
     else assert.doesNotMatch(result.stdout, /storage-preflight|NATIVE_CHECKPOINT_PREFLIGHT_OK/);
   }
+  const drift = runShell(['-c', script, 'sh', backupRunner, 'role-drift', 'BACKUP', env, session, '0'],
+    {encoding: 'utf8', timeout: 15000});
+  assert.equal(drift.status, 42, drift.stderr);
+  assert.match(drift.stdout, /drain-preflight[\s\S]*role-drift/);
+  assert.doesNotMatch(drift.stdout, /advisory-start|control acquire|maintenance-on|NATIVE_CHECKPOINT_PREFLIGHT_OK/);
 });

@@ -290,8 +290,8 @@ run_system_recovery_backup() {
     "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json"
 
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    verify_system_recovery_reopened_configuration
     if [ "$NATIVE_CHECKPOINT_PREFLIGHT" -eq 1 ]; then
-      verify_system_recovery_reopened_configuration
       cleanup_locks
       trap - EXIT INT TERM HUP
       echo NATIVE_CHECKPOINT_PREFLIGHT_OK

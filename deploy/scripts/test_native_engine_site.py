@@ -73,6 +73,35 @@ class EngineSiteTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.site.start_engine()
 
+    def test_stalled_supervisor_during_discovery_blocks_before_stop(self):
+        from unittest.mock import Mock
+        from threading import Event
+        from native_engine_packages import NEW
+        from test_native_engine_recovery import PREFIX
+
+        supervisor = Mock(stop=Event(), last=0, transferred=False, renew=self.lease)
+        supervisor.thread.is_alive.return_value = True
+        masks = Mock(version=NEW, supervisor=supervisor)
+        masks.journal.operation = 'deploy-test'
+        self.site.drain = Mock(masks=masks, failed=False, assert_closed=Mock())
+        self.site.drain.service.ids = [str(n)*64 for n in range(6)]
+        custody = self.enterContext(patch('native_engine_site._recovery_custody')).return_value
+        custody.deadline, custody.verifier = 90, {}
+        custody.transfer = dict.fromkeys(('host', 'user', 'port', 'identity', 'known_hosts'))
+        host = self.enterContext(patch('native_engine_recovery._Linux')).return_value
+        host.history.return_value = [dict(operation='deploy-test', phase=p, sha256='a'*64) for p in PREFIX]
+        clock = self.enterContext(patch('native_engine_site.time.monotonic', return_value=0))
+
+        def scan(guard, container_ids):
+            clock.return_value = 35
+            guard()
+            return dict(ids=container_ids)
+
+        with patch('native_engine_recovery.discover_writable', side_effect=scan), self.assertRaises(Blocked):
+            self.site.evidence('deploy-test', 'stop-engine-and-socket')
+        self.assertTrue(supervisor.stop.is_set())
+        self.site.drain.service.stop.assert_not_called()
+
     def test_missing_recovery_custody_stops_before_shutdown(self):
         with self.assertRaisesRegex(Blocked, 'recovery custody'):
             self.site.evidence('deploy-test', 'stop-engine-and-socket')

@@ -36,7 +36,7 @@ def _boundary(a, masks):
     require(a.rows[a.expected.index('cold-state-independent-recovery')]['sha256'] == a.digest
             and a.rows[a.expected.index('verify-cold-state-and-original-release')]['sha256']
             == a.reverse_digest)
-    a._guard()
+    a._check()
 
 
 def _qualify(a):

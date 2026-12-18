@@ -104,6 +104,17 @@ class RestoreTest(unittest.TestCase):
             restore_compatible(self.adapter, self.masks)
         self.assertEqual(self.db.read_bytes(), b'failed')
 
+    def test_guard_loss_during_final_mask_validation_prevents_exchange(self):
+        def identity(path):
+            if (self.adapter.directory / 'failed').exists():
+                self.adapter.guard = lambda: False
+            return (1, 2, 3)
+
+        self.masks._identity.side_effect = identity
+        with self.assertRaises(Blocked):
+            restore_compatible(self.adapter, self.masks)
+        self.assertEqual(self.db.read_bytes(), b'failed')
+
     def test_guard_loss_after_exchange_keeps_both_files_and_blocks_retry(self):
         def guard():
             return self.db.read_bytes() == b'failed'

@@ -262,8 +262,11 @@ class NativeEngineFleet:
 
     def evidence(self, operation, gate):
         try:
-            require(operation == self.operation and gate == GATES[self.index])
-            self.index = len(GATES)  # A failed observation cannot be reused.
+            index = self.index
+            observing = object()
+            self.index = observing
+            require(type(index) is int and 0 <= index < len(GATES)
+                    and operation == self.operation and gate == GATES[index])
             pin, claim = _armed(operation)
             engine, containers, snapshot, services = _inventory(pin, self.commit)
             if gate == GATES[0]:
@@ -284,8 +287,9 @@ class NativeEngineFleet:
                 require(report == self.report and _armed(operation) == (pin, claim))
             result = hashlib.sha256(owner.encode([operation, gate, self.binding, self.release, engine,
                                                   containers, snapshot, pin, report])).hexdigest()
-            self.index = GATES.index(gate) + 1
+            require(self.index is observing)
+            self.index = index + 1
             return result
         except Exception:
-            self.index = len(GATES)
+            self.index = None
             raise Blocked('Native Engine fleet evidence unproven') from None

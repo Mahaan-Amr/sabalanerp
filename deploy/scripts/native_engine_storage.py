@@ -9,6 +9,7 @@ from docker_engine_controller import Blocked, require
 from native_checkpoint import _REMOTE, _mount, _parse
 from native_engine_admission import ROOT, PACKAGES, _chain, _digest, _encode, _read
 from native_engine_cold import ROOTS, VOLUMES, SNAPSHOTS, BLOBS, _under_root
+import native_engine_overlay as overlay
 from native_engine_packages import OLD, NEW, NAMES, _deb
 from native_engine_session import ROOT as REPO, ENV, REPORTS
 from native_host_packages import _lock
@@ -30,6 +31,11 @@ class NativeEngineStorage:
         self._pin = None
         self._failed = False
         self._live = True
+
+    @property
+    def writable_digest(self):
+        require(not self._failed and self._pin is not None and not self._live)
+        return self._inventory['sha256']
 
     def preflight(self):
         """Under fd 9, before Journal creates engine.active or ownership changes."""
@@ -53,8 +59,12 @@ class NativeEngineStorage:
             production, backup, proof = self._base
             archives, installed = self._packages
             # Only preflight and the first receipt precede stop-engine-and-socket.
-            current, views = _sources(self._live)
+            def guard():
+                require(_lock() == pin[0])
+
+            current, views, inventory = _sources(self._live, guard, None if idle else self._inventory)
             if idle:
+                self._inventory = inventory
                 self._floor = current
                 self._views = views
             elif self._live:
@@ -74,7 +84,7 @@ class NativeEngineStorage:
             require(free > local and run > cache and min(mounted, independent) > remote)
             require(pin == (_lock(), _pins(self._transfer)))
             return _digest(_encode([operation, gate, pin, proof, local, cache, remote,
-                                    cold, bulk, free, run, mounted, independent]))
+                                    inventory['sha256'], cold, bulk, free, run, mounted, independent]))
         except Exception:
             self._failed = True
             raise Blocked('Engine storage unproven') from None
@@ -207,17 +217,20 @@ def _space():
 
 def _views(live):
     expected = set()
+    containers = {}
     if live:
-        rows = _run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'ps', '--no-trunc',
+        rows = _run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'ps', '--all', '--no-trunc',
                      '--format', '{{.ID}} {{.Label "com.docker.compose.project"}} '
                      '{{.Label "com.docker.compose.service"}} {{.State}}']).decode().splitlines()
-        roles = {'backend', 'frontend', 'nginx'}
+        roles = dict.fromkeys(('backend', 'frontend', 'nginx'), 'running')
+        roles.update(dict.fromkeys(('postgres', 'clamav', 'inquiry'), 'exited'))
         for row in rows:
             cid, project, role, state = row.split()
             require(re.fullmatch('[a-f0-9]{64}', cid) and project == 'sabalanerp'
-                    and role in roles and state == 'running')
-            roles.remove(role)
-            expected.add('/var/lib/docker/rootfs/overlayfs/' + cid)
+                    and cid not in containers and roles.pop(role, None) == state)
+            containers[cid] = role
+            if state == 'running':
+                expected.add('/var/lib/docker/rootfs/overlayfs/' + cid)
         require(not roles and len(expected) == 3)
     mounts = Path('/proc/self/mountinfo').read_text().splitlines()
     require(mounts)
@@ -230,17 +243,32 @@ def _views(live):
                     and fields[-3:-1] == ['overlay', 'overlay'])
             views[path] = line
     require(views.keys() == expected)
-    return views
+    return views, containers
 
 
-def _sources(live):
-    views = _views(live)
-    totals = archive_bytes(_files(set(views)), Path('/').stat().st_dev)
-    require(_views(live) == views)
-    return totals, views
+def _sources(live, guard, pinned):
+    views, containers = _views(live)
+    if live:
+        inventory = overlay.discover_writable(guard=guard, container_ids=containers)
+        require(pinned is None or inventory == pinned)
+    else:
+        inventory = pinned
+        require(overlay._snapshot_pins(Path('/'), guard) == inventory['snapshots'])
+    writable = {entry['number'] for entry in inventory['entries'].values()}
+    files = _files(set(views), inventory['snapshots'])
+    totals = archive_bytes(files, Path('/').stat().st_dev, writable)
+    require(overlay._snapshot_pins(Path('/'), guard) == inventory['snapshots']
+            and _views(live) == (views, containers))
+    return totals, (views, containers), inventory
 
 
-def _files(views):
+def _files(views, snapshots):
+    pending = {}
+    for number, (directory, fs) in snapshots.items():
+        name = f'/{SNAPSHOTS}/{number}'
+        pending[name] = directory
+        pending[name+'/fs'] = fs
+
     def fail(error):
         raise error
 
@@ -255,6 +283,9 @@ def _files(views):
         yield str(root), info
         if root.is_dir():
             for base, dirs, files, fd in os.fwalk(root, onerror=fail):
+                if base in pending:
+                    opened = os.fstat(fd)
+                    require([opened.st_dev, opened.st_ino] == pending.pop(base))
                 # Prune merged views in place. Their backing snapshots are charged below.
                 for child in dirs.copy() if views else ():
                     path = os.path.join(base, child)
@@ -263,20 +294,25 @@ def _files(views):
                         views.remove(path)
                 for child in dirs + files:
                     yield os.path.join(base, child), os.stat(child, dir_fd=fd, follow_symlinks=False)
-    require(not views)
+    require(not views and not pending)
 
 
-def archive_bytes(entries, device):
+def archive_bytes(entries, device, writable):
     """Bound logical and allocated space including sparse files and every hard link."""
     cold = bulk = 0
     for path, info in entries:
         require(info.st_dev == device)
         amount = max(info.st_size, info.st_blocks*512, 4096) + 4096
-        if path.startswith('/'+BLOBS+'/') or (path.startswith('/'+VOLUMES+'/') and '/_data/' in path):
-            bulk += amount
-        elif path.startswith('/'+SNAPSHOTS+'/'):
-            # Treat every snapshot as potentially writable at admission.
-            cold += amount
+        # Match cold._render and bulk._sample. The snapshot directory and
+        # work tree remain bulk even for an Active upper filesystem.
+        if path.startswith('/'+SNAPSHOTS+'/'):
+            number, _, child = path[len(SNAPSHOTS)+2:].partition('/')
+            is_bulk = number not in writable or child.split('/', 1)[0] != 'fs'
+        else:
+            is_bulk = (path.startswith('/'+BLOBS+'/')
+                       or path == '/'+VOLUMES+'/backingFsBlockDev'
+                       or (path.startswith('/'+VOLUMES+'/') and '/_data/' in path+'/'))
+        if is_bulk:
             bulk += amount
         else:
             cold += amount

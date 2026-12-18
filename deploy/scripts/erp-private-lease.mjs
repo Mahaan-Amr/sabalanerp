@@ -16,6 +16,7 @@ const current=`WITH operation AS MATERIALIZED (
   WHERE "releaseId"=$2 AND "targetCommit"=$3 AND owner=$4 AND "leaseToken"=$5
     AND phase=$6 AND "checkpointJson"=$7::jsonb AND "activeKey"='production'
     AND "completedAt" IS NULL AND "leaseExpiresAt">clock_timestamp()+interval '30 seconds'
+    AND "heartbeatAt" BETWEEN clock_timestamp()-interval '30 seconds' AND clock_timestamp()
     AND current_database()=$8 AND session_user=$9 AND current_user=session_user
     AND current_setting('TimeZone')='UTC' AND NOT pg_catalog.pg_is_in_recovery()
     AND (SELECT system_identifier::text FROM pg_catalog.pg_control_system())=$10
@@ -30,7 +31,7 @@ const advance=current+` UPDATE public.deployment_operations d SET phase=$14,"upd
 // The trusted parent supplies a dedicated, already held, autocommit pg.Client.
 // No connection factory, heartbeat, unlock or reconnect authority belongs here.
 export function createPrivateLeaseHost({repository,session,owner:original,advisory:{pid,birth},
-  postgres:{port,user,ca},servingCommit,candidateCommit,reviewSha256,readCheckpoint}) {
+  postgres:{port,user,ca},servingCommit,candidateCommit,reviewSha256,readCheckpoint,ownership}) {
   const owner=structuredClone(original);
   const {deploymentId,releaseId,systemIdentifier,checkpointSha256,databaseName,databaseOid,leaseToken}=owner;
   const pins={servingCommit,candidateCommit,reviewSha256,deploymentId,releaseId,systemIdentifier,checkpointSha256};
@@ -45,6 +46,7 @@ export function createPrivateLeaseHost({repository,session,owner:original,adviso
   const query=session.query.bind(session);
   let phase=phases[0],lost=false,busy=false;
   function verify() {
+    ownership?.throwIfAborted();
     assert.ok(!lost && session.connection.stream===stream && stream.encrypted===true &&
       stream.authorized===true && !checkServerIdentity('127.0.0.1',stream.getPeerCertificate()) && !stream.destroyed && stream.remoteAddress==='127.0.0.1' &&
       stream.remotePort===port && session.host==='127.0.0.1' && session.port===port &&

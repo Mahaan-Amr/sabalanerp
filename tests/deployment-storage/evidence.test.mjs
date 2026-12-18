@@ -79,3 +79,40 @@ test('retained checkpoints require both copies and sidecars before deployment', 
     await assert.rejects(assertRetainedCheckpointPairs(local, remote), /STORAGE_RETAINED_CHECKPOINT_IDENTITY_CHANGED/);
   } finally { await fs.rm(root, { force: true, recursive: true }); }
 });
+
+test('native inventory needs two intact pairs and stable arm and lock evidence across the reference scan', async t => {
+  const { nativeRetentionInventory } = await import('../../deploy/scripts/storage-preflight.mjs');
+  const { createHash } = await import('node:crypto');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'native-inventory-')));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const local = path.join(root, 'packages'), remote = path.join(root, 'remote');
+  await fs.mkdir(local);
+  await fs.mkdir(remote);
+  const images = ['a','b','c'].map(x => 'sha256:' + x.repeat(64));
+  const arm = ['d'.repeat(64), ...images].join(' ');
+  const inspect = (after = arm) => {
+    const samples = [arm, after];
+    return nativeRetentionInventory([local, remote], () => samples.shift(), async protectedImages => {
+      assert.deepEqual(protectedImages, images);
+      return 'inventory';
+    });
+  };
+  for (const day of ['10','11']) {
+    const id = 'deploy-' + day, archive = id + '.sabrec';
+    const archivePath = '/app/storage/recovery/packages/' + archive;
+    const metadata = { id, releaseId: day, createdAt: '2026-11-' + day + 'T00:00:00Z',
+      checksum: createHash('sha256').update(day).digest('hex'), size:2, manifest:{ packageType:'COMPLETE' },
+      localVerified:true, remoteVerified:true, restoreVerified:true, archivePath, metadataPath:archivePath + '.json',
+      remotePath:'/app/deployment-remote/' + day + '/' + archive };
+    await fs.mkdir(path.join(remote, day));
+    for (const directory of [local, path.join(remote, day)]) {
+      await fs.writeFile(path.join(directory, archive), day);
+      await fs.writeFile(path.join(directory, archive + '.json'), JSON.stringify(metadata));
+    }
+    if (day === '10') await assert.rejects(inspect(), /PAIRS_REQUIRED/);
+  }
+  assert.equal(await inspect(), 'inventory');
+  await assert.rejects(inspect(arm.replace(/^d/, 'e')), /NATIVE_AUTHORITY_CHANGED/);
+  await fs.writeFile(path.join(remote, '11', 'deploy-11.sabrec'), '00');
+  await assert.rejects(inspect(), /CHECKPOINT_IDENTITY_CHANGED/);
+});

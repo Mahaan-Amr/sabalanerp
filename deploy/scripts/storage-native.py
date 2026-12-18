@@ -1,6 +1,8 @@
 """Identify the only native fleet eligible for a read-only storage forecast."""
 import importlib.util
 import json
+import os
+import stat
 from pathlib import Path
 import sys
 
@@ -12,6 +14,17 @@ from native_postgres_transport import TRANSPORT, render_graph, require
 spec = importlib.util.spec_from_file_location('host', HERE / 'same-release-host.py')
 host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
+
+
+def retention_evidence(pin, registered, raw, names, live):
+    require(host.readiness(pin, registered, names) == 'ARMED' and host.owner.encode(pin) == raw)
+    release, fleet = pin['release'], pin['fleet']
+    require(release.get('native'))
+    database = release['native']['postgres']
+    require(database['systemIdentifier'] == release['system'] and database['databaseOid'] == release['oid']
+            and database['dataDirectory'] == str(pg.DATA)
+            and live == (pg.DATA, fleet['backend']['container'], fleet['frontend']['container']))
+    return (host.pin_digest(pin), *(fleet[name]['image'] for name in ('backend', 'frontend', 'nginx')))
 
 
 def observe(repository, env_file):
@@ -56,7 +69,38 @@ def observe(repository, env_file):
     return pg.DATA, roles['backend']['container'], roles['frontend']['container']
 
 
+def retention():
+    from native_host_packages import _lock
+    lock = _lock()
+    root = Path('/opt/sabalanerp')
+    state = root / '.deploy-state'
+    peer = root / 'deploy/runtime-peer'
+    host.trusted(state / 'deployment.lock')
+    host.trusted(peer, True)
+    host.verify_peer_names(set(os.listdir(peer)), True)
+    endpoint = (peer / 'owner.sock').lstat()
+    require(stat.S_ISSOCK(endpoint.st_mode) and endpoint.st_uid == 0 and endpoint.st_nlink == 1
+            and stat.S_IMODE(endpoint.st_mode) == 0o600)
+    host.units(True)
+    live = observe(str(root), str(root / 'deploy/.env.prod'))
+    pin, directory, pid = host.observe(False)
+    armed = state / ('runtime-' + pin['activeSha256'] + '.json')
+    pg.owned(armed, stat.S_ISREG, 0o600)
+    registered, raw = host.owner.read_state(armed)
+    evidence = retention_evidence(pin, registered, raw, os.listdir(directory), live)
+    require(host.observe(False) == (pin, directory, pid))
+    host.units(True)
+    require(host.owner.read_state(armed)[1] == raw and _lock() == lock)
+    return evidence
+
+
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--retention']:
+        try:
+            print(*retention())
+        except Exception:
+            sys.exit('STORAGE_NATIVE_AUTHORITY_UNPROVEN')
+        sys.exit(0)
     try:
         print(*observe(*sys.argv[1:]))
     except Exception:

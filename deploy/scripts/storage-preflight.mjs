@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +63,25 @@ export function forecastInventory(inventory) {
   };
 }
 
+function observeNativeRetention() {
+  const script = fileURLToPath(new URL('./storage-native.py', import.meta.url));
+  return execFileSync('/usr/bin/python3', ['-IB', script, '--retention'], {
+    env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin' }, timeout: 180_000, encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe', ...Array(6).fill('ignore'), 9],
+  }).trimEnd();
+}
+
+export async function nativeRetentionInventory(roots, observe, scan) {
+  const before = observe();
+  if (roots.length !== 2 || !/^[a-f0-9]{64}( sha256:[a-f0-9]{64}){3}$/.test(before)) {
+    throw new Error('STORAGE_NATIVE_AUTHORITY_UNPROVEN');
+  }
+  await assertRetainedCheckpointPairs(...roots, { minimum: 2, readback: true });
+  const inventory = await scan(before.split(' ').slice(1));
+  if (observe() !== before) throw new Error('STORAGE_NATIVE_AUTHORITY_CHANGED');
+  return inventory;
+}
+
 export async function storagePreflight(args) {
   const values = new Map();
   const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention', '--scanner-coordination-root']);
@@ -109,12 +129,13 @@ export async function storagePreflight(args) {
   const scannerCoordination = values.has('--scanner-coordination-root') ? one('--scanner-coordination-root') : undefined;
   if (scannerCoordination && !qualifiedRepository) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
   const manageRetries = process.env.SABALAN_STORAGE_MANAGE === '1' && ['forecast', 'retire'].includes(one('--stage'));
-  const adapter = dockerStorageAdapter({
+  const makeAdapter = (serving = []) => dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
     journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository, manageRetries,
     scannerCoordination,
-    protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
+    protectedImages: [...serving, ...(values.get('--protected-image') ?? [])], auditPath: one('--audit'), assertLock,
   });
+  const adapter = makeAdapter();
   const mode = one('--mode');
   if (!['plan', 'apply', 'forecast', 'measure'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
   const stage = values.has('--stage') ? one('--stage') : null;
@@ -169,11 +190,16 @@ export async function storagePreflight(args) {
     ok: mode === 'forecast' || sufficient, project, mode, ...(stage ? { stage, remoteRequiredBytes: measured.remoteBytes } : {}),
     ...cleanup, requiredBytes: tightest.requiredBytes, availableBytes: tightest.availableBytes, capacityBefore, capacity, sufficient,
   };
+  const forecastSnapshot = async () => {
+    if (!manageRetries || one('--postgres-root') !== '/var/lib/sabalan-postgres/data') return adapter.snapshot();
+    if (qualifiedRepository !== '/opt/sabalanerp') throw new Error('STORAGE_NATIVE_AUTHORITY_UNPROVEN');
+    return nativeRetentionInventory(checkpointRoots, observeNativeRetention, serving => makeAdapter(serving).snapshot());
+  };
   if (mode === 'forecast') return {
     ...result,
     ...(qualifiedRepository ? productionFreeSpace() : {}),
     ...(qualifiedRepository && process.env.SABALAN_STORAGE_WATCH === '1'
-      ? { inventory: forecastInventory(await adapter.snapshot()) } : {}),
+      ? { inventory: forecastInventory(await forecastSnapshot()) } : {}),
     ...(sufficient ? {} : { warning: 'STORAGE_NEXT_RELEASE_CAPACITY', action: 'Reclaim verified eligible artifacts or add usable capacity before the next release.' }),
   };
   if (mode === 'measure') {

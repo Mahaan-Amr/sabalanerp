@@ -26,6 +26,43 @@ class LeaseTest(unittest.TestCase):
                           run.call_args.args[0])
             self.assertLessEqual(run.call_args.kwargs['timeout'], 10)
 
+    def test_only_drain_observes_the_destination_default(self):
+        self.server([self.row] * 10)
+        with self.owner as owner, patch('subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b'1\n')
+            renew = NativeLease(owner, 'deploy-test', 'a'*64, 'release', 'c'*40)
+            for checkpoint in (None, 'd'*64, None):
+                renew.drain_checkpoint = checkpoint
+                renew()
+                call = run.call_args.kwargs
+                options = call['env']['PGOPTIONS']
+                self.assertIn('-c search_path=pg_catalog', options)
+                self.assertEqual(call['env']['PGCONNECT_TIMEOUT'], '4')
+                self.assertEqual(call['timeout'], 10)
+                if checkpoint is None:
+                    self.assertIn('-c default_transaction_read_only=on', options)
+                    self.assertNotIn(b"interval '240 seconds'", call['input'])
+                else:
+                    self.assertNotIn('default_transaction_read_only', options)
+                    self.assertIn('-c statement_timeout=4000', options)
+                    self.assertIn(b"current_setting('default_transaction_read_only') = 'off'", call['input'])
+                    self.assertIn(checkpoint.encode(), call['input'])
+                    self.assertIn(b"interval '240 seconds'", call['input'])
+
+    def test_drain_rejects_an_off_setting_supplied_by_a_database_or_role_override(self):
+        self.server([self.row] * 5)
+        with self.owner as owner, patch('subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b'1\n')
+            renew = NativeLease(owner, 'deploy-test', 'a'*64, 'release', 'c'*40)
+            renew.drain_checkpoint = 'd'*64
+            renew()
+            sql = ' '.join(run.call_args.kwargs['input'].decode().split())
+            self.assertIn("FROM pg_settings WHERE name = 'default_transaction_read_only' "
+                          "AND source = 'default' AND boot_val = 'off'", sql)
+            self.assertIn("NOT EXISTS ( SELECT FROM pg_db_role_setting, unnest(setconfig) AS config "
+                          "WHERE setdatabase IN (0, 12345) "
+                          "AND split_part(config, '=', 1) = 'default_transaction_read_only'", sql)
+
     def test_only_closed_source_gets_physical_copy_window(self):
         self.server([self.row] * 5)
         with self.owner as owner:

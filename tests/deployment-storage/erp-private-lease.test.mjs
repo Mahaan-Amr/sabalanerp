@@ -37,7 +37,7 @@ test('private holder advances only the live operation and retains the original a
       postgres:{port:55432,ca:'local',user:'postgres'}};
     await client.query(`CREATE TABLE deployment_operations (id text primary key, "releaseId" text, "targetCommit" text,
       owner text,"leaseToken" text,phase text,"activeKey" text,"leaseExpiresAt" timestamp,
-      "completedAt" timestamp,"checkpointJson" jsonb,"updatedAt" timestamp)`);
+      "completedAt" timestamp,"checkpointJson" jsonb,"updatedAt" timestamp,"heartbeatAt" timestamp DEFAULT now())`);
     await client.query(`INSERT INTO deployment_operations VALUES ('private','green',$1,'original','secret',
       'ONLINE_EXPANDING','production',now()+interval '2 minutes',NULL,$2,now())`,[candidateCommit,checkpoint]);
     const verifyLoss=async(options={},to='ONLINE_ACCEPTING')=>{
@@ -60,6 +60,9 @@ test('private holder advances only the live operation and retains the original a
     socket.getPeerCertificate=()=>({subjectaltname:'IP Address:127.0.0.2'});
     await verifyLoss();
     socket.getPeerCertificate=()=>({subjectaltname:'IP Address:127.0.0.1'});
+    await client.query(`UPDATE deployment_operations SET "heartbeatAt"=now()-interval '1 minute'`);
+    await verifyLoss();
+    await client.query(`UPDATE deployment_operations SET "heartbeatAt"=now()`);
     const expired=createPrivateLeaseHost(input);
     await client.query('UPDATE deployment_operations SET "leaseExpiresAt"=now()');
     await assert.rejects(expired.transition('ONLINE_EXPANDING','ONLINE_ACCEPTING'),/ERP_PRIVATE_LEASE_LOST/);

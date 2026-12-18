@@ -137,7 +137,9 @@ def _inventory(pin, commit):
     return engine, containers, (snapshot, _host()), live
 
 
-def _armed(operation):
+def _armed(fleet):
+    from native_engine_session import owned_reports
+    operation = fleet.operation
     recovery.trusted(STATE, True)
     recovery.trusted(DIRECTORY, True)
     names = set(os.listdir(STATE))
@@ -146,7 +148,7 @@ def _armed(operation):
     with journal.open('rb') as stream:
         first = json.loads(stream.readline(2048))
         require(first['operation'] == operation and first['phase'] == 'BEGIN')
-    recovery.require_host_idle(names - {'engine.active'}, os.listdir(STATE.parent / 'reports/deploy'))
+    recovery.require_host_idle(names - {'engine.active'}, owned_reports(fleet))
     for intent in STATE.glob('legacy-backend-drain-*.signal-intent.json'):
         result, _ = legacy.private(intent.with_name(intent.name.replace('.signal-intent.', '.signal-result.')), 0o400)
         request, _ = legacy.private(intent, 0o400)
@@ -267,7 +269,7 @@ class NativeEngineFleet:
             self.index = observing
             require(type(index) is int and 0 <= index < len(GATES)
                     and operation == self.operation and gate == GATES[index])
-            pin, claim = _armed(operation)
+            pin, claim = _armed(self)
             engine, containers, snapshot, services = _inventory(pin, self.commit)
             if gate == GATES[0]:
                 self.pin, self.engine_id, self.containers, self.snapshot = pin, engine, containers, snapshot
@@ -284,7 +286,7 @@ class NativeEngineFleet:
                 report = _database(self.binding, operation, self.release, self.commit, pin['release'])
                 if gate == GATES[2]:
                     self.report = report
-                require(report == self.report and _armed(operation) == (pin, claim))
+                require(report == self.report and _armed(self) == (pin, claim))
             result = hashlib.sha256(owner.encode([operation, gate, self.binding, self.release, engine,
                                                   containers, snapshot, pin, report])).hexdigest()
             require(self.index is observing)

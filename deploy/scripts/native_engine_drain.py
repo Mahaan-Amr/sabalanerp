@@ -59,7 +59,7 @@ class NativeEngineDrain:
 
     def _inhibit(self, rows):
         f = self.original
-        require(f.index == len(fleet.GATES) and fleet._armed(f.operation)[0] == f.pin and pg.verify() == f.postgres
+        require(f.index == len(fleet.GATES) and fleet._armed(f)[0] == f.pin and pg.verify() == f.postgres
                 and fleet._database(f.binding, f.operation, f.release, f.commit, f.pin['release']) == f.report)
         engine, pins, snapshot, services = fleet._inventory(f.pin, f.commit)
         require((engine, pins, snapshot) == (f.engine_id, f.containers, f.snapshot)

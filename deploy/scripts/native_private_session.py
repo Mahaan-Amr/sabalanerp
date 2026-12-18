@@ -462,6 +462,13 @@ def _preflight_proof(receipt, sha, session_path, operation, release, commit):
     names = set(os.listdir(DIRECTORY))
     recovery.require_normal(names - {'inquiry-stopped'}, owner.read_state(DIRECTORY / 'state.json')[0])
     require('runtime-recovery-closed.json' not in names)
+    for name, fmt in [('deployment-bootstrap-native.json', 'sabalan-bootstrap-native/v1'),
+                      ('deployment-file-adoption-native.json', 'sabalan-protected-file-adoption-native/v1')]:
+        boundary, _ = owner.read_state(DIRECTORY / name)
+        if boundary is not None or name in names:
+            require(isinstance(boundary, dict) and boundary.get('format') == fmt
+                    and boundary.get('phase') == 'QUIESCENT' and boundary.get('nativeReaped') is True
+                    and boundary.get('databaseQuiet') is True)
     claim, raw = owner.read_state(DIRECTORY / 'deployment-runtime-native.json')
     owner.verify_standalone(claim)
     require(hashlib.sha256(raw).hexdigest() == arm['activeSha256'])

@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from docker_engine_controller import Blocked
 import test_native_advisory as advisory
@@ -23,6 +23,14 @@ class NativeReplacement(unittest.TestCase):
         self.host.path = self.root / 'deployment.lock'
         self.enterContext(patch.object(boundary, 'STATE', self.root))
         self.site = Site()
+        self.site.enrollment = {'format': 'sabalan-native-recovery/v1'}
+        recovery = boundary._load_recovery()
+        self.enterContext(patch.object(boundary, '_load_recovery', return_value=recovery))
+        self.enterContext(patch('native_engine_packages._trusted', return_value=Mock(st_gid=0, st_mode=0o600)))
+        enrolled = dict(self.site.enrollment)
+        self.enterContext(patch.object(recovery.owner, 'read_state',
+                                       return_value=(enrolled, recovery.owner.encode(enrolled))))
+        self.live = self.enterContext(patch.object(recovery, 'ingress_evidence', return_value=enrolled))
         self.enterContext(patch.object(boundary, '_protected_site', return_value=self.site))
         self.enterContext(patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'1\n')))
 
@@ -34,6 +42,67 @@ class NativeReplacement(unittest.TestCase):
         return [json.loads(line)['phase'] for line in
                 (self.root / 'engine.active').read_bytes().splitlines()]
 
+    def test_unbound_package_adapter_cannot_substitute_site_install(self):
+        self.provision('a'*64)
+        self.site.install = Mock(side_effect=AssertionError('site supplied package installer'))
+        self.site.reopen = lambda transfer, **kwargs: transfer(lambda: 'a'*64)
+        self.assertEqual(self.replace(), 'UPGRADED')
+        journal, supervisor, directory = self.factory.call_args.args
+        self.assertEqual(directory, self.root)
+        self.assertEqual(journal.operation, 'deploy-test')
+        self.masks.assert_called_once_with(journal, supervisor)
+        self.masks.return_value.apply.assert_called_once_with()
+        self.masks.return_value.remove.assert_called_once_with('29.10.2', self.site.start_engine)
+        self.packages.install.assert_called_once_with('29.10.2')
+        self.site.install.assert_not_called()
+
+    def test_site_cannot_supply_a_different_recovery_enrollment(self):
+        self.provision('a'*64)
+        self.site.enrollment = {'format': 'forged'}
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.assertFalse((self.root / 'engine.active').exists())
+        self.factory.assert_not_called()
+
+    def test_failed_local_package_review_stops_before_fence(self):
+        self.provision('a'*64)
+        self.packages.preflight.side_effect = Blocked('installed script mismatch')
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.assertNotIn('NATIVE_FENCE_INTENT', self.phases())
+        self.masks.return_value.apply.assert_not_called()
+
+    def test_owner_bound_to_another_operation_cannot_open_journal(self):
+        with self.owner as owner, self.assertRaisesRegex(RuntimeError, "advisory ownership unproven"):
+            boundary.replace_native_engine(owner, 'another', 'b'*64, 'release', 'c'*40)
+        self.live.assert_not_called()
+        self.assertFalse((self.root / 'engine.active').exists())
+
+    def test_live_ingress_drift_blocks_before_journal(self):
+        self.live.return_value = {'policySha256': 'b'*64}
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.assertFalse((self.root / 'engine.active').exists())
+
+    def test_changed_review_after_shutdown_prevents_install(self):
+        self.provision('a'*64)
+        self.packages.preflight.side_effect = ['e'*64, 'b'*64]
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.packages.install.assert_not_called()
+        self.assertNotIn('FORWARD_INTENT', self.phases())
+
+    def test_reverse_reuses_the_original_supervised_interlocks(self):
+        self.provision('a'*64)
+        self.site.unchanged_release = lambda version: version == '29.2.1'
+        self.site.reopen = lambda transfer, **kwargs: transfer(lambda: 'a'*64)
+        self.assertEqual(self.replace(), 'ROLLED_BACK')
+        self.assertEqual(self.packages.preflight.call_args_list,
+                         [call('29.10.2'), call('29.10.2'), call('29.2.1')])
+        self.assertEqual(self.packages.install.call_args_list, [call('29.10.2'), call('29.2.1')])
+        self.assertEqual(self.masks.return_value.remove.call_args_list,
+                         [call('29.10.2', self.site.start_engine), call('29.2.1', self.site.start_engine)])
+
     def test_failed_reverse_preflight_precedes_any_ingress_write(self):
         evidence = self.site.evidence
         self.site.evidence = lambda op, gate: None if gate == 'reverse-compatibility' else evidence(op, gate)
@@ -44,7 +113,13 @@ class NativeReplacement(unittest.TestCase):
 
     def provision(self, certificate, ready='a'*64):
         self.enterContext(patch('native_boundary._leaf_digest', return_value='a'*64))
-        self.site.enrollment = {}
+        self.site.package_directory = self.root
+        self.site.start_engine = Mock()
+        self.factory = self.enterContext(patch('native_engine_packages.NativeEnginePackages'))
+        self.masks = self.enterContext(patch('native_engine_masks.NativeEngineMasks'))
+        self.packages = self.factory.return_value
+        self.packages.preflight.return_value = self.masks.return_value.apply.return_value = 'e'*64
+        self.packages.install.side_effect = lambda v: setattr(self.site, 'engine', v)
         self.site.public_address = '8.8.8.8'
         self.site.observer_address = '1.1.1.1'
         rows = tuple((name, 'deploy-test', '127.0.0.1', (80, 443), 'a'*64, 'e'*32)

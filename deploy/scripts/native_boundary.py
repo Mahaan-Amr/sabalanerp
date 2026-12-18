@@ -3,12 +3,17 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address
 import hashlib
+import importlib.util
+import stat
 import ssl
 import json
 import re
 from pathlib import Path
 
+import native_postgres
 import native_fence
+import native_engine_packages as packages
+import native_engine_masks as masks
 
 from docker_engine_controller import Blocked, Journal, _replace_engine, require
 from native_advisory import NativeAdvisory
@@ -16,6 +21,31 @@ from native_lease import NativeLease
 
 
 STATE = Path('/opt/sabalanerp/.deploy-state')
+
+
+def _load_recovery():
+    spec = importlib.util.spec_from_file_location('recovery', Path(__file__).with_name('same-release-host.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _enrollment(advisory, operation, site):
+    """Authenticate the same enrollment used by same-release recovery before journal creation."""
+    owner = advisory.binding(operation)
+    recovery = _load_recovery()
+    path = recovery.SCRIPTS / 'native-recovery.json'
+    try:
+        info = packages._trusted(path)
+        require(info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o600)
+        enrolled, raw = recovery.owner.read_state(path)
+        require(enrolled and enrolled == site.enrollment and recovery.owner.encode(enrolled) == raw)
+        require(recovery.ingress_evidence(raw) == enrolled)
+        require(native_postgres.preflight()[0] == owner[2])
+        require(advisory.binding(operation) == owner)
+        return enrolled
+    except Exception:
+        raise Blocked('Native recovery enrollment unproven') from None
 
 
 def _protected_site(advisory, operation, release, commit):
@@ -29,13 +59,31 @@ def _leaf_digest():
 
 
 class _Boundary:
-    def __init__(self, site, lease):
+    def __init__(self, site, lease, enrollment):
+        self.enrollment = enrollment
         self.site = site
         self.ownership = lease
-        self.evidence = site.evidence
-        self.install = site.install
-        self.unchanged_release = site.unchanged_release
+        self.operation = lease._operation
         self.reopen = site.reopen
+
+    def evidence(self, operation, gate):
+        require(operation == self.operation)
+        if gate == 'mask-units-and-package-hooks':
+            return self.masks.apply()
+        if gate == 'reverify-six-and-roundtrip':
+            require(self.packages.preflight(packages.NEW) == self.review)
+            return self.review
+        if gate == 'reverify-six-and-installed-target-reverse':
+            return self.packages.preflight(packages.OLD)
+        return self.site.evidence(operation, gate)
+
+    def install(self, version):
+        self.packages.install(version)
+
+    def unchanged_release(self, version):
+        # The boot permit exists only during synchronous protected startup.
+        self.masks.remove(version, self.start_engine)
+        return self.site.unchanged_release(version)
 
     def activate(self, journal, supervisor):
         self.address = str(IPv4Address(self.site.public_address))
@@ -43,14 +91,21 @@ class _Boundary:
         observer = IPv4Address(self.site.observer_address)
         require(observer.is_global and not observer.is_multicast and str(observer) != self.address)
         self.observer = str(observer)
-        self.operation = journal.operation
+        require(journal.operation == self.operation and supervisor.renew is self.ownership)
+        self.start_engine = self.site.start_engine
+        require(callable(self.start_engine))
+        self.packages = packages.NativeEnginePackages(journal, supervisor, self.site.package_directory)
+        self.masks = masks.NativeEngineMasks(journal, supervisor)
         require(self.operation != 'readiness')
+        self.review = self.packages.preflight(packages.NEW)
+        require(re.fullmatch('[a-f0-9]{64}', self.review))
         digest = _leaf_digest()
         require(asyncio.run(_external(self.observer, 'readiness')) == {'readiness': [
             ['sabalanerp.com', self.address, 301, 200, digest],
             ['inquiry.sabalanerp.com', self.address, 301, 410, digest]]})
+        supervisor.check()
         journal.record("NATIVE_FENCE_INTENT")
-        self.local = native_fence.activate(supervisor, self.operation, self.site.enrollment)
+        self.local = native_fence.activate(supervisor, self.operation, self.enrollment)
 
     def verify_fence(self):
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -74,8 +129,9 @@ def replace_native_engine(advisory, operation, token, release, commit):
     require(advisory._host.path == STATE / 'deployment.lock')
     lease = NativeLease(advisory, operation, token, release, commit)
     site = _protected_site(advisory, operation, release, commit)
+    enrollment = _enrollment(advisory, operation, site)
     with Journal(STATE, operation) as journal:
-        boundary = _Boundary(site, lease)
+        boundary = _Boundary(site, lease, enrollment)
         return _replace_engine(journal, boundary, boundary.activate)
 
 

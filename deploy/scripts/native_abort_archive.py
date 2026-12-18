@@ -274,7 +274,8 @@ def scan_record(item, evidence, relative):
 
 
 def check_references(directory):
-    records = directory in (STATE, REPORTS)
+    scratch = any(directory == c[0] for c in COPIES.values())
+    records = scratch or directory in (STATE, REPORTS)
 
     def visit(item, evidence=False):
         marker = re.search(r'(^|[-_.])(incident|holds?)([-_.]|$)', item.name, re.I)
@@ -291,9 +292,16 @@ def check_references(directory):
             require(item.name.lower().strip('.').split('.')[0] not in
                     ('hold', 'holds', 'incident', 'incident-hold', 'incident-open'))
         if stat.S_ISDIR(mode):
+            if scratch and relative == 'state/data':
+                return  # Independently inventoried without changing access times.
+            seen = False
             for child in item.iterdir():
+                seen = True
                 visit(child, evidence)
+            require(seen or not (scratch and marker))
             return
+        if scratch and marker:
+            require(item.stat().st_size > 0)
         # Exact journal pins already authenticated by authority necessarily
         # mention their operation. Never exempt another file by basename alone.
         for op, (engine, report) in JOURNALS.items():
@@ -306,7 +314,7 @@ def check_references(directory):
     for item in directory.iterdir():
         # This generated manifest necessarily names both roots. Its exact bytes
         # are pinned separately before retirement and disallowed at preview.
-        if item.name == 'cold-data.verified.json' and any(directory == c[0] for c in COPIES.values()):
+        if scratch and item.name == 'cold-data.verified.json':
             continue
         visit(item)
 

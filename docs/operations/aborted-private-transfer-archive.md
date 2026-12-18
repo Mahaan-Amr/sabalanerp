@@ -34,7 +34,8 @@ time and file digest. Never extract over an active or existing cluster.
 
 The local reference scan streams deployment state and report trees, direct
 JSON and JSONL records, and recursively marked incident or hold evidence
-under the repository, /root and both scratch roots. It checks literal and
+under the repository and /root. Both scratch trees are scanned recursively
+except the independently inventoried state/data directories. It checks literal and
 JSON-escaped identifiers. It cannot interpret compressed payloads or
 external references. A possible hold and matching operation anywhere in
 one record block retirement even if they describe independent events.

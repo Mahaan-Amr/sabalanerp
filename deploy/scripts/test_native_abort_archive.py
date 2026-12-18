@@ -247,3 +247,26 @@ class Archive(unittest.TestCase):
                 stream.write(archive.SECOND.encode())
             with self.assertRaises(RuntimeError):
                 archive.check_references(folder)
+
+    def test_scratch_subdirectories_protect_nested_and_empty_holds(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            (folder/'state/data').mkdir(parents=True)
+            (folder/'state/data/base').write_text(folder.name)
+            (folder/'config').mkdir()
+            (folder/'install').mkdir()
+            with patch.object(archive, 'COPIES', {archive.FIRST: (folder,)}):
+                archive.check_references(folder)
+                for name, body in [('config/incident-hold', ''), ('install/hold.json', archive.FIRST),
+                                   ('install/runtime.raw', 'incidentHold ' + archive.FIRST)]:
+                    item = folder/name
+                    item.write_text(body)
+                    with self.subTest(name=name), self.assertRaises(RuntimeError):
+                        archive.check_references(folder)
+                    item.unlink()
+                (folder/'config'/'incident-evidence').mkdir()
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder)

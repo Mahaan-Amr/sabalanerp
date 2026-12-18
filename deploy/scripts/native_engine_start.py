@@ -1,7 +1,10 @@
 """Read-only admission checks following a protected Engine start, in either direction."""
+import hashlib
 import json
 
 from docker_engine_controller import Blocked, require
+import native_checkpoint as archive
+from native_engine_checkpoint import GATES, NativeEngineCheckpoint
 import native_engine_fleet as fleet
 from native_engine_packages import OLD, NEW
 import native_postgres_transport as transport
@@ -45,8 +48,17 @@ def verify_stopped_release(site, version):
             and backend['HostConfig']['GroupAdd'] == [str(original.postgres['socketGid'])])
     transport.verify_original_roles(original.postgres, graph, serving['operation'], running=backend)
     site._guard()
+    gate = site.checkpoint
+    step = 3 if version == NEW else 4
+    require(type(gate) is NativeEngineCheckpoint and gate.drain is drain and gate.fleet is original
+            and gate.lease is site.lease and gate.step == step and rows[:len(gate.prefix)] == gate.prefix)
+    phase = GATES[step-1]
+    recorded = rows[len(gate.prefix)]
+    evidence = archive._canonical([gate.prefix, phase, gate.row, gate.witness])
+    require(recorded['phase'] == phase and recorded['sha256'] == gate.digest == hashlib.sha256(evidence).hexdigest())
+    checkpoint = hashlib.sha256(gate.row.encode()).hexdigest()
     require(fleet._database(original.binding, original.operation, original.release, original.commit,
-                            serving) == original.report)
+                            serving, checkpoint_sha256=checkpoint) == original.report)
     require(service._fleet(version) == drain.stopped and masks._guard() == rows)
     site._guard()
 

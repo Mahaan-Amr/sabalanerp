@@ -1,4 +1,7 @@
+import hashlib
 import json
+import native_checkpoint as archive
+from native_engine_checkpoint import NativeEngineCheckpoint, GATES
 from types import SimpleNamespace as Record
 import unittest
 from unittest.mock import Mock, patch
@@ -32,6 +35,17 @@ class ProtectedStartTest(unittest.TestCase):
         self.enterContext(patch('native_postgres_transport.render_graph', return_value={}))
         self.roles = self.enterContext(patch('native_postgres_transport.verify_original_roles', return_value=b'role'))
         self.install_database()
+        self.pin_checkpoint(3)
+
+    def pin_checkpoint(self, step):
+        gate = self.site.checkpoint = NativeEngineCheckpoint.__new__(NativeEngineCheckpoint)
+        gate.step, gate.drain, gate.fleet = step, self.site.drain, self.site.original
+        gate.lease = self.site.lease = object()
+        gate.prefix, gate.row, gate.witness = [], '{"id": "upgrade"}', 'd'*64
+        phase = GATES[step-1]
+        gate.digest = hashlib.sha256(archive._canonical([[], phase, gate.row, gate.witness])).hexdigest()
+        self.masks.prefix.insert(0, dict(phase=phase, sha256=gate.digest))
+        self.expected = hashlib.sha256(gate.row.encode()).hexdigest()
 
     def test_both_versions_require_serving_roles_and_remain_closed(self):
         for version in (NEW, OLD):
@@ -39,6 +53,7 @@ class ProtectedStartTest(unittest.TestCase):
                 self.masks.version = None
                 self.site.drain.step = 5
                 self.masks.prefix = [dict(phase='restore-compatible-cold-state-and-configuration')]
+                self.pin_checkpoint(4)
             with self.assertRaisesRegex(Blocked, 'worker'):
                 start.unchanged_release(self.site, version)
             self.assertEqual(self.roles.call_args.args[2], 'serving')
@@ -56,7 +71,6 @@ class ProtectedStartTest(unittest.TestCase):
                 start.unchanged_release(self.site, NEW)
 
     def install_database(self):
-        import hashlib
         import native_postgres as pg
         from native_source_fence import recovery, owner
 
@@ -70,7 +84,47 @@ class ProtectedStartTest(unittest.TestCase):
         observed['migrationLedger'] = 'a'*64
         self.observed = observed
         original.report = hashlib.sha256(owner.encode(observed)).hexdigest()
-        self.enterContext(patch('native_postgres.bounded_query', return_value=observed))
+        def query(argv):
+            sql = argv[-1]
+            if ("l.phase = 'REMOTE_CHECKPOINT_VERIFIED'" not in sql or
+                    'MAINTENANCE_REQUESTED' in sql or
+                    'sha256(convert_to(l."checkpointJson"::text' not in sql or self.expected not in sql):
+                raise Blocked('No matching deployment')
+            return observed
+
+        self.enterContext(patch('native_postgres.bounded_query', side_effect=query))
+
+    def test_initial_fleet_requires_maintenance_with_no_checkpoint(self):
+        import native_engine_fleet as fleet
+
+        f = fleet.NativeEngineFleet.__new__(fleet.NativeEngineFleet)
+        f.__dict__.update(vars(self.site.original), index=0, enrollment={})
+        with patch.object(fleet, '_armed', return_value=(f.pin, {})), \
+                patch.object(fleet, '_inventory', return_value=(f.engine_id, f.containers, f.snapshot, {})), \
+                patch.object(fleet, '_serving'), patch.object(fleet.pg, 'verify', return_value=f.binding[2]), \
+                patch.object(fleet.pg, 'bounded_query', return_value=self.observed) as query:
+            for gate in fleet.GATES:
+                f.evidence(f.operation, gate)
+        self.assertEqual(query.call_count, 2)
+        for call in query.call_args_list:
+            sql = call.args[0][-1]
+            self.assertIn("l.phase = 'MAINTENANCE_REQUESTED'", sql)
+            self.assertIn('l."checkpointJson" IS NULL', sql)
+            self.assertNotIn('REMOTE_CHECKPOINT_VERIFIED', sql)
+        self.assertEqual(f.report, self.site.original.report)
+
+    def test_checkpoint_must_match_the_drained_operation_and_journal(self):
+        for field, value in [('step', 2), ('drain', object()), ('lease', object()),
+                             ('fleet', object()), ('digest', 'e'*64), ('row', '{"id":"other"}')]:
+            with self.subTest(field=field), patch.object(self.site.checkpoint, field, value):
+                with self.assertRaisesRegex(Blocked, 'Stopped release'):
+                    start.unchanged_release(self.site, NEW)
+        with patch.dict(self.masks.prefix[0], sha256='e'*64):
+            with self.assertRaisesRegex(Blocked, 'Stopped release'):
+                start.unchanged_release(self.site, NEW)
+        self.observed['report']['extra'] = 'changed'
+        with self.assertRaisesRegex(Blocked, 'Stopped release'):
+            start.unchanged_release(self.site, NEW)
 
     def test_completed_release_report_cannot_replace_the_migration_ledger(self):
         for ledger in (None, '', 'b'*64):

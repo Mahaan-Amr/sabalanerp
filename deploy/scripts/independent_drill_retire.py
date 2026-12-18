@@ -13,7 +13,7 @@ import time
 
 import independent_drill_bootstrap as bootstrap
 import independent_drill_restore as restore
-from independent_drill_restore import parse, read, require, same_json, sha
+from independent_drill_restore import parse, read, require, require_clear, same_json, sha
 
 
 def main(args):
@@ -41,33 +41,6 @@ def verify_archive(stream, path, key):
             and fingerprint(restore.regular(path)) == key)
 
 
-def require_clear(metadata):
-    require(metadata.get("active", False) is False and metadata.get("incidentOpen", False) is False
-            and metadata.get("incidentHold") is None and metadata.get("drillHold") is None)
-
-
-def check_holds(run, release_dir):
-    qa = restore.PRIVATE/"native-qa"
-    shared = (restore.PRIVATE, qa, restore.STORE.parent, restore.STORE)
-    for folder in (*shared, run, run/"work"/"coordination", run/"work"/"reports"):
-        if folder == qa and qa.name not in os.listdir(restore.PRIVATE):
-            continue
-        require(folder.resolve(strict=True) == folder and stat.S_ISDIR(folder.lstat().st_mode))
-        for path in folder.iterdir():
-            # Shared custody roots also contain unrelated archived operations.
-            if folder in shared and not any(token in path.name for token in
-                                            (run.name, run.name.split(".")[1], release_dir.name+".")):
-                require(not re.fullmatch(r"\.?(incident([-_]hold|[-_]open)?|holds?|active)(\.json)?",
-                                         path.name, re.I))
-            else:
-                require(not re.search(r"(?:^|[-_.])(incident|hold|unproven|active)(?:$|[-_.])",
-                                      path.name, re.I))
-            if path.name == "operator-state.json":
-                state = parse(read(path))
-                require(state.get("incidentOpen") is False)
-                require_clear(state)
-
-
 def evidence(run, scratch, pin, host, stack=None):
     work = run/"work"
     raw = read(run/"result")
@@ -78,14 +51,19 @@ def evidence(run, scratch, pin, host, stack=None):
     require(match)
     checkpoint, release = match.groups()
     side = restore.STORE/release/(checkpoint+".sabrec.json")
-    check_holds(run, side.parent)
+    restore.check_holds(run, side.parent)
     require(set(side.parent.iterdir()) == {side, side.with_suffix("")})
     require(restore.regular(side).st_uid == restore.UID)
     updated = read(side)
     report = read(work/"reports"/(operation+".json"))
-    require(same_json(result, dict(ok=True, stopped=True, operationId=operation,
-                                   reportSha256=sha(report), sidecarSha256=sha(updated))))
-    original = parse(read(work/"original.json"))
+    expected = dict(ok=True, stopped=True, operationId=operation,
+                    reportSha256=sha(report), sidecarSha256=sha(updated))
+    original_bytes = read(work/"original.json")
+    if "historicalCatalogSha256" in result:
+        expected.update(historicalCatalogSha256=restore.historical_catalog(side, original_bytes, work),
+                        originalSidecarSha256=sha(original_bytes))
+    require(same_json(result, expected))
+    original = parse(original_bytes)
     require_clear(original)
     record = parse(updated)["lastDrill"]
     require(same_json(parse(updated), dict(original, independentRestoreVerified=True, lastDrill=record))

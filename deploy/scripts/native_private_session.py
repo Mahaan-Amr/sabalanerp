@@ -418,19 +418,71 @@ def _launch(args):
     os.execv('/bin/sh', ['/bin/sh', str(_SCRIPT), '--native-piped', *args])
 
 
-def _inputs(receipt, sha, packages, indexes, image, limit):
-    import native_host_chain
-    from native_postgres_transport import pinned_overlays
-    pinned_overlays(_SCRIPT.parents[2])
+def _armed_release(receipt, sha):
     import native_postgres as pg
-
     state = Path('/opt/sabalanerp/.deploy-state')
     path = Path(receipt)
     require(path.parent == state and re.fullmatch(r'runtime-[a-f0-9]{64}\.json', path.name))
     pg.owned(path, stat.S_ISREG, 0o600)
     raw = path.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == sha)
-    arm = json.loads(raw)
+    return json.loads(raw)
+
+
+def _preflight_proof(receipt, sha, session_path, operation, release, commit):
+    # This observation is only for a reaped child before BOUND. It cannot
+    # grant authority to transfer, acquire, open traffic or clear maintenance.
+    from datetime import datetime
+    from native_source_fence import DIRECTORY, owner, recovery
+    from native_source import _direct
+
+    journal = json.load(sys.stdin)
+    entry, = journal['entries']
+    require(journal['ok'] is True and entry['event'] == 'deployment-prepared'
+            and entry['deploymentId'] == operation and entry['phase'] == 'PREFLIGHT')
+    session = json.loads(Path(session_path).read_bytes())
+    require(session['deploymentId'] == operation and session['releaseId'] == release
+            and session['targetCommit'] == commit and session['phase'] == 'PREFLIGHT'
+            and session['bootstrap'] is False and 'purpose' not in session)
+    arm = _armed_release(receipt, sha)
+    require(not os.path.lexists(Path(receipt).parent / 'erp-blue-green/ingress-transition.json'))
+    serving = arm['release']
+    images = {name: item['image'] for name, item in arm['fleet'].items()}
+    bridge = native_owner_bridge.capture(operation, release, commit, images=images,
+        serving_release=serving['release'], serving_commit=serving['commit'])
+    require(bridge.pin['systemIdentifier'] == serving['system'] and bridge.pin['databaseOid'] == serving['oid'])
+    prepared = datetime.fromisoformat(entry['at'].replace('Z', '+00:00'))
+    for name, item in arm['fleet'].items():
+        require(bridge.containers[name][0] == item['container']
+                and datetime.fromisoformat(bridge._snapshot[1][name].replace('Z', '+00:00')) < prepared)
+    require(_direct(bridge.containers['postgres'][0], bridge.pin, f'''
+        SELECT NOT EXISTS (SELECT FROM public.deployment_operations
+                            WHERE "activeKey" IS NOT NULL OR id = '{operation}');
+    ''') == b't\n')
+    names = set(os.listdir(DIRECTORY))
+    recovery.require_normal(names - {'inquiry-stopped'}, owner.read_state(DIRECTORY / 'state.json')[0])
+    require('runtime-recovery-closed.json' not in names)
+    for name, fmt in [('deployment-bootstrap-native.json', 'sabalan-bootstrap-native/v1'),
+                      ('deployment-file-adoption-native.json', 'sabalan-protected-file-adoption-native/v1')]:
+        boundary, _ = owner.read_state(DIRECTORY / name)
+        if boundary is not None or name in names:
+            require(isinstance(boundary, dict) and boundary.get('format') == fmt
+                    and boundary.get('phase') == 'QUIESCENT' and boundary.get('nativeReaped') is True
+                    and boundary.get('databaseQuiet') is True)
+    claim, raw = owner.read_state(DIRECTORY / 'deployment-runtime-native.json')
+    owner.verify_standalone(claim)
+    require(hashlib.sha256(raw).hexdigest() == arm['activeSha256'])
+    bridge.host.check()
+
+
+def _inputs(receipt, sha, packages, indexes, image, limit):
+    import native_host_chain
+    from native_postgres_transport import pinned_overlays
+    pinned_overlays(_SCRIPT.parents[2])
+    import native_postgres as pg
+
+    arm = _armed_release(receipt, sha)
+    state = Path(receipt).parent
     images = {k: arm['fleet'][k]['image'] for k in ('backend', 'frontend', 'nginx', 'postgres')}
     host, = (line.split('=', 1)[1] for line in (state.parent / 'deploy/.env.prod').read_text().splitlines()
              if line.startswith('DEPLOYMENT_BACKUP_HOST='))
@@ -611,6 +663,12 @@ if __name__ == '__main__':
             _backup_lock(*sys.argv[1:])
         except Exception:
             sys.exit('NATIVE_BACKUP_LOCK_UNPROVEN')
+        sys.exit(0)
+    if sys.argv[1] == 'preflight-proof':
+        try:
+            _preflight_proof(*sys.argv[2:])
+        except Exception:
+            sys.exit('NATIVE_PREFLIGHT_CANCELLATION_UNPROVEN')
         sys.exit(0)
     if sys.argv[1:] == ['backup-runtime']:
         try:

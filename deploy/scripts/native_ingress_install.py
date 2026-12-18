@@ -153,7 +153,7 @@ def observer_addresses():
     return str(public), str(observer)
 
 
-def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof):
+def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof, destination_proof):
     """Start only the persistent 503 policy. Admission remains absent."""
     import json
     from types import SimpleNamespace
@@ -263,7 +263,8 @@ def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof):
                 from native_host_packages import _lock
                 require(_lock() == target.owner[0] and mounts.verify() == cert)
                 verify_predecessor_stopped(maintenance_proof)
-                require(_lock() == target.owner[0])
+                require(destination_proof() == target.owner and _lock() == target.owner[0])
+                verify_files()
                 service('start')
                 recovery.verify_nginx_master(binary, unit)
                 local()

@@ -82,10 +82,10 @@ class _Plan:
                     check_time()
                 def transfer(addresses):
                     import native_ingress_install
-                    stopped, clean_stop, retire, restore, maintenance_proof = take_ownership()
+                    stopped, clean_stop, retire, restore, maintenance_proof, destination_proof = take_ownership()
                     captured, maintenance, expected, acknowledged = native_ingress_install.take_ports(
                         target, proof._journal, stopped, bridge.containers, addresses,
-                        maintenance_proof=maintenance_proof)
+                        maintenance_proof=maintenance_proof, destination_proof=destination_proof)
                     control = stopped()
                     def observed():
                         require(clean_stop() == control)

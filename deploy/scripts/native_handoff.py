@@ -197,6 +197,16 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                     verify()
                     closure._record(phase + '_VERIFIED', sha256=manifest)
 
+                def destination_proof():
+                    # Parent loss invalidates normal renewal. Recheck the
+                    # original backend, lock, live lease and checkpoint by
+                    # SELECT only. Never reactivate the advisory client.
+                    require(not closed and target.renew is lease
+                            and destination._child.poll() is None
+                            and pg.process(*destination._account) == destination._server)
+                    require(query('SELECT ' + _condition(copied, checkpoint, False) + ';') == b't\n')
+                    return copied._owner
+
                 def take_ownership():
                     from native_source_fence import isolate_database
                     require(not closed and closure._active and closure._busy)
@@ -213,7 +223,7 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                         stopped, clean_stop, retire, restore, maintenance_proof = isolate_database(site.source_fence, target, lease, monitor, closure)
                     target.check()
                     closure._journal.record('SOURCE_ISOLATED', sha256=manifest, control=stopped())
-                    return stopped, clean_stop, retire, restore, maintenance_proof
+                    return stopped, clean_stop, retire, restore, maintenance_proof, destination_proof
 
                 yield verify, target, manifest, checkpoint, switch, take_ownership
                 if source.transferred:

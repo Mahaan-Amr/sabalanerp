@@ -140,7 +140,7 @@ class Install(unittest.TestCase):
         self.run.assert_not_called()
 
 class PortRecovery(unittest.TestCase):
-    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1):
+    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1, holder='session'):
         import hashlib
         import json
         import threading
@@ -189,7 +189,8 @@ class PortRecovery(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ingress.take_ports(target, journal, lambda: 'control',
                                dict(nginx=('old', 'image'), postgres=('db', 'pg')), addresses,
-                               maintenance_proof=lambda: proof)
+                               maintenance_proof=lambda: proof,
+                               destination_proof=lambda: ((1, 2), holder, 'op'))
         journal.record.assert_called_once_with('INGRESS_TRANSFER_INTENT', sha256=expected, predecessor='born')
 
     def test_parent_loss_can_only_start_closed_service_and_abort(self):
@@ -206,4 +207,8 @@ class PortRecovery(unittest.TestCase):
 
     def test_supervisor_failure_without_reparenting_cannot_use_recovery(self):
         self.simulate_loss(parent=42)
+        self.assertEqual(self.services, ['unmask', 'enable'])
+
+    def test_simultaneous_destination_holder_and_parent_loss_blocks_start(self):
+        self.simulate_loss(holder='replacement')
         self.assertEqual(self.services, ['unmask', 'enable'])

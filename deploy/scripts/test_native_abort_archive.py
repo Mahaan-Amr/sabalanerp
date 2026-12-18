@@ -186,6 +186,67 @@ class Archive(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     archive.check_references(folder)
 
+    def test_historical_external_incident_env_still_scans_references(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            stage = folder/'incident-stage-old'
+            stage.mkdir(mode=0o700)
+            record = stage/'incident.env'
+            copies = {'deploy-20990101T000000Z-one': archive.COPIES[archive.FIRST],
+                      'deploy-20990102T000000Z-two': archive.COPIES[archive.SECOND]}
+            with patch.object(archive, 'COPIES', copies):
+                record.touch(mode=0o600)
+                record.write_text('STATUS=closed\nALERT_THRESHOLD=10\n')
+                archive.check_references(folder)
+                for value in [*copies, *(entry[0].name for entry in copies.values())]:
+                    record.write_text('REFERENCE=' + value)
+                    with self.subTest(value=value), self.assertRaises(RuntimeError):
+                        archive.check_references(folder)
+
+    def test_external_incident_env_requires_trusted_older_configuration(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            stage = folder/'incident-stage'
+            stage.mkdir(mode=0o700)
+            record = stage/'incident.env'
+            record.touch(mode=0o600)
+            future = {'deploy-20990101T000000Z-one': archive.COPIES[archive.FIRST],
+                      'deploy-20990102T000000Z-two': archive.COPIES[archive.SECOND]}
+            record.write_text('STATUS=closed')
+            mixed = dict(future)
+            mixed['deploy-20000101T000000Z-one'] = mixed.pop(next(iter(mixed)))
+            with patch.object(archive, 'COPIES', mixed), self.assertRaises(RuntimeError):
+                archive.check_references(folder)
+            with patch.object(archive, 'COPIES', future):
+                with patch.object(archive, 'STATE', folder), self.assertRaises(RuntimeError):
+                    archive.check_references(folder)
+                for mode in (0o640, 0o666):
+                    record.chmod(mode)
+                    with self.subTest(mode=mode), self.assertRaises(RuntimeError):
+                        archive.check_references(folder)
+                record.chmod(0o600)
+                alias = stage/'copy'
+                alias.hardlink_to(record)
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder)
+                alias.unlink()
+                for name in ('hold.env', 'incident-open.env', 'incident.env.bak', 'incident'):
+                    marker = stage/name
+                    record.rename(marker)
+                    with self.subTest(name=name), self.assertRaises(RuntimeError):
+                        archive.check_references(folder)
+                    marker.rename(record)
+                for contents in ('', 'pending', '# comment', 'INCIDENT_HOLD=true'):
+                    record.write_text(contents)
+                    with self.subTest(contents=contents), self.assertRaises(RuntimeError):
+                        archive.check_references(folder)
+
     def test_nested_evidence_and_unmarked_review_protect_both_operations(self):
         import tempfile
         from pathlib import Path

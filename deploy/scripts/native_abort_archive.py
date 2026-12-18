@@ -1,4 +1,5 @@
 """One-time lossless archival of two identified, stopped transfer copies."""
+import calendar
 import hashlib
 import json
 import os
@@ -264,7 +265,7 @@ def verify_binary(path, expected, size=None):
     require(metadata(path) == before)
 
 
-def scan_record(item, evidence, relative, scratch):
+def scan_record(item, evidence, relative, scratch, config=None):
     # Keep enough original bytes for any identifier split across two reads,
     # including JSON strings written entirely with six-byte Unicode escapes.
     identifiers = [*COPIES, *(c[0].name for c in COPIES.values()), 'incident', 'hold']
@@ -272,6 +273,19 @@ def scan_record(item, evidence, relative, scratch):
     operation = scratch or any(op in relative for op in COPIES)
     tail = b''
     with item.open('rb') as stream:
+        if config is not None:
+            current = os.fstat(stream.fileno())
+            require(os.path.samestat(current, config) and current.st_ctime_ns == config.st_ctime_ns)
+            assigned = False
+            for line in stream:
+                # THRESHOLD is a configuration term, not a hold indicator.
+                require(b'\0' not in line and not re.search(
+                    rb'(?<!thres)hold|incident[-_ ]?open', line, re.I))
+                if line.strip() and not line.lstrip().startswith(b'#'):
+                    require(re.match(rb'(?:export\s+)?[A-Za-z_][A-Za-z_0-9]*\s*=', line.lstrip()))
+                    assigned = True
+            require(assigned)
+            stream.seek(0)
         while chunk := stream.read(1024**2):
             # Identifiers and marker words are ASCII even in UTF-16/32 JSON.
             raw = tail + chunk.translate(None, b'\0')
@@ -285,6 +299,25 @@ def scan_record(item, evidence, relative, scratch):
                 lower = raw.lower()
                 evidence = b'incident' in lower or b'hold' in lower
             require(not (operation and evidence))
+        if config is not None:
+            require(os.fstat(stream.fileno()).st_ctime_ns == config.st_ctime_ns)
+
+
+def historical_config(directory, item, info):
+    if (item.name != 'incident.env' or item.parent == directory
+            or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+            or not info.st_size):
+        return False
+    for parent in item.parents:
+        owner = parent.lstat()
+        if not stat.S_ISDIR(owner.st_mode) or owner.st_uid or owner.st_mode & 0o022:
+            return False
+        if parent == directory:
+            break
+    # Deployment IDs record UTC start times. File mtime can be backdated.
+    return all(info.st_ctime_ns < calendar.timegm(time.strptime(
+        op.split('-')[1], '%Y%m%dT%H%M%SZ')) * 10**9 for op in COPIES)
 
 
 def check_references(directory, generated=None):
@@ -310,13 +343,16 @@ def check_references(directory, generated=None):
         relative = item.relative_to(directory).as_posix()
         if not (records or evidence or structured or any(op in relative for op in COPIES)):
             return
-        mode = item.lstat().st_mode
+        info = item.lstat()
+        mode = info.st_mode
         require(stat.S_ISDIR(mode) or stat.S_ISREG(mode))
         if evidence:
             require(not any(op in relative or root.name in relative
                             for op, (root, *_) in COPIES.items()))
-            require(item.name.lower().strip('.').split('.')[0] not in
-                    ('hold', 'holds', 'incident', 'incident-hold', 'incident-open'))
+            if item.name.lower().strip('.').split('.')[0] in (
+                    'hold', 'holds', 'incident', 'incident-hold', 'incident-open'):
+                require(not records and historical_config(directory, item, info))
+                return scan_record(item, evidence, relative, scratch, config=info)
         if scratch and relative == 'config/runtime.raw':
             verify_binary(item, RUNTIME_PIN[1], RUNTIME_PIN[0])
             return

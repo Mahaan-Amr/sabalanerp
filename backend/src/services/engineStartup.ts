@@ -23,12 +23,14 @@ const forward = [
   'independent-full-readback-manifest-archive-sidecars', 'mask-units-and-package-hooks',
   'stop-engine-and-socket', 'cold-state-independent-recovery', 'both-storage-hosts',
   'reverify-six-and-roundtrip', 'FORWARD_INTENT',
+  'PACKAGE_STARTED', 'PACKAGE_PID', 'PACKAGE_EXIT', 'PACKAGES_FORWARD_VERIFIED',
 ];
 const reverse = [
   ...forward, 'TARGET_FAILED', 'drain-writers', 'assert-native-closed', 'mask-units-and-package-hooks',
   'stop-engine-and-socket', 'checkpoint-still-valid-and-no-later-writes',
   'verify-cold-state-and-original-release', 'both-storage-hosts',
   'reverify-six-and-installed-target-reverse', 'REVERSE_INTENT',
+  'PACKAGE_STARTED', 'PACKAGE_PID', 'PACKAGE_EXIT', 'PACKAGES_REVERSE_VERIFIED',
   'restore-compatible-cold-state-and-configuration',
 ];
 
@@ -36,10 +38,27 @@ function atProbeBoundary(bytes: Buffer, pin: EnginePin) {
   const lines = bytes.toString('latin1').split('\n');
   const phases = pin.engine === '29.10.2' ? forward : reverse;
   if (lines.pop() !== '' || lines.length !== phases.length) return false;
+  // Match Journal.record's ordered fields without rounding nanoseconds or
+  // accepting duplicate keys. Bind each installation to its own plan receipt.
+  const receipts = new Map<number, string>();
   return lines.every((line, index) => {
-    const record = /^\{"operation": ?"([A-Za-z0-9_-]+)", ?"phase": ?"([A-Za-z0-9_.-]+)", ?"ns": ?[1-9][0-9]{0,19}(?:, ?"sha256": ?"([a-f0-9]{64})")?\}$/.exec(line);
-    return record && record[1] === pin.operation && record[2] === phases[index]
-      && Boolean(record[3]) === /^[a-z0-9]/.test(record[2]);
+    const phase = phases[index];
+    const prefix = `{"operation": "${pin.operation}", "phase": "${phase}", "ns": `;
+    if (!line.startsWith(prefix)) return false;
+    const fields = /^[1-9][0-9]{0,19}(.*)\}$/.exec(line.slice(prefix.length))?.[1];
+    if (fields === undefined) return false;
+    if (phase === 'PACKAGE_STARTED') {
+      const version = index < forward.length ? '29.10.2' : '29.2.1';
+      const plan = receipts.get(index - 2);
+      return !!plan && fields === `, "version": "${version}", "sha256": "${plan}"`;
+    }
+    if (phase === 'PACKAGE_PID') return /^, "pid": [1-9][0-9]{0,9}$/.test(fields);
+    if (phase === 'PACKAGE_EXIT') return fields === ', "status": 0';
+    if (/^[A-Z]/.test(phase)) return fields === '';
+    const receipt = /^, "sha256": "([a-f0-9]{64})"$/.exec(fields);
+    if (!receipt) return false;
+    receipts.set(index, receipt[1]);
+    return true;
   });
 }
 

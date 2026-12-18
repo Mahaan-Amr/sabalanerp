@@ -23,13 +23,22 @@ pg-and-control-plane-independent reverse-compatibility observer-readiness NATIVE
 independent-fence inhibit-workers-and-auto-restarts drain-writers assert-native-closed
 fresh-encrypted-checkpoint local-decrypt-and-readiness independent-full-readback-manifest-archive-sidecars
 mask-units-and-package-hooks stop-engine-and-socket cold-state-independent-recovery both-storage-hosts
-reverify-six-and-roundtrip FORWARD_INTENT`.split(/\s+/);
+reverify-six-and-roundtrip FORWARD_INTENT PACKAGE_STARTED PACKAGE_PID PACKAGE_EXIT
+PACKAGES_FORWARD_VERIFIED`.split(/\s+/);
 
-function fixture(phases = forward) {
+function fixture(phases = forward, change: (line: string) => string = line => line) {
   const root = mkdtempSync(join(tmpdir(), 'engine-startup-'));
   const file = join(root, 'engine.active');
-  const bytes = phases.map(phase => JSON.stringify({ operation: 'op1', phase, ns: 123,
-    sha256: /^[a-z0-9]/.test(phase) ? 'd'.repeat(64) : undefined })).join('\n') + '\n';
+  const bytes = phases.map((phase, index) => {
+    const reverse = index >= forward.length;
+    const digest = (reverse ? 'e' : 'd').repeat(64);
+    const details = phase === 'PACKAGE_STARTED' ? { version: reverse ? '29.2.1' : '29.10.2', sha256: digest }
+      : phase === 'PACKAGE_PID' ? { pid: 1234 }
+      : phase === 'PACKAGE_EXIT' ? { status: 0 }
+      : /^[a-z0-9]/.test(phase) ? { sha256: digest } : {};
+    return change(JSON.stringify({ operation: 'op1', phase, ns: 123, ...details })
+      .replace(/:/g, ': ').replace(/,/g, ', ').replace('"ns": 123', '"ns": 1780000000000000001'));
+  }).join('\n') + '\n';
   writeFileSync(file, bytes, { mode: 0o600 });
   const fd = openSync(file, 'r');
   const pin = {
@@ -76,17 +85,31 @@ test('only the current operation and its exact forward or restored reverse bound
     'mask-units-and-package-hooks', 'stop-engine-and-socket', 'checkpoint-still-valid-and-no-later-writes',
     'verify-cold-state-and-original-release', 'both-storage-hosts',
     'reverify-six-and-installed-target-reverse', 'REVERSE_INTENT',
+    'PACKAGE_STARTED', 'PACKAGE_PID', 'PACKAGE_EXIT', 'PACKAGES_REVERSE_VERIFIED',
     'restore-compatible-cold-state-and-configuration'];
   const { pin, fd, close, file } = fixture(reverse);
   t.after(close);
   const old = { ...pin, engine: '29.2.1' as const };
   assert.equal(probeEngineStartup(old, fd, () => old).ready, false);
+  for (const change of [
+    (line: string) => line.replace('"version": "29.10.2"', '"version": "29.2.1"'),
+    (line: string) => line.replace('"version": "29.2.1"', '"version": "29.10.2"'),
+    (line: string) => line.includes('PACKAGE_STARTED') ? line.replace('e'.repeat(64), 'd'.repeat(64)) : line,
+    (line: string) => line.replace('"pid": 1234', '"pid": 0'),
+    (line: string) => line.replace('"status": 0', '"status": 1'),
+  ]) {
+    const invalid = fixture(reverse, change);
+    t.after(invalid.close);
+    const expected = { ...old, journal: invalid.pin.journal };
+    assert.throws(() => probeEngineStartup(expected, invalid.fd, () => expected), blocked);
+  }
   assert.throws(() => probeEngineStartup(pin, fd, () => pin), blocked);
   const wrong = { ...old, operation: 'other' };
   assert.throws(() => probeEngineStartup(wrong, fd, () => wrong), blocked);
   writeFileSync(file, 'changed');
   assert.throws(() => probeEngineStartup(old, fd, () => old), blocked);
   for (const phases of [['FORWARD_INTENT'], ['BEGIN'], ['BEGIN', 'FORWARD_INTENT'],
+    forward.slice(0, -4), forward.slice(0, -1), [...reverse.slice(0, -5), reverse[reverse.length - 1]],
     [...reverse, 'CONTROLLED_RECOVERY'], forward.filter(phase => phase !== 'assert-native-closed'),
     ['BEGIN', 'REOPEN_INTENT', 'FORWARD_INTENT'], reverse.slice(0, -1)]) {
     const marker = fixture(phases);

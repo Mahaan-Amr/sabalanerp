@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 import independent_drill_restore as drill
+import independent_drill_retire as retire
 
 
 class Restore(unittest.TestCase):
@@ -43,7 +44,7 @@ class Restore(unittest.TestCase):
             "".join("PERSONNEL_PERFORMANCE_" + prefix + "ENCRYPTION_KEY_" + suffix + "=private\n"
                     for prefix in ("", "EXPORT_") for suffix in ("ID", "BASE64")))
         for key, value in dict(KEY=root/"key", KEY_PIN=hashlib.sha256(b"test").hexdigest(),
-                               ENV=root/"env", MEMINFO=root/"meminfo", STORE=root/"store", UID=0).items():
+                               PRIVATE=root, ENV=root/"env", MEMINFO=root/"meminfo", STORE=root/"store", UID=0).items():
             stack.enter_context(patch.object(drill, key, value))
         self.archive = root/"store"/"r"/"deploy-r.sabrec"
         self.archive.parent.mkdir(parents=True)
@@ -63,8 +64,9 @@ class Restore(unittest.TestCase):
         stack.enter_context(patch.object(drill, "private_file", side_effect=lambda p,m: p.stat().st_size))
         stack.enter_context(patch.object(drill, "observe_host", return_value={"machineUuidSha256":"a"*64,"kernelBootIdSha256":"b"*64}))
         def prepare(*args):
-            for file in ("owner.password","marker","role-target.json"):
+            for file in ("owner.password", "marker"):
                 (self.scratch/file).write_bytes(b"d"*64)
+            (self.scratch/"role-target.json").write_bytes(getattr(self, "seal", b"d"*64))
             return self.scratch/"role-target.json"
         self.args[1].write_bytes(b"{}")
         stack.enter_context(patch.object(drill, "seed", side_effect=prepare))
@@ -114,6 +116,126 @@ class Restore(unittest.TestCase):
         self.original = json.dumps(self.meta).encode()
         self.side.write_bytes(self.original)
 
+    def record(self, mode):
+        record = dict(format="sabalan-independent-checkpoint-drill/v1", releaseId="r", size=7,
+                      sourceMachineUuidSha256="c"*64, sourceKernelBootIdSha256="d"*64,
+                      startedAt="2026-01-02T00:00:00.000Z", completedAt="2026-01-02T00:00:01.000Z",
+                      durationMs=1000, packageType="COMPLETE", promoted=True,
+                      compatibility=dict(compatible=True, reasons=[]),
+                      promotedFiles=dict(files=2, bytes=123), initialPromotedFiles=dict(files=2, bytes=123),
+                      verifiedErasureReplay=dict(operations=0, erasedArtifacts=0),
+                      liveFileReferences=dict(checkedColumns=1, readyPerformanceExports=0, dispatchArtifacts=0),
+                      applicationPayloads=dict(vaultKeyId="private", exportKeyId="private", payloads=0),
+                      businessData=dict(tables=1, records="2", sha256="f"*64),
+                      stagedPostgresRestore=True, verifiedFiles=True, verifiedApplicationPayloads=True,
+                      verifiedBusinessData=True, status="HEALTHY", phase="COMPLETE", operationId="drill-deploy-r-1767312000000",
+                      checkpointId="deploy-r", checksum=self.meta["checksum"], stagedSqliteIntegrity=True,
+                      verifiedDatabaseRoles=dict(snapshotSha256="a"*64, owner="owner",
+                          targetSealSha256=hashlib.sha256(b"d"*64).hexdigest()),
+                      verifiedProtectedCatalog={"sourceComponentSha256":"a"*64},
+                      verifiedRetiredInquiry=dict(archiveSha256=hashlib.sha256(b"retired").hexdigest(),
+                                                  plaintextSqliteSha256="a"*64),
+                      recoveryMachineUuidSha256="a"*64, recoveryKernelBootIdSha256="b"*64)
+        if mode == "erp-only":
+            record.pop("stagedSqliteIntegrity")
+            record["retiredInquiryExcluded"] = True
+        return record
+
+    def historical(self):
+        self.fixture()
+        self.retirement("deploy-retirement")
+        self.meta["independentRestoreVerified"] = False
+        self.original = json.dumps(self.meta).encode()
+        self.side.write_bytes(self.original)
+        self.process()
+        self.publish(mode="erp-only")
+        self.newer = []
+        for i in (1, 2):
+            release = "new" + str(i)
+            checkpoint = "deploy-" + release
+            data = release.encode()
+            digest = drill.sha(data)
+            archive = drill.STORE/release/(checkpoint+".sabrec")
+            archive.parent.mkdir()
+            archive.write_bytes(data)
+            record = dict(self.record("erp-only"), checkpointId=checkpoint, releaseId=release,
+                          operationId=f"drill-{checkpoint}-1767312000000", size=len(data), checksum=digest)
+            meta = dict(self.meta, id=checkpoint, deploymentId=checkpoint, releaseId=release,
+                        createdAt=f"2026-01-01T0{i}:00:00.000Z", checksum=digest, size=len(data),
+                        remotePath=f"{drill.REMOTE}/{release}/{archive.name}",
+                        independentRestoreVerified=True, lastDrill=record)
+            side = archive.with_suffix(".sabrec.json")
+            side.write_bytes(json.dumps(meta).encode())
+            self.newer.append(side)
+        self.pins = ("deploy-r", self.meta["checksum"], drill.sha(self.original))
+
+    def test_historical(self):
+        self.historical()
+        with self.assertRaises(ValueError):
+            drill.run(*self.args)
+        before = [p.read_bytes() for p in self.newer]
+        result = drill.run(*self.args, historical=self.pins)
+        self.assertRegex(result["historicalCatalogSha256"], "^[a-f0-9]{64}$")
+        self.assertEqual([p.read_bytes() for p in self.newer], before)
+        self.assertTrue(result["ok"])
+
+    def test_historical_rejects_conflicts_before_worker(self):
+        self.historical()
+        other = self.newer[0]
+        saved = other.read_bytes()
+        meta = json.loads(saved)
+        for changes in (dict(incidentHold="open"), dict(active=True), dict(incidentOpen=True),
+                        dict(lastDrill=dict(status="RUNNING")), dict(independentRestoreVerified=False),
+                        dict(lastDrill=dict(meta["lastDrill"], verifiedBusinessData=False)),
+                        dict(createdAt=self.meta["createdAt"]), dict(manifest=dict(meta["manifest"], formatVersion=1))):
+            with self.subTest(fields=changes.keys()), self.assertRaises((ValueError, KeyError)):
+                other.write_bytes(json.dumps(dict(meta, **changes)).encode())
+                drill.run(*self.args, historical=self.pins)
+        other.write_bytes(saved)
+        for i in range(3):
+            with self.subTest(pin=i), self.assertRaises(ValueError):
+                pins = list(self.pins)
+                pins[i] = "0"*64
+                drill.run(*self.args, historical=tuple(pins))
+        audit = drill.STORE/"retention-audit.jsonl"
+        audit.write_text(json.dumps(dict(event="RETENTION_INTENT", id=self.meta["id"], checksum=self.meta["checksum"])))
+        with self.assertRaises(ValueError):
+            drill.run(*self.args, historical=self.pins)
+        self.launch.assert_not_called()
+
+    def test_historical_rejects_catalog_change_during_worker(self):
+        self.historical()
+        publish = self.launch.return_value.communicate.side_effect
+
+        def changed(*args, **kwargs):
+            publish(*args, **kwargs)
+            self.newer[1].with_suffix("").write_bytes(b"evil")
+
+        self.launch.return_value.communicate.side_effect = changed
+        with self.assertRaises(ValueError):
+            drill.run(*self.args, historical=self.pins)
+
+    def test_retirement_rechecks_historical_catalog(self):
+        self.historical()
+        source = self.meta["sourceDatabase"]
+        source.update(oid="88", systemIdentifier="777")
+        self.original = json.dumps(self.meta).encode()
+        self.side.write_bytes(self.original)
+        host = drill.observe_host()
+        target = dict(systemIdentifier="1234", name="sabalan_drill", oid="999", owner="owner")
+        seal = json.dumps(dict(format="sabalan-independent-role-drill-target/v1",
+            targetDatabase=target, recoveryHost=host, checkpointId="deploy-r", sourceDatabase=source,
+            ciphertextSha256=self.meta["checksum"], ciphertextSize=7, snapshotSha256="a"*64)).encode()
+        self.seal = seal
+        result = drill.run(*self.args, historical=("deploy-r", self.meta["checksum"], drill.sha(self.original)))
+        data = json.dumps(result).encode()
+        (self.work.parent/"result").write_bytes(data)
+        args = (self.work.parent, self.scratch, drill.sha(data), host)
+        self.assertTrue(retire.evidence(*args)["ok"])
+        self.newer[0].write_bytes(self.newer[0].read_bytes()+b" ")
+        with self.assertRaises(ValueError):
+            retire.evidence(*args)
+
     def publish(self, report=True, mode="legacy-inquiry", restored=None):
         def restore(input, timeout):
             request = json.loads(input)
@@ -122,28 +244,9 @@ class Restore(unittest.TestCase):
             self.assertNotIn("discard", str(request))
             self.assertIn("host=/mnt", request["DATABASE_URL"])
             self.assertEqual(request["PRODUCTION_DATABASE_URL"], "postgres://identity")
-            record = dict(format="sabalan-independent-checkpoint-drill/v1", releaseId="r", size=7,
-                          sourceMachineUuidSha256="c"*64, sourceKernelBootIdSha256="d"*64,
-                          startedAt="2026-01-02T00:00:00.000Z", completedAt="2026-01-02T00:00:01.000Z",
-                          durationMs=1000, packageType="COMPLETE", promoted=True,
-                          compatibility=dict(compatible=True, reasons=[]),
-                          promotedFiles=dict(files=2, bytes=123), initialPromotedFiles=dict(files=2, bytes=123),
-                          verifiedErasureReplay=dict(operations=0, erasedArtifacts=0),
-                          liveFileReferences=dict(checkedColumns=1, readyPerformanceExports=0, dispatchArtifacts=0),
-                          applicationPayloads=dict(vaultKeyId="private", exportKeyId="private", payloads=0),
-                          businessData=dict(tables=1, records="2", sha256="f"*64),
-                          stagedPostgresRestore=True, verifiedFiles=True, verifiedApplicationPayloads=True,
-                          verifiedBusinessData=True, status="HEALTHY", phase="COMPLETE", operationId="drill-deploy-r-1767312000000",
-                          checkpointId="deploy-r", checksum=self.meta["checksum"], stagedSqliteIntegrity=True,
-                          verifiedDatabaseRoles=dict(snapshotSha256="a"*64, owner="owner",
-                              targetSealSha256=hashlib.sha256(b"d"*64).hexdigest()),
-                          verifiedProtectedCatalog={"sourceComponentSha256":"a"*64},
-                          verifiedRetiredInquiry=dict(archiveSha256=hashlib.sha256(b"retired").hexdigest(),
-                                                      plaintextSqliteSha256="a"*64),
-                          recoveryMachineUuidSha256="a"*64, recoveryKernelBootIdSha256="b"*64)
+            record = self.record(mode)
+            record["verifiedDatabaseRoles"]["targetSealSha256"] = drill.sha((self.scratch/"role-target.json").read_bytes())
             if mode == "erp-only":
-                record.pop("stagedSqliteIntegrity")
-                record["retiredInquiryExcluded"] = True
                 (self.work/"coordination"/"inquiry-retirement.json").write_bytes(restored or self.extra_side.read_bytes())
             if report:
                 (self.work/"reports"/"drill-deploy-r-1767312000000.json").write_bytes(

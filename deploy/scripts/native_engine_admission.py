@@ -190,12 +190,20 @@ def _vendor():
     old = _daemon(OLD)
     require(old == _read(Path('/usr/bin/dockerd'), 256*1024*1024, False))
     new = _daemon(NEW)
-    for binary, expected, affected in ((old, b'v0.27.1', True), (new, b'v0.35.2', False)):
+    source_hash, target_hash = _digest(old), _digest(new)
+    require(source_hash == '659c85d251c0780e79daf2e77ec1a702d160b479243afa177ec6dad22cab911f'
+            and target_hash == 'd96378a79a07464dd168b54ab15a97285e32e5f93ad13bee58d568508bae3395')
+    original = b'\0github.com/moby/buildkit/solver/llbsolver.filterHistoryEvents\0'
+    target = b'\0github.com/moby/buildkit/solver/llbsolver/history.filterHistoryEvents\0'
+    for binary, expected, present, absent in ((old, b'v0.27.1', original, target),
+                                              (new, b'v0.35.2', target, original)):
         prefix = b'\ndep\tgithub.com/moby/buildkit\t'
-        require(binary.startswith(b'\x7fELF') and binary.count(prefix) == 1
-                and prefix + expected + b'\t' in binary
-                and (b'filterHistoryEvents' in binary) == affected)
-    return dict(chain=chain, original=_digest(old), target=_digest(new), issue=52257, fix=52230)
+        require(binary.startswith(b'\x7fELF') and binary.count(prefix) == 2)
+        entries = re.findall(re.escape(prefix) + rb'([^\n]*)(?=\n)', binary)
+        require(len(entries) == 2 and entries[0] == entries[1]
+                and entries[0].startswith(expected + b'\t')
+                and binary.count(present) == 2 and absent not in binary)
+    return dict(chain=chain, original=source_hash, target=target_hash, issue=52257, fix=52230)
 
 
 def _observer(public, observer):

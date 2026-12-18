@@ -1,0 +1,155 @@
+"""Synthetic custody and loopback SSH. No service access."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from docker_engine_controller import Blocked
+import native_checkpoint as archive
+from native_engine_cold import VOLUMES, _render
+from native_engine_checkpoint import NativeEngineCheckpoint
+from native_engine_coverage import NativeEngineCoverage
+from native_engine_custody import NativeEngineCustody
+from native_engine_producer import NativeEngineProducer
+from native_engine_recovery import NativeEngineRecovery
+import test_native_checkpoint as packages
+import test_native_engine_bulk_transport as transport
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+class CoverageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        transport.TransportTest.setUpClass()
+
+    def setUp(self):
+        t = self.t = transport.TransportTest()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        (t.local / 'bulk.enc').unlink()
+        t.catalog = {}
+        f = t.fixture.f
+        root = f.f.root
+        vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch('native_engine_coverage.ROOT', root))
+        self.enterContext(patch('native_engine_coverage.REPORTS', t.local))
+        self.enterContext(patch.object(archive, '_REMOTE', vault))
+        self.mount = self.enterContext(patch.object(archive, '_mount', return_value='42'))
+        points = []
+        for name in ['previous', 'earlier']:
+            p = packages.ReadbackTest()
+            self.addCleanup(p.doCleanups)
+            p.setUp()
+            data = p.local.read_bytes() + name.encode()
+            p.local = root / VOLUMES / 'sabalanerp_backend_recovery/_data/packages' / (name+'.sabrec')
+            p.remote = vault / 'candidate' / p.local.name
+            for path in (p.local, p.remote):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            for key in ('localPath', 'archivePath', 'remotePath'):
+                p.metadata[key] = p.metadata[key].replace('deploy-test', name)
+            p.metadata.update(id=name, deploymentId=name, checksum=sha(data), size=len(data),
+                              remoteFingerprint=dict(size=len(data), mtimeMs=p.remote.stat().st_mtime_ns//1000000))
+            p.seal(drilled=True)
+            side = Path(str(p.remote)+'.json')
+            points.append(dict(id=name, checksum=sha(data), size=len(data), metadataSha256=sha(side.read_bytes())))
+            t.catalog[p.local.relative_to(root).as_posix()] = (sha(data), len(data), p.remote)
+        operation = 'engine-1'
+        response = archive._canonical(dict(deploymentId=operation, retainedPoints=points,
+            plan=dict(keepIds=['previous', 'earlier'], deleteIds=[]))) + b'\n'
+        raw = archive._canonical(dict(deploymentId=operation, stage='AFTER_CHECKPOINT',
+            format='sabalan-original-host-backup-retention/v1', responseSha256=sha(response),
+            responseRawBase64=base64.b64encode(response).decode()))
+        self.report = t.local / 'remote-retention-engine-1-AFTER_CHECKPOINT.json'
+        self.report.write_bytes(raw)
+        self.report.chmod(0o400)
+        custody = object.__new__(NativeEngineCustody)
+        vars(custody).update(operation=operation, directory=t.local, public_pem=t.fixture.public,
+                             pin=t.fixture.pin, deadline=float('inf'), verifier=t.endpoint, transfer=t.upload, check=lambda: None)
+        gate = self.gate = object.__new__(NativeEngineCheckpoint)
+        gate.capture = object.__new__(NativeEngineProducer)
+        gate.capture.retention = sha(raw)
+        gate.fleet = unittest.mock.Mock(operation=operation)
+        gate.step, gate.backup, gate.mount = 3, 'backup', '42'
+        r = self.recovery = object.__new__(NativeEngineRecovery)
+        r.operation, r.directory, r.pin = operation, t.local, custody.pin
+        r.inventory = f.options['inventory']
+        records = {}
+        _render(root, r.inventory['ids'], lambda: None, inventory=records)
+        r.bulk = f.options['bulk'] = {k:v for k,v in records.items() if v[0] != 'metadata'}
+        r.local_bulk = f.digest()
+        r.coverage = NativeEngineCoverage(custody, gate)
+        r.digest = None
+        self.enterContext(patch.object(NativeEngineRecovery, '_guard', lambda self: None))
+
+    def test_reverse_challenges_exact_retained_pair_and_every_other_byte(self):
+        r = self.recovery
+        pin = r._coverage()
+        receipt = json.loads((self.t.local / 'bulk-receipt.json').read_bytes())
+        self.assertEqual(set(receipt['receipt']['bulk']['references']), set(self.t.catalog))
+        self.assertEqual(receipt['receipt']['bulk']['bulk_digest'], r.local_bulk)
+        self.assertIs(receipt['complete_recovery'], False)
+        r.digest, self.gate.step = 'a'*64, 4
+        self.assertEqual(r._coverage(), pin)
+        self.assertEqual(self.t.process.call_count, 3)
+
+    def reverse(self):
+        r = self.recovery
+        r._coverage()
+        r.digest, self.gate.step = 'a'*64, 4
+        return r._coverage
+
+    def test_reverse_rejects_mount_loss_during_challenge(self):
+        verify = self.reverse()
+        exchange = self.t.exchange
+        def changed(*args, **kwargs):
+            exchange(*args, **kwargs)
+            self.mount.return_value = 'new'
+        self.t.process.return_value.communicate.side_effect = changed
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_wrong_checkpoint_owner_cannot_supply_retention(self):
+        self.gate.fleet.operation = 'other'
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+
+    def test_wrong_local_digest_blocks_upload(self):
+        self.recovery.local_bulk = '0'*64
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+
+    def test_changed_retention_report_blocks_reverse(self):
+        verify = self.reverse()
+        self.report.write_bytes(self.report.read_bytes()+b' ')
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_missing_independent_archive_blocks_reverse(self):
+        verify = self.reverse()
+        self.t.catalog.clear()
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_damaged_receipt_blocks_reverse(self):
+        verify = self.reverse()
+        (self.t.local / 'bulk-receipt.json').write_bytes(b'{}')
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_remote_archive_corruption_prevents_upload(self):
+        _, _, path = next(iter(self.t.catalog.values()))
+        path.write_bytes(path.read_bytes()[:-1]+b'!')
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()

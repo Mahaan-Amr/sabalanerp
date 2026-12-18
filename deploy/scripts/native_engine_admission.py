@@ -120,8 +120,22 @@ def _chain():
     require(len(signatures) == 1 and len(signatures[0]) == 12
             and signatures[0][-1] == DOCKER_PRIMARY and signatures[0][-3] in (b'8', b'9', b'10'))
     lines = result.stdout.decode().splitlines()
-    for field in ('Suite', 'Codename'):
-        require([line for line in lines if line.startswith(field + ':')] == [field + ': noble'])
+    headers = {}
+    field = None
+    for line in lines:
+        if line.startswith((' ', '\t')):
+            require(field in ('MD5Sum', 'SHA1', 'SHA256', 'SHA512'))
+            continue
+        field, separator, value = line.partition(':')
+        require(separator and re.fullmatch(r'[A-Za-z0-9-]+', field) and field.lower() not in headers)
+        headers[field.lower()] = line
+    # Docker identifies Noble by Suite alone. A supplied Codename must agree.
+    for field, value in (('Origin', 'Docker'), ('Label', 'Docker CE'), ('Suite', 'noble')):
+        require(headers.get(field.lower()) == f'{field}: {value}')
+    require(headers.get('codename', 'Codename: noble') == 'Codename: noble')
+    for field, token in (('Components', 'stable'), ('Architectures', 'amd64')):
+        header = headers.get(field.lower(), '')
+        require(header.startswith(field + ': ') and header.split()[1:].count(token) == 1)
     index = _read(ROOT / 'Packages', 32*1024*1024)
     require(lines.count('SHA256:') == 1)
     target = 'stable/binary-amd64/Packages'

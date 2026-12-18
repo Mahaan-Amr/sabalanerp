@@ -221,7 +221,9 @@ def verify_original_roles(identity, graph, operation, *, running=None):
     original = dict(runtime=urls[0], control=urls[1],
                     bootstrap=[identity['operator'], unquote(uri.password), identity['database']])
     raw = json.dumps(original, ensure_ascii=False, separators=(',', ':')).encode()
-    require(pin.read_bytes() == hashlib.sha256(raw).hexdigest().encode() + b'\n')
+    digest = hashlib.sha256(raw).hexdigest().encode() + b'\n'
+    require(pin.read_bytes() == digest)
+    return digest
 
 
 def verify_runtime_login(identity, graph):
@@ -271,7 +273,7 @@ def verify_control_graph(operation, graph, backend=None):
     identity = pg.verify()
     root = Path('/opt/sabalanerp')
     expected = render_graph(root / 'deploy/.env.prod', identity, root)
-    verify_original_roles(identity, expected, operation)
+    expected_pin = verify_original_roles(identity, expected, operation)
     verify_fleet_graph(graph['services'])
     running = None
     if backend:
@@ -283,8 +285,9 @@ def verify_control_graph(operation, graph, backend=None):
                 and labels['com.docker.compose.project'] == 'sabalanerp'
                 and labels['com.docker.compose.service'] == 'backend'
                 and running['HostConfig']['GroupAdd'] == [str(identity['socketGid'])])
-    verify_original_roles(identity, graph, operation, running=running)
+    require(verify_original_roles(identity, graph, operation, running=running) == expected_pin)
     require(not graph['services']['nginx'].get('ports') and identity == pg.verify())
+    return expected_pin
 
 
 def verify_render(env_file):

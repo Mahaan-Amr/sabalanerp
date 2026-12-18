@@ -420,6 +420,28 @@ def _inputs(receipt, sha, packages, indexes, image, limit):
                 image=image, backup_host=host, maximum_bytes=int(limit))
 
 
+def _pin_backup_roles(operation, backend):
+    """Carry the serving role identity into a new backup under the deployment lock."""
+    import native_postgres_transport as transport
+    from native_provision import _write
+    from native_source_fence import recovery, owner
+
+    require(re.fullmatch(r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-backup', operation))
+    host = native_advisory.InheritedHost()
+    state = host.path.parent
+    recovery.require_host_idle(os.listdir(state), os.listdir(state.parent / 'reports/deploy'))
+    pin, directory, pid = recovery.observe(False)
+    release = pin['release']
+    require('native' in release and pin['fleet']['backend']['container'] == backend)
+    armed = state / ('runtime-' + pin['activeSha256'] + '.json')
+    require(recovery.readiness(pin, owner.read_state(armed)[0], os.listdir(directory)) == 'ARMED')
+    digest = transport.verify_control_graph(release['operation'], json.load(sys.stdin), backend)
+    require(re.fullmatch(rb'[a-f0-9]{64}\n', digest))
+    require(recovery.observe(False) == (pin, directory, pid))
+    host.check()
+    _write(state / ('database-roles-' + operation + '.sha256'), digest, 0o400)
+
+
 def _cheque(args):
     import subprocess
     import native_postgres as pg
@@ -444,6 +466,12 @@ def _cheque(args):
 if __name__ == '__main__':
     if sys.argv[1] == 'launch':
         _launch(sys.argv[2:])
+    if sys.argv[1] == 'pin-backup-roles':
+        try:
+            _pin_backup_roles(*sys.argv[2:])
+        except Exception:
+            sys.exit('NATIVE_BACKUP_ROLE_IDENTITY_UNPROVEN')
+        sys.exit(0)
     if sys.argv[1] == 'cheque':
         _cheque(sys.argv[2:])
         sys.exit(0)

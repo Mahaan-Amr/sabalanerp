@@ -65,8 +65,12 @@ run_system_recovery_postowner() {
 }
 
 verify_system_recovery_reopened_configuration() {
-  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" verify "${backup_snapshot}" "${ENV_FILE}"
-  verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)"
+  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" "${backup_capture_mode}verify" "${backup_snapshot}" "${ENV_FILE}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    verify_database_role_pin "$(compose ps -q backend)"
+  else
+    verify_database_role_pin "$(compose ps -q backend)" "$(compose ps -q postgres)"
+  fi
 }
 
 capture_system_recovery_runtime_after() {
@@ -124,7 +128,7 @@ system_recovery_checkpoint_rollback() {
   run_original_owned_with_heartbeat run_backend sh scripts/with-backend-control-ownership.sh \
     node dist/scripts/system-recovery-rollback-receipt.js "${SYSTEM_RECOVERY_OPERATION_ID}" || return 1
   assert_native_runtime_closed && assert_system_recovery_advisory && control heartbeat || return 1
-  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" verify "${backup_snapshot}" "${ENV_FILE}" || return 1
+  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" "${backup_capture_mode}verify" "${backup_snapshot}" "${ENV_FILE}" || return 1
   rollback_snapshot="${backup_snapshot}.rollback.json"
   node -e 'const fs=require("node:fs"),s=process.argv[1],d=process.argv[2];const f=fs.openSync(d,"wx",0o400);try{fs.writeFileSync(f,fs.readFileSync(s));fs.fsyncSync(f)}finally{fs.closeSync(f)}' "${backup_snapshot}" "${rollback_snapshot}" || return 1
   rollback_restart_started="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
@@ -179,14 +183,24 @@ run_system_recovery_backup() {
     ''|'<no value>') LEGACY_RELEASE_GRAPH=1 ;;
     *) return 1 ;;
   esac
-  existing_exports="$(capture_only_services | node "${OPERATIONS_ROOT}/scripts/deployment-existing-release.mjs")"
+  set --
+  backup_capture_mode=""
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    set -- --native-backup
+    backup_capture_mode=native-
+  fi
+  existing_exports="$(capture_only_services | node "${OPERATIONS_ROOT}/scripts/deployment-existing-release.mjs" "$@")"
   eval "${existing_exports}"
   DEPLOYMENT_TARGET_BACKEND_IMAGE="${DEPLOYMENT_BACKEND_IMAGE}"
   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="${DEPLOYMENT_BACKEND_IMAGE}"
   DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="${DEPLOYMENT_FRONTEND_IMAGE}"
   DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="${DEPLOYMENT_INQUIRY_IMAGE:-}"
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="${DEPLOYMENT_NGINX_IMAGE}"
-  DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="${DEPLOYMENT_POSTGRES_IMAGE}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE=""
+  else
+    DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="${DEPLOYMENT_POSTGRES_IMAGE}"
+  fi
   DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE="${DEPLOYMENT_CLAMAV_IMAGE:-}"
   DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT="$(docker inspect "${previous_backend_id}" | node scripts/performance-deployment-environment.mjs capture)"
   # PostgreSQL limits application_name to 63 bytes, including the advisory-lock prefix.
@@ -198,10 +212,16 @@ run_system_recovery_backup() {
   export DEPLOYMENT_PREVIOUS_NGINX_IMAGE DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT
 
   database_role_pin="$(database_role_pin_path)"
-  protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
-    "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] && [ "$LEGACY_RELEASE_GRAPH" -eq 0 ] || return 1
+    protected_compose_config | python3 -EsB "$SCRIPT_DIR/native_private_session.py" pin-backup-roles \
+      "$DEPLOYMENT_ID" "$previous_backend_id" || return 1
+  else
+    protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
+      "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)"
+  fi
   backup_snapshot="${REPO_ROOT}/.deploy-state/system-recovery-backup-${DEPLOYMENT_ID}.json"
-  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" snapshot "${backup_snapshot}" "${ENV_FILE}"
+  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" "${backup_capture_mode}snapshot" "${backup_snapshot}" "${ENV_FILE}"
   run_backend test -f dist/scripts/system-recovery-owner.js
   if [ "${SYSTEM_RECOVERY_OWNER_HANDOFF:-0}" -eq 1 ]; then
     preflight_status=0
@@ -248,7 +268,7 @@ run_system_recovery_backup() {
   verify_public_maintenance
   assert_original_legacy_still_stopped
   assert_system_recovery_advisory
-  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" verify "${backup_snapshot}" "${ENV_FILE}"
+  capture_only_services | node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" "${backup_capture_mode}verify" "${backup_snapshot}" "${ENV_FILE}"
 
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
     # Application recovery uses the same independently read-back safety point

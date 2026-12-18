@@ -5,18 +5,30 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {releaseServices} from '../../scripts/deployment-existing-release.mjs';
+import {releaseServices,nativeBackupServices} from '../../scripts/deployment-existing-release.mjs';
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const bytes=v=>Buffer.from(JSON.stringify(canonical(v))+'\n'),sha=raw=>createHash('sha256').update(raw).digest('hex');
-export function originalServiceConfiguration(rows){
- assert.ok(Array.isArray(rows));const expected=releaseServices(rows.find(row=>row.Config?.Labels?.['com.docker.compose.service']==='backend')),out={};assert.equal(rows.length,expected.length);
+export function originalServiceConfiguration(rows,native=false){
+ assert.ok(Array.isArray(rows));const expected=(native?nativeBackupServices:releaseServices)(rows.find(row=>row.Config?.Labels?.['com.docker.compose.service']==='backend')),out={};assert.equal(rows.length,expected.length);
  for(const row of rows){const service=row.Config?.Labels?.['com.docker.compose.service'];assert.ok(expected.includes(service)&&!out[service]&&row.Config.Labels['com.docker.compose.project']==='sabalanerp');assert.match(row.Id,/^[a-f0-9]{64}$/);assert.match(row.Image,/^sha256:[a-f0-9]{64}$/);
+  if (native) {
+   const binds = row.Mounts.filter(m => ['/run/sabalan-postgres','/run/sabalan-ingress'].includes(m.Destination));
+   const socket = service === 'backend' ? '/run/sabalan-postgres' : service === 'nginx' ? '/run/sabalan-ingress' : null;
+   assert.equal(binds.length, socket ? 1 : 0);
+   if (socket) {
+    assert.equal(binds[0].Type, 'bind');
+    assert.equal(binds[0].Source, socket);
+    assert.equal(binds[0].Destination, socket);
+    assert.equal(binds[0].RW, service === 'nginx');
+   }
+   assert.deepEqual(Object.keys(row.HostConfig.PortBindings ?? {}), []);
+  }
   const config=structuredClone(row.Config);delete config.Hostname;delete config.Image;config.Labels=Object.fromEntries(Object.entries(config.Labels).filter(([key])=>!key.startsWith('com.docker.compose.')||['com.docker.compose.project','com.docker.compose.service'].includes(key)));
   out[service]={image:row.Image,configSha256:sha(bytes(config)),hostConfigSha256:sha(bytes(row.HostConfig)),mounts:row.Mounts.map(m=>({type:m.Type,source:m.Source,destination:m.Destination,readWrite:m.RW,propagation:m.Propagation})).sort((a,b)=>a.destination.localeCompare(b.destination)),networks:Object.keys(row.NetworkSettings.Networks).sort()};
  }assert.deepEqual(Object.keys(out).sort(),expected.sort());return canonical(out);
 }
-export function originalContainerIdentities(rows){
- originalServiceConfiguration(rows);return canonical(Object.fromEntries(rows.map(row=>{assert.equal(typeof row.Created,'string');assert.ok(Number.isFinite(Date.parse(row.Created)));return [row.Config.Labels['com.docker.compose.service'],{id:row.Id,image:row.Image,created:row.Created}];})));
+export function originalContainerIdentities(rows,native=false){
+ originalServiceConfiguration(rows,native);return canonical(Object.fromEntries(rows.map(row=>{assert.equal(typeof row.Created,'string');assert.ok(Number.isFinite(Date.parse(row.Created)));return [row.Config.Labels['com.docker.compose.service'],{id:row.Id,image:row.Image,created:row.Created}];})));
 }
 export function verifyOriginalCaptureContainers(snapshot,rows,bindings){
  assert.deepEqual(originalContainerIdentities(rows),snapshot.originalContainerIdentities,'ORIGINAL_CAPTURE_CONTAINER_REPLACED');
@@ -41,7 +53,7 @@ export function captureControlPlan(plan,actual,operations){
  assert.deepEqual(plan.operations,operations);assert.equal(actual.length,1);assert.equal(actual[0].Id,plan.controlImage);const labels=actual[0].Config.Labels;
  assert.equal(labels['io.sabalan.performance.source-commit'],plan.sourceCommit);assert.equal(labels['io.sabalan.performance.source-hash'],plan.sourceHash);return plan.controlImage;
 }
-export function configurationBytes(rows,env){
+export function configurationBytes(rows,env,native=false){
  const pins={};let total=0,files=0;
  function walk(file){assert.equal(fs.realpathSync(file),file);const before=fs.lstatSync(file,{bigint:true});assert.ok(before.uid===0n&&(before.mode&0o022n)===0n&&!before.isSymbolicLink());
   if(before.isDirectory()){for(const name of fs.readdirSync(file).sort())walk(path.join(file,name));return;}
@@ -50,6 +62,23 @@ export function configurationBytes(rows,env){
  walk(fs.realpathSync(env));
  let hasPeer = false;
  for(const row of rows)for(const mount of row.Mounts){
+  if (native && ['/run/sabalan-postgres','/run/sabalan-ingress'].includes(mount.Destination)) {
+   const ingress = mount.Destination === '/run/sabalan-ingress';
+   assert.equal(row.Config.Labels['com.docker.compose.service'], ingress ? 'nginx' : 'backend');
+   assert.equal(mount.Type, 'bind');
+   assert.equal(mount.Source, mount.Destination);
+   assert.equal(mount.RW, ingress);
+   assert.equal(fs.realpathSync(mount.Source), mount.Source);
+   const dir = fs.lstatSync(mount.Source, {bigint:true});
+   assert.ok(dir.isDirectory() && !(dir.mode & 0o022n));
+   const socket = mount.Source + (ingress ? '/upstream.sock' : '/.s.PGSQL.5432');
+   const item = fs.lstatSync(socket, {bigint:true});
+   assert.ok(item.isSocket() && item.nlink === 1n);
+   pins[mount.Source] = {device:String(dir.dev),inode:String(dir.ino),uid:String(dir.uid),gid:String(dir.gid),mode:String(dir.mode)};
+   // Restarting private nginx recreates its socket. PostgreSQL must stay live.
+   if (!ingress) pins[socket] = {device:String(item.dev),inode:String(item.ino),ctimeNs:String(item.ctimeNs)};
+   continue;
+  }
   if (mount.Destination === '/run/sabalan-runtime') {
    const source = '/opt/sabalanerp/deploy/runtime-peer';
    assert.equal(hasPeer, false);
@@ -206,9 +235,10 @@ export function checkpointCompletion(raw,pauseSeconds,snapshot){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  assert.equal(process.platform,'linux');assert.equal(process.getuid(),0);const [command,file,output,pause]=process.argv.slice(2);assert.ok(path.isAbsolute(file)&&fs.realpathSync(path.dirname(file))===path.dirname(file));
- if(command==='snapshot'||command==='verify'||command==='plan'){let raw='';for await(const chunk of process.stdin){raw+=chunk;assert.ok(Buffer.byteLength(raw)<16*1024*1024);}const rows=JSON.parse(raw);
+ const native = command==='native-snapshot'||command==='native-verify';
+ if(native||command==='snapshot'||command==='verify'||command==='plan'){let raw='';for await(const chunk of process.stdin){raw+=chunk;assert.ok(Buffer.byteLength(raw)<16*1024*1024);}const rows=JSON.parse(raw);
   if(command==='plan'){const root=output,operations={};for(const name of ['deploy/scripts/deploy.sh','deploy/scripts/capture-only-release.mjs'])operations[name]=sha(fs.readFileSync(path.join(root,name)));process.stdout.write(captureControlPlan(JSON.parse(read(file)),rows,operations));}
-  else {const facts={services:originalServiceConfiguration(rows),configurationBytes:configurationBytes(rows,output),originalContainerIdentities:originalContainerIdentities(rows)};if(command==='snapshot')save(file,facts);else assert.deepEqual(facts,JSON.parse(read(file)));}
+  else {const facts={services:originalServiceConfiguration(rows,native),configurationBytes:configurationBytes(rows,output,native),originalContainerIdentities:originalContainerIdentities(rows,native)};if(command==='snapshot'||command==='native-snapshot')save(file,facts);else assert.deepEqual(facts,JSON.parse(read(file)));}
  }
  else if(command==='verify-startup-closed'){assert.equal(process.argv.length,4);verifyClosedStartupFailure(file);}
  else if(command==='start-original'){assert.equal(process.argv.length,9);await startPinned(file,output,pause,Number(process.argv[6]),process.argv[7],process.argv[8]);}

@@ -1907,7 +1907,12 @@ bind_host_backup_retention_receipt() {
 capture_only_services() {
   ids=""
   retained_apps="$(application_services "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}")" || return 1
-  set -- ${retained_apps} nginx postgres
+  set -- ${retained_apps} nginx
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$SYSTEM_RECOVERY_BACKUP" -eq 1 ] && [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] && [ "$LEGACY_RELEASE_GRAPH" -eq 0 ] || return 1
+  else
+    set -- "$@" postgres
+  fi
   if [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; then set -- "$@" clamav; fi
   for service in "$@"; do
     id="$(compose ps -a -q "${service}")"; [ -n "${id}" ] || return 1

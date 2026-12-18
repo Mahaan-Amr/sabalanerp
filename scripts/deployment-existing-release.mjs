@@ -13,9 +13,19 @@ export function releaseServices(backend) {
   const services = ['backend', 'frontend', ...(label === 'erp-only' ? [] : ['inquiry']), 'nginx', 'postgres'];
   return policy === 'no-malware-scan' ? services : [...services, 'clamav'];
 }
-export function existingRelease(containers) {
+export function nativeBackupServices(backend) {
+  const roles = releaseServices(backend);
+  const transport = backend?.Config?.Env?.filter(entry => entry.startsWith('SABALAN_DATABASE_TRANSPORT='));
+  if (roles.join(',') !== 'backend,frontend,nginx,postgres' || transport?.length !== 1 ||
+      transport[0] !== 'SABALAN_DATABASE_TRANSPORT=native-postgres-v1') {
+    throw new Error('Native backup requires the enrolled ERP runtime.');
+  }
+  return ['backend', 'frontend', 'nginx'];
+}
+export function existingRelease(containers, nativeBackup = false) {
   const backend = containers.find(c => c.Config?.Labels?.['com.docker.compose.service'] === 'backend');
-  const services = releaseServices(backend);
+  const services = nativeBackup ? nativeBackupServices(backend) : releaseServices(backend);
+  if (nativeBackup && containers.length !== services.length) throw new Error('Unexpected native fleet.');
   const images = {};
   let identity;
   for (const service of services) {
@@ -60,5 +70,5 @@ export function releaseExports(release) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.stdout.write(releaseExports(existingRelease(JSON.parse(fs.readFileSync(0, 'utf8')))));
+  process.stdout.write(releaseExports(existingRelease(JSON.parse(fs.readFileSync(0, 'utf8')), process.argv[2] === '--native-backup')));
 }

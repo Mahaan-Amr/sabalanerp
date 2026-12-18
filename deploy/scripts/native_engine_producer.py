@@ -114,6 +114,7 @@ class NativeEngineProducer:
         phase('LOCAL_CHECKPOINT_VERIFIED')
         phase('REMOTE_CHECKPOINT_VERIFIED')
         retention('AFTER_CHECKPOINT')
+        self.retention = env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256']
         backend('deployment-retention-local', 'apply', 'AFTER_CHECKPOINT')
         require(_session() == session)
         return True

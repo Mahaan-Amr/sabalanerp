@@ -25,9 +25,11 @@ class NativePostgres(unittest.TestCase):
                    and getattr(n.targets[0], "id", None) == "SQL")
         command = pg.query_command(PIN, sql)
         self.assertIn("BEGIN READ ONLY", command[-1])
-        self.assertIn(sql, command[-1])
+        self.assertIn(f"'observation', ({sql}))\nFROM pg_database d", command[-1])
         self.assertIn("/run/sabalan-postgres", command)
-        for bad in ("", sql + "; COMMIT", "SELECT 1", "x"*65537):
+        weakened = sql.replace('later."targetCommit"=current_deployment."targetCommit"', 'TRUE')
+        self.assertNotEqual(weakened, sql)
+        for bad in (weakened, "", sql + "; COMMIT", "SELECT 1", "x"*65537):
             with self.assertRaises(ValueError):
                 pg.query_command(PIN, bad)
 

@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from docker_engine_controller import Blocked
 from native_engine_fleet import STATE
-from native_engine_site import NativeEngineSite
+from native_engine_site import NativeEnginePreflight, NativeEngineSite
 from native_lease import NativeLease
 import test_native_advisory as advisory
 
@@ -23,8 +23,30 @@ class EngineSiteTest(unittest.TestCase):
         admission.setUp()
         admission.decision.update(operation='deploy-test', release='release', commit='c'*40)
         self.decision = admission.decision
-        self.site = NativeEngineSite(self.lease, backup_host='backup')
+        from test_native_engine_custody import CustodyTest
+        from test_native_engine_storage import Storage
+        self.policy = CustodyTest()
+        self.capacity = Storage()
+        for fixture in (self.policy, self.capacity):
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+        from test_native_engine_admission import digest, encode
+        self.policy.policy.update(operation='deploy-test', admission=digest(encode(self.decision)))
+        self.policy.save()
+        self.prepared = NativeEnginePreflight('deploy-test', 'release', 'c'*40)
+        self.site = NativeEngineSite(self.lease, self.prepared)
         self.addCleanup(self.site.close)
+
+    def test_idle_forecast_is_bound_to_one_lease_and_rechecked_during_maintenance(self):
+        self.capacity.forecast.assert_called_once()
+        self.assertEqual(self.site.backup_host, 'backup')
+        self.assertFalse((self.policy.root/'recovery-deploy-test').exists())
+        with self.assertRaises(Blocked):
+            NativeEngineSite(self.lease, self.prepared)
+        self.capacity.backup.return_value = 0
+        with self.assertRaisesRegex(Blocked, 'storage'):
+            self.site.evidence('deploy-test', 'both-storage-hosts')
+        self.capacity.forecast.assert_called_once()
 
     def test_controller_cannot_replace_missing_proofs_with_receipts(self):
         for gate in ('owner-outage-and-vendor-coverage', 'fresh-encrypted-checkpoint',
@@ -77,7 +99,9 @@ class EngineSiteTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.site.start_engine()
 
-    def test_stalled_supervisor_during_discovery_blocks_before_stop(self):
+    def ready_to_stop(self):
+        from native_engine_checkpoint import NativeEngineCheckpoint
+        from native_engine_producer import NativeEngineProducer
         from unittest.mock import Mock
         from threading import Event
         from native_engine_packages import NEW
@@ -89,12 +113,40 @@ class EngineSiteTest(unittest.TestCase):
         masks.journal.operation = 'deploy-test'
         self.site.drain = Mock(masks=masks, failed=False, assert_closed=Mock())
         self.site.drain.service.ids = [str(n)*64 for n in range(6)]
-        custody = self.enterContext(patch('native_engine_site._recovery_custody')).return_value
-        custody.deadline, custody.verifier = 90, {}
-        custody.transfer = dict.fromkeys(('host', 'user', 'port', 'identity', 'known_hosts'))
+        self.site.checkpoint = object.__new__(NativeEngineCheckpoint)
+        self.site.checkpoint.capture = object.__new__(NativeEngineProducer)
+        self.site.evidence('deploy-test', 'both-storage-hosts')
         host = self.enterContext(patch('native_engine_recovery._Linux')).return_value
         host.history.return_value = [dict(operation='deploy-test', phase=p, sha256='a'*64) for p in PREFIX]
-        clock = self.enterContext(patch('native_engine_site.time.monotonic', return_value=0))
+        return supervisor, self.enterContext(patch('native_engine_site.time.monotonic', return_value=0))
+
+    def test_post_capture_storage_does_not_accept_a_digest_without_coverage(self):
+        from native_engine_coverage import NativeEngineCoverage
+        self.ready_to_stop()
+        inventory = dict(ids=self.site.drain.service.ids, sha256='a'*64)
+        with patch('native_engine_recovery.discover_writable', return_value=inventory):
+            self.site.evidence('deploy-test', 'stop-engine-and-socket')
+        self.site.drain.service.stop.assert_called_once()
+        recovery = self.site.recovery
+        self.assertIsInstance(recovery.coverage, NativeEngineCoverage)
+        self.assertIs(recovery.coverage.custody, self.prepared.custody)
+        self.assertIs(recovery.coverage.checkpoint, self.site.checkpoint)
+        recovery.digest = 'b'*64
+        with patch.object(recovery, 'capture', return_value=recovery.digest):
+            self.site.evidence('deploy-test', 'cold-state-independent-recovery')
+        with self.assertRaisesRegex(Blocked, 'storage'):
+            self.site.evidence('deploy-test', 'both-storage-hosts')
+
+    def test_writable_drift_blocks_before_shutdown(self):
+        self.ready_to_stop()
+        inventory = dict(ids=self.site.drain.service.ids, sha256='d'*64)
+        with patch('native_engine_recovery.discover_writable', return_value=inventory), self.assertRaises(Blocked):
+            self.site.evidence('deploy-test', 'stop-engine-and-socket')
+        self.assertEqual(self.site.recovery.inventory, inventory)
+        self.site.drain.service.stop.assert_not_called()
+
+    def test_stalled_supervisor_during_discovery_blocks_before_stop(self):
+        supervisor, clock = self.ready_to_stop()
 
         def scan(guard, container_ids):
             clock.return_value = 35
@@ -107,6 +159,8 @@ class EngineSiteTest(unittest.TestCase):
         self.site.drain.service.stop.assert_not_called()
 
     def test_missing_recovery_custody_stops_before_shutdown(self):
+        self.ready_to_stop()
+        (self.policy.root/'engine-transfer').unlink()
         with self.assertRaisesRegex(Blocked, 'recovery custody'):
             self.site.evidence('deploy-test', 'stop-engine-and-socket')
         with self.assertRaises(Blocked):

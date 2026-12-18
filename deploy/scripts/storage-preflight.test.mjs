@@ -124,3 +124,17 @@ test('storage timer runs only the locked forecast from a pinned, protected opera
   assert.match(script, /exec 9<.*deployment.lock[\s\S]+flock -n[\s\S]+DEPLOYMENT_STORAGE_STAGE=forecast[\s\S]+storage-preflight.sh[\s\S]+--watch/);
   assert.doesNotMatch(script, /\b(apply|retire|prune)\b/);
 });
+
+test('native retirement rejects direct preflight, other stages and substitute checkpoint roots', async () => {
+  const { nativeRetirementAuthority } = await import('./storage-preflight.mjs');
+  const context = {
+    stage: 'retire', mode: 'apply', repository: '/opt/sabalanerp', manageRetries: true, watch: '1',
+    roots: ['/var/lib/docker/volumes/sabalanerp_backend_recovery/_data/packages', '/mnt/sabalanerp-independent-recovery'],
+    source: 'sabalan-backup@backup:/checkpoints',
+  };
+  assert.equal(typeof nativeRetirementAuthority(context), 'function');
+  for (const change of [{ stage: 'maintenance' }, { stage: 'transfer' }, { manageRetries: false },
+    { watch: undefined }, { roots: context.roots.slice().reverse() }, { source: 'other' }, { repository: '/tmp' }]) {
+    assert.throws(() => nativeRetirementAuthority({ ...context, ...change }), /MUTATION_NOT_ADMITTED/);
+  }
+});

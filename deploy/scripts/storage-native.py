@@ -1,8 +1,10 @@
-"""Identify the only native fleet eligible for a read-only storage forecast."""
+"""Identify the only native fleet eligible for protected storage observations."""
 import importlib.util
 import json
 import os
 import stat
+import re
+import subprocess
 from pathlib import Path
 import sys
 
@@ -69,7 +71,38 @@ def observe(repository, env_file):
     return pg.DATA, roles['backend']['container'], roles['frontend']['container']
 
 
-def retention():
+def rollback_images(images):
+    roles = ('backend', 'frontend', 'nginx', 'postgres', 'clamav', 'inquiry')
+    require(isinstance(images, dict) and set(roles[:4]) <= images.keys() <= set(roles)
+            and all(isinstance(value, str) and re.fullmatch('sha256:[a-f0-9]{64}', value)
+                    for value in images.values()))
+    return tuple(images[name] for name in roles if name in images)
+
+
+def completed_rollback(release):
+    operation = release['operation']
+    require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,120}', operation)
+            and re.fullmatch('[a-f0-9]{40}', release['commit']))
+    identity = pg.verify()
+    require(identity['systemIdentifier'] == release['system'] and identity['databaseOid'] == release['oid'])
+    sql = f"""BEGIN READ ONLY;
+        SELECT "checkpointJson"->'rollbackReleaseSet'
+          FROM public.deployment_operations
+         WHERE id='{operation}' AND phase='COMPLETED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+           AND "targetCommit"='{release['commit']}' AND "checkpointJson"->>'deploymentId'=id
+           AND "checkpointJson"->>'releaseId'="releaseId"
+           AND "checkpointJson"->>'targetCommit'="targetCommit"
+           AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb;
+        ROLLBACK;"""
+    result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                             '-U', identity['operator'], '-d',
+                             f"dbname={identity['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                            input=sql.encode('ascii'), check=True, capture_output=True, timeout=8, env=pg.ENV)
+    require(pg.verify() == identity)
+    return rollback_images(json.loads(result.stdout))
+
+
+def retention(retiring=False):
     from native_host_packages import _lock
     lock = _lock()
     root = Path('/opt/sabalanerp')
@@ -88,6 +121,8 @@ def retention():
     pg.owned(armed, stat.S_ISREG, 0o600)
     registered, raw = host.owner.read_state(armed)
     evidence = retention_evidence(pin, registered, raw, os.listdir(directory), live)
+    if retiring:
+        evidence += completed_rollback(pin['release'])
     require(host.observe(False) == (pin, directory, pid))
     host.units(True)
     require(host.owner.read_state(armed)[1] == raw and _lock() == lock)
@@ -95,9 +130,9 @@ def retention():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--retention']:
+    if sys.argv[1:] in (['--retention'], ['--retirement']):
         try:
-            print(*retention())
+            print(*retention(sys.argv[1] == '--retirement'))
         except Exception:
             sys.exit('STORAGE_NATIVE_AUTHORITY_UNPROVEN')
         sys.exit(0)

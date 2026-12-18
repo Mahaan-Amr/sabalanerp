@@ -187,7 +187,26 @@ async function verifyArchive(file, before, expected) {
   } finally { await handle.close(); }
 }
 
-export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { minimum = 0, readback = false } = {}) {
+async function rollbackIdentity(point, report) {
+  const { readIndependentCheckpointTransport } = await import('./lib/independent-checkpoint-transport.mjs');
+  const { localArchive, ...local } = point;
+  // Drill annotations never replace the producer's sealed checkpoint identity.
+  if ('lastDrill' in report) {
+    delete report.lastDrill;
+    report.independentRestoreVerified = report.canonicalMetadata?.independentRestoreVerified;
+  }
+  try {
+    const source = readIndependentCheckpointTransport(Buffer.from(JSON.stringify(local)));
+    const backup = readIndependentCheckpointTransport(Buffer.from(JSON.stringify(report)));
+    const rollback = source.metadata.rollbackReleaseSet;
+    if (source.sha256 === backup.sha256 && ['backend', 'frontend', 'nginx', 'postgres'].every(role => imageId.test(rollback[role]))
+      && Object.values(rollback).every(value => typeof value === 'string' && imageId.test(value))) return source.sha256;
+  } catch { /* Missing or inconsistent producer evidence cannot authorize deletion. */ }
+  throw new Error('STORAGE_NATIVE_ROLLBACK_UNPROVEN');
+}
+
+export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { minimum = 0, readback = false, native = false } = {}) {
+  const identities = [];
   const local = await fs.realpath(packageRoot);
   const remote = await fs.realpath(backupRoot);
   if (local !== packageRoot || remote !== backupRoot) throw new Error('STORAGE_RETAINED_CHECKPOINT_PATH_INVALID');
@@ -241,11 +260,13 @@ export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { m
       || report.remoteVerified !== true || report.manifest?.packageType !== 'COMPLETE') {
       throw new Error('STORAGE_RETAINED_CHECKPOINT_IDENTITY_CHANGED');
     }
+    if (native) identities.push(await rollbackIdentity(point, report));
     if (readback) {
       await verifyArchive(point.localArchive, localStat, point.checksum);
       await verifyArchive(remoteArchive, remoteStat, point.checksum);
     }
   }
+  if (native) return identities.join(' ');
 }
 async function readDeploymentJournals(roots, privateEvidence = false) {
   const readPinnedContent = privateEvidence ? (await import('../deploy/scripts/prebuilt-release-plan.mjs')).readPinnedContent : null;
@@ -303,7 +324,38 @@ export async function assertEngineIdle(repository) {
   await refuseMarkers(path.join(repository, '.deploy-state'), ['engine.active']);
 }
 
-export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock: verifyLock, qualifiedRepository, scannerCoordination, manageRetries }) {
+function pinFleet(containers, images, arm) {
+  const roles = ['backend', 'frontend', 'nginx', 'postgres', 'clamav', 'inquiry'];
+  const installed = new Set(images.map(row => row.Id));
+  const invalid = new Error('STORAGE_NATIVE_FLEET_UNPROVEN');
+  if (containers.length !== roles.length || new Set(containers.map(row => row.Id)).size !== roles.length
+    || arm.some(id => !installed.has(id))) throw invalid;
+  return roles.map((role, index) => {
+    const row = containers.find(item => item.Config?.Labels?.['com.docker.compose.service'] === role);
+    if (!row || row.Config.Labels['com.docker.compose.project'] !== 'sabalanerp'
+      || !/^[a-f0-9]{64}$/.test(row.Id) || !imageId.test(row.Image) || !installed.has(row.Image)
+      || (index < 3 ? row.State.Status !== 'running' || row.Image !== arm[index]
+        : row.State.Status !== 'exited' || row.State.Running !== false || row.State.Pid !== 0)
+      || (role === 'postgres' && row.Image !== arm[6])) throw invalid;
+    return [row.Id, row.Image];
+  });
+}
+
+export function dockerStorageAdapter({ project, checkpointRoots, documents, journalRoots = [], protectedImages, readBrowserImages = async () => [], auditPath, storageRoot, assertLock: verifyLock, qualifiedRepository, scannerCoordination, manageRetries, nativeAuthority }) {
+  let authority;
+  let fleet;
+  const observe = async () => {
+    if (!nativeAuthority) return [];
+    await assertLock();
+    const current = nativeAuthority();
+    if (!manageRetries || !/^[a-f0-9]{64}( sha256:[a-f0-9]{64}){7,9}$/.test(current)) {
+      throw new Error('STORAGE_NATIVE_AUTHORITY_UNPROVEN');
+    }
+    authority ??= current;
+    if (authority !== current) throw new Error('STORAGE_NATIVE_AUTHORITY_CHANGED');
+    await assertLock();
+    return current.split(' ').slice(1);
+  };
   const assertIdle = async () => {
     if (!qualifiedRepository && !manageRetries) return;
     if (!qualifiedRepository) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
@@ -325,28 +377,41 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
     const result = await exec('docker', args, { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
     return result.stdout;
   };
-  const inspect = async args => {
+  const inspect = async (args, command = ['inspect']) => {
     const ids = (await docker(args)).trim().split(/\s+/).filter(Boolean);
-    return ids.length ? JSON.parse(await docker(['inspect', ...new Set(ids)])) : [];
+    const expected = [...new Set(ids)];
+    const rows = expected.length ? JSON.parse(await docker([...command, ...expected])) : [];
+    if (nativeAuthority && JSON.stringify(rows.map(row => row.Id).sort()) !== JSON.stringify(expected.sort())) {
+      throw new Error('STORAGE_NATIVE_INVENTORY_INCOMPLETE');
+    }
+    return rows;
   };
   const adapter = {
     async snapshot() {
       await assertIdle();
+      const rollbackAndServing = await observe();
       const evidence = await readStorageProtection(checkpointRoots, documents);
       const journals = await readDeploymentJournals(journalRoots, Boolean(qualifiedRepository));
       const terminal = terminalDeployments(journals);
-      const containers = await inspect(['ps', '-aq']);
-      const ids = (await docker(['image', 'ls', '-q', '--no-trunc'])).trim().split(/\s+/).filter(Boolean);
-      const images = ids.length ? JSON.parse(await docker(['image', 'inspect', ...new Set(ids)])) : [];
-      const held = [...evidence, ...await readBrowserImages(containers), ...protectedImages];
+      const containers = await inspect(nativeAuthority ? ['ps', '-aq', '--no-trunc'] : ['ps', '-aq']);
+      const images = await inspect(['image', 'ls', '-q', '--no-trunc'], ['image', 'inspect']);
+      if (nativeAuthority) {
+        const observed = JSON.stringify(pinFleet(containers, images, rollbackAndServing));
+        fleet ??= observed;
+        if (fleet !== observed) throw new Error('STORAGE_NATIVE_FLEET_CHANGED');
+      }
+      const held = [...evidence, ...await readBrowserImages(containers), ...protectedImages, ...rollbackAndServing];
+      if (nativeAuthority) held.push(...containers.map(row => row.Image));
       const retention = qualifiedRepository ? await import('../deploy/scripts/qualified-erp-retention.mjs') : null;
       const qualified = retention ? await retention.inspectQualifiedRetention({
         repository: qualifiedRepository, project, journalRoots, journals, documents, containers, images, protectedImages: held, manageRetries,
       }) : undefined;
       const scannerResidues = retention?.scannerResidues(project, containers, images, held);
       const scannerImages = new Set(scannerResidues?.images.map(image => image.id));
+      await observe();
       return {
-        project, evidenceComplete: true, protectedImages: held, protectedContainers: [], qualified,
+        project, evidenceComplete: true, protectedImages: held,
+        protectedContainers: nativeAuthority ? containers.map(row => row.Id) : [], qualified,
         nativeImages: images, nativeContainers: containers, journals, scannerResidues,
         containers: containers.map(container => ({
           id: container.Id, image: container.Image, state: container.State.Status,
@@ -394,6 +459,26 @@ export function dockerStorageAdapter({ project, checkpointRoots, documents, jour
     async retireQualifiedRole(task) {
       const { retireQualifiedRole } = await import('../deploy/scripts/qualified-erp-retention.mjs');
       return retireQualifiedRole(task, {
+        beforeRemoval: nativeAuthority && (async current => {
+          await observe();
+          if (checkpointRoots.length !== 2) throw new Error('STORAGE_CHECKPOINT_ROOT_REQUIRED');
+          const options = { minimum: 2, native: true };
+          const verified = await assertRetainedCheckpointPairs(...checkpointRoots, { ...options, readback: true });
+          const fresh = await adapter.snapshot();
+          if (verified !== await assertRetainedCheckpointPairs(...checkpointRoots, options)) {
+            throw new Error('STORAGE_NATIVE_REFERENCES_CHANGED');
+          }
+          await observe();
+          const latest = await readStorageProtection(checkpointRoots, documents);
+          await assertLock();
+          if (latest.some(id => !fresh.protectedImages.includes(id))
+            || !fresh.qualified.eligible.some(row => row.release.pin === current.release.pin
+            && row.role === current.role && row.tag === current.tag && row.selection.image === current.selection.image
+            && row.release.retirementSha256 === current.release.retirementSha256
+            && row.release.journalSha256 === current.release.journalSha256)) {
+            throw new Error('STORAGE_NATIVE_REFERENCES_CHANGED');
+          }
+        }),
         assertLock, snapshot: () => adapter.snapshot(), removeTag: tag => docker(['image', 'rm', '--no-prune', tag]),
       });
     },

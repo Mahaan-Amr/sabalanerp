@@ -14,9 +14,9 @@ const image = value => 'sha256:' + sha(value);
 const roles = ['backend', 'frontend'];
 const cli = fileURLToPath(new URL('../../deploy/scripts/storage-preflight.mjs', import.meta.url));
 
-test('canonical preflight retires only journal-proved qualified artifacts and completes interrupted retirement', {
+for (const native of [true, false]) test(native ? 'native manager rechecks every removal against armed fleet and independent inventory' : 'canonical preflight retires only journal-proved qualified artifacts and completes interrupted retirement', {
   skip: process.platform !== 'linux' || process.getuid() !== 0,
-}, t => {
+}, async t => {
   const root = fs.mkdtempSync(path.join(os.homedir(), '.sabalan-qualified-retention-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = name => path.join(root, name);
@@ -125,7 +125,7 @@ const file = name => path.join(process.env.TEST_ROOT, name);
 const args = process.argv.slice(2);
 const containers = JSON.parse(fs.readFileSync(file('containers.json')));
 const images = JSON.parse(fs.readFileSync(file('images.json')));
-if (args.join(' ') === 'ps -aq') console.log(containers.map(row => row.Id).join('\\n'));
+if (['ps -aq', 'ps -aq --no-trunc'].includes(args.join(' '))) console.log(containers.map(row => row.Id).concat(process.env.TEST_MISSING || []).join('\\n'));
 else if (args[0] === 'inspect') console.log(JSON.stringify(containers));
 else if (args[1] === 'ls') console.log(images.map(row => row.Id).join('\\n'));
 else if (args[1] === 'inspect') console.log(JSON.stringify(images.filter(row => args.includes(row.Id))));
@@ -147,6 +147,105 @@ else if (args[1] === 'rm' && args[2] === '--no-prune' && args.length === 4) {
     '--qualified-retention', 'production', ...stage,
   ], { encoding: 'utf8', env: { ...process.env, PATH: file('bin') + ':' + process.env.PATH,
     TEST_ROOT: root, TEST_NODE: process.execPath, TEST_INTERRUPT: interrupt ? 'sabalanerp-backend:qualified-erp_' + 'a'.repeat(32) : '' } });
+  if (native) {
+    const { dockerStorageAdapter, executeStorageCleanup } = await import('../../scripts/deployment-storage.mjs');
+    const original = process.env;
+    process.env = { ...original, PATH: file('bin'), TEST_ROOT: root, TEST_NODE: process.execPath };
+    t.after(() => { process.env = original; });
+    for (const role of ['nginx', 'postgres', 'clamav', 'inquiry']) {
+      const running = role === 'nginx';
+      containers.push({ Id: sha(role), Image: image(role),
+        Config: { Labels: { 'com.docker.compose.project': 'sabalanerp', 'com.docker.compose.service': role } },
+        State: { Status: running ? 'running' : 'exited', Running: running, Pid: running ? 100 : 0 } });
+      images.push({ Id: image(role), RepoTags: [], Config: { Labels: {} } });
+    }
+    fs.writeFileSync(file('containers.json'), JSON.stringify(containers));
+    fs.writeFileSync(file('images.json'), JSON.stringify(images));
+    const roots = [file('checkpoints'), file('independent')];
+    const rollbackReleaseSet = { backend: previous.plan.images.backend.image, frontend: previous.plan.images.frontend.image,
+      nginx: image('nginx'), postgres: image('postgres') };
+    for (const day of ['10', '11']) {
+      const id = 'deploy-' + day, archive = id + '.sabrec';
+      const archivePath = '/app/storage/recovery/packages/' + archive;
+      const metadata = { id, releaseId: day, createdAt: '2026-11-' + day + 'T00:00:00Z',
+        checksum: sha(day), size: 2, manifest: { packageType:'COMPLETE' }, rollbackReleaseSet,
+        localVerified:true, remoteVerified:true, restoreVerified:true, archivePath, metadataPath:archivePath + '.json',
+        remotePath:'/app/deployment-remote/' + day + '/' + archive };
+      const canonicalMetadata = { ...metadata };
+      delete canonicalMetadata.metadataPath;
+      const canonical = value => value && typeof value === 'object'
+        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+      metadata.canonicalMetadata = canonicalMetadata;
+      metadata.canonicalMetadataSha256 = sha(JSON.stringify(canonical(canonicalMetadata)));
+      fs.mkdirSync(path.join(roots[1], day));
+      for (const directory of [roots[0], path.join(roots[1], day)]) {
+        put(path.join(directory, archive), day);
+        put(path.join(directory, archive + '.json'), JSON.stringify(metadata));
+      }
+    }
+    const arm = [sha('arm'), ...containers.slice(0, 3).map(row => row.Image), ...Object.values(rollbackReleaseSet)].join(' ');
+    let authority = arm;
+    let corrupt = false;
+    let newHold = false;
+    const remoteArchive = path.join(roots[1], '11', 'deploy-11.sabrec');
+    const adapter = dockerStorageAdapter({
+      project: 'sabalanerp', storageRoot: root, checkpointRoots: roots, documents: [file('hold.json')],
+      journalRoots: [file('report')], qualifiedRepository: root, manageRetries: true, scannerCoordination: root,
+      protectedImages: [], assertLock: async () => {}, nativeAuthority: () => {
+        if (corrupt && fs.readdirSync(old.directory).some(name => name.includes('-image-') && name.endsWith('-intent.json'))) {
+          fs.writeFileSync(remoteArchive, '00');
+        }
+        if (newHold && fs.readdirSync(old.directory).some(name => name.includes('-archive-') && name.endsWith('-intent.json'))) {
+          fs.writeFileSync(file('hold.json'), JSON.stringify({ image: held.plan.images.backend.image,
+            incident: old.plan.images.backend.image }));
+        }
+        return authority;
+      },
+    });
+    fs.writeFileSync(file('hold.json'), JSON.stringify({ image: old.plan.images.backend.archiveGraph.platform }));
+    const heldByPlatform = await adapter.snapshot();
+    assert.ok(!heldByPlatform.qualified.eligible.some(row => row.selection.image === old.plan.images.backend.image));
+    fs.writeFileSync(file('hold.json'), JSON.stringify({ image: held.plan.images.backend.image }));
+    const first = await adapter.snapshot();
+    assert.deepEqual(new Set(first.protectedContainers), new Set(containers.map(row => row.Id)));
+    for (const id of [...containers.map(row => row.Image), ...Object.values(rollbackReleaseSet)]) {
+      assert.ok(first.protectedImages.includes(id));
+    }
+    authority = 'f'.repeat(64) + arm.slice(64);
+    await assert.rejects(adapter.snapshot(), /AUTHORITY_CHANGED/);
+    authority = arm;
+    process.env.TEST_MISSING = sha('missing-inspection');
+    await assert.rejects(adapter.snapshot(), /INVENTORY_INCOMPLETE/);
+    delete process.env.TEST_MISSING;
+    const replaced = structuredClone(containers);
+    replaced[3].Id = sha('replaced-postgres');
+    fs.writeFileSync(file('containers.json'), JSON.stringify(replaced));
+    await assert.rejects(adapter.snapshot(), /FLEET_CHANGED/);
+    replaced[3].Image = image('nginx');
+    fs.writeFileSync(file('containers.json'), JSON.stringify(replaced));
+    await assert.rejects(adapter.snapshot(), /FLEET_UNPROVEN/);
+    fs.writeFileSync(file('containers.json'), JSON.stringify(containers));
+    corrupt = true;
+    await assert.rejects(executeStorageCleanup(adapter, { qualifiedOnly: true }), /CHECKPOINT_IDENTITY_CHANGED/);
+    assert.ok(JSON.parse(fs.readFileSync(file('images.json'))).some(row => row.Id === old.plan.images.backend.image));
+    assert.ok(fs.existsSync(old.plan.images.backend.archiveFile));
+    corrupt = false;
+    fs.writeFileSync(remoteArchive, '11');
+    const remoteMetadata = fs.readFileSync(remoteArchive + '.json');
+    fs.writeFileSync(remoteArchive + '.json', JSON.stringify({ ...JSON.parse(remoteMetadata),
+      rollbackReleaseSet: { ...rollbackReleaseSet, backend: image('other') } }));
+    await assert.rejects(executeStorageCleanup(adapter, { qualifiedOnly: true }), /ROLLBACK_UNPROVEN/);
+    fs.writeFileSync(remoteArchive + '.json', remoteMetadata);
+    newHold = true;
+    await assert.rejects(executeStorageCleanup(adapter, { qualifiedOnly: true }), /REFERENCES_CHANGED/);
+    assert.ok(fs.existsSync(old.plan.images.backend.archiveFile));
+    newHold = false;
+    fs.writeFileSync(file('hold.json'), JSON.stringify({ image: held.plan.images.backend.image }));
+    const report = await executeStorageCleanup(adapter, { qualifiedOnly: true });
+    assert.ok(report.qualified.removed.some(item => item.kind === 'archive'));
+    assert.equal(fs.existsSync(old.plan.images.backend.archiveFile), false);
+    return;
+  }
   const unresolved = serving.attempt('-unresolved', 'RECOVERY_REQUIRED', '03');
   const blocked = run(false);
   assert.equal(blocked.status, 0, blocked.stderr);

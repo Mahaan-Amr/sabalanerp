@@ -48,6 +48,10 @@ if [ "$native" = 1 ]; then
   [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] || exit 1
   case "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" in
     forecast|native-backup) ;;
+    retire)
+      [ "${SABALAN_STORAGE_MANAGE:-}" = 1 ] && [ "${SABALAN_STORAGE_WATCH:-}" = 1 ] \
+        || { echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1; }
+      ;;
     *) echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1 ;;
   esac
   for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
@@ -117,7 +121,8 @@ if [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; then
     || { echo 'STORAGE_BACKUP_RETENTION_OWNER_UNPROVEN' >&2; exit 1; }
 fi
 if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \
-  && { [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ]; }; then
+  && { [ "$storage_stage" = transfer ] || [ "$storage_stage" = maintenance ] \
+    || { [ "$native" = 1 ] && [ "$storage_stage" = retire ]; }; }; then
   backup_forecast="$(backup_ssh 'forecast 0')" || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
   printf '%s\n' "$backup_forecast" | node "$operations_root/deploy/scripts/storage-preflight.mjs" --verify-backup production forecast 0 >/dev/null \
     || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
@@ -133,6 +138,9 @@ set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "
   --recovery-root "$recovery_root" --report-root "$report_root"
 if [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ]; then
   set -- "$@" --qualified-retention production --scanner-coordination-root "$coordination_root"
+fi
+if [ "$native" = 1 ] && [ "$storage_stage" = retire ]; then
+  set -- "$@" --native-backup-source "$mount_source"
 fi
 for volume in backend_storage_contracts backend_storage_hr_hiring backend_storage_accounting_contracts backend_storage_dispatch_documents backend_storage_support_tickets backend_storage_performance_exports backend_uploads recovery_coordination; do
   source_root="$(docker volume inspect "${project}_$volume" --format '{{.Mountpoint}}')"

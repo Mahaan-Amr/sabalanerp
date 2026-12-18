@@ -57,6 +57,18 @@ for stage in retire maintenance transfer; do
   grep -q STORAGE_NATIVE_MUTATION_NOT_ADMITTED "$root/error"
   rm -f "$root/error"
 done
+# Only the locked management launcher may request native qualified retirement.
+export SABALAN_STORAGE_MANAGE=1 SABALAN_STORAGE_WATCH=1
+: > "$root/trace"
+run_stage retire
+grep -q -- '--stage retire .*--native-backup-source sabalan-backup@backup:/checkpoints' "$root/trace"
+grep -q 'forecast 0' "$root/trace"
+if grep -q ' preflight [0-9]' "$root/trace"; then exit 1; fi
+for stage in maintenance transfer; do
+  if run_stage "$stage" 2>"$root/error"; then exit 1; fi
+  grep -q STORAGE_NATIVE_MUTATION_NOT_ADMITTED "$root/error"
+done
+unset SABALAN_STORAGE_MANAGE SABALAN_STORAGE_WATCH
 # Never infer a Docker database when only the serving client's native marker remains.
 unset SABALAN_DATABASE_TRANSPORT
 : > "$root/trace"

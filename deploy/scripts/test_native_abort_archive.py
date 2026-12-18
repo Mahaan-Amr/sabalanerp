@@ -1,0 +1,180 @@
+import hashlib
+import json
+import unittest
+
+import native_abort_archive as archive
+
+
+def report(phase):
+    rows = []
+    previous = None
+    for event, status in [('deployment-prepared', 'PREFLIGHT'), ('phase-transition', phase),
+                          ('maintenance-deactivation-requested', 'REMOTE_CHECKPOINT_VERIFIED'),
+                          ('deployment-finished', 'ABORTED')]:
+        row = dict(deploymentId='deploy-one', sequence=len(rows)+1, previousHash=previous,
+                   phase=status, event=event)
+        previous = hashlib.sha256(json.dumps(row, separators=(',', ':')).encode()).hexdigest()
+        rows.append(dict(row, hash=previous))
+    return rows
+
+
+class Evidence(unittest.TestCase):
+    def test_only_final_pre_mutation_abort_can_qualify(self):
+        archive.verify_report(report('TRAFFIC_BLOCKED'), 'deploy-one', False)
+        for rows in [report('MUTATION_STARTED'), report('TRAFFIC_BLOCKED')[:-1]]:
+            with self.assertRaises(RuntimeError):
+                archive.verify_report(rows, 'deploy-one', False)
+        rows = report('TRAFFIC_BLOCKED')
+        rows[1]['phase'] = 'PREFLIGHT'
+        with self.assertRaises(RuntimeError):
+            archive.verify_report(rows, 'deploy-one', False)
+
+    def test_return_requires_resolved_stop_and_reset_in_order(self):
+        phases = ['BEGIN', 'CONTROLLED_RECOVERY', 'PRIVATE_STOP_VERIFIED',
+                  'SOURCE_RESET_STARTED', 'SOURCE_RESET_VERIFIED', 'PRIVATE_TRANSFER_ABORTED']
+        rows = [dict(phase=p, operation='op', ns=(100+i)*10**9) for i, p in enumerate(phases)]
+        rows[-1]['unresolved'] = False
+        archive.verify_engine(rows, 'op', 100)
+        for bad in [rows[:-2]+rows[-1:], rows[:-1]+[dict(rows[-1], unresolved=True)]]:
+            with self.assertRaises(RuntimeError):
+                archive.verify_engine(bad, 'op', 100)
+
+    def test_inventory_binds_same_size_content_and_rejects_aliases(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            data = root/'data'
+            data.mkdir()
+            path = data/'base'
+            path.write_bytes(b'old')
+            initial = archive.inventory(data)
+            self.assertEqual(initial['data/base']['sha256'], hashlib.sha256(b'old').hexdigest())
+            path.write_bytes(b'new')
+            self.assertNotEqual(initial, archive.inventory(data))
+            (root/'alias').hardlink_to(path)
+            with self.assertRaises(RuntimeError):
+                archive.inventory(data)
+
+
+class Archive(unittest.TestCase):
+    @unittest.skipUnless(archive.os.name == 'posix', 'Linux only')
+    def test_exact_readback_before_removal(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            data = folder/'data'
+            data.mkdir()
+            (data/'base').write_bytes(b'old')
+            index = archive.inventory(data)
+            output = folder/'cold.tar.zst'
+            with patch.object(archive, 'ZSTD', '/usr/bin/gzip'):
+                archive.compress(data, output)
+                archive.compare(data, output, index)
+                with self.assertRaises(RuntimeError):
+                    archive.compare(data, output, {**index, 'data/missing': {}})
+                (data/'base').write_bytes(b'new')
+                with self.assertRaises(archive.subprocess.CalledProcessError):
+                    archive.compare(data, output, index)
+                self.assertEqual((data/'base').read_bytes(), b'new')
+
+    def test_control_requires_same_system_and_clean_shutdown(self):
+        control = bytearray(8192)
+        control[:8] = (123).to_bytes(8, 'little')
+        control[8:12] = (1300).to_bytes(4, 'little')
+        control[16] = 1
+        archive.control_file(control, 123)
+        with self.assertRaises(RuntimeError):
+            archive.control_file(control, 124)
+        control[16] = 6
+        with self.assertRaises(RuntimeError):
+            archive.control_file(control, 123)
+
+    def test_idle_rejects_live_users_and_mount_aliases(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            proc = Path(work)/'1'
+            (proc/'fd').mkdir(parents=True)
+            (proc/'mountinfo').write_text('1 0 0:1 / / rw - x y z')
+            (proc/'maps').touch()
+            (proc/'cmdline').touch()
+            archive.idle(proc.parent)
+            root = archive.COPIES[archive.FIRST][0]
+            (proc/'maps').write_text('mmap '+str(root/'state/data/file'))
+            with self.assertRaises(RuntimeError):
+                archive.idle(proc.parent)
+            (proc/'maps').write_text('')
+            (proc/'mountinfo').write_text(f'1 0 0:1 {root}/state /mnt rw - x y z')
+            with self.assertRaises(RuntimeError):
+                archive.idle(proc.parent)
+
+    @unittest.skipUnless(archive.os.name == 'posix', 'Linux only')
+    def test_apply_requires_current_preview_and_preserves_both_until_verified(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            copies = {}
+            for op in ('one', 'two'):
+                root = Path(work)/op
+                copies[op] = (root,)
+                (root/'state/data').mkdir(parents=True)
+                (root/'state/data/base').write_bytes(b'old'*100000)
+            with patch.object(archive, 'COPIES', copies), patch.object(archive, 'authority', return_value={}), \
+                    patch.object(archive, 'provenance'), patch.object(archive, 'idle'), \
+                    patch.object(archive, 'ZSTD', '/usr/bin/gzip'):
+                preview = archive.run([])
+                first = copies['one'][0]
+                (first/'state/data/base').write_bytes(b'new'*100000)
+                with self.assertRaises(RuntimeError):
+                    archive.run(['--apply', preview['previewSha256']])
+                token = archive.run([])['previewSha256']
+                with patch.object(archive, 'compare', side_effect=[None, RuntimeError()]):
+                    with self.assertRaises(RuntimeError):
+                        archive.run(['--apply', token])
+                for root, in copies.values():
+                    self.assertTrue((root/'state/data/base').exists())
+                with self.assertRaises(RuntimeError):
+                    archive.run(['--apply', token])
+
+    @unittest.skipUnless(archive.os.name == 'posix', 'Linux only')
+    def test_exact_application_leaves_audited_archive_and_other_files(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            data = root/'state/data'
+            data.mkdir(parents=True)
+            (data/'base').write_bytes(b'old'*100000)
+            (root/'config').write_bytes(b'preserved')
+            with patch.object(archive, 'COPIES', {'one': (root,)}), \
+                    patch.object(archive, 'authority', return_value={}), \
+                    patch.object(archive, 'provenance'), patch.object(archive, 'idle'), \
+                    patch.object(archive, 'ZSTD', '/usr/bin/gzip'):
+                token = archive.run([])['previewSha256']
+                archive.run(['--apply', token])
+                self.assertFalse(data.exists())
+                self.assertEqual((root/'config').read_bytes(), b'preserved')
+                receipt = json.loads((root/'cold-data.receipt.json').read_bytes())
+                verified = (root/'cold-data.verified.json').read_bytes()
+                self.assertEqual(receipt['manifestSha256'], hashlib.sha256(verified).hexdigest())
+                output = root/'cold-data.tar.zst'
+                self.assertEqual(output.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(json.loads(verified)['archives']['one'], hashlib.sha256(output.read_bytes()).hexdigest())
+
+    def test_historical_hold_unrelated_but_operation_or_scratch_reference_blocks(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            hold = folder/'buyer-sms-hold-deploy-history.json'
+            hold.write_text('{"operation":"unrelated"}')
+            archive.check_references(folder)
+            for value in (archive.FIRST, str(archive.COPIES[archive.SECOND][0])):
+                hold.write_text(value)
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder)

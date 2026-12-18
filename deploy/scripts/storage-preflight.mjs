@@ -63,9 +63,28 @@ export function forecastInventory(inventory) {
   };
 }
 
-function observeNativeRetention() {
+export function nativeRetirementAuthority({ stage, mode, repository, manageRetries, watch, roots, source }) {
+  if (stage !== 'retire' || mode !== 'apply' || repository !== '/opt/sabalanerp' || !manageRetries || watch !== '1'
+    || roots.length !== 2 || roots[0] !== '/var/lib/docker/volumes/sabalanerp_backend_recovery/_data/packages'
+    || roots[1] !== '/mnt/sabalanerp-independent-recovery' || !/^sabalan-backup@[A-Za-z0-9._:-]+:\/checkpoints$/.test(source)) {
+    throw new Error('STORAGE_NATIVE_MUTATION_NOT_ADMITTED');
+  }
+  let mount;
+  return () => {
+    const current = execFileSync('/usr/bin/findmnt', ['--noheadings', '--raw', '--output',
+      'ID,SOURCE,FSTYPE,TARGET', '--target', roots[1]], { timeout: 8000, encoding: 'utf8' }).trim();
+    mount ??= current;
+    if (mount !== current || !/^\d+ /.test(current)
+      || current.slice(current.indexOf(' ') + 1) !== [source, 'fuse.sshfs', roots[1]].join(' ')) {
+      throw new Error('STORAGE_BACKUP_MOUNT_IDENTITY_MISMATCH');
+    }
+    return observeNativeRetention('--retirement');
+  };
+}
+
+function observeNativeRetention(command = '--retention') {
   const script = fileURLToPath(new URL('./storage-native.py', import.meta.url));
-  return execFileSync('/usr/bin/python3', ['-IB', script, '--retention'], {
+  return execFileSync('/usr/bin/python3', ['-IB', script, command], {
     env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin' }, timeout: 180_000, encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe', ...Array(6).fill('ignore'), 9],
   }).trimEnd();
@@ -84,7 +103,7 @@ export async function nativeRetentionInventory(roots, observe, scan) {
 
 export async function storagePreflight(args) {
   const values = new Map();
-  const allowed = new Set(['--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention', '--scanner-coordination-root']);
+  const allowed = new Set(['--native-backup-source', '--lock-file', '--lock-fd', '--checkpoint-root', '--journal-root', '--project', '--storage-root', '--required-bytes', '--document', '--protected-image', '--audit', '--mode', '--stage', '--repository-root', '--postgres-root', '--recovery-root', '--source-root', '--report-root', '--transfer-plan', '--image-root', '--content-root', '--forecast-image-bytes', '--retiring-inquiry-root', '--qualified-retention', '--scanner-coordination-root']);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index];
     if (!allowed.has(key) || args[index + 1] === undefined) throw new Error('STORAGE_ARGUMENT_INVALID');
@@ -129,21 +148,32 @@ export async function storagePreflight(args) {
   const scannerCoordination = values.has('--scanner-coordination-root') ? one('--scanner-coordination-root') : undefined;
   if (scannerCoordination && !qualifiedRepository) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
   const manageRetries = process.env.SABALAN_STORAGE_MANAGE === '1' && ['forecast', 'retire'].includes(one('--stage'));
-  const makeAdapter = (serving = []) => dockerStorageAdapter({
+  const makeAdapter = (serving = [], nativeAuthority) => dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
     journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository, manageRetries,
-    scannerCoordination,
+    scannerCoordination, nativeAuthority,
     protectedImages: [...serving, ...(values.get('--protected-image') ?? [])], auditPath: one('--audit'), assertLock,
   });
-  const adapter = makeAdapter();
   const mode = one('--mode');
   if (!['plan', 'apply', 'forecast', 'measure'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
   const stage = values.has('--stage') ? one('--stage') : null;
   if (stage && !['maintenance', 'transfer', 'forecast', 'retire'].includes(stage)) throw new Error('STORAGE_STAGE_INVALID');
   if (stage && (mode === 'forecast') !== (stage === 'forecast')) throw new Error('STORAGE_STAGE_INVALID');
+  const nativeData = values.has('--postgres-root') && one('--postgres-root') === '/var/lib/sabalan-postgres/data';
+  const nativeHost = qualifiedRepository === '/opt/sabalanerp' && [
+    '/etc/sabalan-postgres', '/run/sabalan-postgres', '/var/lib/sabalan-postgres',
+    '/etc/sabalan-ingress', '/run/sabalan-ingress', '/etc/sabalan-runtime/native-recovery.json',
+  ].some(marker => fs.lstatSync(marker, { throwIfNoEntry: false }));
+  let nativeAuthority;
+  if (mode === 'apply' && (nativeHost || nativeData || values.has('--native-backup-source'))) {
+    if (!nativeData || !values.has('--native-backup-source')) throw new Error('STORAGE_NATIVE_MUTATION_NOT_ADMITTED');
+    nativeAuthority = nativeRetirementAuthority({ stage, mode, repository: qualifiedRepository, manageRetries,
+      watch: process.env.SABALAN_STORAGE_WATCH, roots: checkpointRoots, source: one('--native-backup-source') });
+  }
+  const adapter = makeAdapter([], nativeAuthority);
   if (stage && mode !== 'forecast') {
     if (checkpointRoots.length !== 2) throw new Error('STORAGE_CHECKPOINT_ROOT_REQUIRED');
-    await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1], { minimum: manageRetries ? 2 : 0 });
+    await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1], { minimum: manageRetries ? 2 : 0, native: Boolean(nativeAuthority) });
   }
 
   if (mode === 'measure' && (stage !== 'maintenance' || !qualifiedRepository

@@ -30,6 +30,29 @@ class NativeRetention(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(RuntimeError):
                 evidence(other, other, encode(other))
 
+    def test_retirement_requires_complete_pinned_rollback_images(self):
+        images = {name: 'sha256:' + letter * 64
+                  for name, letter in zip(('backend', 'frontend', 'nginx', 'postgres'), 'abcd')}
+        self.assertEqual(storage.rollback_images(images), tuple(images.values()))
+        for invalid in [dict(images, postgres='postgres:latest'), dict(images, inquiry=None),
+                        dict(images, frontend=None), dict(images, extra=images['postgres']), {}]:
+            with self.assertRaises(RuntimeError):
+                storage.rollback_images(invalid)
+
+    def test_completed_rollback_identity_is_queried_under_the_same_database_pin(self):
+        from unittest.mock import patch
+        release = dict(system='123', oid='42', operation='deploy-test', commit='a' * 40)
+        identity = dict(systemIdentifier='123', databaseOid='42', operator='reader', database='sabalanerp')
+        images = {name: 'sha256:' + letter * 64
+                  for name, letter in zip(('backend', 'frontend', 'nginx', 'postgres'), 'abcd')}
+        with patch.object(storage.pg, 'verify', return_value=identity) as verify, patch('subprocess.run') as query:
+            query.return_value.stdout = storage.json.dumps(images).encode()
+            self.assertEqual(storage.completed_rollback(release), tuple(images.values()))
+            self.assertIn(b'BEGIN READ ONLY', query.call_args.kwargs['input'])
+            verify.side_effect = [identity, dict(identity, databaseOid='43')]
+            with self.assertRaises(RuntimeError):
+                storage.completed_rollback(release)
+
     def test_retention_cli_refuses_unlocked_observer(self):
         import subprocess
         import sys

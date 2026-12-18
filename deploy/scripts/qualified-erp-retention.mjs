@@ -302,7 +302,9 @@ export async function inspectQualifiedRetention({ repository, project, journalRo
       const tags = releaseReferences(role, release.manifest.browserId);
       const native = imageById.get(selection.image);
       let reason;
-      if (retryReferenced || referenced.has(selection.image) || provisional.has(selection.image)) reason = 'referenced';
+      const { index, platform, config } = selection.archiveGraph;
+      if (retryReferenced || [selection.image, index, platform, config]
+        .some(id => referenced.has(id) || provisional.has(id))) reason = 'referenced';
       else if (images.some(row => row.Id !== selection.image && (row.RepoTags ?? []).some(ref => tags.includes(ref)))) reason = 'qualified-tag-remapped';
       else if (native) {
         try {
@@ -348,7 +350,7 @@ function recordReceipt(file, artifact, release, observation) {
   syncDirectory(path.dirname(file));
 }
 
-export async function retireQualifiedRole(task, { assertLock, removeTag, snapshot }) {
+export async function retireQualifiedRole(task, { assertLock, removeTag, snapshot, beforeRemoval }) {
   const { release, role, selection } = task;
   const find = async () => (await snapshot()).qualified.eligible.find(row => row.release.pin === release.pin && row.role === role
     && row.release.retirementSha256 === release.retirementSha256 && row.release.journalSha256 === release.journalSha256);
@@ -391,6 +393,7 @@ export async function retireQualifiedRole(task, { assertLock, removeTag, snapsho
       if (!claimed) recordReceipt(intent, artifact, current.release, kind === 'image' ? { tag: current.tag } : { path: selection.archiveFile });
       await assertLock();
       if (kind === 'image') {
+        await beforeRemoval?.(current);
         await removeTag(current.tag);
         assert.equal((await snapshot()).nativeImages.some(row => row.Id === selection.image), false, 'STORAGE_QUALIFIED_IMAGE_STILL_PRESENT');
       } else {
@@ -398,6 +401,12 @@ export async function retireQualifiedRole(task, { assertLock, removeTag, snapsho
         assert.ok(owned.uid === 0 && (owned.mode & 0o777) === 0o400, 'STORAGE_QUALIFIED_ARCHIVE_OWNERSHIP_CHANGED');
         await verifyArchiveBytes(selection.archiveFile, selection.archiveGraph);
         await assertLock();
+        if (beforeRemoval) {
+          await beforeRemoval(current);
+          const fresh = fs.lstatSync(selection.archiveFile);
+          assert.ok(['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs', 'mode', 'nlink', 'uid']
+            .every(key => fresh[key] === owned[key]), 'STORAGE_QUALIFIED_ARCHIVE_OWNERSHIP_CHANGED');
+        }
         fs.unlinkSync(selection.archiveFile);
         syncDirectory(release.directory);
       }

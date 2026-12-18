@@ -44,7 +44,9 @@ class CoverageTest(unittest.TestCase):
         self.enterContext(patch.object(archive, '_REMOTE', vault))
         self.mount = self.enterContext(patch.object(archive, '_mount', return_value='42'))
         points = []
-        for name in ['previous', 'earlier']:
+        operation = 'engine-1'
+        self.packages = {}
+        for name in [operation, 'previous', 'earlier']:
             p = packages.ReadbackTest()
             self.addCleanup(p.doCleanups)
             p.setUp()
@@ -58,17 +60,23 @@ class CoverageTest(unittest.TestCase):
                 p.metadata[key] = p.metadata[key].replace('deploy-test', name)
             p.metadata.update(id=name, deploymentId=name, checksum=sha(data), size=len(data),
                               remoteFingerprint=dict(size=len(data), mtimeMs=p.remote.stat().st_mtime_ns//1000000))
-            p.seal(drilled=True)
+            self.packages[name] = p
+            p.seal(drilled=name != operation)
             side = Path(str(p.remote)+'.json')
-            points.append(dict(id=name, checksum=sha(data), size=len(data), metadataSha256=sha(side.read_bytes())))
+            if name != operation:
+                points.append(dict(id=name, checksum=sha(data), size=len(data), metadataSha256=sha(side.read_bytes())))
+            if name == 'earlier':
+                p.local.unlink()
+                Path(str(p.local)+'.json').unlink()
+                continue
             t.catalog[p.local.relative_to(root).as_posix()] = (sha(data), len(data), p.remote)
-        operation = 'engine-1'
         response = archive._canonical(dict(deploymentId=operation, retainedPoints=points,
-            plan=dict(keepIds=['previous', 'earlier'], deleteIds=[]))) + b'\n'
+            plan=dict(keepIds=[operation, 'previous', 'earlier'], deleteIds=[]))) + b'\n'
         raw = archive._canonical(dict(deploymentId=operation, stage='AFTER_CHECKPOINT',
             format='sabalan-original-host-backup-retention/v1', responseSha256=sha(response),
             responseRawBase64=base64.b64encode(response).decode()))
         self.report = t.local / 'remote-retention-engine-1-AFTER_CHECKPOINT.json'
+        self.original = raw
         self.report.write_bytes(raw)
         self.report.chmod(0o400)
         custody = object.__new__(NativeEngineCustody)
@@ -77,7 +85,8 @@ class CoverageTest(unittest.TestCase):
         gate = self.gate = object.__new__(NativeEngineCheckpoint)
         gate.capture = object.__new__(NativeEngineProducer)
         gate.capture.retention = sha(raw)
-        gate.fleet = unittest.mock.Mock(operation=operation)
+        gate.fleet = unittest.mock.Mock(operation=operation, release='candidate')
+        gate.row = json.dumps(self.packages[operation].metadata)
         gate.step, gate.backup, gate.mount = 3, 'backup', '42'
         r = self.recovery = object.__new__(NativeEngineRecovery)
         r.operation, r.directory, r.pin = operation, t.local, custody.pin
@@ -149,6 +158,61 @@ class CoverageTest(unittest.TestCase):
         r._coverage()
         r.digest, self.gate.step = 'a'*64, 4
         return r._coverage
+
+    def test_each_of_three_checkpoints_requires_unambiguous_retention(self):
+        for name in self.packages:
+            for field in ('keepIds', 'deleteIds'):
+                with self.subTest(name=name, field=field):
+                    report = json.loads(self.original)
+                    response = json.loads(base64.b64decode(report['responseRawBase64']))
+                    if field == 'keepIds':
+                        response['plan'][field].remove(name)
+                    else:
+                        response['plan'][field].append(name)
+                    data = archive._canonical(response)
+                    report.update(responseSha256=sha(data), responseRawBase64=base64.b64encode(data).decode())
+                    raw = archive._canonical(report)
+                    self.report.write_bytes(raw)
+                    self.gate.capture.retention = sha(raw)
+                    with self.assertRaises(Blocked):
+                        self.recovery._coverage()
+                    self.t.process.assert_not_called()
+                    self.recovery.coverage = NativeEngineCoverage(self.recovery.coverage.custody, self.gate)
+
+    def test_remote_only_healthy_point_is_read_back_again_on_reverse(self):
+        verify = self.reverse()
+        older = self.packages['earlier'].remote
+        older.write_bytes(older.read_bytes()[:-1]+b'!')
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_older_point_must_remain_held_during_remote_challenge(self):
+        verify = self.reverse()
+        exchange = self.t.exchange
+        def changed(*args, **kwargs):
+            exchange(*args, **kwargs)
+            self.packages['earlier'].remote.unlink()
+        self.t.process.return_value.communicate.side_effect = changed
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_fresh_remote_transport_must_match_checkpoint_row(self):
+        side = Path(str(self.packages['engine-1'].remote)+'.json')
+        envelope = json.loads(side.read_bytes())
+        envelope['releaseId'] = 'other'
+        side.write_bytes(archive._canonical(envelope))
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+
+    def test_reverse_rejects_resealed_current_metadata_even_with_unchanged_payload(self):
+        verify = self.reverse()
+        current = self.packages['engine-1']
+        current.metadata['createdAt'] = '2026-12-17T10:00:00.000Z'
+        current.seal()
+        self.gate.row = json.dumps(current.metadata)
+        with self.assertRaises(Blocked):
+            verify()
 
     def test_reverse_rejects_mount_loss_during_challenge(self):
         verify = self.reverse()

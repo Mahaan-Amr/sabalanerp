@@ -9,6 +9,7 @@ import time
 
 from docker_engine_controller import Blocked, require
 import native_checkpoint as archive
+from native_engine_bulk_pack import _readback
 from native_engine_bulk_seal import seal_bulk
 from native_engine_bulk_transport import transfer_bulk, verify_remote_bulk
 from native_engine_checkpoint import NativeEngineCheckpoint
@@ -37,25 +38,71 @@ def _points(operation, pin):
     require(_sha(data) == report['responseSha256'])
     response = archive._parse(data)
     points = response['retainedPoints']
-    require(response['deploymentId'] == operation and len(points) == 2
-            and len({p['id'] for p in points}) == 2)
+    keep, delete = response['plan']['keepIds'], response['plan']['deleteIds']
+    require(response['deploymentId'] == operation and isinstance(points, list) and len(points) == 2
+            and isinstance(keep, list) and isinstance(delete, list)
+            and len(keep) == len(set(keep)) and not set(keep).intersection(delete))
+    required = {operation, *(point['id'] for point in points)}
+    require(len(required) == 3 and required.issubset(keep)
+            and all(re.fullmatch('[a-zA-Z0-9_-]{1,160}', name) for name in required))
     for point in points:
-        name = point['id']
-        require(re.fullmatch('[a-zA-Z0-9_-]{1,160}', name)
-                and name in response['plan']['keepIds'] and name not in response['plan']['deleteIds'])
+        require(type(point['size']) is int and point['size'] > 0
+                and all(re.fullmatch('[a-f0-9]{64}', point[k]) for k in ('checksum', 'metadataSha256')))
     return points
+
+
+def _older_archive(point, checkpoint, check):
+    # The receipt binds the metadata digest, but supplies no release path.
+    # Resolve a unique independent copy without requiring a third local file.
+    name = point['id'] + '.sabrec'
+    matches = []
+    with os.scandir(archive._REMOTE) as entries:
+        for entry in entries:
+            check()
+            if entry.is_dir(follow_symlinks=False) and re.fullmatch('[a-zA-Z0-9_-]{1,160}', entry.name):
+                side = Path(entry.path) / (name + '.json')
+                try:
+                    side.lstat()
+                except FileNotFoundError:
+                    continue
+                matches.append(side)
+    side, = matches
+    remote = side.with_suffix('')
+    for path in (remote, side):
+        require(archive._mount(checkpoint.backup, path) == checkpoint.mount)
+    require(archive._snapshot(side).st_size <= 64 * 1024**2)
+    raw = side.read_bytes()
+    require(_sha(raw) == point['metadataSha256'])
+    metadata = archive._parse(raw)
+    require(metadata['id'] == point['id'] and metadata['releaseId'] == side.parent.name
+            and metadata['remoteVerified'] is True and metadata['lastDrill']['status'] == 'HEALTHY'
+            and metadata['size'] == point['size'] and metadata['checksum'] == point['checksum'])
+    return remote
 
 
 def _references(points, checkpoint, check):
     require(archive._mount(checkpoint.backup, archive._REMOTE) == checkpoint.mount)
+    older = _older_archive(points[1], checkpoint, check)
+    pins = {older: archive._identity(archive._snapshot(older))}
     refs = {}
-    for point in points:
+    current = archive._parse(checkpoint.row.encode())
+    archive._validate(current)
+    require(current['id'] == checkpoint.fleet.operation and current['releaseId'] == checkpoint.fleet.release)
+    # The producer sorts healthy replacements newest first. The fresh checkpoint
+    # is active and independently read back, but has no independent drill yet.
+    for point in (current, points[0]):
         check()
         name = point['id']
         local = ROOT / VOLUMES / 'sabalanerp_backend_recovery/_data/packages' / (name+'.sabrec')
         side = Path(str(local)+'.json')
         require(archive._snapshot(side).st_size <= 64 * 1024**2)
-        metadata = archive._parse(side.read_bytes())['canonicalMetadata']
+        envelope = archive._parse(side.read_bytes())
+        metadata = envelope['canonicalMetadata']
+        seal = _sha(archive._canonical(metadata))
+        expected = dict(metadata, canonicalMetadata=metadata, canonicalMetadataSha256=seal)
+        locator = f'/app/storage/recovery/packages/{local.name}'
+        require(metadata['localPath'] == metadata['archivePath'] == locator
+                and archive._canonical(envelope) == archive._canonical(dict(expected, metadataPath=locator+'.json')))
         release = metadata['releaseId']
         require(re.fullmatch('[a-zA-Z0-9_-]{1,160}', release)
                 and metadata['id'] == metadata['deploymentId'] == name
@@ -69,11 +116,20 @@ def _references(points, checkpoint, check):
             require(archive._mount(checkpoint.backup, path) == checkpoint.mount)
         require(archive._snapshot(other).st_size <= 64 * 1024**2)
         raw = other.read_bytes()
-        require(_sha(raw) == point['metadataSha256']
-                and archive._canonical(archive._parse(raw)['canonicalMetadata']) == archive._canonical(metadata))
+        transport = archive._parse(raw)
+        del expected['archivePath'], expected['localPath']
+        if point is current:
+            require(archive._canonical(metadata) == archive._canonical(current))
+        else:
+            # Retention verified the complete drill, including this exact annotation.
+            require(_sha(raw) == point['metadataSha256'] and transport['lastDrill']['status'] == 'HEALTHY')
+            expected.update(lastDrill=transport['lastDrill'], independentRestoreVerified=True)
+        require(archive._canonical(transport) == archive._canonical(expected))
+        for path in (local, side, remote, other):
+            pins[path] = archive._identity(archive._snapshot(path))
         refs[local.relative_to(ROOT).as_posix()] = (
             point['checksum'], point['size'], lambda path=remote: _package(path, checkpoint))
-    return refs
+    return refs, older, pins
 
 
 @contextmanager
@@ -136,8 +192,11 @@ class NativeEngineCoverage:
 
             check()
             retention = gate.capture.retention
+            row = _sha(gate.row.encode())
             points = _points(operation, retention)
-            refs = _references(points, gate, check)
+            refs, older, pins = _references(points, gate, check)
+            with _package(older, gate) as stream:
+                require(_readback(stream, check, points[1]['size']) == points[1]['checksum'])
             path = c.directory / 'bulk.enc'
             record = c.directory / 'bulk-receipt.json'
             options = dict(operation=operation, guard=check, pin=c.pin, verifier=c.verifier)
@@ -149,7 +208,7 @@ class NativeEngineCoverage:
                 require(receipt['bulk']['bulk_digest'] == recovery.local_bulk)
                 self.cipher = _private(path)
                 result = transfer_bulk(c.directory, receipt=receipt, upload=dict(c.transfer), **options)
-                self.data = _canonical(dict(result, retention=retention, pin=c.pin))
+                self.data = _canonical(dict(result, retention=retention, checkpoint=row, pin=c.pin))
                 with _create(record) as out:
                     require(out.write(self.data) == len(self.data))
                 self.record = _private(record)
@@ -157,7 +216,8 @@ class NativeEngineCoverage:
                 require(_private(record) == self.record and record.read_bytes() == self.data)
                 evidence = archive._parse(self.data)
                 receipt = evidence['receipt']
-                require(evidence['retention'] == retention and evidence['pin'] == c.pin
+                require(evidence['retention'] == retention and evidence['checkpoint'] == row
+                        and evidence['pin'] == c.pin
                         and receipt['bulk']['bulk_digest'] == recovery.local_bulk
                         and _private(path) == self.cipher)
                 result = verify_remote_bulk(c.directory, receipt=receipt, **options)
@@ -165,7 +225,8 @@ class NativeEngineCoverage:
                     and result['operation'] == operation and re.fullmatch('[a-f0-9]{64}', result['proof'])
                     and _private(path) == self.cipher and _private(record) == self.record
                     and record.read_bytes() == self.data and _points(operation, retention) == points)
-            require(_references(points, gate, check).keys() == refs.keys())
+            require(gate.capture.retention == retention and _sha(gate.row.encode()) == row
+                    and _references(points, gate, check)[2] == pins)
             check()
             c.check()
             self.step = step + 1

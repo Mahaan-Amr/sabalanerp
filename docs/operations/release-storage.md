@@ -30,6 +30,8 @@ Install under operator change control after verifying the reviewed commit and bu
 
 Include `deploy/scripts/storage-native.py`, `native_postgres.py`, `native_postgres_transport.py`, `backend-runtime-owner.py` and `same-release-host.py` together in the pinned scripts directory. The native forecast needs Python 3.11+, the system PostgreSQL and ingress identity checks, and root-owned production, native PostgreSQL and host ingress Compose files in the serving checkout. Under the deployment lock it verifies the enrolled ingress, live socket mounts, database identity and serving fleet before measuring host PGDATA and WAL. Any partial enrollment fails closed. Native storage permits the watch and the narrowly scoped management path below. The native backup stage only measures capacity. General maintenance and transfer remain blocked.
 
+Both storage services keep `ProtectSystem=strict`. The native ingress check runs `nginx -T`, which opens the existing `/run/nginx.pid` for writing during configuration validation. Both units allow that exact file only under `/run`. Only the manager also allows writes to `/opt/sabalanerp/.deploy-state`. If the PID file is missing, verify host nginx health before retrying. Keep the rest of `/run` read-only.
+
 From the verified bundle as root, install the launcher and units under root-owned directories with no group or other write access. Stop and disable any previous timer instance before enabling another pin. Let an active probe finish.
 
 ```sh

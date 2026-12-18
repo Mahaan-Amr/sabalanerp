@@ -8,6 +8,7 @@ User=root
 UMask=0077
 ExecStart=/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root /bin/sh /usr/local/lib/sabalanerp-storage-watch.sh %i
 ProtectSystem=strict
+ReadWritePaths=/run/nginx.pid
 NoNewPrivileges=true
 PrivateTmp=true
 Nice=15

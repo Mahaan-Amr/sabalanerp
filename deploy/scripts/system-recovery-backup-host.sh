@@ -192,7 +192,7 @@ run_system_recovery_backup() {
 
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
     [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$COMPOSE_FILE" = docker-compose.prod.yml ] \
-      && [ "$SYSTEM_RECOVERY_OWNER_HANDOFF" -eq 1 ] && [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] \
+      && [ "$SYSTEM_RECOVERY_OWNER_HANDOFF" -eq 0 ] && [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] \
       && [ "$protected_backend_role" = RESTRICTED ] && [ "$ERP_EDGE_FALLBACK" -eq 0 ] || exit 1
     native_runtime="$(python3 -EsB "$SCRIPT_DIR/native_private_session.py" backup-runtime </dev/null 7<&- 8<&-)" || exit 1
     SABALAN_POSTGRES_SOCKET_GID="${native_runtime%% *}"
@@ -280,6 +280,13 @@ run_system_recovery_backup() {
     "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json"
 
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    if [ "$NATIVE_CHECKPOINT_PREFLIGHT" -eq 1 ]; then
+      verify_system_recovery_reopened_configuration
+      cleanup_locks
+      trap - EXIT INT TERM HUP
+      echo NATIVE_CHECKPOINT_PREFLIGHT_OK
+      return 0
+    fi
     # The child owns one private psql channel. It must not inherit owner input.
     python3 -EsB "$SCRIPT_DIR/native_private_session.py" hold-backup "$DEPLOYMENT_ID" "$$" </dev/null 7<&- 8<&- &
     ADVISORY_PID=$!
@@ -296,7 +303,11 @@ run_system_recovery_backup() {
   fi
   # The independent intent keeps ordinary release restart logic from
   # reinterpreting an interrupted backup as a release it can recreate.
-  node "${SYSTEM_RECOVERY_BACKUP_HOST}" hold "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    node "${SYSTEM_RECOVERY_BACKUP_HOST}" hold-checkpoint "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}"
+  else
+    node "${SYSTEM_RECOVERY_BACKUP_HOST}" hold "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}"
+  fi
   control prepare
   control acquire
   DB_LEASE_ACQUIRED=1
@@ -333,40 +344,49 @@ run_system_recovery_backup() {
     export SYSTEM_RECOVERY_OWNER_CONTAINER
   fi
 
-  system_recovery_owner_command &
-  backup_owner_pid=$!
-  exec 8<&-
-  backup_heartbeat_good=1
-  backup_heartbeat_elapsed=0
-  while kill -0 "${backup_owner_pid}" 2>/dev/null; do
-    sleep 5
-    if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ] \
-      && ! node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" within-budget "${restore_mutation_started}"; then
-      # Fence the old MUTATION_STARTED boundary before requesting termination.
-      # No rollback begins until Compose is reaped and native closure is proven.
-      phase ROLLBACK_STARTED || backup_heartbeat_good=0
-      node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" stop-owner \
-        "${SYSTEM_RECOVERY_OWNER_CONTAINER}" "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
-        "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}" || backup_heartbeat_good=0
-      break
-    fi
-    backup_heartbeat_elapsed=$((backup_heartbeat_elapsed + 5))
-    if [ "${backup_heartbeat_elapsed}" -ge 15 ]; then
-      if ! assert_system_recovery_advisory || ! verify_public_maintenance || ! control heartbeat; then
-        backup_heartbeat_good=0
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    # Only the coordinated deployment checkpoint runs under the host lease.
+    # An application archive has separate authorization and cannot replace it.
+    assert_system_recovery_advisory
+    system_recovery_checkpoint
+    assert_system_recovery_advisory
+    verify_public_maintenance
+  else
+    system_recovery_owner_command &
+    backup_owner_pid=$!
+    exec 8<&-
+    backup_heartbeat_good=1
+    backup_heartbeat_elapsed=0
+    while kill -0 "${backup_owner_pid}" 2>/dev/null; do
+      sleep 5
+      if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ] \
+        && ! node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" within-budget "${restore_mutation_started}"; then
+        # Fence the old MUTATION_STARTED boundary before requesting termination.
+        # No rollback begins until Compose is reaped and native closure is proven.
+        phase ROLLBACK_STARTED || backup_heartbeat_good=0
+        node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" stop-owner \
+          "${SYSTEM_RECOVERY_OWNER_CONTAINER}" "${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
+          "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}" || backup_heartbeat_good=0
+        break
       fi
-      backup_heartbeat_elapsed=0
+      backup_heartbeat_elapsed=$((backup_heartbeat_elapsed + 5))
+      if [ "${backup_heartbeat_elapsed}" -ge 15 ]; then
+        if ! assert_system_recovery_advisory || ! verify_public_maintenance || ! control heartbeat; then
+          backup_heartbeat_good=0
+        fi
+        backup_heartbeat_elapsed=0
+      fi
+    done
+    owner_status=0
+    wait "${backup_owner_pid}" || owner_status=$?
+    backup_owner_pid=""
+    [ "${owner_status}" -eq 0 ] || return "${owner_status}"
+    if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
+      node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" within-budget "${restore_mutation_started}" || return 1
+      [ "${DEPLOYMENT_PHASE:-}" != ROLLBACK_STARTED ] || return 1
     fi
-  done
-  owner_status=0
-  wait "${backup_owner_pid}" || owner_status=$?
-  backup_owner_pid=""
-  [ "${owner_status}" -eq 0 ] || return "${owner_status}"
-  if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
-    node "${OPERATIONS_ROOT}/deploy/scripts/system-recovery-owner-host.mjs" within-budget "${restore_mutation_started}" || return 1
-    [ "${DEPLOYMENT_PHASE:-}" != ROLLBACK_STARTED ] || return 1
+    [ "${backup_heartbeat_good}" -eq 1 ]
   fi
-  [ "${backup_heartbeat_good}" -eq 1 ]
   assert_system_recovery_advisory
   control heartbeat
   assert_original_legacy_still_stopped
@@ -375,16 +395,6 @@ run_system_recovery_backup() {
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
     phase MIGRATIONS_APPLIED
     phase RELEASE_STARTED
-  fi
-
-  # The application archive is not the coordinated V2 checkpoint required
-  # by same-release recovery for a subsequent pre-mutation abort.
-  if [ "$NATIVE_CONTROL" -eq 1 ]; then
-    verify_public_maintenance
-    assert_system_recovery_advisory
-    system_recovery_checkpoint
-    assert_system_recovery_advisory
-    verify_public_maintenance
   fi
 
   # The restart helper guards the original FD9, lease, configuration bytes,
@@ -398,7 +408,6 @@ run_system_recovery_backup() {
   set --
   original_start_command=start-original
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
-    export SYSTEM_RECOVERY_OPERATION_ID
     original_start_command=native-start-original
     set -- "$ADVISORY_PID"
   fi
@@ -428,7 +437,11 @@ run_system_recovery_backup() {
     DEPLOYMENT_PHASE=ABORTED DEPLOYMENT_RESULT=ABORTED control finish
   fi
   MAINTENANCE_ACTIVE=0
-  node "${SYSTEM_RECOVERY_BACKUP_HOST}" clear "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    node "${SYSTEM_RECOVERY_BACKUP_HOST}" clear-checkpoint "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}"
+  else
+    node "${SYSTEM_RECOVERY_BACKUP_HOST}" clear "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}"
+  fi
   cleanup_locks
   trap - EXIT INT TERM HUP
   echo 'System Recovery backup completed. The verified original release reopened.'

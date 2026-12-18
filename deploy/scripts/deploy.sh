@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 
-if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ] || [ -e /etc/sabalan-runtime/native-recovery.json ]; }; then
+NATIVE_CHECKPOINT_PREFLIGHT=0
+if [ "${1:-}" = --native-checkpoint-preflight ]; then
+  [ "$#" -eq 2 ] && [ "$2" = /opt/sabalanerp/deploy/.env.prod ] \
+    && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] && [ -f /etc/sabalan-runtime/native-recovery.json ] || exit 1
+  NATIVE_CHECKPOINT_PREFLIGHT=1
+elif [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ] || [ -e /etc/sabalan-runtime/native-recovery.json ]; }; then
   echo 'NATIVE_POSTGRES_RELEASE_NOT_ADMITTED' >&2
   exit 1
 fi
@@ -114,6 +119,11 @@ case "${1:-}" in
   --system-recovery-owner)
     [ "$#" -eq 4 ] || exit 1
     exec node "${SYSTEM_RECOVERY_BACKUP_HOST}" launch-owner "${SCRIPT_DIR}/deploy.sh" "$2" "$3" "$4"
+    ;;
+  --native-checkpoint-preflight)
+    [ "$NATIVE_CHECKPOINT_PREFLIGHT" -eq 1 ] && [ "$REPO_ROOT" = /opt/sabalanerp ] || exit 1
+    SYSTEM_RECOVERY_BACKUP=1
+    shift
     ;;
   --system-recovery-owner-input)
     [ "$#" -eq 4 ] && [ ! -t 0 ] || exit 1
@@ -2388,6 +2398,7 @@ node "${OPERATIONS_ROOT}/deploy/scripts/first-role-cutover-host-guard.mjs" "${SE
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then
   # shellcheck source=deploy/scripts/system-recovery-backup-host.sh
   . "${SCRIPT_DIR}/system-recovery-backup-host.sh"
+  if [ "$NATIVE_CHECKPOINT_PREFLIGHT" -eq 1 ]; then NATIVE_CONTROL=1; fi
   run_system_recovery_backup
   exit 0
 fi

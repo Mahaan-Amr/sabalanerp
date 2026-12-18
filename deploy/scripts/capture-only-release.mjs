@@ -227,9 +227,7 @@ async function startPinned(file,environmentFile,composeFile,waitSeconds,startedN
    assert.equal(session.phase,'REMOTE_CHECKPOINT_VERIFIED');
    assert.match(session.deploymentId,/^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-backup$/);
    const intent=JSON.parse(read(path.join(path.dirname(file),'system-recovery-backup-active.json')));
-   assert.equal(intent.deploymentId,session.deploymentId);
-   assert.match(intent.operationId,/^c[a-z0-9]{24}$/);
-   assert.equal(intent.operationId,process.env.SYSTEM_RECOVERY_OPERATION_ID);
+   assert.deepEqual(intent,{deploymentId:session.deploymentId,purpose:'NATIVE_V2'});
    const script=fileURLToPath(new URL('./native_private_session.py',import.meta.url));
    await execute(['-EsB',script,'check-backup-start',session.deploymentId,advisoryPid],bytes({deploymentId:session.deploymentId,
     releaseId:session.releaseId,phase:session.phase,leaseToken:session.leaseToken}),'/usr/bin/python3');

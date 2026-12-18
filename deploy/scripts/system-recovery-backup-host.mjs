@@ -69,18 +69,24 @@ async function relayInput(runner, envFile, operationId, action) {
 }
 
 function updateIntent(action, file, deploymentId, operationId) {
+  const checkpoint = action === 'hold-checkpoint' || action === 'clear-checkpoint';
+  const record = checkpoint ? { deploymentId, purpose: 'NATIVE_V2' } : { deploymentId, operationId };
+  const validOwner = checkpoint
+    ? operationId === undefined && /^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-backup$/.test(deploymentId)
+      && file === '/opt/sabalanerp/.deploy-state/system-recovery-backup-active.json'
+    : operationIdPattern.test(operationId ?? '');
   if (process.platform !== 'linux' || process.getuid() !== 0 || realpathSync(dirname(file)) !== dirname(file)
-    || !deploymentIdPattern.test(deploymentId ?? '') || !operationIdPattern.test(operationId ?? '')) throw new Error();
-  if (action === 'hold') {
+    || !deploymentIdPattern.test(deploymentId ?? '') || !validOwner) throw new Error();
+  if (action === 'hold' || action === 'hold-checkpoint') {
     const fd = openSync(file, 'wx', 0o400);
     try {
-      writeFileSync(fd, JSON.stringify({ deploymentId, operationId }) + '\n');
+      writeFileSync(fd, JSON.stringify(record) + '\n');
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
   } else {
-    const expected = JSON.stringify({ deploymentId, operationId }) + '\n';
+    const expected = JSON.stringify(record) + '\n';
     if (readFileSync(file, 'utf8') !== expected) throw new Error();
     renameSync(file, join(dirname(file), 'system-recovery-backup-' + deploymentId + '.completed.json'));
   }
@@ -92,6 +98,7 @@ const [command, ...args] = process.argv.slice(2);
 try {
   if (command === 'launch' && args.length === 3) process.exitCode = await relayInput(...args);
   else if (command === 'launch-owner' && args.length === 4) process.exitCode = await relayInput(...args);
+  else if ((command === 'hold-checkpoint' || command === 'clear-checkpoint') && args.length === 2) updateIntent(command, ...args);
   else if ((command === 'hold' || command === 'clear') && args.length === 3) updateIntent(command, ...args);
   else throw new Error();
 } catch {

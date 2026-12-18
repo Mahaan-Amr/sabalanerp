@@ -57,6 +57,64 @@ class Drain(unittest.TestCase):
         self.d = drain.NativeEngineDrain(self.m, f)
         self.addCleanup(self.d.close)
 
+    def fleet_observer(self):
+        from native_advisory import NativeAdvisory
+        advisory = NativeAdvisory(Mock(path=drain.fleet.STATE / 'deployment.lock'), 'op')
+        advisory.binding = Mock(return_value=('host', 'session', {}))
+        return drain.fleet.NativeEngineFleet(advisory, 'op', 'release', 'a'*40, {})
+
+    def test_failed_fleet_observation_permanently_blocks_drain(self):
+        self.prepare()
+        self.enterContext(patch('native_postgres.check_identity'))
+        self.enterContext(patch('native_engine_fleet._serving'))
+        gates = drain.fleet.GATES
+        for passed in range(len(gates) + 1):
+            with self.subTest(passed=passed):
+                f = self.fleet_observer()
+                for gate in gates[:passed]:
+                    f.evidence('op', gate)
+                if passed == len(gates):
+                    drain.NativeEngineDrain(self.m, f).close()
+                attempt = gates[passed] if passed < len(gates) else gates[-1]
+                with patch('native_engine_fleet._inventory', side_effect=RuntimeError()):
+                    with self.assertRaises(Blocked):
+                        f.evidence('op', attempt)
+                with self.assertRaises(Blocked):
+                    drain.NativeEngineDrain(self.m, f)
+                with self.assertRaises(Blocked):
+                    f.evidence('op', attempt)
+                with self.assertRaises(Blocked):
+                    drain.NativeEngineDrain(self.m, f)
+
+    def test_nested_failed_observation_cannot_be_overwritten_by_outer_success(self):
+        self.prepare()
+        f = self.fleet_observer()
+
+        def observe(*args):
+            with self.assertRaises(Blocked):
+                f.evidence('op', drain.fleet.GATES[0])
+            return self.inventory.return_value
+
+        self.inventory.side_effect = observe
+        with self.assertRaises(Blocked):
+            f.evidence('op', drain.fleet.GATES[0])
+
+    def test_existing_drain_loses_closure_after_fleet_or_operation_failure(self):
+        for failure in ('fleet', 'operation'):
+            with self.subTest(failure=failure):
+                self.closed()
+                self.advance()
+                self.advance()
+                self.d.assert_closed()
+                with self.assertRaises(Blocked):
+                    if failure == 'fleet':
+                        self.d.original.evidence('op', drain.fleet.GATES[-1])
+                    else:
+                        self.d.evidence('other', drain.GATES[1])
+                with self.assertRaises(Blocked):
+                    self.d.assert_closed()
+                self.doCleanups()
+
     def advance(self):
         row = self.rows[self.index]
         row['sha256'] = self.d.evidence('op', row['phase'])

@@ -50,6 +50,7 @@ class NativeEngineDrain:
 
     def _history(self):
         m, f = self.masks, self.original
+        require(f.index == len(fleet.GATES) and f.operation == m.journal.operation)
         rows = m.host.history(m.journal, m.supervisor)
         require(m.supervisor.owner == (*f.binding[:2], f.operation)
                 and rows[:len(self.prefix)] == self.prefix
@@ -129,8 +130,9 @@ class NativeEngineDrain:
 
     def evidence(self, operation, gate):
         try:
-            require(not self.failed and operation == self.original.operation)
+            require(not self.failed)
             self.failed = True
+            require(operation == self.original.operation)
             rows = self._history()
             reverse = self.step >= 3
             phases = _install_phases(OLD if reverse else NEW)

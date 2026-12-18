@@ -446,13 +446,47 @@ def _backup_lock(action, operation, process):
         finally:
             os.close(parent)
         return
-    require(action == 'check-backup')
+    require(action in ('check-backup', 'check-backup-start', 'check-backup-drain', 'check-backup-quiet'))
     pg.owned(receipt, stat.S_ISREG, 0o400)
     proof = json.loads(receipt.read_bytes())
     require(proof['holder'] == pid)
     pin, uid, gid = pg.preflight()
     server = pg.process(uid, gid)
-    sql = 'BEGIN READ ONLY; SELECT (' + holder_sql(operation, pin, proof['session']) + '); ROLLBACK;'
+    condition = holder_sql(operation, pin, proof['session'])
+    if action != 'check-backup':
+        phase = 'REMOTE_CHECKPOINT_VERIFIED' if action == 'check-backup-start' else 'TRAFFIC_BLOCKED'
+        from native_postgres_transport import pinned_overlays
+        from native_source_fence import probe
+        pinned_overlays()
+        probe()
+        session = json.load(sys.stdin)
+        release = operation.removeprefix('deploy-')
+        require(session['deploymentId'] == operation and session['releaseId'] == release
+                and session['phase'] == phase
+                and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
+        digest = hashlib.sha256(session['leaseToken'].encode('ascii')).hexdigest()
+        condition += f""" AND EXISTS (SELECT FROM public.deployment_operations
+            WHERE id='{operation}' AND "releaseId"='{release}' AND phase='{phase}'
+              AND "activeKey"='production' AND "completedAt" IS NULL
+              AND sha256(convert_to("leaseToken",'UTF8'))=decode('{digest}','hex')
+              AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '30 seconds')"""
+        if action == 'check-backup-start':
+            condition += f""" AND EXISTS (SELECT FROM public.deployment_operations
+                WHERE id='{operation}' AND "checkpointJson"->>'deploymentId'=id
+                  AND "checkpointJson"->>'releaseId'="releaseId"
+                  AND "checkpointJson"->>'targetCommit'="targetCommit"
+                  AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb)"""
+    if action == 'check-backup-quiet':
+        # Unix socket clients have no IP. Exclude only this probe and the
+        # exact advisory holder, and reject other writers or prepared work.
+        condition += f""" AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+            AND NOT EXISTS (SELECT FROM pg_stat_activity
+                WHERE pid NOT IN (pg_backend_pid(), {proof['session'][0]})
+                  AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
+            AND (SELECT 100.0 * count(*) / current_setting('max_connections')::int
+                 FROM pg_stat_activity) < 85"""
+    sql = 'BEGIN READ ONLY; SELECT (' + condition + '); ROLLBACK;'
+
     result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
                              '-U', pin['operator'], '-d',
                              f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
@@ -462,21 +496,63 @@ def _backup_lock(action, operation, process):
     host.check()
 
 
+def _backup_runtime():
+    """Only a live, armed host enrollment may select the backup transport."""
+    from native_source_fence import recovery, owner
+    from native_postgres_transport import pinned_overlays
+    host = native_advisory.InheritedHost()
+    state = host.path.parent
+    recovery.units(True)
+    pinned_overlays()
+    pin, directory, pid = recovery.observe(False)
+    require('native' in pin['release'])
+    armed = state / ('runtime-' + pin['activeSha256'] + '.json')
+    require(recovery.readiness(pin, owner.read_state(armed)[0], os.listdir(directory)) == 'ARMED')
+    host.check()
+    return host, pin, directory, pid
+
+
+def _rollback_postgres(release):
+    """Retain the verified Docker rollback image, never label the host runtime as an image."""
+    import subprocess
+    import native_postgres as pg
+    from native_source import _docker
+    operation = release['operation']
+    require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,120}', operation)
+            and re.fullmatch('[a-f0-9]{40}', release['commit']))
+    identity = pg.verify()
+    require(identity['systemIdentifier'] == release['system'] and identity['databaseOid'] == release['oid'])
+    sql = f"""BEGIN READ ONLY;
+        SELECT "checkpointJson"->'rollbackReleaseSet'->>'postgres'
+          FROM public.deployment_operations
+         WHERE id='{operation}' AND phase='COMPLETED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+           AND "targetCommit"='{release['commit']}' AND "checkpointJson"->>'deploymentId'=id
+           AND "checkpointJson"->>'releaseId'="releaseId"
+           AND "checkpointJson"->>'targetCommit'="targetCommit"
+           AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb;
+        ROLLBACK;"""
+    result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                             '-U', identity['operator'], '-d',
+                             f"dbname={identity['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                            input=sql.encode('ascii'), capture_output=True, timeout=8, env=pg.ENV)
+    require(result.returncode == 0 and re.fullmatch(rb'sha256:[a-f0-9]{64}\n', result.stdout))
+    image = result.stdout.decode('ascii').strip()
+    require(_docker('image', 'inspect', '--format', '{{.Id}}', image) == result.stdout
+            and pg.verify() == identity)
+    return image
+
+
 def _pin_backup_roles(operation, backend):
     """Carry the serving role identity into a new backup under the deployment lock."""
     import native_postgres_transport as transport
     from native_provision import _write
-    from native_source_fence import recovery, owner
+    from native_source_fence import recovery
 
     require(re.fullmatch(r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-backup', operation))
-    host = native_advisory.InheritedHost()
+    host, pin, directory, pid = _backup_runtime()
     state = host.path.parent
-    recovery.require_host_idle(os.listdir(state), os.listdir(state.parent / 'reports/deploy'))
-    pin, directory, pid = recovery.observe(False)
     release = pin['release']
-    require('native' in release and pin['fleet']['backend']['container'] == backend)
-    armed = state / ('runtime-' + pin['activeSha256'] + '.json')
-    require(recovery.readiness(pin, owner.read_state(armed)[0], os.listdir(directory)) == 'ARMED')
+    require(pin['fleet']['backend']['container'] == backend)
     digest = transport.verify_control_graph(release['operation'], json.load(sys.stdin), backend)
     require(re.fullmatch(rb'[a-f0-9]{64}\n', digest))
     require(recovery.observe(False) == (pin, directory, pid))
@@ -508,11 +584,20 @@ def _cheque(args):
 if __name__ == '__main__':
     if sys.argv[1] == 'launch':
         _launch(sys.argv[2:])
-    if sys.argv[1] in ('hold-backup', 'check-backup'):
+    if sys.argv[1] in ('hold-backup', 'check-backup', 'check-backup-start', 'check-backup-drain', 'check-backup-quiet'):
         try:
             _backup_lock(*sys.argv[1:])
         except Exception:
             sys.exit('NATIVE_BACKUP_LOCK_UNPROVEN')
+        sys.exit(0)
+    if sys.argv[1:] == ['backup-runtime']:
+        try:
+            _, pin, _, _ = _backup_runtime()
+            gid = pin['release']['native']['postgres']['socketGid']
+            require(type(gid) is int and gid > 0)
+            print(gid, _rollback_postgres(pin['release']))
+        except Exception:
+            sys.exit('NATIVE_BACKUP_RUNTIME_UNPROVEN')
         sys.exit(0)
     if sys.argv[1] == 'pin-backup-roles':
         try:

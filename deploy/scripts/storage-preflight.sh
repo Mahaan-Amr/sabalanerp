@@ -46,7 +46,10 @@ done
 if [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -n "$(env_value SABALAN_DATABASE_TRANSPORT)" ]; then native=1; fi
 if [ "$native" = 1 ]; then
   [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] || exit 1
-  [ "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" = forecast ] || { echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1; }
+  case "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" in
+    forecast|native-backup) ;;
+    *) echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1 ;;
+  esac
   for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
     case "$transport" in ''|native-postgres-v1) ;; *) exit 1 ;; esac
   done
@@ -93,6 +96,12 @@ mount_source="$(findmnt --noheadings --output SOURCE --target "$remote_root")"
 [ "$mount_source" = "$backup_user@$backup_host:/checkpoints" ] || { echo 'STORAGE_BACKUP_MOUNT_IDENTITY_MISMATCH' >&2; exit 1; }
 storage_stage="${DEPLOYMENT_STORAGE_STAGE:-maintenance}"
 case "$storage_stage" in
+  native-backup)
+    [ "$native" = 1 ] || exit 1
+    # Include checkpoint and rollback reserves, without an image transfer or cleanup.
+    storage_stage=maintenance
+    storage_mode=measure
+    ;;
   maintenance|transfer) storage_mode=apply ;;
   retire) [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ] || exit 1; storage_mode=apply ;;
   forecast) storage_mode=forecast ;;
@@ -206,7 +215,7 @@ printf '%s\n' "$local_result"
 remote_measured="$(printf '%s\n' "$local_result" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const n=JSON.parse(s).remoteRequiredBytes;if(!Number.isSafeInteger(n)||n<0)process.exit(1);console.log(n);});')"
 if [ "$remote_measured" -gt "$required_remote" ]; then required_remote="$remote_measured"; fi
 backup_command=preflight
-[ "$storage_stage" != forecast ] || backup_command=forecast
+[ "$storage_stage" != forecast ] && [ "$storage_mode" != measure ] || backup_command=forecast
 backup_result="$(backup_ssh "$backup_command $required_remote")"
 printf '%s\n' "$backup_result" | node "$operations_root/deploy/scripts/storage-preflight.mjs" \
   --verify-backup "${backup_target:-production}" "$storage_mode" "$required_remote"

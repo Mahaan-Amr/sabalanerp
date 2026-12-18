@@ -116,7 +116,7 @@ export async function storagePreflight(args) {
     protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
   });
   const mode = one('--mode');
-  if (!['plan', 'apply', 'forecast'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
+  if (!['plan', 'apply', 'forecast', 'measure'].includes(mode)) throw new Error('STORAGE_MODE_INVALID');
   const stage = values.has('--stage') ? one('--stage') : null;
   if (stage && !['maintenance', 'transfer', 'forecast', 'retire'].includes(stage)) throw new Error('STORAGE_STAGE_INVALID');
   if (stage && (mode === 'forecast') !== (stage === 'forecast')) throw new Error('STORAGE_STAGE_INVALID');
@@ -125,6 +125,8 @@ export async function storagePreflight(args) {
     await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1], { minimum: manageRetries ? 2 : 0 });
   }
 
+  if (mode === 'measure' && (stage !== 'maintenance' || !qualifiedRepository
+    || one('--postgres-root') !== '/var/lib/sabalan-postgres/data')) throw new Error('STORAGE_NATIVE_BACKUP_INVALID');
   if (stage === 'retire') {
     if (!qualifiedRepository || mode !== 'apply') throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
     return { ok: true, project, mode, stage, ...await executeStorageCleanup(adapter, { qualifiedOnly: true }) };
@@ -174,6 +176,10 @@ export async function storagePreflight(args) {
       ? { inventory: forecastInventory(await adapter.snapshot()) } : {}),
     ...(sufficient ? {} : { warning: 'STORAGE_NEXT_RELEASE_CAPACITY', action: 'Reclaim verified eligible artifacts or add usable capacity before the next release.' }),
   };
+  if (mode === 'measure') {
+    if (!sufficient) throw new Error('STORAGE_CAPACITY_INSUFFICIENT');
+    return result;
+  }
   const report = {
     capacityBefore, capacity, shortfallBytes: tightest.shortfallBytes,
     observedReclaimedBytes: cleanup.observedReclaimedBytes, protectedAllocations: cleanup.protectedAllocations,
@@ -188,6 +194,11 @@ export async function storagePreflight(args) {
 }
 
 function verifyBackup(target, mode, bytes, input = fs.readFileSync(0, 'utf8')) {
+  if (mode === 'measure' && target === 'production') {
+    const forecast = verifyBackup(target, 'forecast', bytes, input);
+    if (!forecast.sufficient) throw new Error('STORAGE_BACKUP_CAPACITY_INSUFFICIENT');
+    return forecast;
+  }
   const invalid = new Error('STORAGE_BACKUP_RECEIPT_INVALID');
   let receipt;
   try { receipt = JSON.parse(input); } catch { throw invalid; }

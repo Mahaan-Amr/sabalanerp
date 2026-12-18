@@ -462,14 +462,20 @@ class OriginalHost:
         require(len(mounts) == 1)
         marker, _ = private(Path(mounts[0]['Source']) / 'deployment-maintenance.json', 0o600)
         require(marker['deploymentId'] == session['deploymentId'] and marker['releaseId'] == session['releaseId'])
-        sql = ("SELECT json_build_object('owned',EXISTS(SELECT 1 FROM deployment_operations WHERE id='"
-               + session['deploymentId'] + "' AND \"releaseId\"='" + session['releaseId'] + "' AND \"leaseToken\"='"
-               + token + "' AND \"activeKey\"='production' AND phase='" + phase
-               + "' AND \"leaseExpiresAt\">clock_timestamp()+interval '30 seconds'))::text;\n").encode()
-        result = observed(self.compose + ['exec', '-T', 'postgres', 'sh', '-c',
-                          'exec psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
-                          stdin=sql, role='read-only-original-lease')
-        require(json.loads(result)['owned'] is True, 'LEGACY_SIGNAL_DATABASE_LEASE_REQUIRED')
+        if 'SABALAN_DATABASE_TRANSPORT=native-postgres-v1' in value['Config']['Env']:
+            require(phase == 'TRAFFIC_BLOCKED' and plan['snapshot']['container']['kind'] == 'NATIVE_WRAPPER_NOT_REQUIRED')
+            observed(['/usr/bin/python3', '-EsB', str(Path(__file__).with_name('native_private_session.py')),
+                      'check-backup-drain', session['deploymentId'], os.environ['SABALAN_BACKUP_ADVISORY_PID']],
+                     stdin=json.dumps(session).encode(), role='read-only-original-lease')
+        else:
+            sql = ("SELECT json_build_object('owned',EXISTS(SELECT 1 FROM deployment_operations WHERE id='"
+                   + session['deploymentId'] + "' AND \"releaseId\"='" + session['releaseId'] + "' AND \"leaseToken\"='"
+                   + token + "' AND \"activeKey\"='production' AND phase='" + phase
+                   + "' AND \"leaseExpiresAt\">clock_timestamp()+interval '30 seconds'))::text;\n").encode()
+            result = observed(self.compose + ['exec', '-T', 'postgres', 'sh', '-c',
+                              'exec psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
+                              stdin=sql, role='read-only-original-lease')
+            require(json.loads(result)['owned'] is True, 'LEGACY_SIGNAL_DATABASE_LEASE_REQUIRED')
         values = {}
         for line in self.environment.read_text().splitlines():
             key, separator, value = line.partition('=')

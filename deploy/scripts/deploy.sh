@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
+if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ] || [ -e /etc/sabalan-runtime/native-recovery.json ]; }; then
   echo 'NATIVE_POSTGRES_RELEASE_NOT_ADMITTED' >&2
   exit 1
 fi
@@ -1678,6 +1678,11 @@ drain_current_services() {
   COMPOSE_PROFILES=legacy-inquiry compose stop -t 300 ${drained_apps} || return 1
   assert_native_runtime_closed || return 1
   if [ "${DB_LEASE_ACQUIRED}" -eq 1 ]; then assert_original_legacy_still_stopped || return 1; fi
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$SYSTEM_RECOVERY_BACKUP" -eq 1 ] && [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] && [ "$DB_LEASE_ACQUIRED" -eq 1 ] || return 1
+    python3 -EsB "$SCRIPT_DIR/native_private_session.py" check-backup-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" < "$SESSION_HOST_PATH" || return 1
+    return 0
+  fi
   remaining_old_sessions="$(compose exec -T postgres sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT count(*) FROM pg_stat_activity WHERE client_addr = '${old_backend_ip}'::inet\"")"
   [ "${remaining_old_sessions}" = "0" ] || { echo "The previous backend retained ${remaining_old_sessions} database sessions after drain." >&2; return 1; }
   utilization="$(compose exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT round(100.0 * count(*) / current_setting('"'"'max_connections'"'"')::int, 2) FROM pg_stat_activity"')"

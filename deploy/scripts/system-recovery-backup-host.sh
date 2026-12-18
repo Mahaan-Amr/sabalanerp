@@ -153,6 +153,21 @@ system_recovery_checkpoint_rollback() {
   echo 'System Recovery failed; the verified pre-request checkpoint and original release reopened.'
 }
 
+system_recovery_checkpoint() {
+  capture_clamav_checkpoint
+  assert_qa_remote_checkpoint_mount
+  run_original_owned_with_heartbeat host_backup_retention BEFORE_CHECKPOINT
+  bind_host_backup_retention_receipt BEFORE_CHECKPOINT
+  run_backend_timed_with_heartbeat 3600 node dist/scripts/deployment-checkpoint.js
+  assert_original_legacy_still_stopped
+  assert_qa_remote_checkpoint_mount
+  phase LOCAL_CHECKPOINT_VERIFIED
+  phase REMOTE_CHECKPOINT_VERIFIED
+  run_original_owned_with_heartbeat host_backup_retention AFTER_CHECKPOINT
+  bind_host_backup_retention_receipt AFTER_CHECKPOINT
+  run_original_owned_with_heartbeat run_backend node dist/scripts/deployment-retention-local.js apply AFTER_CHECKPOINT
+}
+
 run_system_recovery_backup() {
   trap 'system_recovery_backup_failure $?' EXIT
   trap 'exit 130' INT TERM HUP
@@ -174,6 +189,19 @@ run_system_recovery_backup() {
     return 1
   }
   ENV_FILE="$(realpath -- "${ENV_FILE}")"
+
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$COMPOSE_FILE" = docker-compose.prod.yml ] \
+      && [ "$SYSTEM_RECOVERY_OWNER_HANDOFF" -eq 1 ] && [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] \
+      && [ "$protected_backend_role" = RESTRICTED ] && [ "$ERP_EDGE_FALLBACK" -eq 0 ] || exit 1
+    native_runtime="$(python3 -EsB "$SCRIPT_DIR/native_private_session.py" backup-runtime </dev/null 7<&- 8<&-)" || exit 1
+    SABALAN_POSTGRES_SOCKET_GID="${native_runtime%% *}"
+    NATIVE_ROLLBACK_POSTGRES="${native_runtime#* }"
+    [ "${#NATIVE_ROLLBACK_POSTGRES}" -eq 71 ] || exit 1
+    case "$SABALAN_POSTGRES_SOCKET_GID" in ''|*[!0-9]*) exit 1;; esac
+    export SABALAN_POSTGRES_SOCKET_GID
+    select_application_topology erp-only || exit 1
+  fi
 
   # Snapshot the immutable running set and keep the original topology,
   # including a legacy scanner when the existing release uses it.
@@ -201,7 +229,7 @@ run_system_recovery_backup() {
   DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE="${DEPLOYMENT_INQUIRY_IMAGE:-}"
   DEPLOYMENT_PREVIOUS_NGINX_IMAGE="${DEPLOYMENT_NGINX_IMAGE}"
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
-    DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE=""
+    DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="${NATIVE_ROLLBACK_POSTGRES:?}"
   else
     DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="${DEPLOYMENT_POSTGRES_IMAGE}"
   fi
@@ -242,7 +270,11 @@ run_system_recovery_backup() {
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
     run_backend node -e 'const fs=require("node:fs"),expected=process.env.SYSTEM_RECOVERY_POSTGRES_IMAGE_ID;const actual=JSON.parse(fs.readFileSync("/opt/recovery-postgres-root/identity.json","utf8"));if(!/^sha256:[a-f0-9]{64}$/.test(expected||"")||actual.imageId!==expected)process.exit(1)'
   fi
-  sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    DEPLOYMENT_STORAGE_STAGE=native-backup sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || return 1
+  else
+    sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || return 1
+  fi
   python3 "${OPERATIONS_ROOT}/deploy/scripts/legacy-backend-signal.py" --preflight \
     "${REPO_ROOT}/${COMPOSE_FILE}" "${ENV_FILE}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
     "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json"
@@ -251,6 +283,7 @@ run_system_recovery_backup() {
     # The child owns one private psql channel. It must not inherit owner input.
     python3 -EsB "$SCRIPT_DIR/native_private_session.py" hold-backup "$DEPLOYMENT_ID" "$$" </dev/null 7<&- 8<&- &
     ADVISORY_PID=$!
+    export SABALAN_BACKUP_ADVISORY_PID="$ADVISORY_PID"
     attempt=0
     while [ ! -f "$REPO_ROOT/.deploy-state/backup-advisory-$DEPLOYMENT_ID.json" ]; do
       attempt=$((attempt + 1))
@@ -290,18 +323,7 @@ run_system_recovery_backup() {
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
     # Application recovery uses the same independently read-back safety point
     # as release mutation. The uploaded archive never replaces this checkpoint.
-    capture_clamav_checkpoint
-    assert_qa_remote_checkpoint_mount
-    run_original_owned_with_heartbeat host_backup_retention BEFORE_CHECKPOINT
-    bind_host_backup_retention_receipt BEFORE_CHECKPOINT
-    run_backend_timed_with_heartbeat 3600 node dist/scripts/deployment-checkpoint.js
-    assert_original_legacy_still_stopped
-    assert_qa_remote_checkpoint_mount
-    phase LOCAL_CHECKPOINT_VERIFIED
-    phase REMOTE_CHECKPOINT_VERIFIED
-    run_original_owned_with_heartbeat host_backup_retention AFTER_CHECKPOINT
-    bind_host_backup_retention_receipt AFTER_CHECKPOINT
-    run_original_owned_with_heartbeat run_backend node dist/scripts/deployment-retention-local.js apply AFTER_CHECKPOINT
+    system_recovery_checkpoint
     phase MUTATION_STARTED
     MUTATION_STARTED=1
     restore_mutation_started="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
@@ -355,6 +377,16 @@ run_system_recovery_backup() {
     phase RELEASE_STARTED
   fi
 
+  # The application archive is not the coordinated V2 checkpoint required
+  # by same-release recovery for a subsequent pre-mutation abort.
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    verify_public_maintenance
+    assert_system_recovery_advisory
+    system_recovery_checkpoint
+    assert_system_recovery_advisory
+    verify_public_maintenance
+  fi
+
   # The restart helper guards the original FD9, lease, configuration bytes,
   # and exact container IDs before starting the original service set.
   reopen_budget_started="${backup_pause_started}"
@@ -363,10 +395,16 @@ run_system_recovery_backup() {
     # Keep the full maintenance start above for its separate pause measurement.
     reopen_budget_started="${restore_mutation_started}"
   fi
+  set --
   original_start_command=start-original
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    export SYSTEM_RECOVERY_OPERATION_ID
+    original_start_command=native-start-original
+    set -- "$ADVISORY_PID"
+  fi
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then original_start_command=start-restored; fi
   run_system_recovery_postowner node "${OPERATIONS_ROOT}/deploy/scripts/capture-only-release.mjs" "${original_start_command}" \
-    "${backup_snapshot}" "${ENV_FILE}" "${REPO_ROOT}/${COMPOSE_FILE}" 300 "${reopen_budget_started}" "${SESSION_HOST_PATH}"
+    "${backup_snapshot}" "${ENV_FILE}" "${REPO_ROOT}/${COMPOSE_FILE}" 300 "${reopen_budget_started}" "${SESSION_HOST_PATH}" "$@"
   run_system_recovery_postowner verify_system_recovery_reopened_configuration
   if [ "${SYSTEM_RECOVERY_OWNER_ACTION:-BACKUP}" = RESTORE ]; then
     capture_system_recovery_runtime_after

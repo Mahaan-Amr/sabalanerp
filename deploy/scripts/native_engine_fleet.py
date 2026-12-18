@@ -202,7 +202,7 @@ def _serving(pin, claim, services, enrollment, postgres):
     recovery.probe_ingress(False)
 
 
-def _database(binding, operation, release, commit, serving):
+def _database(binding, operation, release, commit, serving, *, checkpoint_sha256=None):
     # Recovery's idle observer intentionally excludes any active lease. Here an
     # already supervised owner may follow verified same-build backup aborts.
     # Keep the serving report bound to the completed release, as in same-release-host.
@@ -210,6 +210,11 @@ def _database(binding, operation, release, commit, serving):
     holder = holder_sql(operation, pin, session)
     require(re.fullmatch('[a-zA-Z0-9_-]{1,160}', release) and re.fullmatch('[a-f0-9]{40}', commit)
             and pin['auth'] == 'scram' and pin['database'] == 'sabalanerp')
+    phase = """l.phase = 'MAINTENANCE_REQUESTED' AND l."checkpointJson" IS NULL"""
+    if checkpoint_sha256 is not None:
+        require(re.fullmatch('[a-f0-9]{64}', checkpoint_sha256))
+        phase = f"""l.phase = 'REMOTE_CHECKPOINT_VERIFIED'
+          AND sha256(convert_to(l."checkpointJson"::text, 'UTF8')) = decode('{checkpoint_sha256}', 'hex')"""
     statement = f"""
         SELECT json_build_object('operation', s.id, 'release', s."releaseId", 'commit', s."targetCommit",
                                  'report', s."reportJson",
@@ -220,7 +225,7 @@ def _database(binding, operation, release, commit, serving):
         FROM public.deployment_operations s, public.deployment_operations l
         WHERE {holder}
           AND l.id = '{operation}' AND l."activeKey" = 'production' AND l."completedAt" IS NULL
-          AND l.phase = 'MAINTENANCE_REQUESTED' AND l."leaseExpiresAt" > clock_timestamp() + interval '20 seconds'
+          AND {phase} AND l."leaseExpiresAt" > clock_timestamp() + interval '20 seconds'
           AND l."releaseId" = '{release}' AND l."targetCommit" = '{commit}'
           AND s.phase = 'COMPLETED' AND s."completedAt" < l."startedAt"
           AND s."targetCommit" = l."targetCommit" AND s."reportJson"->>'deploymentId' = s.id

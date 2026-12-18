@@ -49,12 +49,9 @@ def _enrollment(advisory, operation, site):
 
 
 def _protected_site(lease):
-    from native_engine_site import NativeEngineSite
-    return NativeEngineSite(lease, **_site_settings())
-
-
-def _site_settings():
-    raise Blocked("Native Engine site enrollment and host pins not provisioned")
+    # Admission pins alone cannot provision storage, continuous write exclusion,
+    # recovery custody, startup verification or atomic terminal transfer.
+    raise Blocked("Native Engine site incomplete")
 
 
 def _leaf_digest():

@@ -117,7 +117,8 @@ class NativeReplacement(unittest.TestCase):
         self.assertEqual(self.site.engine, '29.2.1')
 
     def provision(self, certificate, ready='a'*64):
-        self.enterContext(patch('native_boundary._leaf_digest', return_value='a'*64))
+        self.leaf = self.enterContext(patch('native_boundary._leaf_digest', return_value='a'*64))
+        self.boot = self.enterContext(patch('native_boundary.durable_fence', return_value='d'*64))
         self.site.package_directory = self.root
         self.site.start_engine = Mock()
         self.factory = self.enterContext(patch('native_engine_packages.NativeEnginePackages'))
@@ -145,6 +146,45 @@ class NativeReplacement(unittest.TestCase):
             reader.feed_eof()
             return Mock(stdout=reader, wait=AsyncMock(return_value=0), returncode=0)
         self.enterContext(patch('asyncio.create_subprocess_exec', side_effect=launch))
+
+    def test_site_cannot_attest_its_own_fence(self):
+        self.provision('a'*64)
+        self.site.reopen = lambda transfer, **kwargs: transfer(lambda: 'a'*64)
+        evidence = self.site.evidence
+
+        def gate(operation, name):
+            self.assertNotEqual(name, 'independent-fence')
+            return evidence(operation, name)
+
+        self.site.evidence = gate
+        self.assertEqual(self.replace(), 'UPGRADED')
+        records = [json.loads(line) for line in
+                   (self.root / 'engine-deploy-test.jsonl').read_bytes().splitlines()]
+        proof, = [r for r in records if r['phase'] == 'independent-fence']
+        self.assertNotEqual(proof['sha256'], 'a'*64)
+
+    def test_boot_path_drift_during_checkpoint_latches_before_packages(self):
+        self.provision('a'*64)
+        evidence = self.site.evidence
+
+        def gate(operation, name):
+            if name == 'fresh-encrypted-checkpoint':
+                self.boot.return_value = 'c'*64
+            return evidence(operation, name)
+
+        self.site.evidence = gate
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.assertIn('independent-fence', self.phases())
+        self.assertNotIn('mask-units-and-package-hooks', self.phases())
+        self.assertEqual(self.phases()[-1], 'CONTROLLED_RECOVERY')
+
+    def test_replaced_boot_certificate_cannot_hide_behind_live_workers(self):
+        self.provision('a'*64)
+        self.leaf.side_effect = lambda: 'b'*64 if 'NATIVE_FENCE_INTENT' in self.phases() else 'a'*64
+        with self.assertRaises(Blocked):
+            self.replace()
+        self.assertEqual(self.phases()[-2:], ['NATIVE_FENCE_INTENT', 'CONTROLLED_RECOVERY'])
 
     def test_wrong_live_certificate_prevents_closure(self):
         self.provision('a'*64, ready='f'*64)

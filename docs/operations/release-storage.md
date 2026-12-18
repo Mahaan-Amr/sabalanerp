@@ -44,6 +44,12 @@ Monitor the service for failure and stale results. A successful forecast emits `
 
 Production forecasts report the root filesystem space available to ordinary writers and the gaps to a 20 GiB floor and a 25 GiB target. The scheduled check exits 2 below 20 GiB even if a small release would fit. A release shortage takes precedence over the floor alert. These are operating targets only. They neither change release admission nor authorize deletions. Investigate held artifacts and verify independent archives before changing retention. Never remove containerd snapshots based solely on a missing image association.
 
+## Native retention evidence
+
+Include the matching `native_host_packages.py` in the pinned scripts directory for the manager's read-only inventory. Its forecast under inherited deployment lock FD 9 requires matching healthy observations of the registered native ARMED pin before and after the reference scan. The observations include serving images, live mounts, ingress, the completed database release, idle operations and recovery state. The manager adds all three serving images to the protected references and streams both copies of the newest two complete checkpoints and any additional active or incident-held pairs through SHA-256 verification. Budget for independent host read traffic. Missing or divergent evidence blocks this inventory. The ordinary daily watch does not perform this extra readback.
+
+Keep the native management timer disabled. A successful inventory grants no deletion authority. Retirement still needs a separately reviewed check at each mutation boundary under the same lock.
+
 ## Scheduled qualified artifact cleanup
 
 The separate management timer runs daily between 03:00 and 04:00 host time. The read-only watch may remain enabled. The manager takes the same nonblocking deployment lock, checks both hosts, and runs local qualified retirement only when production has a forecast shortfall or less than 25 GiB free on root and eligible roles exist. It requires at least two retained checkpoint pairs under the existing verification rules. The backup account receives only forecast requests. Container removal, scanner retirement, volume deletion and backup cleanup are outside this timer. No change to release admission follows from a successful run.

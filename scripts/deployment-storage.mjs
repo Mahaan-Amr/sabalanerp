@@ -173,7 +173,21 @@ function newestCheckpointFirst(left, right) {
   return Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id);
 }
 
-export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { minimum = 0 } = {}) {
+async function verifyArchive(file, before, expected) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    const after = await retainedFile(file, 'STORAGE_RETAINED_CHECKPOINT_ARCHIVE_MISSING');
+    const opened = await handle.stat();
+    if (hash.digest('hex') !== expected || ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs']
+      .some(key => before[key] !== opened[key] || before[key] !== after[key])) {
+      throw new Error('STORAGE_RETAINED_CHECKPOINT_IDENTITY_CHANGED');
+    }
+  } finally { await handle.close(); }
+}
+
+export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { minimum = 0, readback = false } = {}) {
   const local = await fs.realpath(packageRoot);
   const remote = await fs.realpath(backupRoot);
   if (local !== packageRoot || remote !== backupRoot) throw new Error('STORAGE_RETAINED_CHECKPOINT_PATH_INVALID');
@@ -226,6 +240,10 @@ export async function assertRetainedCheckpointPairs(packageRoot, backupRoot, { m
       || report.releaseId !== point.releaseId || report.checksum !== point.checksum
       || report.remoteVerified !== true || report.manifest?.packageType !== 'COMPLETE') {
       throw new Error('STORAGE_RETAINED_CHECKPOINT_IDENTITY_CHANGED');
+    }
+    if (readback) {
+      await verifyArchive(point.localArchive, localStat, point.checksum);
+      await verifyArchive(remoteArchive, remoteStat, point.checksum);
     }
   }
 }

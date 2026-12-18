@@ -39,6 +39,7 @@ class Gates(unittest.TestCase):
         self.m.host.history.side_effect = lambda *_: [r.copy() for r in self.rows]
         self.d = NativeEngineDrain(self.m, f)
         self.d.step = 3
+        self.d.watch = Mock()
         self.d.assert_closed = Mock()
         self.d.stopped = {}
         self.d.service._fleet = Mock(return_value={})
@@ -118,6 +119,16 @@ class Gates(unittest.TestCase):
 
     def test_mount_change_during_capture_stops_before_receipt(self):
         self.mount.side_effect = ['44', '45']
+        with self.assertRaises(Blocked):
+            self.gate(0)
+
+    def test_file_alarm_during_capture_blocks_receipt(self):
+        def capture(*, operation, guard):
+            self.d.watch.check.side_effect = Blocked()
+            guard()
+            return True
+
+        self.capture.side_effect = capture
         with self.assertRaises(Blocked):
             self.gate(0)
 

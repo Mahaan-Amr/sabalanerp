@@ -56,6 +56,7 @@ class NativeEngineCheckpoint:
                 and m.supervisor.owner == (*f.binding[:2], f.operation)
                 and m.host.history(m.journal, m.supervisor) == self.rows)
 
+        self.drain.watch.check()
         if not full:
             return
         if self.reverse:

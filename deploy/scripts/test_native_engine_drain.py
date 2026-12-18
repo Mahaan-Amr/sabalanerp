@@ -132,7 +132,7 @@ class Drain(unittest.TestCase):
             self.advance()
         self.assertEqual([c.args[0] for c in self.stop.call_args_list], ['0'*64,'1'*64])
 
-    def closed(self):
+    def closed(self, changes="a"*64):
         self.prepare()
         terminal = dict(self.active, phase='QUIESCENT', nativeReaped=True, databaseQuiet=True,
                         nativeStatus=0, stoppedBySignal=True, activeClaimSha256=self.d.original.pin['activeSha256'])
@@ -140,10 +140,71 @@ class Drain(unittest.TestCase):
         self.enterContext(patch.object(owner, 'assert_no_online_fleet'))
         self.enterContext(patch.object(drain.fleet.recovery, 'verify_old_namespace'))
         self.enterContext(patch('native_lease.holder_sql', return_value='holder'))
-        self.query = self.enterContext(patch('native_postgres.bounded_query', return_value={'quiet':True}))
+        self.query = self.enterContext(patch('native_postgres.bounded_query', return_value={'quiet':True, 'changes':changes}))
         self.d.original.binding[2]['operator'] = 'operator'
+        self.watch = self.enterContext(patch('native_engine_drain.BusinessWatch')).return_value
+        self.watch.check.return_value = 'b'*64
         self.advance()
         self.rows[self.index-1]['ns'] = 1
+
+    def test_quiet_sample_without_business_change_tracking_blocks_drain(self):
+        with self.assertRaises(Blocked):
+            self.closed(changes=None)
+
+    def test_quiet_database_with_changed_counters_blocks_closure(self):
+        self.closed()
+        self.advance()
+        self.advance()
+        self.query.return_value = {'quiet': True, 'changes': 'b'*64}
+        with self.assertRaises(Blocked):
+            self.d.assert_closed()
+
+    def test_nested_business_file_alarm_stays_pending_until_close(self):
+        import tempfile
+        from pathlib import Path
+        import native_engine_watch as monitor
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        names = ('storage_contracts', 'storage_hr_hiring', 'storage_accounting_contracts',
+                 'storage_dispatch_documents', 'storage_support_tickets',
+                 'storage_performance_exports', 'uploads')
+        paths = {'sabalanerp_backend_' + name: directory / name for name in names}
+        for path in paths.values():
+            path.mkdir()
+        (directory / 'uploads' / 'nested').mkdir()
+        self.enterContext(patch.object(monitor.transport, 'verify_backing', return_value=paths))
+        kernel = self.enterContext(patch.object(monitor.ctypes, 'CDLL')).return_value
+        kernel.inotify_init1.return_value = 42
+        kernel.inotify_add_watch.side_effect = range(1, 9)
+        self.enterContext(patch.object(monitor.os, 'O_CLOEXEC', 1, create=True))
+        self.enterContext(patch.object(monitor.os, 'O_NONBLOCK', 2, create=True))
+        self.enterContext(patch.object(monitor.select, 'POLLIN', 1, create=True))
+        poll = self.enterContext(patch.object(monitor.select, 'poll', create=True)).return_value
+        poll.poll.return_value = []
+        close = self.enterContext(patch.object(monitor.os, 'close'))
+        watch = monitor.BusinessWatch(Mock(), Mock())
+        self.assertRegex(watch.check(), '^[a-f0-9]{64}$')
+        self.assertEqual(kernel.inotify_add_watch.call_count, 8)
+        poll.poll.return_value = [(42, 1)]
+        with self.assertRaises(Blocked):
+            watch.check()
+        watch.close()
+        close.assert_called_once_with(42)
+        with self.assertRaises(Blocked):
+            watch.check()
+
+    def test_file_alarm_after_forward_drain_permanently_blocks_reverse(self):
+        self.closed()
+        self.advance()
+        self.advance()
+        self.index = next(i+1 for i,r in enumerate(self.rows) if r['phase']=='TARGET_FAILED')
+        self.m.version = '29.2.1'
+        self.d.service.original = self.stopped.return_value
+        self.watch.check.side_effect = Blocked()
+        with self.assertRaises(Blocked):
+            self.advance()
+        self.watch.check.side_effect = None
+        with self.assertRaises(Blocked):
+            self.advance()
 
     def test_quiet_database_and_unchanged_lock_required_even_when_engine_is_offline(self):
         self.closed()
@@ -178,7 +239,7 @@ class Drain(unittest.TestCase):
         def query(command):
             worker.start()
             self.assertTrue(attempting.wait(2))
-            return {'quiet': not renewed.wait(0.1)}
+            return {'quiet': not renewed.wait(0.1), 'changes':'a'*64}
 
         self.query.side_effect = query
         self.d.assert_closed()

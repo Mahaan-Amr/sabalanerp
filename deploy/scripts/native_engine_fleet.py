@@ -212,7 +212,11 @@ def _database(binding, operation, release, commit, serving):
             and pin['auth'] == 'scram' and pin['database'] == 'sabalanerp')
     statement = f"""
         SELECT json_build_object('operation', s.id, 'release', s."releaseId", 'commit', s."targetCommit",
-                                 'report', s."reportJson")
+                                 'report', s."reportJson",
+                                 'migrationLedger', (
+                                    SELECT encode(sha256(convert_to(
+                                        jsonb_agg(to_jsonb(m) ORDER BY m.id)::text, 'UTF8')), 'hex')
+                                    FROM public._prisma_migrations m HAVING count(*) > 0))
         FROM public.deployment_operations s, public.deployment_operations l
         WHERE {holder}
           AND l.id = '{operation}' AND l."activeKey" = 'production' AND l."completedAt" IS NULL
@@ -244,7 +248,8 @@ def _database(binding, operation, release, commit, serving):
                                  f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE.as_posix()}/pgpass",
                                  '-c', statement])
     report = observed['report']
-    require(all(observed[k] == serving[k] for k in ('operation', 'release', 'commit'))
+    require(re.fullmatch('[a-f0-9]{64}', observed['migrationLedger'])
+            and all(observed[k] == serving[k] for k in ('operation', 'release', 'commit'))
             and report['format'] == 'sabalan-deployment-report' and report['version'] == 2
             and report['mode'] == 'RELEASE' and report['applicationTopology'] == 'erp-only'
             and len(report['gates']) == len(recovery.REQUIRED_GATES)

@@ -238,7 +238,10 @@ def take_ports(target, journal, stopped, pins, addresses, *, checkpoint, mainten
     with target.lock:
         target.check()
         target.fence = draining, expected
-        require(checkpoint is not None and os.getppid() == parent)
+        # Reconfirm the exact advisory lease installed by isolate_database
+        # and its checkpoint before granting any drain time.
+        require(checkpoint is not None and os.getppid() == parent
+                and destination_proof() == target.owner)
         target.renew.drain_checkpoint = checkpoint
         try:
             target.check()

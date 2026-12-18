@@ -309,7 +309,7 @@ system_recovery_checkpoint
   assert.doesNotMatch(result.stdout, /phase |AFTER_CHECKPOINT|maintenance-off/);
 });
 
-test('native checkpoint holds maintenance even if its child succeeds after 3600 seconds', () => {
+function assertNativeCheckpointTimeout(expiry) {
   const heartbeat = readFileSync(runner, 'utf8').replaceAll('\r\n', '\n')
     .match(/^run_original_owned_with_heartbeat\(\) \{[\s\S]*?^\}/m)[0];
   const script = fixture.slice(0, fixture.lastIndexOf('run_system_recovery_backup')) + heartbeat + String.raw`
@@ -319,23 +319,34 @@ signal=$(command mktemp)
 trap 'status=$?; command node -e "require(\"fs\").unlinkSync(process.argv[1])" "$signal"; system_recovery_backup_failure "$status"' EXIT
 node() {
   now=1000000000
-  [ ! -s "$signal" ] || now=3601000000000
+  if read -r state <"$signal" && [ "$state" = expired ]; then now=3601000000000; fi
   code="$2"; shift 2; command node -e "process.hrtime.bigint = () => BigInt($now); $code" "$@"
+}
+wait() {
+  command wait "$@" || return "$?"
+  if [ -s "$signal" ]; then echo expired >"$signal"; fi
 }
 sleep() { command node -e "process.exit(0)"; }
 run_backend() {
   [ "$2" = dist/scripts/deployment-checkpoint.js ] || return 1
-  echo expired >"$signal"
+  echo active >"$signal"
+  [ "$BACKUP_FIXTURE_FAILURE" = 'at join' ] || echo expired >"$signal"
   command node -e "setTimeout(() => {}, 400)"
   echo late-success
 }
 system_recovery_checkpoint
 `;
-  const result = runShell(['-c', script, 'sh', backupRunner, '', 'BACKUP'], {encoding: 'utf8', timeout: 15000});
+  const result = runShell(['-c', script, 'sh', backupRunner, expiry, 'BACKUP'], {encoding: 'utf8', timeout: 15000});
   assert.equal(result.status, 124, result.stderr);
   assert.match(result.stdout, /late-success\ncontrol maintenance-on\ncleanup/);
   assert.doesNotMatch(result.stdout, /phase |AFTER_CHECKPOINT|maintenance-off/);
-});
+}
+
+for (const expiry of ['during work', 'at join']) {
+  test(`native checkpoint holds maintenance when 3600 seconds elapse ${expiry}`, () => {
+    assertNativeCheckpointTimeout(expiry);
+  });
+}
 
 test('native preflight rejects paths the original service restart could not use', () => {
   const script = fixture.slice(0, fixture.lastIndexOf('run_system_recovery_backup')) + String.raw`

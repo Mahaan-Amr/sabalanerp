@@ -140,7 +140,7 @@ class Install(unittest.TestCase):
         self.run.assert_not_called()
 
 class PortRecovery(unittest.TestCase):
-    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1, holder='session', delayed=False):
+    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1, holder='session', delayed=False, preflight_holder='session'):
         import hashlib
         import json
         import threading
@@ -174,6 +174,8 @@ class PortRecovery(unittest.TestCase):
             self.elapsed = 0
 
         def destination():
+            if self.parent == 42 and not delayed:
+                return ((1, 2), preflight_holder, 'op')
             if delayed:
                 if self.ttl <= self.elapsed + 20:
                     raise RuntimeError('expired')
@@ -228,6 +230,11 @@ class PortRecovery(unittest.TestCase):
                                checkpoint='d'*64, maintenance_proof=lambda: proof,
                                destination_proof=destination)
         journal.record.assert_called_once_with('INGRESS_TRANSFER_INTENT', sha256=expected, predecessor='born')
+
+    def test_destination_binding_drift_prevents_stop(self):
+        self.simulate_loss(preflight_holder='replacement')
+        self.assertEqual(self.parent, 42)
+        self.assertEqual(self.services, ['unmask', 'enable'])
 
     def test_parent_loss_during_full_drain_preserves_time_to_prove_closed_service(self):
         self.simulate_loss(delayed=True)

@@ -16,7 +16,7 @@ class StorageFixture(unittest.TestCase):
 
         fake('_lock', (7, 42))
         self.pins = fake('_pins', ('backup', 'pin', '42'))
-        self.forecast = fake('_forecast', (5*G, 2*G, 'proof'))
+        self.forecast = fake('_forecast', (5*G, 2*G, 'proof', 0))
         fake('_packages', (90_000_000, G))
         self.space = fake('_space', (100*G, G, 100*G))
         self.backup = fake('_independent', 100*G)
@@ -45,6 +45,13 @@ class Storage(StorageFixture):
             self.check()
         self.forecast.assert_called_once()
 
+
+    def test_bulk_readback_streams_the_staged_file(self):
+        self.space.return_value = (18*G, G, 100*G)
+        self.storage.preflight()
+        self.space.return_value = (17*G, G, 100*G)
+        with self.assertRaises(Blocked):
+            self.check()
 
     def test_mount_drift_invalidates_the_operation(self):
         self.storage.preflight()
@@ -88,6 +95,22 @@ class Forecast(unittest.TestCase):
         data = b'\n'.join(json.dumps(row).encode() for row in [self.check, self.local, self.remote])
         with patch.object(storage, '_run', return_value=data):
             return storage._forecast()
+
+    def test_only_verified_forecast_candidate_cost_is_excluded(self):
+        images = ['candidateArchivesAndSidecars', 'candidateContent', 'candidateUnpackedLayers']
+        self.peak.update(phase='rollback', allocations=[
+            dict(purpose='encryptedCheckpoint', bytes=G),
+            dict(purpose='checkpointPayload', bytes=G),
+            dict(purpose='stagedDatabase', bytes=G//2),
+            dict(purpose='postgresWorkingReserve', bytes=G//8),
+            dict(purpose='rollbackFileCopies', bytes=5*G//8),
+            *[dict(purpose=name, bytes=G//4) for name in images]])
+        self.local['remoteRequiredBytes'] = self.remote['requiredBytes'] = (
+            self.remote['capacity'][0]['requiredBytes']) = 1127428916
+        self.assertEqual(self.forecast()[0], 4563402752)
+        self.assertEqual(self.forecast()[3], G)
+        self.peak['allocations'][-1]['purpose'] = 'futureAllocation'
+        self.assertEqual(self.forecast()[0], 5*G)
 
     def test_reconciles_peak_roots_and_independent_checkpoint_requirement(self):
         self.assertEqual(self.forecast()[:2], (5*G, 2*G))

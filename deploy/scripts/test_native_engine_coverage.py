@@ -90,6 +90,49 @@ class CoverageTest(unittest.TestCase):
         r.digest = None
         self.enterContext(patch.object(NativeEngineRecovery, '_guard', lambda self: None))
 
+    def test_storage_credits_only_journaled_recovery_and_rejects_replay(self):
+        import native_engine_storage as storage
+        from native_engine_packages import _install_phases, NEW, OLD
+        from native_engine_pack import _private
+        from unittest.mock import Mock
+        r = self.recovery
+        g = storage.GIB
+        r.endpoint = self.t.upload
+        r.covered = r._coverage()
+        r.ids, r.originals, r.receipt = r.inventory['ids'], {}, {}
+        r.state_pin = r._state()
+        path = r.directory / 'receipt.json'
+        path.write_bytes(archive._canonical(dict(state=r.state_pin)))
+        path.chmod(0o600)
+        r.receipt_pin, r.digest = _private(path), sha(path.read_bytes())
+        phases = _install_phases(NEW)
+        rows = [dict(phase=name, operation=r.operation, sha256='a'*64)
+                for name in phases[:phases.index('cold-state-independent-recovery')+1]]
+        rows[-1]['sha256'] = r.digest
+        r.host, r.journal, r.supervisor = Mock(), Mock(), Mock()
+        r.host.history.return_value = rows
+        self.gate.digest = 'a'*64
+        s = storage.NativeEngineStorage(r.operation, transfer=r.endpoint)
+        for key, value in dict(_lock=1, _pins=('backup', 'pin', '42'),
+                               _forecast=(5*g, 2*g, 'proof', g), _packages=(90000000, g),
+                               _sources=((g, 10*g), {}, r.inventory),
+                               _independent=50*g).items():
+            self.enterContext(patch.object(storage, key, return_value=value))
+        with patch.object(storage, '_space', return_value=(50*g, g, 50*g)):
+            s.preflight()
+            s.evidence(r.operation, 'both-storage-hosts')
+        with patch.object(storage, '_space', return_value=(12*g, g, 3*g)):
+            self.assertRegex(s.evidence(r.operation, 'both-storage-hosts', recovery=r), '^[a-f0-9]{64}$')
+            self.gate.step = 4
+            self.assertEqual(r._coverage(), r.covered)
+            r.reverse_digest = 'b'*64
+            rows.extend(dict(phase=name, operation=r.operation, sha256='a'*64)
+                        for name in _install_phases(OLD)[len(rows):-3])
+            rows[-1]['sha256'] = r.reverse_digest
+            self.assertRegex(s.evidence(r.operation, 'both-storage-hosts', recovery=r), '^[a-f0-9]{64}$')
+            with self.assertRaises(Blocked):
+                s.evidence(r.operation, 'both-storage-hosts', recovery=r)
+
     def test_reverse_challenges_exact_retained_pair_and_every_other_byte(self):
         r = self.recovery
         pin = r._coverage()

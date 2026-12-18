@@ -8,6 +8,9 @@ import native_engine_drain as drain
 import native_engine_fleet as fleet
 import native_engine_original as original
 from native_engine_admission import NativeEngineAdmission
+from native_engine_coverage import NativeEngineCoverage
+from native_engine_custody import NativeEngineCustody
+from native_engine_storage import NativeEngineStorage
 from native_engine_masks import NativeEngineMasks
 from native_engine_packages import NEW, OLD
 from native_engine_producer import NativeEngineProducer
@@ -21,23 +24,30 @@ def _continuity(*, operation, guard):
     raise Blocked('Full write exclusion unproven')
 
 
-def _recovery_custody(operation):
-    # Requires private scratch, trusted encryption and SSH pins, an operation
-    # deadline and independently recoverable bulk before any service stop.
-    raise Blocked('Native Engine recovery custody unavailable')
-
-
-def _independent_coverage(*, operation, bulk, guard):
-    # native_engine_bulk.bulk_digest only compares the local filesystem.
-    raise Blocked('Independent volume and snapshot coverage unavailable')
+class NativeEnginePreflight:
+    """Prepare once under inherited fd 9 while the deployment is still idle."""
+    def __init__(self, operation, release, commit):
+        self.admission = NativeEngineAdmission(operation, release, commit)
+        self.custody = NativeEngineCustody(self.admission)
+        self.storage = NativeEngineStorage(operation, transfer=self.custody.transfer)
+        self.storage.preflight()
+        self.custody.check()
+        self.bound = False
 
 
 class NativeEngineSite:
-    def __init__(self, lease, *, backup_host):
-        require(type(lease) is NativeLease)
+    def __init__(self, lease, prepared):
+        require(type(lease) is NativeLease and type(prepared) is NativeEnginePreflight
+                and not prepared.bound and prepared.admission.binding ==
+                (lease._operation, lease._sql._release, lease._sql._commit))
+        prepared.bound = True
         self.lease = lease
-        self.backup_host = backup_host
-        self.admission = NativeEngineAdmission(lease._operation, lease._sql._release, lease._sql._commit)
+        self.admission = prepared.admission
+        self.custody = prepared.custody
+        self.storage = prepared.storage
+        self.custody.check()
+        self.backup_host = self.storage.backup_host
+        require(self.backup_host == self.custody.transfer['host'])
         settings = self.admission.settings()
         self.enrollment = settings['enrollment']
         self.public_address = settings['public_address']
@@ -83,28 +93,35 @@ class NativeEngineSite:
 
     def _stop(self):
         if self.recovery is None:
-            custody = _recovery_custody(self.lease._operation)
             require(self.drain is not None and self.drain.masks.version == NEW)
+            custody = self.custody.open(self.lease._operation)
             masks = self.drain.masks
             self.deadline = custody.deadline
             self._guard()
             self.recovery = NativeEngineRecovery(
                 masks.journal, masks.supervisor, directory=custody.directory,
                 container_ids=self.drain.service.ids, public_pem=custody.public_pem,
-                pin=custody.pin, endpoint=custody.transfer, guard=self._guard, poll=self._poll,
+                pin=custody.pin, endpoint=dict(custody.transfer), guard=self._guard, poll=self._poll,
                 verify_remote=partial(verify_remote, **custody.verifier),
-                coverage=_independent_coverage)
+                coverage=NativeEngineCoverage(custody, self.checkpoint))
             # Docker must still be available to discover the original writable layers.
             self.recovery.discover()
         else:
             require(self.drain.masks.version == OLD and self.recovery.digest)
         self._guard()
+        self.custody.check()
+        require(self.storage.writable_digest == self.recovery.inventory['sha256'])
         return self.drain.service.stop()
 
     def evidence(self, operation, gate):
         require(not self.closed and operation == self.lease._operation)
         if gate in ('owner-outage-and-vendor-coverage', 'signed-package-chain', 'observer-readiness'):
             return self.admission.evidence(operation, gate)
+        if gate == 'both-storage-hosts':
+            self.custody.check()
+            digest = self.storage.evidence(operation, gate, recovery=self.recovery)
+            self.custody.check()
+            return digest
         if gate in fleet.GATES:
             return self.original.evidence(operation, gate)
         if gate in drain.GATES:

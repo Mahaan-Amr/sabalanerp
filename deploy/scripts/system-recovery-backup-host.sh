@@ -158,7 +158,13 @@ system_recovery_checkpoint() {
   assert_qa_remote_checkpoint_mount
   run_original_owned_with_heartbeat host_backup_retention BEFORE_CHECKPOINT
   bind_host_backup_retention_receipt BEFORE_CHECKPOINT
-  run_backend_timed_with_heartbeat 3600 node dist/scripts/deployment-checkpoint.js
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    # Keep the original attached client under the failure trap until it exits.
+    # A heartbeat failure cannot prove the checkpoint container has stopped.
+    run_original_owned_with_heartbeat run_backend node dist/scripts/deployment-checkpoint.js
+  else
+    run_backend_timed_with_heartbeat 3600 node dist/scripts/deployment-checkpoint.js
+  fi
   assert_original_legacy_still_stopped
   assert_qa_remote_checkpoint_mount
   phase LOCAL_CHECKPOINT_VERIFIED
@@ -192,6 +198,10 @@ run_system_recovery_backup() {
 
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
     [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$COMPOSE_FILE" = docker-compose.prod.yml ] \
+      && [ "$ENV_FILE" = /opt/sabalanerp/deploy/.env.prod ] \
+      && [ "$SESSION_HOST_PATH" = /opt/sabalanerp/reports/deploy/active-deployment-session.json ] \
+      && [ "$(realpath -- "${SESSION_HOST_PATH%/*}")" = "${SESSION_HOST_PATH%/*}" ] \
+      && [ "$(realpath -- "$REPO_ROOT/$COMPOSE_FILE")" = "$REPO_ROOT/$COMPOSE_FILE" ] \
       && [ "$SYSTEM_RECOVERY_OWNER_HANDOFF" -eq 0 ] && [ "$SYSTEM_RECOVERY_OWNER_ACTION" = BACKUP ] \
       && [ "$protected_backend_role" = RESTRICTED ] && [ "$ERP_EDGE_FALLBACK" -eq 0 ] || exit 1
     native_runtime="$(python3 -EsB "$SCRIPT_DIR/native_private_session.py" backup-runtime </dev/null 7<&- 8<&-)" || exit 1

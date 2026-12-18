@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -29,6 +30,7 @@ const fixture = String.raw`set -eu
 . "$1"
 BACKUP_FIXTURE_FAILURE="$2"
 SYSTEM_RECOVERY_OWNER_ACTION="$3"
+NATIVE_CONTROL=0
 SYSTEM_RECOVERY_OWNER_HANDOFF=0
 [ "$SYSTEM_RECOVERY_OWNER_ACTION" != RESTORE ] || SYSTEM_RECOVERY_OWNER_HANDOFF=1
 REPO_ROOT=/opt/sabalanerp
@@ -59,7 +61,7 @@ protected_compose_config() { printf '{}\n'; }
 capture_only_services() { printf '[]\n'; }
 node() {
   case "$*" in
-    *deployment-existing-release.mjs)
+    *deployment-existing-release.mjs|*"deployment-existing-release.mjs --native-backup")
       printf '%s\n' 'DEPLOYMENT_BACKEND_IMAGE=backend DEPLOYMENT_FRONTEND_IMAGE=frontend DEPLOYMENT_INQUIRY_IMAGE=inquiry DEPLOYMENT_NGINX_IMAGE=nginx DEPLOYMENT_POSTGRES_IMAGE=postgres DEPLOYMENT_TARGET_COMMIT=commit'
       ;;
     *performance-deployment-environment.mjs*) printf 'release\n' ;;
@@ -266,5 +268,74 @@ test('owner or unchanged release gate failures keep the durable hold and mainten
     assert.match(result.stdout, /persist-hold[\s\S]*control maintenance-on[\s\S]*owner[\s\S]*control maintenance-on[\s\S]*cleanup/);
     assert.doesNotMatch(result.stdout, /maintenance-off|complete-intent/);
     assert.match(result.stderr, /held in maintenance/);
+  }
+});
+
+test('native checkpoint joins its original control child on lease loss without advancing verification', () => {
+  const heartbeat = readFileSync(runner, 'utf8').replaceAll('\r\n', '\n')
+    .match(/^run_original_owned_with_heartbeat\(\) \{[\s\S]*?^\}/m)[0];
+  const script = fixture.slice(0, fixture.lastIndexOf('run_system_recovery_backup')) + heartbeat + String.raw`
+NATIVE_CONTROL=1
+MAINTENANCE_ACTIVE=1
+# Drive the actual heartbeat loop without waiting a minute. Only the checkpoint
+# child blocks until a renewal has failed.
+signal=$(command mktemp)
+trap 'status=$?; command node -e "require(\"fs\").unlinkSync(process.argv[1])" "$signal"; system_recovery_backup_failure "$status"' EXIT
+sleep() { command node -e "process.exit(0)"; }
+control() {
+  if [ "$1" = heartbeat ]; then
+    echo lost >"$signal"
+    return 1
+  fi
+  echo "control $*"
+}
+run_backend() {
+  [ "$2" = dist/scripts/deployment-checkpoint.js ] || return 1
+  echo checkpoint
+  tries=0
+  while [ ! -s "$signal" ]; do
+    tries=$((tries+1))
+    [ "$tries" -lt 100 ] || return 1
+    sleep 1
+  done
+  echo child-reaped-after-lease-loss
+}
+system_recovery_checkpoint
+`;
+  const result = runShell(['-c', script, 'sh', backupRunner, '', 'BACKUP'], {encoding: 'utf8', timeout: 15000});
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /checkpoint\nchild-reaped-after-lease-loss\ncontrol maintenance-on\ncleanup/, result.stderr);
+  assert.doesNotMatch(result.stdout, /phase |AFTER_CHECKPOINT|maintenance-off/);
+});
+
+test('native preflight rejects paths the original service restart could not use', () => {
+  const script = fixture.slice(0, fixture.lastIndexOf('run_system_recovery_backup')) + String.raw`
+NATIVE_CONTROL=1
+NATIVE_CHECKPOINT_PREFLIGHT=1
+LEGACY_RELEASE_GRAPH=0
+SCRIPT_DIR=/fake
+protected_backend_role=RESTRICTED
+ERP_EDGE_FALLBACK=0
+ENV_FILE="$4"
+SESSION_HOST_PATH="$5"
+observe_running_application_topology() { echo erp-only; }
+python3() {
+  case "$*" in
+    *backup-runtime) printf '42 sha256:%064d\n' 0 ;;
+    *pin-backup-roles*) cat >/dev/null ;;
+    *--preflight*) echo drain-preflight ;;
+    *) exit 1 ;;
+  esac
+}
+run_system_recovery_backup
+`;
+  const env = '/opt/sabalanerp/deploy/.env.prod';
+  const session = '/opt/sabalanerp/reports/deploy/active-deployment-session.json';
+  for (const [file, report, expected] of [[env, session, 0], ['/fake/env', session, 1], [env, '/fake/session', 1]]) {
+    const result = runShell(['-c', script, 'sh', backupRunner, '', 'BACKUP', file, report], {encoding: 'utf8', timeout: 15000});
+    assert.equal(result.status, expected, result.stderr);
+    assert.doesNotMatch(result.stdout, /maintenance-on|control acquire|checkpoint\n/);
+    if (!expected) assert.match(result.stdout, /storage-preflight[\s\S]*drain-preflight[\s\S]*NATIVE_CHECKPOINT_PREFLIGHT_OK/);
+    else assert.doesNotMatch(result.stdout, /storage-preflight|NATIVE_CHECKPOINT_PREFLIGHT_OK/);
   }
 });

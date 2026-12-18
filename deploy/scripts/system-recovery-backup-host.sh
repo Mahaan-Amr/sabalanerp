@@ -161,7 +161,7 @@ system_recovery_checkpoint() {
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
     # Keep the original attached client under the failure trap until it exits.
     # A heartbeat failure cannot prove the checkpoint container has stopped.
-    run_original_owned_with_heartbeat run_backend node dist/scripts/deployment-checkpoint.js
+    run_original_owned_with_heartbeat --deadline-seconds 3600 run_backend node dist/scripts/deployment-checkpoint.js
   else
     run_backend_timed_with_heartbeat 3600 node dist/scripts/deployment-checkpoint.js
   fi

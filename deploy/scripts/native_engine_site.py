@@ -1,16 +1,24 @@
-"""Private controller adapter. There is deliberately no site provisioning or admission here."""
-from copy import deepcopy
+"""Private controller adapter. The production factory remains disabled."""
 from functools import partial
 import time
 
 from docker_engine_controller import Blocked, require
-import native_engine_fleet as fleet
+import native_engine_checkpoint as checkpoint
 import native_engine_drain as drain
+import native_engine_fleet as fleet
+import native_engine_original as original
+from native_engine_admission import NativeEngineAdmission
 from native_engine_masks import NativeEngineMasks
 from native_engine_packages import NEW, OLD
+from native_engine_producer import NativeEngineProducer
 from native_engine_recovery import NativeEngineRecovery
 from native_engine_verifier import verify_remote
 from native_lease import NativeLease
+
+
+def _continuity(*, operation, guard):
+    # The filesystem watch alone cannot establish uninterrupted database and file exclusion.
+    raise Blocked('Full write exclusion unproven')
 
 
 def _recovery_custody(operation):
@@ -25,15 +33,19 @@ def _independent_coverage(*, operation, bulk, guard):
 
 
 class NativeEngineSite:
-    def __init__(self, lease, *, enrollment, public_address, observer_address, package_directory):
+    def __init__(self, lease, *, backup_host):
         require(type(lease) is NativeLease)
         self.lease = lease
-        self.enrollment = deepcopy(enrollment)
-        self.public_address = public_address
-        self.observer_address = observer_address
-        self.package_directory = package_directory
+        self.backup_host = backup_host
+        self.admission = NativeEngineAdmission(lease._operation, lease._sql._release, lease._sql._commit)
+        settings = self.admission.settings()
+        self.enrollment = settings['enrollment']
+        self.public_address = settings['public_address']
+        self.observer_address = settings['observer_address']
+        self.package_directory = settings['package_directory']
         self.closed = False
         self.drain = None
+        self.checkpoint = None
         self.recovery = None
         self.original = fleet.NativeEngineFleet(lease._advisory, lease._operation,
                                                 lease._sql._release, lease._sql._commit, self.enrollment)
@@ -41,7 +53,11 @@ class NativeEngineSite:
     def bind_masks(self, masks):
         require(not self.closed and self.drain is None and type(masks) is NativeEngineMasks
                 and masks.supervisor.renew is self.lease)
-        self.drain = drain.NativeEngineDrain(masks, self.original)
+        drained = drain.NativeEngineDrain(masks, self.original)
+        self.checkpoint = checkpoint.NativeEngineCheckpoint(
+            drained, backup_host=self.backup_host, capture=NativeEngineProducer(drained),
+            continuity=_continuity)
+        self.drain = drained
 
     def start_engine(self):
         require(not self.closed and self.drain is not None)
@@ -85,23 +101,19 @@ class NativeEngineSite:
         self._guard()
         return self.drain.service.stop()
 
-    def _verify_original_release(self):
-        # The Engine is offline. Cold archives alone cannot prove the original
-        # immutable serving release remains available and authentic.
-        raise Blocked('Original release verification unavailable offline')
-
     def evidence(self, operation, gate):
         require(not self.closed and operation == self.lease._operation)
+        if gate in ('owner-outage-and-vendor-coverage', 'signed-package-chain', 'observer-readiness'):
+            return self.admission.evidence(operation, gate)
         if gate in fleet.GATES:
             return self.original.evidence(operation, gate)
         if gate in drain.GATES:
             require(self.drain is not None)
             return self.drain.evidence(operation, gate)
-        if gate in ('fresh-encrypted-checkpoint', 'local-decrypt-and-readiness',
-                    'independent-full-readback-manifest-archive-sidecars',
-                    'checkpoint-still-valid-and-no-later-writes'):
-            # native_checkpoint.Checkpoint requires DockerSource, not this NativeLease.
-            raise Blocked('Native checkpoint capture and readback unavailable')
+        if gate in checkpoint.GATES:
+            if self.checkpoint is None:
+                raise Blocked('Native checkpoint requires a bound drain')
+            return self.checkpoint.evidence(operation, gate)
         if gate == 'stop-engine-and-socket':
             return self._stop()
         if gate == 'cold-state-independent-recovery':
@@ -112,13 +124,16 @@ class NativeEngineSite:
             require(self.recovery is not None)
             self._guard()
             digest = self.recovery.verify()
-            self._verify_original_release()
+            require(digest == self.recovery.reverse_digest)
+            original.verify_original_release(self.original, self.recovery, self.drain.masks)
             return digest
         if gate == 'restore-compatible-cold-state-and-configuration':
-            self._verify_original_release()
-            require(self.recovery is not None and self.drain.masks.version == OLD)
+            if self.recovery is None or self.drain is None or self.drain.masks.version != OLD:
+                raise Blocked('Original release recovery unavailable')
             self._guard()
             from native_engine_restore import restore_compatible
+            original.verify_original_release(self.original, self.recovery, self.drain.masks,
+                                             before_restore=True)
             return restore_compatible(self.recovery, self.drain.masks)
         raise Blocked('Native Engine evidence not qualified')
 

@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from docker_engine_controller import Blocked
 import native_engine_storage as storage
+import native_engine_overlay as overlay
 
 
 G = 1024**3
@@ -28,7 +29,7 @@ class StorageFixture(unittest.TestCase):
 class Storage(StorageFixture):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.object(storage, '_sources', return_value=((G, 3*G), {})))
+        self.enterContext(patch.object(storage, '_sources', return_value=((G, 3*G), {}, {'sha256': 'a'*64})))
 
     def test_engine_gate_cannot_obtain_a_new_idle_forecast(self):
         with self.assertRaises(Blocked):
@@ -135,15 +136,19 @@ class Sources(unittest.TestCase):
     def test_docker_volume_metadata_is_reserved_in_the_cold_archive(self):
         from types import SimpleNamespace
         info = SimpleNamespace(st_size=G, st_blocks=0, st_dev=42)
-        totals = storage.archive_bytes([
-            ('/var/lib/docker/volumes/metadata.db', info),
-            ('/var/lib/docker/volumes/data/_data/package', info),
-            ('/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs', info)
-        ], 42)
-        self.assertGreater(totals[0], 2*G)
-        self.assertGreater(totals[1], 2*G)
+        snapshots = '/' + storage.SNAPSHOTS
+        volumes = '/' + storage.VOLUMES
+        cold = [volumes + '/metadata.db', volumes + '/data', snapshots,
+                snapshots + '/1/fs', snapshots + '/1/fs/file', snapshots + '/7/fs/file']
+        bulk = [volumes + '/data/_data', volumes + '/data/_data/package',
+                volumes + '/backingFsBlockDev', '/' + storage.BLOBS + '/' + 'a'*64,
+                snapshots + '/1', snapshots + '/1/work', snapshots + '/1/fs2',
+                snapshots + '/10/fs/file', snapshots + '/9/fs']
+        entries = [(path, info) for path in cold + bulk]
+        self.assertEqual(storage.archive_bytes(entries, 42, {'1', '7'}),
+                         (6*(G+4096), 9*(G+4096)))
         with self.assertRaises(Blocked):
-            storage.archive_bytes([('/var/lib/docker/volumes/data/_data/package', info)], 43)
+            storage.archive_bytes(entries, 43, {'1', '7'})
 
 
 class Mounts(StorageFixture):
@@ -158,6 +163,25 @@ class Mounts(StorageFixture):
             f'{i} 1 0:{i} / {self.base}/{cid} rw - overlay overlay rw'
             for i, cid in enumerate(ids, 2)]
         rows = [f'{cid} sabalanerp {role} running' for cid, role in zip(ids, ('backend', 'frontend', 'nginx'))]
+        retained = [c*64 for c in 'def']
+        rows += [f'{cid} sabalanerp {role} exited'
+                 for cid, role in zip(retained, ('postgres', 'clamav', 'inquiry'))]
+        self.keys = ids + retained + ['extra']
+        self.snapshots = {str(i): [[42, i], [42, i+10]] for i in range(1, 9)}
+        self.enterContext(patch.object(overlay, '_snapshot_pins',
+                                      side_effect=lambda *args: self.snapshots.copy()))
+
+        def ctr(argv, **kwargs):
+            if argv[-1] == 'ls':
+                output = 'KEY PARENT KIND\n' + '\n'.join(k+' parent Active' for k in self.keys)
+            else:
+                number = self.keys.index(argv[-1])+1
+                path = '/' + storage.SNAPSHOTS
+                output = (f'mount -t overlay overlay /nonexistent -o workdir={path}/{number}/work,'
+                          f'upperdir={path}/{number}/fs,lowerdir={path}/8/fs')
+            return SimpleNamespace(returncode=0, stderr=b'', stdout=output.encode())
+
+        self.ctr = self.enterContext(patch.object(overlay.subprocess, 'run', side_effect=ctr))
         self.run = self.enterContext(patch.object(storage, '_run', return_value='\n'.join(rows).encode()))
         fixture = self
 
@@ -177,6 +201,8 @@ class Mounts(StorageFixture):
 
             lstat = stat
 
+        self.omit = None
+
         def walk(root, onerror):
             if str(root) == '/var/lib/docker':
                 dirs = ids.copy() if len(self.mounts) > 1 else []
@@ -184,19 +210,50 @@ class Mounts(StorageFixture):
                 if dirs:
                     raise OSError('crossed overlay')
             if str(root) == '/var/lib/containerd':
-                yield '/' + storage.SNAPSHOTS, [], ['1'], 2
+                yield '/' + storage.SNAPSHOTS, list(self.snapshots), [], 2
+                for number in self.snapshots:
+                    if number != self.omit:
+                        base = '/' + storage.SNAPSHOTS + '/' + number
+                        yield base, ['fs'], [], int(number)
+                        yield base+'/fs', [], [], int(number)+10
 
         self.enterContext(patch.object(storage, 'Path', Host))
         import posixpath
-        host_os = SimpleNamespace(fwalk=walk, stat=lambda *a, **kw: info, path=posixpath)
+        host_os = SimpleNamespace(fwalk=walk, stat=lambda *a, **kw: info, path=posixpath,
+                                  fstat=lambda fd: SimpleNamespace(st_dev=42, st_ino=fd))
         self.enterContext(patch.object(storage, 'os', host_os))
 
     def test_live_views_are_pruned_and_offline_sources_need_no_engine(self):
         self.storage.preflight()
         self.check()
         self.mounts = self.mounts[:1]
-        self.run.side_effect = OSError('offline')
+        self.assertRegex(self.storage.writable_digest, '^[a-f0-9]{64}$')
+        self.ctr.side_effect = self.run.side_effect = OSError('offline')
         self.assertRegex(self.check(), '^[a-f0-9]{64}$')
+
+    def test_non_container_active_layer_change_invalidates_first_receipt(self):
+        self.storage.preflight()
+        self.keys.pop()
+        with self.assertRaises(Blocked):
+            self.check()
+
+    def test_offline_snapshot_replacement_invalidates_receipt_without_engine(self):
+        self.storage.preflight()
+        self.check()
+        self.mounts = self.mounts[:1]
+        self.run.reset_mock()
+        self.ctr.reset_mock()
+        self.snapshots['8'] = [[42, 90], [42, 91]]
+        with self.assertRaises(Blocked):
+            self.check()
+        self.run.assert_not_called()
+        self.ctr.assert_not_called()
+
+    def test_walk_must_cover_every_pinned_snapshot_including_committed(self):
+        for number in ('7', '8'):
+            self.omit = number
+            with self.subTest(number=number), self.assertRaises(Blocked):
+                storage.NativeEngineStorage('op', transfer={}).preflight()
 
     def test_unexpected_and_stacked_mounts_block_preflight(self):
         for extra in [self.mounts[-1], '9 1 0:9 / /var/lib/docker/volumes rw - overlay overlay rw']:

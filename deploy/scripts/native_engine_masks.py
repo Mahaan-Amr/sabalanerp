@@ -63,6 +63,7 @@ class NativeEngineMasks:
         self.pins = {}
         self.marker = ROOT / f'run/sabalan-engine-{journal.operation}.start'
         self.prefix = []
+        self._start_fd = None
 
     def _identity(self, path):
         s = path.lstat()
@@ -201,9 +202,11 @@ class NativeEngineMasks:
                 # Recheck the live owner and fence immediately before handing
                 # control to the protected site's synchronous start operation.
                 self._guard(permit=fd)
+                self._start_fd = fd
                 start()
             finally:
                 try:
+                    self._start_fd = None
                     require(os.path.samestat(os.fstat(fd), self.marker.lstat()))
                     self.marker.unlink()
                 finally:

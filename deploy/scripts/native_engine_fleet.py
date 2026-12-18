@@ -202,7 +202,8 @@ def _serving(pin, claim, services, enrollment, postgres):
 
 def _database(binding, operation, release, commit, serving):
     # Recovery's idle observer intentionally excludes any active lease. Here an
-    # already supervised owner must instead be the only intervening operation.
+    # already supervised owner may follow verified same-build backup aborts.
+    # Keep the serving report bound to the completed release, as in same-release-host.
     _, session, pin = binding
     holder = holder_sql(operation, pin, session)
     require(re.fullmatch('[a-zA-Z0-9_-]{1,160}', release) and re.fullmatch('[a-f0-9]{40}', commit)
@@ -220,7 +221,18 @@ def _database(binding, operation, release, commit, serving):
           AND s."reportJson"->>'targetCommit' = s."targetCommit"
           AND s."reportJson"->>'releaseId' = s."releaseId"
           AND NOT EXISTS (SELECT FROM public.deployment_operations other
-                          WHERE other.id NOT IN (s.id,l.id) AND other."startedAt" >= s."startedAt")
+                          WHERE other.id NOT IN (s.id,l.id) AND other."startedAt" >= s."startedAt"
+                            AND (other.phase = 'ABORTED' AND other."activeKey" IS NULL
+                                 AND other."startedAt" > s."completedAt"
+                                 AND other."completedAt" >= other."startedAt"
+                                 AND other."completedAt" < l."startedAt"
+                                 AND other."targetCommit" = s."targetCommit"
+                                 AND other."reportJson" IS NULL
+                                 AND other."checkpointJson"->>'deploymentId' = other.id
+                                 AND other."checkpointJson"->>'releaseId' = other."releaseId"
+                                 AND other."checkpointJson"->>'targetCommit' = other."targetCommit"
+                                 AND other."checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
+                                ) IS NOT TRUE)
           AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL)
           AND NOT EXISTS (SELECT FROM public.recovery_operations WHERE status IN ('CREATING','VALIDATING','RESTORING'))
           AND NOT EXISTS (SELECT FROM pg_prepared_xacts)

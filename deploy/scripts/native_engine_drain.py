@@ -1,6 +1,7 @@
 """Private native Engine gates. The caller retains the original owner throughout."""
 import hashlib
 import json
+import re
 
 from docker_engine_controller import Blocked, require
 from native_source_fence import owner
@@ -10,6 +11,7 @@ from native_engine_packages import NEW, OLD, _install_phases, _validate
 from native_engine_service import NativeEngineService
 import native_postgres as pg
 import native_lease
+from native_engine_watch import BusinessWatch
 
 
 def _digest(value):
@@ -38,15 +40,19 @@ class NativeEngineDrain:
                 and original.operation == masks.journal.operation)
         self.masks, self.original = masks, original
         self.service = NativeEngineService(masks, original.engine_id, original.containers, self.assert_closed)
-        self.lock = None
+        self.lock = self.watch = None
         self.prefix = []
         self.failed = False
         self.step = 0
 
     def close(self):
         self.failed = True
-        if self.lock is not None:
-            self.lock.close()
+        try:
+            if self.watch is not None:
+                self.watch.close()
+        finally:
+            if self.lock is not None:
+                self.lock.close()
 
     def _history(self):
         m, f = self.masks, self.original
@@ -95,11 +101,15 @@ class NativeEngineDrain:
         fleet.recovery.verify_old_namespace(fence.DIRECTORY)
         _, session, pin = f.binding
         holder = native_lease.holder_sql(f.operation, pin, session)
+        # Additional veto only. Statistics can lag or be reset. Include the
+        # reset epoch, restart and individual relation identities and counts.
+        # The lease and checkpoint legitimately update deployment_operations.
         sql = f"""
             SELECT json_build_object('quiet', (
                 {holder}
                 AND NOT EXISTS (SELECT FROM pg_stat_activity
                                 WHERE datname=current_database() AND pid<>pg_backend_pid())
+                AND EXISTS (SELECT FROM pg_stat_user_tables WHERE relid='public.recovery_operations'::regclass)
                 AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
                 AND NOT EXISTS (SELECT FROM public.recovery_operations
                                 WHERE status IN ('CREATING','VALIDATING','RESTORING'))
@@ -107,7 +117,18 @@ class NativeEngineDrain:
                                 WHERE finished_at IS NULL AND rolled_back_at IS NULL)
                 AND (SELECT count(*) FROM pg_stat_activity)
                     < current_setting('max_connections')::int * 0.85
-            ))
+            ), 'changes', CASE WHEN current_setting('track_counts') = 'on' THEN
+                encode(sha256(convert_to(json_build_array(
+                    pg_postmaster_start_time(),
+                    (SELECT stats_reset FROM pg_stat_database WHERE datname=current_database()),
+                    (SELECT json_agg(json_build_array(relid, schemaname, relname, n_tup_ins,
+                                                      n_tup_upd, n_tup_del) ORDER BY relid)
+                     FROM pg_stat_user_tables
+                     WHERE relid <> 'public.deployment_operations'::regclass
+                     HAVING count(*) > 0),
+                    (SELECT json_agg(json_build_array(schemaname, sequencename, last_value)
+                                     ORDER BY schemaname, sequencename) FROM pg_sequences)
+                )::text, 'UTF8')), 'hex') END)
         """
         # Renewal connects to the same database. Serialize only the activity
         # sample, keeping the writer predicate strict and hashing outside the lock.
@@ -116,8 +137,9 @@ class NativeEngineDrain:
                                        '-p', '5432', '-U', pin['operator'], '-d',
                                        f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
                                        '-c', sql])
-        require(result['quiet'] is True and fence._control(self.lock) == self.control)
-        return _digest([terminal, f.postgres, f.binding, result])
+        require(result['quiet'] is True and re.fullmatch('[a-f0-9]{64}', result['changes'])
+                and fence._control(self.lock) == self.control)
+        return _digest([terminal, f.postgres, f.binding, result, self.watch.check()])
 
     def assert_closed(self):
         """For the service adapter, including when Docker is unavailable."""
@@ -145,6 +167,7 @@ class NativeEngineDrain:
             _validate(rows, phases[:len(rows)], operation)
             if gate == GATES[0]:
                 self._inhibit(rows)
+                self.watch = BusinessWatch(fence._docker, lambda: require(self._history() == rows))
                 self.closure = self._quiet()
             else:
                 if reverse:

@@ -17,9 +17,13 @@ class EngineSiteTest(unittest.TestCase):
         self.server([self.row] * 16)
         self.host.path = STATE / 'deployment.lock'
         self.lease = NativeLease(self.enterContext(self.owner), 'deploy-test', 'b'*64, 'release', 'c'*40)
-        self.site = NativeEngineSite(self.lease, enrollment={'format': 'test'},
-                                     public_address='8.8.8.8', observer_address='1.1.1.1',
-                                     package_directory=STATE / 'packages')
+        import test_native_engine_admission as fixture
+        admission = fixture.AdmissionTest()
+        self.addCleanup(admission.doCleanups)
+        admission.setUp()
+        admission.decision.update(operation='deploy-test', release='release', commit='c'*40)
+        self.decision = admission.decision
+        self.site = NativeEngineSite(self.lease, backup_host='backup')
         self.addCleanup(self.site.close)
 
     def test_controller_cannot_replace_missing_proofs_with_receipts(self):
@@ -110,14 +114,14 @@ class EngineSiteTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.site.evidence('deploy-test', 'verify-cold-state-and-original-release')
 
-    def test_unprovisioned_boundary_stops_before_creating_a_journal(self):
+    def test_valid_admission_alone_still_blocks_before_creating_a_journal(self):
         import native_boundary
         import tempfile
         from pathlib import Path
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.host.path = root / 'deployment.lock'
         self.enterContext(patch.object(native_boundary, 'STATE', root))
-        with self.assertRaisesRegex(Blocked, 'site enrollment and host pins'):
+        with self.assertRaisesRegex(Blocked, 'Native Engine site incomplete'):
             native_boundary.replace_native_engine(self.owner, 'deploy-test', 'b'*64,
                                                   'release', 'c'*40)
         self.assertEqual(list(root.iterdir()), [])
@@ -132,3 +136,69 @@ class EngineSiteTest(unittest.TestCase):
     def test_reverse_cannot_consume_archive_evidence_alone(self):
         with self.assertRaisesRegex(Blocked, 'Original release'):
             self.site.evidence('deploy-test', 'restore-compatible-cold-state-and-configuration')
+
+    def test_admission_is_pinned_before_the_first_gate(self):
+        with patch('native_engine_admission._vendor', return_value='verified'):
+            self.assertRegex(self.site.evidence('deploy-test', 'owner-outage-and-vendor-coverage'),
+                             '^[a-f0-9]{64}$')
+        self.decision['public'] = '8.8.4.4'
+        with patch('native_engine_admission._chain', return_value='valid'), self.assertRaises(Blocked):
+            self.site.evidence('deploy-test', 'signed-package-chain')
+
+    def test_quiet_watch_cannot_authorize_checkpoint_capture(self):
+        from unittest.mock import Mock
+        from native_engine_masks import NativeEngineMasks
+        from native_engine_packages import NEW, _install_phases
+        gate = 'fresh-encrypted-checkpoint'
+        phases = _install_phases(NEW)
+        rows = [dict(operation='deploy-test', phase=p, sha256='d'*64)
+                for p in phases[:phases.index(gate)]]
+        f = self.site.original
+        f.index, f.engine_id = 4, 'engine'
+        roles = ('backend', 'frontend', 'nginx', 'postgres', 'clamav', 'inquiry')
+        f.containers = {role: (str(i)*64, 'sha256:' + str(i)*64) for i, role in enumerate(roles)}
+        f.binding = ('host', 'session', {})
+        supervisor = Mock(renew=self.lease, owner=('host', 'session', 'deploy-test'))
+        masks = NativeEngineMasks(Mock(operation='deploy-test'), supervisor)
+        masks.host = Mock()
+        masks.host.history.return_value = rows
+        self.site.bind_masks(masks)
+        drain = self.site.drain
+        drain.step, drain.stopped = 3, {}
+        drain.service._fleet = Mock(return_value={})
+        drain.watch = Mock()
+        drain.assert_closed = Mock()
+        with patch('native_checkpoint._mount') as mount:
+            with self.assertRaisesRegex(Blocked, 'Native Engine checkpoint unproven'):
+                self.site.evidence('deploy-test', gate)
+            drain.watch.check.assert_called()
+            mount.assert_not_called()
+
+    def test_reverse_preserves_archive_digest_and_rechecks_release_before_restore(self):
+        from unittest.mock import Mock
+        from threading import Event
+        from native_engine_packages import OLD
+        supervisor = Mock(stop=Event(), last=0, transferred=False, renew=self.lease)
+        supervisor.thread.is_alive.return_value = True
+        masks = Mock(version=OLD, supervisor=supervisor)
+        self.site.drain = Mock(masks=masks, failed=False, assert_closed=Mock())
+        self.site.deadline = 90
+        self.enterContext(patch('native_engine_site.time.monotonic', return_value=0))
+        recovery = self.site.recovery = Mock(reverse_digest='b'*64)
+        recovery.verify.return_value = recovery.reverse_digest
+
+        def verify(fleet, archive, bound, *, before_restore=False):
+            self.assertIs(fleet, self.site.original)
+            self.assertIs(archive, recovery)
+            self.assertIs(bound, masks)
+            if before_restore:
+                raise Blocked('release changed')
+            return 'c'*64
+
+        with patch('native_engine_original.verify_original_release', side_effect=verify), \
+                patch('native_engine_restore.restore_compatible') as restore:
+            digest = self.site.evidence('deploy-test', 'verify-cold-state-and-original-release')
+            self.assertEqual(digest, 'b'*64)
+            with self.assertRaisesRegex(Blocked, 'release changed'):
+                self.site.evidence('deploy-test', 'restore-compatible-cold-state-and-configuration')
+            restore.assert_not_called()

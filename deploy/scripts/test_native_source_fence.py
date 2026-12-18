@@ -263,6 +263,35 @@ class SourceFenceTest(unittest.TestCase):
                     self.assertFalse(queried.wait(.2))
                 self.assertEqual(result.result(timeout=2), expected)
 
+    def test_isolated_source_checks_newborn_client_once_without_old_app(self):
+        import subprocess
+        fixture, _, _, isolated = self.isolated_callbacks()
+        fixture.rows.pop()  # the previous backend has already been replaced
+        probes = []
+
+        def docker(command, **options):
+            sql = options['input']
+            if b'pg_prepared_xacts' in sql:
+                probes.append(sql)
+                return subprocess.CompletedProcess(command, 0, next(results))
+            return fixture.docker(command, **options)
+
+        fixture.run.side_effect = docker
+        for final in (b't\n', b'f\n'):
+            results = iter([b'starting\n', final])
+            probes.clear()
+            if final == b't\n':
+                isolated()
+            else:
+                with self.assertRaises(RuntimeError):
+                    isolated()
+            self.assertEqual(len(probes), 2)
+            self.assertIn(b'query_start IS NULL', probes[0])
+            self.assertIn(b'NOT EXISTS (SELECT * FROM pg_stat_activity', probes[1])
+            for sql in probes:
+                self.assertIn(b'REMOTE_CHECKPOINT_VERIFIED', sql)
+                self.assertIn(b'default_transaction_read_only=on', sql)
+
     def test_isolated_source_rejects_an_additional_peer_without_retry(self):
         import subprocess
         fixture, _, before_apps, isolated = self.isolated_callbacks()
@@ -271,7 +300,7 @@ class SourceFenceTest(unittest.TestCase):
         def docker(command, **options):
             sql = options['input']
             if b'pg_stat_activity' in sql and b'pg_prepared_xacts' in sql:
-                self.assertIn(b'NOT EXISTS (SELECT * FROM pg_stat_activity', sql)
+                self.assertIn(b'NOT EXISTS (SELECT FROM peers)', sql)
                 self.assertIn(b'pid NOT IN (pg_backend_pid(), 125)', sql)
                 probes.append(sql)
                 return subprocess.CompletedProcess(command, 0, b'f\n')

@@ -67,11 +67,12 @@ def _condition(source, checkpoint, closed):
     return f"({_base(source, checkpoint, closed)}) AND NOT EXISTS ({_peers(source)})"
 
 
-def _sample(source, checkpoint, closed):
+def _sample(source, checkpoint, closed, *, inspect=None):
     mode = 'on' if closed else 'off'
     setting = f"current_setting('transaction_read_only') = '{mode}'"
     base = f"{setting} AND ({_base(source, checkpoint, closed)})"
-    source._quiet_probe(base, _peers(source), f"SELECT {setting} AND {_condition(source, checkpoint, closed)};")
+    source._quiet_probe(base, _peers(source), f"SELECT {setting} AND {_condition(source, checkpoint, closed)};",
+                        inspect=inspect)
 
 
 def _change_sql(source, checkpoint, reset):

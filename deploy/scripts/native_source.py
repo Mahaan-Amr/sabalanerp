@@ -93,7 +93,8 @@ class DockerSource:
         self._lost = False
         return True
 
-    def _quiet_probe(self, base, peers, strict):
+    def _quiet_probe(self, base, peers, strict, *, inspect=None):
+        inspect = self._inspect if inspect is None else inspect
         # A local health probe may briefly connect without ever sending SQL.
         # Only a single newborn, queryless client merits a fresh observation.
         probe = f"""
@@ -113,10 +114,10 @@ class DockerSource:
         result = self._query(probe)
         if result == b'starting\n':
             time.sleep(0.2)
-            self._inspect()
+            inspect()
             result = self._query(strict)
         require(result == b't\n')
-        self._inspect()
+        inspect()
 
     def source_inventory(self, original, pin):
         require(not self._lost and original == self._owner and self._pin == pin)

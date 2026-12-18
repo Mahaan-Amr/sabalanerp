@@ -278,7 +278,7 @@ def observe(file, pins, source):
 def isolate_database(fence, target, lease, monitor, closure):
     """Retain the original advisory session until the new release passes its gates."""
     from native_lease import NativeLease
-    from native_source_close import _condition
+    from native_source_close import _condition, _sample
     require(type(fence) is SourceFence and fence.active and type(lease) is NativeLease)
     source = fence.source
     original = fence.supervisor
@@ -380,11 +380,16 @@ def isolate_database(fence, target, lease, monitor, closure):
         if final is not None:
             require(clean_stop() == final)
             return digest
+        # The original backend can be gone now. Bind every observation to
+        # the same disconnected database, host lock and original holder.
+        inspect_source()
+        require(source._query(source._renewal) == b'1\n')
+        _sample(source, closure._receipts[1], True, inspect=inspect_source)
+        return digest
+
+    def inspect_source():
         verify_disconnected()
         require(source._host.check() == original.owner[0])
-        require(source._query(source._renewal) == b'1\n')
-        require(source._query('SELECT ' + _condition(source, closure._receipts[1], True) + ';') == b't\n')
-        return digest
 
     def verify_disconnected():
         current = database()

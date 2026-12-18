@@ -14,7 +14,7 @@ from native_engine_overlay import _scan, _sha
 from native_engine_stage import _copy
 
 
-def _sample(root, inventory, bulk, guard):
+def _sample(root, inventory, bulk, guard, emit=None):
     _offline(root, guard)
     for name in ROOTS:
         require((root / name).resolve() == root / name)
@@ -56,7 +56,10 @@ def _sample(root, inventory, bulk, guard):
         attrs = {key: os.getxattr(path, key, follow_symlinks=False).hex()
                  for key in os.listxattr(path, follow_symlinks=False)}
         require(_identity(s) == _identity(path.lstat()))
-        digest.update(_sha([name, _identity(s), attrs, content]).encode())
+        record = [name, _identity(s), attrs, content]
+        if emit is not None:
+            emit(record)
+        digest.update(_sha(record).encode())
 
     for name in sorted(actual):
         links = Counter()
@@ -66,7 +69,7 @@ def _sample(root, inventory, bulk, guard):
     return digest.hexdigest()
 
 
-def bulk_digest(*, operation, bulk, inventory, guard, root=Path('/')):
+def _compare(*, operation, bulk, inventory, guard, root, emit=None):
     """Pin this result before mutation and require equality on offline reverse."""
     def supervised():
         require(guard() is not False)
@@ -76,7 +79,7 @@ def bulk_digest(*, operation, bulk, inventory, guard, root=Path('/')):
         require(os.name == 'posix' and os.geteuid() == 0 and root.resolve(strict=True) == root
                 and re.fullmatch('[a-zA-Z0-9_-]{1,128}', operation))
         pins = _sha([operation, bulk, inventory])
-        digest = _sample(root, inventory, bulk, supervised)
+        digest = _sample(root, inventory, bulk, supervised, emit)
         require(digest == _sample(root, inventory, bulk, supervised))
         _offline(root, supervised)
         require(pins == _sha([operation, bulk, inventory]))
@@ -84,3 +87,8 @@ def bulk_digest(*, operation, bulk, inventory, guard, root=Path('/')):
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError,
             RecursionError, ArithmeticError, tarfile.TarError, subprocess.SubprocessError):
         raise Blocked('Bulk comparison unavailable') from None
+
+
+def bulk_digest(*, operation, bulk, inventory, guard, root=Path('/')):
+    """Pin this result before mutation and require equality on offline reverse."""
+    return _compare(operation=operation, bulk=bulk, inventory=inventory, guard=guard, root=root)

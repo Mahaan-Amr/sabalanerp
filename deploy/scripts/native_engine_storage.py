@@ -1,0 +1,284 @@
+"""Private Engine gate under the inherited deployment lock. No cleanup authority."""
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+
+from docker_engine_controller import Blocked, require
+from native_checkpoint import _REMOTE, _mount, _parse
+from native_engine_admission import ROOT, PACKAGES, _chain, _digest, _encode, _read
+from native_engine_cold import ROOTS, VOLUMES, SNAPSHOTS, BLOBS, _under_root
+from native_engine_packages import OLD, NEW, NAMES, _deb
+from native_engine_session import ROOT as REPO, ENV, REPORTS
+from native_host_packages import _lock
+
+GIB = 1024**3
+PG = '/var/lib/sabalan-postgres/data'
+RECOVERY = '/' + VOLUMES + '/sabalanerp_backend_recovery/_data'
+OPS = Path(__file__).resolve().parents[2]
+
+
+def _reserve(size):
+    return size + (size + 19)//20
+
+
+class NativeEngineStorage:
+    def __init__(self, operation, *, transfer):
+        self.operation = operation
+        self._transfer = dict(transfer)
+        self._pin = None
+        self._failed = False
+        self._live = True
+
+    def preflight(self):
+        """Under fd 9, before Journal creates engine.active or ownership changes."""
+        return self._measure(self.operation, 'both-storage-hosts', idle=True)
+
+    def evidence(self, operation, gate):
+        return self._measure(operation, gate, idle=False)
+
+    def _measure(self, operation, gate, *, idle):
+        try:
+            require(not self._failed and idle == (self._pin is None)
+                    and operation == self.operation and gate == 'both-storage-hosts'
+                    and re.fullmatch('[a-zA-Z0-9_-]{1,50}', operation))
+            pin = _lock(), _pins(self._transfer)
+            if idle:
+                self.backup_host = pin[1][0]
+                self._base = _forecast()
+                self._packages = _packages()
+                self._pin = pin
+            require(self._pin == pin)
+            production, backup, proof = self._base
+            archives, installed = self._packages
+            # Only preflight and the first receipt precede stop-engine-and-socket.
+            current, views = _sources(self._live)
+            if idle:
+                self._floor = current
+                self._views = views
+            elif self._live:
+                require(self._views == views)
+                self._live = False
+            cold, bulk = map(max, zip(self._floor, current, strict=True))
+            # Cold and writable: tar, compressed, sealed, readback, reverse
+            # extraction and failed-state copy. Bulk: envelope and readback.
+            # No credit for compression, deduplication, pruning or work done.
+            scratch = 6*cold + 2*bulk
+            local = production + _reserve(scratch + archives + 2*installed + GIB)
+            # Charge checkpoint and Engine together even on separate mounts.
+            remote = backup + _reserve(cold + bulk + GIB)
+            cache = _reserve(archives + 64*1024**2)
+            independent = _independent(self._transfer)
+            free, run, mounted = _space()
+            require(free > local and run > cache and min(mounted, independent) > remote)
+            require(pin == (_lock(), _pins(self._transfer)))
+            return _digest(_encode([operation, gate, pin, proof, local, cache, remote,
+                                    cold, bulk, free, run, mounted, independent]))
+        except Exception:
+            self._failed = True
+            raise Blocked('Engine storage unproven') from None
+
+
+
+def _run(argv, data=b'', **env):
+    # Reap the whole private group on timeout, including SSH and Node helpers.
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, env=dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin',
+                             HOME='/root', LC_ALL='C', **env), pass_fds=(9,), start_new_session=True)
+    try:
+        output, _ = child.communicate(data, timeout=420 if env else 60)
+    except BaseException:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        finally:
+            child.wait()
+        raise
+    require(child.returncode == 0)
+    return output
+
+
+def _pins(transfer):
+    raw = _read(ENV, 1024**2)
+    def value(key):
+        start = 'DEPLOYMENT_' + key + '='
+        line, = [line for line in raw.decode().splitlines() if line.startswith(start)]
+        return line[len(start):]
+
+    host = value('BACKUP_HOST')
+    require(host == transfer['host'] and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}', host)
+            and value('REMOTE_MOUNT_HOST') == _REMOTE.as_posix()
+            and value('BACKUP_USER') == 'sabalan-backup'
+            and value('BACKUP_OPERATIONS_USER') == 'sabalan-backup-ops'
+            and transfer['user'] not in ('root', 'sabalan-backup', 'sabalan-backup-ops')
+            and re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}', transfer['user'])
+            and type(transfer['port']) is int and 0 < transfer['port'] <= 65535)
+    paths = [value('BACKUP_SSH_KEY_FILE'), value('BACKUP_OPERATIONS_SSH_KEY_FILE'),
+             str(transfer['identity']), value('BACKUP_KNOWN_HOSTS_FILE'), str(transfer['known_hosts'])]
+    require(all(re.fullmatch('/[a-zA-Z0-9_./-]+', path) for path in paths))
+    keys = [_digest(_read(Path(path), 65536, i < 3)) for i, path in enumerate(paths)]
+    require(len(set(keys[:3])) == 3)
+    roots = _root_pins()
+    pins = [_digest(raw), keys, paths, transfer['user'], transfer['port'], roots]
+    return host, _digest(_encode(pins)), _mount(host, _REMOTE)
+
+
+def _root_pins():
+    roots = []
+    for path in (ROOT, PACKAGES, REPO, REPORTS, Path('/var/lib/docker'), Path('/var/lib/containerd'),
+                 Path(PG), Path(RECOVERY), Path('/run')):
+        info = path.lstat()
+        roots.append((path.as_posix(), info.st_dev, info.st_ino))
+    return roots
+
+
+def _independent(transfer):
+    argv = ['/usr/bin/sftp', '-b', '-', '-F', '/dev/null', '-P', str(transfer['port']),
+            '-oIdentityFile=' + str(transfer['identity']), '-oPreferredAuthentications=publickey',
+            '-oIdentitiesOnly=yes', '-oIdentityAgent=none', '-oForwardAgent=no', '-oBatchMode=yes',
+            '-oStrictHostKeyChecking=yes', '-oGlobalKnownHostsFile=/dev/null', '-oUpdateHostKeys=no',
+            '-oUserKnownHostsFile=' + str(transfer['known_hosts']), transfer['user']+'@'+transfer['host']]
+    header, row = _run(argv, b'@df /engine-recovery\n').splitlines()
+    require(header.split() == b'Size Used Avail (root) %Capacity'.split())
+    size, used, available, root, percent = row.split()
+    require(all(field.isdigit() for field in [size, used, available, root])
+            and re.fullmatch(rb'\d{1,3}%?', percent)
+            and int(root) + int(used) in (int(size), int(size)-1)
+            and 0 < int(available) <= int(root) <= int(size))
+    return int(available)*1024
+
+
+def _forecast():
+    data = _run(['/bin/sh', OPS/'deploy/scripts/storage-preflight.sh', ENV, REPO, OPS,
+                 '0', '0', 'docker-compose.prod.yml'], DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only',
+                DEPLOYMENT_STORAGE_STAGE='forecast', SABALAN_STORAGE_WATCH='1')
+    check, local, backup = map(_parse, data.splitlines())
+    require(check['format'] == 'sabalan-host-backup-retention-prerequisites/v1'
+            and check['inspected'] is True and check['mutation'] is False and check['sshStarted'] is False
+            and local['stage'] == 'forecast' and local['project'] == 'sabalanerp'
+            and backup['project'] == 'sabalanerp-backup' and local['inventory']['protectedReferences'] > 0)
+    for result in (local, backup):
+        row, = result['capacity']
+        require(result['mode'] == 'forecast' and result['ok'] is True and result['sufficient'] is True
+                and row['shortfallBytes'] == 0)
+        for key in ('availableBytes', 'requiredBytes'):
+            require(type(row[key]) is int and 0 < row[key] == result[key] < 2**53)
+        require(row['availableBytes'] > row['requiredBytes'])
+    peak, = local['capacity']
+    require(peak['reserveBytes'] == GIB and local['remoteRequiredBytes'] == backup['requiredBytes']
+            and {'/var/lib/docker', PG, PG+'/pg_wal', RECOVERY+'/packages',
+                 '/'+SNAPSHOTS.rsplit('/',1)[0], REPORTS.as_posix()} <= set(peak['roots']))
+    return local['requiredBytes'], backup['requiredBytes'], _digest(data)
+
+
+def _packages():
+    chain = _chain()
+    archives = installed = 0
+    for name in NAMES:
+        for version in (OLD, NEW):
+            path = _deb(PACKAGES, name, version)
+            data = _read(path, 32*1024**2, False)
+            require(_digest(data) == chain['archives'][path.name])
+            size = _run(['/usr/bin/dpkg-deb', '--field', path, 'Installed-Size']).strip()
+            require(size.isdigit() and int(size) > 0)
+            installed += int(size)*1024
+            archives += len(data)
+    return archives, installed
+
+
+def _space():
+    # The supported layout is a single persistent filesystem plus /run.
+    # Refuse split mounts instead of double-counting free bytes.
+    device = Path('/').stat().st_dev
+    paths = [REPO, REPORTS, REPO/'.deploy-state', ROOT, PACKAGES, Path(PG), Path(PG+'/pg_wal'),
+             Path(RECOVERY), Path('/var/lib/docker'), Path('/var/lib/containerd'),
+             Path('/etc/systemd/system'), Path('/usr/bin'), Path('/usr/lib'), Path('/usr/sbin'),
+             Path('/var/lib/dpkg'), Path('/var/log'), Path('/tmp'), Path('/var/tmp')]
+    require(all(p.resolve(strict=True) == p and p.is_dir() and p.stat().st_dev == device for p in paths))
+    require(len({device, Path('/run').stat().st_dev, _REMOTE.stat().st_dev}) == 3)
+    def free(path):
+        fs = os.statvfs(path)
+        require(fs.f_frsize > 0 and fs.f_bavail > 0 and not fs.f_flag & os.ST_RDONLY)
+        return fs.f_bavail * fs.f_frsize
+    return min(map(free, paths)), free('/run'), free(_REMOTE)
+
+
+def _views(live):
+    expected = set()
+    if live:
+        rows = _run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'ps', '--no-trunc',
+                     '--format', '{{.ID}} {{.Label "com.docker.compose.project"}} '
+                     '{{.Label "com.docker.compose.service"}} {{.State}}']).decode().splitlines()
+        roles = {'backend', 'frontend', 'nginx'}
+        for row in rows:
+            cid, project, role, state = row.split()
+            require(re.fullmatch('[a-f0-9]{64}', cid) and project == 'sabalanerp'
+                    and role in roles and state == 'running')
+            roles.remove(role)
+            expected.add('/var/lib/docker/rootfs/overlayfs/' + cid)
+        require(not roles and len(expected) == 3)
+    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+    require(mounts)
+    views = {}
+    for line in mounts:
+        fields = line.split()
+        path = fields[4]
+        if _under_root(path):
+            require(path in expected and path not in views and fields[3] == '/'
+                    and fields[-3:-1] == ['overlay', 'overlay'])
+            views[path] = line
+    require(views.keys() == expected)
+    return views
+
+
+def _sources(live):
+    views = _views(live)
+    totals = archive_bytes(_files(set(views)), Path('/').stat().st_dev)
+    require(_views(live) == views)
+    return totals, views
+
+
+def _files(views):
+    def fail(error):
+        raise error
+
+    for name in ROOTS:
+        root = Path('/') / name
+        try:
+            info = root.lstat()
+        except FileNotFoundError:
+            require(name not in ROOTS[:2])
+            continue
+        require(root.resolve(strict=True) == root)
+        yield str(root), info
+        if root.is_dir():
+            for base, dirs, files, fd in os.fwalk(root, onerror=fail):
+                # Prune merged views in place. Their backing snapshots are charged below.
+                for child in dirs.copy() if views else ():
+                    path = os.path.join(base, child)
+                    if path in views:
+                        dirs.remove(child)
+                        views.remove(path)
+                for child in dirs + files:
+                    yield os.path.join(base, child), os.stat(child, dir_fd=fd, follow_symlinks=False)
+    require(not views)
+
+
+def archive_bytes(entries, device):
+    """Bound logical and allocated space including sparse files and every hard link."""
+    cold = bulk = 0
+    for path, info in entries:
+        require(info.st_dev == device)
+        amount = max(info.st_size, info.st_blocks*512, 4096) + 4096
+        if path.startswith('/'+BLOBS+'/') or (path.startswith('/'+VOLUMES+'/') and '/_data/' in path):
+            bulk += amount
+        elif path.startswith('/'+SNAPSHOTS+'/'):
+            # Treat every snapshot as potentially writable at admission.
+            cold += amount
+            bulk += amount
+        else:
+            cold += amount
+    require(cold > 0 and bulk > 0)
+    return cold, bulk

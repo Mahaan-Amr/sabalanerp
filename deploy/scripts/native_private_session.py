@@ -25,6 +25,18 @@ def _flock(process):
     return records[0]
 
 
+def _script_open(fds):
+    for fd in fds.iterdir():
+        try:
+            if fd.samefile(_SCRIPT):
+                return True
+        except FileNotFoundError as error:
+            # An unrelated shell descriptor can close between readdir and stat.
+            if error.filename != str(fd) or fd.name in ('7', '8', '9'):
+                raise
+    return False
+
+
 class _Parent:
     def __init__(self):
         self.pid = os.getppid()
@@ -44,7 +56,7 @@ class _Parent:
         require(_flock(parent) == _flock(Path('/proc/self')))
         argv = (parent / 'cmdline').read_bytes().split(b'\0')
         require((parent / 'cwd' / os.fsdecode(argv[1])).samefile(_SCRIPT)
-                and any(fd.samefile(_SCRIPT) for fd in fds.iterdir()))
+                and _script_open(fds))
         for fd, inode in enumerate(self.pipes):
             pipe = f'pipe:[{inode}]'
             peer = str(7 + fd)

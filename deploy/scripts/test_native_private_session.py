@@ -76,6 +76,36 @@ class SessionTest(unittest.TestCase):
         self.plan.bind.assert_called_once_with(self.capture_call.return_value)
         self.plan.validate_private.assert_called_once_with(self.capture_call.return_value, 'c'*64)
 
+    def test_transient_fd_closes_while_waiting_for_capture(self):
+        class ClosingFd(Proc):
+            def samefile(self, other):
+                raise FileNotFoundError(2, 'No such file or directory', str(self))
+
+        def descriptors(fds):
+            if self.events == ['prepare', b'READY\n']:
+                yield ClosingFd(fds / '6')
+            yield fds / '10'
+
+        with patch.object(Proc, 'iterdir', descriptors):
+            session.run(**self.args)
+        self.capture_call.assert_called_once()
+
+    def test_descriptor_scan_fails_closed_without_proof_or_on_other_errors(self):
+        for name, error in [('10', FileNotFoundError), ('7', FileNotFoundError),
+                            ('8', FileNotFoundError), ('9', FileNotFoundError),
+                            ('6', PermissionError)]:
+            class FailedFd(Proc):
+                def samefile(self, other):
+                    raise error(2, 'descriptor unavailable', str(self))
+
+            entries = [FailedFd('/proc/57/fd', name)]
+            if name != '10':
+                entries.append(Proc('/proc/57/fd/10'))
+            with self.subTest(name=name), patch.object(Proc, 'iterdir', return_value=entries):
+                with self.assertRaises(RuntimeError):
+                    session.run(**self.args)
+                self.prepare.assert_not_called()
+
     def test_same_inode_reopened_or_different_flock_cannot_prepare(self):
         for record in ('', Proc.flock.replace('WRITE 55', 'WRITE 56')):
             with patch.object(Proc, 'parent_flock', record), self.assertRaises(RuntimeError):

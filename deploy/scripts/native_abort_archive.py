@@ -273,7 +273,8 @@ def scan_record(item, evidence, relative, scratch):
     tail = b''
     with item.open('rb') as stream:
         while chunk := stream.read(1024**2):
-            raw = tail + chunk
+            # Identifiers and marker words are ASCII even in UTF-16/32 JSON.
+            raw = tail + chunk.translate(None, b'\0')
             tail = raw[-overlap:]
             if rb'\u' in raw:
                 raw = re.sub(rb'\\u00([0-7][a-fA-F0-9])',
@@ -300,17 +301,17 @@ def check_references(directory, generated=None):
             require(json.loads(raw) == [])
             retention.remove(item)
             return
-        marker = re.search(r'(^|[-_.])(incident|holds?)([-_.]|$)', item.name, re.I)
+        marker = re.search(r'incident|hold', item.name, re.I)
         evidence = evidence or bool(marker)
         structured = item.suffix.lower() in ('.json', '.jsonl')
         if all(item != copy[0] for copy in COPIES.values()):
             unreferenced(os.fsencode(item.name))
         require(not (scratch and marker))
-        if not (records or evidence or structured):
+        relative = item.relative_to(directory).as_posix()
+        if not (records or evidence or structured or any(op in relative for op in COPIES)):
             return
         mode = item.lstat().st_mode
         require(stat.S_ISDIR(mode) or stat.S_ISREG(mode))
-        relative = item.relative_to(directory).as_posix()
         if evidence:
             require(not any(op in relative or root.name in relative
                             for op, (root, *_) in COPIES.items()))

@@ -261,6 +261,8 @@ class Archive(unittest.TestCase):
             with patch.object(archive, 'COPIES', {archive.FIRST: (folder,)}):
                 archive.check_references(folder)
                 for name, body in [('config/incident-hold', ''),
+                                   ('config/incidentHold.json', 'true'),
+                                   ('config/legalHold.json', 'true'),
                                    ('config/review.json', '{"incidentHold":true}'),
                                    ('config/incident-hold-123.txt', 'preserve'), ('install/hold.json', archive.FIRST),
                                    ('install/runtime.raw', 'incidentHold ' + archive.FIRST)]:
@@ -341,3 +343,37 @@ class Archive(unittest.TestCase):
                 item.write_bytes(b'changed')
                 with self.assertRaises(RuntimeError):
                     archive.check_references(folder, generated)
+
+    def test_external_hold_substrings_cover_operation_only_evidence(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            for name in ('incidentHold.json', 'pendingLegalHOLD.txt', 'preserveIncident'):
+                record = folder/name
+                record.write_text(json.dumps({'operation': archive.SECOND}))
+                with self.subTest(name=name), self.assertRaises(RuntimeError):
+                    archive.check_references(folder)
+                record.unlink()
+
+    def test_external_operation_directory_protects_nested_marker(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            nested = folder/archive.FIRST/'review'
+            nested.mkdir(parents=True)
+            (nested/'legalHold').touch()
+            with self.assertRaises(RuntimeError):
+                archive.check_references(folder)
+
+    def test_wide_json_text_still_identifies_held_operations(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            body = json.dumps(dict(legalHold=True, operation=archive.SECOND))
+            for encoding in ('utf-16', 'utf-32-be'):
+                (folder/'review.json').write_bytes(body.encode(encoding))
+                with self.subTest(encoding=encoding), self.assertRaises(RuntimeError):
+                    archive.check_references(folder)

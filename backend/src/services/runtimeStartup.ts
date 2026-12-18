@@ -12,6 +12,7 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
   startWorkers: () => void | Promise<void>;
   listen: () => void;
 }) {
+  if (role !== 'standalone') throw new Error('BACKEND_RUNTIME_ROLE_INVALID');
   operations.assertControlOwnership();
   await operations.initializeRecovery();
   await operations.verifyCutover();

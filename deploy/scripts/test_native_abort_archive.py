@@ -229,7 +229,7 @@ class Archive(unittest.TestCase):
             (folder/'review.json').unlink()
             (folder/archive.FIRST).mkdir()
             (folder/archive.FIRST/'review.json').write_text('{"incidentHold": true}')
-            with patch.object(archive, 'REPORTS', folder), self.assertRaises(RuntimeError):
+            with patch.object(archive, 'STATE', folder), self.assertRaises(RuntimeError):
                 archive.check_references(folder)
 
     def test_large_evidence_checks_across_read_boundaries(self):
@@ -260,7 +260,9 @@ class Archive(unittest.TestCase):
             (folder/'install').mkdir()
             with patch.object(archive, 'COPIES', {archive.FIRST: (folder,)}):
                 archive.check_references(folder)
-                for name, body in [('config/incident-hold', ''), ('install/hold.json', archive.FIRST),
+                for name, body in [('config/incident-hold', ''),
+                                   ('config/review.json', '{"incidentHold":true}'),
+                                   ('config/incident-hold-123.txt', 'preserve'), ('install/hold.json', archive.FIRST),
                                    ('install/runtime.raw', 'incidentHold ' + archive.FIRST)]:
                     item = folder/name
                     item.write_text(body)
@@ -270,3 +272,72 @@ class Archive(unittest.TestCase):
                 (folder/'config'/'incident-evidence').mkdir()
                 with self.assertRaises(RuntimeError):
                     archive.check_references(folder)
+
+    def test_external_relative_scratch_path_is_a_reference(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            (folder/(archive.COPIES[archive.FIRST][0].name+'.json')).touch()
+            with self.assertRaises(RuntimeError):
+                archive.check_references(folder)
+
+    def test_only_exact_scratch_runtime_can_contain_binary_hold_text(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            (folder/'config').mkdir()
+            image = folder/'config/runtime.raw'
+            payload = b'hold'
+            image.write_bytes(payload)
+            with patch.object(archive, 'COPIES', {archive.FIRST: (folder,)}), \
+                    patch.object(archive, 'RUNTIME_PIN', (len(payload), hashlib.sha256(payload).hexdigest())):
+                archive.check_references(folder)
+                image.write_bytes(b'else')
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder)
+
+    def test_only_six_exact_empty_retention_records_are_accepted(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            with patch.object(archive, 'REPORTS', folder):
+                for operation in (archive.FIRST, archive.SECOND, archive.LATEST):
+                    for step in ('BEFORE', 'AFTER'):
+                        record = folder/f'retention-holds-{operation}-{step}_CHECKPOINT.json'
+                        record.write_bytes(b'[]\n')
+                archive.check_references(folder)
+                record.write_bytes(b'[]')
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder)
+                record.unlink()
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder)
+
+    def test_only_authenticated_generated_files_may_bypass_reference_scanning(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            generated = {}
+            with patch.object(archive, 'COPIES', {archive.FIRST: (folder,)}):
+                for name in ('cold-data.receipt.json', 'cold-data.verified.json', 'cold-data.tar.zst'):
+                    item = folder/name
+                    item.write_bytes(b'hold')
+                    with self.assertRaises(RuntimeError):
+                        archive.check_references(folder, generated)
+                    generated[item] = hashlib.sha256(b'hold').hexdigest()
+                    archive.check_references(folder, generated)
+                alias = folder/'alias'
+                alias.hardlink_to(item)
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder, generated)
+                alias.unlink()
+                item.write_bytes(b'changed')
+                with self.assertRaises(RuntimeError):
+                    archive.check_references(folder, generated)

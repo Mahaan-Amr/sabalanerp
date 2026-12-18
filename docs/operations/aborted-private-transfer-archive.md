@@ -47,3 +47,12 @@ indexing flags are accepted. Unsupported flag queries block retirement.
 During authorized inspection restore access times from the manifest after
 reading files and directories. Original change times and inode numbers
 are retained as evidence and cannot be recreated through extraction.
+
+Any hold or incident evidence in a scratch copy applies to that operation
+even without a deployment identifier. The tool verifies config/runtime.raw
+by its reviewed size and SHA-256 when present. All six before and after
+checkpoint retention reports must match the reviewed empty arrays exactly.
+During retirement only the archives, manifests and receipts authenticated
+by the current run are accepted as generated files. The archive must still
+be a single-link regular file matching its seal immediately before removal
+of the source tree.

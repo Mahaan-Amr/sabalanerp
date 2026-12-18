@@ -87,7 +87,7 @@ def metadata(path):
     if os.name == 'posix':
         require(not os.listxattr(path, follow_symlinks=False))
     return dict(flags=inode_flags(path) if os.name == 'posix' else None, dev=s.st_dev, ino=s.st_ino, mode=s.st_mode, uid=s.st_uid, gid=s.st_gid,
-                size=s.st_size, atime=s.st_atime_ns, mtime=s.st_mtime_ns, ctime=s.st_ctime_ns)
+                size=s.st_size, atime=s.st_atime_ns if os.name == 'posix' else None, mtime=s.st_mtime_ns, ctime=s.st_ctime_ns)
 
 
 def inventory(root):
@@ -251,12 +251,25 @@ def idle(proc=Path('/proc')):
             require(not pid.exists())
 
 
-def scan_record(item, evidence, relative):
+RUNTIME_PIN = (106242048, '98c40bbcb9cceb65ebd9f6cb00e117f05e4ada0858ba3e78a8e98fdccb25ba4d')
+
+
+def verify_binary(path, expected, size=None):
+    before = metadata(path)
+    require(path.resolve(strict=True) == path and stat.S_ISREG(before['mode']))
+    require(size is None or before['size'] == size)
+    fd = source_fd(path) if os.name == 'posix' else os.open(path, os.O_RDONLY | os.O_BINARY)
+    with os.fdopen(fd, 'rb') as stream:
+        require(digest(stream) == expected)
+    require(metadata(path) == before)
+
+
+def scan_record(item, evidence, relative, scratch):
     # Keep enough original bytes for any identifier split across two reads,
     # including JSON strings written entirely with six-byte Unicode escapes.
     identifiers = [*COPIES, *(c[0].name for c in COPIES.values()), 'incident', 'hold']
     overlap = max(map(len, identifiers))*6
-    operation = any(op in relative for op in COPIES)
+    operation = scratch or any(op in relative for op in COPIES)
     tail = b''
     with item.open('rb') as stream:
         while chunk := stream.read(1024**2):
@@ -273,14 +286,26 @@ def scan_record(item, evidence, relative):
             require(not (operation and evidence))
 
 
-def check_references(directory):
+def check_references(directory, generated=None):
     scratch = any(directory == c[0] for c in COPIES.values())
     records = scratch or directory in (STATE, REPORTS)
 
+    retention = {REPORTS/f'retention-holds-{op}-{step}_CHECKPOINT.json'
+                 for op in JOURNALS for step in ('BEFORE', 'AFTER')} if directory == REPORTS else set()
+
     def visit(item, evidence=False):
+        if item in retention:
+            require(item.lstat().st_size == 3)
+            raw = pinned(item, '37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570')
+            require(json.loads(raw) == [])
+            retention.remove(item)
+            return
         marker = re.search(r'(^|[-_.])(incident|holds?)([-_.]|$)', item.name, re.I)
         evidence = evidence or bool(marker)
         structured = item.suffix.lower() in ('.json', '.jsonl')
+        if all(item != copy[0] for copy in COPIES.values()):
+            unreferenced(os.fsencode(item.name))
+        require(not (scratch and marker))
         if not (records or evidence or structured):
             return
         mode = item.lstat().st_mode
@@ -291,35 +316,36 @@ def check_references(directory):
                             for op, (root, *_) in COPIES.items()))
             require(item.name.lower().strip('.').split('.')[0] not in
                     ('hold', 'holds', 'incident', 'incident-hold', 'incident-open'))
+        if scratch and relative == 'config/runtime.raw':
+            verify_binary(item, RUNTIME_PIN[1], RUNTIME_PIN[0])
+            return
         if stat.S_ISDIR(mode):
             if scratch and relative == 'state/data':
                 return  # Independently inventoried without changing access times.
-            seen = False
             for child in item.iterdir():
-                seen = True
                 visit(child, evidence)
-            require(seen or not (scratch and marker))
             return
-        if scratch and marker:
-            require(item.stat().st_size > 0)
         # Exact journal pins already authenticated by authority necessarily
         # mention their operation. Never exempt another file by basename alone.
         for op, (engine, report) in JOURNALS.items():
             if item in (STATE/f'engine-{op}.jsonl', REPORTS/f'{op}.journal.jsonl'):
                 unreferenced(pinned(item, engine if item.parent == STATE else report))
                 return
-        scan_record(item, evidence, relative)
+        scan_record(item, evidence, relative, scratch)
 
     require(directory.resolve(strict=True) == directory)
     for item in directory.iterdir():
-        # This generated manifest necessarily names both roots. Its exact bytes
-        # are pinned separately before retirement and disallowed at preview.
-        if scratch and item.name == 'cold-data.verified.json':
-            continue
-        visit(item)
+        if scratch and item.name.startswith('cold-data.'):
+            require(generated is not None and item in generated)
+            verify_binary(item, generated[item])
+        else:
+            visit(item)
+    if scratch and generated:
+        require(all(item.exists() for item in generated if item.parent == directory))
+    require(not retention)
 
 
-def authority():
+def authority(generated=None):
     from native_host_packages import _lock
     lock = _lock()
     require(not os.path.lexists(STATE/'engine.active')
@@ -338,7 +364,7 @@ def authority():
     unreferenced(subprocess.check_output(['/usr/bin/docker', 'inspect', '--type=container', *ids],
                                          env=ENV, timeout=60))
     for directory in [STATE, REPORTS, Path('/root'), REPO, *(c[0] for c in COPIES.values())]:
-        check_references(directory)
+        check_references(directory, generated)
     idle()
     require(_lock() == lock)
     return dict(lock=lock, armed=armed, journals=JOURNALS)
@@ -407,24 +433,26 @@ def run(args):
         require(inventory(root/'state/data') == indexes[op])
         provenance(op, indexes[op])
         pinned(root/'cold-data.verified.json', sealed[op])
-        with (root/'cold-data.tar.zst').open('rb') as stream:
-            require(digest(stream) == archives[op])
+        verify_binary(root/'cold-data.tar.zst', archives[op])
     return retire(indexes, archives, sealed, token, proof)
 
 
 def retire(indexes, archives, sealed, token, proof):
+    generated = {}
+    for op, (root, *_) in COPIES.items():
+        generated[root/'cold-data.tar.zst'] = archives[op]
+        generated[root/'cold-data.verified.json'] = sealed[op]
     receipts = {}
     for op, (root, *_) in COPIES.items():
         state = root/'state'
         data = state/'data'
         index = indexes[op]
-        require(authority() == proof)
+        require(authority(generated) == proof)
         require(inventory(data) == index)
         provenance(op, index)
-        with (root/'cold-data.tar.zst').open('rb') as f:
-            require(digest(f) == archives[op])
-        pinned(root/'cold-data.verified.json', sealed[op])
         idle()
+        pinned(root/'cold-data.verified.json', sealed[op])
+        verify_binary(root/'cold-data.tar.zst', archives[op])
         for directory, directories, files, fd in os.fwalk(data, topdown=False):
             path = Path(directory)
             def same(key, current):
@@ -447,6 +475,7 @@ def retire(indexes, archives, sealed, token, proof):
         receipts[op] = publish(root/'cold-data.receipt.json',
                                dict(operation=op, previewSha256=token, retiredNs=time.time_ns(),
                                     manifestSha256=sealed[op], archiveSha256=archives[op]))
+        generated[root/'cold-data.receipt.json'] = receipts[op]
     return dict(previewSha256=token, receipts=receipts, archives=archives)
 
 

@@ -31,6 +31,7 @@ class NativeEngineStorage:
         self._pin = None
         self._failed = False
         self._live = True
+        self._staged = None
 
     @property
     def writable_digest(self):
@@ -41,10 +42,10 @@ class NativeEngineStorage:
         """Under fd 9, before Journal creates engine.active or ownership changes."""
         return self._measure(self.operation, 'both-storage-hosts', idle=True)
 
-    def evidence(self, operation, gate):
-        return self._measure(operation, gate, idle=False)
+    def evidence(self, operation, gate, *, recovery=None):
+        return self._measure(operation, gate, idle=False, recovery=recovery)
 
-    def _measure(self, operation, gate, *, idle):
+    def _measure(self, operation, gate, *, idle, recovery=None):
         try:
             require(not self._failed and idle == (self._pin is None)
                     and operation == self.operation and gate == 'both-storage-hosts'
@@ -56,7 +57,7 @@ class NativeEngineStorage:
                 self._packages = _packages()
                 self._pin = pin
             require(self._pin == pin)
-            production, backup, proof = self._base
+            production, backup, proof, checkpoint = self._base
             archives, installed = self._packages
             # Only preflight and the first receipt precede stop-engine-and-socket.
             def guard():
@@ -68,27 +69,79 @@ class NativeEngineStorage:
                 self._floor = current
                 self._views = views
             elif self._live:
-                require(self._views == views)
+                require(self._views == views and recovery is None)
                 self._live = False
             cold, bulk = map(max, zip(self._floor, current, strict=True))
             # Cold and writable: tar, compressed, sealed, readback, reverse
-            # extraction and failed-state copy. Bulk: envelope and readback.
-            # No credit for compression, deduplication, pruning or work done.
-            scratch = 6*cold + 2*bulk
+            # extraction and failed-state copy. Bulk transfer and verification
+            # stream the same envelope on each host.
+            # No credit for compression, deduplication or pruning.
+            staged = None
+            if recovery is not None:
+                require(not idle and not self._live and self._staged is not False)
+                staged = self._completed(recovery)
+                self._staged = recovery if self._staged is None else False
+            else:
+                require(self._staged is None)
+            scratch = 6*cold + bulk
+            upload = cold + bulk
+            if staged:
+                # The encrypted pair, tar, compressed files, reverse tree and
+                # single bulk envelope are already reflected in free blocks.
+                # Preserve failed-state space, growth and both host reserves.
+                # No second checkpoint is produced. Leave rollback payload,
+                # database, WAL, safety copies and backup margin untouched.
+                production -= checkpoint
+                backup -= checkpoint
+                growth = bulk - self._floor[1]
+                scratch = cold + growth
+                upload = cold - self._floor[0] + growth
             local = production + _reserve(scratch + archives + 2*installed + GIB)
             # Charge checkpoint and Engine together even on separate mounts.
-            remote = backup + _reserve(cold + bulk + GIB)
+            remote = backup + _reserve(upload + GIB)
             cache = _reserve(archives + 64*1024**2)
             independent = _independent(self._transfer)
             free, run, mounted = _space()
             require(free > local and run > cache and min(mounted, independent) > remote)
             require(pin == (_lock(), _pins(self._transfer)))
-            return _digest(_encode([operation, gate, pin, proof, local, cache, remote,
+            return _digest(_encode([operation, gate, pin, proof, staged, local, cache, remote,
                                     inventory['sha256'], cold, bulk, free, run, mounted, independent]))
         except Exception:
             self._failed = True
             raise Blocked('Engine storage unproven') from None
 
+    def _completed(self, recovery):
+        from native_engine_coverage import NativeEngineCoverage
+        from native_engine_recovery import NativeEngineRecovery
+        from native_engine_packages import _install_phases, _validate
+        from native_engine_pack import _private
+
+        reverse = self._staged is not None
+        require(type(recovery) is NativeEngineRecovery and type(recovery.coverage) is NativeEngineCoverage
+                and (not reverse or recovery is self._staged))
+        c = recovery.coverage
+        checkpoint = c.checkpoint
+        require(c.step == checkpoint.step + 1 == (5 if reverse else 4)
+                and self.operation == recovery.operation == c.custody.operation == checkpoint.fleet.operation
+                and self._transfer == recovery.endpoint == c.custody.transfer
+                and self.backup_host == checkpoint.backup and checkpoint.mount == self._pin[1][2]
+                and recovery.directory == c.custody.directory and recovery.inventory == self._inventory)
+        c.custody.check()
+        recovery._check_receipt()
+        require(_parse((recovery.directory/'receipt.json').read_bytes())['state'] == recovery.state_pin
+                and _digest(c.data) == recovery.covered
+                and _private(recovery.directory/'bulk.enc') == c.cipher
+                and _private(recovery.directory/'bulk-receipt.json') == c.record)
+        phases = _install_phases(OLD if reverse else NEW)
+        rows = recovery.host.history(recovery.journal, recovery.supervisor)
+        require(phases[-3] == 'both-storage-hosts')
+        _validate(rows, phases[:-3], self.operation)
+        require(rows[phases.index('cold-state-independent-recovery')]['sha256'] == recovery.digest
+                and rows[phases.index('checkpoint-still-valid-and-no-later-writes' if reverse else
+                                      'independent-full-readback-manifest-archive-sidecars')]['sha256']
+                    == checkpoint.digest
+                and (not reverse or rows[-1]['sha256'] == recovery.reverse_digest))
+        return rows[-1]['sha256']
 
 
 def _run(argv, data=b'', **env):
@@ -180,7 +233,30 @@ def _forecast():
     require(peak['reserveBytes'] == GIB and local['remoteRequiredBytes'] == backup['requiredBytes']
             and {'/var/lib/docker', PG, PG+'/pg_wal', RECOVERY+'/packages',
                  '/'+SNAPSHOTS.rsplit('/',1)[0], REPORTS.as_posix()} <= set(peak['roots']))
-    return local['requiredBytes'], backup['requiredBytes'], _digest(data)
+    required, checkpoint = _engine_peak(peak, backup['requiredBytes'])
+    return required, backup['requiredBytes'], _digest(data), checkpoint
+
+
+def _engine_peak(peak, remote):
+    # A forecast models installing both application images. Engine replacement
+    # never installs either. Only recognize the existing single-device rollback
+    # peak, where the three equal charges also occur in every checkpoint phase.
+    full = peak['requiredBytes']
+    if peak.get('phase') != 'rollback':
+        return full, 0
+    allocations = peak.get('allocations', [])
+    expected = ['encryptedCheckpoint', 'checkpointPayload', 'stagedDatabase',
+                'postgresWorkingReserve', 'rollbackFileCopies', 'candidateArchivesAndSidecars',
+                'candidateContent', 'candidateUnpackedLayers']
+    if [a['purpose'] for a in allocations] != expected:
+        return full, 0
+    sizes = [a['bytes'] for a in allocations]
+    require(all(type(n) is int and n >= 0 for n in sizes)
+            and sum(sizes) + peak['reserveBytes'] == full)
+    package, payload, _, _, _, archive, content, layers = sizes
+    if package == payload and _reserve(package) == remote and archive == content == layers:
+        return full - archive - content - layers, package
+    return full, 0
 
 
 def _packages():

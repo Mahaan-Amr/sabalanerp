@@ -153,7 +153,7 @@ def observer_addresses():
     return str(public), str(observer)
 
 
-def take_ports(target, journal, stopped, pins, addresses):
+def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof):
     """Start only the persistent 503 policy. Admission remains absent."""
     import json
     from types import SimpleNamespace
@@ -173,6 +173,7 @@ def take_ports(target, journal, stopped, pins, addresses):
     binary, unit = Path('/usr/sbin/nginx'), Path('/usr/lib/systemd/system/nginx.service')
     require(mounts.verify() == cert and addresses == observer_addresses())
     cid, image = pins['nginx']
+    parent = os.getppid()
     born = live_ingress(cid, image)
     old, = json.loads(_docker('inspect', '--type=container', cid))
     require(old['Config']['StopSignal'] == 'SIGQUIT' and old['HostConfig']['PortBindings'] ==
@@ -204,8 +205,8 @@ def take_ports(target, journal, stopped, pins, addresses):
     verify_files()
     require(live_ingress(cid, image) == born)
 
-    def verify_predecessor_stopped():
-        require(stopped() == rows[-1]['control'] and _docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
+    def verify_predecessor_stopped(proof=stopped):
+        require(proof() == rows[-1]['control'] and _docker('ps', '--no-trunc', '-q').decode().split() == [pins['postgres'][0]])
         row, = json.loads(_docker('inspect', '--type=container', cid))
         require(row['Image'] == image and row['Id'] == cid and row['State']['ExitCode'] == 0
                 and row['RestartCount'] == old['RestartCount'] and not row['State']['Error']
@@ -250,8 +251,23 @@ def take_ports(target, journal, stopped, pins, addresses):
         # Restore only the pinned 503 policy. A failed stop acknowledgement
         # allows only a verified handback, never application admission.
         with target.lock:
-            target.check()
-            verify_predecessor_stopped()
+            try:
+                target.check()
+                verify_predecessor_stopped()
+            except Exception:
+                if os.getppid() == parent:
+                    raise
+                # The shell is gone. The surviving session can only restore
+                # the pinned 503 listener under the original inherited flock.
+                # Never replace the supervisor or resume the transfer.
+                from native_host_packages import _lock
+                require(_lock() == target.owner[0] and mounts.verify() == cert)
+                verify_predecessor_stopped(maintenance_proof)
+                require(_lock() == target.owner[0])
+                service('start')
+                recovery.verify_nginx_master(binary, unit)
+                local()
+                raise
             service('start')
     with target.lock:
         target.check()

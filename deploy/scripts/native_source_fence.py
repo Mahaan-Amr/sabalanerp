@@ -314,8 +314,11 @@ def isolate_database(fence, target, lease, monitor, closure):
     target.check()
 
     def writers():
-        require(fence.active and source._host.check() == original.owner[0]
-                and receipts(source, _control(fence.lock)) == marker)
+        require(source._host.check() == original.owner[0])
+        return verify_writers()
+
+    def verify_writers():
+        require(fence.active and receipts(source, _control(fence.lock)) == marker)
         for k, expected in stopped.items():
             current, = json.loads(_docker('inspect', '--type=container', pins[k][0]))
             require(manual_stop(current) == expected)
@@ -370,12 +373,23 @@ def isolate_database(fence, target, lease, monitor, closure):
         if final is not None:
             require(clean_stop() == final)
             return digest
+        verify_disconnected()
+        require(source._host.check() == original.owner[0])
+        require(source._query(source._renewal) == b'1\n')
+        require(source._query('SELECT ' + _condition(source, closure._receipts[1], True) + ';') == b't\n')
+        return digest
+
+    def verify_disconnected():
         current = database()
         state = current['State']
         require((state['StartedAt'], current['RestartCount']) == birth and state['Running']
-                and state['Pid'] == row['State']['Pid'] and not current['NetworkSettings']['Networks']
-                and source._host.check() == original.owner[0])
-        require(source._query(source._renewal) == b'1\n')
+                and state['Pid'] == row['State']['Pid'] and not current['NetworkSettings']['Networks'])
+
+    def maintenance_proof():
+        # Read only. No renewal or change of ownership after shell loss.
+        require(final is None)
+        verify_disconnected()
+        verify_writers()
         require(source._query('SELECT ' + _condition(source, closure._receipts[1], True) + ';') == b't\n')
         return digest
 
@@ -405,4 +419,4 @@ def isolate_database(fence, target, lease, monitor, closure):
         require(source._query('SELECT ' + _condition(source, closure._receipts[1], False) + ';') == b't\n')
         require(source._query(source._renewal) == b'1\n')
 
-    return before_apps, isolated, retire, restore_source
+    return before_apps, isolated, retire, restore_source, maintenance_proof

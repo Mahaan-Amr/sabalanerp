@@ -210,10 +210,10 @@ def retained_destination(host, source, site, pin, operation, token, release, com
                         require(not source.stop.is_set() and not monitor.stop.is_set())
                         # No public admission here. Keep the same target thread,
                         # lease, parent and advisory session through the stop.
-                        stopped, clean_stop, retire, restore = isolate_database(site.source_fence, target, lease, monitor, closure)
+                        stopped, clean_stop, retire, restore, maintenance_proof = isolate_database(site.source_fence, target, lease, monitor, closure)
                     target.check()
                     closure._journal.record('SOURCE_ISOLATED', sha256=manifest, control=stopped())
-                    return stopped, clean_stop, retire, restore
+                    return stopped, clean_stop, retire, restore, maintenance_proof
 
                 yield verify, target, manifest, checkpoint, switch, take_ownership
                 if source.transferred:

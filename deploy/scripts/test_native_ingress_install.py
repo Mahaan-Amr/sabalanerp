@@ -138,3 +138,72 @@ class Install(unittest.TestCase):
             ingress.install(None, self.journal, None)
         self.assertFalse((root / 'etc/.sabalan-ingress-install').exists())
         self.run.assert_not_called()
+
+class PortRecovery(unittest.TestCase):
+    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1):
+        import hashlib
+        import json
+        import threading
+        from unittest.mock import Mock
+        from native_lease import NativeLease
+
+        addresses = ('public', 'observer')
+        expected = hashlib.sha256(b'closed').hexdigest()
+        journal = Mock(operation='op')
+        journal.path.read_bytes.return_value = b'\n'.join(json.dumps(dict(operation='op', phase=p,
+            sha256=expected, control='control')).encode() for p in
+            ('CERT_MOUNTS_VERIFIED', 'INGRESS_CONFIG_VERIFIED', 'SOURCE_ISOLATED'))
+        target = Mock(owner=((1, 2), 'session', 'op'), lock=threading.RLock(),
+                      renew=object.__new__(NativeLease))
+        self.services = []
+        self.parent = 42
+
+        def stop(*args):
+            self.parent = parent
+            target.check.side_effect = RuntimeError('parent lost')
+
+        def docker(command, *args):
+            if command == 'ps':
+                return b'db'
+            return json.dumps([dict(Id='old', Image='image', RestartCount=0,
+                Config=dict(StopSignal='SIGQUIT'), HostConfig=dict(PortBindings={
+                    p + '/tcp': [dict(HostIp='0.0.0.0', HostPort=p)] for p in ('80', '443')}),
+                State=dict(ExitCode=0, Error='', Status='exited', OOMKilled=False, StartedAt='then'))])
+
+        def run(args, **kw):
+            if args[0] == '/usr/bin/systemctl':
+                self.services.append(args[1])
+            return Mock(stdout=b'closed')
+
+        for path, effect in [('subprocess.run', run), ('os.getppid', lambda: self.parent),
+                             ('native_source._docker', docker), ('native_source_fence.stop_exact', stop)]:
+            self.enterContext(patch(path, side_effect=effect))
+        for path, value in [('native_source_fence.manual_stop', True), ('native_source_fence.live_ingress', 'born'),
+                            ('native_host_packages._lock', owner), ('native_ingress_install._absent', None),
+                            ('native_ingress_install._read', None), ('native_ingress_install.observer_addresses', addresses),
+                            ('native_source_fence.recovery.verify_nginx_master', 77),
+                            ('host_ingress.NativeBinding', Mock())]:
+            self.enterContext(patch(path, return_value=value))
+        self.enterContext(patch.multiple(ingress.packages, _masked=Mock(), _mask_identity=Mock()))
+        self.enterContext(patch.object(ingress.mounts, 'verify', return_value=expected))
+        with self.assertRaises(RuntimeError):
+            ingress.take_ports(target, journal, lambda: 'control',
+                               dict(nginx=('old', 'image'), postgres=('db', 'pg')), addresses,
+                               maintenance_proof=lambda: proof)
+        journal.record.assert_called_once_with('INGRESS_TRANSFER_INTENT', sha256=expected, predecessor='born')
+
+    def test_parent_loss_can_only_start_closed_service_and_abort(self):
+        self.simulate_loss()
+        self.assertEqual(self.services, ['unmask', 'enable', 'start'])
+
+    def test_inherited_lock_drift_blocks_even_closed_service(self):
+        self.simulate_loss(owner=(1, 3))
+        self.assertEqual(self.services, ['unmask', 'enable'])
+
+    def test_changed_source_proof_blocks_even_closed_service(self):
+        self.simulate_loss(proof='changed')
+        self.assertEqual(self.services, ['unmask', 'enable'])
+
+    def test_supervisor_failure_without_reparenting_cannot_use_recovery(self):
+        self.simulate_loss(parent=42)
+        self.assertEqual(self.services, ['unmask', 'enable'])

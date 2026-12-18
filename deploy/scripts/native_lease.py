@@ -24,12 +24,23 @@ class LeaseSQL:
     def holder(self, pin, session, *, sleeping=False):
         return holder_sql(self._operation, pin, session, sleeping=sleeping)
 
-    def renewal(self, pin, session, *, sleeping=False):
+    def renewal(self, pin, session, *, sleeping=False, drain_checkpoint=None):
         # The physical copy contains only heartbeats committed before the WAL
         # cutoff. Give the closed Docker source time for verification and private
         # startup. Both supervisors still check continuously. The destination
         # returns to the ordinary TTL on its first successful renewal.
         ttl = "interval '60 seconds'"
+        drain_guard = ""
+        if drain_checkpoint is not None:
+            # Cover the 110s Engine stop, proof and the 20s minimum even if
+            # the parent disappears. Keep every live supervisor check in force.
+            require(not sleeping and re.fullmatch('[a-f0-9]{64}', drain_checkpoint))
+            ttl = "interval '240 seconds'"
+            drain_guard = f"""
+               AND l.phase = 'REMOTE_CHECKPOINT_VERIFIED'
+               AND current_setting('default_transaction_read_only') = 'off'
+               AND sha256(convert_to(l."checkpointJson"::text, 'UTF8')) = decode('{drain_checkpoint}', 'hex')
+            """
         if sleeping:
             ttl = ("CASE WHEN l.phase = 'REMOTE_CHECKPOINT_VERIFIED' "
                    "AND current_setting('default_transaction_read_only') = 'on' "
@@ -57,6 +68,7 @@ class LeaseSQL:
                                'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED',
                                'GATES_PASSED', 'ROLLBACK_STARTED')
                AND l."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '20 seconds'
+               {drain_guard}
                AND {self.holder(pin, session, sleeping=sleeping)}
             RETURNING 1;
             COMMIT;
@@ -70,6 +82,7 @@ class NativeLease:
         require(isinstance(advisory, NativeAdvisory))
         self._advisory = advisory
         self._operation = operation
+        self.drain_checkpoint = None
         self._sql = LeaseSQL(operation, token, release, commit)
         self._lost = False
 
@@ -90,7 +103,7 @@ class NativeLease:
         command = [pg.PSQL, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-h", pg.SOCKET, "-p", "5432",
                    "-U", pin["operator"], "-d",
                    f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE.as_posix()}/pgpass"]
-        sql = self._sql.renewal(pin, session)
+        sql = self._sql.renewal(pin, session, drain_checkpoint=self.drain_checkpoint)
         result = subprocess.run(command, input=sql.encode("ascii"), stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=pg.ENV, timeout=10)
         require(result.returncode == 0 and result.stdout == b"1\n")

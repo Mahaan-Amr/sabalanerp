@@ -153,7 +153,7 @@ def observer_addresses():
     return str(public), str(observer)
 
 
-def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof, destination_proof):
+def take_ports(target, journal, stopped, pins, addresses, *, checkpoint, maintenance_proof, destination_proof):
     """Start only the persistent 503 policy. Admission remains absent."""
     import json
     from types import SimpleNamespace
@@ -238,7 +238,17 @@ def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof, 
     with target.lock:
         target.check()
         target.fence = draining, expected
-        target.check()
+        # Reconfirm the exact advisory lease installed by isolate_database
+        # and its checkpoint before granting any drain time.
+        require(checkpoint is not None and os.getppid() == parent
+                and destination_proof() == target.owner)
+        target.renew.drain_checkpoint = checkpoint
+        try:
+            target.check()
+            require(os.getppid() == parent)
+        except BaseException:
+            target.renew.drain_checkpoint = None
+            raise
     # Allow the independent 10s supervisor to renew both leases during drain.
     acknowledged = False
     try:
@@ -251,7 +261,9 @@ def take_ports(target, journal, stopped, pins, addresses, *, maintenance_proof, 
         # Restore only the pinned 503 policy. A failed stop acknowledgement
         # allows only a verified handback, never application admission.
         with target.lock:
+            target.renew.drain_checkpoint = None
             try:
+                require(os.getppid() == parent)
                 target.check()
                 verify_predecessor_stopped()
             except Exception:

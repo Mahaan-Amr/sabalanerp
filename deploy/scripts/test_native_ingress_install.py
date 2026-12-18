@@ -140,7 +140,7 @@ class Install(unittest.TestCase):
         self.run.assert_not_called()
 
 class PortRecovery(unittest.TestCase):
-    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1, holder='session'):
+    def simulate_loss(self, *, proof='control', owner=(1, 2), parent=1, holder='session', delayed=False, preflight_holder='session'):
         import hashlib
         import json
         import threading
@@ -158,7 +158,37 @@ class PortRecovery(unittest.TestCase):
         self.services = []
         self.parent = 42
 
+        if delayed:
+            import re
+            import native_postgres as pg
+            from native_advisory import NativeAdvisory
+            advisory = Mock(spec=NativeAdvisory)
+            pin = dict(auth='scram', database='qa', databaseOid='12345', operator='admin',
+                       peerRole='admin', systemIdentifier='7373737373737373737', imageSha256=pg.IMAGE_SHA)
+            session = (125, '1718000000.123456', 'postgres', pin['systemIdentifier'])
+            advisory.binding.return_value = ((1, 2), session, pin)
+            advisory.check.return_value = session
+            target.renew = NativeLease(advisory, 'op', 'b'*64, 'release', 'c'*40)
+            target.owner = ((1, 2), session, 'op')
+            target.check.side_effect = target.renew
+            self.elapsed = 0
+
+        def destination():
+            if self.parent == 42 and not delayed:
+                return ((1, 2), preflight_holder, 'op')
+            if delayed:
+                if self.ttl <= self.elapsed + 20:
+                    raise RuntimeError('expired')
+                return target.owner
+            return ((1, 2), holder, 'op')
+
         def stop(*args):
+            if delayed:
+                # A normal supervisor tick just before shell loss must
+                # preserve the stop budget. No heartbeat after reparenting.
+                target.check()
+                self.elapsed = args[1] + 30
+
             self.parent = parent
             target.check.side_effect = RuntimeError('parent lost')
 
@@ -171,6 +201,14 @@ class PortRecovery(unittest.TestCase):
                 State=dict(ExitCode=0, Error='', Status='exited', OOMKilled=False, StartedAt='then'))])
 
         def run(args, **kw):
+            if delayed and args[0] == pg.PSQL:
+                self.assertEqual(self.parent, 42)
+                sql = kw['input'].decode()
+                self.ttl = int(re.search(r"leaseExpiresAt.*?interval '([0-9]+) seconds'", sql).group(1))
+                if self.ttl > 60:
+                    self.assertIn("l.phase = 'REMOTE_CHECKPOINT_VERIFIED'", sql)
+                    self.assertIn('d'*64, sql)
+                return Mock(returncode=0, stdout=b'1\n')
             if args[0] == '/usr/bin/systemctl':
                 self.services.append(args[1])
             return Mock(stdout=b'closed')
@@ -189,9 +227,18 @@ class PortRecovery(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ingress.take_ports(target, journal, lambda: 'control',
                                dict(nginx=('old', 'image'), postgres=('db', 'pg')), addresses,
-                               maintenance_proof=lambda: proof,
-                               destination_proof=lambda: ((1, 2), holder, 'op'))
+                               checkpoint='d'*64, maintenance_proof=lambda: proof,
+                               destination_proof=destination)
         journal.record.assert_called_once_with('INGRESS_TRANSFER_INTENT', sha256=expected, predecessor='born')
+
+    def test_destination_binding_drift_prevents_stop(self):
+        self.simulate_loss(preflight_holder='replacement')
+        self.assertEqual(self.parent, 42)
+        self.assertEqual(self.services, ['unmask', 'enable'])
+
+    def test_parent_loss_during_full_drain_preserves_time_to_prove_closed_service(self):
+        self.simulate_loss(delayed=True)
+        self.assertEqual(self.services, ['unmask', 'enable', 'start'])
 
     def test_parent_loss_can_only_start_closed_service_and_abort(self):
         self.simulate_loss()

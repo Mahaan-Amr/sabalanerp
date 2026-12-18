@@ -1087,11 +1087,30 @@ run_backend_timed_with_heartbeat() {
 # A protected file guardian may own unresolved native work. Lease loss never
 # kills/disowns this original child or turns a timeout into completion.
 run_original_owned_with_heartbeat() {
+  owned_deadline=
+  owned_expired=0
+  if [ "$1" = --deadline-seconds ]; then
+    owned_deadline="$(node -e 'console.log(String(process.hrtime.bigint() + BigInt(process.argv[1]) * 1000000000n))' "$2")" || return 1
+    shift 2
+  fi
   "$@" </dev/null &
   owned_pid=$!
   owned_heartbeat_elapsed=0
   owned_heartbeat_failed=0
-  while kill -0 "${owned_pid}" 2>/dev/null; do
+  while :; do
+    # Sample the deadline after joining as well as during work. The
+    # scheduler can delay us between any earlier sample and the final wait.
+    if ! kill -0 "${owned_pid}" 2>/dev/null; then
+      owned_status=0
+      wait "${owned_pid}" || owned_status=$?
+      owned_pid=
+    fi
+    if [ -n "$owned_deadline" ] && [ "$owned_expired" -eq 0 ] \
+      && ! node -e 'if (process.hrtime.bigint() >= BigInt(process.argv[1])) process.exit(1)' "$owned_deadline"; then
+      owned_expired=1
+      echo "Protected original child exceeded its deadline." >&2
+    fi
+    [ -n "$owned_pid" ] || break
     sleep 5
     owned_heartbeat_elapsed=$((owned_heartbeat_elapsed + 5))
     if [ "${owned_heartbeat_elapsed}" -ge 60 ] && kill -0 "${owned_pid}" 2>/dev/null; then
@@ -1102,10 +1121,7 @@ run_original_owned_with_heartbeat() {
       owned_heartbeat_elapsed=0
     fi
   done
-  set +e
-  wait "${owned_pid}"
-  owned_status=$?
-  set -e
+  [ "$owned_expired" -eq 0 ] || return 124
   [ "${owned_heartbeat_failed}" -eq 0 ] || return 1
   return "${owned_status}"
 }

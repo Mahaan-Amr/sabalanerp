@@ -98,8 +98,11 @@ class AdmissionTest(unittest.TestCase):
 
     def test_require_the_reviewed_buildkit_transition_and_original_daemon(self):
         self.chain()
-        old = b'\x7fELF\ndep\tgithub.com/moby/buildkit\tv0.27.1\t\nfilterHistoryEvents'
-        new = b'\x7fELF\ndep\tgithub.com/moby/buildkit\tv0.35.2\t\n'
+        dep = b'\ndep\tgithub.com/moby/buildkit\t'
+        original = b'github.com/moby/buildkit/solver/llbsolver.filterHistoryEvents'
+        target = b'github.com/moby/buildkit/solver/llbsolver/history.filterHistoryEvents'
+        old = b'\x7fELF' + (dep + b'v0.27.1\th1:old\n')*2 + (b'\0' + original + b'\0')*2
+        new = b'\x7fELF' + (dep + b'v0.35.2\th1:new\n')*2 + (b'\0' + target + b'\0')*2
         self.files['dockerd'] = old
         gate = 'owner-outage-and-vendor-coverage'
         import io
@@ -111,15 +114,27 @@ class AdmissionTest(unittest.TestCase):
                 info.size = len(data)
                 stream.addfile(info, io.BytesIO(data))
             return output.getvalue()
-        self.archives = iter([
-                archive(data) for data in (old, new, old, new+b'filterHistoryEvents', old, old, old, new)])
-        self.assertRegex(self.site.evidence('op', gate), '^[0-9a-f]{64}$')
-        for _ in range(2):
-            with self.assertRaises(Blocked):
-                self.site.evidence('op', gate)
+        def evidence(source, destination):
+            self.archives = iter([archive(source), archive(destination)])
+            return self.site.evidence('op', gate)
+
+        pins = {old: '659c85d251c0780e79daf2e77ec1a702d160b479243afa177ec6dad22cab911f',
+                new: 'd96378a79a07464dd168b54ab15a97285e32e5f93ad13bee58d568508bae3395'}
+        self.enterContext(patch.object(admission, '_digest', side_effect=lambda raw: pins.get(raw, digest(raw))))
+        for source, destination in ((old, new+b'changed'), (old+b'changed', new)):
+            with patch.dict(self.files, dockerd=source), self.assertRaises(Blocked):
+                evidence(source, destination)
+        self.assertRegex(evidence(old, new), '^[0-9a-f]{64}$')
+        # Preserve the expected digest to exercise marker checks independently.
+        for invalid in (new.replace(target, b'', 1), new[4:], new.replace(target, original), new.replace(target, target+b'.func1'),
+                        new+b'\0'+original+b'\0', new.replace(b'v0.35.2', b'v0.27.1', 1),
+                        new.replace(dep, b'', 1), new+dep+b'v0.35.2\th1:new\n',
+                        new.replace(b'h1:new', b'h1:other', 1)):
+            with self.subTest(invalid=invalid), patch.dict(pins, {invalid: pins[new]}), self.assertRaises(Blocked):
+                evidence(old, invalid)
         self.files['dockerd'] += b'changed'
         with self.assertRaises(Blocked):
-            self.site.evidence('op', gate)
+            evidence(old, new)
 
     def test_require_exact_public_routes_and_two_observed_origins(self):
         gate = 'observer-readiness'

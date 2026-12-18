@@ -83,8 +83,8 @@ class _Plan:
                 def transfer(addresses):
                     import native_ingress_install
                     stopped, clean_stop, retire, restore = take_ownership()
-                    captured, maintenance, expected = native_ingress_install.take_ports(target, proof._journal, stopped,
-                                                                 bridge.containers, addresses)
+                    captured, maintenance, expected, acknowledged = native_ingress_install.take_ports(
+                        target, proof._journal, stopped, bridge.containers, addresses)
                     control = stopped()
                     def observed():
                         require(clean_stop() == control)
@@ -98,7 +98,7 @@ class _Plan:
                         # lock. The old cluster is isolated and both origins
                         # are closed by the independent host service.
                         site.source_fence.file.close()
-                    return proof._journal, clean_stop, control, captured, retire, restore
+                    return proof._journal, clean_stop, control, captured, retire, restore, acknowledged
 
                 yield verify, target, lambda serving: switch(private, serving=serving), transfer
                 if source.transferred:

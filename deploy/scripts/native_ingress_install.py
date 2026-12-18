@@ -239,12 +239,16 @@ def take_ports(target, journal, stopped, pins, addresses):
         target.fence = draining, expected
         target.check()
     # Allow the independent 10s supervisor to renew both leases during drain.
+    acknowledged = False
     try:
         stop_exact(cid, 110)
+        acknowledged = True
+    except (subprocess.SubprocessError, OSError, native_boundary.Blocked):
+        journal.record('INGRESS_STOP_UNCONFIRMED', sha256=expected)
     finally:
         # Even a lost Engine response can leave the old listener closed.
         # Restore only the pinned 503 policy. A failed stop acknowledgement
-        # still propagates and can never authorize application admission.
+        # allows only a verified handback, never application admission.
         with target.lock:
             target.check()
             verify_predecessor_stopped()
@@ -258,14 +262,15 @@ def take_ports(target, journal, stopped, pins, addresses):
     require(observed == captured[1] and hosts == (observer, address)
             and all(row[4] == native_boundary._leaf_digest() for row in observed))
     target.check()
-    journal.record('INGRESS_TRANSFER_VERIFIED', sha256=expected, pid=captured[0])
+    journal.record('INGRESS_TRANSFER_VERIFIED' if acknowledged else 'HAND_BACK_FENCE_VERIFIED',
+                   sha256=expected, pid=captured[0])
     def maintenance():
         verify_files()
         require(recovery.verify_nginx_master(binary, unit) == captured[0])
         require(local() == captured[1])
         return expected
 
-    return captured, maintenance, expected
+    return captured, maintenance, expected, acknowledged
 
 
 def prepare_admission(target, journal, captured, clean_stop, control, gates):

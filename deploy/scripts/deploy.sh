@@ -791,7 +791,11 @@ start_release_services() {
   verify_database_role_pin || return 1
   wait_seconds="$1"
   if [ "$NATIVE_RETURNING" -eq 1 ]; then
-    [ "$DEPLOYMENT_PHASE" = ROLLBACK_STARTED ] && [ ! -e /run/sabalan-policy/admitted ] || return 1
+    case "$DEPLOYMENT_PHASE:$MUTATION_STARTED" in
+      ROLLBACK_STARTED:1|REMOTE_CHECKPOINT_VERIFIED:0) ;;
+      *) return 1 ;;
+    esac
+    [ ! -e /run/sabalan-policy/admitted ] || return 1
     compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" backend frontend || return 1
     verify_public_maintenance || return 1
     systemctl disable --now nginx.service || return 1
@@ -3214,7 +3218,18 @@ if [ "$NATIVE_TRANSFER" -eq 1 ]; then
   IFS= read -r status <&8 && [ "$status" = PRIVATE ] || exit 1
   verify_public_maintenance
   printf 'COMMIT\n' >&7
-  read -r status SABALAN_POSTGRES_SOCKET_GID <&8 && [ "$status" = CONTROL ] || exit 1
+  read -r status SABALAN_POSTGRES_SOCKET_GID <&8 || exit 1
+  if [ "$status" = RESTORED ]; then
+    wait "$native_pid" && kill -0 "$ADVISORY_PID" || exit 1
+    [ "$DEPLOYMENT_PHASE" = REMOTE_CHECKPOINT_VERIFIED ] && [ "$MUTATION_STARTED" = 0 ] || exit 1
+    [ ! -e "${REPO_ROOT}/.deploy-state/engine.active" ] && [ ! -e /run/sabalan-policy/admitted ] || exit 1
+    verify_database_role_pin && verify_public_maintenance && control heartbeat || exit 1
+    NATIVE_RETURNING=1
+    NATIVE_STARTED=0
+    echo 'Original database restored before control handoff. Running unchanged-release gates.' >&2
+    exit 1
+  fi
+  [ "$status" = CONTROL ] || exit 1
   case "$SABALAN_POSTGRES_SOCKET_GID" in ''|*[!0-9]*) exit 1;; esac
   export SABALAN_POSTGRES_SOCKET_GID
   NATIVE_CONTROL=1

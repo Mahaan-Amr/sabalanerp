@@ -104,7 +104,11 @@ def run(*, images, serving_release, serving_commit, directory, indexes, image,
         if transfer:
             frame = re.fullmatch(rb'TRANSFER ([a-f0-9]{64})\n', parent.receive(74, 7200))
             require(frame)
-            _finish_transfer(parent, plan, bridge, frame[1].decode('ascii'), addresses)
+            returned = _finish_transfer(parent, plan, bridge, frame[1].decode('ascii'), addresses)
+            # Context exit must have stopped the destination, verified the
+            # original holder and archived the journal before notifying sh.
+            if returned is True:
+                parent.send(b'RESTORED\n')
             return
         validate = re.fullmatch(rb'VALIDATE ([a-f0-9]{64})\n', parent.receive(74, 7200))
         require(validate)
@@ -200,7 +204,7 @@ def _check_gates(bridge, target, phase):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _handback(bridge, target, journal, identity, isolated, control, restore):
+def _handback(bridge, target, journal, identity, isolated, control, restore, *, before_control=False):
     """Only before an admission intent and after a protected drain."""
     import subprocess
     from native_source_fence import runtime_lock, DIRECTORY, owner, _docker, _control
@@ -216,13 +220,14 @@ def _handback(bridge, target, journal, identity, isolated, control, restore):
         require(marker['deploymentId'] == bridge._operation and marker['releaseId'] == bridge._release
                 and pg.verify() == identity and isolated() == control)
         pin = bridge.pin
+        phase = 'REMOTE_CHECKPOINT_VERIFIED' if before_control else 'ROLLBACK_STARTED'
         sql = f"""SELECT ({target.renew._sql.holder(pin, target.owner[1])})
             AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
             AND NOT EXISTS (SELECT FROM pg_stat_activity
                 WHERE pid NOT IN (pg_backend_pid(), {target.owner[1][0]})
                   AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
             AND EXISTS (SELECT FROM public.deployment_operations WHERE id='{bridge._operation}'
-                AND phase='ROLLBACK_STARTED' AND "activeKey"='production' AND "completedAt" IS NULL
+                AND phase='{phase}' AND "activeKey"='production' AND "completedAt" IS NULL
                 AND sha256(convert_to("leaseToken",'UTF8'))=decode('{target.renew._sql._digest}','hex')
                 AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '20 seconds');"""
         result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
@@ -254,7 +259,8 @@ def _handback(bridge, target, journal, identity, isolated, control, restore):
             probe()
             require(isolated() == control)
             restore()
-            journal.record('RETURNED_FOR_PROTECTED_ROLLBACK', sha256=control)
+            journal.record('RETURNED_BEFORE_CONTROL' if before_control else 'RETURNED_FOR_PROTECTED_ROLLBACK',
+                           sha256=control)
             journal.complete = True
 
     return after_advisory
@@ -283,7 +289,11 @@ def _finish_transfer(parent, plan, bridge, token, addresses):
             switch(False)
             raise
         deadline = time.monotonic() + 900
-        journal, clean_stop, control, captured, retire, restore = transfer(addresses)
+        journal, clean_stop, control, captured, retire, restore, acknowledged = transfer(addresses)
+        if not acknowledged:
+            journal.handback = _handback(bridge, target, journal, identity, clean_stop, control,
+                                         restore, before_control=True)
+            return True
         target.check()
         subprocess.run(['/usr/bin/systemctl', 'enable', pg.UNIT], env=pg.ENV, check=True,
                        capture_output=True, timeout=8)

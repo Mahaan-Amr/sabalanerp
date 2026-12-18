@@ -1,4 +1,9 @@
-"""Supervised, sealed independent recovery on the backup host only."""
+"""Supervised, sealed independent recovery on the backup host only.
+
+Default selection is latest-only. For one unverified historical V2 point append
+--historical-v2 CHECKPOINT_ID CIPHERTEXT_SHA256 ORIGINAL_SIDECAR_SHA256.
+Pin the entire resulting JSON for the usual retirement preview and apply.
+"""
 import calendar
 from datetime import datetime
 import hashlib
@@ -30,7 +35,7 @@ def capacity(scratch, work, starting=False):
     require(available and int(available[1]) >= (2400 if starting else 512)*1024)
 
 
-def run(image, inventory, pin, scratch, work):
+def run(image, inventory, pin, scratch, work, *, historical=None):
     phase("PREFLIGHT")
     for directory, base in ((scratch, SHM), (work, ROOT)):
         private_directory(directory)
@@ -41,7 +46,9 @@ def run(image, inventory, pin, scratch, work):
     with bootstrap(image, inventory, pin, scratch) as target:
         phase("SOURCE")
         plan = parse_inventory(inventory.read_bytes(), pin)
-        side, raw, catalog, retired, mode = source(plan)
+        side, raw, catalog, retired, mode = source(plan, historical)
+        if historical is not None:
+            snapshot = historical_catalog(side, raw, work, verify_bytes=True)
         original = regular(side)
         with (work/"original.json").open("xb") as evidence:
             evidence.write(raw)
@@ -56,6 +63,8 @@ def run(image, inventory, pin, scratch, work):
         capacity(scratch, work)
         require(read(side) == raw and os.path.samestat(original, regular(side)))
         env.update(settings(scratch, target, side, seal_pin, mode))
+        if historical is not None:
+            require(historical_catalog(side, raw, work) == snapshot and read(side) == raw)
         issued = time.time_ns() // 1_000_000
         try:
             phase("RESTORE")
@@ -75,7 +84,11 @@ def run(image, inventory, pin, scratch, work):
         if mode == "erp-only":
             restored = parse(read(work/"coordination"/"inquiry-retirement.json"))
             require(same_json(restored, parse(raw)["inquiryRetirementArchive"]))
-    return dict(ok=True, stopped=True, operationId=operation, reportSha256=sha(report), sidecarSha256=sha(updated))
+        result = dict(ok=True, stopped=True, operationId=operation, reportSha256=sha(report), sidecarSha256=sha(updated))
+        if historical is not None:
+            require(historical_catalog(side, raw, work, verify_bytes=True) == snapshot and read(side) == updated)
+            result.update(historicalCatalogSha256=snapshot, originalSidecarSha256=sha(raw))
+    return result
 
 
 PRIVATE = ROOT/"sabalan-recovery-private"
@@ -190,7 +203,7 @@ def read(path):
     return path.read_bytes()
 
 
-def source(plan):
+def source(plan, historical=None):
     checkpoint = plan["checkpointId"]
     release = checkpoint[7:]
     archive = STORE/release/(checkpoint+".sabrec")
@@ -204,9 +217,13 @@ def source(plan):
             and meta["checksum"] == plan["ciphertextSha256"]
             and meta["size"] == plan["ciphertextSize"] == regular(archive).st_size
             and meta.get("lastDrill", {}).get("status") != "RUNNING")
-    for other in STORE.glob("*/*.sabrec.json"):
-        if other != side:
-            require(json.loads(read(other))["createdAt"] < meta["createdAt"])
+    if historical is None:
+        for other in STORE.glob("*/*.sabrec.json"):
+            if other != side:
+                require(json.loads(read(other))["createdAt"] < meta["createdAt"])
+    else:
+        require(historical == (checkpoint, meta["checksum"], sha(raw))
+                and meta["manifest"]["formatVersion"] == 2)
     manifest = meta["manifest"]
     version = manifest["formatVersion"]
     require(manifest["packageType"] == "COMPLETE" and type(version) is int and version in (1, 2))
@@ -254,6 +271,154 @@ def source(plan):
         require(digest.hexdigest() == receipt["archiveSha256"])
         retired = (encrypted, evidence)
     return side, raw, entries["recovery-coordination/deployment-protected-catalog-source.json"], retired, mode
+
+
+def require_clear(metadata):
+    require(metadata.get("active", False) is False and metadata.get("incidentOpen", False) is False
+            and metadata.get("incidentHold") is None and metadata.get("drillHold") is None)
+
+
+def check_holds(run, release_dir, preparing=False):
+    qa = PRIVATE/"native-qa"
+    shared = (PRIVATE, qa, STORE.parent, STORE)
+    folders = [*shared, run]
+    for folder in (run/"work"/"coordination", run/"work"/"reports"):
+        if not preparing or os.path.lexists(folder):
+            folders.append(folder)
+    for folder in folders:
+        if folder == qa and qa.name not in os.listdir(PRIVATE):
+            continue
+        require(folder.resolve(strict=True) == folder and stat.S_ISDIR(folder.lstat().st_mode))
+        for path in folder.iterdir():
+            # Shared custody roots also contain unrelated archived operations.
+            if folder in shared and not any(token in path.name for token in
+                                            (run.name, run.name.split(".")[-1], release_dir.name+".")):
+                require(not re.fullmatch(r"\.?(incident([-_]hold|[-_]open)?|holds?|active)(\.json)?",
+                                         path.name, re.I))
+            else:
+                require(not re.search(r"(?:^|[-_.])(incident|hold|unproven|active)(?:$|[-_.])",
+                                      path.name, re.I))
+            if path.name == "operator-state.json":
+                state = parse(read(path))
+                require(state.get("incidentOpen") is False)
+                require_clear(state)
+
+
+def verify_prior_publication(meta, host):
+    """Check prior V2 publication against its own source, boot, seal and component pins."""
+    record = meta["lastDrill"]
+    require(record["status"] == "HEALTHY")
+    roles = record["verifiedDatabaseRoles"]
+    components = meta["manifest"]["components"]
+    entries = {item["path"]: item["sha256"] for item in components}
+    snapshots = [entries[k] for k in ("database/protected-role-acls.json",
+                 "recovery-coordination/deployment-protected-dormant-acl.json") if k in entries]
+    catalog = entries["recovery-coordination/deployment-protected-catalog-source.json"]
+    receipt = meta["inquiryRetirementArchive"]
+    require(len(entries) == len(components) and len(snapshots) == 1 and "database/main.dump" in entries
+            and not any(k.startswith("inquiry/") for k in entries)
+            and same_json(receipt, meta["manifest"]["inquiryRetirementArchive"])
+            and isinstance(roles["owner"], str) and roles["owner"])
+    boot = record["recoveryKernelBootIdSha256"]
+    for digest in (boot, snapshots[0], roles["targetSealSha256"], catalog,
+                   receipt["archiveSha256"], receipt["plaintextSqliteSha256"]):
+        require(re.fullmatch("[a-f0-9]{64}", digest))
+    payloads = record["applicationPayloads"]
+    env = dict(INQUIRY_RECOVERY_MODE="erp-only",
+               PERSONNEL_PERFORMANCE_ENCRYPTION_KEY_ID=payloads["vaultKeyId"],
+               PERSONNEL_PERFORMANCE_EXPORT_ENCRYPTION_KEY_ID=payloads["exportKeyId"])
+    original = dict(meta, independentRestoreVerified=False)
+    del original["lastDrill"]
+    verify_publication(json.dumps(original), json.dumps(meta), milliseconds(meta["createdAt"]),
+                       int(time.time()*1000), dict(checkpointId=meta["id"], snapshotSha256=snapshots[0]),
+                       roles["owner"], roles["targetSealSha256"], dict(host, kernelBootIdSha256=boot),
+                       catalog, True, env)
+
+
+def historical_catalog(side, raw, work, verify_bytes=False):
+    """Pin every object except the sole writable sidecar, whose publication is checked separately."""
+    target = parse(raw)
+    require(target["independentRestoreVerified"] is False and "lastDrill" not in target)
+    check_holds(work.parent, side.parent, preparing=True)
+    host = observe_host()
+    objects = {}
+    points = {}
+    checksums = set()
+    retention = {}
+    for folder in [STORE, *sorted(path for path in STORE.iterdir() if path.is_dir())]:
+        info = folder.lstat()
+        require(stat.S_ISDIR(info.st_mode) and folder.resolve(strict=True) == folder)
+        require(not re.search(r"(?:^|[-_.])(incident|holds?|unproven|active|running)(?:$|[-_.])",
+                              folder.name, re.I))
+        objects[str(folder)] = [info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid]
+        if folder != side.parent:
+            objects[str(folder)].extend([info.st_mtime_ns, info.st_ctime_ns])
+        for path in sorted(folder.iterdir()):
+            if path.is_dir() and folder == STORE:
+                continue
+            info = regular(path)
+            if path == side:
+                data = raw
+            else:
+                key = [info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                       info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+                objects[str(path)] = key
+                if path.name.endswith(".sabrec"):
+                    require(path.with_suffix(".sabrec.json").is_file())
+                    continue
+                require(not re.search(r"(?:^|[-_.])(incident|holds?|unproven|active|running)(?:$|[-_.])",
+                                      path.name, re.I))
+                if path.name.endswith(".sqlite.encrypted"):
+                    continue
+                data = read(path)
+                key.append(sha(data))
+                if path == STORE/"retention-audit.jsonl":
+                    for line in data.splitlines():
+                        entry = parse(line)
+                        require(entry["event"] in ("RETENTION_INTENT", "RETENTION_ARCHIVE_REMOVED",
+                                                   "RETENTION_COMPLETED"))
+                        retention[entry["id"], entry["checksum"]] = entry["event"]
+                if not path.name.endswith(".sabrec.json"):
+                    continue
+            meta = parse(data)
+            require_clear(meta)
+            require(meta.get("hold") is None and meta.get("retentionHold") is None
+                    and meta.get("status") != "RUNNING")
+            release = folder.name
+            checkpoint = "deploy-" + release
+            archive = path.with_suffix("")
+            manifest = meta["manifest"]
+            stamp = milliseconds(meta["createdAt"])
+            require(re.fullmatch("[A-Za-z0-9_-]{1,153}", release)
+                    and path.name == checkpoint+".sabrec.json" and folder.parent == STORE
+                    and set(folder.iterdir()) == {path, archive}
+                    and checkpoint == meta["id"] == meta["deploymentId"] and meta["releaseId"] == release
+                    and meta["remotePath"] == f"{REMOTE}/{release}/{archive.name}" and meta["remoteVerified"] is True
+                    and type(meta["size"]) is int and meta["size"] == regular(archive).st_size > 0
+                    and re.fullmatch("[a-f0-9]{64}", meta["checksum"]) and meta["checksum"] not in checksums
+                    and stamp not in points and manifest["packageType"] == "COMPLETE"
+                    and type(manifest["formatVersion"]) is int and manifest["formatVersion"] == 2
+                    and manifest["applicationTopology"] == "erp-only"
+                    and meta.get("lastRehearsal", {}).get("status") != "RUNNING")
+            checksums.add(meta["checksum"])
+            if verify_bytes:
+                digest = hashlib.sha256()
+                with archive.open("rb") as stream:
+                    while chunk := stream.read(MIB):
+                        digest.update(chunk)
+                require(digest.hexdigest() == meta["checksum"])
+            if meta["independentRestoreVerified"] is True:
+                verify_prior_publication(meta, host)
+            else:
+                require(meta["independentRestoreVerified"] is False and "lastDrill" not in meta)
+            points[stamp] = meta
+    identifiers = {meta["id"] for meta in points.values()}
+    require(all(event == "RETENTION_COMPLETED" and checkpoint not in identifiers and checksum not in checksums
+                for (checkpoint, checksum), event in retention.items()))
+    created = milliseconds(target["createdAt"])
+    require(points.get(created) == target and sum(stamp > created and meta["independentRestoreVerified"]
+            for stamp, meta in points.items()) >= 2)
+    return sha(json.dumps(objects, sort_keys=True).encode())
 
 
 def runtime():
@@ -415,8 +580,10 @@ if __name__ == "__main__":
         os.umask(0o077)
         for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, signal.SIG_IGN)
-        _, image, inventory, pin, scratch, work = sys.argv
-        print(json.dumps(run(Path(image), Path(inventory), pin, Path(scratch), Path(work))))
+        _, image, inventory, pin, scratch, work, *flags = sys.argv
+        require(not flags or (len(flags) == 4 and flags[0] == "--historical-v2"))
+        print(json.dumps(run(Path(image), Path(inventory), pin, Path(scratch), Path(work),
+                             historical=tuple(flags[1:]) if flags else None)))
     except WorkerError as error:
         sys.exit("INDEPENDENT_DRILL_RESTORE_REJECTED " + str(error))
     except Exception:

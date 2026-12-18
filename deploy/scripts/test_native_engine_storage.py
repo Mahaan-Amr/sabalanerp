@@ -8,7 +8,7 @@ import native_engine_storage as storage
 G = 1024**3
 
 
-class Storage(unittest.TestCase):
+class StorageFixture(unittest.TestCase):
     def setUp(self):
         def fake(name, value):
             return self.enterContext(patch.object(storage, name, return_value=value))
@@ -17,13 +17,18 @@ class Storage(unittest.TestCase):
         self.pins = fake('_pins', ('backup', 'pin', '42'))
         self.forecast = fake('_forecast', (5*G, 2*G, 'proof'))
         fake('_packages', (90_000_000, G))
-        fake('_sources', (G, 3*G))
         self.space = fake('_space', (100*G, G, 100*G))
         self.backup = fake('_independent', 100*G)
         self.storage = storage.NativeEngineStorage('op', transfer={})
 
     def check(self):
         return self.storage.evidence('op', 'both-storage-hosts')
+
+
+class Storage(StorageFixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(storage, '_sources', return_value=((G, 3*G), {})))
 
     def test_engine_gate_cannot_obtain_a_new_idle_forecast(self):
         with self.assertRaises(Blocked):
@@ -139,3 +144,81 @@ class Sources(unittest.TestCase):
         self.assertGreater(totals[1], 2*G)
         with self.assertRaises(Blocked):
             storage.archive_bytes([('/var/lib/docker/volumes/data/_data/package', info)], 43)
+
+
+class Mounts(StorageFixture):
+    def setUp(self):
+        super().setUp()
+        from pathlib import PurePosixPath
+        from types import SimpleNamespace
+        info = SimpleNamespace(st_size=4096, st_blocks=8, st_dev=42)
+        ids = [c*64 for c in 'abc']
+        self.base = '/var/lib/docker/rootfs/overlayfs'
+        self.mounts = ['1 0 8:1 / / rw - ext4 /dev/root rw'] + [
+            f'{i} 1 0:{i} / {self.base}/{cid} rw - overlay overlay rw'
+            for i, cid in enumerate(ids, 2)]
+        rows = [f'{cid} sabalanerp {role} running' for cid, role in zip(ids, ('backend', 'frontend', 'nginx'))]
+        self.run = self.enterContext(patch.object(storage, '_run', return_value='\n'.join(rows).encode()))
+        fixture = self
+
+        class Host(PurePosixPath):
+            def read_text(self):
+                fixture.assertEqual(str(self), '/proc/self/mountinfo')
+                return '\n'.join(fixture.mounts)
+
+            def resolve(self, strict):
+                return self
+
+            def is_dir(self):
+                return True
+
+            def stat(self):
+                return info
+
+            lstat = stat
+
+        def walk(root, onerror):
+            if str(root) == '/var/lib/docker':
+                dirs = ids.copy() if len(self.mounts) > 1 else []
+                yield self.base, dirs, [], 1
+                if dirs:
+                    raise OSError('crossed overlay')
+            if str(root) == '/var/lib/containerd':
+                yield '/' + storage.SNAPSHOTS, [], ['1'], 2
+
+        self.enterContext(patch.object(storage, 'Path', Host))
+        import posixpath
+        host_os = SimpleNamespace(fwalk=walk, stat=lambda *a, **kw: info, path=posixpath)
+        self.enterContext(patch.object(storage, 'os', host_os))
+
+    def test_live_views_are_pruned_and_offline_sources_need_no_engine(self):
+        self.storage.preflight()
+        self.check()
+        self.mounts = self.mounts[:1]
+        self.run.side_effect = OSError('offline')
+        self.assertRegex(self.check(), '^[a-f0-9]{64}$')
+
+    def test_unexpected_and_stacked_mounts_block_preflight(self):
+        for extra in [self.mounts[-1], '9 1 0:9 / /var/lib/docker/volumes rw - overlay overlay rw']:
+            with self.subTest(extra=extra), self.assertRaises(Blocked):
+                self.mounts[4:] = [extra]
+                storage.NativeEngineStorage('op', transfer={}).preflight()
+
+    def test_foreign_running_container_cannot_authorize_view(self):
+        self.run.return_value = self.run.return_value.replace(b'sabalanerp', b'other')
+        with self.assertRaises(Blocked):
+            self.storage.preflight()
+
+    def test_stopped_gate_rejects_lingering_views_without_docker(self):
+        self.storage.preflight()
+        self.check()
+        self.run.reset_mock()
+        with self.assertRaises(Blocked):
+            self.check()
+        self.run.assert_not_called()
+
+    def test_remount_between_preflight_and_first_receipt_blocks(self):
+        self.storage.preflight()
+        self.mounts[-1] = '99' + self.mounts[-1]
+        with self.assertRaises(Blocked):
+            self.check()

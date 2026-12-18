@@ -8,7 +8,7 @@ import subprocess
 from docker_engine_controller import Blocked, require
 from native_checkpoint import _REMOTE, _mount, _parse
 from native_engine_admission import ROOT, PACKAGES, _chain, _digest, _encode, _read
-from native_engine_cold import ROOTS, VOLUMES, SNAPSHOTS, BLOBS
+from native_engine_cold import ROOTS, VOLUMES, SNAPSHOTS, BLOBS, _under_root
 from native_engine_packages import OLD, NEW, NAMES, _deb
 from native_engine_session import ROOT as REPO, ENV, REPORTS
 from native_host_packages import _lock
@@ -29,6 +29,7 @@ class NativeEngineStorage:
         self._transfer = dict(transfer)
         self._pin = None
         self._failed = False
+        self._live = True
 
     def preflight(self):
         """Under fd 9, before Journal creates engine.active or ownership changes."""
@@ -51,9 +52,14 @@ class NativeEngineStorage:
             require(self._pin == pin)
             production, backup, proof = self._base
             archives, installed = self._packages
-            current = _sources()
+            # Only preflight and the first receipt precede stop-engine-and-socket.
+            current, views = _sources(self._live)
             if idle:
                 self._floor = current
+                self._views = views
+            elif self._live:
+                require(self._views == views)
+                self._live = False
             cold, bulk = map(max, zip(self._floor, current, strict=True))
             # Cold and writable: tar, compressed, sealed, readback, reverse
             # extraction and failed-state copy. Bulk: envelope and readback.
@@ -199,11 +205,42 @@ def _space():
     return min(map(free, paths)), free('/run'), free(_REMOTE)
 
 
-def _sources():
-    return archive_bytes(_files(), Path('/').stat().st_dev)
+def _views(live):
+    expected = set()
+    if live:
+        rows = _run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'ps', '--no-trunc',
+                     '--format', '{{.ID}} {{.Label "com.docker.compose.project"}} '
+                     '{{.Label "com.docker.compose.service"}} {{.State}}']).decode().splitlines()
+        roles = {'backend', 'frontend', 'nginx'}
+        for row in rows:
+            cid, project, role, state = row.split()
+            require(re.fullmatch('[a-f0-9]{64}', cid) and project == 'sabalanerp'
+                    and role in roles and state == 'running')
+            roles.remove(role)
+            expected.add('/var/lib/docker/rootfs/overlayfs/' + cid)
+        require(not roles and len(expected) == 3)
+    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+    require(mounts)
+    views = {}
+    for line in mounts:
+        fields = line.split()
+        path = fields[4]
+        if _under_root(path):
+            require(path in expected and path not in views and fields[3] == '/'
+                    and fields[-3:-1] == ['overlay', 'overlay'])
+            views[path] = line
+    require(views.keys() == expected)
+    return views
 
 
-def _files():
+def _sources(live):
+    views = _views(live)
+    totals = archive_bytes(_files(set(views)), Path('/').stat().st_dev)
+    require(_views(live) == views)
+    return totals, views
+
+
+def _files(views):
     def fail(error):
         raise error
 
@@ -218,8 +255,15 @@ def _files():
         yield str(root), info
         if root.is_dir():
             for base, dirs, files, fd in os.fwalk(root, onerror=fail):
+                # Prune merged views in place. Their backing snapshots are charged below.
+                for child in dirs.copy() if views else ():
+                    path = os.path.join(base, child)
+                    if path in views:
+                        dirs.remove(child)
+                        views.remove(path)
                 for child in dirs + files:
                     yield os.path.join(base, child), os.stat(child, dir_fd=fd, follow_symlinks=False)
+    require(not views)
 
 
 def archive_bytes(entries, device):

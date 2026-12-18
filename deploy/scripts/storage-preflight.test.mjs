@@ -138,3 +138,16 @@ test('native retirement rejects direct preflight, other stages and substitute ch
     assert.throws(() => nativeRetirementAuthority({ ...context, ...change }), /MUTATION_NOT_ADMITTED/);
   }
 });
+
+test('storage services allow only the nginx PID file and manager state under strict protection', async () => {
+  const { readFile } = await import('node:fs/promises');
+  for (const [mode, allowed] of [
+    ['watch', ['/run/nginx.pid']],
+    ['manage', ['/opt/sabalanerp/.deploy-state', '/run/nginx.pid']],
+  ]) {
+    const unit = await readFile(new URL(`../systemd/sabalanerp-storage-${mode}@.service`, import.meta.url), 'utf8');
+    assert.deepEqual(unit.match(/^ProtectSystem=.*$/gm), ['ProtectSystem=strict'], mode);
+    const paths = [...unit.matchAll(/^ReadWritePaths=(.*)$/gm)].flatMap(match => match[1].trim().split(/\s+/));
+    assert.deepEqual(paths.sort(), allowed, mode);
+  }
+});

@@ -420,6 +420,48 @@ def _inputs(receipt, sha, packages, indexes, image, limit):
                 image=image, backup_host=host, maximum_bytes=int(limit))
 
 
+def _backup_lock(action, operation, process):
+    """Keep the original host and PostgreSQL lock owners bound across backup children."""
+    import subprocess
+    import native_postgres as pg
+    from native_lease import holder_sql
+    from native_provision import _write
+    require(re.fullmatch(r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-backup', operation))
+    host = native_advisory.InheritedHost()
+    receipt = host.path.parent / ('backup-advisory-' + operation + '.json')
+    pid = int(process)
+    require(pid > 1)
+    if action == 'hold-backup':
+        require(os.getppid() == pid)
+        parent = os.pidfd_open(pid)
+        try:
+            require(os.getppid() == pid)
+            with native_advisory.NativeAdvisory(host, operation) as guard:
+                session = guard.check()
+                require(os.getppid() == pid)
+                proof = dict(holder=os.getpid(), session=session)
+                _write(receipt, json.dumps(proof).encode(), 0o400)
+                while not select.select([parent], [], [], 5)[0]:
+                    require(os.getppid() == pid and guard.check() == session)
+        finally:
+            os.close(parent)
+        return
+    require(action == 'check-backup')
+    pg.owned(receipt, stat.S_ISREG, 0o400)
+    proof = json.loads(receipt.read_bytes())
+    require(proof['holder'] == pid)
+    pin, uid, gid = pg.preflight()
+    server = pg.process(uid, gid)
+    sql = 'BEGIN READ ONLY; SELECT (' + holder_sql(operation, pin, proof['session']) + '); ROLLBACK;'
+    result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                             '-U', pin['operator'], '-d',
+                             f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                            input=sql.encode('ascii'), capture_output=True, timeout=8, env=pg.ENV)
+    require(result.returncode == 0 and result.stdout == b't\n' and pg.process(uid, gid) == server)
+    os.kill(pid, 0)
+    host.check()
+
+
 def _pin_backup_roles(operation, backend):
     """Carry the serving role identity into a new backup under the deployment lock."""
     import native_postgres_transport as transport
@@ -466,6 +508,12 @@ def _cheque(args):
 if __name__ == '__main__':
     if sys.argv[1] == 'launch':
         _launch(sys.argv[2:])
+    if sys.argv[1] in ('hold-backup', 'check-backup'):
+        try:
+            _backup_lock(*sys.argv[1:])
+        except Exception:
+            sys.exit('NATIVE_BACKUP_LOCK_UNPROVEN')
+        sys.exit(0)
     if sys.argv[1] == 'pin-backup-roles':
         try:
             _pin_backup_roles(*sys.argv[2:])

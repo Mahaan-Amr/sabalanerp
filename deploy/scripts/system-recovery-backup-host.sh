@@ -13,6 +13,10 @@ system_recovery_owner_command() {
 
 assert_system_recovery_advisory() {
   [ -n "${ADVISORY_PID}" ] && kill -0 "${ADVISORY_PID}" 2>/dev/null || return 1
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    python3 -EsB "$SCRIPT_DIR/native_private_session.py" check-backup "$DEPLOYMENT_ID" "$ADVISORY_PID" 7<&- 8<&-
+    return $?
+  fi
   owner_count="$(compose exec -T postgres sh -c "
     psql -XAt -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d postgres -c \"
       SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
@@ -243,7 +247,20 @@ run_system_recovery_backup() {
     "${REPO_ROOT}/${COMPOSE_FILE}" "${ENV_FILE}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}" \
     "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json"
 
-  try_acquire_advisory
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    # The child owns one private psql channel. It must not inherit owner input.
+    python3 -EsB "$SCRIPT_DIR/native_private_session.py" hold-backup "$DEPLOYMENT_ID" "$$" </dev/null 7<&- 8<&- &
+    ADVISORY_PID=$!
+    attempt=0
+    while [ ! -f "$REPO_ROOT/.deploy-state/backup-advisory-$DEPLOYMENT_ID.json" ]; do
+      attempt=$((attempt + 1))
+      [ "$attempt" -le 30 ] && kill -0 "$ADVISORY_PID" || return 1
+      sleep 1
+    done
+    assert_system_recovery_advisory || return 1
+  else
+    try_acquire_advisory
+  fi
   # The independent intent keeps ordinary release restart logic from
   # reinterpreting an interrupted backup as a release it can recreate.
   node "${SYSTEM_RECOVERY_BACKUP_HOST}" hold "${SYSTEM_RECOVERY_BACKUP_INTENT}" "${DEPLOYMENT_ID}" "${SYSTEM_RECOVERY_OPERATION_ID}"

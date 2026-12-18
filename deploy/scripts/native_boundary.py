@@ -18,6 +18,7 @@ import native_engine_masks as masks
 from docker_engine_controller import Blocked, Journal, _replace_engine, require
 from native_advisory import NativeAdvisory
 from native_lease import NativeLease
+from native_engine_fence import durable_fence
 
 
 STATE = Path('/opt/sabalanerp/.deploy-state')
@@ -70,6 +71,12 @@ class _Boundary:
 
     def evidence(self, operation, gate):
         require(operation == self.operation)
+        if gate == 'independent-fence':
+            probe, observations = self.supervisor.fence
+            require(probe == self.verify_fence and self.supervisor.renew is self.ownership)
+            self.supervisor.check()
+            proof = [operation, self.review, self.enrollment, observations, self.boot]
+            return hashlib.sha256(json.dumps(proof, sort_keys=True).encode()).hexdigest()
         if gate == 'mask-units-and-package-hooks':
             return self.masks.apply()
         if gate == 'reverify-six-and-roundtrip':
@@ -94,6 +101,7 @@ class _Boundary:
         require(observer.is_global and not observer.is_multicast and str(observer) != self.address)
         self.observer = str(observer)
         require(journal.operation == self.operation and supervisor.renew is self.ownership)
+        self.supervisor = supervisor
         self.start_engine = self.site.start_engine
         require(callable(self.start_engine))
         self.packages = packages.NativeEnginePackages(journal, supervisor, self.site.package_directory)
@@ -108,7 +116,16 @@ class _Boundary:
             ['inquiry.sabalanerp.com', self.address, 301, 410, digest]]})
         supervisor.check()
         journal.record("NATIVE_FENCE_INTENT")
-        self.local = native_fence.activate(supervisor, self.operation, self.enrollment)
+        monitor = native_fence.activate(supervisor, self.operation, self.enrollment)
+        self.boot = durable_fence(self.operation, self.enrollment, monitor()[0][-1])
+
+        def local():
+            rows = monitor()
+            require(_leaf_digest() == digest and all(row[4] == digest for row in rows))
+            require(durable_fence(self.operation, self.enrollment, rows[0][-1]) == self.boot)
+            return rows
+
+        self.local = local
 
     def verify_fence(self):
         with ThreadPoolExecutor(max_workers=1) as pool:

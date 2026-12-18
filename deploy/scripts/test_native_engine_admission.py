@@ -55,7 +55,10 @@ class AdmissionTest(unittest.TestCase):
                                f'SHA256: {digest(data)}\nSize: {len(data)}')
         index = self.files['Packages'] = '\n\n'.join(records).encode()
         self.files.update(InRelease=b'signed', **{'docker.gpg': b'keyring'})
-        payload = (f'Suite: noble\nCodename: noble\nSHA256:\n {digest(index)} {len(index)} '
+        self.metadata = (b'Architectures: amd64 arm64 armhf s390x ppc64el\n'
+                         b'Components: stable edge test nightly\n'
+                         b'Label: Docker CE\nOrigin: Docker\nSuite: noble\n')
+        payload = (f'SHA256:\n {digest(index)} {len(index)} '
                    'stable/binary-amd64/Packages\n').encode()
         self.signature = b'[GNUPG:] VALIDSIG ' + b'A'*40 + b' 2026 1 0 4 0 1 8 01 9DC858229FC7DD38854AE2D88D81803C0EBFCD88'
         def run(args, **kwargs):
@@ -63,7 +66,7 @@ class AdmissionTest(unittest.TestCase):
             if args[0] == '/usr/bin/dpkg-deb':
                 return CompletedProcess(args, 0, next(self.archives))
             if args[0] == '/usr/bin/gpgv':
-                return CompletedProcess(args, 0, payload, self.signature)
+                return CompletedProcess(args, 0, self.metadata + payload, self.signature)
             return CompletedProcess(args, 0, encode(dict(packageCount=6, totalBytes=89614864, mutationAllowed=False)))
         self.enterContext(patch('subprocess.run', side_effect=run))
 
@@ -77,6 +80,21 @@ class AdmissionTest(unittest.TestCase):
         self.signature = self.signature[:-1] + b'0'
         with self.assertRaises(Blocked):
             self.site.evidence('op', gate)
+
+    def test_signed_chain_requires_unambiguous_docker_noble_metadata(self):
+        self.chain()
+        gate = 'signed-package-chain'
+        original = self.metadata
+        self.metadata += b'Codename: noble\n'
+        self.assertRegex(self.site.evidence('op', gate), '^[0-9a-f]{64}$')
+        for line in self.metadata.splitlines(keepends=True):
+            for replacement in (line + line, line + line.lower(), line.split(b':')[0] + b': other\n',
+                                line + b' conflict\n', b''):
+                if not replacement and line.startswith(b'Codename:'):
+                    continue
+                with self.subTest(line=line, replacement=replacement), self.assertRaises(Blocked):
+                    self.metadata = (original + b'Codename: noble\n').replace(line, replacement)
+                    self.site.evidence('op', gate)
 
     def test_require_the_reviewed_buildkit_transition_and_original_daemon(self):
         self.chain()

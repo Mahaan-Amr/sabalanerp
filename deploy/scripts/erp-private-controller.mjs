@@ -3,7 +3,7 @@ import {createInterface} from 'node:readline';
 import {checkpointCanonicalBytes,checkpointSha} from './online-checkpoint-finalization.mjs';
 import {assertPrivateCheckpoint,openPrivateExpansion} from './erp-private-expansion.mjs';
 
-function validateGrants({blue,jobs,green,greenJobs,returnJobs},owner,servingCommit,candidateCommit) {
+export function validateGrants({blue,jobs,green,greenJobs,returnJobs},owner,servingCommit,candidateCommit) {
   const ids=new Set();
   for (const grant of [blue,jobs,green,greenJobs,returnJobs]) {
     const isJobs=grant!==blue && grant!==green;

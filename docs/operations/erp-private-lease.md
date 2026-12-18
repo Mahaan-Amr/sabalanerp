@@ -1,16 +1,15 @@
 # Private expansion lease
 
-Only the original private qualification controller may construct
-[createPrivateLeaseHost](../../deploy/scripts/erp-private-lease.mjs). Supply its
-returned methods alongside the authenticated probe to runNativePrivateExpansion.
-There is no CLI or production caller.
+Only the original private QA holder may call
+[runPrivateQualificationOwner](../../deploy/scripts/erp-private-owner.mjs).
+It binds the [lease](../../deploy/scripts/erp-private-lease.mjs) to the
+[native transport](../development/private-api-handoff.md) and
+[sales witness](erp-private-business.md). There is no CLI or production caller.
 
 ```js
-const lease = createPrivateLeaseHost({
-  repository, owner, advisory, postgres, session, servingCommit, candidateCommit,
-  reviewSha256, readCheckpoint,
+const held = await runPrivateQualificationOwner({
+  ...inputs, session, advisory, ownership, readCheckpoint, probe, grantsSha256,
 })
-await runNativePrivateExpansion({...inputs, host: {...lease, probe}})
 ```
 
 Use the identical repository, private PostgreSQL configuration, owner and review
@@ -25,6 +24,15 @@ reacquire, lend this session or substitute a new adapter after failure. The
 holder must monitor continuous ownership independently. A snapshot of pg_locks
 cannot detect unlock and reacquisition between checks on the same connection.
 
+Pass the original holder monitor's AbortSignal as ownership. Abort it on any
+interruption to lock custody, session identity or the independent heartbeat.
+The operation's UTC heartbeatAt must be within the last 30 seconds. Supply an
+authenticated, bounded loopback probe. Verify isolation, image provenance and
+the initial private blue selector before calling. Pin grantsSha256 independently
+at issuance as SHA-256 of checkpointCanonicalBytes(grants) without a trailing LF.
+It covers all five generations and scope digests. Retain the original empty
+custody and business.providerCustody maps separately.
+
 readCheckpoint must freshly verify independent checkpoint authority for the
 supplied pins and phase and return the canonical checkpoint. The adapter checks
 its digest and source against the original pins and checks the live operation
@@ -34,6 +42,14 @@ latch failure. Preserve custody and inspect the operation under the original
 authority before any recovery. A lost response can follow a committed change.
 The final private phase is ONLINE_ROLLBACK_PUBLISHING. The holder retains all
 heartbeat, recovery, terminal and release responsibilities.
+
+Even a clean private rollback returns HELD with productionAdmission false and
+the private observations in evidence. There is no terminal reconciler. On a
+rejection or HELD result keep both locks, heartbeat, maps and selector evidence.
+Do not rerun or substitute another session. The in-process duplicate-session
+guard cannot prove continuity across restarts. No public switch, recovery,
+completion or release is authorized. The synthetic owner test exercises these
+boundaries without running Docker or PostgreSQL.
 
 Run the focused test with SABALAN_LOCAL_EXPANSION=1 and
 `node --test tests/deployment-storage/erp-private-lease.test.mjs` after verifying

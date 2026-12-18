@@ -23,6 +23,8 @@ class NativeReplacement(unittest.TestCase):
         self.host.path = self.root / 'deployment.lock'
         self.enterContext(patch.object(boundary, 'STATE', self.root))
         self.site = Site()
+        self.site.close = Mock()
+        self.site.bind_masks = Mock()
         self.site.enrollment = {'format': 'sabalan-native-recovery/v1'}
         recovery = boundary._load_recovery()
         self.enterContext(patch.object(boundary, '_load_recovery', return_value=recovery))
@@ -51,6 +53,8 @@ class NativeReplacement(unittest.TestCase):
         self.assertEqual(directory, self.root)
         self.assertEqual(journal.operation, 'deploy-test')
         self.masks.assert_called_once_with(journal, supervisor)
+        self.site.bind_masks.assert_called_once_with(self.masks.return_value)
+        self.site.close.assert_called_once_with()
         self.masks.return_value.apply.assert_called_once_with()
         self.masks.return_value.remove.assert_called_once_with('29.10.2', self.site.start_engine)
         self.packages.install.assert_called_once_with('29.10.2')
@@ -69,6 +73,7 @@ class NativeReplacement(unittest.TestCase):
         self.packages.preflight.side_effect = Blocked('installed script mismatch')
         with self.assertRaises(Blocked):
             self.replace()
+        self.site.close.assert_called_once_with()
         self.assertNotIn('NATIVE_FENCE_INTENT', self.phases())
         self.masks.return_value.apply.assert_not_called()
 
@@ -145,6 +150,7 @@ class NativeReplacement(unittest.TestCase):
         self.provision('a'*64, ready='f'*64)
         with self.assertRaises(Blocked):
             self.replace()
+        self.site.close.assert_called_once_with()
         self.assertNotIn('NATIVE_FENCE_INTENT', self.phases())
 
     def test_unqualified_external_path_prevents_activation(self):
@@ -153,6 +159,7 @@ class NativeReplacement(unittest.TestCase):
         self.site.evidence = lambda op, gate: None if gate == 'observer-readiness' else evidence(op, gate)
         with self.assertRaises(Blocked):
             self.replace()
+        self.site.close.assert_called_once_with()
         self.assertNotIn('NATIVE_FENCE_INTENT', self.phases())
 
     def test_external_certificate_disagreement_stops_under_persistent_fence(self):

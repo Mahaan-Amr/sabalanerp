@@ -39,6 +39,12 @@ class LeaseSQL:
             drain_guard = f"""
                AND l.phase = 'REMOTE_CHECKPOINT_VERIFIED'
                AND current_setting('default_transaction_read_only') = 'off'
+               AND EXISTS (SELECT FROM pg_settings WHERE name = 'default_transaction_read_only'
+                            AND source = 'default' AND boot_val = 'off')
+               AND NOT EXISTS (
+                   SELECT FROM pg_db_role_setting, unnest(setconfig) AS config
+                    WHERE setdatabase IN (0, {pin["databaseOid"]})
+                      AND split_part(config, '=', 1) = 'default_transaction_read_only')
                AND sha256(convert_to(l."checkpointJson"::text, 'UTF8')) = decode('{drain_checkpoint}', 'hex')
             """
         if sleeping:
@@ -103,9 +109,14 @@ class NativeLease:
         command = [pg.PSQL, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-h", pg.SOCKET, "-p", "5432",
                    "-U", pin["operator"], "-d",
                    f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE.as_posix()}/pgpass"]
-        sql = self._sql.renewal(pin, session, drain_checkpoint=self.drain_checkpoint)
+        checkpoint = self.drain_checkpoint
+        sql = self._sql.renewal(pin, session, drain_checkpoint=checkpoint)
+        env = pg.ENV
+        if checkpoint is not None:
+            # Observe the serving default without masking it with a client override.
+            env = dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog')
         result = subprocess.run(command, input=sql.encode("ascii"), stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=pg.ENV, timeout=10)
+                                stderr=subprocess.DEVNULL, env=env, timeout=10)
         require(result.returncode == 0 and result.stdout == b"1\n")
         require(self._advisory.check() == session)
         return host, session, self._operation

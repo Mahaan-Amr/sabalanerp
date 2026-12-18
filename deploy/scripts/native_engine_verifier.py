@@ -113,36 +113,40 @@ def verify_remote(*, operation, receipt, pin, challenge, guard, host, user, port
         # Share the transfer endpoint policy, deadline and artifact validation.
         argv, _, _, check = _plan(operation, receipt['artifacts'], host, user, port, identity,
                                   known_hosts, supervised, timeout)
-        options = argv[argv.index(f'-oIdentityFile={identity}'):]
-        command = ['/usr/bin/prlimit', '--fsize=512', '--', '/usr/bin/ssh', '-F', '/dev/null',
-                   '-T', '-oClearAllForwardings=yes', '-p', str(port), *options, _COMMAND]
         data = _canonical(dict(operation=operation, receipt=receipt, pin=pin, challenge=challenge,
                                nonce=secrets.token_hex(32)))
         _request(data)
-        check()
-        with tempfile.TemporaryFile() as output:
-            child = subprocess.Popen(command, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
-                                     stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
-                                     start_new_session=True)
-            try:
-                payload = data
-                while True:
-                    try:
-                        child.communicate(payload, timeout=min(1, check()))
-                        break
-                    except subprocess.TimeoutExpired:
-                        payload = None
-            except BaseException:
-                child.kill()
-                child.stdin.close()
-                child.wait(timeout=5)
-                raise
-            require(child.returncode == 0)
-            output.seek(0)
-            raw = output.read(513)
-        check()
-        proof = json.loads(raw)['proof']
-        require(raw == _response(data, proof))
-        return proof
+        return _exchange(argv, port, identity, _COMMAND, data, check)
     except (AttributeError, OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
         raise Blocked('Engine verification unavailable') from None
+
+
+def _exchange(argv, port, identity, command_name, data, check):
+    options = argv[argv.index(f'-oIdentityFile={identity}'):]
+    command = ['/usr/bin/prlimit', '--fsize=512', '--', '/usr/bin/ssh', '-F', '/dev/null',
+               '-T', '-oClearAllForwardings=yes', '-p', str(port), *options, command_name]
+    check()
+    with tempfile.TemporaryFile() as output:
+        child = subprocess.Popen(command, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                                 stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        try:
+            payload = data
+            while True:
+                try:
+                    child.communicate(payload, timeout=min(1, check()))
+                    break
+                except subprocess.TimeoutExpired:
+                    payload = None
+        except BaseException:
+            child.kill()
+            child.stdin.close()
+            child.wait(timeout=5)
+            raise
+        require(child.returncode == 0)
+        output.seek(0)
+        raw = output.read(513)
+    check()
+    proof = json.loads(raw)['proof']
+    require(raw == _response(data, proof))
+    return proof

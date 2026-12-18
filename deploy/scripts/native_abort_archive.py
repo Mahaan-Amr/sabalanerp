@@ -61,13 +61,33 @@ def digest(stream):
     return h.hexdigest()
 
 
+def source_fd(path, directory=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NOATIME
+    return os.open(path, flags | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
+
+
+def inode_flags(path):
+    import fcntl
+    import struct
+    # Linux FS_IOC_GETFLAGS encodes sizeof(long) but returns a 32-bit mask.
+    request = 0x80006601 | (struct.calcsize('l') << 16)
+    fd = source_fd(path)
+    try:
+        flags, = struct.unpack('I', fcntl.ioctl(fd, request, bytes(4)))
+        # Only filesystem-managed extents and directory indexing are supported.
+        require(flags & ~(0x80000 | 0x1000) == 0)
+        return flags
+    finally:
+        os.close(fd)
+
+
 def metadata(path):
     s = path.lstat()
     require(stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode) and s.st_nlink == 1)
     if os.name == 'posix':
         require(not os.listxattr(path, follow_symlinks=False))
-    return dict(dev=s.st_dev, ino=s.st_ino, mode=s.st_mode, uid=s.st_uid, gid=s.st_gid,
-                size=s.st_size, mtime=s.st_mtime_ns, ctime=s.st_ctime_ns)
+    return dict(flags=inode_flags(path) if os.name == 'posix' else None, dev=s.st_dev, ino=s.st_ino, mode=s.st_mode, uid=s.st_uid, gid=s.st_gid,
+                size=s.st_size, atime=s.st_atime_ns, mtime=s.st_mtime_ns, ctime=s.st_ctime_ns)
 
 
 def inventory(root):
@@ -80,11 +100,19 @@ def inventory(root):
         row = dict(before)
         result[path.relative_to(root.parent).as_posix()] = row
         if stat.S_ISDIR(before['mode']):
-            for item in sorted(path.iterdir()):
+            if os.name == 'posix':
+                fd = source_fd(path, directory=True)
+                try:
+                    children = [path/name for name in os.listdir(fd)]
+                finally:
+                    os.close(fd)
+            else:
+                children = path.iterdir()
+            for item in sorted(children):
                 visit(item)
         else:
-            flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-            with os.fdopen(os.open(path, flags | getattr(os, 'O_NOATIME', 0)), 'rb') as stream:
+            fd = source_fd(path) if os.name == 'posix' else os.open(path, os.O_RDONLY | os.O_BINARY)
+            with os.fdopen(fd, 'rb') as stream:
                 row['sha256'] = digest(stream)
         require(metadata(path) == before)
 
@@ -117,6 +145,8 @@ def compare(data, output, index):
                 row = remaining.pop(item.name)
                 require(item.uid == row['uid'] and item.gid == row['gid']
                         and item.mode == stat.S_IMODE(row['mode'])
+                        and Decimal(item.pax_headers['atime'])*10**9 == row['atime']
+                        and Decimal(item.pax_headers['ctime'])*10**9 == row['ctime']
                         and Decimal(item.pax_headers.get('mtime', item.mtime))*10**9 == row['mtime'])
                 if 'sha256' in row:
                     require(item.isfile() and item.size == row['size']
@@ -196,7 +226,8 @@ def provenance(operation, index):
             '49cb668e44fa33c81bd6c4d956b719abba732b5ebae57dec3ff3702df39a3479')
     for name, seconds in [('PG_VERSION', version), ('postmaster.opts', opts), ('global/pg_control', shutdown)]:
         require(index['data/'+name]['mtime']//10**9 == seconds)
-    control_file((state/'data/global/pg_control').read_bytes(), int(pin['systemIdentifier']))
+    with os.fdopen(source_fd(state/'data/global/pg_control'), 'rb') as control:
+        control_file(control.read(), int(pin['systemIdentifier']))
 
 
 def unreferenced(raw):
@@ -220,23 +251,64 @@ def idle(proc=Path('/proc')):
             require(not pid.exists())
 
 
+def scan_record(item, evidence, relative):
+    # Keep enough original bytes for any identifier split across two reads,
+    # including JSON strings written entirely with six-byte Unicode escapes.
+    identifiers = [*COPIES, *(c[0].name for c in COPIES.values()), 'incident', 'hold']
+    overlap = max(map(len, identifiers))*6
+    operation = any(op in relative for op in COPIES)
+    tail = b''
+    with item.open('rb') as stream:
+        while chunk := stream.read(1024**2):
+            raw = tail + chunk
+            tail = raw[-overlap:]
+            if rb'\u' in raw:
+                raw = re.sub(rb'\\u00([0-7][a-fA-F0-9])',
+                             lambda match: bytes([int(match[1], 16)]), raw)
+            unreferenced(raw)
+            operation = operation or any(op.encode() in raw for op in COPIES)
+            if not evidence:
+                lower = raw.lower()
+                evidence = b'incident' in lower or b'hold' in lower
+            require(not (operation and evidence))
+
+
 def check_references(directory):
-    for item in directory.iterdir():
+    records = directory in (STATE, REPORTS)
+
+    def visit(item, evidence=False):
         marker = re.search(r'(^|[-_.])(incident|holds?)([-_.]|$)', item.name, re.I)
-        if marker:
-            require(not any(op in item.name or root.name in item.name
+        evidence = evidence or bool(marker)
+        structured = item.suffix.lower() in ('.json', '.jsonl')
+        if not (records or evidence or structured):
+            return
+        mode = item.lstat().st_mode
+        require(stat.S_ISDIR(mode) or stat.S_ISREG(mode))
+        relative = item.relative_to(directory).as_posix()
+        if evidence:
+            require(not any(op in relative or root.name in relative
                             for op, (root, *_) in COPIES.items()))
             require(item.name.lower().strip('.').split('.')[0] not in
                     ('hold', 'holds', 'incident', 'incident-hold', 'incident-open'))
-            require(not item.is_symlink())
-            if item.is_file():
-                require(item.stat().st_size <= 64*1024**2)
-                raw = item.read_bytes()
-                unreferenced(raw)
-                require(not any(op.encode() in raw for op in COPIES))
-        if directory in (STATE, REPORTS) and item.suffix in ('.json', '.jsonl'):
-            require(item.is_file() and not item.is_symlink())
-            unreferenced(item.read_bytes())
+        if stat.S_ISDIR(mode):
+            for child in item.iterdir():
+                visit(child, evidence)
+            return
+        # Exact journal pins already authenticated by authority necessarily
+        # mention their operation. Never exempt another file by basename alone.
+        for op, (engine, report) in JOURNALS.items():
+            if item in (STATE/f'engine-{op}.jsonl', REPORTS/f'{op}.journal.jsonl'):
+                unreferenced(pinned(item, engine if item.parent == STATE else report))
+                return
+        scan_record(item, evidence, relative)
+
+    require(directory.resolve(strict=True) == directory)
+    for item in directory.iterdir():
+        # This generated manifest necessarily names both roots. Its exact bytes
+        # are pinned separately before retirement and disallowed at preview.
+        if item.name == 'cold-data.verified.json' and any(directory == c[0] for c in COPIES.values()):
+            continue
+        visit(item)
 
 
 def authority():

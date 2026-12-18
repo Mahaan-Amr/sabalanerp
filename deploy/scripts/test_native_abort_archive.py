@@ -75,6 +75,9 @@ class Archive(unittest.TestCase):
                 archive.compare(data, output, index)
                 with self.assertRaises(RuntimeError):
                     archive.compare(data, output, {**index, 'data/missing': {}})
+                bad = dict(index, data=dict(index['data'], atime=0))
+                with self.assertRaises(RuntimeError):
+                    archive.compare(data, output, bad)
                 (data/'base').write_bytes(b'new')
                 with self.assertRaises(archive.subprocess.CalledProcessError):
                     archive.compare(data, output, index)
@@ -150,6 +153,8 @@ class Archive(unittest.TestCase):
             data = root/'state/data'
             data.mkdir(parents=True)
             (data/'base').write_bytes(b'old'*100000)
+            for path in (data, data/'base'):
+                archive.os.utime(path, ns=(1234567890123456789, path.stat().st_mtime_ns))
             (root/'config').write_bytes(b'preserved')
             with patch.object(archive, 'COPIES', {'one': (root,)}), \
                     patch.object(archive, 'authority', return_value={}), \
@@ -162,6 +167,8 @@ class Archive(unittest.TestCase):
                 receipt = json.loads((root/'cold-data.receipt.json').read_bytes())
                 verified = (root/'cold-data.verified.json').read_bytes()
                 self.assertEqual(receipt['manifestSha256'], hashlib.sha256(verified).hexdigest())
+                for row in json.loads(verified)['inventory'].values():
+                    self.assertEqual(row['atime'], 1234567890123456789)
                 output = root/'cold-data.tar.zst'
                 self.assertEqual(output.stat().st_mode & 0o777, 0o400)
                 self.assertEqual(json.loads(verified)['archives']['one'], hashlib.sha256(output.read_bytes()).hexdigest())
@@ -178,3 +185,65 @@ class Archive(unittest.TestCase):
                 hold.write_text(value)
                 with self.assertRaises(RuntimeError):
                     archive.check_references(folder)
+
+    def test_nested_evidence_and_unmarked_review_protect_both_operations(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            nested = state/'incident-evidence'/'pending'
+            nested.mkdir(parents=True)
+            with patch.object(archive, 'STATE', state):
+                for record in (nested/'note', state/'review.json'):
+                    record.write_text(json.dumps(dict(operation='elsewhere', incidentHold=True)))
+                    archive.check_references(state)
+                    for operation in archive.COPIES:
+                        record.write_text(json.dumps(dict(operation=operation, incidentHold=True)))
+                        with self.subTest(record=record, operation=operation), self.assertRaises(RuntimeError):
+                            archive.check_references(state)
+                    record.unlink()
+
+    @unittest.skipUnless(archive.sys.platform == 'linux', 'Linux only')
+    def test_nodump_blocks_archiving_even_on_directories(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            data = Path(work)
+            (data/'base').touch()
+            for path in (data/'base', data):
+                archive.subprocess.run(['chattr', '+d', path], check=True)
+                with self.assertRaises(RuntimeError):
+                    archive.inventory(data)
+                archive.subprocess.run(['chattr', '-d', path], check=True)
+
+    def test_external_review_and_operation_parent_are_checked(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder/'review.json').write_text(json.dumps(dict(incidentHold=True, operation=archive.SECOND)))
+            with self.assertRaises(RuntimeError):
+                archive.check_references(folder)
+            (folder/'review.json').unlink()
+            (folder/archive.FIRST).mkdir()
+            (folder/archive.FIRST/'review.json').write_text('{"incidentHold": true}')
+            with patch.object(archive, 'REPORTS', folder), self.assertRaises(RuntimeError):
+                archive.check_references(folder)
+
+    def test_large_evidence_checks_across_read_boundaries(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            record = folder/'incident-history'
+            with record.open('wb') as stream:
+                stream.seek(65*1024**2 - 3)
+                stream.write(b'unrelated')
+            archive.check_references(folder)
+            with record.open('r+b') as stream:
+                stream.seek(65*1024**2 - 3)
+                stream.write(archive.SECOND.encode())
+            with self.assertRaises(RuntimeError):
+                archive.check_references(folder)

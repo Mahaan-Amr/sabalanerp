@@ -31,3 +31,18 @@ recovery inspection, verify its SHA-256 against the authenticated manifest,
 extract with numeric ownership and permissions into a separate empty
 root-only directory, and check every name, type, owner, mode, modification
 time and file digest. Never extract over an active or existing cluster.
+
+The local reference scan streams deployment state and report trees, direct
+JSON and JSONL records, and recursively marked incident or hold evidence
+under the repository, /root and both scratch roots. It checks literal and
+JSON-escaped identifiers. It cannot interpret compressed payloads or
+external references. A possible hold and matching operation anywhere in
+one record block retirement even if they describe independent events.
+The reviewed journal pins and generated manifests are checked separately.
+
+The sealed inventory records nanosecond access, modification and change
+times and Linux inode flags. Only filesystem-managed extents and directory
+indexing flags are accepted. Unsupported flag queries block retirement.
+During authorized inspection restore access times from the manifest after
+reading files and directories. Original change times and inode numbers
+are retained as evidence and cannot be recreated through extraction.

@@ -48,8 +48,13 @@ def _enrollment(advisory, operation, site):
         raise Blocked('Native recovery enrollment unproven') from None
 
 
-def _protected_site(advisory, operation, release, commit):
-    raise Blocked("Native Engine site adapter not provisioned")
+def _protected_site(lease):
+    from native_engine_site import NativeEngineSite
+    return NativeEngineSite(lease, **_site_settings())
+
+
+def _site_settings():
+    raise Blocked("Native Engine site enrollment and host pins not provisioned")
 
 
 def _leaf_digest():
@@ -96,6 +101,7 @@ class _Boundary:
         require(callable(self.start_engine))
         self.packages = packages.NativeEnginePackages(journal, supervisor, self.site.package_directory)
         self.masks = masks.NativeEngineMasks(journal, supervisor)
+        self.site.bind_masks(self.masks)
         require(self.operation != 'readiness')
         self.review = self.packages.preflight(packages.NEW)
         require(re.fullmatch('[a-f0-9]{64}', self.review))
@@ -128,11 +134,14 @@ def replace_native_engine(advisory, operation, token, release, commit):
     advisory.binding(operation)
     require(advisory._host.path == STATE / 'deployment.lock')
     lease = NativeLease(advisory, operation, token, release, commit)
-    site = _protected_site(advisory, operation, release, commit)
+    site = _protected_site(lease)
     enrollment = _enrollment(advisory, operation, site)
     with Journal(STATE, operation) as journal:
         boundary = _Boundary(site, lease, enrollment)
-        return _replace_engine(journal, boundary, boundary.activate)
+        try:
+            return _replace_engine(journal, boundary, boundary.activate)
+        finally:
+            site.close()
 
 
 async def _external(observer, operation):

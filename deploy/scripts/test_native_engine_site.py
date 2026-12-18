@@ -1,0 +1,105 @@
+import unittest
+from unittest.mock import patch
+
+from docker_engine_controller import Blocked
+from native_engine_fleet import STATE
+from native_engine_site import NativeEngineSite
+from native_lease import NativeLease
+import test_native_advisory as advisory
+
+
+class EngineSiteTest(unittest.TestCase):
+    server = advisory.AdvisoryTest.server
+    row = advisory.AdvisoryTest.row
+
+    def setUp(self):
+        advisory.AdvisoryTest.setUp(self)
+        self.server([self.row] * 16)
+        self.host.path = STATE / 'deployment.lock'
+        self.lease = NativeLease(self.enterContext(self.owner), 'deploy-test', 'b'*64, 'release', 'c'*40)
+        self.site = NativeEngineSite(self.lease, enrollment={'format': 'test'},
+                                     public_address='8.8.8.8', observer_address='1.1.1.1',
+                                     package_directory=STATE / 'packages')
+        self.addCleanup(self.site.close)
+
+    def test_controller_cannot_replace_missing_proofs_with_receipts(self):
+        for gate in ('owner-outage-and-vendor-coverage', 'fresh-encrypted-checkpoint',
+                     'checkpoint-still-valid-and-no-later-writes',
+                     'restore-compatible-cold-state-and-configuration', 'unknown'):
+            with self.subTest(gate=gate), self.assertRaises(Blocked):
+                self.site.evidence('deploy-test', gate)
+        with self.assertRaises(Blocked):
+            self.site.unchanged_release('29.10.2')
+        with self.assertRaises(Blocked):
+            self.site.reopen(transfer=lambda commit: self.fail('unexpected transfer'))
+
+    def test_inventory_must_remain_pinned_across_controller_gates(self):
+        with patch('native_engine_fleet._armed', return_value=({}, {})), \
+                patch('native_engine_fleet._inventory', side_effect=[
+                    ('engine', {}, {}, {}), ('replacement', {}, {}, {})]):
+            digest = self.site.evidence('deploy-test', '29.2.1-runtime-and-immutable-release')
+            self.assertRegex(digest, '^[a-f0-9]{64}$')
+            with self.assertRaises(Blocked):
+                self.site.evidence('deploy-test', 'no-foreign-workloads')
+
+    def test_only_the_original_supervisor_can_bind_once_and_closed_sites_cannot_start(self):
+        from docker_engine_controller import Journal, Supervisor
+        from native_engine_masks import NativeEngineMasks
+        journal = Journal(STATE, 'deploy-test')
+        other = NativeLease(self.owner, 'deploy-test', 'e'*64, 'release', 'c'*40)
+        with self.assertRaises(Blocked):
+            self.site.bind_masks(NativeEngineMasks(journal, Supervisor(other)))
+        with self.assertRaises(Blocked):
+            self.site.bind_masks(NativeEngineMasks(journal, Supervisor(self.lease)))
+
+        roles = ('backend', 'frontend', 'nginx', 'postgres', 'clamav', 'inquiry')
+        pins = {role: (str(i)*64, 'sha256:' + str(i)*64) for i, role in enumerate(roles)}
+        with patch('native_engine_fleet._armed', return_value=({'release': {}}, {})), \
+                patch('native_engine_fleet._inventory', return_value=('engine', pins, {}, {})), \
+                patch('native_engine_fleet.pg.verify', return_value=self.pin), \
+                patch('native_engine_fleet._serving'), patch('native_engine_fleet._database', return_value={}):
+            for gate in ('29.2.1-runtime-and-immutable-release', 'no-foreign-workloads',
+                         'native-serving-and-recovery', 'pg-and-control-plane-independent'):
+                self.site.evidence('deploy-test', gate)
+        masks = NativeEngineMasks(journal, Supervisor(self.lease))
+        with self.assertRaises(Blocked):
+            self.site.bind_masks(NativeEngineMasks(journal, Supervisor(other)))
+        self.site.bind_masks(masks)
+        with self.assertRaises(Blocked):
+            self.site.bind_masks(masks)
+        with self.assertRaisesRegex(Blocked, 'Engine drain unproven'):
+            self.site.evidence('deploy-test', 'inhibit-workers-and-auto-restarts')
+        self.site.close()
+        with self.assertRaises(Blocked):
+            self.site.start_engine()
+
+    def test_missing_recovery_custody_stops_before_shutdown(self):
+        with self.assertRaisesRegex(Blocked, 'recovery custody'):
+            self.site.evidence('deploy-test', 'stop-engine-and-socket')
+        with self.assertRaises(Blocked):
+            self.site.evidence('deploy-test', 'cold-state-independent-recovery')
+        with self.assertRaises(Blocked):
+            self.site.evidence('deploy-test', 'verify-cold-state-and-original-release')
+
+    def test_unprovisioned_boundary_stops_before_creating_a_journal(self):
+        import native_boundary
+        import tempfile
+        from pathlib import Path
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.host.path = root / 'deployment.lock'
+        self.enterContext(patch.object(native_boundary, 'STATE', root))
+        with self.assertRaisesRegex(Blocked, 'site enrollment and host pins'):
+            native_boundary.replace_native_engine(self.owner, 'deploy-test', 'b'*64,
+                                                  'release', 'c'*40)
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_existing_docker_source_readback_cannot_certify_a_native_checkpoint(self):
+        for gate in ('fresh-encrypted-checkpoint', 'local-decrypt-and-readiness',
+                     'independent-full-readback-manifest-archive-sidecars',
+                     'checkpoint-still-valid-and-no-later-writes'):
+            with self.subTest(gate=gate), self.assertRaisesRegex(Blocked, 'Native checkpoint'):
+                self.site.evidence('deploy-test', gate)
+
+    def test_reverse_cannot_consume_archive_evidence_alone(self):
+        with self.assertRaisesRegex(Blocked, 'Original release'):
+            self.site.evidence('deploy-test', 'restore-compatible-cold-state-and-configuration')

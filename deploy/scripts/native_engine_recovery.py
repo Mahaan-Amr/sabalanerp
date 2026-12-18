@@ -26,7 +26,7 @@ class NativeEngineRecovery:
     Neither callback is a user-provided receipt or command.
     """
     def __init__(self, journal, supervisor, *, directory, container_ids, public_pem, pin,
-                 endpoint, guard, verify_remote, coverage):
+                 endpoint, guard, poll, verify_remote, coverage):
         self.journal = journal
         self.operation = journal.operation
         self.supervisor = supervisor
@@ -37,6 +37,7 @@ class NativeEngineRecovery:
         require(set(endpoint) == {'host', 'user', 'port', 'identity', 'known_hosts'})
         self.endpoint = deepcopy(endpoint)
         self.guard = guard
+        self.poll = poll
         self.verify_remote = verify_remote
         self.coverage = coverage
         self.host = _Linux()
@@ -49,20 +50,24 @@ class NativeEngineRecovery:
         self._check()
 
     def _check(self):
-        require(self.guard() is not False)
-        rows = self.host.history(self.journal, self.supervisor)
-        _validate(rows, self.expected, self.operation)
-        require(rows[:len(self.rows)] == self.rows)
-        self.rows = rows
-        self.checked = time.monotonic()
+        self._guard(full=True)
 
-    def _guard(self):
-        # The supervisor continuously probes both fences. Avoid two network
-        # probes for every tar member while still latching any lost supervision.
-        require(not self.supervisor.stop.is_set())
-        require(self.guard() is not False)
-        if time.monotonic() - self.checked >= 10:
-            self._check()
+    def _guard(self, *, full=False):
+        # The supervisor keeps both fences live between closure and journal
+        # probes. A failed poll must survive even a swallowed callback error.
+        try:
+            require(not self.supervisor.stop.is_set() and self.poll() is not False)
+            if full or time.monotonic() - self.checked >= 10:
+                require(self.guard() is not False)
+                rows = self.host.history(self.journal, self.supervisor)
+                _validate(rows, self.expected, self.operation)
+                require(rows[:len(self.rows)] == self.rows)
+                require(not self.supervisor.stop.is_set() and self.poll() is not False)
+                self.rows = rows
+                self.checked = time.monotonic()
+        except BaseException:
+            self.supervisor.stop.set()
+            raise
 
     def discover(self):
         require(not self.rows)

@@ -35,7 +35,9 @@ class Drain(unittest.TestCase):
         f.pin = dict(activeSha256=hashlib.sha256(owner.encode(self.active)).hexdigest(), release={})
         self.rows = [dict(operation='op', phase=p, sha256='d'*64) for p in _install_phases(OLD)]
         self.index = _install_phases(NEW).index('inhibit-workers-and-auto-restarts')
-        self.m = NativeEngineMasks(Mock(operation='op'), Mock(owner=('host','session','op')))
+        from docker_engine_controller import Supervisor
+        self.m = NativeEngineMasks(Mock(operation='op'), Supervisor(lambda: ('host','session','op')))
+        self.m.supervisor.check()
         self.m.host = Mock()
         self.m.host.history.side_effect = lambda *_: self.rows[:self.index]
         def fake(name, result=None):
@@ -154,6 +156,34 @@ class Drain(unittest.TestCase):
         self.query.return_value = {'quiet':True}
         with self.assertRaises(Blocked):
             self.d.assert_closed()
+
+    def test_quiet_query_excludes_concurrent_supervisor_renewal(self):
+        from threading import Event, Thread
+        self.closed()
+        self.advance()
+        self.advance()
+        attempting, renewed = Event(), Event()
+
+        def renew():
+            renewed.set()
+            return ('host', 'session', 'op')
+
+        def watch():
+            attempting.set()
+            self.m.supervisor.check()
+
+        worker = Thread(target=watch)
+        self.m.supervisor.renew = renew
+
+        def query(command):
+            worker.start()
+            self.assertTrue(attempting.wait(2))
+            return {'quiet': not renewed.wait(0.1)}
+
+        self.query.side_effect = query
+        self.d.assert_closed()
+        worker.join(2)
+        self.assertTrue(renewed.is_set())
 
     def test_reverse_rechecks_target_without_replaying_forward_stops(self):
         self.closed()

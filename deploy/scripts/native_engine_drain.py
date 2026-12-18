@@ -109,10 +109,13 @@ class NativeEngineDrain:
                     < current_setting('max_connections')::int * 0.85
             ))
         """
-        result = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
-                                   '-p', '5432', '-U', pin['operator'], '-d',
-                                   f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
-                                   '-c', sql])
+        # Renewal connects to the same database. Serialize only the activity
+        # sample, keeping the writer predicate strict and hashing outside the lock.
+        with self.masks.supervisor.lock:
+            result = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                                       '-p', '5432', '-U', pin['operator'], '-d',
+                                       f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                                       '-c', sql])
         require(result['quiet'] is True and fence._control(self.lock) == self.control)
         return _digest([terminal, f.postgres, f.binding, result])
 

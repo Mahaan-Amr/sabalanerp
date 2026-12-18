@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import tempfile
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -28,10 +29,41 @@ class ColdGate(unittest.TestCase):
         self.discovery = self.enterContext(patch('native_engine_recovery.discover_writable'))
         self.discovery.return_value = dict(ids=self.ids, sha256='d' * 64)
         self.adapter = NativeEngineRecovery(
-            SimpleNamespace(operation='test'), SimpleNamespace(stop=SimpleNamespace(is_set=lambda: False)),
+            SimpleNamespace(operation='test'), SimpleNamespace(stop=Event()),
             directory=self.directory, container_ids=self.ids, public_pem=b'public', pin='b' * 64,
             endpoint=dict(host='backup', user='site', port=22, identity='/id', known_hosts='/pins'),
-            guard=lambda: None, coverage=lambda **kw: 'e' * 64, verify_remote=lambda **kw: None)
+            guard=lambda: None, poll=lambda: None, coverage=lambda **kw: 'e' * 64, verify_remote=lambda **kw: None)
+
+    def test_discovery_probes_closure_at_boundaries_and_every_ten_seconds(self):
+        probes = []
+        now = [0]
+        self.adapter.guard = lambda: probes.append(now[0])
+
+        def scan(guard, container_ids):
+            for _ in range(10000):
+                guard()
+            now[0] = 10
+            guard()
+            now[0] = 11
+            return dict(ids=container_ids)
+
+        self.discovery.side_effect = scan
+        with patch('native_engine_recovery.time.monotonic', side_effect=lambda: now[0]):
+            self.adapter.discover()
+        self.assertEqual(len(probes), 3)
+        self.assertEqual(probes, [0, 10, 11])
+
+    def test_transient_guard_loss_cannot_be_swallowed_by_a_stream_consumer(self):
+        def scan(guard, container_ids):
+            self.adapter.poll = lambda: False
+            with self.assertRaises(Blocked):
+                guard()
+            self.adapter.poll = lambda: True
+            return dict(ids=container_ids)
+
+        self.discovery.side_effect = scan
+        with self.assertRaises(Blocked):
+            self.adapter.discover()
 
     def record(self, *phases):
         self.rows.extend(dict(operation='test', phase=phase, sha256='a'*64) for phase in phases)

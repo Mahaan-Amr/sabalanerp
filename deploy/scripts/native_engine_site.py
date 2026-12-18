@@ -52,10 +52,18 @@ class NativeEngineSite:
             self.drain.close()
         self.closed = True
 
+    def _poll(self):
+        supervisor = self.drain.masks.supervisor
+        now = time.monotonic()
+        require(not self.closed and not self.drain.failed and now < self.deadline
+                and supervisor.renew is self.lease and not supervisor.transferred
+                and supervisor.thread.is_alive() and not supervisor.stop.is_set()
+                and now - supervisor.last < 35)
+
     def _guard(self):
-        require(not self.closed and time.monotonic() < self.deadline)
+        self._poll()
         self.drain.assert_closed()
-        require(time.monotonic() < self.deadline)
+        self._poll()
 
     def _stop(self):
         if self.recovery is None:
@@ -67,7 +75,7 @@ class NativeEngineSite:
             self.recovery = NativeEngineRecovery(
                 masks.journal, masks.supervisor, directory=custody.directory,
                 container_ids=self.drain.service.ids, public_pem=custody.public_pem,
-                pin=custody.pin, endpoint=custody.transfer, guard=self._guard,
+                pin=custody.pin, endpoint=custody.transfer, guard=self._guard, poll=self._poll,
                 verify_remote=partial(verify_remote, **custody.verifier),
                 coverage=_independent_coverage)
             # Docker must still be available to discover the original writable layers.

@@ -45,6 +45,7 @@ class ColdGate(unittest.TestCase):
         self.assertEqual(list(self.directory.iterdir()), [])
 
     def offline(self):
+        self.bulk = self.enterContext(patch('native_engine_recovery.bulk_digest', return_value='a'*64))
         from native_engine_pack import _private
         from test_native_engine_bundle import BundleTest
         BundleTest.setUpClass()
@@ -117,5 +118,19 @@ class ColdGate(unittest.TestCase):
         self.adapter.verify_remote = self.offline()
         self.reverse()
         self.adapter.guard = lambda: False
+        with self.assertRaises(Blocked):
+            self.adapter.verify()
+
+    def test_reverse_refuses_changed_local_bulk_even_with_valid_remote_coverage(self):
+        self.adapter.verify_remote = self.offline()
+        self.reverse()
+        self.bulk.return_value = 'b'*64
+        with self.assertRaises(Blocked):
+            self.adapter.verify()
+
+    def test_reverse_rejects_replaced_archive_evidence_even_with_matching_disk(self):
+        self.adapter.verify_remote = self.offline()
+        self.reverse()
+        self.adapter.originals['cold']['complete_recovery'] = True
         with self.assertRaises(Blocked):
             self.adapter.verify()

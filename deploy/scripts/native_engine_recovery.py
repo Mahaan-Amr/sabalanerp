@@ -7,6 +7,7 @@ import secrets
 import time
 
 from docker_engine_controller import require
+from native_engine_bulk import bulk_digest
 from native_engine_bundle import read_metadata, seal_pair
 from native_engine_cold import _read_only, capture_cold, verify_cold
 from native_engine_overlay import _ids, _sha, capture_writable, discover_writable, verify_writable
@@ -90,6 +91,7 @@ class NativeEngineRecovery:
         stage = stage_reverse(self.directory, cold, writable, inventory=self.inventory, **options)
         require(stage['complete_recovery'] is False and stage['bulk'])
         self.bulk = stage['bulk']
+        self.local_bulk = self._local_bulk()
         self.covered = self._coverage()
         self._check()
         sent = transfer_sealed(self.directory, operation=self.operation, artifacts=deepcopy(artifacts),
@@ -100,8 +102,10 @@ class NativeEngineRecovery:
         require(verify_writable(self.directory, writable, inventory=self.inventory, **options) == writable)
         self.host.cold(self.operation)
         self._check()
-        evidence = dict(operation=self.operation, journal=_sha(self.rows), receipt=self.receipt,
-                        pin=self.pin, coverage=self.covered, proof=proof, complete_recovery=False)
+        self.state_pin = self._state()
+        evidence = dict(operation=self.operation, state=self.state_pin, journal=_sha(self.rows),
+                        receipt=self.receipt, pin=self.pin, local_bulk=self.local_bulk,
+                        coverage=self.covered, proof=proof, complete_recovery=False)
         data = _canonical(evidence)
         path = self.directory / 'receipt.json'
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as out:
@@ -119,6 +123,20 @@ class NativeEngineRecovery:
         self._check()
         self.digest = hashlib.sha256(data).hexdigest()
         return self.digest
+
+    def _state(self):
+        return _sha([self.operation, self.ids, self.originals, self.inventory, self.bulk,
+                     self.local_bulk, self.covered, self.pin, self.receipt])
+
+    def _check_receipt(self):
+        path = self.directory / 'receipt.json'
+        require(_private(path) == self.receipt_pin
+                and hashlib.sha256(path.read_bytes()).hexdigest() == self.digest
+                and self._state() == self.state_pin)
+
+    def _local_bulk(self):
+        return bulk_digest(operation=self.operation, inventory=self.inventory,
+                           bulk=self.bulk, guard=self._guard)
 
     def _coverage(self):
         value = self.coverage(operation=self.operation, bulk=deepcopy(self.bulk), guard=self._guard)
@@ -139,10 +157,8 @@ class NativeEngineRecovery:
         index = self.expected.index('cold-state-independent-recovery')
         require(self.rows[index]['sha256'] == self.digest)
         self.host.cold(self.operation)
-        path = self.directory / 'receipt.json'
-        require(_private(path) == self.receipt_pin
-                and hashlib.sha256(path.read_bytes()).hexdigest() == self.digest)
-        require(self._coverage() == self.covered)
+        self._check_receipt()
+        require(self._local_bulk() == self.local_bulk and self._coverage() == self.covered)
         proof = self._proof()
         for role, original in self.originals.items():
             path = self.directory / (role + '.tar')
@@ -155,7 +171,8 @@ class NativeEngineRecovery:
             require(digest.hexdigest() == original['sha256'] and _private(path) == original['archive'])
         self.host.cold(self.operation)
         self._check()
-        return _sha([self.rows, self.digest, proof])
+        self.reverse_digest = _sha([self.rows, self.digest, proof])
+        return self.reverse_digest
 
 
 def verify_backup(directory, *, operation, receipt, pin, challenge, guard, private_pem):

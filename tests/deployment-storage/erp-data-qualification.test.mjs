@@ -242,8 +242,8 @@ test('changed files and duplicate effects prevent draining a candidate',async t=
   }
 });
 
-for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutation']) test(
-  'private controller reconciles lost publication and requires terminal evidence: '+outcome,async t=>{
+for (const outcome of ['confirmed','lostAck','ledgerDrift','wrongPdf','workerDrift','stale','active','lateDuplicate','lateMutation']) test(
+  'private controller rejects lost publication and requires terminal evidence: '+outcome,async t=>{
   const f = await privateFixture(t);
   const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
   const {PassThrough} = await import('node:stream');
@@ -271,7 +271,7 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutatio
       assert.deepEqual(from,epoch);
       assert.ok(!drains.includes(from.runtimeId) && !drains.includes(to.runtimeId));
       if (outcome!=='stale') epoch=structuredClone(to);
-      if (epoch.version===2) throw Object.assign(Error('lost response'),{code:'PRIVATE_ACK_LOST'});
+      if (outcome==='lostAck' && epoch.version===3) throw Object.assign(Error('lost response'),{code:'PRIVATE_ACK_LOST'});
     },
     spawn(grant,argv) {
       const {scope,sha256} = grant;
@@ -310,6 +310,12 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutatio
       return Buffer.from('closed-'+grant.scope.runtimeId);
     },
     async probe(slot) {return slot.address.port>5000;},
+    async finish() {
+      assert.equal(drains.length,5);
+      const closures=Object.fromEntries(drains.map(id=>[id,sha('closed-'+id)]));
+      if (outcome==='ledgerDrift') f.state.ledger.at(-1).checksum=sha('changed');
+      return {closures,workerSha256:closures[sha(outcome==='workerDrift'?'greenJobs':'returnJobs')]};
+    },
     async verifyBusiness(expected,workerId,running) {
       assert.deepEqual(expected,epoch);
       assert.equal(workerId,sha(epoch.version===2?'greenJobs':'returnJobs'));
@@ -325,6 +331,7 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutatio
       await check('ONLINE_ROLLBACK_PUBLISHING');
       assert.equal(slot.runtimeId,epoch.runtimeId);
       const observed={...await f.controller.observeWrite(id),commit:slot.commit};
+      if (outcome==='wrongPdf' && drains.includes(sha('returnJobs'))) observed.fileSha256=sha('changed');
       if (outcome==='lateDuplicate' && drains.includes(sha('returnJobs'))) observed.effects=2;
       return observed;
     },
@@ -343,6 +350,18 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutatio
   const wrongOid={...input.owner,databaseOid:'444'};
   await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
   assert.deepEqual(launches,[]);
+  if (outcome==='ledgerDrift' || outcome==='workerDrift') {
+    await assert.rejects(runPrivateExpansion(input),outcome==='ledgerDrift'?
+      /ERP_MIGRATION_HISTORY_CHANGED/:/ERP_PRIVATE_TERMINAL_CHANGED/);
+    assert.equal(drains.length,5);
+    return;
+  }
+  if (outcome==='lostAck') {
+    await assert.rejects(runPrivateExpansion(input),/lost response/);
+    assert.equal(epoch.version,3);
+    assert.ok(!launches.includes(sha('returnJobs')));
+    return;
+  }
   if (outcome==='stale') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_EPOCH_UNPROVEN/);
     assert.deepEqual(writes,[]);
@@ -359,7 +378,7 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutatio
     assert.ok(!drains.includes(sha('blue')));
     return;
   }
-  if (outcome==='lateDuplicate') {
+  if (outcome==='lateDuplicate' || outcome==='wrongPdf') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_READBACK_CHANGED/);
     assert.ok(!drains.includes(sha('blue')));
     return;
@@ -372,6 +391,12 @@ for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutatio
   assert.deepEqual(epoch,{version:3,runtimeId:sha('blue')});
   assert.equal(result.productionAdmission,false);
   assert.equal(result.rollback.code,f.servingCommit);
+  assert.deepEqual(result.terminal.selector,epoch);
+  assert.deepEqual(result.terminal.database,f.state.checkpoint.sourceDatabase);
+  assert.equal(result.terminal.workerSha256,sha('closed-'+sha('returnJobs')));
+  assert.equal(result.terminal.readback.fileSha256,sha('file'));
+  assert.equal(result.terminal.readback.commit,f.servingCommit);
+  assert.equal(result.terminal.readback.effects,1);
 });
 
 test('local PostgreSQL commits schema and ledger together, preserving candidate writes across code rollback',

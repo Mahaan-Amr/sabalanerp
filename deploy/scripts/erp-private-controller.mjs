@@ -110,6 +110,8 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   const pins={servingCommit,candidateCommit,reviewSha256,deploymentId:owner.deploymentId,
     releaseId:owner.releaseId,systemIdentifier:owner.systemIdentifier,checkpointSha256:owner.checkpointSha256};
   const active=new Set();
+  const closures={};
+  let readback;
   async function revalidate() {
     const checkpoint=await host.revalidate({...pins,phase});
     assertPrivateCheckpoint(checkpoint,candidateCommit,owner);
@@ -132,6 +134,7 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   async function drain(process) {
     await revalidate();
     const terminal=await process.drain();
+    closures[process.slot.runtimeId]=terminal;
     active.delete(process);
     return terminal;
   }
@@ -146,10 +149,7 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     const target=to===candidate?greenHttp:blueHttp;
     assert.equal(await host.probe(structuredClone(target.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
     await checkEpoch(from);
-    try { await host.compareAndSwap({...from},{...to}); }
-    catch (error) {
-      if (error.code!=='PRIVATE_ACK_LOST') throw error;
-    }
+    await host.compareAndSwap({...from},{...to});
     await checkEpoch(to);
   }
   let current=initial;
@@ -186,7 +186,15 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
     async observeWrite(id) {
       await checkEpoch(current);
       const process=current===candidate?greenHttp:blueHttp;
-      return host.observeWrite(structuredClone(process.slot),id,businessCheck());
+      readback=structuredClone(await host.observeWrite(structuredClone(process.slot),id,businessCheck()));
+      return readback;
+    },
+    async finish() {
+      await drain(blueHttp);
+      assert.equal(active.size,0);
+      await checkEpoch(returned);
+      const workerSha256=closures[returnJobs.scope.runtimeId];
+      assert.deepEqual(await host.finish(),{closures,workerSha256},'ERP_PRIVATE_TERMINAL_CHANGED');
     },
     async drainReturned() {
       await checkEpoch(returned);
@@ -226,7 +234,8 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   await checkEpoch(candidate);
   await transition('ONLINE_ROLLBACK_PUBLISHING');
   const rollback=await runner.rollback(receipt);
-  await drain(blueHttp);
   await checkEpoch(returned);
-  return {expansion,rollback,handoffs,productionAdmission:false};
+  const terminal={selector:returned,closures,workerSha256:closures[returnJobs.scope.runtimeId],
+    database:{...blue.scope.database,oid:owner.databaseOid},readback};
+  return {expansion,rollback,handoffs,terminal,productionAdmission:false};
 }

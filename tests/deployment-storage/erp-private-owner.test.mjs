@@ -97,36 +97,58 @@ test('even a pinned malformed grant cannot launch a provider',async t=>{
 
 // Substitute only the Linux Engine boundary in this test process. Production
 // imports have no selectable runner and no hook to mint a terminal outcome.
-test('a clean native return remains held under the original lease without a second attempt',async t=>{
+for (const outcome of ['confirmed','wrongWorker','lostLease']) test(
+  'terminal evidence under the original private lease: '+outcome,async t=>{
   const {registerHooks}=await import('node:module');
   const source=`
-    export async function runNativePrivateExpansion({host,custody,grants}) {
+    import {createHash} from 'node:crypto';
+    const sha=value=>createHash('sha256').update(value).digest('hex');
+    export async function runNativePrivateExpansion({host,custody,grants,owner,servingCommit}) {
       const phases=['ONLINE_EXPANDING','ONLINE_ACCEPTING','ONLINE_READY','ONLINE_PUBLISHING',
         'ONLINE_SERVING','ONLINE_ROLLBACK_PUBLISHING'];
       for(let i=1;i<phases.length;i++) await host.transition(phases[i-1],phases[i]);
-      custody.set('returned',grants.returnJobs.generation);
-      return {productionAdmission:false};
+      const closures={};
+      for(const {scope:{runtimeId},generation} of Object.values(grants)) {
+        custody.set(runtimeId,generation);
+        closures[runtimeId]=sha(runtimeId);
+      }
+      const digest=key=>closures[grants[key].scope.runtimeId];
+      const handoffs=[['greenJobs','jobs'],['returnJobs','greenJobs']].map(([key,prev])=>
+        ({runtimeId:grants[key].scope.runtimeId,predecessor:digest(prev)}));
+      const terminal={selector:{version:3,runtimeId:grants.blue.scope.runtimeId},closures,
+        workerSha256:digest('${outcome==='wrongWorker'?'greenJobs':'returnJobs'}'),
+        database:{...grants.blue.scope.database,oid:owner.databaseOid},
+        readback:{id:'sale',commit:servingCommit,jobId:'notice',dataSha256:sha('sale'),fileSha256:sha('pdf'),effects:1}};
+      const expansion={migration:'20260101000000_sale',sqlSha256:sha('ddl'),applied:true,productionAdmission:false};
+      const rollback={code:servingCommit,database:'retain-current',files:'retain-current',rowSha256:sha('row'),
+        receiptSha256:sha('receipt'),productionAdmission:false};
+      return {terminal,expansion,rollback,handoffs,productionAdmission:false};
     }`;
   const hooks=registerHooks({resolve(name,context,next) {
     if(name==='./erp-private-transport.mjs') return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(source)};
     return next(name,context);
   }});
   t.after(()=>hooks.deregister());
-  const {runPrivateQualificationOwner:run}=await import('../../deploy/scripts/erp-private-owner.mjs?synthetic');
-  const {input,checkpoint}=fixture(t);
+  const {runPrivateQualificationOwner:run}=await import('../../deploy/scripts/erp-private-owner.mjs?synthetic'+outcome);
+  const {input,checkpoint,monitor}=fixture(t);
   const phases=[];
   input.readCheckpoint=async({phase})=>{
     phases.push(phase);
+    if (outcome==='lostLease' && input.custody.size) monitor.abort();
     input.grants.returnJobs.generation++;
     return checkpoint;
   };
   input.session.query=async(_sql,values)=>({rows:[values[13]?{phase:values[13]}:{id:'private'}]});
-  const result=await run(input);
-  assert.equal(result.productionAdmission,false);
-  assert.equal(result.status,'HELD');
-  assert.equal(result.reason,'ERP_PRIVATE_TERMINAL_RECONCILIATION_REQUIRED');
+  if (outcome==='confirmed') {
+    const result=await run(input);
+    assert.equal(result.productionAdmission,false);
+    assert.equal(result.status,'HELD');
+    assert.equal(result.reason,'ERP_PRIVATE_ROLLBACK_RECONCILED');
+  } else {
+    await assert.rejects(run(input),outcome==='wrongWorker'?/ERP_PRIVATE_TERMINAL_CHANGED/:/ERP_PRIVATE_LEASE_LOST/);
+  }
   assert.equal(phases.at(-1),'ONLINE_ROLLBACK_PUBLISHING');
-  assert.equal(input.custody.get('returned'),1);
+  assert.equal(input.custody.get(input.grants.returnJobs.scope.runtimeId),1);
   await assert.rejects(run({...input,grantsSha256:sha(checkpointCanonicalBytes(input.grants)),custody:new Map()}),
     /ERP_PRIVATE_SESSION_CONSUMED/);
 });

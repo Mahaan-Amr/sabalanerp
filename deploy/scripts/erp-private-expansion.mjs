@@ -170,6 +170,10 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
       await controller.drainReturned();
       await verifyApi(servingCommit);
       assert.equal(await verifyStoredWrite(),before,'ERP_ACKNOWLEDGED_ROW_CHANGED');
+      if (controller.finish) {
+        await controller.finish();
+        assert.equal(await verifyStoredWrite(),before,'ERP_ACKNOWLEDGED_ROW_CHANGED');
+      }
     }
     const receiptSha256=sha(checkpointCanonicalBytes({id,value,dataSha256,fileSha256,jobId}));
     return {...proposal.rollback,rowSha256:after,receiptSha256,productionAdmission:false};

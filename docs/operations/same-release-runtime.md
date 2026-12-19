@@ -38,6 +38,18 @@ Partial enrollment blocks both profiles. No automatic fallback occurs on observe
 
 After a host reboot missing `/run/sabalan-policy/admitted` blocks recovery. Keep access closed pending separate protected reconciliation. Never create admission to pass this check. Local probes and on-disk configuration checks cannot certify external routing, absence of old workers or drainage of existing connections. Require independent qualification and the [host ingress safeguards](../../deploy/host-ingress/README.md).
 
+### Read-only reconnect inspection
+
+After an incident, use the independently recorded pre-incident SHA-256 values for the exact ACTIVE bytes and matching arm file bytes. Never derive these inputs from the suspect host. From a reviewed checkout, with a verified root SSH destination and both inputs validated locally as 64 lowercase hex characters, stream the separate diagnostic over stdin.
+
+```sh
+ssh -T "$root_host" /usr/bin/python3 -IB - "$prior_active_sha256" "$prior_arm_sha256" < deploy/scripts/native_boot_inspect.py
+```
+
+Keep the JSON private. `boot=changed` indicates a kernel boot since the preserved standalone guardian started. It requires both digest matches, a native arm naming that ACTIVE and different well-formed boot IDs. `same` cannot exclude a process restart. Treat `unknown`, missing output or conflicting markers as unresolved. Preserve the evidence and escalate for protected reconciliation.
+
+Unit states and path metadata are point-in-time observations. Missing admission blocks recovery. Even present files cannot prove valid admission, listening sockets, an idle deployment or the absence of a database lease. The diagnostic never contacts Docker, connects to application sockets, reads session contents, changes units or grants authority. A successful exit only indicates report delivery. Keep traffic closed and follow the protected incident procedure.
+
 ## Historical buyer SMS holds
 
 Only physical-exit buyer SMS intents already in `UNKNOWN` before the serving deployment started can qualify. Each needs a session, a positive attempt count and one matching pre-deployment `BUYER_EXIT_SMS_UNKNOWN` alert for the same session and SMS intent. Manual outage exits, invoice confirmations, sent timestamps, provider message IDs, missing evidence, in-flight sends and other uncertain delivery checks still block. Leave the alerts and intents intact for operator reconciliation. Never resend or edit them to enable recovery.

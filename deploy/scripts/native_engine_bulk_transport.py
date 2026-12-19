@@ -151,3 +151,49 @@ def _prove(directory, *, operation, receipt, pin, verifier, guard, upload, timeo
     check()
     require(_canonical(receipt) == _canonical(frozen))
     return dict(operation=operation, receipt=frozen, proof=proof, complete_recovery=False)
+
+
+def seal_and_prove_stream(*, operation, pin, verifier, writer, guard, limit,
+                          public_pem, inventory, bulk, references, root):
+    """Seal once directly to the exclusive writer, then prove the closed object."""
+    options = dict(public_pem=public_pem, inventory=inventory, bulk=bulk,
+                   references=references, root=root)
+    return _stream_proof(operation, pin, verifier, writer, guard, None, limit, options)
+
+
+def verify_remote_stream(*, operation, pin, verifier, writer, guard, receipt):
+    """Read back and challenge again without creating or changing any object."""
+    return _stream_proof(operation, pin, verifier, writer, guard, receipt, None, None)
+
+
+@_protected_stream
+@_protected
+def _stream_proof(operation, pin, verifier, writer, guard, receipt, limit, capture):
+    from native_engine_bulk_seal import seal_bulk
+    from native_engine_stream import upload, readback
+
+    def supervised():
+        require(guard() is not False)
+
+    verifier, writer = dict(verifier), dict(writer)
+    require(writer['user'] != verifier['user']
+            and Path(writer['identity']).resolve() != Path(verifier['identity']).resolve())
+    argv, _, check = _endpoint(operation, guard=supervised, timeout=3600, **verifier)
+    if capture is not None:
+        with upload(writer, operation, check, limit) as sink:
+            receipt = seal_bulk(sink, operation=operation, pin=pin, guard=check, **capture)
+    data = _canonical(dict(operation=operation, receipt=receipt, pin=pin, nonce=secrets.token_hex(32)))
+    frozen = _request(data)['receipt']
+    with readback(writer, operation, check, frozen['size']) as source:
+        reader = _Challenge(source, data)
+        digest = hashlib.sha256()
+        while chunk := reader.read(1024 * 1024):
+            check()
+            digest.update(chunk)
+        require(digest.hexdigest() == frozen['sha256'])
+    require(_canonical(receipt) == _canonical(frozen))
+    proof = _exchange(argv, verifier['port'], verifier['identity'], _COMMAND, data, check)
+    require(proof == reader.digest.hexdigest())
+    check()
+    require(_canonical(receipt) == _canonical(frozen))
+    return dict(operation=operation, receipt=frozen, proof=proof, complete_recovery=False)

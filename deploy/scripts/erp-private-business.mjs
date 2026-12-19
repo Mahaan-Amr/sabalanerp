@@ -12,8 +12,12 @@ const contracts='/api/sales/contracts';
 const key=/^[a-z0-9_-]{1,128}$/;
 const title='Synthetic Green ERP contract';
 
-export function createPrivateBusiness({request,fixture,provider,owner,postgres,servingCommit,candidateCommit,expansion},Client) {
-  assert.ok([sha(ddl),sha(ddl+'\n')].includes(expansion?.sqlSha256),'ERP_PRIVATE_SALES_EXPANSION_REQUIRED');
+export function createPrivateBusiness({request,fixture,provider,owner,postgres,servingCommit,candidateCommit,expansion,stage='expand',apiLedgerSha256},Client) {
+  const apiOnly=stage==='api';
+  if (apiOnly) {
+    assert.equal(expansion,undefined);
+    assert.match(apiLedgerSha256,/^[a-f0-9]{64}$/);
+  } else assert.ok(stage==='expand' && [sha(ddl),sha(ddl+'\n')].includes(expansion?.sqlSha256),'ERP_PRIVATE_SALES_EXPANSION_REQUIRED');
   assert.notEqual(candidateCommit,servingCommit);
   fixture=structuredClone(fixture);
   assert.equal(fixture.title,title);
@@ -67,7 +71,9 @@ export function createPrivateBusiness({request,fixture,provider,owner,postgres,s
     const {slot}=ops;
     const path=contracts+'/'+id;
     const sale=await api(ops,path);
-    if (slot.commit===candidateCommit) assert.equal(sale.privateQualificationMarker,marker,'ERP_PRIVATE_MARKER_CHANGED');
+    if (slot.commit===candidateCommit) {
+      if (!apiOnly) assert.equal(sale.privateQualificationMarker,marker,'ERP_PRIVATE_MARKER_CHANGED');
+    }
     else assert.equal(slot.commit,servingCommit);
     const shared={id:sale.id,number:sale.contractNumber,status:sale.status,customerId:sale.customerId,
       title:sale.title,notes:sale.notes,amount:Number(sale.totalAmount),actor:sale.createdBy};
@@ -124,9 +130,9 @@ export function createPrivateBusiness({request,fixture,provider,owner,postgres,s
             status,"verifiedAt","commercialRevision","lastSentAt","updatedAt")
           SELECT 'road-qa-confirmation-'||id,id,'road-qa-token-'||id,${erpQaPhone},'fixture',CURRENT_TIMESTAMP,
             CURRENT_TIMESTAMP,'VERIFIED',CURRENT_TIMESTAMP,"commercialRevision",CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
-          FROM public.sales_contracts WHERE id=${id} AND "contractNumber"=${number} AND "customerId"=${erpQaCustomer}
+          FROM public.sales_contracts AS sale WHERE id=${id} AND "contractNumber"=${number} AND "customerId"=${erpQaCustomer}
             AND title=${title} AND "createdBy"=${erpQaActor} AND status='DRAFT'
-            AND notes=${marker} AND "privateQualificationMarker"=${marker} RETURNING id`;
+            AND notes=${marker} AND to_jsonb(sale)->>${apiOnly?'notes':'privateQualificationMarker'}::text=${marker} RETURNING id`;
         assert.deepEqual(rows,[{id:'road-qa-confirmation-'+id}]);
       });
       const path=contracts+'/'+id;

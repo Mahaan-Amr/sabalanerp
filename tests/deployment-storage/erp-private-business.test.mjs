@@ -11,7 +11,7 @@ test('an unrelated migration cannot authorize a private sales contract write',()
 });
 
 const green={commit:'a'.repeat(40)},blue={commit:'b'.repeat(40)};
-function scenario(lose=false) {
+function scenario(lose=false,api=false) {
   const writes=[];
   const owner={databaseName:'qa_application_native_'+'a'.repeat(32),databaseOid:'11',systemIdentifier:'22'};
   const checkpoint={deploymentId:'private',releaseId:'green',localVerified:true,remoteVerified:true,
@@ -46,7 +46,10 @@ function scenario(lose=false) {
       if (sql.includes('current_database')) return {rows:[{databaseName:owner.databaseName,
         systemIdentifier:'22',databaseOid:'11',user:'qa'}]};
       assert.ok(this.locked);
-      if (sql.includes('INSERT INTO public.contract_public_confirmations')) {writes.push('confirmation');return {rows:[{id:'road-qa-confirmation-sale'}]};}
+      if (sql.includes('INSERT INTO public.contract_public_confirmations')) {
+        assert.equal(values.at(-2),api?'notes':'privateQualificationMarker');
+        assert.equal(values.at(-1),sale.notes);
+        writes.push('confirmation');return {rows:[{id:'road-qa-confirmation-sale'}]};}
       if (sql.includes('public.contract_cancellation_notices')) return {rows:[structuredClone(notice)]};
       throw Error(sql);
     }
@@ -58,7 +61,8 @@ function scenario(lose=false) {
       assert.equal(method,'POST');
       assert.equal(headers['x-contract-lease-token'],'lease');
       writes.push('create');
-      sale.privateQualificationMarker=sale.notes=JSON.parse(body).notes;
+      sale.notes=JSON.parse(body).notes;
+      if (!api) sale.privateQualificationMarker=sale.notes;
       return json(sale,201);
     }
     if (path.endsWith('/cancel')) {
@@ -80,7 +84,8 @@ function scenario(lose=false) {
     if (lose===true && writes.length) throw Error('ERP_PRIVATE_LEASE_LOST');
     return checkpoint;
   }
-  return {writes,check,sale,receipts,file,business:createPrivateBusiness({request,owner,postgres,expansion,fixture,
+  return {writes,check,sale,receipts,file,business:createPrivateBusiness({request,owner,postgres,fixture,
+    ...(api?{stage:'api',apiLedgerSha256:sha('ledger')}:{expansion}),
     provider:{read:async()=>structuredClone(receipts)},candidateCommit:green.commit,servingCommit:blue.commit},Client)};
 }
 
@@ -149,4 +154,14 @@ test('lost operation lock after creation blocks confirmation and cancellation',a
   const {business,writes,check}=scenario('sql');
   await assert.rejects(business.acknowledge(green,check),/ERP_PRIVATE_OWNERSHIP_CHANGED/);
   assert.deepEqual(writes,['create']);
+});
+
+test('API-only sales qualification binds the existing notes and reads the same PDF through blue',async()=>{
+  const {sale,file,business,check}=scenario(false,true);
+  const {id,value,dataSha256,fileSha256,jobId}=await business.acknowledge(green,check);
+  assert.equal(value,sale.notes);
+  assert.equal(fileSha256,sha(file));
+  assert.deepEqual(await business.observeWrite(blue,id,check),{id,commit:blue.commit,dataSha256,fileSha256,jobId,effects:1});
+  sale.notes='changed';
+  await assert.rejects(business.observeWrite(blue,id,check),/strictly deep-equal/);
 });

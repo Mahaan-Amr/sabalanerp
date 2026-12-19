@@ -18,7 +18,8 @@ function catalog(repository, commit, expansion) {
     assert.ok(match,'ERP_MIGRATION_CATALOG_UNSUPPORTED');
     return {oid:match[1],name:match[2]};
   });
-  assert.equal(blobs.at(-1)?.name,expansion.migration,'ERP_MIGRATION_APPEND_REQUIRED');
+  assert.ok(blobs.length,'ERP_MIGRATION_HISTORY_INCOMPLETE');
+  if (expansion) assert.equal(blobs.at(-1)?.name,expansion.migration,'ERP_MIGRATION_APPEND_REQUIRED');
   const batch = git(['cat-file','--batch'],blobs.map(row=>row.oid+'\n').join(''));
   let offset = 0;
   const checksums = new Map();
@@ -31,9 +32,11 @@ function catalog(repository, commit, expansion) {
     offset = end+2+Number(size);
     assert.equal(batch[offset-1],10);
     checksums.set(name,sha(blob));
-    if (name===expansion.migration) sql=blob.toString();
+    if (name===expansion?.migration) sql=blob.toString();
   }
   assert.equal(offset,batch.length);
+  if (!expansion) return {checksums,table:'sales_contracts',column:'notes',
+    ledgerSha256:sha(checkpointCanonicalBytes([...checksums]))};
   assert.equal(checksums.get(expansion.migration),expansion.sqlSha256);
   const [,table,column,type] = parseNullableAddition(sql);
   return {checksums,table,column,type};
@@ -73,13 +76,17 @@ export function privateOperationTransaction({db,owner,candidateCommit,phase,chec
 // Controller-owned private qualification only. No connection factory, CLI,
 // phase transitions, admission flags or production routing live here.
 export function openPrivateExpansion({repository,servingCommit,candidateCommit,reviewFile,reviewSha256,
-  db,owner,controller}) {
+  db,owner,controller,apiLedgerSha256}) {
   owner=structuredClone(owner);
   const proposal = plan(repository,servingCommit,candidateCommit,reviewFile,reviewSha256);
-  assert.ok(proposal.route==='private-data-qualification' && proposal.stage==='expand','ERP_EXPANSION_REFUSED');
+  assert.equal(proposal.route,'private-data-qualification','ERP_EXPANSION_REFUSED');
+  const apiOnly=proposal.stage==='api';
+  if (apiOnly) assert.ok(proposal.candidateWorkers,'ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED');
+  else assert.equal(proposal.stage,'expand','ERP_EXPANSION_REFUSED');
   const {expansion} = proposal;
-  const {migration,sqlSha256} = expansion;
-  const {checksums,table,column,type} = catalog(repository,candidateCommit,expansion);
+  const {migration,sqlSha256} = expansion??{};
+  const {checksums,table,column,type,ledgerSha256} = catalog(repository,candidateCommit,expansion);
+  assert.equal(apiLedgerSha256,ledgerSha256,'ERP_PRIVATE_LEDGER_PIN_CHANGED');
   const {deploymentId,releaseId,systemIdentifier,checkpointSha256} = owner;
   const {databaseName,databaseOid} = owner;
   assert.match(databaseName,/^qa_application_(?:native|restored)_[a-f0-9]{32}$/,'ERP_PRIVATE_DATABASE_REQUIRED');
@@ -92,13 +99,17 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
       rolled_back_at IS NOT NULL AS rolled_back, applied_steps_count, logs FROM public._prisma_migrations`;
     const seen = new Set();
     for (const row of rows) {
-      if (row.rolled_back && row.migration_name!==migration) continue;
-      if (row.migration_name===migration) {
+      if (!apiOnly && row.rolled_back && row.migration_name!==migration) continue;
+      if (apiOnly || row.migration_name===migration) {
         assert.ok(row.applied_steps_count===1 && row.logs===null,'ERP_MIGRATION_HISTORY_CHANGED');
       }
-      assert.ok(row.finished && !row.rolled_back && !seen.has(row.migration_name)
+      assert.ok(row.finished===true && row.rolled_back===false && checksums.has(row.migration_name) && !seen.has(row.migration_name)
         && checksums.get(row.migration_name)===row.checksum,'ERP_MIGRATION_HISTORY_CHANGED');
       seen.add(row.migration_name);
+    }
+    if (apiOnly) {
+      assert.equal(seen.size,checksums.size,'ERP_MIGRATION_HISTORY_INCOMPLETE');
+      return true;
     }
     const applied = seen.has(migration);
     assert.equal(seen.size,checksums.size-(applied?0:1),'ERP_MIGRATION_HISTORY_INCOMPLETE');
@@ -123,6 +134,7 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
 
   async function expand() {
     return transaction('ONLINE_EXPANDING',async (tx,applied)=>{
+      if (apiOnly) return {stage:'api',ledgerSha256,applied:false,productionAdmission:false};
       if (!applied) {
         await tx.$executeRawUnsafe(`ALTER TABLE ONLY public."${table}" ADD COLUMN "${column}" ${type};`);
         const count = await tx.$executeRaw`INSERT INTO public._prisma_migrations

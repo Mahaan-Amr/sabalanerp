@@ -7,6 +7,7 @@ import native_engine_checkpoint as checkpoint
 import native_engine_drain as drain
 import native_engine_fleet as fleet
 import native_engine_original as original
+import native_engine_start as start
 from native_engine_admission import NativeEngineAdmission
 from native_engine_coverage import NativeEngineCoverage
 from native_engine_custody import NativeEngineCustody
@@ -155,7 +156,7 @@ class NativeEngineSite:
         raise Blocked('Native Engine evidence not qualified')
 
     def unchanged_release(self, version):
-        raise Blocked('Protected application startup and release verification unavailable')
+        return start.unchanged_release(self, version)
 
     def reopen(self, **request):
         raise Blocked('Atomic terminal transfer unavailable')

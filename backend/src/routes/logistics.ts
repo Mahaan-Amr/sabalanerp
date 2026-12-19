@@ -78,7 +78,11 @@ function dashboardDrivers(loading: {
 
 function loadingListDriver(turn: { admissionSnapshot: Prisma.JsonValue }) {
   const { driver } = (turn.admissionSnapshot ?? {}) as { driver?: { firstName?: string; lastName?: string } };
-  return { admissionSnapshot: { driver: { firstName: driver?.firstName, lastName: driver?.lastName } } };
+  const { plate } = projectAccountingDispatchCandidateSummary({ queueTurn: turn });
+  return { admissionSnapshot: {
+    driver: { firstName: driver?.firstName, lastName: driver?.lastName },
+    plate: { plate },
+  } };
 }
 
 function finalizationPrerequisite(

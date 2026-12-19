@@ -32,7 +32,7 @@ import {
 } from "@/components/erp";
 import { dashboardAPI, logisticsAPI } from "@/lib/api";
 import { normalizeDigits } from "@/lib/numberFormat";
-import { StatusBadge, dateFa, loadingDriversName, statusLabels } from "../logistics-ui";
+import { LoadingDriverPlates, StatusBadge, dateFa, loadingDriversName, statusLabels } from "../logistics-ui";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 
@@ -428,7 +428,7 @@ export default function LogisticsLoadingsPage() {
           { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: row => <>
             <StatusBadge status={row.status} />
             {needsAllocation(row) && <p className="text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}</> },
-          { id: 'drivers', header: 'رانندگان', cell: loadingDriversName },
+          { id: 'drivers', header: 'راننده / شماره پلاک', cell: row => <LoadingDriverPlates loading={row} /> },
           { id: 'date', header: 'تاریخ', cell: row => dateFa(row.loadingDate) },
         ]}
         rowActionMode="menu"

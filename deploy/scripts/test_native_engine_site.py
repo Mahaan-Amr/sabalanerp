@@ -37,6 +37,18 @@ class EngineSiteTest(unittest.TestCase):
         self.site = NativeEngineSite(self.lease, self.prepared)
         self.addCleanup(self.site.close)
 
+    def test_private_stream_removes_only_local_bulk_charge_and_requires_fresh_custody(self):
+        g = 1024**3
+        self.capacity.space.return_value = (15*g, g, 100*g)
+        NativeEnginePreflight('deploy-test', 'release', 'c'*40)
+        self.capacity.backup.return_value = 7*g
+        with self.assertRaises(Blocked):
+            NativeEnginePreflight('deploy-test', 'release', 'c'*40)
+        self.capacity.backup.return_value = 100*g
+        (self.policy.root/'recovery-deploy-test').symlink_to('absent')
+        with self.assertRaises(Blocked):
+            NativeEnginePreflight('deploy-test', 'release', 'c'*40)
+
     def test_idle_forecast_is_bound_to_one_lease_and_rechecked_during_maintenance(self):
         self.capacity.forecast.assert_called_once()
         self.assertEqual(self.site.backup_host, 'backup')

@@ -5,6 +5,10 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
+import native_engine_storage as storage
+from test_native_engine_stream import PEER
 import unittest
 from unittest.mock import patch
 
@@ -30,10 +34,18 @@ class CoverageTest(unittest.TestCase):
     def setUpClass(cls):
         transport.TransportTest.setUpClass()
 
-    def setUp(self):
+    def setUp(self, initial_bulk=10*storage.GIB):
         t = self.t = transport.TransportTest()
         self.addCleanup(t.doCleanups)
+        popen, killpg = subprocess.Popen, os.killpg
         t.setUp()
+        self.enterContext(patch('os.killpg', killpg))
+        def connect(argv, **kwargs):
+            if argv[-1] == 'sftp':
+                peer = PEER.replace('demo-bulk', 'engine-1-bulk')
+                return popen([sys.executable, '-B', '-c', peer, t.remote/'bulk.enc'], **kwargs)
+            return t.process.return_value
+        t.process.side_effect = connect
         (t.local / 'bulk.enc').unlink()
         t.catalog = {}
         f = t.fixture.f
@@ -79,9 +91,14 @@ class CoverageTest(unittest.TestCase):
         self.original = raw
         self.report.write_bytes(raw)
         self.report.chmod(0o400)
+        import native_engine_custody as policy
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(policy, 'ROOT', scratch))
+        self.enterContext(patch.object(policy, '_lock', return_value=1))
         custody = object.__new__(NativeEngineCustody)
-        vars(custody).update(operation=operation, directory=t.local, public_pem=t.fixture.public,
-                             pin=t.fixture.pin, deadline=float('inf'), verifier=t.endpoint, transfer=t.upload, check=lambda: None)
+        vars(custody).update(operation=operation, public_pem=t.fixture.public,
+                             pin=t.fixture.pin, deadline=float('inf'), verifier=t.endpoint, transfer=t.upload,
+                             _lock=1, _root=policy._directory(scratch), _files={}, _failed=False, _scratch=None)
         gate = self.gate = object.__new__(NativeEngineCheckpoint)
         gate.capture = object.__new__(NativeEngineProducer)
         gate.capture.retention = sha(raw)
@@ -89,24 +106,50 @@ class CoverageTest(unittest.TestCase):
         gate.row = json.dumps(self.packages[operation].metadata)
         gate.step, gate.backup, gate.mount = 3, 'backup', '42'
         r = self.recovery = object.__new__(NativeEngineRecovery)
-        r.operation, r.directory, r.pin = operation, t.local, custody.pin
+        r.operation, r.pin = operation, custody.pin
         r.inventory = f.options['inventory']
         records = {}
         _render(root, r.inventory['ids'], lambda: None, inventory=records)
         r.bulk = f.options['bulk'] = {k:v for k,v in records.items() if v[0] != 'metadata'}
         r.local_bulk = f.digest()
-        r.coverage = NativeEngineCoverage(custody, gate)
+        g = storage.GIB
+        r.endpoint = t.upload
+        s = self.storage = storage.NativeEngineStorage(r.operation, transfer=r.endpoint, custody=custody)
+        for key, value in dict(_lock=1, _pins=('backup', 'pin', '42'),
+                               _forecast=(5*g, 2*g, 'proof', g), _packages=(90000000, g),
+                               _independent=50*g).items():
+            self.enterContext(patch.object(storage, key, return_value=value))
+        sources = self.enterContext(patch.object(storage, '_sources',
+                                                 return_value=((g, initial_bulk), {}, r.inventory)))
+        with patch.object(storage, '_space', return_value=(50*g, g, 50*g)):
+            s.preflight()
+            sources.return_value = ((g, 10*g), {}, r.inventory)
+            s.evidence(r.operation, 'both-storage-hosts')
+        r.directory = custody.open(operation).directory
+        r.coverage = NativeEngineCoverage(custody, gate, s)
         r.digest = None
         self.enterContext(patch.object(NativeEngineRecovery, '_guard', lambda self: None))
 
-    def test_storage_credits_only_journaled_recovery_and_rejects_replay(self):
-        import native_engine_storage as storage
-        from native_engine_packages import _install_phases, NEW, OLD
+    def test_reverse_rejects_unexpected_local_bulk_object(self):
+        verify = self.reverse()
+        (self.recovery.directory/'bulk.enc').symlink_to('absent')
+        with self.assertRaises(Blocked):
+            verify()
+
+    def test_remote_object_drift_blocks_reverse_before_verifier(self):
+        verify = self.reverse()
+        path = self.t.remote/'bulk.enc'
+        path.write_bytes(path.read_bytes()[:-1])
+        self.t.process.reset_mock()
+        with self.assertRaises(Blocked):
+            verify()
+        self.assertEqual([call.args[0][-1] for call in self.t.process.call_args_list], ['sftp'])
+
+    def journaled(self):
+        from native_engine_packages import _install_phases, NEW
         from native_engine_pack import _private
         from unittest.mock import Mock
         r = self.recovery
-        g = storage.GIB
-        r.endpoint = self.t.upload
         r.covered = r._coverage()
         r.ids, r.originals, r.receipt = r.inventory['ids'], {}, {}
         r.state_pin = r._state()
@@ -121,15 +164,21 @@ class CoverageTest(unittest.TestCase):
         r.host, r.journal, r.supervisor = Mock(), Mock(), Mock()
         r.host.history.return_value = rows
         self.gate.digest = 'a'*64
-        s = storage.NativeEngineStorage(r.operation, transfer=r.endpoint)
-        for key, value in dict(_lock=1, _pins=('backup', 'pin', '42'),
-                               _forecast=(5*g, 2*g, 'proof', g), _packages=(90000000, g),
-                               _sources=((g, 10*g), {}, r.inventory),
-                               _independent=50*g).items():
-            self.enterContext(patch.object(storage, key, return_value=value))
-        with patch.object(storage, '_space', return_value=(50*g, g, 50*g)):
-            s.preflight()
-            s.evidence(r.operation, 'both-storage-hosts')
+        return rows
+
+    def test_storage_rejects_receipt_drift_during_space_probe(self):
+        self.journaled()
+        r = self.recovery
+        def space():
+            (r.directory/'bulk-receipt.json').write_bytes(b'{}')
+            return 50*storage.GIB, storage.GIB, 50*storage.GIB
+        with patch.object(storage, '_space', space), self.assertRaises(Blocked):
+            self.storage.evidence(r.operation, 'both-storage-hosts', recovery=r)
+
+    def test_storage_credits_only_journaled_recovery_and_rejects_replay(self):
+        from native_engine_packages import _install_phases, OLD
+        rows = self.journaled()
+        r, s, g = self.recovery, self.storage, storage.GIB
         with patch.object(storage, '_space', return_value=(12*g, g, 3*g)):
             self.assertRegex(s.evidence(r.operation, 'both-storage-hosts', recovery=r), '^[a-f0-9]{64}$')
             self.gate.step = 4
@@ -145,13 +194,15 @@ class CoverageTest(unittest.TestCase):
     def test_reverse_challenges_exact_retained_pair_and_every_other_byte(self):
         r = self.recovery
         pin = r._coverage()
-        receipt = json.loads((self.t.local / 'bulk-receipt.json').read_bytes())
+        self.assertFalse((r.directory / 'bulk.enc').exists())
+        receipt = json.loads((r.directory / 'bulk-receipt.json').read_bytes())
         self.assertEqual(set(receipt['receipt']['bulk']['references']), set(self.t.catalog))
         self.assertEqual(receipt['receipt']['bulk']['bulk_digest'], r.local_bulk)
         self.assertIs(receipt['complete_recovery'], False)
         r.digest, self.gate.step = 'a'*64, 4
         self.assertEqual(r._coverage(), pin)
-        self.assertEqual(self.t.process.call_count, 3)
+        self.assertEqual([call.args[0][-1] for call in self.t.process.call_args_list],
+                         ['sftp', 'sftp', 'verify-engine-bulk-v1', 'sftp', 'verify-engine-bulk-v1'])
 
     def reverse(self):
         r = self.recovery
@@ -177,7 +228,7 @@ class CoverageTest(unittest.TestCase):
                     with self.assertRaises(Blocked):
                         self.recovery._coverage()
                     self.t.process.assert_not_called()
-                    self.recovery.coverage = NativeEngineCoverage(self.recovery.coverage.custody, self.gate)
+                    self.recovery.coverage = NativeEngineCoverage(self.recovery.coverage.custody, self.gate, self.storage)
 
     def test_remote_only_healthy_point_is_read_back_again_on_reverse(self):
         verify = self.reverse()
@@ -250,7 +301,7 @@ class CoverageTest(unittest.TestCase):
 
     def test_damaged_receipt_blocks_reverse(self):
         verify = self.reverse()
-        (self.t.local / 'bulk-receipt.json').write_bytes(b'{}')
+        (self.recovery.directory / 'bulk-receipt.json').write_bytes(b'{}')
         with self.assertRaises(Blocked):
             verify()
 
@@ -260,3 +311,20 @@ class CoverageTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.recovery._coverage()
         self.t.process.assert_not_called()
+
+
+@unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+class StreamLimitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        CoverageTest.setUpClass()
+
+    def test_later_growth_cannot_expand_first_approved_stream_limit(self):
+        fixture = CoverageTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp(initial_bulk=1024)
+        with self.assertRaises(Blocked):
+            fixture.recovery._coverage()
+        self.assertLessEqual((fixture.t.remote/'bulk.enc').stat().st_size, 1024)
+        self.assertFalse((fixture.recovery.directory/'bulk-receipt.json').exists())
+        self.assertFalse((fixture.recovery.directory/'bulk.enc').exists())

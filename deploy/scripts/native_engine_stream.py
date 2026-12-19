@@ -159,17 +159,38 @@ class _Object:
 
 
 class _Sink(_Object):
+    def __init__(self, channel, root, flags, bound):
+        super().__init__(channel, root, flags, bound)
+        self.pending = bytearray()
+        self.failed = False
+
+    def _send(self):
+        # Never retry a packet whose acknowledgement is uncertain.
+        self.failed = True
+        self.channel.request(6, self.position() + _string(self.pending))
+        self.offset += len(self.pending)
+        self.pending.clear()
+        self.failed = False
+
     def write(self, data):
         data = memoryview(data).cast('B')
-        require(self.offset + len(data) <= self.bound)
-        for start in range(0, len(data), _BLOCK):
-            block = data[start:start + _BLOCK]
-            self.channel.request(6, self.position() + _string(block))
-            self.offset += len(block)
+        require(not self.failed and self.offset + len(self.pending) + len(data) <= self.bound)
+        start = 0
+        while start < len(data):
+            end = min(len(data), start + _BLOCK - len(self.pending))
+            self.pending.extend(data[start:end])
+            start = end
+            if len(self.pending) == _BLOCK:
+                self._send()
         return len(data)
 
     def flush(self):
+        require(not self.failed)
+        if self.pending:
+            self._send()
+        self.failed = True
         self.channel.request(200, _string(_SYNC) + self.handle)
+        self.failed = False
 
 
 class _Source(_Object):
@@ -190,7 +211,7 @@ def upload(writer, operation, check, limit):
         channel.request(14, _string(root) + _uint(4) + _uint(0o700))
         sink = _Sink(channel, root, 2 | 8 | 32, limit)  # WRITE | CREAT | EXCL
         yield sink
-        require(sink.offset > 0)
+        require(sink.offset or sink.pending)
         sink.flush()
         channel.request(4, sink.handle)
 

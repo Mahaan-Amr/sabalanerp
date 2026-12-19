@@ -51,11 +51,46 @@ test('private transport refuses replacement images, shared namespaces and expose
   assert.throws(()=>verifyPrivateContainer(pin,container,{...link,Internal:false}));
 });
 
+test('ownership lost during successor inspection prevents launch and custody changes',async()=>{
+  const {spawnPinnedRuntime}=await import('../../deploy/scripts/erp-private-transport.mjs');
+  const monitor=new AbortController(),custody=new Map();
+  let launched=false;
+  const grant={scope:{runtimeId:sha('greenJobs'),role:'control'}};
+  const pinned=async()=>{monitor.abort();return sha('container');};
+  await assert.rejects(spawnPinnedRuntime({ownership:monitor.signal,custody,pinned,grant,argv:[]},
+    ()=>{launched=true;}),{name:'AbortError'});
+  assert.equal(launched,false);
+  assert.equal(custody.size,0);
+});
+
 test('native run rejects duplicate container custody before contacting the engine',async()=>{
   const {runNativePrivateExpansion}=await import('../../deploy/scripts/erp-private-transport.mjs');
   await assert.rejects(runNativePrivateExpansion({containers:Object.fromEntries(
     ['blue','jobs','green','greenJobs','returnJobs'].map(key=>[key,sha('same')]))}),
     /ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED/);
+});
+
+test('ownership lost opening a selector leaves a torn claim that blocks further writes',async t=>{
+  const {openPrivateSelector}=await import('../../deploy/scripts/erp-private-transport.mjs');
+  const {default:fs}=await import('node:fs/promises');
+  const path=await import('node:path');
+  const os=await import('node:os');
+  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'private-selector-')));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const monitor=new AbortController();
+  const pins={blue:sha('blue'),green:sha('green'),reviewSha256:sha('review'),checkpointSha256:sha('checkpoint')};
+  const selector=await openPrivateSelector(root,{...pins,ownership:monitor.signal},true);
+  const open=fs.open;
+  const claim=path.join(root,'epoch-2.json');
+  t.mock.method(fs,'open',async(file,...args)=>{
+    const handle=await open(file,...args);
+    if (file===claim) monitor.abort();
+    return handle;
+  });
+  const first=await selector.readEpoch();
+  await assert.rejects(selector.compareAndSwap(first,{version:2,runtimeId:pins.green}),{name:'AbortError'});
+  assert.equal((await fs.stat(claim)).size,0);
+  await assert.rejects(openPrivateSelector(root,pins));
 });
 
 test('private selector persists exactly two ordered publications across process restarts', async t=>{
@@ -69,6 +104,12 @@ test('private selector persists exactly two ordered publications across process 
   const first={version:1,runtimeId:pins.blue}, second={version:2,runtimeId:pins.green};
   const last={version:3,runtimeId:pins.blue};
   const selector=await openPrivateSelector(root,pins,true);
+  const monitor=new AbortController();
+  const guarded=await openPrivateSelector(root,{...pins,ownership:monitor.signal});
+  const pending=guarded.compareAndSwap(first,second);
+  monitor.abort();
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.deepEqual(await selector.readEpoch(),first);
   await assert.rejects(selector.compareAndSwap(first,last));
   const results=await Promise.allSettled([selector.compareAndSwap(first,second),selector.compareAndSwap(first,second)]);
   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);

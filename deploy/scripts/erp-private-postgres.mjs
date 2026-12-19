@@ -5,7 +5,7 @@ import {runPrivateExpansion} from './erp-private-controller.mjs';
 
 const backend = createRequire(new URL('../../backend/package.json',import.meta.url));
 
-export function privatePostgresTransactions(owner,postgres,Client) {
+export function privatePostgresTransactions(owner,postgres,Client,ownership) {
   const {databaseName,databaseOid,systemIdentifier}=owner;
   assert.match(databaseName,/^qa_application_(?:native|restored)_[a-f0-9]{32}$/,'ERP_PRIVATE_DATABASE_REQUIRED');
   assert.match(databaseOid,/^[1-9]\d+$/);
@@ -27,14 +27,18 @@ export function privatePostgresTransactions(owner,postgres,Client) {
       client.on('error',error=>{failure=error;});
       let pending=false;
       try {
+        ownership?.throwIfAborted();
         await client.connect();
         const deadline=performance.now()+Math.min(timeout,12000);
         const check=()=>{
+          ownership?.throwIfAborted();
           if (failure) throw failure;
           assert.ok(performance.now()<deadline,'ERP_PRIVATE_TRANSACTION_TIMEOUT');
         };
+        check();
         assert.equal((await client.query('BEGIN')).command,'BEGIN');
         pending=true;
+        check();
         const {rows}=await client.query(`SELECT current_database()::text AS "databaseName",
           oid::text AS "databaseOid",session_user::text AS "user",
           (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) AS "systemIdentifier"

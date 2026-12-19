@@ -17,14 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { probeEngineStartup } from '../engineStartup';
 
-const forward = `BEGIN owner-outage-and-vendor-coverage both-storage-hosts signed-package-chain
-29.2.1-runtime-and-immutable-release no-foreign-workloads native-serving-and-recovery
-pg-and-control-plane-independent reverse-compatibility observer-readiness NATIVE_FENCE_INTENT
-independent-fence inhibit-workers-and-auto-restarts drain-writers assert-native-closed
-fresh-encrypted-checkpoint local-decrypt-and-readiness independent-full-readback-manifest-archive-sidecars
-mask-units-and-package-hooks stop-engine-and-socket cold-state-independent-recovery both-storage-hosts
-reverify-six-and-roundtrip FORWARD_INTENT PACKAGE_STARTED PACKAGE_PID PACKAGE_EXIT
-PACKAGES_FORWARD_VERIFIED`.split(/\s+/);
+import { forward, rollback } from './engineJournal.json';
 
 function fixture(phases = forward, change: (line: string) => string = line => line) {
   const root = mkdtempSync(join(tmpdir(), 'engine-startup-'));
@@ -81,12 +74,7 @@ test('missing, ambiguous or stale authority cannot be repaired by a matching env
 });
 
 test('only the current operation and its exact forward or restored reverse boundary can be observed', t => {
-  const reverse = [...forward, 'TARGET_FAILED', 'drain-writers', 'assert-native-closed',
-    'mask-units-and-package-hooks', 'stop-engine-and-socket', 'checkpoint-still-valid-and-no-later-writes',
-    'verify-cold-state-and-original-release', 'both-storage-hosts',
-    'reverify-six-and-installed-target-reverse', 'REVERSE_INTENT',
-    'PACKAGE_STARTED', 'PACKAGE_PID', 'PACKAGE_EXIT', 'PACKAGES_REVERSE_VERIFIED',
-    'restore-compatible-cold-state-and-configuration'];
+  const reverse = [...forward, ...rollback];
   const { pin, fd, close, file } = fixture(reverse);
   t.after(close);
   const old = { ...pin, engine: '29.2.1' as const };

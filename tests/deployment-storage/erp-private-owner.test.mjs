@@ -103,7 +103,8 @@ for (const outcome of ['confirmed','wrongWorker','lostLease','api','apiDrift']) 
   const source=`
     import {createHash} from 'node:crypto';
     const sha=value=>createHash('sha256').update(value).digest('hex');
-    export async function runNativePrivateExpansion({host,custody,grants,owner,servingCommit,apiLedgerSha256}) {
+    export async function runNativePrivateExpansion({ownership,host,custody,grants,owner,servingCommit,apiLedgerSha256}) {
+      if (!(ownership instanceof AbortSignal)) throw Error("ownership monitor missing");
       const phases=['ONLINE_EXPANDING','ONLINE_ACCEPTING','ONLINE_READY','ONLINE_PUBLISHING',
         'ONLINE_SERVING','ONLINE_ROLLBACK_PUBLISHING'];
       for(let i=1;i<phases.length;i++) await host.transition(phases[i-1],phases[i]);

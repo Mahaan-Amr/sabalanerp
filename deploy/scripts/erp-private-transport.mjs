@@ -93,7 +93,8 @@ export function verifyPrivateContainer({id,network,coordination,scope,contractSt
 const engine='/usr/bin/docker';
 const flags=['--host=unix:///var/run/docker.sock'];
 const options={env:{PATH:'/usr/bin:/bin'}};
-async function readEngine(...args) {
+async function readEngine(ownership,...args) {
+  ownership.throwIfAborted();
   const {stdout}=await promisify(execFile)(engine,[...flags,...args],{...options,timeout:15000});
   return JSON.parse(stdout);
 }
@@ -113,22 +114,39 @@ async function evidenceFile(file,flush=false) {
   } finally {await handle.close();}
 }
 
+export async function spawnPinnedRuntime({ownership,custody,pinned,grant,argv,databaseOid},launch) {
+  const {scope:{runtimeId,sourceCommit,role,coordinationDirectory},sha256}=grant;
+  assert.ok(!custody.has(runtimeId));
+  const id=await pinned(runtimeId);
+  const env={APP_COMMIT:sourceCommit,BACKEND_RUNTIME_ROLE:role,
+    SMS_IR_ENVIRONMENT:'sandbox',HR_HIRING_SMS_ADAPTER:'memory',
+    RECOVERY_COORDINATION_DIR:coordinationDirectory,BACKEND_ONLINE_SCOPE_SHA256:sha256,
+    BACKEND_ONLINE_SCOPE_FILE:'/run/sabalan-online/'+runtimeId+'.json'};
+  const args=Object.entries(env).flatMap(([name,value])=>['--env',name+'='+value]);
+  ownership.throwIfAborted();
+  const child=launch(engine,[...flags,'exec','-i',...args,id,...argv],{...options,stdio:['pipe','pipe','inherit']});
+  custody.set(runtimeId,{child,argv:argv.slice(4),grant,databaseOid});
+  return child;
+}
+
 // Only the fixed controller can supply argv. The original host keeps the Map
 // and child handles on all exits, including uncertain Docker transport loss.
-export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,business,...input}) {
+export async function runNativePrivateExpansion({host,ownership,selectorDirectory,containers,network,coordination,custody,postgres,business,...input}) {
   const keys=['blue','jobs','green','greenJobs','returnJobs'];
   const ids=keys.map(key=>containers[key]);
   assert.equal(new Set(ids).size,keys.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
   for (const id of [...ids,network]) assert.match(id,/^[a-f0-9]{64}$/);
   assert.ok(business?.providerCustody instanceof Map && business.providerCustody!==custody &&
     business.providerCustody.size===0 && business.credentials,'ERP_PRIVATE_BUSINESS_REQUIRED');
+  assert.ok(ownership instanceof AbortSignal);
+  ownership.throwIfAborted();
   assert.ok(process.platform==='linux' && custody instanceof Map && custody.size===0);
   input.grants=structuredClone(input.grants);
   const owner=structuredClone(input.owner);
   const contractStorage=structuredClone(business.contractStorage);
   assert.equal(path.resolve(coordination),coordination);
   assert.equal(await fs.realpath(coordination),coordination);
-  const db=privatePostgresTransactions(owner,postgres);
+  const db=privatePostgresTransactions(owner,postgres,undefined,ownership);
   const databaseOid=owner.databaseOid;
   assert.equal(typeof host.probe,'function');
   const pins=new Map(keys.map((key,i)=>{
@@ -139,8 +157,8 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   }));
   assert.equal(pins.size,keys.length);
   async function inspect(pin) {
-    const [container]=await readEngine('container','inspect',pin.id);
-    const [link]=await readEngine('network','inspect',network);
+    const [container]=await readEngine(ownership,'container','inspect',pin.id);
+    const [link]=await readEngine(ownership,'network','inspect',network);
     verifyPrivateContainer(pin,container,link);
     if (pin.scope.purpose==='http') {
       const {directory,device,inode}=contractStorage;
@@ -148,7 +166,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
       const stat=await fs.lstat(directory,{bigint:true});
       assert.ok(stat.isDirectory() && String(stat.dev)===device && String(stat.ino)===inode &&
         !(stat.mode&0o007n),'ERP_PRIVATE_STORAGE_CHANGED');
-      const mounted=await readEngine('exec',pin.id,'/usr/local/bin/node','-e',
+      const mounted=await readEngine(ownership,'exec',pin.id,'/usr/local/bin/node','-e',
         "const fs=require('node:fs'),path=process.argv[1],s=fs.lstatSync(path,{bigint:true});"+
         "if(process.cwd()!=='/app'||!s.isDirectory()||fs.realpathSync(path)!==path) process.exit(1);"+
         "console.log(JSON.stringify({device:String(s.dev),inode:String(s.ino)}))",pdfRoot);
@@ -168,17 +186,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const ready=new Map();
   const transport={
     async spawn(grant,argv) {
-      const {scope:{runtimeId,sourceCommit,role,coordinationDirectory},sha256}=grant;
-      assert.ok(!custody.has(runtimeId));
-      const id=await pinned(runtimeId);
-      const env={APP_COMMIT:sourceCommit,BACKEND_RUNTIME_ROLE:role,
-        SMS_IR_ENVIRONMENT:'sandbox',HR_HIRING_SMS_ADAPTER:'memory',
-        RECOVERY_COORDINATION_DIR:coordinationDirectory,BACKEND_ONLINE_SCOPE_SHA256:sha256,
-        BACKEND_ONLINE_SCOPE_FILE:'/run/sabalan-online/'+runtimeId+'.json'};
-      const args=Object.entries(env).flatMap(([name,value])=>['--env',name+'='+value]);
-      const child=spawn(engine,[...flags,'exec','-i',...args,id,...argv],{...options,stdio:['pipe','pipe','inherit']});
-      custody.set(runtimeId,{child,argv:argv.slice(4),grant,databaseOid});
-      return child;
+      return spawnPinnedRuntime({ownership,custody,pinned,grant,argv,databaseOid},spawn);
     },
     async verifyActive({scope:{runtimeId,purpose}},child,slot) {
       const record=custody.get(runtimeId);
@@ -190,9 +198,10 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     async probe(slot) {
       const {runtimeId,address:{port}}=slot;
       const id=await pinned(runtimeId);
-      const result=await readEngine('exec',id,'/usr/local/bin/node','-e',
+      const result=await readEngine(ownership,'exec',id,'/usr/local/bin/node','-e',
         "fetch('http://127.0.0.1:'+process.argv[1]+'/api/ready',{redirect:'error',signal:AbortSignal.timeout(5000)})"+
         ".then(async r=>console.log(JSON.stringify(r.status===200?await r.json():null)))",String(port));
+      ownership.throwIfAborted();
       return result?.ready===true && result.runtimeRole==='serving' && await host.probe(slot)===true;
     },
     async verifyQuiescence({scope:{runtimeId,purpose}},child) {
@@ -212,7 +221,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const {blue,green}=input.grants;
   assert.ok(!selectorDirectory.startsWith(coordination+path.sep) && selectorDirectory!==coordination);
   Object.assign(transport,await openPrivateSelector(selectorDirectory,{
-    blue:blue.scope.runtimeId,green:green.scope.runtimeId,
+    ownership,blue:blue.scope.runtimeId,green:green.scope.runtimeId,
     checkpointSha256:owner.checkpointSha256,reviewSha256:input.reviewSha256,
   }));
   for (const method of ['revalidate','transition']) {
@@ -241,15 +250,16 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     }
     assert.deepEqual(workerEvidence,await evidenceFile(path.join(coordination,'deployment-online-worker-native.json')));
   };
-  const request=createPrivateRequest({credentials:business.credentials,ready,execute:execFile,async check({runtimeId},revalidate) {
+  const request=createPrivateRequest({ownership,credentials:business.credentials,ready,execute:execFile,async check({runtimeId},revalidate) {
     const version=runtimeId===green.scope.runtimeId?2:3;
     assert.deepEqual(await transport.readEpoch(),{version,runtimeId});
     await revalidate();
     return pins.get(runtimeId).id;
   }});
-  const provider=await startPrivateProviders({containers:Object.fromEntries(keys.map((k,i)=>[k,ids[i]])),
+  ownership.throwIfAborted();
+  const provider=await startPrivateProviders({ownership,containers:Object.fromEntries(keys.map((k,i)=>[k,ids[i]])),
     custody:business.providerCustody});
-  const {acknowledge,observeWrite}=createPrivateBusiness({request,fixture:business.fixture,provider,
+  const {acknowledge,observeWrite}=createPrivateBusiness({ownership,request,fixture:business.fixture,provider,
     owner,postgres,servingCommit,candidateCommit,stage:proposal.stage,apiLedgerSha256:input.apiLedgerSha256,expansion:proposal.expansion});
   async function finish() {
     await provider.close();
@@ -262,12 +272,12 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     const workerSha256=sha(await evidenceFile(path.join(coordination,'deployment-online-worker-native.json')));
     return {closures,workerSha256};
   }
-  return runPrivateExpansion({...input,owner,db,host:{...transport,acknowledge,observeWrite,finish}});
+  return runPrivateExpansion({...input,owner,db,host:{ownership,...transport,acknowledge,observeWrite,finish}});
 }
 
 // An exclusive create claims each immutable generation. A torn claim stays
 // visible and blocks both reading and advancing until independent review.
-export async function openPrivateSelector(directory,{blue,green,checkpointSha256,reviewSha256},initialize=false) {
+export async function openPrivateSelector(directory,{ownership,blue,green,checkpointSha256,reviewSha256},initialize=false) {
   const pins={blue,green,checkpointSha256,reviewSha256};
   for (const value of Object.values(pins)) assert.match(value,/^[a-f0-9]{64}$/);
   assert.notEqual(blue,green);
@@ -284,8 +294,13 @@ export async function openPrivateSelector(directory,{blue,green,checkpointSha256
   }
   async function append(epoch) {
     await checkRoot();
+    ownership?.throwIfAborted();
     const file=await fs.open(filename(epoch),'wx',0o400);
-    try { await file.writeFile(bytes(epoch)); await file.sync(); }
+    try {
+      ownership?.throwIfAborted();
+      await file.writeFile(bytes(epoch));
+      await file.sync();
+    }
     finally { await file.close(); }
     await syncRoot();
   }
@@ -322,6 +337,7 @@ export async function openPrivateSelector(directory,{blue,green,checkpointSha256
     assert.deepEqual(to,next);
     await append(next);
     assert.deepEqual(await readEpoch(),next);
+    ownership?.throwIfAborted();
   }};
 }
 
@@ -374,7 +390,7 @@ function businessMessage({method,path,body,headers={}}) {
   return {method,path,headers:allowed,body:Buffer.from(body)};
 }
 
-export function createPrivateRequest({credentials,ready,check,execute}) {
+export function createPrivateRequest({ownership,credentials,ready,check,execute}) {
   const password=credentials?.password;
   assert.ok(typeof password==='string' && password.length>0 && password.length<=512,'ERP_PRIVATE_PASSWORD_REQUIRED');
   async function send(slot,revalidate,{method,path,headers,body}) {
@@ -384,6 +400,7 @@ export function createPrivateRequest({credentials,ready,check,execute}) {
     let raw;
     try {
       raw=await new Promise((resolve,reject)=>{
+        ownership?.throwIfAborted();
         const child=execute(engine,[...flags,'exec','-i',id,'/usr/local/bin/node','-e',
           '('+loopback.toString()+')().catch(()=>process.exit(1))'],
           {...options,timeout:20000,maxBuffer:12*1024*1024},(error,result)=>error?reject(error):resolve(result));

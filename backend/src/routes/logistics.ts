@@ -1,3 +1,4 @@
+import { projectAccountingDispatchCandidateSummary } from '../services/accountingDispatchCandidatePresentation';
 import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
 import { selectLoadingTransport, retirePersonalLoadingDraft } from '../services/personalLoadingPickup';
@@ -48,6 +49,32 @@ const LINEAR_TOLERANCE = 0.5;
 const EDITABLE_STATUS = 'DRAFT';
 const FINALIZED_STATUS = 'FINALIZED';
 const CANCELLED_STATUS = 'CANCELLED';
+
+function dashboardDrivers(loading: {
+  canonicalAllocationRevisions: { queueTurn: { admissionSnapshot: Prisma.JsonValue } }[];
+  guardQueueTurns: { admissionSnapshot: Prisma.JsonValue }[];
+  driverAssignments: { driverSnapshot: Prisma.JsonValue }[];
+  driverSnapshot: Prisma.JsonValue;
+}) {
+  const turns = loading.canonicalAllocationRevisions.length
+    ? loading.canonicalAllocationRevisions.map(revision => revision.queueTurn)
+    : loading.guardQueueTurns;
+  if (turns.length) return turns.map(queueTurn => {
+    const { driverName, plate } = projectAccountingDispatchCandidateSummary({ queueTurn });
+    return { driverName, plate };
+  });
+
+  const snapshots = loading.driverAssignments.length
+    ? loading.driverAssignments.map(assignment => assignment.driverSnapshot)
+    : loading.driverSnapshot ? [loading.driverSnapshot] : [];
+  return snapshots.map(snapshot => {
+    const driver = (snapshot ?? {}) as { firstName?: string; lastName?: string; vehiclePlate?: string };
+    return {
+      driverName: [driver.firstName, driver.lastName].filter(Boolean).join(' ').trim() || null,
+      plate: typeof driver.vehiclePlate === 'string' ? driver.vehiclePlate.trim() || null : null,
+    };
+  });
+}
 
 function loadingListDriver(turn: { admissionSnapshot: Prisma.JsonValue }) {
   const { driver } = (turn.admissionSnapshot ?? {}) as { driver?: { firstName?: string; lastName?: string } };
@@ -910,7 +937,17 @@ router.get('/dashboard', canView, canViewDashboard, async (req: any, res: Respon
       where: scope.where(),
       take: 8,
       orderBy: { updatedAt: 'desc' },
-      include: { customer: true, project: true, lines: true, _count: { select: { canonicalAllocationDrafts: true } } }
+      include: {
+        customer: true, project: true, lines: true,
+        driverAssignments: { select: { driverSnapshot: true }, orderBy: { createdAt: 'asc' } },
+        guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
+        canonicalAllocationRevisions: {
+          distinct: ['queueTurnId'],
+          select: { queueTurnId: true, queueTurn: { select: { admissionSnapshot: true } } },
+          orderBy: { finalizedAt: 'asc' },
+        },
+        _count: { select: { canonicalAllocationDrafts: true } },
+      }
     });
     return { drafts, finalized, cancelled, drivers, recent };
     });
@@ -920,6 +957,7 @@ router.get('/dashboard', canView, canViewDashboard, async (req: any, res: Respon
       data: {
         metrics: { drafts, finalized, cancelled, drivers },
         recent: recent.map((loading) => ({
+          drivers: dashboardDrivers(loading),
           id: loading.id,
           loadingNumber: loading.loadingNumber,
           status: loading.status,

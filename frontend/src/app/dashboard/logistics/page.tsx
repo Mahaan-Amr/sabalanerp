@@ -87,6 +87,16 @@ export default function LogisticsDashboardPage() {
             <p className="font-bold">{row.customerName || 'مشتری ثبت نشده'}</p>
             <p className="text-sm sds-text-secondary">{row.projectName || 'پروژه ثبت نشده'}</p>
           </> },
+          { id: 'drivers', header: 'راننده / شماره پلاک', cell: row => row.drivers?.length
+            ? <div className="space-y-2">
+                {row.drivers.map(({ driverName, plate }: { driverName: string | null; plate: string | null }, index: number) => (
+                  <div key={index}>
+                    <p className="font-semibold">{driverName || 'بدون راننده'}</p>
+                    <p className="whitespace-nowrap text-sm sds-text-secondary"><bdi dir="ltr">{plate || '—'}</bdi></p>
+                  </div>
+                ))}
+              </div>
+            : 'بدون راننده' },
           { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: row => <>
             <StatusBadge status={row.status} />
             {loadingFinalizationPrerequisite(row) === 'CANONICAL_ALLOCATION_REQUIRED' &&

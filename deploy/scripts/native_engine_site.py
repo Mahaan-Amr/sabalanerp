@@ -29,7 +29,7 @@ class NativeEnginePreflight:
     def __init__(self, operation, release, commit):
         self.admission = NativeEngineAdmission(operation, release, commit)
         self.custody = NativeEngineCustody(self.admission)
-        self.storage = NativeEngineStorage(operation, transfer=self.custody.transfer)
+        self.storage = NativeEngineStorage(operation, transfer=self.custody.transfer, custody=self.custody)
         self.storage.preflight()
         self.custody.check()
         self.bound = False
@@ -103,7 +103,7 @@ class NativeEngineSite:
                 container_ids=self.drain.service.ids, public_pem=custody.public_pem,
                 pin=custody.pin, endpoint=dict(custody.transfer), guard=self._guard, poll=self._poll,
                 verify_remote=partial(verify_remote, **custody.verifier),
-                coverage=NativeEngineCoverage(custody, self.checkpoint))
+                coverage=NativeEngineCoverage(custody, self.checkpoint, self.storage))
             # Docker must still be available to discover the original writable layers.
             self.recovery.discover()
         else:

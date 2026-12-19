@@ -10,9 +10,9 @@ import time
 
 from docker_engine_controller import Blocked, require
 import native_checkpoint as archive
-from native_engine_bulk_pack import _readback
-from native_engine_bulk_seal import seal_bulk
-from native_engine_bulk_transport import transfer_bulk, verify_remote_bulk
+from native_engine_bulk import bulk_digest
+from native_engine_bulk_pack import _dependencies, _readback
+from native_engine_bulk_transport import seal_and_prove_stream, verify_remote_stream
 from native_engine_checkpoint import NativeEngineCheckpoint
 from native_engine_cold import VOLUMES, _read_only
 from native_engine_custody import NativeEngineCustody
@@ -20,6 +20,7 @@ from native_engine_pack import _private
 from native_engine_producer import NativeEngineProducer
 from native_engine_recovery import NativeEngineRecovery
 from native_engine_seal import _canonical
+from native_engine_storage import NativeEngineStorage
 from native_engine_session import REPORTS, _read
 
 ROOT = Path('/')
@@ -186,11 +187,30 @@ def _create(path):
 
 
 class NativeEngineCoverage:
-    def __init__(self, custody, checkpoint):
+    def __init__(self, custody, checkpoint, storage):
         require(type(custody) is NativeEngineCustody and type(checkpoint) is NativeEngineCheckpoint
-                and type(checkpoint.capture) is NativeEngineProducer)
+                and type(checkpoint.capture) is NativeEngineProducer and type(storage) is NativeEngineStorage)
+        self.storage = storage
+        self.limit = storage.bulk_limit(custody)
         self.custody, self.checkpoint = custody, checkpoint
         self.step = 3
+
+    def check_record(self, recovery):
+        c, gate = self.custody, self.checkpoint
+        c.check()
+        record = c.directory / 'bulk-receipt.json'
+        require(_private(record) == self.record and record.read_bytes() == self.data
+                and _private(record) == self.record)
+        evidence = archive._parse(self.data)
+        receipt = evidence['receipt']
+        require(evidence['retention'] == gate.capture.retention
+                and evidence['checkpoint'] == _sha(gate.row.encode())
+                and evidence['operation'] == recovery.operation == c.operation
+                and evidence['pin'] == c.pin == recovery.pin
+                and evidence['limit'] == self.limit == self.storage.bulk_limit(c)
+                and 0 < receipt['size'] <= self.limit
+                and receipt['bulk']['bulk_digest'] == recovery.local_bulk)
+        return receipt
 
     def __call__(self, *, operation, bulk, guard):
         try:
@@ -223,38 +243,36 @@ class NativeEngineCoverage:
             refs, older, pins = _references(points, gate, check)
             with _package(older, gate) as stream:
                 require(_readback(stream, check, points[1]['size']) == points[1]['checksum'])
-            path = c.directory / 'bulk.enc'
             record = c.directory / 'bulk-receipt.json'
-            options = dict(operation=operation, guard=check, pin=c.pin, verifier=c.verifier)
+            options = dict(operation=operation, guard=check, pin=c.pin, verifier=c.verifier,
+                           writer=c.transfer)
+            require(self.limit == self.storage.bulk_limit(c))
             if step == 3:
-                with _create(path) as out:
-                    receipt = seal_bulk(out, public_pem=c.public_pem, pin=c.pin, guard=check,
-                                        operation=operation, inventory=recovery.inventory,
-                                        bulk=bulk, references=refs, root=ROOT)
+                # Reject known source or dependency drift before opening the
+                # exclusive remote object. Sealing repeats both checks.
+                _dependencies(refs, check)
+                require(bulk_digest(operation=operation, bulk=bulk, inventory=recovery.inventory,
+                                    guard=check, root=ROOT) == recovery.local_bulk)
+                result = seal_and_prove_stream(**options, limit=self.limit, public_pem=c.public_pem,
+                                               inventory=recovery.inventory, bulk=bulk,
+                                               references=refs, root=ROOT)
+                receipt = result['receipt']
                 require(receipt['bulk']['bulk_digest'] == recovery.local_bulk)
-                self.cipher = _private(path)
-                result = transfer_bulk(c.directory, receipt=receipt, upload=dict(c.transfer), **options)
-                self.data = _canonical(dict(result, retention=retention, checkpoint=row, pin=c.pin))
+                self.data = _canonical(dict(result, retention=retention, checkpoint=row,
+                                            pin=c.pin, limit=self.limit))
                 with _create(record) as out:
                     require(out.write(self.data) == len(self.data))
                 self.record = _private(record)
             else:
-                require(_private(record) == self.record and record.read_bytes() == self.data)
-                evidence = archive._parse(self.data)
-                receipt = evidence['receipt']
-                require(evidence['retention'] == retention and evidence['checkpoint'] == row
-                        and evidence['pin'] == c.pin
-                        and receipt['bulk']['bulk_digest'] == recovery.local_bulk
-                        and _private(path) == self.cipher)
-                result = verify_remote_bulk(c.directory, receipt=receipt, **options)
-            require(result['complete_recovery'] is False and result['receipt'] == receipt
+                receipt = self.check_record(recovery)
+                result = verify_remote_stream(**options, receipt=receipt)
+            require(result['complete_recovery'] is False
                     and result['operation'] == operation and re.fullmatch('[a-f0-9]{64}', result['proof'])
-                    and _private(path) == self.cipher and _private(record) == self.record
-                    and record.read_bytes() == self.data and _points(operation, retention) == points)
+                    and _points(operation, retention) == points)
             require(gate.capture.retention == retention and _sha(gate.row.encode()) == row
                     and _references(points, gate, check)[2] == pins)
             check()
-            c.check()
+            require(result['receipt'] == self.check_record(recovery))
             self.step = step + 1
             return _sha(self.data)
         except Exception:

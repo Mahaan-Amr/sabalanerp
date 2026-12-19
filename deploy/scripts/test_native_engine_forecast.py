@@ -45,6 +45,8 @@ class ForecastTest(unittest.TestCase):
         result = diagnostic.forecast()
         self.assertIs(result['mutationAllowed'], False)
         self.assertIs(result['releaseReady'], False)
+        self.assertEqual(result['production']['requiredBytes'], 15_610_069_357)
+        self.assertEqual(result['backup']['requiredBytes'], 15_676_630_631)
         self.assertGreater(result['production']['shortfallBytes'], 0)
         self.assertGreater(result['backup']['surplusBytes'], 0)
         self.assertLess(result['bulkBoundBytes'], storage.GIB)

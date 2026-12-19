@@ -106,7 +106,7 @@ def forecast():
         guard()
         local, remote, _, _, production_free, backup_free = storage._forecast(include_available=True)
         packages = storage._packages()
-        (initial, _), views, inventory = storage._sources(True, guard, None)
+        (initial, ceiling), views, inventory = storage._sources(True, guard, None)
         evidence, refs, older, point = references()
         with coverage._package(older, endpoint) as stream:
             require(_readback(stream, guard, point['size']) == point['checksum'])
@@ -115,11 +115,13 @@ def forecast():
         measured = measure_bulk(operation=operation, public_pem=pem, pin=sha256(der).hexdigest(),
                                 inventory=inventory, guard=guard, root=coverage.ROOT, references=refs)
         require(measured['references'] and measured['complete_recovery'] is False)
-        (cold, _), after, _ = storage._sources(True, guard, inventory)
+        (cold, latest), after, _ = storage._sources(True, guard, inventory)
         require(after == views and _idle() == idle and packages == storage._packages()
                 and references()[0] == evidence)
         cold = max(cold, initial)
-        bulk = measured['size']
+        # Model exclusive direct streaming but retain the full uncompressed
+        # storage charge, even when the measured sealed envelope is smaller.
+        bulk = max(ceiling, latest, measured['size'])
         archives, installed = packages
         free, run, mounted = storage._space()
         free, mounted = min(free, production_free), min(mounted, backup_free)
@@ -127,8 +129,9 @@ def forecast():
         require(storage._lock() == lock and archive._mount(host, archive._REMOTE) == mount)
         reserve = storage._reserve
         return dict(mutationAllowed=False, releaseReady=False, operationRevalidationRequired=True,
-                    engineTransferVerified=False, bulkBoundBytes=bulk, coldBytes=cold,
-                    production=_balance(free, local + reserve(6*cold + bulk + archives + 2*installed + storage.GIB)),
+                    engineTransferVerified=False, bulkBoundBytes=measured['size'], coldBytes=cold,
+                    streamLimitBytes=ceiling, backupBulkBytes=bulk,
+                    production=_balance(free, local + reserve(6*cold + archives + 2*installed + storage.GIB)),
                     runtime=_balance(run, reserve(archives + 64*1024**2)),
                     backup=_balance(mounted, remote + reserve(cold + bulk + storage.GIB)))
     except Exception:

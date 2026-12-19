@@ -25,7 +25,8 @@ def _reserve(size):
 
 
 class NativeEngineStorage:
-    def __init__(self, operation, *, transfer):
+    def __init__(self, operation, *, transfer, custody=None):
+        self._custody = custody
         self.operation = operation
         self._transfer = dict(transfer)
         self._pin = None
@@ -37,6 +38,14 @@ class NativeEngineStorage:
     def writable_digest(self):
         require(not self._failed and self._pin is not None and not self._live)
         return self._inventory['sha256']
+
+    def bulk_limit(self, custody):
+        require(not self._failed and self._pin is not None and not self._live
+                and custody is self._custody and custody._scratch is not None
+                and custody.transfer == self._transfer and custody.operation == self.operation)
+        limit = self._floor[1]
+        require(type(limit) is int and 0 < limit < 2**63)
+        return limit
 
     def preflight(self):
         """Under fd 9, before Journal creates engine.active or ownership changes."""
@@ -50,6 +59,13 @@ class NativeEngineStorage:
             require(not self._failed and idle == (self._pin is None)
                     and operation == self.operation and gate == 'both-storage-hosts'
                     and re.fullmatch('[a-zA-Z0-9_-]{1,50}', operation))
+            stream = self._custody is not None
+            if stream:
+                from native_engine_custody import NativeEngineCustody
+                c = self._custody
+                require(type(c) is NativeEngineCustody and c.operation == operation
+                        and c.transfer == self._transfer and (c._scratch is None) == (recovery is None))
+                c.check()
             pin = _lock(), _pins(self._transfer)
             if idle:
                 self.backup_host = pin[1][0]
@@ -73,8 +89,8 @@ class NativeEngineStorage:
                 self._live = False
             cold, bulk = map(max, zip(self._floor, current, strict=True))
             # Cold and writable: tar, compressed, sealed, readback, reverse
-            # extraction and failed-state copy. Bulk transfer and verification
-            # stream the same envelope on each host.
+            # extraction and failed-state copy. Only locked, exclusive custody
+            # with direct streaming rules out a local bulk envelope.
             # No credit for compression, deduplication or pruning.
             staged = None
             if recovery is not None:
@@ -83,11 +99,11 @@ class NativeEngineStorage:
                 self._staged = recovery if self._staged is None else False
             else:
                 require(self._staged is None)
-            scratch = 6*cold + bulk
+            scratch = 6*cold + (0 if stream else bulk)
             upload = cold + bulk
             if staged:
-                # The encrypted pair, tar, compressed files, reverse tree and
-                # single bulk envelope are already reflected in free blocks.
+                # Local cold artifacts and remote uploads are already
+                # reflected in their respective free blocks.
                 # Preserve failed-state space, growth and both host reserves.
                 # No second checkpoint is produced. Leave rollback payload,
                 # database, WAL, safety copies and backup margin untouched.
@@ -104,6 +120,10 @@ class NativeEngineStorage:
             free, run, mounted = _space()
             require(free > local and run > cache and min(mounted, independent) > remote)
             require(pin == (_lock(), _pins(self._transfer)))
+            if stream:
+                c.check()
+            if staged:
+                self._receipts(recovery)
             return _digest(_encode([operation, gate, pin, proof, staged, local, cache, remote,
                                     inventory['sha256'], cold, bulk, free, run, mounted, independent]))
         except Exception:
@@ -114,7 +134,6 @@ class NativeEngineStorage:
         from native_engine_coverage import NativeEngineCoverage
         from native_engine_recovery import NativeEngineRecovery
         from native_engine_packages import _install_phases, _validate
-        from native_engine_pack import _private
 
         reverse = self._staged is not None
         require(type(recovery) is NativeEngineRecovery and type(recovery.coverage) is NativeEngineCoverage
@@ -126,12 +145,7 @@ class NativeEngineStorage:
                 and self._transfer == recovery.endpoint == c.custody.transfer
                 and self.backup_host == checkpoint.backup and checkpoint.mount == self._pin[1][2]
                 and recovery.directory == c.custody.directory and recovery.inventory == self._inventory)
-        c.custody.check()
-        recovery._check_receipt()
-        require(_parse((recovery.directory/'receipt.json').read_bytes())['state'] == recovery.state_pin
-                and _digest(c.data) == recovery.covered
-                and _private(recovery.directory/'bulk.enc') == c.cipher
-                and _private(recovery.directory/'bulk-receipt.json') == c.record)
+        self._receipts(recovery)
         phases = _install_phases(OLD if reverse else NEW)
         rows = recovery.host.history(recovery.journal, recovery.supervisor)
         require(phases[-3] == 'both-storage-hosts')
@@ -142,6 +156,15 @@ class NativeEngineStorage:
                     == checkpoint.digest
                 and (not reverse or rows[-1]['sha256'] == recovery.reverse_digest))
         return rows[-1]['sha256']
+
+    def _receipts(self, recovery):
+        c = recovery.coverage
+        c.custody.check()
+        recovery._check_receipt()
+        require(_parse((recovery.directory/'receipt.json').read_bytes())['state'] == recovery.state_pin
+                and _digest(c.data) == recovery.covered
+                and c.storage is self)
+        c.check_record(recovery)
 
 
 def _run(argv, data=b'', **env):

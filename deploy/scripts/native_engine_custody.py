@@ -107,8 +107,18 @@ class NativeEngineCustody:
             require(not self._failed and time.monotonic() < self.deadline and self._lock == _lock()
                     and self._root == _directory(ROOT)
                     and all(_stamp(path) == stamp for path, stamp in self._files.items()))
+            path = ROOT/('recovery-' + self.operation)
             if self._scratch is not None:
-                require(self._scratch == _directory(self.directory))
+                require(self.directory == path and self._scratch == _directory(path))
+                path = path/'bulk.enc'
+            # No previous workspace before exclusive creation, no local bulk
+            # envelope afterwards. A dangling symlink also blocks custody.
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise Blocked('Unexpected Engine recovery artifact')
         except Exception:
             self._failed = True
             raise Blocked('Native Engine recovery custody changed') from None

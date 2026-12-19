@@ -251,9 +251,18 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     custody:business.providerCustody});
   const {acknowledge,observeWrite}=createPrivateBusiness({request,fixture:business.fixture,provider,
     owner,postgres,servingCommit,candidateCommit,expansion:proposal.expansion});
-  const result=await runPrivateExpansion({...input,owner,db,host:{...transport,acknowledge,observeWrite}});
-  await provider.close();
-  return result;
+  async function finish() {
+    await provider.close();
+    assert.equal(custody.size,pins.size);
+    const closures={};
+    for (const runtimeId of pins.keys()) {
+      await pinned(runtimeId);
+      closures[runtimeId]=sha(await native(runtimeId));
+    }
+    const workerSha256=sha(await evidenceFile(path.join(coordination,'deployment-online-worker-native.json')));
+    return {closures,workerSha256};
+  }
+  return runPrivateExpansion({...input,owner,db,host:{...transport,acknowledge,observeWrite,finish}});
 }
 
 // An exclusive create claims each immutable generation. A torn claim stays

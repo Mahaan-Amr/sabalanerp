@@ -19,7 +19,7 @@ Treat a failed process, missing frame, mismatched digest, timeout or unknown eff
 
 ## Handoff review and private selector
 
-Serving-only `erp-data-review/v1` remains valid for standalone expansion. The private handoff requires a separately pinned `erp-data-review/v2` with `worker` set to `exclusive-after-publication` and the same exact expansion and compatibility fields. Drain the outgoing owner before each publication. Require durable readback of the new HTTP epoch before starting its jobs.
+Serving-only `erp-data-review/v1` remains valid for standalone expansion. The private handoff requires a separately pinned `erp-data-review/v2` with `worker` set to `exclusive-after-publication` and the same exact expansion and compatibility fields. Drain the outgoing owner before each publication. Require both publication acknowledgement and durable readback of the new HTTP epoch before starting its jobs. A lost acknowledgement stops the attempt.
 
 Prepare a new host-only, mode 0700, persistent directory outside all container mounts under a trusted parent. Under the original exclusive lease, initialize it once with `openPrivateSelector(selectorDirectory, {blue, green, checkpointSha256, reviewSha256}, true)` using the two HTTP runtime IDs. Pass its canonical absolute path as `selectorDirectory` to native transport. Each immutable generation selects the HTTP runtime for this private scenario. The sequence is blue, green, blue. Preserve partial records and stop on uncertainty. The selector does not change public routing.
 

@@ -43,8 +43,18 @@ authority before any recovery. A lost response can follow a committed change.
 The final private phase is ONLINE_ROLLBACK_PUBLISHING. The holder retains all
 heartbeat, recovery, terminal and release responsibilities.
 
-Even a clean private rollback returns HELD with productionAdmission false and
-the private observations in evidence. There is no terminal reconciler. On a
+The private owner reconciles only the current in-process attempt. It compares
+the acknowledged green write, single synthetic delivery and PDF with the blue
+API after the returned worker drains. It then drains blue HTTP, closes the
+provider listeners and rereads all five native records and the final worker
+record against the original handoffs. It checks the current database, migration
+ledger, column and full row again under the operation lock, confirms selector
+version 3 on blue, and revalidates the original lease and independent checkpoint.
+Blue API evidence describes the last read before shutdown. No API stays live.
+
+A matching result returns HELD with reason ERP_PRIVATE_ROLLBACK_RECONCILED,
+productionAdmission false and the private observations in evidence. A lost
+publication acknowledgement rejects even when the selector advanced. On a
 rejection or HELD result keep both locks, heartbeat, maps and selector evidence.
 Do not rerun or substitute another session. The in-process duplicate-session
 guard cannot prove continuity across restarts. No public switch, recovery,

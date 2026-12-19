@@ -23,11 +23,16 @@ The JSON describes today's measured bulk bound and free space after budgeted
 costs on production, runtime and backup filesystems. It models the completed
 operation and existing public key solely for envelope sizing. It models direct
 streaming under fresh exclusive custody, with no local bulk envelope.
-The first uncompressed inventory charge sets `streamLimitBytes`.
 The backup checkpoint filesystem stands in for the Engine destination.
-`backupBulkBytes` retains the largest of the two inventory charges and the
-measured envelope bound. A smaller measured size gives no backup credit.
-Streaming stops before exceeding the original limit regardless of later growth.
+`streamLimitBytes` and `backupBulkBytes` give the live sealed ceiling charged
+to backup. It measures compressed immutable content once per digest and length,
+includes framing, and charges mutable content in full, including both packages.
+`inventoryBulkBytes` reports the larger uncompressed inventory estimate for
+comparison. `bulkBoundBytes` models the sealed bound with the verified existing
+pair held independently. This smaller amount never lowers the live budget.
+The private controller must repeat the measurement against the stopped inventory
+and actual retained pair before opening the stream. Changed immutable evidence
+or a bound above the original ceiling blocks upload.
 The forecast cannot establish Engine transfer custody or prove admission.
 Equality leaves no
 surplus and fails the strict maintenance gate. A new operation needs its own

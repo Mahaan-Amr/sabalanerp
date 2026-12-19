@@ -4,16 +4,19 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import time
 
 from docker_engine_controller import Blocked, require
 from native_checkpoint import _REMOTE, _mount, _parse
 from native_engine_admission import ROOT, PACKAGES, _chain, _digest, _encode, _read
+from native_engine_bound import measure_bulk
 from native_engine_cold import ROOTS, VOLUMES, SNAPSHOTS, BLOBS, _under_root
 import native_engine_overlay as overlay
 from native_engine_packages import OLD, NEW, NAMES, _deb
 from native_engine_session import ROOT as REPO, ENV, REPORTS
 from native_host_packages import _lock
 
+SOURCE_ROOT = Path('/')
 GIB = 1024**3
 PG = '/var/lib/sabalan-postgres/data'
 RECOVERY = '/' + VOLUMES + '/sabalanerp_backend_recovery/_data'
@@ -33,6 +36,8 @@ class NativeEngineStorage:
         self._failed = False
         self._live = True
         self._staged = None
+        self._ceiling = None
+        self._cold_bound = None
 
     @property
     def writable_digest(self):
@@ -43,9 +48,38 @@ class NativeEngineStorage:
         require(not self._failed and self._pin is not None and not self._live
                 and custody is self._custody and custody._scratch is not None
                 and custody.transfer == self._transfer and custody.operation == self.operation)
-        limit = self._floor[1]
+        limit = self._ceiling['size']
         require(type(limit) is int and 0 < limit < 2**63)
         return limit
+
+    def stream_bound(self, recovery, references, guard, *, reverse):
+        c = recovery.coverage.custody
+        limit = self.bulk_limit(c)
+        require(recovery.inventory == self._inventory and recovery.endpoint == self._transfer
+                and self._pin == (_lock(), _pins(self._transfer))
+                and recovery.coverage.checkpoint.mount == self._pin[1][2]
+                and (self._cold_bound is not None) == reverse)
+        measured = measure_bulk(operation=self.operation, public_pem=c.public_pem, pin=c.pin,
+                                inventory=recovery.inventory, guard=guard, root=SOURCE_ROOT,
+                                references=references, bulk=recovery.bulk)
+        require(measured['immutable'] == self._ceiling['immutable']
+                and measured['complete_recovery'] is False
+                and re.fullmatch('[a-f0-9]{64}', measured['references'])
+                and type(measured['size']) is int and 0 < measured['size'] <= limit)
+        if reverse:
+            require(self._cold_bound == measured)
+        else:
+            self._cold_bound = measured
+        return self.stream_proof(c)
+
+    def before_upload(self, recovery):
+        self._measure(self.operation, 'both-storage-hosts', idle=False, recovery=recovery,
+                      before_upload=True)
+
+    def stream_proof(self, custody):
+        self.bulk_limit(custody)
+        require(self._cold_bound is not None)
+        return _digest(_encode([self._ceiling, self._cold_bound]))
 
     def preflight(self):
         """Under fd 9, before Journal creates engine.active or ownership changes."""
@@ -54,7 +88,7 @@ class NativeEngineStorage:
     def evidence(self, operation, gate, *, recovery=None):
         return self._measure(operation, gate, idle=False, recovery=recovery)
 
-    def _measure(self, operation, gate, *, idle, recovery=None):
+    def _measure(self, operation, gate, *, idle, recovery=None, before_upload=False):
         try:
             require(not self._failed and idle == (self._pin is None)
                     and operation == self.operation and gate == 'both-storage-hosts'
@@ -84,6 +118,26 @@ class NativeEngineStorage:
                 self._inventory = inventory
                 self._floor = current
                 self._views = views
+                if stream:
+                    checked = 0
+
+                    def watch():
+                        nonlocal checked
+                        now = time.monotonic()
+                        require(now < c.deadline)
+                        if now - checked >= 1:
+                            guard()
+                            c.check()
+                            checked = now
+
+                    self._ceiling = measure_bulk(operation=operation, public_pem=c.public_pem,
+                                                 pin=c.pin, inventory=inventory, guard=watch,
+                                                 root=SOURCE_ROOT)
+                    require(self._ceiling['references'] is None
+                            and self._ceiling['complete_recovery'] is False
+                            and type(self._ceiling['size']) is int and 0 < self._ceiling['size'] < 2**63
+                            and re.fullmatch('[a-f0-9]{64}', self._ceiling['immutable'])
+                            and _views(True) == views)
             elif self._live:
                 require(self._views == views and recovery is None)
                 self._live = False
@@ -91,27 +145,36 @@ class NativeEngineStorage:
             # Cold and writable: tar, compressed, sealed, readback, reverse
             # extraction and failed-state copy. Only locked, exclusive custody
             # with direct streaming rules out a local bulk envelope.
-            # No credit for compression, deduplication or pruning.
+            # Only the pinned sealed stream gets immutable content credit.
             staged = None
-            if recovery is not None:
+            if before_upload:
+                require(stream and not self._live and self._staged is None and self._cold_bound
+                        and recovery.coverage.storage is self and recovery.coverage.custody is c
+                        and recovery.coverage.checkpoint.step == 3)
+            elif recovery is not None:
                 require(not idle and not self._live and self._staged is not False)
                 staged = self._completed(recovery)
                 self._staged = recovery if self._staged is None else False
             else:
                 require(self._staged is None)
             scratch = 6*cold + (0 if stream else bulk)
-            upload = cold + bulk
-            if staged:
-                # Local cold artifacts and remote uploads are already
-                # reflected in their respective free blocks.
-                # Preserve failed-state space, growth and both host reserves.
-                # No second checkpoint is produced. Leave rollback payload,
-                # database, WAL, safety copies and backup margin untouched.
+            upload = cold + (self._ceiling['size'] if stream else bulk)
+            if before_upload or staged:
+                # The verified checkpoint and staged local cold files already
+                # occupy blocks. Keep failed-state space and rollback reserves.
+                # Before upload the entire pinned stream plus cold transfer
+                # must still fit. Only journaled receipts retire those charges.
                 production -= checkpoint
                 backup -= checkpoint
-                growth = bulk - self._floor[1]
-                scratch = cold + growth
-                upload = cold - self._floor[0] + growth
+                scratch = cold
+                if before_upload:
+                    artifacts = recovery.receipt['artifacts']
+                    require(set(artifacts) == {'cold.enc', 'writable.enc', 'metadata.enc'})
+                    sizes = [item['size'] for item in artifacts.values()]
+                    require(all(type(n) is int and n > 0 for n in sizes))
+                    upload = max(cold, sum(sizes)) + self._ceiling['size']
+                else:
+                    upload = cold - self._floor[0]
             local = production + _reserve(scratch + archives + 2*installed + GIB)
             # Charge checkpoint and Engine together even on separate mounts.
             remote = backup + _reserve(upload + GIB)
@@ -125,7 +188,7 @@ class NativeEngineStorage:
             if staged:
                 self._receipts(recovery)
             return _digest(_encode([operation, gate, pin, proof, staged, local, cache, remote,
-                                    inventory['sha256'], cold, bulk, free, run, mounted, independent]))
+                                    inventory['sha256'], self._ceiling, cold, bulk, free, run, mounted, independent]))
         except Exception:
             self._failed = True
             raise Blocked('Engine storage unproven') from None

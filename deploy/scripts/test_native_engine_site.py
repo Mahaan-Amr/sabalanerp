@@ -33,6 +33,9 @@ class EngineSiteTest(unittest.TestCase):
         from test_native_engine_admission import digest, encode
         self.policy.policy.update(operation='deploy-test', admission=digest(encode(self.decision)))
         self.policy.save()
+        self.enterContext(patch('native_engine_storage._views', return_value={}))
+        self.enterContext(patch('native_engine_storage.measure_bulk', return_value=dict(
+            size=3*1024**3, immutable='a'*64, references=None, complete_recovery=False)))
         self.prepared = NativeEnginePreflight('deploy-test', 'release', 'c'*40)
         self.site = NativeEngineSite(self.lease, self.prepared)
         self.addCleanup(self.site.close)

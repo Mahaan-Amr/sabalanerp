@@ -34,7 +34,7 @@ class CoverageTest(unittest.TestCase):
     def setUpClass(cls):
         transport.TransportTest.setUpClass()
 
-    def setUp(self, initial_bulk=10*storage.GIB):
+    def setUp(self):
         t = self.t = transport.TransportTest()
         self.addCleanup(t.doCleanups)
         popen, killpg = subprocess.Popen, os.killpg
@@ -52,6 +52,7 @@ class CoverageTest(unittest.TestCase):
         root = f.f.root
         vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch('native_engine_coverage.ROOT', root))
+        self.enterContext(patch.object(storage, 'SOURCE_ROOT', root))
         self.enterContext(patch('native_engine_coverage.REPORTS', t.local))
         self.enterContext(patch.object(archive, '_REMOTE', vault))
         self.mount = self.enterContext(patch.object(archive, '_mount', return_value='42'))
@@ -119,16 +120,24 @@ class CoverageTest(unittest.TestCase):
                                _forecast=(5*g, 2*g, 'proof', g), _packages=(90000000, g),
                                _independent=50*g).items():
             self.enterContext(patch.object(storage, key, return_value=value))
-        sources = self.enterContext(patch.object(storage, '_sources',
-                                                 return_value=((g, initial_bulk), {}, r.inventory)))
-        with patch.object(storage, '_space', return_value=(50*g, g, 50*g)):
-            s.preflight()
-            sources.return_value = ((g, 10*g), {}, r.inventory)
-            s.evidence(r.operation, 'both-storage-hosts')
+        self.enterContext(patch.object(storage, '_views', return_value={}))
+        self.sources = self.enterContext(patch.object(storage, '_sources',
+                                                      return_value=((g, 10*g), {}, r.inventory)))
+        self.space = self.enterContext(patch.object(storage, '_space', return_value=(50*g, g, 50*g)))
+        s.preflight()
+        s.evidence(r.operation, 'both-storage-hosts')
         r.directory = custody.open(operation).directory
         r.coverage = NativeEngineCoverage(custody, gate, s)
+        r.receipt = dict(artifacts={name: dict(size=1024) for name in
+                                    ('cold.enc', 'writable.enc', 'metadata.enc')})
         r.digest = None
         self.enterContext(patch.object(NativeEngineRecovery, '_guard', lambda self: None))
+
+    def test_live_ceiling_includes_unverified_packages_without_raw_inventory_floor(self):
+        r = self.recovery
+        packages = sum(pair.local.stat().st_size for pair in self.packages.values() if pair.local.exists())
+        self.assertGreater(r.coverage.limit, packages + self.t.fixture.f.file.stat().st_size)
+        self.assertLess(r.coverage.limit, storage.GIB)
 
     def test_reverse_rejects_unexpected_local_bulk_object(self):
         verify = self.reverse()
@@ -151,7 +160,7 @@ class CoverageTest(unittest.TestCase):
         from unittest.mock import Mock
         r = self.recovery
         r.covered = r._coverage()
-        r.ids, r.originals, r.receipt = r.inventory['ids'], {}, {}
+        r.ids, r.originals = r.inventory['ids'], {}
         r.state_pin = r._state()
         path = r.directory / 'receipt.json'
         path.write_bytes(archive._canonical(dict(state=r.state_pin)))
@@ -312,19 +321,56 @@ class CoverageTest(unittest.TestCase):
             self.recovery._coverage()
         self.t.process.assert_not_called()
 
-
-@unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
-class StreamLimitTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        CoverageTest.setUpClass()
-
-    def test_later_growth_cannot_expand_first_approved_stream_limit(self):
-        fixture = CoverageTest()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp(initial_bulk=1024)
+    def test_growth_cannot_expand_first_approved_limit_even_if_compressible(self):
+        f = self.t.fixture.f
+        f.file.write_bytes(b'x' * (self.recovery.coverage.limit + 1))
+        self.recovery.local_bulk = f.digest()
         with self.assertRaises(Blocked):
-            fixture.recovery._coverage()
-        self.assertLessEqual((fixture.t.remote/'bulk.enc').stat().st_size, 1024)
-        self.assertFalse((fixture.recovery.directory/'bulk-receipt.json').exists())
-        self.assertFalse((fixture.recovery.directory/'bulk.enc').exists())
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+        self.assertFalse((self.recovery.directory/'bulk-receipt.json').exists())
+        self.assertFalse((self.recovery.directory/'bulk.enc').exists())
+
+    def test_replaced_immutable_blob_with_valid_cold_inventory_blocks_before_upload(self):
+        f = self.t.fixture.f
+        source = f.blob.rename(f.f.private/'old')
+        f.blob.write_bytes(source.read_bytes())
+        records = {}
+        _render(f.f.root, self.recovery.inventory['ids'], lambda: None, inventory=records)
+        self.recovery.bulk = f.options['bulk'] = {k:v for k,v in records.items() if v[0] != 'metadata'}
+        self.recovery.local_bulk = f.digest()
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+
+    def test_backup_equality_after_checkpoint_and_cold_staging_blocks_before_stream(self):
+        g = storage.GIB
+        required = g + ((2*g + self.recovery.coverage.limit)*105 + 99)//100
+        self.space.return_value = (50*g, g, required)
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+
+    def test_staged_bulk_growth_does_not_duplicate_remote_payload_or_add_local_scratch(self):
+        self.journaled()
+        r, g = self.recovery, storage.GIB
+        self.sources.return_value = ((g, 30*g), {}, r.inventory)
+        self.space.return_value = (12*g, g, 3*g)
+        self.assertRegex(self.storage.evidence(r.operation, 'both-storage-hosts', recovery=r), '^[a-f0-9]{64}$')
+
+    def test_actual_larger_cold_ciphertext_is_charged_before_upload(self):
+        g = storage.GIB
+        self.recovery.receipt['artifacts']['cold.enc']['size'] = 3*g
+        self.space.return_value = (50*g, g, 4*g)
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()
+
+    def test_capacity_probe_cannot_hide_source_change_before_stream(self):
+        def changed():
+            self.t.fixture.f.file.write_bytes(b'changed')
+            return 50*storage.GIB, storage.GIB, 50*storage.GIB
+        self.space.side_effect = changed
+        with self.assertRaises(Blocked):
+            self.recovery._coverage()
+        self.t.process.assert_not_called()

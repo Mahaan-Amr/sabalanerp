@@ -1,4 +1,5 @@
 """Private Engine gate under the inherited deployment lock. No cleanup authority."""
+import json
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,13 @@ OPS = Path(__file__).resolve().parents[2]
 
 def _reserve(size):
     return size + (size + 19)//20
+
+
+def _capacity(available, threshold):
+    # The protected gate requires strictly more than the reserved threshold.
+    required = threshold + 1
+    return dict(availableBytes=available, requiredBytes=required,
+                shortfallBytes=max(0, required - available))
 
 
 class NativeEngineStorage:
@@ -89,6 +97,7 @@ class NativeEngineStorage:
         return self._measure(operation, gate, idle=False, recovery=recovery)
 
     def _measure(self, operation, gate, *, idle, recovery=None, before_upload=False):
+        rejection = 'Engine storage unproven'
         try:
             require(not self._failed and idle == (self._pin is None)
                     and operation == self.operation and gate == 'both-storage-hosts'
@@ -181,17 +190,32 @@ class NativeEngineStorage:
             cache = _reserve(archives + 64*1024**2)
             independent = _independent(self._transfer)
             free, run, mounted = _space()
-            require(free > local and run > cache and min(mounted, independent) > remote)
             require(pin == (_lock(), _pins(self._transfer)))
             if stream:
                 c.check()
+            if not (free > local and run > cache and min(mounted, independent) > remote):
+                # Only measured byte counts and fixed labels may leave custody.
+                rejection = json.dumps(dict(
+                    format='sabalan-engine-storage-shortfall/v1',
+                    reason='ENGINE_STORAGE_SHORTFALL', mutationAllowed=False,
+                    production=_capacity(free, local), runtime=_capacity(run, cache),
+                    backupMount=_capacity(mounted, remote),
+                    transferEndpoint=_capacity(independent, remote),
+                    protectedAllocations=dict(
+                        productionBaseBytes=production, backupBaseBytes=backup,
+                        coldBytes=cold, bulkBytes=bulk, scratchBytes=scratch, uploadBytes=upload,
+                        archiveBytes=archives, installedAndRollbackBytes=2*installed,
+                        productionReserveBytes=local-production-scratch-archives-2*installed,
+                        backupReserveBytes=remote-backup-upload, runtimeReserveBytes=cache-archives)),
+                    sort_keys=True)
+                raise Blocked(rejection)
             if staged:
                 self._receipts(recovery)
             return _digest(_encode([operation, gate, pin, proof, staged, local, cache, remote,
                                     inventory['sha256'], self._ceiling, cold, bulk, free, run, mounted, independent]))
         except Exception:
             self._failed = True
-            raise Blocked('Engine storage unproven') from None
+            raise Blocked(rejection) from None
 
     def _completed(self, recovery):
         from native_engine_coverage import NativeEngineCoverage
@@ -295,7 +319,7 @@ def _independent(transfer):
     require(all(field.isdigit() for field in [size, used, available, root])
             and re.fullmatch(rb'\d{1,3}%?', percent)
             and int(root) + int(used) in (int(size), int(size)-1)
-            and 0 < int(available) <= int(root) <= int(size))
+            and 0 <= int(available) <= int(root) <= int(size) and int(size) > 0)
     return int(available)*1024
 
 
@@ -375,7 +399,7 @@ def _space():
     require(len({device, Path('/run').stat().st_dev, _REMOTE.stat().st_dev}) == 3)
     def free(path):
         fs = os.statvfs(path)
-        require(fs.f_frsize > 0 and fs.f_bavail > 0 and not fs.f_flag & os.ST_RDONLY)
+        require(fs.f_frsize > 0 and fs.f_bavail >= 0 and not fs.f_flag & os.ST_RDONLY)
         return fs.f_bavail * fs.f_frsize
     return min(map(free, paths)), free('/run'), free(_REMOTE)
 

@@ -102,21 +102,26 @@ function openSink(id,launch) {
     }};
 }
 
-export async function startPrivateProviders({containers,custody},launch=spawn) {
+export async function startPrivateProviders({containers,custody,ownership},launch=spawn) {
   const names=['jobs','greenJobs','returnJobs'];
   const ids=names.map(name=>containers[name]);
   assert.ok(custody instanceof Map && custody.size===0 && new Set(ids).size===3);
   for (const id of ids) assert.match(id,/^[a-f0-9]{64}$/);
   const sinks=[];
   for (const [i,id] of ids.entries()) {
+    ownership?.throwIfAborted();
     const sink=openSink(id,launch);
     custody.set(names[i],sink.child);
     sinks.push(sink);
     assert.deepEqual(await sink.ready,{ready:true});
+    ownership?.throwIfAborted();
   }
   let observed;
   async function collect(method) {
-    const [blue,green,returned]=await Promise.all(sinks.map(sink=>sink[method]()));
+    const [blue,green,returned]=await Promise.all(sinks.map(sink=>{
+      ownership?.throwIfAborted();
+      return sink[method]();
+    }));
     assert.ok(!blue.length && !returned.length,'ERP_PRIVATE_WRONG_WORKER');
     assert.ok(green.length<=1 && (!observed || isDeepStrictEqual(observed,green)),'ERP_PRIVATE_PROVIDER_CHANGED');
     if (green.length) observed=structuredClone(green);
@@ -126,6 +131,7 @@ export async function startPrivateProviders({containers,custody},launch=spawn) {
     assert.ok(observed,'ERP_PRIVATE_PROVIDER_UNOBSERVED');
     assert.equal((await collect('read')).length,1);
     await collect('close');
+    ownership?.throwIfAborted();
     custody.clear();
   }};
 }

@@ -50,6 +50,7 @@ async function launch(host,grant,predecessor='first') {
   const {runtimeId,image,purpose,sourceCommit}=grant.scope;
   const argv=['/usr/bin/python3','-I','-B','/app/scripts/online-runtime-owner.py',
     '/usr/local/bin/node','/app/dist/privateRuntimeEntry.js',purpose,String(grant.generation),predecessor];
+  host.ownership?.throwIfAborted();
   const child=await host.spawn(structuredClone(grant),argv);
   let failure;
   const failed=new Promise((_,reject)=>{
@@ -87,6 +88,7 @@ async function launch(host,grant,predecessor='first') {
     slot,live,
     async drain() {
       live();
+      host.ownership?.throwIfAborted();
       child.stdin.end('DRAIN '+grant.sha256+'\n');
       assert.deepEqual((await next()).value,{...expected,event:'DRAINED'});
       assert.ok((await next()).done);
@@ -114,12 +116,14 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   let readback;
   async function revalidate() {
     const checkpoint=await host.revalidate({...pins,phase});
+    host.ownership?.throwIfAborted();
     assertPrivateCheckpoint(checkpoint,candidateCommit,owner);
     for (const process of active) process.live();
     return checkpoint;
   }
   async function transition(to) {
     await revalidate();
+    host.ownership?.throwIfAborted();
     await host.transition(phase,to);
     phase=to;
     await revalidate();
@@ -144,11 +148,13 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   async function checkEpoch(expected) {
     await revalidate();
     assert.deepEqual(await host.readEpoch(),expected,'ERP_PRIVATE_EPOCH_UNPROVEN');
+    host.ownership?.throwIfAborted();
   }
   async function publish(from,to) {
     const target=to===candidate?greenHttp:blueHttp;
     assert.equal(await host.probe(structuredClone(target.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
     await checkEpoch(from);
+    host.ownership?.throwIfAborted();
     await host.compareAndSwap({...from},{...to});
     await checkEpoch(to);
   }
@@ -230,6 +236,7 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   await transfer(greenJobs,candidate,await drain(worker));
   await transition('ONLINE_SERVING');
   await checkEpoch(candidate);
+  host.ownership?.throwIfAborted();
   const receipt=structuredClone(await host.acknowledge(structuredClone(greenHttp.slot),businessCheck()));
   await checkEpoch(candidate);
   await transition('ONLINE_ROLLBACK_PUBLISHING');

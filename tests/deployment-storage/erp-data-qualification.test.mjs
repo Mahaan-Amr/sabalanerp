@@ -264,7 +264,7 @@ test('API-only qualification refuses incomplete or ambiguous history without rep
 });
 
 for (const stage of ['api','expand']) for (const outcome of [
-  'confirmed','lostAck','ledgerDrift','wrongPdf','workerDrift','stale','active','lateDuplicate','lateMutation']) test(
+  'confirmed','abortEpoch','lostAck','ledgerDrift','wrongPdf','workerDrift','stale','active','lateDuplicate','lateMutation']) test(
   'private controller rejects lost publication and requires terminal evidence: '+stage+' '+outcome,async t=>{
   const f = await privateFixture(t,databaseName,stage);
   const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
@@ -285,10 +285,15 @@ for (const stage of ['api','expand']) for (const outcome of [
   }
   let epoch={version:1,runtimeId:grants.blue.scope.runtimeId};
   let phase='ONLINE_EXPANDING';
+  const monitor=new AbortController();
   const host={
+    ownership:monitor.signal,
     async revalidate(pin) {assert.equal(pin.phase,phase); return f.state.checkpoint;},
     async transition(from,to) {assert.equal(phase,from);phase=to;},
-    async readEpoch() {return structuredClone(epoch);},
+    async readEpoch() {
+      if (outcome==='abortEpoch' && epoch.version===2) monitor.abort();
+      return structuredClone(epoch);
+    },
     async compareAndSwap(from,to) {
       assert.deepEqual(from,epoch);
       assert.ok(!drains.includes(from.runtimeId) && !drains.includes(to.runtimeId));
@@ -377,6 +382,11 @@ for (const stage of ['api','expand']) for (const outcome of [
   const wrongOid={...input.owner,databaseOid:'444'};
   await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
   assert.deepEqual(launches,[]);
+  if (outcome==='abortEpoch') {
+    await assert.rejects(runPrivateExpansion(input),{name:'AbortError'});
+    assert.equal(launches.length,3);
+    return;
+  }
   if (outcome==='ledgerDrift' || outcome==='workerDrift') {
     await assert.rejects(runPrivateExpansion(input),outcome==='ledgerDrift'?
       /ERP_MIGRATION_HISTORY_CHANGED/:/ERP_PRIVATE_TERMINAL_CHANGED/);

@@ -46,6 +46,28 @@ class Storage(StorageFixture):
         self.forecast.assert_called_once()
 
 
+    def test_real_transfer_shortfall_preserves_only_redacted_measurements(self):
+        import json
+        self.backup.return_value = 4*G
+        self.pins.return_value = ('secret.host', 'secret.pin', '42')
+        with self.assertRaises(Blocked) as failure:
+            self.storage.preflight()
+        report = json.loads(str(failure.exception))
+        self.assertNotIn('secret', str(failure.exception))
+        self.assertIs(report['mutationAllowed'], False)
+        self.assertEqual(report['backupMount']['availableBytes'], 100*G)
+        self.assertEqual(report['backupMount']['shortfallBytes'], 0)
+        self.assertEqual(report['transferEndpoint'], dict(availableBytes=4*G, requiredBytes=7784628225,
+                                                          shortfallBytes=3489660929))
+        self.assertEqual(report['production']['availableBytes'], 100*G)
+        self.assertEqual(report['runtime']['availableBytes'], G)
+        self.assertEqual(report['protectedAllocations']['productionBaseBytes'], 5*G)
+        self.assertEqual(report['protectedAllocations']['backupBaseBytes'], 2*G)
+        self.assertEqual(report['protectedAllocations']['uploadBytes'], 4*G)
+        self.backup.return_value = 100*G
+        with self.assertRaises(Blocked):
+            self.storage.preflight()
+
     def test_bulk_readback_streams_the_staged_file(self):
         self.space.return_value = (18*G, G, 100*G)
         self.storage.preflight()

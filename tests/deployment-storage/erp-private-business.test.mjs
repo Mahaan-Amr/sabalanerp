@@ -111,22 +111,28 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {startPrivateProviders} from '../../deploy/scripts/erp-private-provider.mjs';
 
-async function providers() {
+async function providers(monitor,custody=new Map()) {
   const containers={jobs:'a'.repeat(64),greenJobs:'b'.repeat(64),returnJobs:'c'.repeat(64)};
-  const custody=new Map(),reports=[[],[{sequence:1}],[]];
+  const reports=[[],[{sequence:1}],[]];
   let index=0;
   function launch() {
     const rows=reports[index++];
     const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough()});
     const reply=event=>child.stdout.write(JSON.stringify(event)+'\n');
-    queueMicrotask(()=>reply({ready:true}));
+    queueMicrotask(()=>{monitor?.abort();reply({ready:true});});
     child.stdin.on('data',()=>reply({receipts:rows}));
     child.stdin.on('end',()=>{reply({final:rows});child.stdout.end();child.emit('close',0,null);});
     return child;
   }
-  const provider=await startPrivateProviders({containers,custody},launch);
+  const provider=await startPrivateProviders({containers,custody,ownership:monitor?.signal},launch);
   return {provider,custody,reports};
 }
+
+test('loss awaiting first provider readiness blocks the next sink and retains custody',async()=>{
+  const custody=new Map();
+  await assert.rejects(providers(new AbortController(),custody),{name:'AbortError'});
+  assert.deepEqual([...custody.keys()],['jobs']);
+});
 
 test('only green worker may deliver and the final provider check catches a late return-worker send',async()=>{
   const {provider,custody,reports}=await providers();

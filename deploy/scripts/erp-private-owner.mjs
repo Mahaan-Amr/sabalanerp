@@ -70,7 +70,7 @@ export async function runPrivateQualificationOwner({grantsSha256,session,advisor
   const lease=createPrivateLeaseHost({...input,session,advisory,ownership,readCheckpoint});
   await lease.revalidate({...pins,phase:'ONLINE_EXPANDING'});
   ownership.throwIfAborted();
-  const evidence=await runNativePrivateExpansion({...input,host:{...lease,probe}});
+  const evidence=await runNativePrivateExpansion({...input,ownership,host:{...lease,probe}});
   await lease.revalidate({...pins,phase:'ONLINE_ROLLBACK_PUBLISHING'});
   ownership.throwIfAborted();
   reconcile(input,evidence);

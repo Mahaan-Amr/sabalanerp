@@ -1,4 +1,5 @@
 """Synthetic kernel and package-manager boundaries only."""
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -119,6 +120,14 @@ class Packages(unittest.TestCase):
         self.assertNotIn('REVERSE_INTENT', [row['phase'] for row in self.history])
         self.assertIn('PACKAGE_LATE_EXIT', [row['phase'] for row in self.history])
         self.assertEqual(self.history[-1]['phase'], 'CONTROLLED_RECOVERY')
+
+    def test_startup_journal_matches_both_native_probe_boundaries(self):
+        fixture = Path(__file__).resolve().parents[2] / 'backend/src/services/__tests__/engineJournal.json'
+        expected = json.loads(fixture.read_text())
+        self.assertEqual(self.exercise(), 'ROLLED_BACK')
+        phases = [row['phase'] for row in self.history]
+        self.assertEqual(phases[:phases.index('TARGET_FAILED')], expected['forward'])
+        self.assertEqual(phases[:phases.index('REOPEN_INTENT')], expected['forward'] + expected['rollback'])
 
     def test_exact_upgrade_and_single_verified_reverse(self):
         self.assertEqual(self.exercise(), 'ROLLED_BACK')

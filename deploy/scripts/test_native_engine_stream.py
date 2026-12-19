@@ -112,6 +112,26 @@ class Stream(unittest.TestCase):
             self.assertEqual(b''.join(iter(lambda: source.read(1048576), b'')), payload)
         self.assertEqual([p.returncode for p in self.children], [0, 0])
 
+    def test_small_records_share_packets_and_flush_before_sync(self):
+        self.peer = PEER.replace('file.write(chunk)', '''
+        assert count == (240*1024 if not offset else 7)
+        file.write(chunk)''')
+        payload = b'abc' * (80*1024) + b'pending'
+        with upload(WRITER, 'demo', lambda: 5, len(payload)) as target:
+            for start in range(0, len(payload), 31):
+                target.write(payload[start:start+31])
+            with self.assertRaises(Blocked):
+                target.write(b'!')
+            target.flush()
+            self.assertEqual(self.data.read_bytes(), payload)
+
+    def test_failed_tail_write_blocks_completion(self):
+        self.peer = PEER.replace('file.write(chunk)', 'status(4); continue')
+        with self.assertRaises(Blocked):
+            with upload(WRITER, 'demo', lambda: 5, 10) as target:
+                target.write(b'tail')
+                target.flush()
+
     def test_stalled_peer_is_reaped_within_budget(self):
         import time
         self.peer = 'import time; time.sleep(2)'

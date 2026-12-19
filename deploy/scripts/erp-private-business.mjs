@@ -12,7 +12,7 @@ const contracts='/api/sales/contracts';
 const key=/^[a-z0-9_-]{1,128}$/;
 const title='Synthetic Green ERP contract';
 
-export function createPrivateBusiness({request,fixture,provider,owner,postgres,servingCommit,candidateCommit,expansion,stage='expand',apiLedgerSha256},Client) {
+export function createPrivateBusiness({ownership,request,fixture,provider,owner,postgres,servingCommit,candidateCommit,expansion,stage='expand',apiLedgerSha256},Client) {
   const apiOnly=stage==='api';
   if (apiOnly) {
     assert.equal(expansion,undefined);
@@ -28,7 +28,7 @@ export function createPrivateBusiness({request,fixture,provider,owner,postgres,s
   const products=fixture.contractData.products;
   assert.ok(products.length && products.every(row=>/^erp_road_fixture_product_\d+$/.test(row.productId)));
   owner=structuredClone(owner);
-  const db=privatePostgresTransactions(owner,postgres,Client);
+  const db=privatePostgresTransactions(owner,postgres,Client,ownership);
   const marker='road-qa-'+randomUUID();
   let started=false,record;
 

@@ -153,3 +153,38 @@ class BoundTest(unittest.TestCase):
             prior.update(changed)
         with self.assertRaises(Blocked):
             measure_bulk(**dict(self.options, guard=guard))
+
+    def test_only_immutable_duplicate_payloads_are_discounted(self):
+        from native_engine_bound import verify_bulk_bound
+        from native_engine_cold import SNAPSHOTS, _identity
+        from native_engine_overlay import discover_writable
+        root = self.options['root']
+        snapshot = root / SNAPSHOTS / '44'
+        layer = snapshot / 'fs'
+        layer.mkdir(parents=True)
+        payload = os.urandom(2 * 1024**2 + 1)
+        original = layer / 'a'
+        original.write_bytes(payload)
+        sibling = layer / 'b'
+        sibling.write_bytes(payload)
+        os.setxattr(sibling, 'user.test', os.urandom(256))
+        os.link(original, layer / 'c')
+        self.f.f.file.write_bytes(payload)
+        inventory = discover_writable(root=root, guard=lambda: None,
+                                      container_ids=self.options['inventory']['ids'])
+        self.options.update(inventory=inventory)
+        bulk = self.f.f.options['bulk']
+        bulk[snapshot.relative_to(root).as_posix()] = ['snapshot', _identity(snapshot.stat())]
+        expected = measure_bulk(**self.options)
+        self.assertGreater(expected['size'], 2 * len(payload))
+        self.assertLess(expected['size'], 2 * len(payload) + 100000)
+        self.assertEqual(verify_bulk_bound(expected, bulk=bulk, **self.options), expected)
+        # Even if the mutable copy becomes unique, all its frames must fit.
+        self.f.f.file.write_bytes(os.urandom(len(payload)))
+        self.assertEqual(verify_bulk_bound(expected, bulk=bulk, **self.options), expected)
+        sealed, receipt = self.f.seal(inventory=inventory)
+        self.assertLessEqual(len(sealed), expected['size'])
+        self.assertEqual(self.f.verify(sealed, receipt), receipt)
+        sibling.write_bytes(os.urandom(len(payload)))
+        with self.assertRaises(Blocked):
+            verify_bulk_bound(expected, **self.options)

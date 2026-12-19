@@ -14,10 +14,27 @@ from native_engine_bulk_pack import _dependencies, _line, _protected_stream
 from native_engine_bulk_seal import _BLOCK, _MAGIC, _check
 from native_engine_cold import BLOBS, SNAPSHOTS, VOLUMES, _identity, _read_only
 from native_engine_seal import _protected
+from native_engine_stage import _copy
 from native_engine_overlay import discover_writable, _sha
 
 
 _LIMIT = 64 * 1024**3
+
+
+class _Payload:
+    """Measure pack_bulk's actual copy chunks, rejecting unexpected framing."""
+
+    def __init__(self, length, external):
+        self.remaining = length
+        self.external = external
+        self.size = 0
+
+    def write(self, chunk):
+        require(len(chunk) == min(_BLOCK, self.remaining))
+        if not self.external:
+            self.size += len(zlib.compress(chunk)) + 20
+        self.remaining -= len(chunk)
+        return len(chunk)
 
 
 def _charge(size):
@@ -60,6 +77,7 @@ def measure_bulk(*, operation, public_pem, pin, inventory, guard, root=Path('/')
     immutable = hashlib.sha256()
     immutable.update(_line([operation, pin, inventory['sha256'], zlib.ZLIB_RUNTIME_VERSION]))
     logical = 0
+    inline = set()
     active = {e['number'] for e in inventory['entries'].values()}
 
     def account(record):
@@ -73,27 +91,25 @@ def measure_bulk(*, operation, public_pem, pin, inventory, guard, root=Path('/')
         if stat.S_ISREG(identity[4]):
             logical += identity[5]
             require(logical <= _LIMIT)
-            # Longest tag. Count every duplicate as if emitted inline.
+            # Reserve the longest storage tag even for inline payloads.
             storage = 'duplicate'
             external = name in dependencies
             if fixed or external:
-                digest = hashlib.sha256()
+                payload = _Payload(identity[5], external)
                 require(path.parent.resolve(strict=True) == path.parent)
                 with _read_only(path) as source:
                     require(_identity(os.fstat(source.fileno())) == identity)
-                    remaining = identity[5]
-                    while remaining:
-                        check()
-                        n = min(_BLOCK, remaining)
-                        chunk = source.read(n)
-                        require(len(chunk) == n)
-                        digest.update(chunk)
-                        if not external:
-                            size += len(zlib.compress(chunk)) + 20
-                        remaining -= n
-                    require(not source.read(1) and _identity(os.fstat(source.fileno())) == identity)
-                require(content is None or content == digest.hexdigest())
-                content = digest.hexdigest()
+                    check()
+                    digest = _copy(source, check, payload)
+                    require(not payload.remaining and _identity(os.fstat(source.fileno())) == identity)
+                require(content is None or content == digest)
+                content = digest
+                # Only a previously charged immutable file proves a duplicate.
+                # pack_bulk never adds external objects to its inline set.
+                key = (content, identity[5])
+                if fixed and not external and key not in inline:
+                    size += payload.size
+                    inline.add(key)
                 if external:
                     require(identity[6] == 1 and dependencies.pop(name) == [content, identity[5]])
                     storage = 'external'

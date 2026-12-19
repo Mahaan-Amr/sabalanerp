@@ -9,9 +9,35 @@ import subprocess
 import tarfile
 
 from docker_engine_controller import Blocked, require
-from native_engine_cold import ROOTS, VOLUMES, _identity, _offline, _read_only, _render
+from native_engine_cold import ROOTS, SNAPSHOTS, VOLUMES, _identity, _offline, _read_only, _render
 from native_engine_overlay import _scan, _sha
 from native_engine_stage import _copy
+
+
+class _Whiteouts:
+    """Only metadata for overlay deletion markers, including workdir links."""
+    def __init__(self):
+        self.groups = {}
+        self.names = set()
+
+    def add(self, name, identity, attrs, content):
+        match = re.fullmatch(re.escape(SNAPSHOTS) +
+                             r'/([1-9][0-9]*)/(?:fs/.+|work/work/#[0-9a-f]+)', name, re.S)
+        require(match and Path(name).as_posix() == name and '..' not in Path(name).parts
+                and '\0' not in name and len(identity) == 10
+                and all(type(value) is int for value in identity)
+                and identity[2:6] == [0, 0, stat.S_IFCHR, 0]
+                and 1 <= identity[6] <= 3 and identity[7] == 0
+                and attrs == {} and content is None)
+        key = tuple(identity[:2])
+        pin, snapshot, count = self.groups.get(key, (identity, match[1], 0))
+        require(pin == identity and snapshot == match[1] and name not in self.names
+                and count < identity[6])
+        self.names.add(name)
+        self.groups[key] = (pin, snapshot, count + 1)
+
+    def finish(self):
+        require(all(count == pin[6] for pin, _, count in self.groups.values()))
 
 
 def _sample(root, inventory, bulk, guard, emit=None):
@@ -24,6 +50,7 @@ def _sample(root, inventory, bulk, guard, emit=None):
     require(actual == bulk)
     roots, _ = _scan(root, inventory, inventory['ids'], guard)
     upper = set(roots)
+    whiteouts = _Whiteouts()
     digest = hashlib.sha256()
 
     def visit(path):
@@ -46,7 +73,7 @@ def _sample(root, inventory, bulk, guard, emit=None):
         elif name == VOLUMES + '/backingFsBlockDev':
             # _render has already validated this device. Never open it.
             require(stat.S_ISBLK(s.st_mode) and actual[name][0] == 'backing-device')
-        else:
+        elif not stat.S_ISCHR(s.st_mode):
             require(stat.S_ISREG(s.st_mode))
             with _read_only(path) as source:
                 require(_identity(os.fstat(source.fileno())) == _identity(s))
@@ -57,6 +84,8 @@ def _sample(root, inventory, bulk, guard, emit=None):
                  for key in os.listxattr(path, follow_symlinks=False)}
         require(_identity(s) == _identity(path.lstat()))
         record = [name, _identity(s), attrs, content]
+        if stat.S_ISCHR(s.st_mode):
+            whiteouts.add(*record)
         if emit is not None:
             emit(record)
         digest.update(_sha(record).encode())
@@ -65,6 +94,7 @@ def _sample(root, inventory, bulk, guard, emit=None):
         links = Counter()
         visit(root / name)
         require(all(count == nlink for (_, _, nlink), count in links.items()))
+    whiteouts.finish()
     require(all(_identity((root / key).lstat()) == pin for key, (_, pin) in actual.items()))
     return digest.hexdigest()
 

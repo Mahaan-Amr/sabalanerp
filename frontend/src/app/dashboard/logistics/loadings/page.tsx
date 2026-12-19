@@ -32,9 +32,14 @@ import {
 } from "@/components/erp";
 import { dashboardAPI, logisticsAPI } from "@/lib/api";
 import { normalizeDigits } from "@/lib/numberFormat";
-import { LoadingDriverPlates, StatusBadge, dateFa, loadingDriversName, statusLabels } from "../logistics-ui";
+import { LoadingDriverPlates, StatusBadge, dateFa, driverName, statusLabels } from "../logistics-ui";
+import { loadingDriverSnapshots } from "../loading-driver-snapshots";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
+
+const compactSearch = (value: string) =>
+  normalizeDigits(value).toLowerCase().replace(/[يى]/g, "ی").replace(/ك/g, "ک")
+    .replace(/[\s\u200c-\u200f-]/g, "");
 
 const loadingHref = (row: { id: string; sourceKind?: string; status?: string }, edit = false) =>
   edit || (row.sourceKind === "PARTNER_CASE" && row.status === "DRAFT")
@@ -116,20 +121,24 @@ export default function LogisticsLoadingsPage() {
 
   const filteredRows = useMemo(() => {
     const normalized = normalizeDigits(search.trim()).toLowerCase();
+    const nameQuery = compactSearch(search);
+    const plateQuery = nameQuery.replace("ایران", "");
     return rows.filter((row) => {
       if (status !== "ALL" && row.status !== status) return false;
       if (!normalized) return true;
-      return [
-        row.loadingNumber,
-        row.customerName,
-        row.projectName,
-        loadingDriversName(row),
-        row.status,
-      ].some((value) =>
-        normalizeDigits(String(value || ""))
-          .toLowerCase()
-          .includes(normalized),
-      );
+      if ([row.loadingNumber, row.customerName, row.projectName, row.status].some((value) =>
+        normalizeDigits(String(value || "")).toLowerCase().includes(normalized),
+      )) return true;
+
+      if (!nameQuery) return false;
+      const drivers = loadingDriverSnapshots(row);
+      if (!drivers.length) return compactSearch(driverName(null)).includes(nameQuery);
+      return drivers.some((driver) => {
+        if (compactSearch(driverName(driver)).includes(nameQuery)) return true;
+        const plate = compactSearch(String(driver.vehiclePlate || "")).replace("ایران", "");
+        return Boolean(plateQuery) && (plate.includes(plateQuery) ||
+          (/^\d+$/.test(plateQuery) && plate.replace(/\D/g, "").includes(plateQuery)));
+      });
     });
   }, [rows, search, status]);
 
@@ -332,7 +341,7 @@ export default function LogisticsLoadingsPage() {
 
       <ErpFilters layout="compact" showLabels filters={[
         { id: 'search', type: 'search', label: 'جستجوی بارگیری', value: search, onChange: setSearch,
-          placeholder: 'شماره، مشتری، پروژه، راننده یا وضعیت' },
+          placeholder: 'شماره بارگیری، مشتری، پروژه، راننده، پلاک یا وضعیت' },
         { id: 'status', type: 'select', label: 'وضعیت بارگیری', value: status, onChange: setStatus,
           options: Object.entries(counts).map(([value, count]) => ({ value, count, label: statusLabels[value] || 'همه' })) },
       ]} />

@@ -9,7 +9,7 @@ import stat
 from cryptography.hazmat.primitives import serialization
 
 from docker_engine_controller import require
-from native_engine_bulk import _compare
+from native_engine_bulk import _Whiteouts, _compare
 from native_engine_bulk_pack import _dependencies, _line, _protected_stream
 from native_engine_bulk_seal import _BLOCK, _MAGIC, _check
 from native_engine_cold import BLOBS, SNAPSHOTS, VOLUMES, _identity, _read_only
@@ -180,12 +180,14 @@ def _live_records(root, inventory, upper, check, emit):
         elif name == VOLUMES + '/backingFsBlockDev':
             require(stat.S_ISBLK(s.st_mode))
             volume = False
-        else:
+        elif not stat.S_ISCHR(s.st_mode) or volume:
             require(stat.S_ISREG(s.st_mode))
         if not volume:
             attrs = {k: os.getxattr(path, k, follow_symlinks=False).hex()
                      for k in os.listxattr(path, follow_symlinks=False)}
             record = [name, _identity(s), attrs, content]
+            if stat.S_ISCHR(s.st_mode):
+                whiteouts.add(*record)
             metadata.update(_line(record))
             if first:
                 emit(record)
@@ -193,6 +195,7 @@ def _live_records(root, inventory, upper, check, emit):
 
     partition()
     for first in (True, False):
+        whiteouts = _Whiteouts()
         entries = 0
         metadata = hashlib.sha256()
         for name in (BLOBS, SNAPSHOTS, VOLUMES):
@@ -204,6 +207,7 @@ def _live_records(root, inventory, upper, check, emit):
                     require(stat.S_ISREG(path.lstat().st_mode))
                 visit(path, name == VOLUMES and path.name != '_data')
             require(_identity(base.lstat()) == before)
+        whiteouts.finish()
         if first:
             baseline = metadata.digest()
         else:

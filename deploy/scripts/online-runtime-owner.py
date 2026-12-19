@@ -77,6 +77,7 @@ def run():
                 owner_spec.loader.exec_module(owner_module)
                 owner_module.assert_closed(Path(scope['coordinationDirectory']), 'deployment-online-worker-native.json')
                 require(set(os.listdir(scope['nativeDirectory'])) == {'deployment-runtime-control.lock'})
+                owner_module.assert_engine_start_allowed(Path(scope['coordinationDirectory']))
                 admission.begin(descriptors)
         capture = None
         if scope['purpose'] == 'capture':

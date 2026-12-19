@@ -4,6 +4,8 @@ set -eu
 case "${BACKEND_RUNTIME_ROLE:-standalone}" in
   candidate|serving)
     unset BACKEND_CONTROL_LOCK_FD BACKEND_CONTROL_LOCK_FILE
+    script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+    python3 -IB "$script_dir/backend-runtime-owner.py" --assert-unscoped-engine-start
     exec "$@"
     ;;
   standalone|control) ;;
@@ -28,7 +30,7 @@ python3 "$script_dir/continuous-online-wal-state.py"
 python3 "$script_dir/protected-bootstrap-state.py"
 python3 "$script_dir/protected-file-adoption-state.py"
 if [ "${BACKEND_RUNTIME_ROLE:-standalone}" = control ]; then
-  python3 "$script_dir/backend-runtime-owner.py" --assert-closed
+  python3 "$script_dir/backend-runtime-owner.py" --assert-control-start
   exec "$@"
 fi
 exec python3 "$script_dir/backend-runtime-owner.py" "$@"

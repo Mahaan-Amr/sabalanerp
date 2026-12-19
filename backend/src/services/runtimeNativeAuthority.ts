@@ -8,6 +8,28 @@ import {assertProtectedFileAdoptionState} from './protectedFileAdoptionState';
 const failure = () => new Error('RUNTIME_NATIVE_AUTHORITY_UNPROVEN');
 const authorityKeys = ['BACKEND_NATIVE_POSTGRES_APPLICATION_NAME', 'BACKEND_NATIVE_AUTHORITY_FILE', 'BACKEND_NATIVE_CLAIM_SHA256'];
 
+// Pin the shared directory so ENOENT can only mean the final entry is absent.
+// Never follow or parse the veto, even if it is a dangling symlink.
+function assertEngineStartAllowed(coordination: string) {
+  try {
+    const fd = fs.openSync(coordination, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const parent = fs.fstatSync(fd, { bigint: true });
+      const base = `/proc/self/fd/${fd}`;
+      const pinned = fs.statSync(base, { bigint: true });
+      if (parent.dev !== pinned.dev || parent.ino !== pinned.ino) throw failure();
+      for (const marker of ['engine-drain-intent.json', 'engine-start-inhibited.json']) {
+        try {
+          fs.lstatSync(`${base}/${marker}`);
+          throw failure();
+        } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
+      }
+      const named = fs.lstatSync(coordination, { bigint: true });
+      if (parent.dev !== named.dev || parent.ino !== named.ino) throw failure();
+    } finally { fs.closeSync(fd); }
+  } catch { throw failure(); }
+}
+
 /** Called while the existing control lock is held. Missing records retain the
  * protected legacy installation path; an existing ACTIVE or unreadable record
  * never permits a migration/restore command to bypass runtime completion. */
@@ -16,6 +38,7 @@ export function assertNativeRuntimeControlBoundary(environment: NodeJS.ProcessEn
   // fleet retirement. The host controller must prove SQL closure, revoke the
   // immutable grant and retire every slot before clearing these inventories.
   const coordination = environment.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination';
+  assertEngineStartAllowed(coordination);
   assertProtectedFileAdoptionState(coordination);
   try {
     try {
@@ -99,7 +122,9 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
   try {
     if (process.platform !== 'linux' || !(online ? ['serving', 'control'] : ['standalone', 'control']).includes(role)
       || authorityKeys.some(key => !environment[key]) || environment.BACKEND_CONTROL_LOCK_FD !== '9') throw failure();
-    const directory = online?.scope.nativeDirectory || environment.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination';
+    const coordination = environment.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination';
+    assertEngineStartAllowed(coordination);
+    const directory = online?.scope.nativeDirectory || coordination;
     const file = path.join(directory, 'deployment-runtime-native.json');
     if (!path.isAbsolute(directory) || environment.BACKEND_NATIVE_AUTHORITY_FILE !== file
       || fs.realpathSync(directory) !== directory || fs.realpathSync(file) !== file) throw failure();

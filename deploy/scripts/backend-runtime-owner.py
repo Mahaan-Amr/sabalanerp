@@ -45,11 +45,25 @@ def read_state(file):
                 and not before.st_mode & 0o077 and 0 < before.st_size <= 16384)
         raw = os.read(fd, 16385)
         after, named = os.fstat(fd), os.lstat(file)
-        require(len(raw) <= 16384 and
-                (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
-                (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                and (before.st_dev, before.st_ino) == (named.st_dev, named.st_ino))
-        value = json.loads(raw)
+
+        def snapshot(info):
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                    info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+        require(len(raw) == before.st_size and snapshot(before) == snapshot(after) == snapshot(named))
+
+        def unique_object(pairs):
+            obj = dict(pairs)
+            require(len(obj) == len(pairs))
+            return obj
+
+        def finite_number(token):
+            number = float(token)
+            require(abs(number) < float('inf'))
+            return number
+
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
+                           parse_constant=finite_number, parse_float=finite_number)
         require(isinstance(value, dict))
         return value, raw
     finally:
@@ -480,6 +494,22 @@ def assert_control_lock(directory):
     return named
 
 
+def assert_engine_start_allowed(coordination):
+    # Only ENOENT for the final component is acceptable. Never follow or
+    # interpret the marker, including a dangling symlink or partial write.
+    fd = os.open(coordination, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        for marker in ('engine-drain-intent.json', 'engine-start-inhibited.json'):
+            try:
+                os.stat(marker, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise RuntimeError('ENGINE_START_INHIBITED')
+        require(os.path.samestat(os.fstat(fd), coordination.lstat()))
+    finally:
+        os.close(fd)
+
+
 def assert_capture_gate():
     keys = ['BACKEND_CAPTURE_GATE_FD', 'BACKEND_CAPTURE_GATE_FILE',
             'BACKEND_CAPTURE_GATE_DEVICE', 'BACKEND_CAPTURE_GATE_INODE']
@@ -645,16 +675,28 @@ def refuse_production_interruption(raw):
 def run():
     require(sys.platform == 'linux' and len(sys.argv) > 1)
     coordination = Path(os.environ.get('RECOVERY_COORDINATION_DIR', '/app/recovery-coordination'))
+    if sys.argv[1:] == ['--assert-unscoped-engine-start']:
+        # A veto only. This check grants no native or online authority.
+        require(os.environ.get('BACKEND_RUNTIME_ROLE') in ('candidate', 'serving')
+                and coordination.is_absolute()
+                and not any(key.startswith(('BACKEND_ONLINE_', 'BACKEND_CONTROL_', 'BACKEND_NATIVE_',
+                                            'BACKEND_CAPTURE_')) for key in os.environ))
+        assert_engine_start_allowed(coordination)
+        return 0
     loaded = online_scope()
     directory = Path(loaded['scope']['nativeDirectory']) if loaded else coordination
     named = assert_control_lock(directory)
     online_locks = assert_online_locks(loaded) if loaded else None
     if loaded is None:
         assert_no_online_fleet(coordination)
-    if sys.argv[1:] == ['--assert-closed']:
+    if sys.argv[1:] in (['--assert-closed'], ['--assert-control-start']):
         require(loaded is None)
         assert_closed(directory)
+        if sys.argv[1] == '--assert-control-start':
+            require(os.environ.get('BACKEND_RUNTIME_ROLE') == 'control')
+            assert_engine_start_allowed(coordination)
         return 0
+    assert_engine_start_allowed(coordination)
     if sys.argv[1:] in (['--reconcile-local-reboot'], ['--reconcile-local-reboot-20261117'], ['--reconcile-local-reboot-macos-20261118']):
         require(loaded is None and os.environ.get('BACKEND_RUNTIME_ROLE', 'standalone') == 'standalone')
         proof = None
@@ -891,6 +933,7 @@ def run():
         record['captureGate'] = capture_gate
         active = encode(record)
     temporary = directory / ('deployment-runtime-native.' + instance_id + '.tmp')
+    assert_engine_start_allowed(coordination)
     write_exclusive(temporary, active)
     # From the first attempted ACTIVE publication onward every uncertainty is a
     # retained native hold, even if a directory sync or later logging fails.
@@ -932,6 +975,7 @@ def run():
                          BACKEND_NATIVE_AUTHORITY_FILE=str(file),
                          BACKEND_NATIVE_CLAIM_SHA256=hashlib.sha256(active).hexdigest())
         descriptors = [9] + ([10] if capture_gate else []) + ([11] if loaded else []) + ([12] if loaded and loaded['scope']['worker'] else [])
+        assert_engine_start_allowed(coordination)
         child = subprocess.Popen(sys.argv[1:], env=child_env, pass_fds=tuple(descriptors))
         root_pid, root_status, signalled = child.pid, None, set()
         while True:

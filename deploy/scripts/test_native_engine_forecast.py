@@ -46,7 +46,13 @@ class ForecastTest(unittest.TestCase):
         self.assertIs(result['mutationAllowed'], False)
         self.assertIs(result['releaseReady'], False)
         self.assertEqual(result['production']['requiredBytes'], 15_610_069_357)
-        self.assertEqual(result['backup']['requiredBytes'], 15_676_630_631)
+        ceiling = result['streamLimitBytes']
+        self.assertLess(ceiling, storage.GIB)
+        self.assertGreater(ceiling, result['bulkBoundBytes'])
+        self.assertEqual(result['backupBulkBytes'], ceiling)
+        self.assertEqual(result['inventoryBulkBytes'], 10*storage.GIB)
+        self.assertEqual(result['backup']['requiredBytes'],
+                         2*storage.GIB + ((2*storage.GIB + ceiling)*105 + 99)//100)
         self.assertGreater(result['production']['shortfallBytes'], 0)
         self.assertGreater(result['backup']['surplusBytes'], 0)
         self.assertLess(result['bulkBoundBytes'], storage.GIB)

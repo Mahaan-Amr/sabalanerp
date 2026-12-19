@@ -11,7 +11,7 @@ import time
 from docker_engine_controller import Blocked, require
 import native_checkpoint as archive
 from native_engine_bulk import bulk_digest
-from native_engine_bulk_pack import _dependencies, _readback
+from native_engine_bulk_pack import _readback
 from native_engine_bulk_transport import seal_and_prove_stream, verify_remote_stream
 from native_engine_checkpoint import NativeEngineCheckpoint
 from native_engine_cold import VOLUMES, _read_only
@@ -208,7 +208,8 @@ class NativeEngineCoverage:
                 and evidence['operation'] == recovery.operation == c.operation
                 and evidence['pin'] == c.pin == recovery.pin
                 and evidence['limit'] == self.limit == self.storage.bulk_limit(c)
-                and 0 < receipt['size'] <= self.limit
+                and evidence['bound'] == self.storage.stream_proof(c)
+                and type(receipt['size']) is int and 0 < receipt['size'] <= self.limit
                 and receipt['bulk']['bulk_digest'] == recovery.local_bulk)
         return receipt
 
@@ -247,19 +248,23 @@ class NativeEngineCoverage:
             options = dict(operation=operation, guard=check, pin=c.pin, verifier=c.verifier,
                            writer=c.transfer)
             require(self.limit == self.storage.bulk_limit(c))
+            bound = self.storage.stream_bound(recovery, refs, check, reverse=step == 4)
             if step == 3:
+                self.storage.before_upload(recovery)
+                check()
                 # Reject known source or dependency drift before opening the
                 # exclusive remote object. Sealing repeats both checks.
-                _dependencies(refs, check)
                 require(bulk_digest(operation=operation, bulk=bulk, inventory=recovery.inventory,
                                     guard=check, root=ROOT) == recovery.local_bulk)
+                require(_points(operation, retention) == points and gate.capture.retention == retention
+                        and _sha(gate.row.encode()) == row and _references(points, gate, check)[2] == pins)
                 result = seal_and_prove_stream(**options, limit=self.limit, public_pem=c.public_pem,
                                                inventory=recovery.inventory, bulk=bulk,
                                                references=refs, root=ROOT)
                 receipt = result['receipt']
                 require(receipt['bulk']['bulk_digest'] == recovery.local_bulk)
                 self.data = _canonical(dict(result, retention=retention, checkpoint=row,
-                                            pin=c.pin, limit=self.limit))
+                                            pin=c.pin, limit=self.limit, bound=bound))
                 with _create(record) as out:
                     require(out.write(self.data) == len(self.data))
                 self.record = _private(record)

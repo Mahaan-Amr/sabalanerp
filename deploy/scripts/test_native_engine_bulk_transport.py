@@ -160,3 +160,99 @@ class TransportTest(unittest.TestCase):
         transfer_bulk(self.local, upload=self.upload, **self.options)
         argv, = self.process.call_args.args
         self.assertEqual(argv[argv.index('-p') + 1], '2222')
+
+
+@unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Linux root fixture')
+class StreamProofTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        fixtures.BulkSealTest.setUpClass()
+
+    def setUp(self):
+        import subprocess
+        import sys
+        from unittest.mock import Mock
+        from test_native_engine_stream import PEER, WRITER
+
+        fixture = fixtures.BulkSealTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.root / 'engine-1-bulk' / 'bulk.enc'
+        self.options = dict(operation='engine-1', pin=fixture.pin, guard=lambda: None,
+                            writer=WRITER.copy(), verifier=dict(WRITER, user='verify', identity='/id'))
+        self.capture = dict(fixture.f.options, public_pem=fixture.public, references=None,
+                            limit=2000000)
+        self.sessions = []
+        self.peer = PEER.replace('demo-bulk', 'engine-1-bulk').replace(
+            'file.read(count)', 'file.read(min(count, 16383))')
+        popen = subprocess.Popen
+
+        def connect(argv, **kwargs):
+            self.sessions.append(argv[-1])
+            if argv[-1] == 'sftp':
+                self.assertEqual(argv[-2], 'transfer@backup.invalid')
+                return popen([sys.executable, '-B', '-c', self.peer, self.path], **kwargs)
+            self.assertEqual(argv[-2:], ['verify@backup.invalid', 'verify-engine-bulk-v1'])
+            child = Mock(returncode=0)
+
+            def exchange(data, timeout):
+                kwargs['stdout'].write(answer(data, root=self.root, private_pem=fixture.private,
+                                              guard=lambda: None))
+            child.communicate.side_effect = exchange
+            return child
+
+        self.enterContext(patch('subprocess.Popen', connect))
+
+    def test_short_reads_and_fresh_proof_without_reupload(self):
+        from native_engine_bulk_transport import seal_and_prove_stream, verify_remote_stream
+        result = seal_and_prove_stream(**(self.capture | self.options))
+        self.assertIs(result['complete_recovery'], False)
+        self.assertEqual(result['receipt']['size'], self.path.stat().st_size)
+        again = verify_remote_stream(receipt=result['receipt'], **self.options)
+        self.assertNotEqual(result['proof'], again['proof'])
+        self.assertEqual(self.sessions, ['sftp', 'sftp', 'verify-engine-bulk-v1',
+                                         'sftp', 'verify-engine-bulk-v1'])
+
+    def test_wrong_digest_or_size_stops_before_challenge(self):
+        from docker_engine_controller import Blocked
+        from native_engine_bulk_transport import seal_and_prove_stream, verify_remote_stream
+        receipt = seal_and_prove_stream(**(self.capture | self.options))['receipt']
+        for changes in (dict(size=receipt['size'] + 1), dict(size=receipt['size'] - 1),
+                        dict(sha256='0' * 64)):
+            self.sessions.clear()
+            with self.assertRaises(Blocked):
+                verify_remote_stream(receipt=receipt | changes, **self.options)
+            self.assertEqual(self.sessions, ['sftp'])
+
+    def test_writer_and_verifier_must_be_separate_before_upload(self):
+        from docker_engine_controller import Blocked
+        from native_engine_bulk_transport import seal_and_prove_stream
+        for changes in (dict(user='transfer'), dict(identity=Path('/key'))):
+            options = dict(self.options, verifier=self.options['verifier'] | changes)
+            with self.assertRaises(Blocked):
+                seal_and_prove_stream(**(self.capture | options))
+            self.assertFalse(self.sessions)
+
+    def test_receipt_must_survive_guard_callbacks_during_reverse_read(self):
+        from docker_engine_controller import Blocked
+        from native_engine_bulk_transport import seal_and_prove_stream, verify_remote_stream
+        receipt = seal_and_prove_stream(**(self.capture | self.options))['receipt']
+        self.sessions.clear()
+
+        def mutate():
+            if self.sessions == ['sftp']:
+                receipt['size'] = 1
+
+        self.options['guard'] = mutate
+        with self.assertRaises(Blocked):
+            verify_remote_stream(receipt=receipt, **self.options)
+        self.assertEqual(self.sessions, ['sftp'])
+
+    def test_loss_of_custody_during_readback_blocks_the_verifier(self):
+        from docker_engine_controller import Blocked
+        from native_engine_bulk_transport import seal_and_prove_stream
+        self.options['guard'] = lambda: len(self.sessions) < 2
+        with self.assertRaises(Blocked):
+            seal_and_prove_stream(**(self.capture | self.options))
+        self.assertEqual(self.sessions, ['sftp', 'sftp'])

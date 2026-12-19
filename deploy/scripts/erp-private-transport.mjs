@@ -250,7 +250,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const provider=await startPrivateProviders({containers:Object.fromEntries(keys.map((k,i)=>[k,ids[i]])),
     custody:business.providerCustody});
   const {acknowledge,observeWrite}=createPrivateBusiness({request,fixture:business.fixture,provider,
-    owner,postgres,servingCommit,candidateCommit,expansion:proposal.expansion});
+    owner,postgres,servingCommit,candidateCommit,stage:proposal.stage,apiLedgerSha256:input.apiLedgerSha256,expansion:proposal.expansion});
   async function finish() {
     await provider.close();
     assert.equal(custody.size,pins.size);

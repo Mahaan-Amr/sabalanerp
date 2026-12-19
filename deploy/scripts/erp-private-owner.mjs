@@ -9,17 +9,23 @@ const consumed=new WeakSet();
 
 // Accept only the in-process result from this attempt, never caller-supplied
 // evidence or a saved report from a previous session.
-function reconcile({owner,grants,servingCommit,custody,business},evidence) {
+function reconcile({owner,grants,servingCommit,custody,business,apiLedgerSha256},evidence) {
   const {blue,jobs,green,greenJobs,returnJobs}=grants;
   const {expansion,rollback,terminal,handoffs}=evidence;
   const {closures,readback}=terminal;
   const changed='ERP_PRIVATE_TERMINAL_CHANGED';
   const digest=/^[a-f0-9]{64}$/;
   assert.equal(evidence.productionAdmission,false);
-  assert.equal(expansion.productionAdmission,false);
-  assert.match(expansion.migration,/^\d{14}_[a-z0-9_]+$/);
-  assert.equal(typeof expansion.applied,'boolean');
-  for (const hash of [expansion.sqlSha256,rollback.rowSha256,rollback.receiptSha256,
+  if (apiLedgerSha256!==undefined) {
+    assert.match(apiLedgerSha256,digest);
+    assert.deepEqual(expansion,{stage:'api',ledgerSha256:apiLedgerSha256,applied:false,productionAdmission:false},changed);
+  } else {
+    assert.equal(expansion.productionAdmission,false);
+    assert.match(expansion.migration,/^\d{14}_[a-z0-9_]+$/);
+    assert.equal(typeof expansion.applied,'boolean');
+    assert.match(expansion.sqlSha256,digest);
+  }
+  for (const hash of [rollback.rowSha256,rollback.receiptSha256,
     readback.dataSha256,readback.fileSha256]) assert.match(hash,digest);
   assert.deepEqual(rollback,{code:servingCommit,database:'retain-current',files:'retain-current',
     rowSha256:rollback.rowSha256,receiptSha256:rollback.receiptSha256,productionAdmission:false},changed);
@@ -46,10 +52,10 @@ function reconcile({owner,grants,servingCommit,custody,business},evidence) {
 
 export async function runPrivateQualificationOwner({grantsSha256,session,advisory,ownership,readCheckpoint,probe,
   custody,business,repository,owner:original,postgres,servingCommit,candidateCommit,reviewFile,reviewSha256,
-  grants,containers,network,coordination,selectorDirectory}) {
+  apiLedgerSha256,grants,containers,network,coordination,selectorDirectory}) {
   const {providerCustody,...scenario}=business;
   const input=structuredClone({repository,owner:original,postgres,servingCommit,candidateCommit,reviewFile,reviewSha256,
-    grants,containers,network,coordination,selectorDirectory,business:scenario});
+    apiLedgerSha256,grants,containers,network,coordination,selectorDirectory,business:scenario});
   input.custody=custody;
   input.business.providerCustody=providerCustody;
   assert.equal(checkpointSha(checkpointCanonicalBytes(input.grants)),grantsSha256,'ERP_PRIVATE_GRANTS_CHANGED');

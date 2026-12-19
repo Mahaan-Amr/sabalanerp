@@ -97,13 +97,13 @@ test('even a pinned malformed grant cannot launch a provider',async t=>{
 
 // Substitute only the Linux Engine boundary in this test process. Production
 // imports have no selectable runner and no hook to mint a terminal outcome.
-for (const outcome of ['confirmed','wrongWorker','lostLease']) test(
+for (const outcome of ['confirmed','wrongWorker','lostLease','api','apiDrift']) test(
   'terminal evidence under the original private lease: '+outcome,async t=>{
   const {registerHooks}=await import('node:module');
   const source=`
     import {createHash} from 'node:crypto';
     const sha=value=>createHash('sha256').update(value).digest('hex');
-    export async function runNativePrivateExpansion({host,custody,grants,owner,servingCommit}) {
+    export async function runNativePrivateExpansion({host,custody,grants,owner,servingCommit,apiLedgerSha256}) {
       const phases=['ONLINE_EXPANDING','ONLINE_ACCEPTING','ONLINE_READY','ONLINE_PUBLISHING',
         'ONLINE_SERVING','ONLINE_ROLLBACK_PUBLISHING'];
       for(let i=1;i<phases.length;i++) await host.transition(phases[i-1],phases[i]);
@@ -119,7 +119,9 @@ for (const outcome of ['confirmed','wrongWorker','lostLease']) test(
         workerSha256:digest('${outcome==='wrongWorker'?'greenJobs':'returnJobs'}'),
         database:{...grants.blue.scope.database,oid:owner.databaseOid},
         readback:{id:'sale',commit:servingCommit,jobId:'notice',dataSha256:sha('sale'),fileSha256:sha('pdf'),effects:1}};
-      const expansion={migration:'20260101000000_sale',sqlSha256:sha('ddl'),applied:true,productionAdmission:false};
+      const expansion=${outcome.startsWith('api')}?
+        {stage:'api',ledgerSha256:${outcome==='apiDrift'}?sha('wrong'):apiLedgerSha256,applied:false,productionAdmission:false}:
+        {migration:'20260101000000_sale',sqlSha256:sha('ddl'),applied:true,productionAdmission:false};
       const rollback={code:servingCommit,database:'retain-current',files:'retain-current',rowSha256:sha('row'),
         receiptSha256:sha('receipt'),productionAdmission:false};
       return {terminal,expansion,rollback,handoffs,productionAdmission:false};
@@ -131,6 +133,7 @@ for (const outcome of ['confirmed','wrongWorker','lostLease']) test(
   t.after(()=>hooks.deregister());
   const {runPrivateQualificationOwner:run}=await import('../../deploy/scripts/erp-private-owner.mjs?synthetic'+outcome);
   const {input,checkpoint,monitor}=fixture(t);
+  if (outcome.startsWith('api')) input.apiLedgerSha256=sha('ledger');
   const phases=[];
   input.readCheckpoint=async({phase})=>{
     phases.push(phase);
@@ -139,13 +142,13 @@ for (const outcome of ['confirmed','wrongWorker','lostLease']) test(
     return checkpoint;
   };
   input.session.query=async(_sql,values)=>({rows:[values[13]?{phase:values[13]}:{id:'private'}]});
-  if (outcome==='confirmed') {
+  if (outcome==='confirmed'||outcome==='api') {
     const result=await run(input);
     assert.equal(result.productionAdmission,false);
     assert.equal(result.status,'HELD');
     assert.equal(result.reason,'ERP_PRIVATE_ROLLBACK_RECONCILED');
   } else {
-    await assert.rejects(run(input),outcome==='wrongWorker'?/ERP_PRIVATE_TERMINAL_CHANGED/:/ERP_PRIVATE_LEASE_LOST/);
+    await assert.rejects(run(input),outcome!=='lostLease'?/ERP_PRIVATE_TERMINAL_CHANGED/:/ERP_PRIVATE_LEASE_LOST/);
   }
   assert.equal(phases.at(-1),'ONLINE_ROLLBACK_PUBLISHING');
   assert.equal(input.custody.get(input.grants.returnJobs.scope.runtimeId),1);

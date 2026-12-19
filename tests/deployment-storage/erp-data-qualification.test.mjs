@@ -49,6 +49,9 @@ test('private API plan pins both commits, keeps one owner and preserves acknowle
   assert.equal(result.productionAdmission, false);
   assert.equal(result.workerOwner, servingCommit);
   assert.deepEqual(result.rollback, {code:servingCommit, database:'retain-current', files:'retain-current'});
+  const handoff={format:'erp-data-review/v2',worker:'exclusive-after-publication'};
+  assert.equal(plan(target,handoff).workerOwner,'published-epoch');
+  assert.equal(plan(target,{...handoff,stage:'expand'}).route,'protected-maintenance');
   assert.equal(plan(target, {worker:'both'}).route, 'protected-maintenance');
   assert.equal(plan(target, {writes:'forward'}).route, 'protected-maintenance');
   assert.equal(plan(target, {servingCommit:target}).route, 'protected-maintenance');
@@ -87,17 +90,17 @@ test('backfill precedes activation and physical contraction requires a separate 
 });
 
 const databaseName = 'qa_application_native_'+'1'.repeat(32);
-async function privateFixture(t, database=databaseName) {
+async function privateFixture(t, database=databaseName,stage='expand') {
   const {openPrivateExpansion} = await import('../../deploy/scripts/erp-private-expansion.mjs');
   const {repo, commit, plan, servingCommit} = fixture(t);
-  const candidateCommit = commit({[schema]:expanded, [sqlFile]:sql});
-  const {reviewSha256} = plan(candidateCommit, {stage:'expand'});
+  const candidateCommit = commit(stage==='api'?{[api]:'v2'}:{[schema]:expanded,[sqlFile]:sql});
+  const {reviewSha256} = plan(candidateCommit,{stage});
   const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
   const checkpoint = {deploymentId:'private', releaseId:'green', localVerified:true, remoteVerified:true,
     targetCommit:candidateCommit,captureMethod:'ONLINE_COHERENT_WAL',independentRestoreVerified:true,
     sourceDatabase:{name:databaseName,systemIdentifier:'321',oid:'123'},
     restoreVerified:true, manifestReadable:true, compatibility:{local:{compatible:true}, remote:{compatible:true}}};
-  const history = {migration_name:'20260101000000_orders',finished:true,rolled_back:false,
+  const history = {migration_name:'20260101000000_orders',finished:true,rolled_back:false,applied_steps_count:1,logs:null,
     checksum:sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')};
   const state = {ledger:[history],columns:[],ddl:0,rows:[{id:'old'}],system:'321',checkpoint};
   const tx = {
@@ -110,7 +113,7 @@ async function privateFixture(t, database=databaseName) {
       assert.fail(statement);
     },
     async $queryRawUnsafe(statement,id) {
-      assert.match(statement,/FROM public\."Orders"/);
+      assert.match(statement,stage==='api'?/r\."notes" AS value[\s\S]*FROM public\."sales_contracts"/:/FROM public\."Orders"/);
       return state.rows.filter(row=>row.id===id).map(row=>({value:row.externalId,digest:sha(JSON.stringify(row))}));
     },
     async $executeRawUnsafe(statement) {
@@ -132,7 +135,8 @@ async function privateFixture(t, database=databaseName) {
   const controller = {async revalidate() {return structuredClone(checkpoint);}};
   const input = {repository:repo,servingCommit,candidateCommit,
     reviewFile:path.join(repo,'review.json'),reviewSha256,db,owner,controller};
-  const runner = openPrivateExpansion(input);
+  if (stage==='api') input.apiLedgerSha256=sha(checkpointCanonicalBytes([[history.migration_name,history.checksum]]));
+  const runner = stage==='expand'?openPrivateExpansion(input):undefined;
   return {state,runner,controller,servingCommit,candidateCommit,input};
 }
 
@@ -242,9 +246,27 @@ test('changed files and duplicate effects prevent draining a candidate',async t=
   }
 });
 
-for (const outcome of ['confirmed','lostAck','ledgerDrift','wrongPdf','workerDrift','stale','active','lateDuplicate','lateMutation']) test(
-  'private controller rejects lost publication and requires terminal evidence: '+outcome,async t=>{
-  const f = await privateFixture(t);
+test('API-only qualification refuses incomplete or ambiguous history without repairing the ledger',async t=>{
+  const {input,state,servingCommit,candidateCommit}=await privateFixture(t,databaseName,'api');
+  const {openPrivateExpansion}=await import('../../deploy/scripts/erp-private-expansion.mjs');
+  const review=JSON.stringify({format:'erp-data-review/v2',servingCommit,candidateCommit,stage:'api',
+    supportedClients:'all',writes:'bidirectional',worker:'exclusive-after-publication'});
+  writeFileSync(input.reviewFile,review);
+  const runner=openPrivateExpansion({...input,reviewSha256:sha(review)});
+  const [row]=state.ledger;
+  for (const ledger of [[],[row,row],[row,{...row,rolled_back:true}],[{...row,finished:false}],
+    [{...row,logs:'failure'}],[{...row,applied_steps_count:0}],[{...row,migration_name:'different'}]]) {
+    state.ledger=structuredClone(ledger);
+    await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_/);
+    assert.deepEqual(state.ledger,ledger);
+    assert.equal(state.ddl,0);
+  }
+});
+
+for (const stage of ['api','expand']) for (const outcome of [
+  'confirmed','lostAck','ledgerDrift','wrongPdf','workerDrift','stale','active','lateDuplicate','lateMutation']) test(
+  'private controller rejects lost publication and requires terminal evidence: '+stage+' '+outcome,async t=>{
+  const f = await privateFixture(t,databaseName,stage);
   const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
   const {PassThrough} = await import('node:stream');
   const {EventEmitter} = await import('node:events');
@@ -343,10 +365,15 @@ for (const outcome of ['confirmed','lostAck','ledgerDrift','wrongPdf','workerDri
   await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED/);
   assert.deepEqual(launches,[]);
   const review=JSON.stringify({format:'erp-data-review/v2',servingCommit:f.servingCommit,
-    candidateCommit:f.candidateCommit,stage:'expand',supportedClients:'all',writes:'bidirectional',
+    candidateCommit:f.candidateCommit,stage,supportedClients:'all',writes:'bidirectional',
     worker:'exclusive-after-publication'});
   writeFileSync(input.reviewFile,review);
   input.reviewSha256=sha(review);
+  if (stage==='api' && outcome==='confirmed') {
+    for (const apiLedgerSha256 of [undefined,sha('wrong')]) {
+      await assert.rejects(runPrivateExpansion({...input,apiLedgerSha256}),/ERP_PRIVATE_LEDGER_PIN_CHANGED/);
+    }
+  }
   const wrongOid={...input.owner,databaseOid:'444'};
   await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
   assert.deepEqual(launches,[]);
@@ -384,6 +411,11 @@ for (const outcome of ['confirmed','lostAck','ledgerDrift','wrongPdf','workerDri
     return;
   }
   const result=await runPrivateExpansion(input);
+  if (stage==='api') {
+    assert.equal(f.state.ddl,0);
+    assert.equal(f.state.ledger.length,1);
+    assert.deepEqual(result.expansion,{stage,ledgerSha256:input.apiLedgerSha256,applied:false,productionAdmission:false});
+  }
   const ids=['blue','jobs','green','greenJobs','returnJobs'].map(key=>sha(key));
   assert.deepEqual(launches,ids);
   assert.deepEqual(writes,[sha('green')]);

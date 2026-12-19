@@ -81,7 +81,7 @@ export function plan(repository, servingCommit, candidateCommit, file, reviewSha
   if ((migration || schemaChanged) && !expansion) return maintenance('unsupported-schema-change');
   const expected = {format:'erp-data-review/v1', servingCommit, candidateCommit, stage:expansion ? 'expand' : 'api',
     supportedClients:'all', writes:'bidirectional', worker:'serving-only'};
-  const candidateWorkers = Boolean(expansion) && isDeepStrictEqual(review,
+  const candidateWorkers = isDeepStrictEqual(review,
     {...expected,format:'erp-data-review/v2',worker:'exclusive-after-publication'});
   if (!candidateWorkers && !isDeepStrictEqual(review, expected)) return maintenance('compatibility-unproven');
   return {...identity, route:'private-data-qualification', stage:review.stage,
@@ -97,7 +97,7 @@ export function plan(repository, servingCommit, candidateCommit, file, reviewSha
     requiredEvidence:[
       'verify-immutable-pair-lease-and-independent-recovery',
       'prove-serving-worker-fence-and-inert-candidate',
-      ...(expansion ? ['bound-ddl-and-reconcile-interrupted-ledger', 'verify-both-writers-on-expanded-schema'] : []),
+      ...(expansion ? ['bound-ddl-and-reconcile-interrupted-ledger', 'verify-both-writers-on-expanded-schema'] : ['verify-unchanged-migration-ledger']),
       'exercise-both-apis-with-all-supported-clients',
       'interrupt-publication-and-reconcile-one-serving-epoch',
       'acknowledge-candidate-write-file-and-job',

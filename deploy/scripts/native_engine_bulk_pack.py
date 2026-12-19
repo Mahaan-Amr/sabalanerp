@@ -4,7 +4,8 @@ v1 consists of one ASCII JSON header line followed by postorder JSON lines
 [name, cold identity, hex xattrs, content, storage]. After an inline line come
 exactly identity[5] raw bytes. A duplicate reuses previously emitted bytes by
 SHA256, *not* the inode. Only identical (dev, ino) identify hardlinks. Symlink
-content is the literal target. The backing device has metadata only. EOF and
+content is the literal target. The backing device and validated overlay
+whiteouts have metadata only. EOF and
 all bytes are bound by the externally protected receipt. No extraction here.
 """
 import functools
@@ -17,7 +18,7 @@ from pathlib import Path
 import stat
 
 from docker_engine_controller import Blocked, require
-from native_engine_bulk import _compare
+from native_engine_bulk import _Whiteouts, _compare
 from native_engine_cold import VOLUMES, _Digest, _identity, _read_only
 from native_engine_overlay import _sha
 from native_engine_stage import _copy
@@ -154,14 +155,23 @@ def _decode(reader, guard):
     records = hashlib.sha256()
     dependencies = {}
     seen = {}
+    whiteouts = _Whiteouts()
     while line := reader.readline(MAX_LINE):
         guard()
         require(line.endswith(b'\n'))
         record = json.loads(line)
-        name, identity, _, content, storage = record
+        name, identity, attrs, content, storage = record
         size = identity[5]
         if not stat.S_ISREG(identity[4]):
             require(storage is None)
+            if stat.S_ISCHR(identity[4]):
+                whiteouts.add(name, identity, attrs, content)
+            elif stat.S_ISBLK(identity[4]):
+                require(name == VOLUMES + '/backingFsBlockDev' and content is None
+                        and identity[2:5] == [0, 0, stat.S_IFBLK | 0o600]
+                        and identity[6] == 1 and identity[7] == identity[0])
+            else:
+                require(stat.S_ISDIR(identity[4]) or stat.S_ISLNK(identity[4]))
         elif storage == 'external':
             dependencies[name] = [content, size]
         elif storage == 'duplicate':
@@ -179,6 +189,7 @@ def _decode(reader, guard):
             require(digest.hexdigest() == content)
             seen[content] = size
         records.update(_sha(record[:4]).encode())
+    whiteouts.finish()
     require(seen)
     return operation, _sha([pins, records.hexdigest()]), dependencies
 

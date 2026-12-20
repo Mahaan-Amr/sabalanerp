@@ -319,7 +319,7 @@ def probe_ingress(held, interrupted=False):
         elif not interrupted:
             paths['/api/ready'] = health
         for route in (['--resolve', domain + ':443:127.0.0.1'],
-                      ['--unix-socket', EDGE_SOCKET + '/upstream.sock']):
+                      ['--unix-socket', EDGE_SOCKET + '/upstream.sock', '-H', 'X-Real-IP: 127.0.0.1']):
             for path, status in paths.items():
                 require(subprocess.check_output(['curl', '-q', '--noproxy', '*', '-sS', '--max-time', '5',
                     *route, '-o', '/dev/null', '-w', '%{http_code}', 'https://' + domain + path]) == status)

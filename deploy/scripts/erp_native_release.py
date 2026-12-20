@@ -112,10 +112,22 @@ def enrollment(mode, bootstrap):
     require(re.fullmatch('[a-f0-9]{40}', sha))
     stage = BASE / sha
     operator = BASE / ('operator-' + sha)
-    require(HERE.parents[1] in (operator, stage))
     require(recovery.private_observer_tree(stage) == policy['observerTreeSha256'])
-    for name in ('erp_native_release.py','same-release-host.py','erp-protected-routing-owner.mjs'):
-        require((HERE / name).read_bytes() == (stage / 'deploy/scripts' / name).read_bytes())
+    if mode == 'preview' and HERE.parents[1] != stage:
+        # A reviewed observer update can follow adoption. Keep the mounted
+        # edge tree pinned separately and verify both trees on every use.
+        successor = BASE / 'approved-observer.json'
+        recovery.trusted(successor)
+        pg.owned(successor, stat.S_ISREG, 0o400)
+        receipt = json.loads(successor.read_bytes())
+        require(receipt['edge'] == sha and re.fullmatch('[a-f0-9]{40}', receipt['operations']))
+        require(HERE.parents[1] == BASE / receipt['operations'])
+        require(recovery.private_observer_tree(HERE.parents[1]) == receipt['observerTreeSha256'])
+        require(recovery.installed()['same-release-host.py'] == recovery.file_digest(HERE / 'same-release-host.py'))
+    else:
+        require(HERE.parents[1] in (operator, stage))
+        for name in ('erp_native_release.py','same-release-host.py','erp-protected-routing-owner.mjs'):
+            require((HERE / name).read_bytes() == (stage / 'deploy/scripts' / name).read_bytes())
     require(mode == 'preview' or policy['bootstrap'] == bootstrap)
     for name in ('bootstrap','promote'):
         proof = BASE / ('qualification-' + policy['bootstrap']) / plan[name]

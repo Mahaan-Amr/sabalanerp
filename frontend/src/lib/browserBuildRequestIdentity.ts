@@ -20,11 +20,16 @@ export function bindBrowserBuildRequestIdentity(headers: {
  * byte (including signed tokens). This value grants no session or permission. */
 export function bindBrowserBuildResourceUrl(value: string, backendOrigin: string): string {
   if (value.startsWith('//') || /^(?:data|blob):/i.test(value)) return value;
+  // The production /api configuration has no explicit origin. Absolute URLs
+  // on this site still belong to the tab that issued the download.
   const absolute = /^https?:\/\//i.test(value);
   let parsed: URL;
   try {
-    parsed = new URL(value, 'https://sabalan-resource.invalid');
-    if (absolute && (!backendOrigin || parsed.origin !== new URL(backendOrigin).origin)) return value;
+    const base = backendOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+    if (absolute && !base) return value;
+    const origin = base ? new URL(base).origin : 'https://sabalan-resource.invalid';
+    parsed = new URL(value, origin);
+    if (parsed.origin !== origin || parsed.username || parsed.password) return value;
   } catch { return value; }
   if (!['/api', '/files'].some(prefix => parsed.pathname === prefix || parsed.pathname.startsWith(prefix + '/'))) return value;
   const supplied = parsed.searchParams.getAll('__sabalan_build');

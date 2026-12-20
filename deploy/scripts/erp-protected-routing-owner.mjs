@@ -280,6 +280,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined,'ERP_ROUTING_ACTIVE_PROTECTED_OPERATION');
     }
   };
+  let nativeRelease;
   if (online) {
     assertNoActiveSession();
     const adoption = JSON.parse(readPinnedContent(path.join(root,'adopted.json'),undefined,{privatePlan:true,maximum:4096}));
@@ -287,6 +288,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.equal(adoption.commit,decision.backendCommit);
     assert.equal(adoption.edgeImage,edge.Image);
     assert.equal(adoption.backendImage,baseline.backend.Image);
+    if (hostDatabase) {
+      assert.match(adoption.deploymentId,/^deploy-[A-Za-z0-9_-]{1,43}$/);
+      nativeRelease = {deploymentId:adoption.deploymentId,releaseId:adoption.deploymentId.slice(7),
+        targetCommit:adoption.commit};
+    }
   }
   let databaseProof;
   function verifyNativeFleet() {
@@ -294,9 +300,16 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const mounts = baseline.backend.Mounts.filter(m=>m.Destination===socket);
     assert.ok(mounts.length===1 && mounts[0].Type==='bind' && mounts[0].Source===socket
       && mounts[0].RW===false && mounts[0].Propagation==='rprivate','ERP_ROUTING_DATABASE_MOUNT');
+    const binding = nativeRelease ?? initialSession;
+    for (const [key,value] of Object.entries({APP_COMMIT:binding.targetCommit,
+      DEPLOYMENT_RELEASE_ID:binding.releaseId,DEPLOYMENT_APPLICATION_TOPOLOGY:'erp-only'})) {
+      assert.deepEqual(baseline.backend.Config.Env.filter(line=>line.startsWith(key+'=')),[key+'='+value],
+        'ERP_ROUTING_BACKEND_RELEASE_CHANGED');
+    }
     const retained = service('postgres',true);
     assert.ok(retained && retained.State.Status==='exited' && !retained.State.Running,
       'ERP_ROUTING_DATABASE_CONTAINER_CONFLICT');
+    assert.equal(retained.Image,decision.postgresImage,'ERP_ROUTING_DATABASE_ROLLBACK_IMAGE_CHANGED');
     return [retained.Id,retained.Image,retained.State.FinishedAt];
   }
   const retainedDatabase = hostDatabase ? verifyNativeFleet() : null;
@@ -327,7 +340,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       AND EXISTS (${advisoryMatch(holder)})
       AND (${online ? "current_setting('max_connections')::integer - current_setting('superuser_reserved_connections')::integer - (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend') >= 10" : 'TRUE'})
       ORDER BY d."startedAt" DESC LIMIT 1;`;
-    const proof = hostDatabase ? nativeCheckpoint(repository,online ? {holder} :
+    const proof = hostDatabase ? nativeCheckpoint(repository,online ? {holder,...nativeRelease} :
       {deploymentId,releaseId,targetCommit,leaseToken}) : null;
     if (hostDatabase) {
       assert.deepEqual(verifyNativeFleet(),retainedDatabase);

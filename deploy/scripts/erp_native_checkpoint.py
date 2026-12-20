@@ -19,13 +19,20 @@ def read_checkpoint(authority):
     identity = pg.verify()
     pg.require(identity["database"] == "sabalanerp" and identity["auth"] == "scram"
                and identity["operator"] == identity["peerRole"], "unexpected routing database")
-    online = set(authority) == {"holder"}
+    pg.require(re.fullmatch(r"deploy-[A-Za-z0-9_-]{1,43}", authority["deploymentId"])
+               and authority["deploymentId"] == "deploy-" + authority["releaseId"]
+               and re.fullmatch(r"[a-f0-9]{40}", authority["targetCommit"]), "invalid release binding")
+    online = set(authority) == {"holder", "deploymentId", "releaseId", "targetCommit"}
     if online:
         holder = authority["holder"]
         pg.require(re.fullmatch(r"sabalan-lock-edge-[0-9a-f]{32}", holder), "invalid routing owner")
-        predicate = """d.phase IN ('COMPLETED','COMPLETED_WITH_NOTIFICATION_FAILURE','ABORTED')
-        AND d."activeKey" IS NULL AND NOT EXISTS
-        (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL)
+        predicate = f"""d.id='{authority["deploymentId"]}' AND d."releaseId"='{authority["releaseId"]}'
+        AND d."targetCommit"='{authority["targetCommit"]}' AND d.phase='COMPLETED'
+        AND d."activeKey" IS NULL AND d."completedAt" IS NOT NULL
+        AND d."reportJson"->>'deploymentId'=d.id AND d."reportJson"->>'releaseId'=d."releaseId"
+        AND NOT EXISTS (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL)
+        AND NOT EXISTS (SELECT FROM public.deployment_operations newer
+            WHERE newer.id<>d.id AND newer."startedAt">=d."startedAt")
         AND current_setting('max_connections')::integer - current_setting('superuser_reserved_connections')::integer
             - (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend') >= 10"""
     else:
@@ -36,8 +43,8 @@ def read_checkpoint(authority):
         pg.require(len(holder) <= 63, "truncated advisory name")
         predicate = """d.id='{deploymentId}' AND d."releaseId"='{releaseId}'
         AND d."targetCommit"='{targetCommit}' AND encode(sha256(convert_to(d."leaseToken",'UTF8')),'hex')='{tokenHash}'
-        AND d.phase='GATES_PASSED' AND d."activeKey" IS NOT NULL
-        AND d."leaseExpiresAt" > clock_timestamp()""".format(**authority, tokenHash=hashlib.sha256(authority["leaseToken"].encode()).hexdigest())
+        AND d.phase='GATES_PASSED' AND d."activeKey"='production' AND d."completedAt" IS NULL
+        AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'""".format(**authority, tokenHash=hashlib.sha256(authority["leaseToken"].encode()).hexdigest())
     sql = f"""BEGIN READ ONLY;
     SET LOCAL search_path=pg_catalog;
     SET LOCAL statement_timeout='5s';
@@ -55,7 +62,8 @@ def read_checkpoint(authority):
       AND l.classid=0 AND l.objid=741936425 AND l.objsubid=1 AND l.database=a.datid
       AND a.datname='postgres' AND a.application_name='{holder}' AND a.usename=current_user
       AND meta.c @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
-      AND meta.c->>'id'=d.id AND meta.c->>'releaseId'=d."releaseId"
+      AND meta.c->>'id'=d.id AND meta.c->>'deploymentId'=d.id
+      AND meta.c->>'releaseId'=d."releaseId" AND meta.c->>'targetCommit'=d."targetCommit"
       AND meta.c->'sourceDatabase'=jsonb_build_object('name',current_database(),'oid',db.oid::text,
           'systemIdentifier',(pg_control_system()).system_identifier::text)
       AND meta.c->'manifest'->>'formatVersion'='2' AND meta.c->'manifest'->>'applicationTopology'='erp-only'

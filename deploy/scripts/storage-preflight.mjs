@@ -188,6 +188,11 @@ export async function storagePreflight(args) {
 }
 
 function verifyBackup(target, mode, bytes, input = fs.readFileSync(0, 'utf8')) {
+  if (mode === 'plan' && target === 'production') {
+    const forecast = verifyBackup(target,'forecast',bytes,input);
+    if (!forecast.sufficient) throw new Error('STORAGE_BACKUP_CAPACITY_INSUFFICIENT');
+    return forecast;
+  }
   const invalid = new Error('STORAGE_BACKUP_RECEIPT_INVALID');
   let receipt;
   try { receipt = JSON.parse(input); } catch { throw invalid; }

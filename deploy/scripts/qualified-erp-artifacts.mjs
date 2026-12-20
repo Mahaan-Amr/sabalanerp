@@ -431,8 +431,8 @@ function activeSessionFile(repository, envFile) {
   return path.resolve(repository, report, 'active-deployment-session.json');
 }
 
-function capacity(repository, envFile, target, plan, selections = {}) {
-  const args = [path.join(here, 'storage-preflight.sh'), envFile, repository, repository, '0', '0', target.composeFile];
+function capacity(repository, envFile, target, plan, selections = {}, privateFrontend = false) {
+  const args = [path.join(here, 'storage-preflight.sh'), envFile, repository, privateFrontend ? root : repository, '0', '0', target.composeFile];
   if (selections.backend) args.push(selections.backend.image, selections.frontend.image, '');
   const env = {
     ...process.env,
@@ -441,15 +441,15 @@ function capacity(repository, envFile, target, plan, selections = {}) {
     DEPLOYMENT_PREBUILT_BACKEND_EXECUTION_IMAGE: selections.backend?.image ?? '',
     DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE: selections.frontend?.image ?? '',
     DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE: '',
-    DEPLOYMENT_STORAGE_STAGE: plan ? 'transfer' : '',
+    DEPLOYMENT_STORAGE_STAGE: privateFrontend ? 'private-frontend-transfer' : plan ? 'transfer' : '',
     DEPLOYMENT_STORAGE_TRANSFER_PLAN: plan ? '/proc/self/fd/8' : '',
   };
   const stdio = [...lockStdio];
-  stdio[1] = 2;
+  stdio[1] = privateFrontend ? 'pipe' : 2;
   if (plan) {
     // The small reserve request travels over FD8 without staging any archive
     // or sidecar on either host. Drain its subprocess before receiving bytes.
-    command('python3', ['-I', '-c', [
+    const receipts = command('python3', ['-I', '-c', [
       'import os, sys',
       'fd = os.memfd_create("sabalan-transfer-reserve")',
       'os.write(fd, sys.argv[1].encode())',
@@ -458,7 +458,77 @@ function capacity(repository, envFile, target, plan, selections = {}) {
       'os.dup2(fd, 8, inheritable=True)',
       'os.execvp("sh", ["sh", *sys.argv[2:]])',
     ].join('\n'), JSON.stringify(plan), ...args], { stdio, env });
+    if (privateFrontend) {
+      const rows = receipts.trim().split('\n').map(line=>JSON.parse(line));
+      assert.equal(rows.length,3,'ERP_PREVIEW_STORAGE_RECEIPTS_REQUIRED');
+      const [local,remote] = rows.slice(1);
+      assert.ok(local.project==='sabalanerp' && local.stage==='transfer' && local.mode==='plan'
+        && remote.project==='sabalanerp-backup' && remote.mode==='forecast'
+        && remote.requiredBytes===local.remoteRequiredBytes && remote.requiredBytes>0
+        && [local,remote].every(r=>r.sufficient && r.ok && r.availableBytes>=r.requiredBytes),
+        'ERP_PREVIEW_STORAGE_INSUFFICIENT');
+      console.error(JSON.stringify({event:'ERP_PREVIEW_STORAGE',required:local.requiredBytes,available:local.availableBytes,
+        backupRequired:remote.requiredBytes,backupAvailable:remote.availableBytes}));
+    }
   } else command('sh', args, { stdio, env });
+}
+
+// A private archive has no deployment authority. Keep it outside the routing
+// state and never load an image, switch ingress or invoke fallback here.
+async function receivePrivateFrontend(pin, encoded) {
+  const repository = '/opt/sabalanerp';
+  const envFile = repository + '/deploy/.env.prod';
+  assert.ok(process.platform==='linux' && process.getuid()===0 && fs.realpathSync(repository)===repository);
+  assertLock(repository);
+  assert.deepEqual(verifyProtectedErpTarget(repository,envFile),productionErpTarget);
+  for (const key of ['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','SABALAN_STORAGE_MANAGE']) assert.ok(!process.env[key]);
+  const raw = Buffer.from(encoded,'base64url');
+  const value = previewManifestFrom(raw,pin);
+  assert.equal(value.format,'sabalan-erp-private-frontend/v1');
+  const state = path.join(repository,'.deploy-state');
+  const directory = path.join(state,'private-frontend-'+pin);
+  const manifest = path.join(directory,'preview.json');
+  const file = archiveFile(directory,'frontend');
+  const {inspectBlueGreenCandidate} = await import('./erp-blue-green-candidate.mjs');
+  const assertCurrent = () => {
+    assertLock(repository);
+    for (const name of [activeSessionFile(repository,envFile),path.join(state,'system-recovery-backup-active.json'),
+      path.join(state,'erp-blue-green'),path.join(state,'engine.active')]) assert.ok(!fs.lstatSync(name,{throwIfNoEntry:false}));
+    assert.equal(checkout(repository).head,value.servingCommit);
+    assert.equal(inspectBlueGreenCandidate(repository,value.servingCommit,value.commit).route,'blue-green-qualification');
+    assert.equal(command('git',['--no-replace-objects','rev-parse',value.commit+'^{tree}'],{cwd:repository}).trim(),value.tree);
+    for (const [service,id] of [['backend',value.servingBackend],['frontend',value.servingFrontend]]) {
+      const [row] = JSON.parse(command('docker',['inspect','--type=container','sabalanerp-'+service+'-1']));
+      const labels=row.Config.Labels;
+      assert.ok(row.Image===id && row.State.Running && row.State.Health?.Status==='healthy'
+        && labels['com.docker.compose.project']==='sabalanerp' && labels['com.docker.compose.service']===service
+        && labels['io.sabalan.performance.source-commit']===value.servingCommit,'ERP_PREVIEW_SERVING_IDENTITY_CHANGED');
+    }
+    assert.equal(inspect(value.postgresRef)?.Id,value.recoveryPostgres);
+  };
+  assertCurrent();
+  const expected = value.images.frontend;
+  const graph = expected.archiveGraph;
+  const present = name => Boolean(fs.lstatSync(name,{throwIfNoEntry:false}));
+  if (present(directory)) privateDirectory(directory);
+  const requested = present(file) ? [] : ['frontend'];
+  if (present(manifest)) readPinnedContent(manifest,pin,{privatePlan:true,maximum:65536});
+  capacity(repository,envFile,productionErpTarget,{format:'sabalan-storage-transfer/v1',directory,
+    archiveBytes:(requested.length ? graph.archiveBytes : 0)+raw.length,
+    installArchiveBytes:graph.archiveBytes,uncompressedBytes:expected.uncompressedBytes},{},true);
+  assertCurrent();
+  if (!present(directory)) fs.mkdirSync(directory,{mode:0o700});
+  privateDirectory(directory);
+  installPrivate(manifest,raw,pin);
+  console.log('QUALIFIED_ARCHIVES '+JSON.stringify(requested));
+  await receiveArchives(directory,value,requested,process.stdin);
+  const stat=fs.lstatSync(file);
+  assert.ok(stat.uid===0 && (stat.mode&0o777)===0o400);
+  await verifyArchiveBytes(file,graph);
+  assert.deepEqual(await observeArtifact(file,'frontend',value,graph.index),expected,'QUALIFIED_IMPORTED_ARCHIVE_CHANGED');
+  assertCurrent();
+  syncDirectory(directory);
+  console.log(JSON.stringify({event:'PRIVATE_FRONTEND_ARCHIVE_VERIFIED',pin,releaseAdmission:false}));
 }
 
 async function reconcileQualifiedIngress(repository, sessionFile) {
@@ -829,6 +899,7 @@ async function main() {
     }
     if (args.length === required || args.length === required + 3) return mode === 'build' ? build(args) : update(args);
   }
+  if (mode === 'receive-private-frontend' && args.length === 2) return receivePrivateFrontend(...args);
   if (mode === 'receive' && args.length === 4) return receive(args);
   if (mode === 'preflight' && args.length === 5) return preflight(...args);
   throw new Error('Usage: qualified-erp-artifacts.mjs build <new-dir> <published-ref> <builder> <postgres-ref@sha256> <postgres-id> <ssh-host> <repo> <env> | update <dir> <manifest-sha256> <ssh-host> <repo> <env> [--qa <remote-plan-file> <sha256>] (both build and update)');

@@ -39,7 +39,7 @@ export function assertErpEdgeRecoveryHandoff(repository, mode='preview', qualifi
   if (repository==='/opt/sabalanerp' && fs.existsSync('/etc/sabalan-postgres/pin.json')) {
     assertProtectedLock(repository);
     const result = execFileSync('/usr/bin/python3',['-IB',path.join(here,'erp_native_release.py'),
-      'enrollment',mode,qualification], {cwd:repository,timeout:60000,encoding:'utf8',
+      ...(mode==='preview' ? ['check'] : ['enrollment',mode,qualification])], {cwd:repository,timeout:60000,encoding:'utf8',
       env:{...nativeEnvironment,SABALAN_EDGE_ADVISORY_PID:process.env.SABALAN_EDGE_ADVISORY_PID || ''},
       stdio:['ignore','pipe','inherit','ignore','ignore','ignore','ignore','ignore','ignore',9]});
     assertProtectedLock(repository);

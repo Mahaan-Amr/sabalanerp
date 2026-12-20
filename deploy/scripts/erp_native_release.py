@@ -281,7 +281,11 @@ if __name__ == '__main__':
         if sys.argv[1] == 'direct':
             proof = check_direct(sys.argv[2])
             print(json.dumps({k:v for k,v in proof.items() if k != 'roleDigest'}))
+        elif sys.argv[1:] == ['check']:
+            # Observe the armed edge while borrowing the preview caller's FD9.
+            enrollment('preview', '-')
         elif sys.argv[1] == 'enrollment':
+            require(sys.argv[2] in ('verify','prepare','publish'))
             enrollment(*sys.argv[2:])
         elif sys.argv[1] == 'read':
             read_promotion_state(*sys.argv[2:])

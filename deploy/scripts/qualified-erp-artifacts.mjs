@@ -457,7 +457,7 @@ function capacity(repository, envFile, target, plan, selections = {}, privateFro
       'os.fchmod(fd, 0o400)',
       'os.dup2(fd, 8, inheritable=True)',
       'os.execvp("sh", ["sh", *sys.argv[2:]])',
-    ].join('\n'), JSON.stringify(plan), ...args], { stdio, env });
+    ].join('\n'), JSON.stringify(plan), ...args], { stdio, env, cwd:repository });
     if (privateFrontend) {
       const rows = receipts.trim().split('\n').map(line=>JSON.parse(line));
       assert.equal(rows.length,3,'ERP_PREVIEW_STORAGE_RECEIPTS_REQUIRED');

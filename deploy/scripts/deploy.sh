@@ -943,7 +943,7 @@ dispatch_volume_transition() {
   transition_backend="$(compose ps -a -q backend)"
   [ -n "${transition_backend}" ] || { echo 'DISPATCH_TRANSITION_UNPROVEN' >&2; return 1; }
   transition_backend="$(docker inspect --format '{{.Id}}' "${transition_backend}")" || return 1
-  transition_result="$(python3 "${OPERATIONS_ROOT}/deploy/scripts/dispatch-volume-transition.py" \
+  transition_result="$(python3 -B "${OPERATIONS_ROOT}/deploy/scripts/dispatch-volume-transition.py" \
     "${transition_mode}" "${REPO_ROOT}/${COMPOSE_FILE}" "${ENV_FILE}" \
     "${transition_backend}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE}")" || return 1
   case "${transition_result}" in

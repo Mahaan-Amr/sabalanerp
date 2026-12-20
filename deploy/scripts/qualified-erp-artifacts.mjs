@@ -51,20 +51,40 @@ function command(binary, args, { cwd = root, log = false, ...options } = {}) {
 }
 
 export function manifestFrom(raw, pin) {
+  return parseManifest(raw, pin, false);
+}
+
+// Private staging may reuse a pinned backend. Publication and maintenance
+// continue to require their own complete, independently qualified manifest.
+export function previewManifestFrom(raw, pin) {
+  return parseManifest(raw, pin, true);
+}
+
+function parseManifest(raw, pin, preview) {
   assert.match(pin, digest);
   assert.ok(raw.length > 0 && raw.length <= 64 * 1024);
   assert.equal(sha(raw), pin, 'QUALIFIED_MANIFEST_CHANGED');
   const value = JSON.parse(raw);
-  fields(value, ['format', 'commit', 'tree', 'sourceHash', 'operations', 'browserId', 'recoveryPostgres', 'postgresRef', 'images']);
-  assert.equal(value.format, 'sabalan-qualified-erp-artifacts/v1');
+  const reuse = preview && value.format === 'sabalan-erp-private-frontend/v1';
+  const expected = ['format', 'commit', 'tree', 'sourceHash', 'operations', 'browserId', 'recoveryPostgres', 'postgresRef', 'images'];
+  if (reuse) {
+    expected.push('servingCommit', 'servingBackend', 'servingFrontend');
+    assert.match(value.servingCommit, /^[a-f0-9]{40}$/);
+    assert.notEqual(value.servingCommit, value.commit);
+    assert.match(value.servingBackend, image);
+    assert.match(value.servingFrontend, image);
+    assert.notEqual(value.servingBackend, value.servingFrontend);
+  } else assert.equal(value.format, 'sabalan-qualified-erp-artifacts/v1');
+  fields(value, expected);
   for (const key of ['commit', 'tree']) assert.match(value[key], /^[a-f0-9]{40}$/);
   assert.match(value.sourceHash, digest);
   assert.match(value.operations, digest);
   assert.match(value.browserId, /^erp_[a-f0-9]{32}$/);
   assert.match(value.recoveryPostgres, image);
   assert.match(value.postgresRef, postgresReference);
-  fields(value.images, roles);
-  for (const role of roles) {
+  const required = reuse ? ['frontend'] : roles;
+  fields(value.images, required);
+  for (const role of required) {
     const selected = value.images[role];
     fields(selected, ['archiveGraph', 'browser', 'uncompressedBytes']);
     const graph = selected.archiveGraph;
@@ -84,7 +104,10 @@ export function manifestFrom(raw, pin) {
       assert.match(selected.browser.manifestSha256, digest);
     }
   }
-  assert.notEqual(value.images.backend.archiveGraph.config, value.images.frontend.archiveGraph.config);
+  if (reuse) {
+    const {index,config} = value.images.frontend.archiveGraph;
+    assert.ok([value.servingFrontend,value.servingBackend].every(id => id !== index && id !== config));
+  } else assert.notEqual(value.images.backend.archiveGraph.config, value.images.frontend.archiveGraph.config);
   return value;
 }
 

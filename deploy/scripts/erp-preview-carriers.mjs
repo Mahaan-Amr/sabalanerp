@@ -6,7 +6,7 @@ import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
-import {installPrivate,manifestFrom,syncDirectory} from './qualified-erp-artifacts.mjs';
+import {installPrivate,previewManifestFrom,syncDirectory} from './qualified-erp-artifacts.mjs';
 import {readStorageProtection} from '../../scripts/deployment-storage.mjs';
 import {assertProtectedErpRemoteMount,protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
 
@@ -238,7 +238,7 @@ export async function reconcilePreviewCarrierSlot(context,service,custody,{desir
     assert.ok(intent.format === format && digest.test(intent.nonce) && intent.spec?.service === service
       && Date.parse(intent.createdAt)>0,'ERP_PREVIEW_CARRIER_CUSTODY_UNPROVEN');
     const original = custody.readArtifact(intent);
-    assert.deepEqual(intent.spec,previewCarrierSpec(manifestFrom(original,intent.spec.pin),intent.spec.pin,
+    assert.deepEqual(intent.spec,previewCarrierSpec(previewManifestFrom(original,intent.spec.pin),intent.spec.pin,
       intent.spec.image,service,intent.spec.networkId,intent.spec.predecessor),'ERP_PREVIEW_CARRIER_CUSTODY_UNPROVEN');
     if (row && row.Config.Labels[previewOwnerLabel] !== intent.nonce && removeOnly) return null;
     const readBirth = observed => {

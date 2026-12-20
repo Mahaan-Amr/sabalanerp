@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {BROWSER_SUPPORT_MS, ERP_ROUTING_FORMAT, compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
+import {servingApplicationTopology} from './serving-application-topology.mjs';
 import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {verifyProtectedErpTarget} from './protected-erp-target.mjs';
@@ -29,7 +30,7 @@ const projectNetwork = project + '_app_network';
 
 // An exited Compose container retains its network configuration and aliases.
 // The live endpoint, sandbox and published port bindings must all be absent.
-function assertRetainedLegacyContainer(row, service, network) {
+function assertRetainedLegacyContainer(row, service, network, detached = false) {
   const labels = row.Config.Labels;
   const {State:state, HostConfig:host, NetworkSettings:settings} = row;
   const endpoint = settings.Networks?.[projectNetwork];
@@ -42,12 +43,13 @@ function assertRetainedLegacyContainer(row, service, network) {
     && !Object.keys(host.PortBindings ?? {}).length
     && Object.values(settings.Ports ?? {}).every(binding => binding === null)
     && settings.SandboxID === '' && settings.SandboxKey === ''
-    && Object.keys(settings.Networks ?? {}).length === 1 && endpoint?.NetworkID === network.Id
-    && ['EndpointID','IPAddress','GlobalIPv6Address','MacAddress','Gateway','IPv6Gateway'].every(key => endpoint[key] === ''),
+    && (detached ? state.ExitCode === 0 && Object.keys(settings.Networks ?? {}).length === 0
+      : Object.keys(settings.Networks ?? {}).length === 1 && endpoint?.NetworkID === network.Id
+        && ['EndpointID','IPAddress','GlobalIPv6Address','MacAddress','Gateway','IPv6Gateway'].every(key => endpoint[key] === '')),
     'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
 }
 
-export function inspectPreviewProject(rows, ids, network) {
+export function inspectPreviewProject(rows, ids, network, native = false) {
   assert.ok(Array.isArray(rows) && rows.length === ids.length && new Set(rows.map(row => row.Id)).size === rows.length
     && rows.every(row => ids.includes(row.Id)), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
   assert.ok(containerId.test(network.Id) && network.Name === projectNetwork && network.Scope === 'local' && network.Driver === 'bridge'
@@ -61,7 +63,9 @@ export function inspectPreviewProject(rows, ids, network) {
     assert.ok(labels['com.docker.compose.project'] === project
       && !seen.has(service) && labels['com.docker.compose.oneoff'] === 'False', 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
     seen.add(service);
-    if (retainedServices.includes(service)) {
+    if (native && service === 'postgres') {
+      assertRetainedLegacyContainer(row, service, network, true);
+    } else if (retainedServices.includes(service)) {
       assertRetainedLegacyContainer(row, service, network);
     } else {
       assert.ok(activeServices.includes(service), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
@@ -69,7 +73,16 @@ export function inspectPreviewProject(rows, ids, network) {
     }
   }
   assert.ok(Object.keys(active).length <= 8, 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
-  for (const service of ['postgres','backend','nginx']) {
+  if (native) {
+    assert.ok(seen.has('postgres'),'ERP_PREVIEW_RETAINED_POSTGRES_MISSING');
+    const backend = active.backend;
+    assert.equal(servingApplicationTopology([backend],backend?.Id,'1'),'erp-only');
+    const socket = '/run/sabalan-postgres';
+    const mounts = backend.Mounts.filter(m=>m.Destination===socket);
+    assert.ok(mounts.length===1 && mounts[0].Type==='bind' && mounts[0].Source===socket
+      && mounts[0].RW===false && mounts[0].Propagation==='rprivate','ERP_PREVIEW_DATABASE_MOUNT');
+  }
+  for (const service of native ? ['backend','nginx'] : ['postgres','backend','nginx']) {
     assert.ok(active[service]?.State.Health?.Status === 'healthy', 'ERP_PREVIEW_EXISTING_SERVICE_NOT_READY:' + service);
   }
   const expected = Object.values(active).filter(row => row.State.Running).map(row => row.Id).sort();
@@ -209,10 +222,6 @@ function inspectIncarnation(container) {
 }
 
 function capacity(docker, root, database, withCandidate) {
-  const stat = fs.statfsSync(root, {bigint:true});
-  const diskBytes = Number(stat.bavail * stat.bsize);
-  const memory = /^MemAvailable:\s+(\d+) kB$/m.exec(fs.readFileSync('/proc/meminfo','utf8'));
-  const availableMemory = Number(memory?.[1]) * 1024;
   const sql = `SELECT current_setting('max_connections'), current_setting('superuser_reserved_connections'),
     (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()),
     (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = 741936425 AND objsubid = 1);`;
@@ -220,10 +229,32 @@ function capacity(docker, root, database, withCandidate) {
     'sh', '-ec', 'exec psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "$1"', 'erp-preview', sql]).trim();
   assert.match(pg, /^\d+\|\d+\|\d+\|0$/, 'ERP_PREVIEW_DATABASE_LEASE_BUSY');
   const [max, reserved, clients] = pg.split('|').map(Number);
+  return checkCapacity(root, withCandidate, {max,reserved,clients,locks:0});
+}
+
+function checkCapacity(root, withCandidate, {max,reserved,clients,locks}) {
+  assert.ok([max,reserved,clients].every(n=>Number.isSafeInteger(n) && n>=0), 'ERP_PREVIEW_DATABASE_CAPACITY');
+  assert.equal(locks,0,'ERP_PREVIEW_DATABASE_LEASE_BUSY');
+  const stat = fs.statfsSync(root, {bigint:true});
+  const diskBytes = Number(stat.bavail * stat.bsize);
+  const memory = /^MemAvailable:\s+(\d+) kB$/m.exec(fs.readFileSync('/proc/meminfo','utf8'));
+  const availableMemory = Number(memory?.[1]) * 1024;
   assert.ok(Number.isSafeInteger(diskBytes) && diskBytes >= diskReserve, 'ERP_PREVIEW_DISK_CAPACITY');
   assert.ok(Number.isSafeInteger(availableMemory) && availableMemory >= hostMemoryReserve + (withCandidate ? 0 : memoryLimit), 'ERP_PREVIEW_RAM_CAPACITY');
   assert.ok(max - reserved - clients >= connectionsReserve, 'ERP_PREVIEW_DATABASE_CAPACITY');
   return {diskBytes, availableMemory, maxConnections:max, reservedConnections:reserved, clientConnections:clients};
+}
+
+// A read-only capacity check can run while standalone recovery remains armed.
+// It never creates a slot, acquires a release lease or changes public routing.
+function nativeCapacity(root, withCandidate) {
+  assert.ok(process.platform==='linux' && process.getuid()===0,'ERP_PREVIEW_PROTECTED_OWNER_REQUIRED');
+  const {identity,observation} = JSON.parse(nativeCommand(here,'/usr/bin/python3',
+    ['-IB',path.join(here,'erp_preview_capacity.py')]));
+  assert.ok(identity.unit==='sabalan-postgres.service' && identity.database==='sabalanerp'
+    && identity.auth==='scram' && identity.peerRole===identity.operator, 'ERP_PREVIEW_DATABASE_IDENTITY');
+  const capacity = checkCapacity(root,withCandidate,observation);
+  return {format:'sabalan-erp-native-preview-capacity/v1',identity,capacity,releaseAdmission:false};
 }
 
 async function preview(mode, repository, envFile, manifestFile, pin, selectedService) {
@@ -235,8 +266,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
   assert.equal(fs.realpathSync(envFile), envFile);
   assert.equal(fs.realpathSync(manifestFile), manifestFile);
 
-  const {manifestFrom} = await import('./qualified-erp-artifacts.mjs');
-  const manifest = manifestFrom(readPinnedContent(manifestFile, pin, {privatePlan:true,maximum:64 * 1024}), pin);
+  const {previewManifestFrom} = await import('./qualified-erp-artifacts.mjs');
+  const manifest = previewManifestFrom(readPinnedContent(manifestFile, pin, {privatePlan:true,maximum:64 * 1024}), pin);
   const candidate = manifest.images.frontend;
   const observeCode = fs.readFileSync(path.join(here, 'erp-frontend-observation.cjs'), 'utf8')
     + '\nmodule.exports.observeErpFrontend().then(value => console.log(JSON.stringify(value))).catch(error => { console.error(error.message); process.exitCode = 1; });\n';
@@ -246,7 +277,12 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 
   return withHostReleaseLock(repository, async assertLock => {
     assertErpEdgeRecoveryHandoff(repository);
-    verifyProtectedErpTarget(repository, envFile);
+    const target = verifyProtectedErpTarget(repository, envFile);
+    const native = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
+    if (native) {
+      assert.ok(target.qaPlanSha256===null && repository==='/opt/sabalanerp'
+        && envFile===repository+'/deploy/.env.prod','ERP_PREVIEW_NATIVE_TARGET_REQUIRED');
+    }
     const sessionFile = ensureNoRecovery(repository, envFile);
     const info = parse(['info','--format','{{json .}}']);
     assert.equal(info.OSType, 'linux');
@@ -261,12 +297,20 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     assert.equal(imageInspection.Config.Labels['io.sabalan.browser.build-id'], manifest.browserId);
     assert.ok(!Object.keys(imageInspection.Config.Volumes ?? {}).length, 'ERP_PREVIEW_CANDIDATE_VOLUME');
 
+    let retainedPostgresId;
     function inspectProject() {
       const ids = docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=' + project]).trim().split(/\s+/);
       assert.ok(ids.length <= 8 + retainedServices.length && ids.every(id => containerId.test(id)),
         'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
       const [network] = parse(['network','inspect',projectNetwork]);
-      return inspectPreviewProject(parse(['inspect', ...ids]), ids, network);
+      const rows = parse(['inspect', ...ids]);
+      if (native) {
+        const old = rows.find(row=>row.Config.Labels['com.docker.compose.service']==='postgres');
+        assert.equal(old?.Image,manifest.recoveryPostgres,'ERP_PREVIEW_RETAINED_POSTGRES_CHANGED');
+        retainedPostgresId ??= old.Id;
+        assert.equal(old.Id,retainedPostgresId,'ERP_PREVIEW_RETAINED_POSTGRES_CHANGED');
+      }
+      return inspectPreviewProject(rows, ids, network, native);
     }
 
     let {active:current, network, retained} = inspectProject();
@@ -285,6 +329,12 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     if (selectedService!==undefined) assert.equal(slotService,selectedService,'ERP_PREVIEW_QUALIFIED_SLOT_CHANGED');
     const servingCommit = running.Config.Labels['io.sabalan.performance.source-commit'];
     const baselineCommit = current.backend.Config.Labels['io.sabalan.performance.source-commit'];
+    if (manifest.format==='sabalan-erp-private-frontend/v1') {
+      assert.ok(native && manifest.servingCommit===servingCommit && manifest.servingBackend===current.backend.Image
+        && manifest.servingFrontend===running.Image, 'ERP_PREVIEW_SERVING_IDENTITY_CHANGED');
+      const [recovery] = parse(['image','inspect',manifest.postgresRef]);
+      assert.equal(recovery.Id,manifest.recoveryPostgres,'ERP_PREVIEW_RECOVERY_POSTGRES_CHANGED');
+    }
     const route = inspectBlueGreenCandidate(repository, servingCommit, manifest.commit);
     assert.ok(route.route === 'blue-green-qualification', 'ERP_PREVIEW_PROTECTED_MAINTENANCE:' + route.reason);
     assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
@@ -292,11 +342,18 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
     if (publication) assert.ok(publication.registry.apiBindings.every(binding=>binding.image===current.backend.Image), 'ERP_PREVIEW_BACKEND_CHANGED');
     else assert.equal(baselineCommit, servingCommit);
-    assert.equal(current.postgres.Image, manifest.recoveryPostgres);
+    if (!native) assert.equal(current.postgres.Image, manifest.recoveryPostgres);
+    const database = native ? nativeCapacity(info.DockerRootDir,Boolean(current[slotService])).identity : null;
+    const measure = withCandidate => {
+      if (!native) return capacity(docker,info.DockerRootDir,current.postgres.Id,withCandidate);
+      const sample = nativeCapacity(info.DockerRootDir,withCandidate);
+      assert.deepEqual(sample.identity,database,'ERP_PREVIEW_DATABASE_CHANGED');
+      return sample.capacity;
+    };
 
-    const preserved = ['backend','postgres','nginx',...(publication?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'])];
+    const preserved = ['backend',...(native ? [] : ['postgres']),'nginx',...(publication?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'])];
     const preservedIdentities = Object.fromEntries(preserved.map(role=>[role,inspectIncarnation(current[role])]));
-    const baseline = {backend:previewIncarnationEvidence(preservedIdentities.backend),postgres:previewIncarnationEvidence(preservedIdentities.postgres),
+    const baseline = {backend:previewIncarnationEvidence(preservedIdentities.backend),postgres:database ?? previewIncarnationEvidence(preservedIdentities.postgres),
       frontend:previewIncarnationEvidence(preservedIdentities[servingService]),nginx:previewIncarnationEvidence(preservedIdentities.nginx)};
     const ready = () => {
       const rendered = docker(['exec', current.nginx.Id, 'nginx','-T']);
@@ -337,13 +394,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       };
       await reconcilePreviewCarrier({repository,envFile,sessionFile,docker,assertIdle},slotService,{
         desired,artifact,create:nonce => {
-          before = capacity(docker,info.DockerRootDir,current.postgres.Id,false);
+          before = measure(false);
           stageCompose(repository,docker,network,image,slotService,nonce);
         },
       });
     }
     const row = inspectProject().active[slotService];
-    before ??= capacity(docker,info.DockerRootDir,current.postgres.Id,Boolean(row));
+    before ??= measure(Boolean(row));
     assert.ok(row, 'ERP_PREVIEW_SLOT_NOT_STAGED');
     const incarnation = inspectIncarnation(row);
     const hosts = Object.keys(row.NetworkSettings.Networks);
@@ -375,14 +432,14 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     assertLock();
     ensureNoRecovery(repository, envFile);
     ready();
-    const after = capacity(docker, info.DockerRootDir, current.postgres.Id, true);
+    const after = measure(true);
     const observedFinal = inspectProject();
     const final = observedFinal.active;
     assert.equal(observedFinal.network.Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
     assert.deepEqual(observedFinal.retained, retained, 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
     for (const role of preserved) assert.deepEqual(inspectIncarnation(final[role]), preservedIdentities[role], 'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
     assert.deepEqual(inspectIncarnation(final[slotService]), incarnation, 'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
-    return {format:'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
+    return {format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
       manifestSha256:pin, backendCommit:baselineCommit,edgeImage:current['erp-release-edge']?.Image ?? running.Image,
       publicationSha256:publication?.publicationSha256 ?? null,
       slot:{...previewIncarnationEvidence(incarnation), service:slotService,slotId, buildId:observed.id, browserManifestSha256:observed.manifestSha256,
@@ -393,8 +450,15 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const [mode, ...args] = process.argv.slice(2);
   Promise.resolve().then(async () => {
+    if (mode==='native-capacity' && args.length===0) {
+      const root = nativeCommand(here,'docker',['--host','unix:///var/run/docker.sock','info','--format','{{.DockerRootDir}}']).trim();
+      assert.equal(fs.realpathSync(root),root);
+      const {format,capacity,releaseAdmission} = nativeCapacity(root,false);
+      console.log(JSON.stringify({format,capacity,releaseAdmission}));
+      return;
+    }
     assert.ok(['prepare','observe'].includes(mode) && [4,5].includes(args.length),
-      'Usage: erp-blue-green-preview.mjs prepare|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
+      'Usage: erp-blue-green-preview.mjs native-capacity | prepare|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
     const result = await preview(mode, ...args);
     console.log(JSON.stringify(result));
   }).catch(error => {

@@ -166,7 +166,21 @@ elif [ "$storage_stage" = forecast ]; then
   # The actual next archive sizes are measured before its transfer. Until then
   # use the installed backend and frontend sizes for both archive and layers.
   forecast_bytes=0
-  for service in backend frontend; do
+  forecast_services='backend frontend'
+  # Only private staging of an exact UI-only descendant reuses the running
+  # backend. This is a forecast, never a transfer plan or release admission.
+  if [ -n "${SABALAN_PREVIEW_FRONTEND_COMMIT:-}" ]; then
+    [ "$native" = 1 ] && [ "$storage_mode" = forecast ] && [ "$topology" = erp-only ] || exit 1
+    serving_commit="$(git -C "$repo_root" --no-replace-objects rev-parse HEAD)"
+    for running in "$serving_backend" "$serving_frontend"; do
+      observed="$(docker inspect --format '{{index .Config.Labels "io.sabalan.performance.source-commit"}}' "$running")"
+      [ "$observed" = "$serving_commit" ] || exit 1
+    done
+    decision="$(node "$operations_root/deploy/scripts/erp-blue-green-candidate.mjs" "$repo_root" "$serving_commit" "$SABALAN_PREVIEW_FRONTEND_COMMIT")"
+    node -e 'if(JSON.parse(process.argv[1]).route!=="blue-green-qualification")process.exit(1)' "$decision"
+    forecast_services=frontend
+  fi
+  for service in $forecast_services; do
     if [ "$native" = 1 ]; then
       case "$service" in backend) running=$serving_backend ;; frontend) running=$serving_frontend ;; esac
     else

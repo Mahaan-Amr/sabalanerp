@@ -197,6 +197,99 @@ def render_graph(env_file, identity, repository):
     return graph
 
 
+def verify_original_roles(identity, graph, operation, *, running=None):
+    """Reconstruct the original role pin, permitting only the Unix socket transport change."""
+    import re
+    import stat
+    import native_postgres as pg
+
+    require(re.fullmatch('[a-zA-Z0-9_-]{1,50}', operation))
+    pin = Path('/opt/sabalanerp/.deploy-state') / f'database-roles-{operation}.sha256'
+    pg.owned(pin, stat.S_ISREG, 0o400)
+    inspect_transport(graph, identity)
+    urls = []
+    for service in ('backend', 'deployment'):
+        url = graph['services'][service]['environment']['DATABASE_URL']
+        uri, _, _ = owner.database_transport(url, TRANSPORT)
+        socket = '@localhost:5432/sabalanerp?host=/run/sabalan-postgres&'
+        require(url.count(socket) == 1)
+        urls.append(url.replace(socket, '@postgres:5432/sabalanerp?'))
+        if service == 'backend' and running is not None:
+            values = running['Config']['Env']
+            for key, expected in [('DATABASE_URL', url), ('SABALAN_DATABASE_TRANSPORT', TRANSPORT)]:
+                require([v for v in values if v.startswith(key + '=')] == [key + '=' + expected])
+    original = dict(runtime=urls[0], control=urls[1],
+                    bootstrap=[identity['operator'], unquote(uri.password), identity['database']])
+    raw = json.dumps(original, ensure_ascii=False, separators=(',', ':')).encode()
+    digest = hashlib.sha256(raw).hexdigest().encode() + b'\n'
+    require(pin.read_bytes() == digest)
+    return digest
+
+
+def verify_runtime_login(identity, graph):
+    """Bounded, read-only SCRAM login while the overlap owns the client census."""
+    import os
+    import native_postgres as pg
+
+    inspect_transport(graph, identity)
+    env = graph['services']['backend']['environment']
+    uri, _, _ = owner.database_transport(env['DATABASE_URL'], TRANSPORT)
+    password = unquote(uri.password)
+    require(uri.username == RUNTIME and uri.path == '/sabalanerp'
+            and password and not any(c in password for c in '\r\n\0'))
+    # libpq can read a regular, mode-0600 anonymous file through the child fd.
+    # No secret in the process environment, arguments, or persistent storage.
+    secret = password.replace('\\', '\\\\').replace(':', '\\:')
+    entry = f'*:5432:sabalanerp:{RUNTIME}:{secret}\n'.encode()
+    fd = os.memfd_create('runtime-login', os.MFD_CLOEXEC)
+    try:
+        os.fchmod(fd, 0o600)
+        require(os.write(fd, entry) == len(entry))
+        os.lseek(fd, 0, os.SEEK_SET)
+        sql = f"""BEGIN READ ONLY;
+            SELECT current_user = '{RUNTIME}' AND session_user = current_user
+               AND current_database() = 'sabalanerp' AND inet_server_addr() IS NULL
+               AND current_setting('default_transaction_read_only') = 'on'
+               AND (SELECT oid FROM pg_database WHERE datname=current_database()) = {identity['databaseOid']}
+               AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+               AND has_table_privilege(current_user, 'public.users', 'SELECT')
+              FROM pg_roles WHERE rolname=current_user;
+            ROLLBACK;"""
+        result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                                 '-p', '5432', '-U', RUNTIME, '-d',
+                                 f'dbname=sabalanerp require_auth=scram-sha-256 passfile=/proc/self/fd/{fd}'],
+                                input=sql.encode('ascii'), capture_output=True, timeout=8, pass_fds=(fd,),
+                                env=dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog'))
+        require(result.returncode == 0 and result.stdout == b't\n')
+    finally:
+        os.close(fd)
+
+
+def verify_control_graph(operation, graph, backend=None):
+    """Check the shell's actual render as well as the independently pinned one."""
+    import native_postgres as pg
+    from native_source import _docker
+
+    identity = pg.verify()
+    root = Path('/opt/sabalanerp')
+    expected = render_graph(root / 'deploy/.env.prod', identity, root)
+    expected_pin = verify_original_roles(identity, expected, operation)
+    verify_fleet_graph(graph['services'])
+    running = None
+    if backend:
+        import re
+        require(re.fullmatch('[a-f0-9]{64}', backend))
+        running, = json.loads(_docker('inspect', '--type=container', backend))
+        labels = running['Config']['Labels']
+        require(running['Id'] == backend and running['State']['Running']
+                and labels['com.docker.compose.project'] == 'sabalanerp'
+                and labels['com.docker.compose.service'] == 'backend'
+                and running['HostConfig']['GroupAdd'] == [str(identity['socketGid'])])
+    require(verify_original_roles(identity, graph, operation, running=running) == expected_pin)
+    require(not graph['services']['nginx'].get('ports') and identity == pg.verify())
+    return expected_pin
+
+
 def verify_render(env_file):
     sys.path.insert(0, str(HERE))
     from native_postgres import verify
@@ -214,6 +307,10 @@ def verify_render(env_file):
 
 if __name__ == '__main__':
     try:
+        if len(sys.argv) in (3, 4) and sys.argv[1] == '--check-control':
+            sys.path.insert(0, str(HERE))
+            verify_control_graph(sys.argv[2], json.load(sys.stdin), *sys.argv[3:])
+            sys.exit(0)
         require(len(sys.argv) == 2)
         print(json.dumps(verify_render(sys.argv[1])))
     except Exception:

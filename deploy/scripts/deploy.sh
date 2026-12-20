@@ -1,9 +1,16 @@
 #!/bin/sh
 set -eu
-
+NATIVE_EDGE=0
+NATIVE_CONTROL=0
 if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
-  echo 'NATIVE_POSTGRES_RELEASE_NOT_ADMITTED' >&2
-  exit 1
+  if [ "$#" -eq 7 ] && [ "$1" = --adopt-erp-edge ] && [ "$4" = --maintenance-images ] &&
+    [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
+    [ -f /etc/sabalan-postgres/pin.json ] && [ -S /run/sabalan-ingress/upstream.sock ]; then
+    NATIVE_EDGE=1
+  else
+    echo 'NATIVE_POSTGRES_RELEASE_NOT_ADMITTED' >&2
+    exit 1
+  fi
 fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -356,7 +363,7 @@ select_application_topology() {
 }
 
 observe_running_application_topology() {
-  docker inspect "$1" | node "${OPERATIONS_ROOT}/deploy/scripts/serving-application-topology.mjs" "$1"
+  docker inspect "$1" | node "${OPERATIONS_ROOT}/deploy/scripts/serving-application-topology.mjs" "$1" "${NATIVE_CONTROL}"
 }
 
 load_previous_application_topology() {
@@ -410,7 +417,14 @@ compose() {
   run_compose "$@"
 }
 
+native_release() {
+  python3 -IB "${SCRIPT_DIR}/erp_native_release.py" "$@"
+}
+
 run_compose() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml "$@"
+  fi
   if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ]; then
     set -- -f "${OPERATIONS_ROOT}/docker-compose.inquiry-legacy.yml" \
       -f "${OPERATIONS_ROOT}/docker-compose.inquiry-control.yml" "$@"
@@ -436,15 +450,21 @@ adopt_erp_edge_under_maintenance() {
   edge_input="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" prepare "${REPO_ROOT}" "${edge_env}" \
     "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" "${edge_backend}" "${edge_frontend}")" || return 1
   eval "${edge_input}"
+  set -- -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    export DEPLOYMENT_ERP_EDGE_SCRIPTS_DIR="$edge_stage/deploy/scripts"
+    set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml \
+      -f "$edge_stage/deploy/docker-compose.erp-blue-green-edge.yml" -f "$edge_stage/deploy/docker-compose.erp-native-edge.yml"
+  fi
   edge_remaining="$(remaining_mutation_seconds)" || return 1
   erp_edge_transition begin-adopt || return 1
   ERP_EDGE_ADOPTION_STARTED=1
   timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
-    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+    "$@" up -d --no-deps --no-build --pull never \
     --wait --wait-timeout "${edge_remaining}" erp-release-edge || return 1
   edge_remaining="$(remaining_mutation_seconds)" || return 1
   timeout "${edge_remaining}" docker compose -p sabalanerp --env-file "${ENV_FILE}" -f "$(runtime_compose_file)" \
-    -f "${OPERATIONS_ROOT}/deploy/docker-compose.erp-blue-green-edge.yml" up -d --no-deps --no-build --pull never \
+    "$@" up -d --no-deps --no-build --pull never \
     --force-recreate --wait --wait-timeout "${edge_remaining}" nginx || return 1
   prove_first_role_advisory && verify_public_maintenance || return 1
   run_original_owned_with_heartbeat node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" publish "${REPO_ROOT}" "${edge_env}" \
@@ -455,6 +475,9 @@ adopt_erp_edge_under_maintenance() {
 run_control_compose() {
   control_timeout="$1"
   shift
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml "$@"
+  fi
   if [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = legacy-inquiry ] ||
     [ "${DEPLOYMENT_INQUIRY_CHECKPOINT_TOPOLOGY:-}" = legacy-inquiry ] ||
     [ "${DEPLOYMENT_RESTORE_INQUIRY_MODE:-}" = legacy-inquiry ]; then
@@ -743,6 +766,13 @@ start_release_services() {
     return $?
   fi
   active_apps="$(application_services "${DEPLOYMENT_APPLICATION_TOPOLOGY}")" || return 1
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$active_apps" = "backend frontend" ] && prove_first_role_advisory || return 1
+    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" backend frontend || return 1
+    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
+    verify_database_role_pin "$(compose ps -q backend)" && verify_retired_inquiry_runtime || return 1
+    return 0
+  fi
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ] && [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; then
     echo 'Original incident state was restored; its known-unhealthy scanner cannot authorize reopening. Maintenance is retained.' >&2
     return 1
@@ -1057,6 +1087,11 @@ protected_compose_config() {
 }
 
 protected_runtime_role() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    verify_database_role_pin || return 1
+    (NATIVE_CONTROL=0; protected_runtime_role)
+    return $?
+  fi
   protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" runtime-role
 }
 
@@ -1068,6 +1103,10 @@ database_role_pin_path() {
 }
 
 verify_database_role_pin() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    protected_compose_config | python3 -IB "$SCRIPT_DIR/native_postgres_transport.py" --check-control "$DEPLOYMENT_ID" "$@"
+    return $?
+  fi
   database_role_pin="$(database_role_pin_path)" || return 1
   protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" verify "${database_role_pin}" "$@"
 }
@@ -1161,7 +1200,11 @@ require_bound_incident_target() {
 
 enter_maintenance() {
   verify_database_role_pin || return 1
-  if [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$DB_LEASE_ACQUIRED" -eq 1 ] && [ "$DEPLOYMENT_PHASE" = MAINTENANCE_REQUESTED ] && prove_first_role_advisory || return 1
+    control maintenance-on || return 1
+    MAINTENANCE_ACTIVE=1
+  elif [ "${FIRST_ROLE_FORWARD}" -eq 1 ]; then
     control maintenance-on || return 1
     MAINTENANCE_ACTIVE=1
   elif [ "${ERP_EDGE_FALLBACK}" -eq 1 ] || [ "${CAPTURE_ONLY}" -eq 1 ] || { [ "${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" = legacy-inquiry ] &&
@@ -1281,6 +1324,10 @@ start_first_role_runtime() (
 
 prove_first_role_advisory() {
   [ -n "${ADVISORY_PID}" ] && kill -0 "${ADVISORY_PID}" 2>/dev/null || return 1
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    native_release check-edge "$DEPLOYMENT_ID" "$ADVISORY_PID"
+    return $?
+  fi
   [ "$(compose exec -T postgres sh -c '
     exec psql -XAtq -v ON_ERROR_STOP=1 -v "holder=$1" -U "$POSTGRES_USER" -d postgres
   ' sh "${ADVISORY_APPLICATION_NAME}" <<'SQL'
@@ -1586,6 +1633,10 @@ drain_current_services() {
   COMPOSE_PROFILES=legacy-inquiry compose stop -t 300 ${drained_apps} || return 1
   assert_native_runtime_closed || return 1
   if [ "${DB_LEASE_ACQUIRED}" -eq 1 ]; then assert_original_legacy_still_stopped || return 1; fi
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH"
+    return $?
+  fi
   remaining_old_sessions="$(compose exec -T postgres sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT count(*) FROM pg_stat_activity WHERE client_addr = '${old_backend_ip}'::inet\"")"
   [ "${remaining_old_sessions}" = "0" ] || { echo "The previous backend retained ${remaining_old_sessions} database sessions after drain." >&2; return 1; }
   utilization="$(compose exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT round(100.0 * count(*) / current_setting('"'"'max_connections'"'"')::int, 2) FROM pg_stat_activity"')"
@@ -1602,6 +1653,10 @@ drain_release_for_rollback() {
   rollback_apps="$(application_services "${DEPLOYMENT_APPLICATION_TOPOLOGY}")" || return 1
   compose stop -t 300 ${rollback_apps} || return 1
   assert_native_runtime_closed || return 1
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    native_release check-edge-rollback "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH"
+    return $?
+  fi
   if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
     rollback_clamav_container="$(compose ps -aq clamav)" || return 1
     compose stop -t 60 clamav || return 1
@@ -1622,6 +1677,20 @@ drain_release_for_rollback() {
 }
 
 try_acquire_advisory() {
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    python3 -IB "$SCRIPT_DIR/erp_native_release.py" hold-edge "$DEPLOYMENT_ID" "$$" </dev/null &
+    ADVISORY_PID=$!
+    export SABALAN_EDGE_ADVISORY_PID="$ADVISORY_PID"
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$ADVISORY_PID" 2>/dev/null || return 1
+      if [ -f "$REPO_ROOT/.deploy-state/edge-advisory-$DEPLOYMENT_ID.json" ]; then
+        prove_first_role_advisory || return 1
+        return 0
+      fi
+      sleep 1
+    done
+    return 1
+  fi
   lock_token="SABALAN_DEPLOYMENT_LOCK_${DEPLOYMENT_ID}"
   ADVISORY_APPLICATION_NAME="sabalan-lock-${DEPLOYMENT_ID}"
   rm -f "${REPO_ROOT}/.deploy-state/advisory-lock.log"
@@ -2213,11 +2282,28 @@ case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;
 esac
+if [ "$NATIVE_EDGE" -eq 1 ]; then
+  [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$COMPOSE_FILE" = docker-compose.prod.yml ] &&
+    [ "$DEPLOYMENT_MODE" = release ] && [ "$MAINTENANCE_IMAGE_SELECTION" -eq 1 ] &&
+    [ "$protected_backend_role" = RESTRICTED ] && [ ! -e "$SESSION_HOST_PATH" ] &&
+    [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}" ] && [ ! -e "$REPO_ROOT/.deploy-state/erp-blue-green" ] || exit 1
+fi
 ERP_EDGE_TRANSITION="$(erp_edge_transition reconcile)" || exit 1
 if [ "${ERP_EDGE_TRANSITION}" = ADOPTION_PENDING ]; then ERP_EDGE_ADOPTION_STARTED=1; fi
 if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
-  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" verify "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" \
-    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" '-' '-'
+  enrollment="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-adoption.mjs" verify "${REPO_ROOT}" "$(realpath -- "${ENV_FILE}")" \
+    "${ERP_EDGE_QUALIFICATION}" "${ERP_EDGE_QUALIFICATION_SHA}" '-' '-')" || exit 1
+  if [ "$NATIVE_EDGE" -eq 1 ]; then
+    read -r NATIVE_ROLLBACK_POSTGRES SABALAN_POSTGRES_SOCKET_GID edge_sha edge_commit edge_backend_image edge_frontend_image <<EOF
+$enrollment
+EOF
+    edge_stage="/var/lib/sabalan-blue-green/$edge_sha"
+    [ "$OPERATIONS_ROOT" = "/var/lib/sabalan-blue-green/operator-$edge_sha" ] &&
+      [ "$(git -C "$OPERATIONS_ROOT" rev-parse HEAD)" = "$edge_sha" ] && [ "$(git rev-parse HEAD)" = "$edge_commit" ] || exit 1
+    export SABALAN_POSTGRES_SOCKET_GID
+    NATIVE_CONTROL=1
+    select_application_topology erp-only || exit 1
+  fi
 fi
 if [ "${CAPTURE_ONLY}" -eq 0 ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-green/adopted.json" ] \
   && [ ! -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ]; then
@@ -2497,7 +2583,14 @@ fi
 DEPLOYMENT_PREVIOUS_BACKEND_IMAGE="$(image_of_service backend)"
 DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE="$(image_of_service frontend)"
 DEPLOYMENT_PREVIOUS_NGINX_IMAGE="$(image_of_service nginx)"
-DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(image_of_service postgres)"
+if [ "$NATIVE_CONTROL" -eq 1 ]; then
+  DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$NATIVE_ROLLBACK_POSTGRES"
+  [ "$DEPLOYMENT_PREVIOUS_BACKEND_IMAGE" = "$edge_backend_image" ] &&
+    [ "$DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE" = "$edge_frontend_image" ] &&
+    [ "$DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY" = erp-only ] && [ "$DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY" = erp-only ] || exit 1
+else
+  DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE="$(image_of_service postgres)"
+fi
 previous_backend_id="$(compose ps -q backend)"
 previous_upload_policy="$(docker inspect --format '{{index .Config.Labels "io.sabalan.release.upload-policy"}}' "${previous_backend_id}")"
 case "${previous_upload_policy}" in
@@ -2561,8 +2654,12 @@ DEPLOYMENT_ID="deploy-${DEPLOYMENT_RELEASE_ID}"
 APP_COMMIT="${DEPLOYMENT_TARGET_COMMIT}"
 export DEPLOYMENT_TARGET_COMMIT DEPLOYMENT_RELEASE_ID DEPLOYMENT_ID DEPLOYMENT_OWNER APP_COMMIT
 database_role_pin="$(database_role_pin_path)" || exit 1
-protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
-  "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)" || exit 1
+if [ "$NATIVE_CONTROL" -eq 1 ]; then
+  protected_compose_config | native_release pin "$DEPLOYMENT_ID" "$previous_backend_id" || exit 1
+else
+  protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
+    "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)" || exit 1
+fi
 verify_allocation_promotion_allowed || exit 1
 verify_cheque_promotion_allowed || exit 1
 if [ "${DEPLOYMENT_MODE}" = "configuration" ] && [ "${FIRST_ROLE_FORWARD}" -eq 0 ]; then
@@ -2724,10 +2821,20 @@ else
   # its 1 GiB margin remain fully enforced on both hosts by storage-preflight.
   docker_required_bytes=0
   dispatch_volume_transition stage
-  sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" "${docker_required_bytes}" 0 "${COMPOSE_FILE}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    storageops="$(realpath -- "$SABALAN_NATIVE_STORAGE_OPERATOR")"
+    [ "$(git -C "$storageops" rev-parse HEAD)" = "$SABALAN_NATIVE_STORAGE_COMMIT" ] &&
+      [ -z "$(git -C "$storageops" status --porcelain)" ] || exit 1
+    DEPLOYMENT_STORAGE_STAGE=native-backup sh "$storageops/deploy/scripts/storage-preflight.sh" "$ENV_FILE" "$REPO_ROOT" "$storageops" 0 0 "$COMPOSE_FILE"
+  else
+    sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" "${docker_required_bytes}" 0 "${COMPOSE_FILE}"
+  fi
   # No fetch, tag, build or derived browser BUILD_ID can replace qualified bytes.
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
   eval "${prebuilt_exports}"
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    [ "$DEPLOYMENT_BACKEND_IMAGE" = "$edge_backend_image" ] && [ "$DEPLOYMENT_FRONTEND_IMAGE" = "$edge_frontend_image" ] || exit 1
+  fi
   [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" ] || exit 1
   select_application_topology "${DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY}" || exit 1
   DEPLOYMENT_NGINX_IMAGE="${DEPLOYMENT_PREVIOUS_NGINX_IMAGE}"
@@ -2885,7 +2992,11 @@ elif [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
   '
 else
   verify_database_role_pin || exit 1
-  compose up -d --no-deps postgres
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    verify_database_role_pin "$(compose ps -q backend)" || exit 1
+  else
+    compose up -d --no-deps postgres
+  fi
 fi
 if [ "${PREBUILT_RELEASE}" -eq 1 ]; then
   prebuilt_exports="$(verify_prebuilt_release)" || exit 1
@@ -2906,6 +3017,7 @@ fi
 SESSION_PREPARED=1
 
 if ! try_acquire_advisory; then
+  [ "$NATIVE_CONTROL" -eq 0 ] || exit 1
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'First-role cutover requires the PostgreSQL advisory lease before maintenance.' >&2; exit 1; }
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     echo 'ClamAV incident recovery requires the advisory lease before maintenance.' >&2; exit 1
@@ -2934,6 +3046,7 @@ control acquire
 acquire_code=$?
 set -e
 if [ "${acquire_code}" -eq 4 ]; then
+  [ "$NATIVE_CONTROL" -eq 0 ] || exit 1
   [ -z "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ] || {
     echo 'The established schema for protected cheque admission could not be proven.' >&2; exit 1;
   }
@@ -2979,6 +3092,9 @@ if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ]; then
 fi
 preserved_clamav_guard identity || exit 1
 capture_clamav_checkpoint
+if [ "$NATIVE_CONTROL" -eq 1 ]; then
+  native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
+else
 postgres_available_kb="$(compose exec -T postgres sh -c 'df -Pk "$PGDATA" | awk "NR==2 {print \$4}"')"
 postgres_database_bytes="$(compose exec -T postgres sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_database_size(current_database())"')"
 postgres_required_bytes=$((postgres_database_bytes * 5 / 4 + 536870912))
@@ -2987,6 +3103,7 @@ postgres_available_bytes=$((postgres_available_kb * 1024))
   echo "PostgreSQL staging requires ${postgres_required_bytes} bytes but only ${postgres_available_bytes} are available." >&2
   exit 1
 }
+fi
 
 assert_qa_remote_checkpoint_mount
 run_original_owned_with_heartbeat host_backup_retention BEFORE_CHECKPOINT
@@ -3363,12 +3480,14 @@ if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
     "${allocation_reference}" "${CUSTOMER_ALLOCATION_CLOSE_MANIFEST_SHA256}" || \
     echo 'Closed allocation images remain protected pending reconciliation of their retention receipt.' >&2
 fi
+if [ "$NATIVE_CONTROL" -eq 0 ]; then
 if [ "${DEPLOYMENT_MODE}" = release ] && [ "${DEPLOYMENT_APPLICATION_TOPOLOGY}" = erp-only ] \
   && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   DEPLOYMENT_STORAGE_STAGE=retire sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" \
     "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo "STORAGE_RETIREMENT_UNAVAILABLE" >&2
 fi
 DEPLOYMENT_STORAGE_STAGE=forecast sh "${OPERATIONS_ROOT}/deploy/scripts/storage-preflight.sh" "${ENV_FILE}" "${REPO_ROOT}" "${OPERATIONS_ROOT}" 0 0 "${COMPOSE_FILE}" || echo 'STORAGE_FORECAST_UNAVAILABLE' >&2
+fi
 cleanup_locks
 trap - EXIT INT TERM
 echo "Deployment ${DEPLOYMENT_ID} completed with verified local/remote checkpoints and all mandatory gates passed."

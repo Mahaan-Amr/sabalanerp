@@ -35,7 +35,16 @@ function native(repository, program, args, input) {
 
 // The standalone recovery pin covers a direct four-service fleet. Changing that
 // fleet must never implicitly retire an active or boot-enabled listener.
-export function assertErpEdgeRecoveryHandoff(repository) {
+export function assertErpEdgeRecoveryHandoff(repository, mode='preview', qualification='-') {
+  if (repository==='/opt/sabalanerp' && fs.existsSync('/etc/sabalan-postgres/pin.json')) {
+    assertProtectedLock(repository);
+    const result = execFileSync('/usr/bin/python3',['-IB',path.join(here,'erp_native_release.py'),
+      'enrollment',mode,qualification], {cwd:repository,timeout:60000,encoding:'utf8',
+      env:{...nativeEnvironment,SABALAN_EDGE_ADVISORY_PID:process.env.SABALAN_EDGE_ADVISORY_PID || ''},
+      stdio:['ignore','pipe','inherit','ignore','ignore','ignore','ignore','ignore','ignore',9]});
+    assertProtectedLock(repository);
+    return result;
+  }
   const stateRoot = path.join(repository,'.deploy-state');
   assert.ok(fs.realpathSync(stateRoot)===stateRoot && !fs.readdirSync(stateRoot)
     .some(name=>/^runtime-(?:pending-)?[a-f0-9]{64}\.json$/.test(name)),

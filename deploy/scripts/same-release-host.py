@@ -460,7 +460,8 @@ def authority_file(state, pin, pending=False):
     if 'erpEdge' in pin['release']:
         head = pin['release']['erpEdge']['head']
         require(re.fullmatch('[a-f0-9]{64}', head))
-        prefix += 'edge-' + head + '-'
+        carriers = sorted(pin['fleet'])
+        prefix += 'edge-' + head + '-' + hashlib.sha256(owner.encode(carriers)).hexdigest()[:16] + '-'
     if 'privateGreen' in pin['release']:
         owner_hash = pin['release']['privateGreen']['ownerSha256']
         require(re.fullmatch('[a-f0-9]{64}', owner_hash))

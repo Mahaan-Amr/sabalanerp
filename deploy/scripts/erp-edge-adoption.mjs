@@ -71,7 +71,7 @@ async function main() {
   const [mode,repository,envFile,qualificationFile,qualificationSha,backendId,frontendId,deploymentId] = process.argv.slice(2);
   assert.ok(['verify','prepare','publish'].includes(mode) && process.argv.length === (mode === 'publish' ? 10 : 9) && process.platform === 'linux' && process.getuid() === 0);
   assertProtectedLock(repository);
-  assertErpEdgeRecoveryHandoff(repository);
+  const enrollment = assertErpEdgeRecoveryHandoff(repository,mode,qualificationSha);
   const environment = readPinnedContent(envFile,undefined,{maximum:1024 ** 2}).toString();
   const value = key => {
     const entries = [...environment.matchAll(new RegExp('^'+key+'=([a-zA-Z0-9._/-]+)\\r?$','gm'))];
@@ -83,6 +83,7 @@ async function main() {
     verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
     const sessionFile = path.resolve(repository,value('DEPLOYMENT_REPORT_DIR_HOST'),'active-deployment-session.json');
     await archiveDetachedErpEpoch(repository,sessionFile,{envFile});
+    if (enrollment) process.stdout.write(enrollment);
     return;
   }
   const domain = value('DOMAIN');

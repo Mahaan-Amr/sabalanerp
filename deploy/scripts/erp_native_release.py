@@ -241,6 +241,28 @@ def release_lock(action, operation, process, session_file=None):
 
 
 
+def read_promotion_state(query, *args):
+    """Run only the release controller's fixed read-only admission queries."""
+    import subprocess
+    host = InheritedHost()
+    fields = {'allocation': (), 'cheque': ('observed', 'deployment_id', 'check_publication'),
+              'admission': ('deployment_id', 'release_id', 'build_commit', 'expected')}[query]
+    source = (HERE / 'deploy.sh').read_bytes()
+    marker = b'read_promotion_state ' + query.encode('ascii') + b' '
+    require(source.count(marker) == 1)
+    expected = source.split(marker)[1].split(b"<<'SQL'\n",1)[1].split(b'\nSQL\n',1)[0] + b'\n'
+    require(len(fields) == len(args) and sys.stdin.buffer.read(len(expected)+1) == expected)
+    identity = pg.verify()
+    cmd = [pg.PSQL,'-XwqAt','-v','ON_ERROR_STOP=1','-h',pg.SOCKET,'-p','5432',
+           '-U',identity['operator'],'-d',f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
+    for key, value in zip(fields,args,strict=True):
+        cmd.extend(['-v',key+'='+value])
+    result = subprocess.run(cmd,input=expected,capture_output=True,timeout=12,env=pg.ENV)
+    require(result.returncode == 0 and pg.verify() == identity)
+    host.check()
+    sys.stdout.buffer.write(result.stdout)
+
+
 if __name__ == '__main__':
     try:
         require(Path.cwd() == ROOT)
@@ -249,6 +271,8 @@ if __name__ == '__main__':
             print(json.dumps({k:v for k,v in proof.items() if k != 'roleDigest'}))
         elif sys.argv[1] == 'enrollment':
             enrollment(*sys.argv[2:])
+        elif sys.argv[1] == 'read':
+            read_promotion_state(*sys.argv[2:])
         elif sys.argv[1] == 'pin':
             pin_roles(*sys.argv[2:])
         else:

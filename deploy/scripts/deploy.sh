@@ -515,12 +515,35 @@ customer_allocation_retention_path() {
   printf '%s\n' "${coordination_mount}/customer-allocation-active-retention.json"
 }
 
-verify_allocation_promotion_allowed() {
-  if [ "${CAPTURE_ONLY}" -eq 1 ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then return 0; fi
-  allocation_control_state="$(compose exec -T postgres sh -c '
+read_promotion_state() {
+  query_name="$1"
+  shift
+  if [ "$NATIVE_CONTROL" -eq 1 ]; then
+    native_release read "$query_name" "$@"
+    return $?
+  fi
+  case "$query_name" in
+    allocation) compose exec -T postgres sh -c '
     exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
       psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
-  ' <<'SQL'
+  ' ;;
+    cheque) compose exec -T postgres sh -c '
+    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
+      psql -XqAt -v ON_ERROR_STOP=1 -v observed="$1" -v deployment_id="$2" \
+        -v check_publication="$3" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  ' sh "$@" ;;
+    admission) compose exec -T postgres sh -c '
+    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
+      psql -XqAt -v ON_ERROR_STOP=1 -v deployment_id="$1" -v release_id="$2" \
+        -v build_commit="$3" -v expected="$4" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  ' sh "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
+verify_allocation_promotion_allowed() {
+  if [ "${CAPTURE_ONLY}" -eq 1 ] || [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then return 0; fi
+  allocation_control_state="$(read_promotion_state allocation <<'SQL'
 SELECT to_regclass('public.customer_allocation_release_control') IS NOT NULL AS present \gset
 \if :present
 SELECT state FROM public.customer_allocation_release_control WHERE id = 'grouped-allocation';
@@ -538,11 +561,7 @@ SQL
 }
 
 customer_cheque_serving_state() {
-  compose exec -T postgres sh -c '
-    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
-      psql -XqAt -v ON_ERROR_STOP=1 -v observed="$1" -v deployment_id="$2" \
-        -v check_publication="$3" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
-  ' sh "$1" "${2:-}" "${3:-false}" <<'SQL'
+  read_promotion_state cheque "$1" "${2:-}" "${3:-false}" <<'SQL'
 BEGIN READ ONLY;
 SELECT to_regclass('public.deployment_operations') IS NOT NULL AS present \gset
 \if :present
@@ -686,12 +705,7 @@ prepare_cheque_admission() {
 }
 
 verify_cheque_admission_readback() {
-  cheque_admission_readback="$(compose exec -T postgres sh -c '
-    exec env PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=10000 -c default_transaction_read_only=on" \
-      psql -XqAt -v ON_ERROR_STOP=1 -v deployment_id="$1" -v release_id="$2" \
-        -v build_commit="$3" -v expected="$4" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
-  ' sh "${DEPLOYMENT_ID}" "${DEPLOYMENT_RELEASE_ID}" "${DEPLOYMENT_TARGET_COMMIT}" \
-    "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" <<'SQL'
+  cheque_admission_readback="$(read_promotion_state admission "${DEPLOYMENT_ID}" "${DEPLOYMENT_RELEASE_ID}" "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION}" <<'SQL'
 SELECT 'READY' FROM public.deployment_operations AS d
 WHERE d.id = :'deployment_id' AND d."releaseId" = :'release_id' AND d."targetCommit" = :'build_commit'
   AND d."activeKey" = 'production' AND d.phase = 'GATES_PASSED'
@@ -718,7 +732,11 @@ verify_cheque_rollback_runtime() {
   case "${rollback_cheque_state}" in
     CLOSED|SCHEMA_ABSENT) return 0 ;;
     LIFECYCLE|RECEIPT)
-      verify_database_role_pin "${rollback_backend_id}" "$(compose ps -q postgres)" || return 1
+      if [ "$NATIVE_CONTROL" -eq 1 ]; then
+        verify_database_role_pin "$rollback_backend_id" || return 1
+      else
+        verify_database_role_pin "${rollback_backend_id}" "$(compose ps -q postgres)" || return 1
+      fi
       printf '%s\n' "${rollback_cheque_inspect}" | node "${OPERATIONS_ROOT}/deploy/scripts/customer-cheque-release.mjs" verify-retained \
         "${SESSION_HOST_PATH}" "${DEPLOYMENT_ID}" || return 1
       retained_cheque_commit="$(session_value rollbackPerformanceEnvironment.PERFORMANCE_RELEASE_COMMIT)" || return 1

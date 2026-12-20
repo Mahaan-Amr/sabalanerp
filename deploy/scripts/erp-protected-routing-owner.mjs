@@ -108,6 +108,57 @@ async function acquireOnlineAdvisory(repository,docker,postgres) {
   }
 }
 
+
+const checkpointTool = ['-IB',path.join(here,'erp_native_checkpoint.py')];
+const protectedIO = ['pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore','ignore',9];
+async function acquireNativeAdvisory(repository) {
+  const child = spawn('/usr/bin/python3',[...checkpointTool,'hold-online'],
+    {cwd:repository,env:nativeEnvironment,stdio:protectedIO});
+  const closed = new Promise(resolve=>{
+    child.once('error',()=>resolve(-1));
+    child.once('close',code=>resolve(code));
+  });
+  child.stdin.on('error',()=>child.kill());
+  let timer;
+  try {
+    const raw = await Promise.race([
+      new Promise(resolve=>{
+        let response = '';
+        child.stdout.setEncoding('utf8').on('data',part=>{
+          response+=part;
+          if (response.length>512) resolve(null);
+          else if (response.endsWith('\n')) resolve(response);
+        });
+      }),
+      closed.then(()=>null),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve(null),45000);}),
+    ]);
+    assert.ok(raw,'ERP_ROUTING_NATIVE_LOCK_REQUIRED');
+    const proof = JSON.parse(raw);
+    assert.match(proof.holder,/^sabalan-lock-edge-[0-9a-f]{32}$/);
+    assert.ok(Number.isSafeInteger(proof.lockPid) && proof.lockPid>0);
+    assert.match(proof.lockBirth,/^\d+\.\d{6}$/);
+    return {...proof,async release(){
+      child.stdin.end('release\n');
+      const deadline = setTimeout(()=>child.kill(),45000);
+      try {assert.equal(await closed,0,'ERP_ROUTING_NATIVE_LOCK_LOST');}
+      finally {clearTimeout(deadline);}
+    }};
+  } catch(error) {
+    child.stdin.destroy();
+    child.kill();
+    await closed;
+    throw error;
+  } finally {clearTimeout(timer);}
+}
+
+function nativeCheckpoint(repository,authority) {
+  const result = spawnSync('/usr/bin/python3',checkpointTool,{cwd:repository,env:nativeEnvironment,
+    input:JSON.stringify(authority),encoding:'utf8',stdio:protectedIO,timeout:60000,maxBuffer:16384});
+  assert.equal(result.status,0,'ERP_ROUTING_NATIVE_CHECKPOINT_UNPROVEN');
+  return JSON.parse(result.stdout);
+}
+
 /** Protected deployment integration point. This does not open maintenance or
  * expose the edge, and has no standalone writer CLI. The caller must retain the
  * canonical host FD, database lease, verified checkpoint and public boundary. */
@@ -179,7 +230,12 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   if (online && !confirmingRollback) assert.equal(initialHead.publicationSha256,expectedPublicationSha256,'ERP_ROUTING_PREDECESSOR_CHANGED');
   const physical = initialHead?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'];
   assert.equal(new Set(physical).size,physical.length,'ERP_ROUTING_PHYSICAL_SLOT_REUSED');
-  const baseline = Object.fromEntries(['backend','postgres','nginx','erp-release-edge',...physical].map(role => [role,service(role)]));
+  const hostDatabase = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
+  if (hostDatabase) {
+    assert.ok(!qa && repository==='/opt/sabalanerp' && envFile===repository+'/deploy/.env.prod',
+      'ERP_ROUTING_NATIVE_TARGET_REQUIRED');
+  }
+  const baseline = Object.fromEntries(['backend',...(hostDatabase ? [] : ['postgres']),'nginx','erp-release-edge',...physical].map(role => [role,service(role)]));
   const edge = baseline['erp-release-edge'];
   if (qa) {
     assert.deepEqual(baseline.nginx.HostConfig.PortBindings, {
@@ -232,7 +288,20 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.equal(adoption.edgeImage,edge.Image);
     assert.equal(adoption.backendImage,baseline.backend.Image);
   }
-  const advisory = online ? await acquireOnlineAdvisory(repository,docker,baseline.postgres.Id) : null;
+  let databaseProof;
+  function verifyNativeFleet() {
+    const socket = '/run/sabalan-postgres';
+    const mounts = baseline.backend.Mounts.filter(m=>m.Destination===socket);
+    assert.ok(mounts.length===1 && mounts[0].Type==='bind' && mounts[0].Source===socket
+      && mounts[0].RW===false && mounts[0].Propagation==='rprivate','ERP_ROUTING_DATABASE_MOUNT');
+    const retained = service('postgres',true);
+    assert.ok(retained && retained.State.Status==='exited' && !retained.State.Running,
+      'ERP_ROUTING_DATABASE_CONTAINER_CONFLICT');
+    return [retained.Id,retained.Image,retained.State.FinishedAt];
+  }
+  const retainedDatabase = hostDatabase ? verifyNativeFleet() : null;
+  const advisory = !online ? null : hostDatabase ? await acquireNativeAdvisory(repository)
+    : await acquireOnlineAdvisory(repository,docker,baseline.postgres.Id);
   try {return await runPublication();} finally {await advisory?.release();}
 
   async function runPublication() {
@@ -258,9 +327,20 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       AND EXISTS (${advisoryMatch(holder)})
       AND (${online ? "current_setting('max_connections')::integer - current_setting('superuser_reserved_connections')::integer - (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend') >= 10" : 'TRUE'})
       ORDER BY d."startedAt" DESC LIMIT 1;`;
-    const observed = docker(['exec','-i','-e','PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000',baseline.postgres.Id,
+    const proof = hostDatabase ? nativeCheckpoint(repository,online ? {holder} :
+      {deploymentId,releaseId,targetCommit,leaseToken}) : null;
+    if (hostDatabase) {
+      assert.deepEqual(verifyNativeFleet(),retainedDatabase);
+      if (online) {
+        assert.equal(proof.checkpoint.lockPid,advisory.lockPid);
+        assert.equal(proof.checkpoint.lockBirth,advisory.lockBirth);
+      }
+      databaseProof ??= proof;
+      assert.deepEqual(proof,databaseProof,'ERP_ROUTING_NATIVE_OWNER_CHANGED');
+    }
+    const observed = hostDatabase ? null : docker(['exec','-i','-e','PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000',baseline.postgres.Id,
       'sh','-ec','exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],sql).trim();
-    const checkpoint = JSON.parse(observed);
+    const checkpoint = hostDatabase ? proof.checkpoint : JSON.parse(observed);
     assert.match(checkpoint.id,fields);
     assert.match(checkpoint.releaseId,fields);
     assert.match(checkpoint.checksum,hash);

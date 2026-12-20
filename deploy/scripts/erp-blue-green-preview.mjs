@@ -15,7 +15,7 @@ import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
 
-import {assertPrivatePreviewIngress,privateGreenIdentity,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
+import {applicationProxyTargets,assertPrivatePreviewIngress,privateGreenIdentity,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
 
 const project = 'sabalanerp';
 const hostMemoryReserve = 512 * 1024 ** 2;
@@ -94,7 +94,7 @@ export function assertRetiredLegacyIngress(backend, rendered, retained) {
   if (!retained.length) return;
   const topology = backend.Config.Env.filter(value => value.startsWith('DEPLOYMENT_APPLICATION_TOPOLOGY='));
   const config = rendered.replace(/^\s*#.*$/gm, '');
-  const targets = [...config.matchAll(/\bproxy_pass\s+([^;]+);/g)].map(match => match[1].trim());
+  const targets = applicationProxyTargets(rendered);
   assert.ok(topology.length === 1 && topology[0] === 'DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only'
     && !backend.Mounts.some(mount => mount.Destination === '/app/recovery-sources/inquiry')
     && /\breturn\s+410\s*;/.test(config) && targets.length > 0
@@ -276,7 +276,9 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
   const git = (...args) => nativeCommand(repository, 'git', ['--no-replace-objects', ...args]).trim();
 
   return withHostReleaseLock(repository, async assertLock => {
-    assertErpEdgeRecoveryHandoff(repository);
+    const preflight = mode === 'native-preflight';
+    if (preflight) assert.equal(manifest.format,'sabalan-erp-private-frontend/v1');
+    else assertErpEdgeRecoveryHandoff(repository);
     const target = verifyProtectedErpTarget(repository, envFile);
     const native = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
     if (native) {
@@ -372,6 +374,14 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.deepEqual(result, {ready:true,runtimeRole:'standalone'}, 'ERP_PREVIEW_BACKEND_READY_UNPROVEN');
     };
     ready();
+    if (preflight) {
+      assert.ok(native && !detached && !publication && !current[slotService]);
+      assertPrivatePreviewIngress(docker,current.nginx.Id,'direct');
+      const capacity = measure(false);
+      assertLock();
+      return {format:'sabalan-erp-direct-preflight/v1',servingCommit,candidateCommit:manifest.commit,
+        capacity,recoveryHandoff:false,releaseAdmission:false};
+    }
     if (detached) {
       await archiveDetachedErpEpoch(repository, sessionFile, {assertLock,envFile});
       const observed = inspectProject();
@@ -464,8 +474,8 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
       console.log(JSON.stringify({format,capacity,releaseAdmission}));
       return;
     }
-    assert.ok(['prepare','observe'].includes(mode) && [4,5].includes(args.length),
-      'Usage: erp-blue-green-preview.mjs native-capacity | prepare|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
+    assert.ok(['native-preflight','prepare','observe'].includes(mode) && [4,5].includes(args.length),
+      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
     const result = await preview(mode, ...args);
     console.log(JSON.stringify(result));
   }).catch(error => {

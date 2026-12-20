@@ -44,9 +44,16 @@ export function previewCarrierSpec(manifest, pin, image, service, networkId, pre
     commit:manifest.commit,sourceHash:manifest.sourceHash};
 }
 
+// The control network has a single fixed bodyless health relay. Match the
+// complete server so a loopback proxy anywhere else remains a hard failure.
+export function applicationProxyTargets(rendered) {
+  const config = rendered.replace(/^\s*#.*$/gm,'').replace(/\s+/g,' ');
+  const application = config.replace(/(?:^| )server \{ listen 172\.18\.0\.4:80; access_log off; location = \/healthz \{ limit_except GET \{ deny all; \} proxy_pass_request_body off; proxy_pass_request_headers off; proxy_set_header Host \$host; proxy_set_header Content-Length ""; proxy_pass http:\/\/127\.0\.0\.1:80\/healthz; \} location \/ \{ return 404; \} \}/,' ');
+  return [...application.matchAll(/\bproxy_pass\s+([^;]+);/g)].map(match=>match[1].trim());
+}
+
 export function assertPrivatePreviewIngress(docker,nginxId,mode) {
-  const rendered = docker(['exec',nginxId,'nginx','-T']).replace(/^\s*#.*$/gm,'');
-  const targets = [...rendered.matchAll(/\bproxy_pass\s+([^;]+);/g)].map(match=>match[1].trim());
+  const targets = applicationProxyTargets(docker(['exec',nginxId,'nginx','-T']));
   const allowed = mode === 'edge' ? /^http:\/\/erp-routing-ingress:3199\/?$/
     : /^http:\/\/(?:frontend:3000|backend:5000)(?:\/[^\s;]*)?$/;
   assert.ok(targets.length > 0 && targets.every(target=>allowed.test(target)),'ERP_PREVIEW_CARRIER_PUBLIC_INGRESS_UNPROVEN');

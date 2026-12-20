@@ -92,6 +92,6 @@ if __name__ == '__main__':
         print(json.dumps({k:v for k,v in proof.items() if k != 'roleDigest'}))
     except Exception:
         tb = sys.exc_info()[2]
-        while tb.tb_next:
+        while tb.tb_next and tb.tb_next.tb_frame.f_code.co_name != 'require':
             tb = tb.tb_next
         sys.exit(f'NATIVE_EDGE_SOURCE_UNPROVEN {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}')

@@ -259,7 +259,7 @@ def verify_runtime_login(identity, graph):
                                  '-p', '5432', '-U', RUNTIME, '-d',
                                  f'dbname=sabalanerp require_auth=scram-sha-256 passfile=/proc/self/fd/{fd}'],
                                 input=sql.encode('ascii'), capture_output=True, timeout=8, pass_fds=(fd,),
-                                env=dict(pg.ENV, PGOPTIONS='-c statement_timeout=4000 -c search_path=pg_catalog'))
+                                env=dict(pg.ENV, PGOPTIONS=pg.ENV['PGOPTIONS'] + ' -c statement_timeout=4000'))
         require(result.returncode == 0 and result.stdout == b't\n')
     finally:
         os.close(fd)

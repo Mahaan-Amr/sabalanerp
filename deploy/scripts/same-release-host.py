@@ -74,7 +74,7 @@ PG_SOCKET = '/run/sabalan-postgres'
 EDGE_SOCKET = '/run/sabalan-ingress'
 
 
-def identities(fleet, interrupted, *, native=False):
+def identities(fleet, interrupted, *, native=False, edge=None):
     result = {}
     for item in fleet:
         labels = item['Config']['Labels']
@@ -87,14 +87,29 @@ def identities(fleet, interrupted, *, native=False):
             require(item['State']['Health']['Status'] == 'healthy')
         if native:
             config, network = item['HostConfig'], item['NetworkSettings']
-            require(labels['com.docker.compose.project.config_files'] == NATIVE_COMPOSE
-                    and config['NetworkMode'] == 'sabalanerp_app_network'
-                    and set(network['Networks']) == {'sabalanerp_app_network'}
+            compose = NATIVE_COMPOSE
+            networks = {'sabalanerp_app_network'}
+            if edge and name in ('nginx', 'erp-release-edge'):
+                base = '/var/lib/sabalan-blue-green/' + edge['operations'] + '/deploy/'
+                compose += ',' + base + 'docker-compose.erp-blue-green-edge.yml,' + base + 'docker-compose.erp-native-edge.yml'
+                networks.add('sabalanerp_erp_edge_ingress')
+            if edge and name == 'frontend-green':
+                require(config['ReadonlyRootfs'] and config['Memory'] == 768 * 1024 ** 2
+                        and all(m['Type'] == 'tmpfs' for m in item['Mounts']))
+            else:
+                require(labels['com.docker.compose.project.config_files'] == compose)
+            require(config['NetworkMode'] in networks
+                    and set(network['Networks']) == networks
                     and not config['PortBindings'] and config['PublishAllPorts'] is False
                     and config['Privileged'] is False
                     and all(value is None for value in network['Ports'].values()))
         result[name] = dict(container=item['Id'], image=item['Image'])
     expected = {'backend', 'frontend', 'nginx'}
+    if edge:
+        require(native)
+        expected.add('erp-release-edge')
+        if 'frontend-green' in result:
+            expected.add('frontend-green')
     if not native:
         expected.add('postgres')
     require(set(result) == expected)
@@ -316,13 +331,20 @@ def verify_private_sources(sources):
         require(reserved == {'backend': [PG_SOCKET], 'nginx': [EDGE_SOCKET], 'frontend': []}[service])
 
 
-def verify_native_mounts(services):
+def verify_native_mounts(services, edge=None):
     spec = importlib.util.spec_from_file_location('transport', Path(__file__).with_name('native_postgres_transport.py'))
     transport = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(transport)
     transport.verify_live_volumes(services, docker)
-    verify_private_sources({name: [str(Path(m['Source']).resolve(strict=True)) for m in item['Mounts']
-                                   if m['Type'] == 'bind'] for name, item in services.items()})
+    sources = {name: [str(Path(m['Source']).resolve(strict=True)) for m in item['Mounts']
+                      if m['Type'] == 'bind'] for name, item in services.items()}
+    if edge:
+        file = '/opt/sabalanerp/.deploy-state/erp-blue-green/configuration/erp-edge.conf.template'
+        template, = [m for m in services['nginx']['Mounts'] if m['Source'] == file]
+        require(template['Destination'] == '/etc/nginx/conf.d/erp-edge.conf.template'
+                and template['Type'] == 'bind' and template['RW'] is False)
+        sources['nginx'].remove(file)
+    verify_private_sources(sources)
     for service, directory in [('backend', PG_SOCKET), ('nginx', EDGE_SOCKET)]:
         item = services[service]
         mount, = [m for m in item['Mounts'] if m['Destination'] == directory]
@@ -391,10 +413,41 @@ def preview_identity(policy, fleet, commit):
     return observed
 
 
+def edge_policy():
+    file = SCRIPTS / 'erp-edge.json'
+    if not os.path.lexists(file):
+        return None
+    trusted(file)
+    require(stat.S_IMODE(file.stat().st_mode) == 0o400)
+    value = json.loads(file.read_bytes())
+    require(set(value) == {'format', 'operations', 'observerTreeSha256', 'bootstrap', 'promote'}
+            and value['format'] == 'sabalan-erp-edge-recovery/v1'
+            and re.fullmatch('[a-f0-9]{40}', value['operations'])
+            and all(re.fullmatch('[a-f0-9]{64}', value[k]) for k in ('observerTreeSha256', 'bootstrap', 'promote')))
+    return value
+
+
+def edge_identity(policy, ids, operation):
+    directory = Path('/var/lib/sabalan-blue-green') / policy['operations']
+    require(private_observer_tree(directory) == policy['observerTreeSha256'])
+    request = dict(bootstrap=policy['bootstrap'], promote=policy['promote'], ids=ids, operation=operation)
+    result = subprocess.run(['/usr/bin/node', str(directory / 'deploy/scripts/erp-native-recovery.mjs'),
+                             json.dumps(request)], check=True, capture_output=True, timeout=40,
+                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd=directory)
+    observed = json.loads(result.stdout)
+    require(set(observed) == {'bootstrap', 'promote', 'head', 'adoption'}
+            and all(re.fullmatch('[a-f0-9]{64}', v) for v in observed.values())
+            and all(policy[k] == observed[k] for k in ('bootstrap', 'promote'))
+            and private_observer_tree(directory) == policy['observerTreeSha256'])
+    return observed
+
+
 def check_recovery_state(state, reports):
     names = set(os.listdir(state))
     policy = preview_policy(names)
-    if policy is not None:
+    edge = edge_policy()
+    require(not (policy and edge))
+    if policy or edge:
         require(sys.argv[1] in ('check', 'arm', 'recover', 'resume'))
         names.remove('erp-blue-green')
     require_host_idle(names, os.listdir(reports))
@@ -404,6 +457,10 @@ def check_recovery_state(state, reports):
 def authority_file(state, pin, pending=False):
     # Never overwrite or reinterpret a direct release's armed/pending proof.
     prefix = 'runtime-pending-' if pending else 'runtime-'
+    if 'erpEdge' in pin['release']:
+        head = pin['release']['erpEdge']['head']
+        require(re.fullmatch('[a-f0-9]{64}', head))
+        prefix += 'edge-' + head + '-'
     if 'privateGreen' in pin['release']:
         owner_hash = pin['release']['privateGreen']['ownerSha256']
         require(re.fullmatch('[a-f0-9]{64}', owner_hash))
@@ -424,16 +481,17 @@ def collect(interrupted, *, listening):
     if native:
         info = approval.lstat()
         require(info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o600)
-    require(not policy or native)
-    require(len(ids) == (3 if native else 4) + int(bool(policy)))
+    edge = edge_policy()
+    require(not (policy or edge) or native)
+    require(len(ids) in (4, 5) if edge else len(ids) == (3 if native else 4) + int(bool(policy)))
     fleet = json.loads(docker('inspect', '--type=container', *ids))
     if policy:
         green, = [item for item in fleet if item['Config']['Labels']['com.docker.compose.service'] == 'frontend-green']
         fleet = [item for item in fleet if item is not green]
-    identity = identities(fleet, interrupted, native=native)
+    identity = identities(fleet, interrupted, native=native, edge=edge)
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
     if native:
-        verify_native_mounts(services)
+        verify_native_mounts({k: services[k] for k in ('backend', 'frontend', 'nginx')}, edge)
     backend = services['backend']
     mount, = [m for m in backend['Mounts'] if m['Destination'] == '/run/sabalan-runtime']
     require(mount['Type'] == 'bind' and mount['RW'] is False
@@ -505,6 +563,9 @@ def collect(interrupted, *, listening):
                 and re.fullmatch('[a-f0-9]{64}', evidence['ownerSha256']))
         release['privateGreen'] = evidence
         require(preview_policy(os.listdir(state)) == policy)
+    if edge:
+        release['erpEdge'] = edge_identity(edge, ids, release['operation'])
+        require(edge_policy() == edge)
     release['host'] = installed()
     require(hashlib.sha256((container_root / 'app/scripts/backend-runtime-owner.py').read_bytes()).hexdigest()
             == release['host']['backend-runtime-owner.py'])
@@ -677,6 +738,8 @@ def installed():
             hashes[name] = file_digest(SCRIPTS / name)
     if os.path.lexists(SCRIPTS / 'private-green.json'):
         hashes['private-green.json'] = file_digest(SCRIPTS / 'private-green.json')
+    if os.path.lexists(SCRIPTS / 'erp-edge.json'):
+        hashes['erp-edge.json'] = file_digest(SCRIPTS / 'erp-edge.json')
     return hashes
 
 

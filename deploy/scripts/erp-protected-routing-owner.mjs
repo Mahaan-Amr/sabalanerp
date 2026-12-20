@@ -346,6 +346,23 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.match(checkpoint.checksum,hash);
     assert.ok(Number.isSafeInteger(Number(checkpoint.size)) && Number(checkpoint.size) > 0);
     const rendered = docker(['exec',baseline.nginx.Id,'nginx','-T']);
+    if (hostDatabase) {
+      const nginx = baseline.nginx;
+      const socket = '/run/sabalan-ingress';
+      const mounts = nginx.Mounts.filter(m=>m.Destination===socket);
+      assert.ok(mounts.length===1 && mounts[0].Type==='bind' && mounts[0].Source===socket
+        && mounts[0].RW && fs.lstatSync(socket+'/upstream.sock').isSocket(),'ERP_ROUTING_PRIVATE_SOCKET_REQUIRED');
+      assert.ok(!nginx.HostConfig.PublishAllPorts && !Object.keys(nginx.HostConfig.PortBindings ?? {}).length
+        && !Object.values(nginx.NetworkSettings.Ports).some(Boolean),'ERP_ROUTING_PUBLIC_PORT_CONFLICT');
+      const template = docker(['exec',nginx.Id,'cat','/etc/nginx/conf.d/erp-edge.conf.template']);
+      assert.equal(createHash('sha256').update(template).digest('hex'),
+        'ae1b27174a252ddf61472bb96154807db67035bfdd42c873e7765bb2df0d580a','ERP_ROUTING_PRIVATE_TEMPLATE_CHANGED');
+      assert.equal(domain,'sabalanerp.com');
+      assert.equal(retiredDomain,'inquiry.sabalanerp.com');
+      const expected = template.replaceAll('${DOMAIN}',domain).replaceAll('${INQUIRY_DOMAIN}',retiredDomain);
+      assert.equal(docker(['exec',nginx.Id,'cat','/etc/nginx/conf.d/default.conf']),expected);
+      assert.ok(rendered.includes(expected),'ERP_ROUTING_PRIVATE_CONFIGURATION_NOT_LOADED');
+    }
     assert.match(rendered,/proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/,'ERP_ROUTING_CANONICAL_EDGE_INGRESS_REQUIRED');
     assert.doesNotMatch(rendered,/proxy_pass\s+http:\/\/(?:frontend(?:-green|-staging)?|backend)(?=[:/;])/,'ERP_ROUTING_ALTERNATE_INGRESS_PRESENT');
     assert.match(rendered,/include\s+\/etc\/nginx\/maintenance-check\.conf;/,'ERP_ROUTING_MAINTENANCE_FENCE_REQUIRED');

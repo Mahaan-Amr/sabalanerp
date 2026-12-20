@@ -473,9 +473,56 @@ function capacity(repository, envFile, target, plan, selections = {}, privateFro
   } else command('sh', args, { stdio, env });
 }
 
+// Interrupted private transfers keep only a non-executable prefix in the
+// root-owned directory. A sender must verify it before sending the suffix.
+async function resumePrivateArchive(file, graph) {
+  const part = file+'.partial';
+  const previous = fs.lstatSync(part,{throwIfNoEntry:false});
+  if (previous) assert.ok(previous.isFile() && previous.uid===0 && previous.nlink===1
+    && (previous.mode&0o777)===0o400 && previous.size<=graph.archiveBytes,'ERP_PREVIEW_PARTIAL_UNSAFE');
+  const fd = fs.openSync(part,fs.constants.O_RDWR | fs.constants.O_NOFOLLOW
+    | (previous ? 0 : fs.constants.O_CREAT | fs.constants.O_EXCL),0o400);
+  try {
+    const stat = fs.fstatSync(fd,{bigint:true});
+    const bound = () => {
+      const current = fs.lstatSync(part,{bigint:true});
+      assert.ok(current.dev===stat.dev && current.ino===stat.ino && current.uid===0n
+        && current.nlink===1n && (current.mode&0o777n)===0o400n,'ERP_PREVIEW_PARTIAL_CHANGED');
+    };
+    bound();
+    const prefix = createHash('sha256');
+    let offset = Number(stat.size);
+    if (offset) {
+      for await (const chunk of fs.createReadStream(part,{fd,autoClose:false,start:0,end:offset-1})) prefix.update(chunk);
+    }
+    const prefixSha256 = prefix.copy().digest('hex');
+    console.log('PRIVATE_FRONTEND_RESUME '+JSON.stringify({offset,prefixSha256}));
+    for await (const chunk of process.stdin) {
+      assert.ok(offset+chunk.length<=graph.archiveBytes,'QUALIFIED_TRANSFER_EXCESS_BYTES');
+      let n=0;
+      while (n<chunk.length) {
+        const written=fs.writeSync(fd,chunk,n,chunk.length-n,offset+n);
+        assert.ok(written>0,'QUALIFIED_TRANSFER_WRITE_FAILED');
+        n+=written;
+      }
+      prefix.update(chunk);
+      offset+=chunk.length;
+    }
+    fs.fsyncSync(fd);
+    bound();
+    assert.equal(offset,graph.archiveBytes,'QUALIFIED_TRANSFER_TRUNCATED');
+    assert.equal(prefix.digest('hex'),graph.archiveSha256,'QUALIFIED_TRANSFER_HASH_MISMATCH');
+    await verifyArchiveBytes(part,graph);
+    bound();
+    assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined);
+    fs.renameSync(part,file);
+    syncDirectory(path.dirname(file));
+  } finally { fs.closeSync(fd); }
+}
+
 // A private archive has no deployment authority. Keep it outside the routing
-// state and never load an image, switch ingress or invoke fallback here.
-async function receivePrivateFrontend(pin, encoded) {
+// state. Loading requires an already verified local archive and fresh sizing.
+async function receivePrivateFrontend(pin, encoded, loadImage = false) {
   const repository = '/opt/sabalanerp';
   const envFile = repository + '/deploy/.env.prod';
   assert.ok(process.platform==='linux' && process.getuid()===0 && fs.realpathSync(repository)===repository);
@@ -512,6 +559,9 @@ async function receivePrivateFrontend(pin, encoded) {
   const present = name => Boolean(fs.lstatSync(name,{throwIfNoEntry:false}));
   if (present(directory)) privateDirectory(directory);
   const requested = present(file) ? [] : ['frontend'];
+  if (loadImage) {
+    assert.ok(!requested.length && present(manifest),'ERP_PREVIEW_ARCHIVE_NOT_STAGED');
+  }
   if (present(manifest)) readPinnedContent(manifest,pin,{privatePlan:true,maximum:65536});
   capacity(repository,envFile,productionErpTarget,{format:'sabalan-storage-transfer/v1',directory,
     archiveBytes:(requested.length ? graph.archiveBytes : 0)+raw.length,
@@ -520,8 +570,11 @@ async function receivePrivateFrontend(pin, encoded) {
   if (!present(directory)) fs.mkdirSync(directory,{mode:0o700});
   privateDirectory(directory);
   installPrivate(manifest,raw,pin);
-  console.log('QUALIFIED_ARCHIVES '+JSON.stringify(requested));
-  await receiveArchives(directory,value,requested,process.stdin);
+  if (requested.length) await resumePrivateArchive(file,graph);
+  else {
+    console.log('QUALIFIED_ARCHIVES []');
+    await receiveArchives(directory,value,[],process.stdin);
+  }
   const stat=fs.lstatSync(file);
   assert.ok(stat.uid===0 && (stat.mode&0o777)===0o400);
   await verifyArchiveBytes(file,graph);
@@ -529,6 +582,23 @@ async function receivePrivateFrontend(pin, encoded) {
   assertCurrent();
   syncDirectory(directory);
   console.log(JSON.stringify({event:'PRIVATE_FRONTEND_ARCHIVE_VERIFIED',pin,releaseAdmission:false}));
+  if (loadImage) {
+    const store = productionImageStore(JSON.parse(command('docker',['info','--format','{{json .}}'])));
+    const id = store==='containerd' ? graph.index : graph.config;
+    const tag = 'sabalanerp-frontend:qualified-'+value.browserId;
+    const prior = inspect(tag);
+    assert.ok(!prior || prior.Id===id,'ERP_PREVIEW_IMAGE_TAG_ALREADY_OWNED');
+    if (!inspect(id)) {
+      command('docker',['image','load','--input',file],{stdio:['ignore',2,'inherit']});
+    }
+    const installed = inspect(id);
+    validateInstalledApplicationGraph({...expected,image:id},installed,store);
+    assert.equal(installed.Config.Labels['io.sabalan.performance.source-commit'],value.commit);
+    assert.equal(installed.Config.Labels['io.sabalan.performance.source-hash'],value.sourceHash);
+    assert.equal(installed.Config.Labels['io.sabalan.browser.build-id'],value.browserId);
+    assertCurrent();
+    console.log(JSON.stringify({event:'PRIVATE_FRONTEND_IMAGE_VERIFIED',image:id,releaseAdmission:false}));
+  }
 }
 
 async function reconcileQualifiedIngress(repository, sessionFile) {
@@ -899,6 +969,7 @@ async function main() {
     }
     if (args.length === required || args.length === required + 3) return mode === 'build' ? build(args) : update(args);
   }
+  if (mode === 'load-private-frontend' && args.length === 2) return receivePrivateFrontend(...args,true);
   if (mode === 'receive-private-frontend' && args.length === 2) return receivePrivateFrontend(...args);
   if (mode === 'receive' && args.length === 4) return receive(args);
   if (mode === 'preflight' && args.length === 5) return preflight(...args);

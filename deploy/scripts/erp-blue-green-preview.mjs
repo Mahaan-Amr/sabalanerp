@@ -15,7 +15,7 @@ import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
 
-import {assertPrivatePreviewIngress,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
+import {assertPrivatePreviewIngress,privateGreenIdentity,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
 
 const project = 'sabalanerp';
 const hostMemoryReserve = 512 * 1024 ** 2;
@@ -330,7 +330,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const servingCommit = running.Config.Labels['io.sabalan.performance.source-commit'];
     const baselineCommit = current.backend.Config.Labels['io.sabalan.performance.source-commit'];
     if (manifest.format==='sabalan-erp-private-frontend/v1') {
-      assert.ok(native && manifest.servingCommit===servingCommit && manifest.servingBackend===current.backend.Image
+      assert.ok(native && !publication && !detached && slotService==='frontend-green'
+        && manifest.servingCommit===servingCommit && manifest.servingBackend===current.backend.Image
         && manifest.servingFrontend===running.Image, 'ERP_PREVIEW_SERVING_IDENTITY_CHANGED');
       const [recovery] = parse(['image','inspect',manifest.postgresRef]);
       assert.equal(recovery.Id,manifest.recoveryPostgres,'ERP_PREVIEW_RECOVERY_POSTGRES_CHANGED');
@@ -439,7 +440,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     assert.deepEqual(observedFinal.retained, retained, 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
     for (const role of preserved) assert.deepEqual(inspectIncarnation(final[role]), preservedIdentities[role], 'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
     assert.deepEqual(inspectIncarnation(final[slotService]), incarnation, 'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
-    return {format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
+    const recovery = manifest.format==='sabalan-erp-private-frontend/v1'
+      ? privateGreenIdentity(repository,docker,{commit:baselineCommit,frontend:running.Image,backend:current.backend.Image,
+        frontendId:running.Id,backendId:current.backend.Id,nginx:current.nginx.Id})
+      : null;
+    if (recovery) assert.equal(recovery.container,incarnation.id,'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
+    assertLock();
+    return {...(recovery ? {recovery} : {}),format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
       manifestSha256:pin, backendCommit:baselineCommit,edgeImage:current['erp-release-edge']?.Image ?? running.Image,
       publicationSha256:publication?.publicationSha256 ?? null,
       slot:{...previewIncarnationEvidence(incarnation), service:slotService,slotId, buildId:observed.id, browserManifestSha256:observed.manifestSha256,

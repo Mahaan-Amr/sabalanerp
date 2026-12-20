@@ -199,6 +199,46 @@ function ensurePreviewDirectory(repository) {
   return directory;
 }
 
+// Recovery can cover a private Green only while the direct Blue ingress is
+// unchanged. Any publication, transition, journal or extra owner needs its own
+// recovery contract. The caller must compare the result with its reviewed pin.
+export function privateGreenIdentity(repository,docker,baseline) {
+  const root = rootFor(repository);
+  const directory = directoryFor(repository);
+  for (const dir of [root,directory]) assertPrivateDirectory(dir);
+  assert.deepEqual(fs.readdirSync(root),['preview-carriers'],'ERP_PREVIEW_ROUTING_STATE_PRESENT');
+  const service = 'frontend-green';
+  const ownerFile = path.join(directory,service+'.json');
+  const ownerBytes = readPinnedContent(ownerFile,undefined,{privatePlan:true,maximum:4096});
+  const intent = JSON.parse(ownerBytes);
+  assert.ok(intent.format===format && digest.test(intent.nonce) && intent.spec?.service===service
+    && intent.spec.predecessor===null && digest.test(intent.spec.pin),'ERP_PREVIEW_CARRIER_CUSTODY_UNPROVEN');
+  const artifactFile = intent.nonce+'.artifact';
+  const birthFile = intent.nonce+'.birth.json';
+  assert.deepEqual(fs.readdirSync(directory).sort(),[service+'.json',artifactFile,birthFile].sort(),
+    'ERP_PREVIEW_UNEXPECTED_CARRIER_STATE');
+  const raw = readPinnedContent(path.join(directory,artifactFile),intent.spec.pin,{privatePlan:true,maximum:64*1024});
+  const manifest = previewManifestFrom(raw,intent.spec.pin);
+  assert.ok(manifest.format==='sabalan-erp-private-frontend/v1' && manifest.servingCommit===baseline.commit
+    && manifest.servingFrontend===baseline.frontend && manifest.servingBackend===baseline.backend,
+    'ERP_PREVIEW_SERVING_IDENTITY_CHANGED');
+  const spec = previewCarrierSpec(manifest,intent.spec.pin,intent.spec.image,service,intent.spec.networkId,null);
+  assert.match(spec.networkId,digest);
+  assert.deepEqual(intent.spec,spec,'ERP_PREVIEW_CARRIER_CUSTODY_UNPROVEN');
+  const row = inspectPreviewCarrier(docker,service);
+  assert.ok(row?.State.Running && row.State.Health?.Status==='healthy','ERP_PREVIEW_PRIVATE_HEALTH_REQUIRED');
+  const birth = validatePreviewCarrier(row,intent,docker,file=>fs.readFileSync(file,'utf8'));
+  assert.deepEqual(read(path.join(directory,birthFile)),birth,'ERP_PREVIEW_CARRIER_BIRTH_CHANGED');
+  const allowed = [baseline.backendId,baseline.frontendId,baseline.nginx,row.Id];
+  assert.ok(new Set(allowed).size===4 && allowed.every(id=>digest.test(id)),'ERP_PREVIEW_FLEET_INVALID');
+  const [network] = JSON.parse(docker(['network','inspect',spec.networkId]));
+  assert.equal(network.Id,spec.networkId);
+  assert.deepEqual(Object.keys(network.Containers).sort(),allowed.sort(),'ERP_PREVIEW_FLEET_CHANGED');
+  assertPrivatePreviewIngress(docker,baseline.nginx,'direct');
+  return {format:'sabalan-erp-private-green-identity/v1',ownerSha256:hash(ownerBytes),
+    artifactSha256:spec.pin,commit:spec.commit,container:birth.id,image:birth.image,buildId:spec.buildId,networkId:spec.networkId};
+}
+
 /** Recover a private preview slot under the caller's protected host lock. */
 export async function reconcilePreviewCarrier(context,service,options={}) {
   const {repository,assertIdle} = context;

@@ -98,6 +98,7 @@ export async function customerOpeningSnapshot(database: Database, input: {
 export function reconcileCustomerOpening(snapshot: Awaited<ReturnType<typeof customerOpeningSnapshot>>, totalRials: bigint, review: CustomerOpeningReview) {
   if (!review.identityConfirmed || !review.totalConfirmed || review.expectedSnapshotHash !== snapshot.snapshotHash) invalid('هویت، مانده کل یا نسخه بررسی افتتاحیه معتبر نیست؛ اطلاعات را دوباره تطبیق دهید.');
   if (!review.lines.length || new Set(review.lines.map(line => line.key)).size !== review.lines.length) invalid('ریز افتتاحیه با شناسه‌های مستقل لازم است.');
+  const uniqueInvoices = new Set<string>();
   const used = new Set<string>();
   let total = 0n;
   const transfers = review.lines.map(line => {
@@ -105,6 +106,8 @@ export function reconcileCustomerOpening(snapshot: Awaited<ReturnType<typeof cus
     if (line.contractId && !snapshot.contracts.some(contract => contract.id === line.contractId)) invalid('قرارداد ریز افتتاحیه متعلق به مشتری نیست.');
     if (line.financialRecordId && !snapshot.financialRecords.some(record => record.id === line.financialRecordId && (!line.contractId || record.contractId === line.contractId))) invalid('فاکتور ریز افتتاحیه با مشتری و قرارداد منطبق نیست.');
     const record = snapshot.financialRecords.find(record => record.id === line.financialRecordId);
+    if (record && uniqueInvoices.has(record.id)) invalid('یک فاکتور مبدأ نمی‌تواند چند بار در ریز افتتاحیه منظور شود.');
+    if (record) uniqueInvoices.add(record.id);
     if (record?.systemInvoiceDate && record.systemInvoiceDate > snapshot.basisAt) invalid('فاکتور پس از تاریخ مبنا در افتتاحیه منظور نمی‌شود.');
     total += line.kind === 'CREDIT' ? -line.amountRials : line.amountRials;
     const existing = line.existingSourceIds.reduce((sum, id) => {

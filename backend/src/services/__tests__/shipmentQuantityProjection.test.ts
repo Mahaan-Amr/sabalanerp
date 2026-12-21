@@ -361,3 +361,9 @@ test('ordinary replacements share the physical dispatch cap with finalized exces
   assert.equal(exceeded?.canAuthorizeLoading, false);
   assert.deepEqual(exceeded?.quantities, valid?.quantities);
 });
+test('project redelivery reopens only evidenced quantity without retiring the obligation', () => {
+  const row = projectShipmentQuantities([...excessReturnShipment, excessReturnEvidence('return', '8', {
+    metadata: { returnCaseId: 'case', actorId: 'accountant', projectReturnDraftId: 'draft', disposition: 'REDELIVERY' }
+  })]).rows[0];
+  assert.equal(row.quantities?.availableToLoad, '18.000');
+});

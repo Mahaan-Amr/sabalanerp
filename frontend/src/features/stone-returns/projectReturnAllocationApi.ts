@@ -20,7 +20,7 @@ export function isProjectReturnAllocationEditable(status: ProjectReturnAllocatio
 }
 
 export type ProjectFinancialAllocationSource = { financialRecordId: string; financialLineId: string };
-type ProjectAllocationRow = (StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string }) & { serviceIndexes?: number[] };
+type ProjectAllocationRow = (StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string }) & { redeliveryQuantity?: string; serviceIndexes?: number[] };
 type FinancialCandidate = ProjectFinancialAllocationSource & {
   dispatchEvidenceId: null;
   originalInvoiceNumber: string;
@@ -45,7 +45,7 @@ export type ProjectAllocationCandidate = (StoneReturnCandidate | FinancialCandid
 export type ProjectReturnRateBasis = 'RECEIPT_UNIT' | 'HEALTHY_SQUARE_METER';
 
 export type ProjectAllocationInput = {
-  itemId: string;
+  itemId: string; sellerConsultation?: string;
   agreedUnitRateRials: string | null;
   agreedRateBasis: ProjectReturnRateBasis;
   rows: ProjectAllocationRow[];
@@ -68,6 +68,11 @@ export type ProjectReturnPriorPosting = {
 };
 
 export type ProjectReturnAllocationReview = {
+  settlementPreview?: { message?: string; groups: Array<{
+    contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
+    rows: Array<{ unit: string; finalQuantity: string; reopenedQuantity: string; pendingRedeliveryQuantity: string;
+      redeliveryRials: string; finalRials: string; product: string }>;
+  }> };
   receipt: ProjectReturnReceipt;
   items: Array<ProjectReturnItem & {
     candidates: ProjectAllocationCandidate[];
@@ -76,7 +81,7 @@ export type ProjectReturnAllocationReview = {
     agreedUnitRateRials: string | null;
     agreedRateBasis: ProjectReturnRateBasis | null;
     legacyRateNeedsReview: boolean;
-    draftAmountRials: string | null;
+    draftAmountRials: string | null; sellerConsultation?: string;
     missingServiceRates?: string[];
     rows: Array<ProjectAllocationRow & { originalInvoiceNumber: string; contractNumber: string }>;
     allocationError: string | null;

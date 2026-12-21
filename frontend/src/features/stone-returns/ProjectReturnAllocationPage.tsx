@@ -18,7 +18,7 @@ import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 import { ProjectReturnPriorPosting } from './ProjectReturnPriorPosting';
 
 
-type DraftFields = { services: Record<string, number[]>; quantities: Record<string, string> };
+type DraftFields = { sellerConsultation: string; redelivery: Record<string,string>; services: Record<string, number[]>; quantities: Record<string, string> };
 type FieldErrors = { quantities: Record<string, string> };
 type ReviewItem = ProjectReturnAllocationReview['items'][number];
 
@@ -30,11 +30,13 @@ const dateText = (iso: string) => new Date(iso).toLocaleString('fa-IR', { dateSt
 const contractDateText = (value: string) => /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)
   ? new Date(value).toLocaleDateString('fa-IR', { dateStyle: 'short', timeZone: 'Asia/Tehran' })
   : value;
-const blankFields: DraftFields = { services: {}, quantities: {} };
+const blankFields: DraftFields = { sellerConsultation: '', redelivery: {}, services: {}, quantities: {} };
 const agreedRateBasis = (unit: string): ProjectReturnRateBasis => unit === 'meter' ? 'HEALTHY_SQUARE_METER' : 'RECEIPT_UNIT';
 function fieldsFromReview(review: ProjectReturnAllocationReview) {
   return Object.fromEntries(review.items.map(item => [
     item.id, {
+      sellerConsultation: item.sellerConsultation ?? '',
+      redelivery: Object.fromEntries(item.rows.map(row => [sourceKey(row), normalizeStoneReturnQuantity(row.redeliveryQuantity ?? '0')])),
       services: Object.fromEntries(item.rows.map(row => [sourceKey(row), row.serviceIndexes ?? []])),
       quantities: Object.fromEntries(item.rows.map(row => [sourceKey(row), normalizeStoneReturnQuantity(row.quantity)])),
     },
@@ -90,7 +92,9 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
   const fieldsChanged = item.candidates.some(candidate => {
       const key = sourceKey(candidate);
       const saved = item.rows.find(row => sourceKey(row) === key);
-      return JSON.stringify(fields.services[key] ?? []) !== JSON.stringify(saved?.serviceIndexes ?? [])
+      return stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.redelivery[key] || '0'), item.unit)
+        !== stoneReturnQuantityAtoms(saved?.redeliveryQuantity ?? '0', item.unit)
+        || JSON.stringify(fields.services[key] ?? []) !== JSON.stringify(saved?.serviceIndexes ?? [])
         || stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.quantities[key] || '0'), item.unit)
         !== stoneReturnQuantityAtoms(saved?.quantity ?? '0', item.unit);
     });
@@ -117,6 +121,10 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
       {nonzero(item.damagedQuantity) && <ProjectReturnLineRows
         label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} width={item.effectiveWidthMeters} />}
       {healthy && <>
+        {editable ? <ErpField label="هماهنگی با فروشنده">
+          <ErpInput maxLength={500} disabled={pending} value={fields.sellerConsultation}
+            onChange={event => onChange({ ...fields, sellerConsultation: event.target.value })} />
+        </ErpField> : <ErpFieldView label="هماهنگی با فروشنده" value={fields.sellerConsultation || '—'} />}
         <div className="grid gap-2 sm:grid-cols-2">
           {item.agreedUnitRateRials && <ErpFieldView label="نرخ توافقی پیشین"
             value={displayReturnToman(item.agreedUnitRateRials)} />}
@@ -182,6 +190,10 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
                   inputMode="decimal" maxLength={100} value={entered} disabled={pending}
                   onChange={event => changeQuantity(key, event.target.value)} />
               </ErpField> : savedRows.has(key) && <ErpFieldView label="مقدار تخصیص‌یافته" value={quantity(savedRows.get(key)!)} />}
+              {editable ? <ErpField label="از این مقدار برای ارسال مجدد" hint="باقی‌مانده برگشت قطعی است.">
+                <ErpInput inputMode="decimal" maxLength={100} disabled={pending} value={fields.redelivery[key] ?? ''}
+                  onChange={event => onChange({ ...fields, redelivery: { ...fields.redelivery, [key]: event.target.value } })} />
+              </ErpField> : savedRows.has(key) && <ErpFieldView label="ارسال مجدد" value={quantity(fields.redelivery[key] || '0')} />}
             </li>;
           })}
         </ul>}
@@ -252,23 +264,25 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
       for (const candidate of item.candidates) {
         const key = sourceKey(candidate);
         const inputQuantity = input.quantities[key] ?? '';
-        if (!inputQuantity.trim()) continue;
+        const redeliveryQuantity = normalizeStoneReturnQuantity(input.redelivery[key] || '0');
+        const again = stoneReturnQuantityAtoms(redeliveryQuantity, item.unit);
+        if (!inputQuantity.trim() && again === BigInt(0)) continue;
         const quantity = normalizeStoneReturnQuantity(inputQuantity);
         const atoms = stoneReturnQuantityAtoms(quantity, item.unit);
-        if (atoms === null) {
+        if (atoms === null || again === null || again > atoms) {
           errors.quantities[key] = 'مقدار تخصیص را با واحد محصول بررسی کنید.';
           continue;
         }
         if (atoms === BigInt(0)) continue;
         if ('financialRecordId' in candidate) {
-          rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, serviceIndexes: input.services[key] ?? [], quantity });
+          rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, redeliveryQuantity, serviceIndexes: input.services[key] ?? [], quantity });
         } else {
           const { originalInvoiceId, originalLineId, dispatchEvidenceId } = candidate;
-          rows.push({ originalInvoiceId, originalLineId, dispatchEvidenceId, serviceIndexes: input.services[key] ?? [], quantity });
+          rows.push({ originalInvoiceId, originalLineId, dispatchEvidenceId, redeliveryQuantity, serviceIndexes: input.services[key] ?? [], quantity });
         }
       }
       if (Object.keys(errors.quantities).length) invalidFields[item.id] = errors;
-      items.push({ itemId: item.id, agreedUnitRateRials: null, agreedRateBasis: agreedRateBasis(item.unit), rows });
+      items.push({ itemId: item.id, sellerConsultation: input.sellerConsultation, agreedUnitRateRials: null, agreedRateBasis: agreedRateBasis(item.unit), rows });
     }
     setFieldErrors(invalidFields);
     if (unavailable) setError('تخصیص‌های فاقد مرجع معتبر را حذف کنید.');
@@ -366,14 +380,30 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
             if (!errors) return current;
             const quantities = { ...errors.quantities };
             for (const key of Object.keys(quantities)) {
-              if (previous.quantities[key] !== next.quantities[key]) delete quantities[key];
+              if (previous.quantities[key] !== next.quantities[key] || previous.redelivery[key] !== next.redelivery[key]) delete quantities[key];
             }
             return { ...current, [item.id]: { quantities } };
           });
           setSaved(false);
+          setPreviewBlocked(true);
         }} />)}
         </div>
       </ErpSection>
+      {!previewBlocked && review.settlementPreview?.message && <ErpInlineState kind="stale" title={review.settlementPreview.message} />}
+      {!previewBlocked && review.settlementPreview?.groups.map((group, index) => <ErpSection key={index}
+        title={`پیش‌نمایش تسویه · قرارداد ${group.contractNumber}`}>
+        <ProjectReturnFacts className="grid-cols-1 md:grid-cols-3" items={[
+          { label: 'تهاتر بدهی', value: displayReturnToman(group.offsetRials) },
+          { label: 'اعتبار آزاد', value: displayReturnToman(group.freeRials) },
+          { label: 'اختصاص به قرارداد', value: displayReturnToman(group.designatedRials) },
+        ]} />
+        {group.rows.map((row, i) => <ProjectReturnFacts key={i} className="grid-cols-2 md:grid-cols-4" items={[
+          { label: row.product + ' · برگشت قطعی', value: displayStoneReturnQuantity(row.finalQuantity, row.unit) + ' · ' + displayReturnToman(row.finalRials) },
+          { label: 'ارزش ارسال مجدد', value: displayReturnToman(row.redeliveryRials) },
+          { label: 'تعهد قابل ارسال', value: displayStoneReturnQuantity(row.reopenedQuantity, row.unit) },
+          { label: 'در انتظار تطبیق خروج', value: displayStoneReturnQuantity(row.pendingRedeliveryQuantity, row.unit) },
+        ]} />)}
+      </ErpSection>)}
       {saved && <ErpInlineState kind="success" title="پیش‌نویس تخصیص ذخیره شد." />}
       {error && <ErpInlineState kind="error" title={error} action={{ label: 'بارگذاری دوباره', onClick: () => setReload(value => value + 1) }} />}
       {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}

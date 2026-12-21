@@ -48,7 +48,7 @@ export function chequeDishonourPlan(rows: Movement[], remainingCredit: bigint, u
   return { unused, overdue: unpaid - unused, reductions };
 }
 
-type ReturnCredit = { id: string; referenceInvoiceId: string | null; originalRials: bigint };
+type ReturnCredit = { id: string; referenceInvoiceId: string | null; originalRials: bigint; offsetRials?: bigint; requireBacking?: boolean };
 type CashSource = {
   checkId: string | null; collected: bigint;
   lines: Array<{ invoiceId?: string | null; obligationCheckId?: string | null; dated?: boolean; amountRials: bigint }>;
@@ -87,10 +87,13 @@ export function returnCreditBacking(credits: ReturnCredit[], sources: CashSource
   const caps = new Map<string, bigint>();
   for (const credit of credits) {
     const invoice = credit.referenceInvoiceId;
-    if (!invoice || !chequeInvoices.has(invoice)) continue;
+    if (!credit.requireBacking && (!invoice || !chequeInvoices.has(invoice))) continue;
+    const offset = credit.offsetRials ?? 0n;
+    if (!invoice) { caps.set(credit.id, offset); continue; }
     const available = funded.get(invoice) ?? 0n;
-    const cap = available < credit.originalRials ? available : credit.originalRials;
-    caps.set(credit.id, cap);
+    const residual = credit.originalRials - offset;
+    const cap = available < residual ? available : residual;
+    caps.set(credit.id, cap + offset);
     funded.set(invoice, available - cap);
   }
   return caps;

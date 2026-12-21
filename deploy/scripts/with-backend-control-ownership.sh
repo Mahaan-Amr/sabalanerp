@@ -6,14 +6,22 @@ case "${BACKEND_RUNTIME_ROLE:-standalone}" in
     unset BACKEND_CONTROL_LOCK_FD BACKEND_CONTROL_LOCK_FILE
     exec "$@"
     ;;
-  standalone|control) ;;
+  standalone|control|erp-api) ;;
   *) echo BACKEND_RUNTIME_ROLE_INVALID >&2; exit 64 ;;
 esac
 coordination="${RECOVERY_COORDINATION_DIR:-/app/recovery-coordination}"
 case "$coordination" in /*) ;; *) echo RUNTIME_CONTROL_DIRECTORY_INVALID >&2; exit 64 ;; esac
 umask 077
 mkdir -p "$coordination"
-lock="$coordination/deployment-runtime-control.lock"
+runtime_dir="$coordination"
+if [ "${BACKEND_RUNTIME_ROLE:-standalone}" = erp-api ]; then
+  [ "$coordination" = /app/recovery-coordination ] || exit 64
+  slot="$(printf '%s' "${ERP_API_BUILD_ID:?}" | sha256sum | cut -d' ' -f1)"
+  runtime_dir="$coordination/erp-api/$slot"
+  [ ! -L "$coordination/erp-api" ] && [ ! -L "$runtime_dir" ] || exit 64
+  mkdir -p "$runtime_dir"
+fi
+lock="$runtime_dir/deployment-runtime-control.lock"
 [ ! -L "$lock" ] && { [ ! -e "$lock" ] || [ -f "$lock" ]; } || {
   echo RUNTIME_CONTROL_LOCK_INVALID >&2; exit 64;
 }

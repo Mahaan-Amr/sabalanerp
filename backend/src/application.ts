@@ -6,6 +6,7 @@ import 'dotenv/config';
 import path from 'path';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
+import { allowErpApiRequest, assertErpApiOwnership } from './services/erpApiAdmission';
 import { prisma } from './lib/prisma';
 import { RuntimeWorkBoundary } from './services/runtimeWorkBoundary';
 import { assertPrivateRuntimeOwner } from './services/privateRuntimeOwner';
@@ -71,7 +72,6 @@ import { createDispatchDeliveryReceiptRouter } from "./routes/public-delivery-re
 import publicSalesInvoiceRoutes from "./routes/public-sales-invoices";
 import uploadsRoutes from "./routes/uploads";
 import testHrHiringSmsRoutes from "./routes/test-hr-hiring-sms";
-import systemRecoveryRoutes from "./routes/system-recovery";
 import notificationRoutes from "./routes/notifications";
 import supportTicketRoutes from "./routes/support-tickets";
 import dispatchMasterDataRoutes from "./routes/dispatch-master-data";
@@ -142,7 +142,16 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
     return allowedOrigins;
   };
 
+  const apiReady = () => {
+    try {
+      assertErpApiOwnership();
+      return !externalAdmissionClosed && !isShuttingDown() && getRecoveryRuntimeState().mode === 'NORMAL'
+        && !deploymentMaintenanceActive(RECOVERY_COORDINATION_DIR);
+    } catch { return false; }
+  };
   const io = new Server(server, {
+    ...(runtimeRole === 'erp-api' ? { allowRequest: (request: import('http').IncomingMessage,
+      done: (error: string | null, success: boolean) => void) => done(null, apiReady() && allowErpApiRequest(request)) } : {}),
     // The private HTTP qualifier has no cross-slot realtime publisher.
     ...(runtimeRole === 'serving' ? { allowRequest: (_request: unknown,
       done: (error: string | null, success: boolean) => void) => done(null, false) } : {}),
@@ -153,6 +162,7 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
     },
   });
   const accepting = () => {
+    if (runtimeRole === 'erp-api' && !apiReady()) return false;
     if (isShuttingDown() || getRecoveryRuntimeState().mode !== 'NORMAL'
       || deploymentMaintenanceActive(RECOVERY_COORDINATION_DIR)) return false;
     return true;
@@ -163,6 +173,12 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
     });
     return authorization.allowed;
   }, accepting, async work => {
+    // RealtimeDeliveryLifecycle tracks the completion of every auth/read task.
+    // These are not scheduler jobs and never receive the worker's control lock.
+    if (runtimeRole === 'erp-api') {
+      if (!apiReady()) throw Error('ERP_API_DRAINING');
+      return work();
+    }
     const result = await withRecoveryBackgroundWrite(async () => ({ value: await work() }));
     if (!result) throw new Error('REALTIME_DELIVERY_UNAVAILABLE');
     return result.value;
@@ -173,6 +189,10 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   app.use(createAccountingRequestObserver(process.env.APP_COMMIT));
   app.use(helmet());
   app.use((req, res, next) => {
+    if (runtimeRole === 'erp-api' && (!apiReady() || !allowErpApiRequest(req))) {
+      res.status(503).json({ ready:false });
+      return;
+    }
     if (runtimeRole === 'serving') {
       try { assertPrivateRuntimeOwner('http'); }
       catch { res.status(503).json({ ready: false }); return; }
@@ -199,7 +219,9 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   app.use(recoveryWriteGuard);
 
   // Routes
-  if (runtimeRole === 'standalone') app.use("/api/system-recovery", systemRecoveryRoutes);
+  // The recovery router initializes upload storage when loaded. Never import
+  // it in an API-only container, including during private qualification.
+  if (runtimeRole === 'standalone') app.use("/api/system-recovery", require('./routes/system-recovery').default);
   app.use("/api/auth", authRoutes);
   app.use("/api/notifications", notificationRoutes);
   app.use("/api/support-tickets", supportTicketRoutes);

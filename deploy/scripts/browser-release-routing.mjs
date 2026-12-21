@@ -66,11 +66,14 @@ export function compileBrowserRoutingRegistry(input) {
   const apiBindings=hasPairedRoutes(input.format)
     ? Object.freeze(Object.values(compileBrowserApiBindings(Object.fromEntries(builds),input.apiBindings))) : undefined;
   if (erpOnly) {
-    // All supported browsers use one running backend and therefore one set of workers.
-    // A changed backend or independent database owner requires protected maintenance.
-    const [backend] = apiBindings;
-    if (apiBindings.some(binding => binding.slotId !== backend.slotId || binding.image !== backend.image
-      || binding.manifestSha256 !== backend.manifestSha256)) fail('BROWSER_ERP_BACKEND_CHANGED');
+    const owners = new Map();
+    for (const binding of apiBindings) {
+      const service = erpApiService(binding);
+      const old = owners.get(service);
+      if (old && (old.slotId !== binding.slotId || old.image !== binding.image
+        || old.manifestSha256 !== binding.manifestSha256)) fail('BROWSER_ERP_BACKEND_CHANGED');
+      owners.set(service,binding);
+    }
     if (new Set(input.builds.map(build => build.slotId)).size !== builds.size
       || input.builds.some(build => build.id !== input.current.erp && build.retiredAt === null)) fail('BROWSER_ERP_SLOT_INVALID');
   }
@@ -78,6 +81,19 @@ export function compileBrowserRoutingRegistry(input) {
   return Object.freeze({ generation:input.generation, erpOnly, builds:Object.freeze(Object.fromEntries(builds)),
     current:Object.freeze({...input.current}), legacy:Object.freeze({...input.legacy}),
     ...(apiBindings?{apiBindings}:{}) });
+}
+
+// The sole scheduler remains on backend. Every other target is an API-only
+// slot whose private DNS name is derived from its immutable browser identity.
+export function erpApiSlot(buildId) {
+  if (typeof buildId !== 'string' || !identity.test(buildId)) fail('BROWSER_ERP_BACKEND_CHANGED');
+  return 'backend_api_' + createHash('sha256').update(buildId).digest('hex');
+}
+
+export function erpApiService({slotId,buildId}) {
+  if (slotId === 'backend_single') return 'backend';
+  if (slotId !== erpApiSlot(buildId)) fail('BROWSER_ERP_BACKEND_CHANGED');
+  return 'backend-api-' + slotId.slice(12,60);
 }
 
 /** Exact backend owners for every retained ERP producer. Neither this

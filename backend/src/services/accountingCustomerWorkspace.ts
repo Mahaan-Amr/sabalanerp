@@ -6,7 +6,7 @@ import { readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
-import { allocationVersion, previewAdvances, designateWithin, type Designation } from './customerAdvance';
+import { allocationVersion, previewAdvances, designateOpeningWithin, designateWithin, type Designation } from './customerAdvance';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { reverseCustomerRefund } from './accountingCustomerRefundReversal';
 import { collectedCustomerCheckRials, customerCheckAt } from './accountingCustomerReceiptBalance';
@@ -166,7 +166,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
         unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: snapshot.sequence === null ? [] : [{ sequence: snapshot.sequence }] })),
-      openingReview, openingAttributions, openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && item.sourceKind === 'TRANSFER_OUT')) })),
+      openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && item.sourceKind === 'TRANSFER_OUT')) })),
       openItems: projection?.openItems ?? [], activityItems: projection?.activityItems ?? [], receipts: projection?.receipts ?? [], receiptHistory: projection?.receiptHistory ?? [], refunds: projection?.refunds ?? [] };
   }, { ordinaryOnly: true });
 }
@@ -477,7 +477,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     if (openingReview) {
       const prior = await tx.accountingCustomerOpeningReview.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (prior) {
-        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || (sepidar && prior.createdBy !== input.actor.id)) {
+        if (prior.profileId !== resolved.profile?.id || prior.commandHash !== hash || prior.createdBy !== input.actor.id) {
           return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
         }
         const evidence = prior.evidence as { voucherIds: string[] };
@@ -495,6 +495,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       if (await tx.accountingCustomerOpeningReview.findUnique({ where: { profileId: profile.id } })
         || await tx.accountingCustomerOpenItem.findFirst({ where: { profileId: profile.id, sourceKind: 'OPENING' } })) return fail('OPENING_ALREADY_RECORDED', 'مانده افتتاحیه قبلاً ثبت شده؛ از اصلاح مستند استفاده کنید.');
       if (period.status !== 'OPEN' || input.occurredAt < period.startsAt || input.occurredAt > period.endsAt) return fail('PERIOD_NOT_OPEN', 'دوره مالی برای تاریخ مبنا باز نیست.');
+      await requireAllocationReservationWithin(tx, profile.id);
       const snapshot = await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: profile.id, bookId: resolved.book!.id,
         basisAt: input.occurredAt, approvedSepidarSnapshotHash: nativeExecution ? openingReview.expectedSnapshotHash : undefined });
       const transfers = reconcileCustomerOpening(snapshot, input.amountRials, openingReview);
@@ -542,10 +543,28 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
           dueAt: input.occurredAt, postedAt: posted.postedAt! } });
         itemLinks.push({ lineKey: transfer.key, itemId: item.id });
       }
+      const credits = transfers.filter(line => line.kind === 'CREDIT').map(line => {
+        const linked = itemLinks.find(row => row.lineKey === line.key);
+        const sources = line.existingSourceIds.map(id => snapshot.sources.find(source => source.id === id)!);
+        return { line, sources: [...sources, ...(linked ? [{ id: 'item:' + linked.itemId, amountRials: line.transferRials }] : [])] };
+      });
+      const pendingUsage = credits.filter(({ line }) => !line.usageConfirmed).map(({ line, sources }) => ({
+        lineKey: line.key, sourceIds: sources.map(source => source.id),
+      }));
+      const shares = credits.flatMap(({ line, sources }) => line.designate ? sources.map(source => ({
+        contractId: line.contractId!, amountRials: source.amountRials,
+        ...(source.id.startsWith('receipt:') ? { receiptId: source.id.slice(8) } : { creditItemId: source.id.slice(5) }),
+      })) : []);
+      const movementIds = shares.length ? await designateOpeningWithin(tx, { actor: input.actor, profileId: profile.id,
+        customerId: resolved.customerId, bookId: resolved.book!.id, occurredAt: input.occurredAt, correlationId: input.idempotencyKey,
+        reason: input.reason }, hash, shares) : [];
       const review = await tx.accountingCustomerOpeningReview.create({ data: { profileId: profile.id, basisAt: input.occurredAt,
         totalRials: input.amountRials.toString(), transferRials: transfers.reduce((sum, line) => sum + (line.kind === 'CREDIT' ? -line.transferRials : line.transferRials), 0n).toString(),
         snapshotHash: snapshot.snapshotHash, evidence: JSON.parse(JSON.stringify({ review: openingReview, voucherIds, itemLinks,
-          ...(sepidarAdmission ? { sepidarAdmission, reason: payload.reason, reference: payload.reference } : {}),
+          reason: payload.reason, reference: payload.reference,
+          ...(pendingUsage.length ? { pendingUsage } : {}), ...(movementIds.length ? { movementIds } : {}),
+          ...(sepidarAdmission ? { sepidarAdmission } : { counterAccountId: counterpart.id, sources: snapshot.sources,
+            chequeHistory: snapshot.chequeHistory }),
           ...(nativeExecution ? { sepidarExecution: nativeExecution } : {}),
           ...(snapshot.excludedPostApprovalContract ? { excludedPostApprovalContract: snapshot.excludedPostApprovalContract } : {}),
         }, (_key, value) => typeof value === 'bigint' ? value.toString() : value)),

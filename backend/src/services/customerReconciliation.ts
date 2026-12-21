@@ -2,10 +2,10 @@ type MoneySource = { id: string; amountRials: bigint; financialAccountId: string
 type Allocation = { reversedAt: Date | null; lines: { openItemId: string; amountRials: bigint }[] };
 type Account = {
   debitOpenRials: bigint; standaloneCreditRials: bigint; unallocatedCreditRials: bigint;
-  activityItems: { checkInstrumentId?: string | null; sourceKind?: string; designatedRials?: bigint; id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
+  activityItems: { checkInstrumentId?: string | null; sourceKind?: string; freeRials?: bigint; designatedRials?: bigint; id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
   receipts: (MoneySource & {
     componentKind: string; source: { type: string; id: string }; checkInstrumentId: string | null;
-    sourceParentId: string | null; designatedRials?: bigint; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
+    sourceParentId: string | null; freeRials?: bigint; designatedRials?: bigint; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
     adjustments: { ledgerVoucherId: string; deltaRials: bigint }[]; allocations: Allocation[];
   })[];
   creditAllocations: (Allocation & { creditItemId: string })[];
@@ -21,9 +21,9 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
     if (expectedRials !== actualRials) issues.push({ code, recordId, expectedRials, actualRials });
   };
   const unusedRials = account.standaloneCreditRials + account.unallocatedCreditRials;
-  const designated = [...account.receipts, ...account.activityItems.filter(row => row.kind === 'CREDIT')]
-    .reduce((sum, row) => sum + (row.designatedRials ?? 0n), 0n);
-  const allocatableRials = unusedRials - designated;
+  const unavailable = [...account.receipts, ...account.activityItems.filter(row => row.kind === 'CREDIT')]
+    .reduce((sum, row) => sum + (row.freeRials == null ? row.designatedRials ?? 0n : row.remainingRials - row.freeRials), 0n);
+  const allocatableRials = unusedRials - unavailable;
   const targets = new Map<string, bigint>();
   const spent = new Map<string, bigint>();
   const refunds = new Map<string | null, bigint>();
@@ -93,7 +93,7 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
         .reduce((sum, item) => sum + item.originalRials, 0n);
       compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials + overdue, receipt.effectiveAmountRials);
       const collectedFree = check.clearedRials - (spent.get(receipt.id) ?? 0n) - (refunds.get(receipt.id) ?? 0n);
-      const spendable = free - (receipt.designatedRials ?? 0n);
+      const spendable = receipt.freeRials ?? free - (receipt.designatedRials ?? 0n);
       compare('REFUNDABLE', receipt.id, collectedFree <= 0n || spendable <= 0n ? 0n : collectedFree < spendable ? collectedFree : spendable, receipt.refundableRials);
       compare('COLLECTION', check.id, check.clearedRials, check.settlementIds.reduce((sum, id) => sum + (byVoucher.get(id) ?? 0n), 0n));
     } else {

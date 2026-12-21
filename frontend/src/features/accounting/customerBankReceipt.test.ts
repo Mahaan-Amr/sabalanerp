@@ -60,3 +60,14 @@ test('افتتاحیهٔ بستانکار از مدرک ریالی بازیاب�
   assert.equal(openingLinesPayload([line], account, '-۱۲۳٫۴')[0].amountRials, '1234');
   assert.throws(() => openingLinesPayload([line], account, '-۱۲۳٫۳'), /جمع ریز/);
 });
+
+test('opening uses the verified residue only and preserves an unknown source for review', () => {
+  const account = { openingSources: [{ id: 'receipt:r', kind: 'CREDIT', amountRials: '1234' }] } as unknown as CustomerAccount;
+  const line = { ...newOpeningLine('part'), kind: 'CREDIT' as const, amount: '۱۲۳٫۴', reference: 'صورت حساب',
+    contractId: 'c', existingSourceIds: ['receipt:r'], designate: true };
+  assert.throws(() => openingLinesPayload([line], account, '-۱۲۳٫۴'), /مصرف/);
+  const [verified] = openingLinesPayload([{ ...line, usageConfirmed: true }], account, '-۱۲۳٫۴');
+  assert.equal(verified.amountRials, '1234');
+  assert.equal(verified.designate, true);
+  assert.equal(verified.usageConfirmed, true);
+});

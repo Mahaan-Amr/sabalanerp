@@ -32,16 +32,17 @@ for (const result of ['acknowledged', 'recovered', 'resumed', 'reloaded'] as con
       return route.fulfill({ json: { success: true, capabilities: {
         canManageAccountingCandidates: true, canManageAccountingConfirmation: false,
       }, data: rows.filter(row => !group || row.loadingId === group).map(row => ({
-        id: row.id, loadingId: row.loadingId, status: group ? 'ACCEPTED' : 'PENDING',
+        id: row.id, loadingId: row.loadingId, queueTurnId: `trip-${row.id}`, status: group && row.id === 'a' ? 'ACCEPTED' : 'PENDING',
         summary: { driverName: row.driver, loadingNumber: row.loadingId }, canManage: true, waybills: [],
       })) } });
     });
-    await page.route('**/api/accounting/loadings/group-a/sales-invoices', route => route.fulfill({
+    await page.route('**/api/accounting/loadings/group-a/sales-invoices?queueTurnId=trip-a', route => route.fulfill({
       json: { success: true, data: { ready: committed, documentsComplete: committed,
         invoices: committed ? [{ ...issued.invoice, status: 'ISSUED' }] : [] } },
     }));
     await page.route('**/api/accounting/loadings/group-a/issue-dispatch-documents', route => {
-      const { commandId } = route.request().postDataJSON();
+      const { commandId, queueTurnId } = route.request().postDataJSON();
+      expect(queueTurnId).toBe('trip-a');
       posts.push(commandId);
       committed = result !== 'resumed' || posts.length > 1;
       return result !== 'acknowledged' && posts.length === 1
@@ -63,7 +64,7 @@ for (const result of ['acknowledged', 'recovered', 'resumed', 'reloaded'] as con
       .getByRole('button', { name: 'جزئیات اقلام و اسناد بارگیری' }).click();
     await openLoading();
     const dialog = page.getByRole('dialog');
-    const issue = dialog.getByRole('button', { name: 'صدور بارنامه‌ها و فاکتور فروش', exact: true });
+    const issue = dialog.getByRole('button', { name: 'صدور بارنامه و فاکتور سفر', exact: true });
     await issue.dblclick({ timeout: 5_000 });
     if (result === 'resumed') {
       await expect(dialog.getByText('نتیجهٔ فرمان صدور هنوز مشخص نیست.')).toBeVisible();
@@ -77,8 +78,8 @@ for (const result of ['acknowledged', 'recovered', 'resumed', 'reloaded'] as con
       await openLoading();
       await dialog.getByRole('button', { name: 'بررسی دوبارهٔ رسید صدور' }).click();
     }
-    await expect(dialog.getByText('بارنامه‌ها و فاکتور فروش صادر شدند.')).toBeVisible();
-    await expect(dialog.getByText('بارنامه‌ها و فاکتور فروش صادر شدند.')).toContainText('42');
+    await expect(dialog.getByText('بارنامه و فاکتور سفر صادر شدند.')).toBeVisible();
+    await expect(dialog.getByText('بارنامه و فاکتور سفر صادر شدند.')).toContainText('42');
     expect(posts).toHaveLength(result === 'resumed' ? 2 : 1);
     expect(posts[0]).toMatch(/^[0-9a-f-]{36}$/);
     expect(new Set(posts).size).toBe(1);
@@ -97,7 +98,7 @@ for (const result of ['acknowledged', 'recovered', 'resumed', 'reloaded'] as con
     await expect.poll(() => reads).toEqual(result === 'reloaded' ? [null, null, 'group-a', 'group-a'] : [null, 'group-a', 'group-a']);
     expect(posts).toHaveLength(result === 'resumed' ? 2 : 1);
     await page.keyboard.press('Escape');
-    await expect(loadingRows.filter({ hasText: 'راننده ب' })).toContainText('پذیرفته‌شده');
+    await expect(loadingRows.filter({ hasText: 'راننده ب' })).toContainText('در انتظار بررسی');
     await expect(loadingRows.filter({ hasText: 'راننده ج' })).toContainText('در انتظار بررسی');
   });
 }

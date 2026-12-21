@@ -16,18 +16,14 @@ test('legacy or incomplete bundles block issuance while a complete bundle is ret
   assert.equal(classifyLoadingDocumentPart(issued, true).state, 'BLOCKED');
 });
 
-test('partial failure retries only the unfinished waybill and then issues the invoice', async () => {
-  const parts = [{ candidateId: 'a', revisionId: 'ra', state: 'PENDING' as const },
-    { candidateId: 'b', revisionId: 'rb', state: 'PENDING' as const }];
-  const issued: string[] = [];
-  let fail = true;
-  const command = { loadingId: 'loading', parts, invoicePredecessorId: null,
-    async issueWaybill(id: string) { if (id === 'b' && fail) throw Error('offline'); issued.push(id); },
-    async issueInvoice() { issued.push('invoice'); } };
-  await assert.rejects(issueLoadingDocuments(command));
-  fail = false;
-  await issueLoadingDocuments({ ...command, parts: [{ ...parts[0], state: 'COMPLETE' }, parts[1]] });
-  assert.deepEqual(issued, ['a', 'b', 'invoice']);
+test('a command cannot issue a single invoice across two trips even when both are ready', async () => {
+  const calls: string[] = [];
+  await assert.rejects(issueLoadingDocuments({ loadingId: 'loading', invoicePredecessorId: null,
+    parts: [{ candidateId: 'first', revisionId: 'ra', state: 'PENDING' },
+      { candidateId: 'repeat', revisionId: 'rb', state: 'COMPLETE' }],
+    issueWaybill: async id => { calls.push(id); }, issueInvoice: async () => { calls.push('invoice'); },
+  }), /سفر/);
+  assert.deepEqual(calls, []);
 });
 
 test('a blocked part prevents every mutation', async () => {

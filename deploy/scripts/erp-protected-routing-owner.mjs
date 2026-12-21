@@ -299,7 +299,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined,'ERP_ROUTING_ACTIVE_PROTECTED_OPERATION');
     }
   };
-  let nativeRelease;
+  let nativeRelease, refreshedChecksum;
   if (online) {
     assertNoActiveSession();
     const adoption = JSON.parse(readPinnedContent(path.join(root,'adopted.json'),undefined,{privatePlan:true,maximum:4096}));
@@ -309,8 +309,19 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.equal(adoption.backendImage,baseline.backend.Image);
     if (hostDatabase) {
       assert.match(adoption.deploymentId,/^deploy-[A-Za-z0-9_-]{1,43}$/);
-      nativeRelease = {deploymentId:adoption.deploymentId,releaseId:adoption.deploymentId.slice(7),
-        targetCommit:adoption.commit};
+      const releases=baseline.backend.Config.Env.filter(line=>line.startsWith('DEPLOYMENT_RELEASE_ID='));
+      assert.equal(releases.length,1);
+      const deploymentId='deploy-'+releases[0].slice('DEPLOYMENT_RELEASE_ID='.length);
+      nativeRelease={deploymentId,releaseId:deploymentId.slice(7),targetCommit:adoption.commit};
+      if (deploymentId!==adoption.deploymentId) {
+        const {nativeEdgeRelease}=await import('./erp-edge-refresh.mjs');
+        const policy=JSON.parse(readPinnedContent('/etc/sabalan-runtime/erp-edge.json',undefined,
+          {privatePlan:true,maximum:16384}));
+        const refreshed=nativeEdgeRelease(adoption,deploymentId,policy.mounted);
+        assert.equal(policy.mountedSha256,refreshed.treeSha256);
+        assert.equal(mount('/opt/sabalan-edge')?.Source,'/var/lib/sabalan-blue-green/'+policy.mounted+'/deploy/scripts');
+        refreshedChecksum=refreshed.checkpoint;
+      }
     }
   }
   let databaseProof;
@@ -381,6 +392,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.match(checkpoint.id,fields);
     assert.match(checkpoint.releaseId,fields);
     assert.match(checkpoint.checksum,hash);
+    if (refreshedChecksum) assert.equal(checkpoint.checksum,refreshedChecksum,'ERP_REFRESH_CHECKPOINT_CHANGED');
     assert.ok(Number.isSafeInteger(Number(checkpoint.size)) && Number(checkpoint.size) > 0);
     const rendered = docker(['exec',baseline.nginx.Id,'nginx','-T']);
     if (hostDatabase) {

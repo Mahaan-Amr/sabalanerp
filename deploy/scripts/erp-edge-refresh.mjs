@@ -18,7 +18,7 @@ export function nativeEdgeRelease(adoption,deploymentId,mounted,read=readReceipt
   assert.deepEqual(receipt,{format:'sabalan-erp-edge-refresh/v1',adoptionId:adoption.deploymentId,
     deploymentId,originalCommit:adoption.commit,backendImage:adoption.backendImage,edgeImage:adoption.edgeImage,
     predecessorHead:receipt.predecessorHead,mounted,treeSha256:receipt.treeSha256,checkpoint:receipt.checkpoint});
-  return binding;
+  return {...binding,checkpoint:receipt.checkpoint,treeSha256:receipt.treeSha256};
 }
 
 export async function verifyRefreshQualification(plan,adoption) {

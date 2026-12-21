@@ -102,7 +102,9 @@ def record(digest,operation,advisory):
 
 if __name__=='__main__':
     require(Path.cwd()==ROOT)
-    if sys.argv[1]=='check':
+    if sys.argv[1:]==['inherited']:
+        InheritedHost().check()
+    elif sys.argv[1]=='check':
         preflight(*sys.argv[2:])
     elif sys.argv[1]=='record':
         record(*sys.argv[2:])

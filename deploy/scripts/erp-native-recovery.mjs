@@ -42,7 +42,14 @@ for(const name of ['protected-detach.json','ingress-transition.json'])
   assert.equal(fs.lstatSync(root+'/'+name,{throwIfNoEntry:false}),undefined);
 const adoption=JSON.parse(read('adopted.json'));
 assert.equal(adoption.format,'sabalan-erp-edge-adoption/v1');
-assert.equal(adoption.deploymentId,operation);
+if (adoption.deploymentId!==operation) {
+  const {nativeEdgeRelease}=await import('./erp-edge-refresh.mjs');
+  const binding=nativeEdgeRelease(adoption,operation,mounted);
+  const policy=JSON.parse(readPinnedContent('/etc/sabalan-runtime/erp-edge.json',undefined,
+    {privatePlan:true,maximum:16384}));
+  assert.equal(policy.mounted,mounted);
+  assert.equal(policy.mountedSha256,binding.treeSha256);
+}
 assert.equal(adoption.qualificationSha,bootstrap);
 assert.equal(adoption.commit,d.servingCommit);
 for(const key of ['edgeImage','blueImage','backendImage','ingressSubnet']) assert.equal(adoption[key],d[key]);

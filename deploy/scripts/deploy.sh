@@ -41,6 +41,7 @@ ERP_EDGE_QUALIFICATION_SHA=""
 if [ "${1:-}" = "--refresh-erp-edge" ]; then
   [ "$NATIVE_EDGE" = 1 ] && [ "$2" = "--review-sha256" ] || exit 1
   NATIVE_REFRESH=1
+  python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" inherited || exit 1
   refresh_pin="$3"
   shift 3
 fi
@@ -1778,7 +1779,7 @@ cleanup_locks() {
     ADVISORY_PID=""
   fi
   release_advisory_database_session
-  flock -u 9 >/dev/null 2>&1 || true
+  if [ "$NATIVE_REFRESH" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
 }
 
 cleanup_configuration_snapshot() {
@@ -2318,10 +2319,14 @@ fi
 chmod 0644 "${REPO_ROOT}/deploy/nginx/maintenance.html"
 
 mkdir -p "${REPO_ROOT}/.deploy-state"
-exec 9>"${LOCK_FILE}"
-if ! flock -n 9; then
-  echo "Another host deployment owns ${LOCK_FILE}; no state was changed." >&2
-  exit 1
+if [ "$NATIVE_REFRESH" = 1 ]; then
+  python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" inherited || exit 1
+else
+  exec 9>"${LOCK_FILE}"
+  if ! flock -n 9; then
+    echo "Another host deployment owns ${LOCK_FILE}; no state was changed." >&2
+    exit 1
+  fi
 fi
 node "${OPERATIONS_ROOT}/scripts/deployment-storage.mjs" --engine-idle "${REPO_ROOT}"
 case "${DEPLOYMENT_REPORT_DIR_HOST}" in

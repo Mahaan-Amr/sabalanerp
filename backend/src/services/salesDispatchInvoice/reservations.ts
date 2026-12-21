@@ -97,7 +97,7 @@ export async function reservationState(tx: Tx, invoiceId: string, snapshot: Invo
     const check = origin.receipt?.componentKind === 'CHECK' || origin.receipt?.sourceType === 'CHECK_INSTRUMENT';
     const instrument = origin.receipt?.checkInstrument;
     const blocked = check && (!instrument || instrument.profileId !== origin.profileId ||
-      !['RECEIVED','ENDORSED','ASSIGNED','DEPOSITED','CLEARED'].includes(instrument.status));
+      !['RECEIVED','ENDORSED','ASSIGNED','DEPOSITED','CLEARED','PARTIAL_SETTLED'].includes(instrument.status));
     const availableRials = blocked ? 0n : remaining - reserved + current;
     if (!current && !availableRials) return [];
     return [{ originId: origin.id, contractId: origin.contractId, creditItemId: origin.creditItemId,

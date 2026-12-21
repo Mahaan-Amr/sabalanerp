@@ -147,20 +147,20 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     const openItemId = initial.openItems[0].id;
     const applied = await issue({ ...check, kind: 'ALLOCATION', idempotencyKey: randomUUID(), allocations: [{ openItemId, amountRials: 500000000n }] });
     await issue({ ...check, kind: 'CHECK_DEPOSIT', expectedSequence: 1, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID() });
-    const settle = { ...check, actor: cancel.actor, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
-      bankLedgerId: f.bank.id, feeRials: 15000n, feeLedgerAccountId: f.cost.id, idempotencyKey: randomUUID(), reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000000n }] }] };
-    await assert.rejects(issue({ ...settle, idempotencyKey: randomUUID(),
+    const settle = { ...check, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
+      bankLedgerId: f.bank.id, feeRials: 15000n, feeLedgerAccountId: f.cost.id, idempotencyKey: randomUUID() };
+    await assert.rejects(issue({ ...settle, actor: cancel.actor, idempotencyKey: randomUUID(),
       reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000001n }] }] }),
-    { code: 'CHECK_ALLOCATION_REVERSAL_REQUIRED' });
+    { code: 'CHECK_REVERSAL_FORBIDDEN' });
     assert.equal((await snapshot()).debitOpenRials, 0n);
-    await assert.rejects(issue({ ...settle, actor: f.actor }), { code: 'ACCOUNTING_MANAGER_REQUIRED' });
+    await assert.rejects(issue({ ...settle, actor: { ...f.actor, profile: 'VIEWER' } }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
     const settled = await issue(settle);
     assert.deepEqual(await issue(settle), settled);
     const fee = await f.db.accountingLedgerVoucher.findUniqueOrThrow({ where: { idempotencyKey: settle.idempotencyKey + ':fee' }, include: { lines: true } });
     assert.ok(fee.lines.some(line => line.accountId === f.cost.id && line.debitRials.eq(15000)));
     assert.ok(fee.lines.some(line => line.accountId === f.bank.id && line.creditRials.eq(15000)));
     const final = await snapshot();
-    assert.equal(final.receipts[0].allocatedRials, 300000000n);
+    assert.equal(final.receipts[0].allocatedRials, 500000000n);
     assert.deepEqual(final.reconciliation?.issues, []);
     assert.equal(final.netBalanceRials, 200000000n);
     assert.equal(final.debitOpenRials, 200000000n);
@@ -235,5 +235,82 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
       assert.equal((await denied.json() as { code: string }).code, 'DIRECT_CUSTOMER_REQUIRED');
     }
     assert.equal((await read()).netBalanceRials, 280000n);
+    const bounce = { ...f.common, kind: 'CHECK_SETTLE', amountRials: 0n, unpaidRials: 5000n,
+      financialAccountId: f.financial.id, expectedSequence: 1, allocations: [], idempotencyKey: randomUUID() };
+    await post({ ...f.common, kind: 'RECEIPT', amountRials: 5000n, idempotencyKey: randomUUID(), allocations: [], parts: [
+      { key: 'check', kind: 'CHECK', amountRials: 5000n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
+        check: { serialNumber: 'dishonour-full', bankName: 'بانک آزمون', dueAt: f.common.occurredAt } },
+    ] });
+    const incoming = await read();
+    const instrument = incoming.receipts.find(row => row.componentKind === 'CHECK')!;
+    const charge = incoming.openItems.find(item => item.kind === 'RECEIVABLE')!;
+    await post({ ...f.common, kind: 'ALLOCATION', receiptId: instrument.id, amountRials: 0n,
+      idempotencyKey: randomUUID(), allocations: [{ openItemId: charge.id, amountRials: 2000n }] });
+    const command = { ...bounce, receiptId: instrument.id, allocationVersion: (await read()).allocationVersion };
+    await setPermission('edit');
+    const changed = await send({ ...command, allocationVersion: incoming.allocationVersion });
+    assert.equal(changed.status, 409);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await send(command);
+      assert.equal(response.status, 200, await response.text());
+    }
+    const bounced = await read();
+    const original = bounced.receipts.find(row => row.id === instrument.id)!;
+    assert.equal(original.allocatedRials, 2000n);
+    assert.equal(original.freeRials, 0n);
+    assert.equal(original.refundableRials, 0n);
+    assert.deepEqual(original.adjustments.map(row => row.deltaRials), [-3000n]);
+    const obligation = bounced.openItems.find(row => row.checkInstrumentId === instrument.checkInstrumentId)!;
+    assert.equal(obligation.remainingRials, 2000n);
+    assert.deepEqual(bounced.reconciliation?.issues, []);
+    await assert.rejects(post({ ...reverseAllocation, actor: cancel.actor, allocationId: original.allocations[0].id,
+      idempotencyKey: randomUUID(), kind: 'REVERSE_ALLOCATION' }), { code: 'CHECK_OBLIGATION_LINKED' });
+    const funds = await receive();
+    const repay = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, receiptId: funds.id,
+      idempotencyKey: randomUUID(), allocations: [{ openItemId: obligation.id, amountRials: 1234n }] };
+    await post(repay);
+    await post(repay);
+    assert.equal((await read()).openItems.find(row => row.id === obligation.id)?.remainingRials, 766n);
+    await post({ ...repay, idempotencyKey: randomUUID(), allocations: [{ openItemId: obligation.id, amountRials: 766n }] });
+    assert.equal((await read()).activityItems.find(row => row.id === obligation.id)?.remainingRials, 0n);
+
+    const department = await f.db.department.create({ data: { name: randomUUID(), namePersian: 'آزمون' } });
+    const customerId = id.slice('customer:'.length);
+    const contract = await f.db.salesContract.create({ data: { customerId, createdBy: f.actor.id, responsibleSellerId: f.actor.id,
+      departmentId: department.id, contractNumber: randomUUID(), title: 'test', titlePersian: 'آزمون', content: '', status: 'SIGNED',
+      commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1, customerAcceptanceRevision: 1,
+      createdAt: f.common.occurredAt, totalAmount: 500 } });
+    const project = await f.db.projectAddress.create({ data: { customerId, address: 'نشانی آزمون' } });
+    const loading = await f.db.logisticsLoading.create({ data: { projectId: project.id, customerId, createdBy: f.actor.id, loadingNumber: randomUUID() } });
+    const invoice = await f.db.salesDispatchInvoice.create({ data: { loadingId: loading.id, requestKey: randomUUID(), issuedBy: f.actor.id,
+      sourceHash: 'a'.repeat(64), snapshot: {}, pdf: Buffer.from('synthetic'), pdfSha256: 'b'.repeat(64) } });
+    await post({ ...f.common, kind: 'RECEIPT', amountRials: 5000n, idempotencyKey: randomUUID(), allocations: [], parts: [
+      { key: 'reserved', kind: 'CHECK', amountRials: 5000n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
+        check: { serialNumber: 'dishonour-reserved', bankName: 'بانک آزمون', dueAt: f.common.occurredAt } },
+    ] });
+    const chequeId = (await read()).receipts.find(row => row.componentKind === 'CHECK' && row.id !== instrument.id)!.id;
+    const plan = { ...f.common, kind: 'ALLOCATION' as const, amountRials: 0n, allocations: [], idempotencyKey: randomUUID(),
+      sourceAllocations: [{ receiptId: chequeId, allocations: [{ openItemId: charge.id, amountRials: 2000n }] }],
+      designations: [{ receiptId: chequeId, contractId: contract.id, amountRials: 2000n, version: (await read()).contracts[0].advance!.version }] };
+    const { prepareCustomerAllocationIntent } = await import('../accountingCustomerAllocationIntent');
+    await prepareCustomerAllocationIntent(f.db, id, plan);
+    await post(plan);
+    const designated = (await read()).advanceMovements.find(row => row.receiptId === chequeId)!;
+    await f.db.accountingCustomerAdvanceMovement.create({ data: { receiptId: chequeId, profileId: designated.profileId,
+      contractId: contract.id, originId: designated.id, invoiceId: invoice.id, kind: 'RESERVE', actorId: f.actor.id,
+      commandKey: randomUUID(), reason: f.common.reason, deltaRials: 0, reservedDeltaRials: 2000, occurredAt: f.common.occurredAt } });
+    const reservedBefore = await read();
+    const response = await send({ ...bounce, receiptId: chequeId, unpaidRials: 2500n,
+      allocationVersion: reservedBefore.allocationVersion, idempotencyKey: randomUUID() });
+    assert.equal(response.status, 200, await response.text());
+    const reduced = await read();
+    const share = reduced.receipts.find(row => row.id === chequeId)!;
+    assert.equal(share.reservedRials, 500n);
+    assert.equal(share.designatedRials, 500n);
+    assert.equal(share.freeRials, 0n);
+    assert.equal(reduced.debitOpenRials, reservedBefore.debitOpenRials);
+    assert.deepEqual(reduced.reconciliation?.issues, []);
+    const { activeReservations } = await import('../salesDispatchInvoice/reservations');
+    assert.deepEqual((await activeReservations(f.db, invoice.id)).map(row => [row.originId, row.amountRials]), [[designated.id, 500n]]);
   });
 });

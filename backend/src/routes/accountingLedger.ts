@@ -232,7 +232,7 @@ router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCusto
     operation: String(req.query.operation ?? ''),
     supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
   }, req.user!.id)));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND', 'TRANSFER'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, req.body.kind === 'TRANSFER' ? { ...actorOf(req), profile: profileOf(req) } : actorOf(req)))));
 function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
   if (!value || Array.isArray(value) || typeof value !== 'object') {
     throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);

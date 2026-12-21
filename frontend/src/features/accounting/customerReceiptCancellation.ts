@@ -5,7 +5,7 @@ type Receipt = CustomerAccount['receipts'][number];
 export function reversalPermissionBlocker(kind: AccountOperationKind, allowed?: boolean, consumedRials = '0') {
   if (allowed) return;
   if (kind === 'CANCEL_RECEIPT' || kind === 'REVERSE_ALLOCATION'
-    || (['CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_SETTLE'].includes(kind) && BigInt(consumedRials) > BigInt(0)))
+    || (['CORRECT_RECEIPT', 'RESOLVE_RECEIPT'].includes(kind) && BigInt(consumedRials) > BigInt(0)))
     return 'برگشت تخصیص مصرف‌شده یا لغو دریافت قطعی به مجوز مدیر حسابداری نیاز دارد.';
 }
 
@@ -63,4 +63,18 @@ export function eligibleCheckReceipt(kind: AccountOperationKind, receipt: Receip
   if (kind === 'CHECK_DEPOSIT') return check.status === 'RECEIVED';
   return kind === 'CHECK_ENDORSE' && check.status === 'RECEIVED'
     && !BigInt(check.clearedRials ?? '0') && !BigInt(check.unpaidRials ?? '0');
+}
+
+export function chequeNonpaymentPreview(receipt: Receipt, unpaid: bigint) {
+  const available = BigInt(receipt.effectiveAmountRials ?? receipt.amountRials)
+    - BigInt(receipt.allocatedRials) - BigInt(receipt.refundedRials);
+  const free = BigInt(receipt.freeRials ?? available);
+  const reserved = BigInt(receipt.reservedRials ?? '0');
+  let remaining = unpaid;
+  function take(limit: bigint) {
+    const amount = remaining < limit ? remaining : limit;
+    remaining -= amount;
+    return amount.toString();
+  }
+  return { free: take(free), designated: take(available - free - reserved), reserved: take(reserved), overdue: remaining.toString() };
 }

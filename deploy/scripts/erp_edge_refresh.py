@@ -1,0 +1,110 @@
+"""Refresh a qualified routing mount while retaining the armed application images."""
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import erp_native_release as release
+import native_postgres as pg
+from native_advisory import InheritedHost
+from native_provision import _write
+from docker_engine_controller import require
+
+ROOT, STATE, BASE = release.ROOT, release.STATE, release.BASE
+EDGE = STATE/'erp-blue-green'
+
+
+def review(digest):
+    require(re.fullmatch('[a-f0-9]{64}',digest))
+    authority = BASE/('refresh-'+digest+'.json')
+    pg.owned(authority,stat.S_ISREG,0o400)
+    raw = authority.read_bytes()
+    require(len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest)
+    plan = json.loads(raw)
+    require(set(plan)=={'format','operations','treeSha256','arm','head','qualification','manifest','maintenancePlan'})
+    require(plan['format']=='sabalan-erp-edge-refresh-review/v1')
+    require(re.fullmatch('[a-f0-9]{40}',plan['operations']))
+    for k in ('treeSha256','arm','head','qualification','manifest','maintenancePlan'):
+        require(re.fullmatch('[a-f0-9]{64}',plan[k]))
+    require(release.HERE.parents[1]==BASE/('operator-'+plan['operations']))
+    host = release.observer()
+    require(host.private_observer_tree(BASE/plan['operations'])==plan['treeSha256'])
+    require(host.file_digest(max((EDGE/'publications').glob('published-*.json')))==plan['head'])
+    for name in ('protected-detach.json','ingress-transition.json'):
+        require(not os.path.lexists(EDGE/name))
+    adoption = EDGE/'adopted.json'
+    pg.owned(adoption,stat.S_ISREG,0o400)
+    subprocess.run(['/usr/bin/node','--input-type=module','-e',
+                    'import {verifyRefreshQualification} from "./erp-edge-refresh.mjs";'
+                    'const [plan,adoption]=JSON.parse(process.argv[1]);await verifyRefreshQualification(plan,adoption);',
+                    json.dumps([plan,json.loads(adoption.read_bytes())])], cwd=release.HERE,check=True,timeout=45)
+    return plan, host
+
+
+def preflight(digest, maintenance_sha, *pin_args):
+    host_lock = InheritedHost()
+    plan, host = review(digest)
+    require(maintenance_sha==plan['maintenancePlan'])
+    host.units(True)
+    host.verify_peer_names(set(os.listdir(ROOT/'deploy/runtime-peer')),True)
+    pin, directory, pid = host.observe(False)
+    policy = host.edge_policy()
+    require(policy['format']=='sabalan-erp-edge-recovery/v1')
+    require(pin['release']['erpEdge']['head']==plan['head'] and host.pin_digest(pin)==plan['arm'])
+    require(host.readiness(pin,host.owner.read_state(host.authority_file(STATE,pin))[0],os.listdir(directory))=='ARMED')
+    require(set(pin['fleet'])=={'backend','frontend','frontend-green','nginx','erp-release-edge'})
+    require(pin['release']['heldBuyerSms']['count']==3)
+    identity = pg.verify()
+    graph = release.transport.render_graph(ROOT/'deploy/.env.prod',identity,ROOT)
+    backend = pin['fleet']['backend']['container']
+    if pin_args:
+        operation, expected = pin_args
+        require(re.fullmatch(release.RELEASE,operation) and backend==expected)
+        graph = json.load(sys.stdin)
+    role = release.transport.verify_control_graph(pin['release']['operation'],graph,backend)
+    require(re.fullmatch(rb'[a-f0-9]{64}\n',role))
+    release.transport.verify_runtime_login(identity,graph)
+    postgres = release.rollback_image(pin['release'],identity)
+    require(identity==pg.verify() and host.observe(False)==(pin,directory,pid))
+    host_lock.check()
+    if pin_args:
+        _write(STATE/('database-roles-'+operation+'.sha256'),role,0o400)
+    else:
+        print(postgres,identity['socketGid'],policy['operations'],pin['release']['commit'],
+              pin['fleet']['backend']['image'],pin['fleet']['frontend']['image'],plan['operations'])
+
+
+def record(digest,operation,advisory):
+    from erp_native_checkpoint import read_checkpoint
+    require(re.fullmatch(release.RELEASE,operation))
+    lock = InheritedHost()
+    plan, host = review(digest)
+    session_file = ROOT/'reports/deploy/active-deployment-session.json'
+    host.trusted(session_file)
+    release.release_lock('check-edge-gates',operation,advisory,session_file)
+    session = json.loads(session_file.read_bytes())
+    proof = read_checkpoint({key:session[key] for key in ('deploymentId','releaseId','targetCommit','leaseToken')})
+    adoption = json.loads((EDGE/'adopted.json').read_bytes())
+    require(session['targetCommit']==adoption['commit'])
+    checkpoint = proof['checkpoint']['checksum']
+    require(re.fullmatch('[a-f0-9]{64}',checkpoint))
+    receipt = dict(format='sabalan-erp-edge-refresh/v1',adoptionId=adoption['deploymentId'],deploymentId=operation,
+                   originalCommit=adoption['commit'],backendImage=adoption['backendImage'],edgeImage=adoption['edgeImage'],
+                   predecessorHead=plan['head'],mounted=plan['operations'],treeSha256=plan['treeSha256'],checkpoint=checkpoint)
+    lock.check()
+    _write(EDGE/('refresh-'+operation+'.json'),host.owner.encode(receipt),0o400)
+
+
+if __name__=='__main__':
+    require(Path.cwd()==ROOT)
+    if sys.argv[1]=='check':
+        preflight(*sys.argv[2:])
+    elif sys.argv[1]=='record':
+        record(*sys.argv[2:])
+    else:
+        raise ValueError('unsupported refresh operation')

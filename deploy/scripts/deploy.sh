@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
 NATIVE_EDGE=0
+NATIVE_REFRESH=0
 NATIVE_CONTROL=0
 if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
-  if [ "$#" -eq 7 ] && [ "$1" = --adopt-erp-edge ] && [ "$4" = --maintenance-images ] &&
+  if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
     [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
     [ -f /etc/sabalan-postgres/pin.json ] && [ -S /run/sabalan-ingress/upstream.sock ]; then
     NATIVE_EDGE=1
@@ -37,6 +38,12 @@ ERP_EDGE_TRANSITION=NONE
 ERP_EDGE_FALLBACK=0
 ERP_EDGE_QUALIFICATION=""
 ERP_EDGE_QUALIFICATION_SHA=""
+if [ "${1:-}" = "--refresh-erp-edge" ]; then
+  [ "$NATIVE_EDGE" = 1 ] && [ "$2" = "--review-sha256" ] || exit 1
+  NATIVE_REFRESH=1
+  refresh_pin="$3"
+  shift 3
+fi
 if [ "${1:-}" = "--adopt-erp-edge" ]; then
   [ "$#" -eq 7 ] && [ "$4" = '--maintenance-images' ] || {
     echo 'Usage: deploy.sh --adopt-erp-edge <native-qualification> <sha256> --maintenance-images <env> <plan> <sha256>' >&2
@@ -768,6 +775,23 @@ capture_remaining_seconds() {
   node -e 'const elapsed=process.hrtime.bigint()-BigInt(process.argv[1]);if(elapsed<0n)process.exit(1);const left=(900000000000n-elapsed)/1000000000n;const requested=BigInt(process.argv[2]);if(left<=0n||requested<=0n)process.exit(1);process.stdout.write((left<requested?left:requested).toString())' "${capture_pause_started}" "$1"
 }
 
+refresh_runtime_mount() (
+  [ "$MAINTENANCE_ACTIVE" = 1 ] && [ "$DB_LEASE_ACQUIRED" = 1 ] && verify_public_maintenance || return 1
+  mounted=$edge_stage
+  if [ "$MUTATION_STARTED" = 1 ] && [ "$DEPLOYMENT_PHASE" != ROLLBACK_STARTED ]; then
+    [ "$DEPLOYMENT_PHASE" = RELEASE_STARTED ] || return 1
+    mounted=$refresh_stage
+  fi
+  export DEPLOYMENT_ERP_EDGE_SCRIPTS_DIR="$mounted/deploy/scripts"
+  # Nginx keeps its original mount and static private upstream address.
+  prove_first_role_advisory && timeout "$1" docker compose -p sabalanerp --env-file "$ENV_FILE" -f "$(runtime_compose_file)" \
+    -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml \
+    -f "$mounted/deploy/docker-compose.erp-blue-green-edge.yml" -f "$mounted/deploy/docker-compose.erp-native-edge.yml" \
+    up -d --no-deps --no-build --pull never --wait --wait-timeout "$1" --force-recreate erp-release-edge || return 1
+  prove_first_role_advisory && verify_public_maintenance &&
+    node "$SCRIPT_DIR/erp-edge-fallback.mjs" restore "$REPO_ROOT" "$(compose ps -q nginx)"
+)
+
 start_release_services() {
   verify_database_role_pin || return 1
   wait_seconds="$1"
@@ -787,7 +811,11 @@ start_release_services() {
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
     [ "$active_apps" = "backend frontend" ] && prove_first_role_advisory || return 1
     compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" backend frontend || return 1
-    compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
+    if [ "$NATIVE_REFRESH" = 1 ]; then
+      refresh_runtime_mount "$wait_seconds" || return 1
+    else
+      compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
+    fi
     verify_database_role_pin "$(compose ps -q backend)" && verify_retired_inquiry_runtime || return 1
     return 0
   fi
@@ -2304,7 +2332,22 @@ if [ "$NATIVE_EDGE" -eq 1 ]; then
   [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$COMPOSE_FILE" = docker-compose.prod.yml ] &&
     [ "$DEPLOYMENT_MODE" = release ] && [ "$MAINTENANCE_IMAGE_SELECTION" -eq 1 ] &&
     [ "$protected_backend_role" = RESTRICTED ] && [ ! -e "$SESSION_HOST_PATH" ] &&
-    [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}" ] && [ ! -e "$REPO_ROOT/.deploy-state/erp-blue-green" ] || exit 1
+    [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}" ] || exit 1
+  if [ "$NATIVE_REFRESH" = 1 ]; then
+    refresh_data="$(python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" check "$refresh_pin" "$PREBUILT_RELEASE_SHA256")" || exit 1
+    read -r NATIVE_ROLLBACK_POSTGRES SABALAN_POSTGRES_SOCKET_GID edge_sha edge_commit edge_backend_image edge_frontend_image refresh_sha <<EOF
+$refresh_data
+EOF
+    edge_stage="/var/lib/sabalan-blue-green/$edge_sha"
+    refresh_stage="/var/lib/sabalan-blue-green/$refresh_sha"
+    [ "$OPERATIONS_ROOT" = "/var/lib/sabalan-blue-green/operator-$refresh_sha" ] &&
+      [ "$(git -C "$OPERATIONS_ROOT" rev-parse HEAD)" = "$refresh_sha" ] && [ "$(git rev-parse HEAD)" = "$edge_commit" ] || exit 1
+    export SABALAN_POSTGRES_SOCKET_GID
+    NATIVE_CONTROL=1
+    select_application_topology erp-only || exit 1
+  else
+    [ ! -e "$REPO_ROOT/.deploy-state/erp-blue-green" ] || exit 1
+  fi
 fi
 ERP_EDGE_TRANSITION="$(erp_edge_transition reconcile)" || exit 1
 if [ "${ERP_EDGE_TRANSITION}" = ADOPTION_PENDING ]; then ERP_EDGE_ADOPTION_STARTED=1; fi
@@ -2331,6 +2374,11 @@ if [ "${CAPTURE_ONLY}" -eq 0 ] && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-gree
   }
   edge_fallback_env="$(node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" environment "${REPO_ROOT}")"
   eval "${edge_fallback_env}"
+  if [ "$NATIVE_REFRESH" = 1 ]; then
+    [ "$ERP_EDGE_FALLBACK" = 1 ] && [ "$ERP_EDGE_TRANSITION" = NONE ] || exit 1
+    # Keep the existing edge and its history attached throughout the refresh.
+    ERP_EDGE_FALLBACK=0
+  fi
 fi
 if [ -n "${MAINTENANCE_RECOVERY_ID}" ] && [ ! -f "${SESSION_HOST_PATH}" ]; then
   echo 'The requested maintenance recovery session is unavailable.' >&2
@@ -2673,7 +2721,11 @@ APP_COMMIT="${DEPLOYMENT_TARGET_COMMIT}"
 export DEPLOYMENT_TARGET_COMMIT DEPLOYMENT_RELEASE_ID DEPLOYMENT_ID DEPLOYMENT_OWNER APP_COMMIT
 database_role_pin="$(database_role_pin_path)" || exit 1
 if [ "$NATIVE_CONTROL" -eq 1 ]; then
-  protected_compose_config | native_release pin "$DEPLOYMENT_ID" "$previous_backend_id" || exit 1
+  if [ "$NATIVE_REFRESH" = 1 ]; then
+    protected_compose_config | python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" check "$refresh_pin" "$PREBUILT_RELEASE_SHA256" "$DEPLOYMENT_ID" "$previous_backend_id" || exit 1
+  else
+    protected_compose_config | native_release pin "$DEPLOYMENT_ID" "$previous_backend_id" || exit 1
+  fi
 else
   protected_compose_config | node "${OPERATIONS_ROOT}/deploy/scripts/protected-database-role-pin.mjs" pin \
     "${database_role_pin}" "${previous_backend_id}" "$(compose ps -q postgres)" || exit 1
@@ -3095,6 +3147,9 @@ fi
 phase TRAFFIC_BLOCKED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
+if [ "$NATIVE_REFRESH" = 1 ]; then
+  node "$SCRIPT_DIR/erp-edge-fallback.mjs" drained "$REPO_ROOT" "$(compose ps -q nginx)" || exit 1
+fi
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"
   erp_edge_transition begin-detach
@@ -3469,6 +3524,11 @@ if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
     "${DEPLOYMENT_BACKEND_IMAGE}" "${DEPLOYMENT_TARGET_COMMIT}" "${DEPLOYMENT_RELEASE_ID}" || exit 1
 fi
 phase GATES_PASSED
+if [ "$NATIVE_REFRESH" = 1 ]; then
+  verify_public_maintenance && control heartbeat || exit 1
+  python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" record "$refresh_pin" "$DEPLOYMENT_ID" "$ADVISORY_PID" || exit 1
+  remaining_mutation_seconds >/dev/null || exit 1
+fi
 adopt_erp_edge_under_maintenance
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" verify-detach "${REPO_ROOT}" "$(compose ps -q nginx)"

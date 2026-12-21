@@ -15,7 +15,7 @@ export function cancellationBlocker(receipt: Receipt, checks: CustomerAccount['t
   if (BigInt(receipt.refundedRials) > BigInt(0)) return 'ابتدا استرداد این دریافت را تعیین تکلیف کنید.';
   if (receiptIsCheck(receipt)) {
     const check = checks.find(row => row.id === receipt.checkInstrumentId);
-    if (!check || check.status !== 'RECEIVED' || BigInt(check.clearedRials ?? '0') || BigInt(check.unpaidRials ?? '0'))
+    if (!check || check.status !== 'RECEIVED' || BigInt(check.clearedRials ?? '0') || BigInt(check.unpaidRials ?? '0') || BigInt(check.replacedRials ?? '0'))
       return 'فقط چک نزد صندوق و بدون سابقه وصول یا عدم پرداخت قابل لغو است.';
   }
 }
@@ -28,7 +28,7 @@ export function cancellationPreview(receipt: Receipt, balance: string) {
 }
 
 const restricted: readonly AccountOperationKind[] = [
-  'REVERSE_REFUND', 'CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE',
+  'REVERSE_REFUND', 'CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE',
   'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN', 'ATTRIBUTION',
 ];
 
@@ -58,11 +58,13 @@ export function eligibleCheckReceipt(kind: AccountOperationKind, receipt: Receip
   if (receipt.componentKind !== 'CHECK' || !receipt.checkInstrumentId || !receipt.postedVoucherId) return false;
   const check = checks.find(row => row.id === receipt.checkInstrumentId);
   if (!check?.events?.[0]?.sequence) return false;
+  if (kind === 'CHECK_REPLACE') return ['RECEIVED', 'ENDORSED'].includes(check.status)
+    && BigInt(check.amountRials) > BigInt(check.replacedRials ?? '0') + BigInt(check.clearedRials ?? '0') + BigInt(check.unpaidRials ?? '0');
   if (kind === 'CHECK_RECIPIENT_RETURN') return check.status === 'ENDORSED';
   if (kind === 'CHECK_SETTLE') return ['RECEIVED', 'DEPOSITED'].includes(check.status);
   if (kind === 'CHECK_DEPOSIT') return check.status === 'RECEIVED';
   return kind === 'CHECK_ENDORSE' && check.status === 'RECEIVED'
-    && !BigInt(check.clearedRials ?? '0') && !BigInt(check.unpaidRials ?? '0');
+    && !BigInt(check.clearedRials ?? '0') && !BigInt(check.unpaidRials ?? '0') && !BigInt(check.replacedRials ?? '0');
 }
 
 export function chequeNonpaymentPreview(receipt: Receipt, unpaid: bigint) {

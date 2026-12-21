@@ -392,12 +392,12 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
       {!previewBlocked && review.settlementPreview?.message && <ErpInlineState kind="stale" title={review.settlementPreview.message} />}
       {!previewBlocked && review.settlementPreview?.groups.map((group, index) => <ErpSection key={index}
         title={`پیش‌نمایش تسویه · قرارداد ${group.contractNumber}`}>
-        <ProjectReturnFacts items={[
+        <ProjectReturnFacts className="grid-cols-1 md:grid-cols-3" items={[
           { label: 'تهاتر بدهی', value: displayReturnToman(group.offsetRials) },
           { label: 'اعتبار آزاد', value: displayReturnToman(group.freeRials) },
           { label: 'اختصاص به قرارداد', value: displayReturnToman(group.designatedRials) },
         ]} />
-        {group.rows.map((row, i) => <ProjectReturnFacts key={i} items={[
+        {group.rows.map((row, i) => <ProjectReturnFacts key={i} className="grid-cols-2 md:grid-cols-4" items={[
           { label: row.product + ' · برگشت قطعی', value: displayStoneReturnQuantity(row.finalQuantity, row.unit) + ' · ' + displayReturnToman(row.finalRials) },
           { label: 'ارزش ارسال مجدد', value: displayReturnToman(row.redeliveryRials) },
           { label: 'تعهد قابل ارسال', value: displayStoneReturnQuantity(row.reopenedQuantity, row.unit) },

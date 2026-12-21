@@ -12,6 +12,12 @@ export function collectedCustomerCheckRials(check: { amountRials: Amount; events
 }
 // The sequence orders events. A partial bank outcome changes amounts while
 // custody remains with the previous holder until the final disposition.
+export function replacedCustomerCheckRials(events: Array<{ evidence: unknown }>) {
+  return events.reduce((total, event) => {
+    const evidence = event.evidence as { kind?: string; amountRials?: string } | null;
+    return evidence?.kind === 'CHECK_REPLACE' ? total + BigInt(evidence.amountRials!) : total;
+  }, 0n);
+}
 export function customerCheckAt(check: { amountRials: Amount; events: Array<{
   sequence: number; eventType: string; occurredAt: Date; evidence: unknown;
 }> }, asOf: Date) {
@@ -20,15 +26,17 @@ export function customerCheckAt(check: { amountRials: Amount; events: Array<{
   let status = 'RECEIVED';
   let unpaidRials = 0n;
   for (const event of events) {
-    if (event.eventType !== 'PARTIAL_BANK_OUTCOME')
+    if (!['PARTIAL_BANK_OUTCOME', 'PARTIAL_REPLACEMENT'].includes(event.eventType))
       status = event.eventType === 'RECIPIENT_RETURNED' ? 'RECEIVED' : event.eventType;
     const evidence = event.evidence as { kind?: string; unpaidRials?: string } | null;
     if (evidence?.kind === 'CHECK_SETTLE' && /^\d+$/.test(String(evidence.unpaidRials)))
       unpaidRials += BigInt(evidence.unpaidRials!);
   }
   const clearedRials = collectedCustomerCheckRials({ amountRials: check.amountRials, events }, asOf);
-  if (status === 'BOUNCED') unpaidRials = BigInt(check.amountRials.toString()) - clearedRials;
-  return { status, clearedRials, unpaidRials, sequence: events[events.length - 1].sequence };
+  const replacedRials = replacedCustomerCheckRials(events);
+  if (status === 'BOUNCED') unpaidRials = BigInt(check.amountRials.toString()) - clearedRials - replacedRials;
+  if (status === 'RECEIVED' && replacedRials === BigInt(check.amountRials.toString())) status = 'REPLACED';
+  return { status, clearedRials, unpaidRials, replacedRials, sequence: events[events.length - 1].sequence };
 }
 
 export function effectiveCustomerReceiptRials(receipt: { amountRials: Amount; adjustments: Array<{ deltaRials: Amount; ledgerVoucher: { status: string; documentDate: Date } }> }, asOf = new Date()) {

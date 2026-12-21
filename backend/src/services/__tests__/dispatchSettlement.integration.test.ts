@@ -114,7 +114,8 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.equal((await read()).advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
     const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
     const accountId='partner:historical-account';
-    const partnerRead=(userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,asOf:new Date()});
+    const partnerRead=async (userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,
+      asOf:(await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at});
     await assert.rejects(partnerRead('historical-partner'),{status:403});
     const internal=await partnerRead(seeded.actorId);
     assert.deepEqual(internal.contracts.map(row=>row.id),[seeded.fixture.row.internalRecordId]);
@@ -122,6 +123,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const receipt=await recordCustomerWorkspaceTreasury(db,accountId,{...partnerCommon,kind:'RECEIPT',
       financialAccountId:f.financial.id,bankLedgerId:f.bank.id,amountRials:1234n,allocations:[],idempotencyKey:randomUUID()});
     const workspace=await partnerRead(seeded.actorId);
+    assert.ok(workspace.receipts.some(row=>row.id===receipt.id));
     const target=workspace.contracts[0];
     const plan={...partnerCommon,kind:'ALLOCATION' as const,allocations:[],amountRials:0n,idempotencyKey:randomUUID(),sourceAllocations:[],
       designations:[{contractId:target.id,version:target.advance!.version,receiptId:receipt.id,amountRials:1234n}]};
@@ -145,6 +147,30 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.equal(settled.openItems[0].contractId,target.id);
     assert.equal(settled.contracts[0].advance?.designatedRials,0n);
     assert.equal(settled.receipts[0].remainingRials,0n);
+    const onAccount = (body: Parameters<typeof recordCustomerWorkspaceTreasury>[2]) =>
+      recordCustomerWorkspaceTreasury(db, accountId, body);
+    const at = { ...partnerCommon, occurredAt: new Date(), allocations: [] };
+    await onAccount({ ...at, kind: 'RECEIPT', amountRials: 732n, idempotencyKey: randomUUID(), parts: [
+      { key: 'partner-check', kind: 'CHECK', amountRials: 366n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
+        check: { serialNumber: 'partner-366', bankName: 'بانک', dueAt: new Date('2026-12-30') } },
+      { key: 'partner-cash', kind: 'CASH', amountRials: 366n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
+    ] });
+    const paid = await partnerRead(seeded.actorId);
+    const cheque = paid.receipts.find(row => row.componentKind === 'CHECK')!;
+    const cash = paid.receipts.find(row => row.componentKind === 'CASH')!;
+    await onAccount({ ...at, kind: 'ALLOCATION', receiptId: cheque.id, amountRials: 0n, idempotencyKey: randomUUID(),
+      allocations: [{ openItemId: settled.openItems[0].id, amountRials: 366n }] });
+    const replace = { ...at, kind: 'CHECK_REPLACE' as const, receiptId: cheque.id, amountRials: 366n,
+      expectedSequence: 1, replacements: [{ receiptId: cash.id, amountRials: 366n }], disposition: 'RETURNED', idempotencyKey: randomUUID() };
+    await assert.rejects(onAccount({ ...replace, actor: { ...at.actor, id: 'historical-partner' } }), { status: 403 });
+    await onAccount(replace);
+    const replaced = await partnerRead(seeded.actorId);
+    assert.equal(replaced.profile?.partySourceKind, 'PARTNER');
+    assert.equal(replaced.profile?.partySourceId, 'historical-account');
+    assert.equal(replaced.netBalanceRials, 0n);
+    assert.equal(replaced.replacementHistory?.[0].receiptId, cheque.id);
+    assert.equal(replaced.activityItems.find(row => row.id === settled.openItems[0].id)?.contractId, target.id);
+    assert.equal(replaced.activityItems.find(row => row.id === settled.openItems[0].id)?.remainingRials, 0n);
   } finally { await f.close(); }
 });
 import { publishInventoryValuationEvidencePrisma,publishInventoryCostEvidencePrisma } from '../accountingCustomerTreasuryPrisma';

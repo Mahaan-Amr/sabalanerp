@@ -11,7 +11,7 @@ test('customer cheque history follows custody and partial settlements at the rep
   assert.equal(read(0), null);
   assert.equal(read(2)?.status, 'ENDORSED');
   assert.equal(read(3)?.status, 'RECEIVED');
-  assert.deepEqual(read(4), { status: 'DEPOSITED', sequence: 4, clearedRials: 0n, unpaidRials: 0n });
-  assert.deepEqual(read(5), { status: 'DEPOSITED', sequence: 5, clearedRials: 40n, unpaidRials: 10n });
-  assert.deepEqual(read(6), { status: 'PARTIAL_SETTLED', sequence: 6, clearedRials: 80n, unpaidRials: 20n });
+  assert.deepEqual(read(4), { status: 'DEPOSITED', sequence: 4, clearedRials: 0n, replacedRials: 0n, unpaidRials: 0n });
+  assert.deepEqual(read(5), { status: 'DEPOSITED', sequence: 5, clearedRials: 40n, replacedRials: 0n, unpaidRials: 10n });
+  assert.deepEqual(read(6), { status: 'PARTIAL_SETTLED', sequence: 6, clearedRials: 80n, replacedRials: 0n, unpaidRials: 20n });
 });

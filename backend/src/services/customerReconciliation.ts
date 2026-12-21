@@ -2,7 +2,7 @@ type MoneySource = { id: string; amountRials: bigint; financialAccountId: string
 type Allocation = { reversedAt: Date | null; lines: { openItemId: string; amountRials: bigint }[] };
 type Account = {
   debitOpenRials: bigint; standaloneCreditRials: bigint; unallocatedCreditRials: bigint;
-  activityItems: { id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
+  activityItems: { designatedRials?: bigint; id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
   receipts: (MoneySource & {
     componentKind: string; source: { type: string; id: string }; checkInstrumentId: string | null;
     sourceParentId: string | null; designatedRials?: bigint; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
@@ -20,7 +20,10 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
   const compare = (code: string, recordId: string | null, expectedRials: bigint, actualRials: bigint | null) => {
     if (expectedRials !== actualRials) issues.push({ code, recordId, expectedRials, actualRials });
   };
-  const allocatableRials = account.standaloneCreditRials + account.unallocatedCreditRials;
+  const unusedRials = account.standaloneCreditRials + account.unallocatedCreditRials;
+  const designated = [...account.receipts, ...account.activityItems.filter(row => row.kind === 'CREDIT')]
+    .reduce((sum, row) => sum + (row.designatedRials ?? 0n), 0n);
+  const allocatableRials = unusedRials - designated;
   const targets = new Map<string, bigint>();
   const spent = new Map<string, bigint>();
   const refunds = new Map<string | null, bigint>();
@@ -108,8 +111,8 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
     for (const row of account.receipts) for (const allocation of row.allocations) checkTarget(row.id, allocation);
   }
   compare('DEBT_TOTAL', null, debt, account.debitOpenRials);
-  compare('FREE_TOTAL', null, freeTotal, allocatableRials);
-  compare('LEDGER', null, account.debitOpenRials - allocatableRials, ledger.netRials);
+  compare('FREE_TOTAL', null, freeTotal, unusedRials);
+  compare('LEDGER', null, account.debitOpenRials - unusedRials, ledger.netRials);
   return { ledgerRials: ledger.netRials, appliedRials, refundedRials, allocatableRials, issues };
 }
 

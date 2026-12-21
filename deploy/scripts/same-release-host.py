@@ -20,6 +20,7 @@ spec = importlib.util.spec_from_file_location('owner', Path(__file__).with_name(
 owner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(owner)
 require = owner.require
+NATIVE_OBSERVER = Path(__file__).resolve().with_name('native_postgres.py')
 
 
 REQUIRED_GATES = {
@@ -640,7 +641,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     if native:
         live = ingress_evidence(enrollment)
         require(owner.encode(live) == enrollment)
-        observed = json.loads(subprocess.run(['/usr/bin/python3', '-IB', str(SCRIPTS / 'native_postgres.py'),
+        observed = json.loads(subprocess.run(['/usr/bin/python3', '-IB', str(NATIVE_OBSERVER),
                                               'observe'], input=SQL.encode(), check=True,
                                              capture_output=True, timeout=30).stdout)
         release['native'] = native_pin(release, enrollment, live, observed['identity'])

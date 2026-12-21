@@ -16,6 +16,11 @@ spec.loader.exec_module(host)
 
 
 class ProductionRecovery(unittest.TestCase):
+    def test_native_observer_pins_the_exact_recovery_query(self):
+        pin = hashlib.sha256(host.SQL.encode()).hexdigest()
+        self.assertIn('"' + pin + '"', (root / 'native_postgres.py').read_text())
+        self.assertEqual(host.NATIVE_OBSERVER, root / 'native_postgres.py')
+
     def setUp(self):
         self.active = dict(format='sabalan-runtime-native/v1', phase='ACTIVE', role='standalone',
                            instanceId='a'*48, namespace='sabalan-rt-'+'a'*48,

@@ -95,7 +95,7 @@ def active_commits(host, policy, prior):
 
 def install(host, prior, policy, stage, archive):
     """Replace only the explicitly reviewed observer files, retaining each predecessor byte."""
-    files = {name: (stage / name).read_bytes() for name in ('native_postgres_transport.py', 'same-release-host.py')}
+    files = {name: (stage / name).read_bytes() for name in ('native_postgres.py', 'native_postgres_transport.py', 'same-release-host.py')}
     files['erp-edge.json'] = host.owner.encode(policy)
     for name, digest in prior['release']['host'].items():
         target = RUNTIME / name
@@ -321,7 +321,7 @@ def supervise(action, digest, expected):
     require(re.fullmatch('[a-f0-9]{40}', commit))
     stage = BASE / commit / 'deploy/scripts'
     require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
-    for name in ('same-release-host.py', 'native_postgres_transport.py', 'erp_native_release.py',
+    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
                  'erp-native-recovery.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
                  'erp-edge-refresh.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
                  'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):

@@ -31,7 +31,7 @@ export async function readLegacyProjectReturnBase(tx: Tx, receiptId: string) {
     || finalization.draftHash !== hashAccountingEvidence(draft) || !draft.rows.length
     || draft.rows.reduce((sum, row) => sum + parseExactQuantityAtoms(row.quantity), 0n) !== parseExactQuantityAtoms(receipt.acceptedQuantity)
     || !Array.isArray(summary.credits) || !summary.credits.length
-    || typeof summary.agreedUnitRateRials !== 'string' || typeof summary.customerCreditRials !== 'string') throw invalidBase();
+    || (summary.valuation !== 'ORIGINAL_NET' && typeof summary.agreedUnitRateRials !== 'string') || typeof summary.customerCreditRials !== 'string') throw invalidBase();
 
   const stock = await loadAcceptedStoneReturnStock(tx, receipt);
   if (!stock || summary.inventoryIdentityId !== stock.identity.id
@@ -137,7 +137,7 @@ export async function readLegacyProjectReturnBase(tx: Tx, receiptId: string) {
   return {
     receipt, finalizationId: finalization.id, finalizedAt: finalization.finalizedAt,
     deliveredBefore: guardMovement?.occurredAt ?? receipt.createdAt,
-    agreedUnitRateRials: summary.agreedUnitRateRials, creditRials: summary.customerCreditRials,
+    agreedUnitRateRials: typeof summary.agreedUnitRateRials === 'string' ? summary.agreedUnitRateRials : null, creditRials: summary.customerCreditRials,
     rows: draft.rows.map((row, index) => ({
       ...row, projectId: projects[index]?.projectId ?? null, projectName: projects[index]?.projectName ?? null,
     })),

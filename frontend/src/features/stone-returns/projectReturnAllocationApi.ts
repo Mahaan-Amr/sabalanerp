@@ -20,7 +20,7 @@ export function isProjectReturnAllocationEditable(status: ProjectReturnAllocatio
 }
 
 export type ProjectFinancialAllocationSource = { financialRecordId: string; financialLineId: string };
-type ProjectAllocationRow = StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string };
+type ProjectAllocationRow = (StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string }) & { serviceIndexes?: number[] };
 type FinancialCandidate = ProjectFinancialAllocationSource & {
   dispatchEvidenceId: null;
   originalInvoiceNumber: string;
@@ -37,6 +37,7 @@ export type ProjectAllocationCandidate = (StoneReturnCandidate | FinancialCandid
   contractCreatedAt?: string;
   sellerName?: string | null;
   productDetails?: ProjectReturnProduct['productDetails'];
+  netAreaRate: string | null;
   serviceRates?: Array<{ name: string; unit: string; rate: string | null }>;
   mandatory?: Array<{ percent: string; increaseRials: string | null; rateRials: string | null; unit: string }>;
   replacementCapacity?: { ownQuantity: string; lineRemainingQuantity: string; dispatchRemainingQuantity: string };
@@ -53,7 +54,7 @@ export type ProjectAllocationInput = {
 export type ProjectReturnPriorPosting = {
   finalizationId: string;
   finalizedAt: string;
-  agreedUnitRateRials: string;
+  agreedUnitRateRials: string | null;
   creditRials: string;
   projectAttributionKnown: boolean;
   sourceChanged: boolean;

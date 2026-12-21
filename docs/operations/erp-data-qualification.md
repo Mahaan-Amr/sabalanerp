@@ -78,3 +78,23 @@ try {
 The test checks the healthy local service on 127.0.0.1 port 55432 and matches the cluster identifier before creating a random disposable database. It exercises real lock contention, transactional DDL and ledger failure, resume, candidate row preservation across a simulated code switch and checksum mismatch refusal. Cleanup checks the cluster, database name, owner and OID before dropping only that database.
 
 The local test uses plaintext through an injected client, a minimal schema, synthetic checkpoint and simulated application, file and worker observations. It reports the actual server version. It cannot qualify a different PostgreSQL version, TLS, host authority, actual application rollback or production admission. The adapter supplies no production entry point.
+
+## Native ERP version pairing
+
+Use the following read-only comparison for a release with a separate browser head and standalone worker.
+
+```sh
+node deploy/scripts/erp-blue-green-candidate.mjs . "$serving_browser" "$candidate" "$standalone_backend"
+```
+
+All three arguments after the repository must be exact Git commit IDs. The ordinary two-commit check remains restricted to frontend changes. The versioned check recognizes the reviewed logistics browser trees, API predecessor and read-side blobs. It reserves separate qualification of the native API guardian and operations tooling. Bind both returned tree IDs to the independently reviewed frozen candidate, including the actual startup, authorization, socket, effect and worker changes. A successful comparison alone cannot establish compatibility or authorize a switch.
+
+The prior browser asks for the latest 100 authorized loadings and filters locally. The new browser requests 40 per page with server search and counts. On predecessor API return, the new client searches only the authorized window returned by that API. Status filters already applied by the old API restrict the displayed counts. Driver plates absent from the previous response cannot be searched. Keep the new API paired with supported new tabs where possible. Both directions preserve the same loading, allocation, file, ledger and delivery semantics. Reverse traffic only after drain and ownership checks. Keep current data, files, effect history and unresolved deliveries.
+
+Unreviewed source, schema or file changes require protected maintenance or deferral. No online contraction is admitted. Remove obsolete storage only through a later protected release once all rollback, browser and recovery dependencies have retired.
+
+## Resumable private backfill
+
+For the optional reviewed copy of a plain Int or String primary key named `id` to a new nullable TEXT column, select `erp-data-review/v3`, `stage` of `expand`, `worker` of `exclusive-after-publication` and `backfill` of `id-to-text-if-null` in the pinned review. Retain the remaining v1 fields. The host must implement `verifyDualWrites(binding)` and return true only after verifying both writer versions under the given deployment, release, checkpoint, review, database and commit identities. Verify the table is fully visible to the role, with no inheritance, rewriting triggers or side effects.
+
+Each batch checks ownership, checkpoint and migration ledger again during `ONLINE_EXPANDING`. Up to 200 rows are locked and filled atomically. Non-null values mark committed progress, including intervening application writes. Resume by reopening the same reviewed expansion under the original operation and calling `backfill()` until an empty batch confirms completion. Reconcile uncertain commits before continuing. Hold on any ownership change, unverified writer, timeout or controller batch limit. Never retry a publication to recover a backfill. This adapter remains restricted to the private qualification databases. The current logistics update has no migration or backfill.

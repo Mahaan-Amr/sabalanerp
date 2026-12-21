@@ -87,11 +87,11 @@ test('backfill precedes activation and physical contraction requires a separate 
 });
 
 const databaseName = 'qa_application_native_'+'1'.repeat(32);
-async function privateFixture(t, database=databaseName) {
+async function privateFixture(t, database=databaseName, review={}) {
   const {openPrivateExpansion} = await import('../../deploy/scripts/erp-private-expansion.mjs');
   const {repo, commit, plan, servingCommit} = fixture(t);
   const candidateCommit = commit({[schema]:expanded, [sqlFile]:sql});
-  const {reviewSha256} = plan(candidateCommit, {stage:'expand'});
+  const {reviewSha256} = plan(candidateCommit, {stage:'expand', ...review});
   const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
   const checkpoint = {deploymentId:'private', releaseId:'green', localVerified:true, remoteVerified:true,
     targetCommit:candidateCommit,captureMethod:'ONLINE_COHERENT_WAL',independentRestoreVerified:true,
@@ -110,6 +110,11 @@ async function privateFixture(t, database=databaseName) {
       assert.fail(statement);
     },
     async $queryRawUnsafe(statement,id) {
+      if (statement.includes('WITH pending AS')) {
+        const batch=state.rows.filter(row=>row.externalId==null).slice(0,200);
+        for (const row of batch) row.externalId=String(row.id);
+        return batch.map(row=>({value:row.externalId,source:String(row.id)}));
+      }
       assert.match(statement,/FROM public\."Orders"/);
       return state.rows.filter(row=>row.id===id).map(row=>({value:row.externalId,digest:sha(JSON.stringify(row))}));
     },
@@ -380,7 +385,7 @@ test('local PostgreSQL commits schema and ledger together, preserving candidate 
     const {openPrivateExpansion}=await import('../../deploy/scripts/erp-private-expansion.mjs');
     const {checkpointCanonicalBytes}=await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
     const {repository,servingCommit,candidateCommit,reviewFile,reviewSha256,controller,owner}=
-      (await privateFixture(t)).input;
+      (await privateFixture(t,databaseName,backfillReview)).input;
     await withLocalDatabase(t,async ({client,db,identity})=>{
       Object.assign(owner,identity);
       const checkpoint=await controller.revalidate();
@@ -426,6 +431,16 @@ test('local PostgreSQL commits schema and ledger together, preserving candidate 
         [migration])).rows,[{checksum:sha(sql)}]);
       const receipt={id:'2',value:'green-only',dataSha256:sha('2'),fileSha256:sha('file'),jobId:'job-1'};
       await query('INSERT INTO "Orders" (id,"externalId") VALUES ($1,$2)',[receipt.id,receipt.value]);
+      controller.verifyDualWrites=async pins=>pins.reviewSha256===reviewSha256;
+      await query('INSERT INTO "Orders" (id) SELECT generate_series(3,203)');
+      assert.deepEqual(await runner.backfill(),{updated:200,complete:false});
+      await query(`UPDATE "Orders" SET "externalId"='concurrent' WHERE id=202`);
+      const resumed=openPrivateExpansion({repository,servingCommit,candidateCommit,reviewFile,reviewSha256,
+        controller,owner,db});
+      assert.deepEqual(await resumed.backfill(),{updated:1,complete:false});
+      assert.deepEqual(await resumed.backfill(),{updated:0,complete:true});
+      assert.deepEqual((await query('SELECT "externalId" FROM "Orders" WHERE id IN (202,203) ORDER BY id')).rows,
+        [{externalId:'concurrent'},{externalId:'203'}]);
       await query("UPDATE deployment_operations SET phase='ONLINE_ROLLBACK_PUBLISHING'");
       let active=candidateCommit;
       controller.observeWrite=async id=>{
@@ -451,3 +466,23 @@ test('local PostgreSQL commits schema and ledger together, preserving candidate 
         [migration])).rows,[{checksum:sha('wrong')}]);
     });
   });
+
+const backfillReview = {format:'erp-data-review/v3',worker:'exclusive-after-publication',backfill:'id-to-text-if-null'};
+
+test('backfill resumes from committed rows and preserves intervening writes under the same pins', async t=>{
+  const {runner,state,input,controller}=await privateFixture(t,databaseName,backfillReview);
+  const {openPrivateExpansion}=await import('../../deploy/scripts/erp-private-expansion.mjs');
+  await runner.expand();
+  await assert.rejects(runner.backfill(),/DUAL_WRITES/);
+  controller.verifyDualWrites=async pins=>pins.reviewSha256===input.reviewSha256;
+  state.rows=Array.from({length:202},(_,i)=>({id:i+1}));
+  assert.deepEqual(await runner.backfill(),{updated:200,complete:false});
+  state.rows[200].externalId='recent';
+  const resumed=openPrivateExpansion(input);
+  assert.deepEqual(await resumed.backfill(),{updated:1,complete:false});
+  assert.deepEqual(await resumed.backfill(),{updated:0,complete:true});
+  assert.equal(state.rows[200].externalId,'recent');
+  assert.equal(state.rows[201].externalId,'202');
+  state.system='999';
+  await assert.rejects(resumed.backfill(),/OWNERSHIP_CHANGED/);
+});

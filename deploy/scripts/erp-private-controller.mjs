@@ -183,6 +183,10 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
       assert.equal(pin.phase,phase);
       return revalidate();
     },
+    async verifyDualWrites(binding) {
+      await checkEpoch(initial);
+      return host.verifyDualWrites?.(binding);
+    },
     async observeWrite(id) {
       await checkEpoch(current);
       const process=current===candidate?greenHttp:blueHttp;
@@ -211,6 +215,12 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   let worker=await start(jobs);
   assert.equal(await host.probe(structuredClone(blueHttp.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
   const expansion=await runner.expand();
+  if (runner.backfill) {
+    for (let batch=0; ; batch++) {
+      assert.ok(batch<1000,'ERP_BACKFILL_RECONCILIATION_REQUIRED');
+      if ((await runner.backfill()).complete) break;
+    }
+  }
   await transition('ONLINE_ACCEPTING');
   const greenHttp=await start(green);
   for (const process of [blueHttp,greenHttp]) {

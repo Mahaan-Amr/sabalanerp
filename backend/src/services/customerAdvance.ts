@@ -1,3 +1,4 @@
+import { customerCompoundCommandWithin } from './accountingCustomerCommand';
 import { advanceShares } from './customerAdvanceRelease';
 import { readLogisticsReportContractQuantities } from './shipmentQuantityProjectionStore';
 import { amountInToman } from './sellerCommitments/money';
@@ -24,8 +25,8 @@ export type Designation = {
 export function allocationVersion(account: Projection) {
   return hashAccountingEvidence({
     profile: account.profile.id,
-    items: account.activityItems.map(row => [row.id, row.contractId, row.ledgerVoucherId, row.kind, row.remainingRials]).sort(),
-    receipts: account.receipts.map(row => [row.id, row.checkInstrumentId, row.source.hash, row.remainingRials, row.refundableRials]).sort(),
+    items: account.activityItems.map(row => [row.id, row.contractId, row.ledgerVoucherId, row.kind, row.remainingRials, row.freeRials]).sort(),
+    receipts: account.receipts.map(row => [row.id, row.checkInstrumentId, row.source.hash, row.remainingRials, row.freeRials, row.refundableRials]).sort(),
     movements: account.advanceMovements.map(row => row.id),
   });
 }
@@ -62,10 +63,34 @@ export async function previewAdvances(tx: Prisma.TransactionClient, contracts: C
 const stale = (): never => { throw new AccountingCustomerTreasuryError('ADVANCE_CHANGED',
   'مانده، مالکیت یا نسخه قرارداد تغییر کرده است. پیش‌نمایش تخصیص را دوباره بررسی کنید.', 409); };
 
-export async function designateWithin(tx: Prisma.TransactionClient, input: {
+type Plan = {
   actor: CustomerTreasuryActor; profileId: string; customerId: string; sourcePlanHash: string;
   correlationId: string; occurredAt: Date; bookId: string; reason: string; designations: Designation[]; allocationVersion?: string;
-}) {
+};
+
+/** Opening approval is itself the immutable command. No second allocation or posting. */
+export async function designateOpeningWithin(tx: Prisma.TransactionClient, input: Omit<Plan, 'sourcePlanHash' | 'designations'>,
+  openingEvidenceHash: string, shares: Omit<Designation, 'version' | 'release' | 'originId'>[]) {
+  await requireAllocationReservationWithin(tx, input.profileId);
+  const account = await projectCustomerAccountPrisma(tx, { profileId: input.profileId, asOf: new Date() });
+  const contracts = await tx.salesContract.findMany({ where: { id: { in: shares.map(row => row.contractId) },
+    customerId: input.customerId, partnerKind: null, partnerCaseId: null, partnerCaseLink: null }, select: contractSelect });
+  const previews = await previewAdvances(tx, contracts, account, allocationVersion(account), new Date());
+  const designations = shares.map(row => ({ ...row, version: previews.get(row.contractId)?.version ?? stale() }));
+  const command = { kind: 'ALLOCATION', confirmed: true, openingEvidenceHash, sourceAllocations: [],
+    designations: designations.map(row => ({ ...row, amountRials: row.amountRials.toString() })) };
+  const sourcePlanHash = hashAccountingEvidence(command);
+  const { profileId, actor, correlationId: idempotencyKey } = input;
+  await tx.accountingCustomerAllocationIntent.create({ data: {
+    profileId, accountId: profileId, ownerId: actor.id, idempotencyKey, commandHash: sourcePlanHash, command,
+  } });
+  const result = await customerCompoundCommandWithin(tx, { profileId, kind: 'ALLOCATION', idempotencyKey, actor, payload: command },
+    async () => ({ id: idempotencyKey, allocationIds: [], movementIds: await designateWithin(tx, { ...input, sourcePlanHash, designations }) }));
+  await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
+  return result.movementIds;
+}
+
+export async function designateWithin(tx: Prisma.TransactionClient, input: Plan) {
   await requireAllocationReservationWithin(tx, input.profileId, input);
   const ids = [...new Set(input.designations.map(row => row.contractId))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM sales_contracts WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);

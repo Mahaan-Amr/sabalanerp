@@ -48,6 +48,8 @@ export const parseCustomerAccountOperation = (body: any, actor: CustomerAccountO
     totalConfirmed: body.openingReview.totalConfirmed === true, lines: customerCommandArray(body.openingReview.lines, 'ریز افتتاحیه').map(line => ({
       key: String(line.key || ''), kind: line.kind, amountRials: wholeRials(line.amountRials), reference: String(line.reference || ''),
       financialRecordId: line.financialRecordId, contractId: line.contractId,
+      ...(line.designate === true ? { designate: true } : {}),
+      ...(line.usageConfirmed === true ? { usageConfirmed: true } : {}),
       existingSourceIds: customerCommandArray(line.existingSourceIds, 'منشأ موجود').map(id => String(id)),
     })),
   },

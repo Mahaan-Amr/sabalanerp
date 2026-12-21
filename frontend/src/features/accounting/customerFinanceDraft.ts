@@ -12,7 +12,7 @@ export type ReceiptPartDraft = {
   collectedLedgerId?: string;
 };
 export const newReceiptPart = (key: string): ReceiptPartDraft => ({ key, kind: 'BANK', amount: '', financialId: '', ledgerId: '', serial: '', bank: '', sayad: '', due: '', fee: '', feeLedgerId: '' });
-export type OpeningLineDraft = { key: string; kind: 'RECEIVABLE' | 'CREDIT'; amount: string; reference: string; existingSourceIds: string[]; financialRecordId: string; contractId: string };
+export type OpeningLineDraft = { usageConfirmed?: boolean; designate?: boolean; key: string; kind: 'RECEIVABLE' | 'CREDIT'; amount: string; reference: string; existingSourceIds: string[]; financialRecordId: string; contractId: string };
 export const newOpeningLine = (key: string): OpeningLineDraft => ({ key, kind: 'RECEIVABLE', amount: '', reference: '', existingSourceIds: [], financialRecordId: '', contractId: '' });
 export function previewRials(value: string, signed = false) {
   const normalized = normalizeAccountAmount(value);
@@ -77,11 +77,13 @@ export function receiptPartsPayload(parts: ReceiptPartDraft[], resolution = fals
 }
 export function openingLinesPayload(lines: OpeningLineDraft[], account: CustomerAccount, total: string) {
   const payload = lines.map(line => ({ key: line.key, kind: line.kind, amountRials: rialsInput(line.amount), reference: line.reference,
+    usageConfirmed: line.kind === 'CREDIT' && line.usageConfirmed === true, designate: line.designate === true,
     existingSourceIds: line.existingSourceIds, financialRecordId: line.financialRecordId || undefined, contractId: line.contractId || undefined }));
   const used = payload.flatMap(row => row.existingSourceIds);
   if (!payload.length || new Set(used).size !== used.length || (account.openingSources ?? []).some(row => !used.includes(row.id))) throw new Error('تمام اقلام قطعی موجود را یک بار در ریز افتتاحیه تطبیق دهید.');
   if (payload.reduce((sum, row) => sum + (row.kind === 'CREDIT' ? -BigInt(row.amountRials) : BigInt(row.amountRials)), BigInt(0)) !== BigInt(rialsInput(total, true))) throw new Error('جمع ریز با مانده کل تأییدشده برابر نیست.');
   for (const row of payload) {
+    if (row.designate && (!row.usageConfirmed || !row.contractId)) throw new Error('مصرف قبلی را تأیید و قرارداد قطعی را انتخاب کنید.');
     const existing = (account.openingSources ?? []).filter(source => row.existingSourceIds.includes(source.id));
     if (!row.reference.trim() || existing.some(source => source.kind !== row.kind) || existing.reduce((sum, source) => sum + BigInt(source.amountRials), BigInt(0)) > BigInt(row.amountRials)) throw new Error('مدرک، جهت یا سهم موجود هر قلم افتتاحیه را بررسی کنید.');
   }

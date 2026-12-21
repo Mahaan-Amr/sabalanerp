@@ -1,4 +1,5 @@
 import { returnCreditBacking } from './customerCheckDishonour';
+import { pendingOpeningSources, requireVerifiedOpeningSource, usageKind } from './customerOpeningUsage';
 import { advanceBalance, designatedSourceRials } from './customerAdvanceBalance';
 import { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { customerRefundKinds, customerRefundTotal } from './accountingCustomerRefund';
@@ -1043,6 +1044,7 @@ export const allocateCustomerReceiptPrisma = async (database: Database, input: {
   }
   await requireAllocationReservationWithin(tx, receipt.profile.id, input);
   const requestedTotal = input.allocations.reduce((total, item) => total + item.amountRials, 0n);
+  await requireVerifiedOpeningSource(tx, receipt.profile.id, 'receipt:' + receipt.id);
   await requireCustomerConsumptionDate(tx, { receiptId: receipt.id }, input.documentDate);
   await requireCustomerReceiptSourceDate(tx, receipt, input.documentDate);
   await requireSettlementSource(tx, receipt.postedVoucherId, input.bookId, input.documentDate);
@@ -1123,6 +1125,7 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
   }
   await requireAllocationReservationWithin(tx, credit.profile.id, input);
   const total = input.allocations.reduce((sum, line) => sum + line.amountRials, 0n);
+  await requireVerifiedOpeningSource(tx, credit.profile.id, 'item:' + credit.id);
   await requireCustomerConsumptionDate(tx, { creditItemId: credit.id }, input.documentDate);
   await requireSettlementSource(tx, credit.invoice?.ledgerVoucherId ?? credit.ledgerVoucherId, input.bookId, input.documentDate);
   const used = credit.sourceSettlements.flatMap(allocation => allocation.lines).reduce((sum, line) => sum + toBigInt(line.amountRials), 0n)
@@ -1302,6 +1305,9 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   const sourceResolutions = await database.accountingCustomerReceiptResolution.findMany({ where: { receipt: { profileId: { in: input.profileIds } }, createdAt: { lte: input.asOf }, occurredAt: { lte: input.asOf } } });
   const resolvedIds = new Set(sourceResolutions.map(row => row.receiptId));
   const reviews = await database.accountingCustomerOpeningReview.findMany({ where: { profileId: { in: input.profileIds }, createdAt: { lte: input.asOf } } });
+  const confirmations = reviews.length ? await database.accountingCustomerCommand.findMany({ where: {
+    profileId: { in: input.profileIds }, kind: usageKind, createdAt: { lte: input.asOf },
+  }, select: { result: true } }) : [];
   const attributions = await database.accountingCustomerOpeningAttribution.findMany({ where: { openingReviewId: { in: reviews.map(row => row.id) }, createdAt: { lte: input.asOf } }, orderBy: { sequence: 'desc' } });
   const [profiles, allItems, allReceipts, allRefunds] = await Promise.all([
     database.accountingCustomerProfile.findMany({ where: { id: { in: input.profileIds } } }),
@@ -1342,6 +1348,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       ? { reversedAt: accountingDate(row.ledgerVoucherId, row.createdAt), reversalVoucherId: row.ledgerVoucherId }
       : { reversedAt: null, reversalVoucherId: null };
   return profiles.map(profile => {
+  const held = pendingOpeningSources(reviews.find(row => row.profileId === profile.id), confirmations);
   const advanceMovements = advances.filter(row => row.profileId === profile.id).map(row => ({
     ...row, deltaRials: toBigInt(row.deltaRials), reservedDeltaRials: toBigInt(row.reservedDeltaRials),
   }));
@@ -1395,6 +1402,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     const reviewedLine = link ? (review?.evidence as { review?: { lines?: Array<{ key: string; financialRecordId?: string }> } } | undefined)?.review?.lines?.find(row => row.key === link.lineKey) : undefined;
     const obligation = checkObligations.get(item.id);
     const balance = advanceBalance(advanceMovements.filter(row => row.creditItemId === item.id), toBigInt(item.originalRials) - allocated);
+    if (held.has('item:' + item.id)) balance.freeRials = 0n;
     const backed = (caps.get(item.id) ?? toBigInt(item.originalRials)) - allocated;
     const refundableRials = item.kind !== 'CREDIT' || backed <= 0n ? 0n : backed < balance.freeRials ? backed : balance.freeRials;
     return { id: item.id, kind: item.kind,
@@ -1417,6 +1425,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     refunds: refunds.map(row => ({ ...row, reversalVoucherId: offsets.get(row.id)?.postedVoucherId ?? null,
       reversedAt: offsets.get(row.id)?.occurredAt ?? null, occurredAt: accountingDate(row.postedVoucherId, row.occurredAt), amountRials: toBigInt(row.amountRials) })),
     receivableRials: openItems.reduce((total, item) => total + (item.kind === 'CREDIT' ? -item.remainingRials : item.remainingRials), 0n),
+    pendingOpeningLines: [...new Set(held.values())],
     debitOpenRials: openItems.filter(item => item.kind === 'RECEIVABLE').reduce((sum, item) => sum + item.remainingRials, 0n),
     standaloneCreditRials: openItems.filter(item => item.kind === 'CREDIT').reduce((sum, item) => sum + item.remainingRials, 0n),
     unallocatedCreditRials, openItems, activityItems, advanceMovements, replacementHistory,
@@ -1442,6 +1451,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       const cleared = cheque ? collectedCustomerCheckRials(cheque, input.asOf) : 0n;
       const cashFree = isCheck ? cleared - allocatedRials - refundedReceipt(receipt.id) : remainingRials;
       const balance = advanceBalance(advanceMovements.filter(row => row.receiptId === receipt.id), remainingRials);
+      if (held.has('receipt:' + receipt.id)) balance.freeRials = 0n;
       const refundableRials = cashFree <= 0n || balance.freeRials <= 0n ? 0n : cashFree < balance.freeRials ? cashFree : balance.freeRials;
       return { id: receipt.id, contractId: receipt.contractId, financialAccountId: receipt.financialAccountId,
       payerName: payers.get(receipt.postedVoucherId ?? ''),

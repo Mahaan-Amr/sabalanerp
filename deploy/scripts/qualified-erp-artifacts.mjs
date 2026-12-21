@@ -212,6 +212,12 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
     operations: preflight ? preflight.operations : sha(JSON.stringify(operations(root))), browserId: 'erp_' + randomBytes(16).toString('hex'),
     recoveryPostgres: postgresId, postgresRef, images: {},
   };
+  let dependencies;
+  if (nativeBudget?.baseManifest) {
+    const base=await readQualifiedBundle(process.env.SABALAN_ERP_DEPENDENCY_DIRECTORY, nativeBudget.baseManifest);
+    assert.deepEqual(dependencyInputs(base.value,identity.head,postgresId),preflight.dependencies);
+    dependencies=base;
+  }
   if (nativeBudget) {
     assert.equal(preflight.commit,value.commit);
     assert.equal(preflight.tree,value.tree);
@@ -243,7 +249,8 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
     await Promise.all([contextDone, buildDone]);
     const file = archiveFile(directory, role);
     const index = command('python3', ['-I', path.join(here, 'qualified-erp-archive.py'), 'package',
-      raw, file, role, value.browserId]).trim();
+      raw, file, role, value.browserId, ...(dependencies
+        ? [archiveFile(dependencies.directory,role),dependencies.value.images[role].archiveGraph.archiveSha256] : [])]).trim();
     value.images[role] = await observeArtifact(file, role, value, index);
     fs.unlinkSync(raw);
     recordDuration('build-and-verify-' + role, started);
@@ -1143,6 +1150,17 @@ function budgetFromFile(file) {
 function encodeBudget(value) { return Buffer.from(JSON.stringify(value)).toString('base64url'); }
 function decodeBudget(encoded) { return JSON.parse(Buffer.from(encoded,'base64url')); }
 
+// The installed standalone pair is the only permitted source of immutable
+// runtime dependencies. The normal builder still compiles both new applications.
+function dependencyInputs(base,commit,postgresId) {
+  assert.equal(base.recoveryPostgres,postgresId);
+  command('git',['merge-base','--is-ancestor',base.commit,commit]);
+  command('git',['diff','--exit-code','--no-ext-diff',base.commit,commit,'--','packages','backend/prisma',
+    'backend/Dockerfile','frontend/Dockerfile','backend/package*.json','frontend/package*.json',
+    'backend/scripts/build-recovery-postgres-root.sh','backend/scripts/recovery-postgres-sandbox.c']);
+  return Object.fromEntries(roles.map(role=>[role,base.images[role].archiveGraph.index]));
+}
+
 async function nativeBuildPreflight(commit,postgresId,postgresRef,encoded) {
   const repository='/opt/sabalanerp';
   const envFile=repository+'/deploy/.env.prod';
@@ -1164,13 +1182,26 @@ async function nativeBuildPreflight(commit,postgresId,postgresRef,encoded) {
   assert.equal(retired.Image,postgresId);
   assert.equal(retired.Config.Labels['com.docker.compose.project'],'sabalanerp');
   assert.equal(retired.Config.Labels['com.docker.compose.service'],'postgres');
+  let dependencies;
+  if (budget.baseManifest) {
+    assert.match(budget.baseManifest,digest);
+    const file=path.join(repository,'.deploy-state','qualified-erp-'+budget.baseManifest,'release.json');
+    const base=manifestFrom(readPinnedContent(file,budget.baseManifest,{privatePlan:true,maximum:65536}),budget.baseManifest);
+    dependencies=dependencyInputs(base,commit,postgresId);
+    for (const role of roles) {
+      const [row]=JSON.parse(command('docker',['inspect','--type=container','sabalanerp-'+role+'-1']));
+      assert.ok(row.State.Running && row.State.Health.Status==='healthy' && row.Image===dependencies[role]
+        && row.Config.Labels['com.docker.compose.service']===role
+        && row.Config.Labels['com.docker.compose.project']==='sabalanerp');
+    }
+  }
   assert.ok(Number.isSafeInteger(budget.buildBytes) && budget.buildBytes>0);
   const receipts=command('sh',[path.join(here,'storage-preflight.sh'),envFile,repository,root,
     String(budget.buildBytes),'0','docker-compose.prod.yml'],{cwd:repository,stdio:lockStdio,
     env:{...process.env,DEPLOYMENT_APPLICATION_TOPOLOGY:'erp-only',DEPLOYMENT_STORAGE_STAGE:'native-build'}});
   verifyNativeBudget(receipts,budget);
   assertLock(repository);
-  console.log(JSON.stringify({commit,tree:identity.tree,operations:sha(JSON.stringify(operations(root))),
+  console.log(JSON.stringify({commit,tree:identity.tree,dependencies,operations:sha(JSON.stringify(operations(root))),
     sourceHash:await performanceSourceHash()}));
 }
 

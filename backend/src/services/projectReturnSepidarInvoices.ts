@@ -10,7 +10,7 @@ const stale = () => new StoneReturnAllocationError(409,
 
 async function readReference(tx: Tx, caseId: string, draftId: string) {
   const review = await readProjectReturnAllocationReview(tx, caseId);
-  if (review.draft?.id !== draftId) throw stale();
+  if (review.exchange || review.draft?.id !== draftId) throw stale();
   if (!review.receipt.version.submittedAt || review.allocationStatus !== 'ALLOCATION_COMPLETE') {
     throw new StoneReturnAllocationError(409, 'ابتدا تخصیص کامل مرجوعی را ذخیره کنید.');
   }

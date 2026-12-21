@@ -1,3 +1,4 @@
+import { assertRedeliveryUnused, RedeliveryError } from './projectReturnRedelivery';
 import type { Prisma, ShipmentQuantityEvidence } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { exactQuantityText, parseExactQuantityAtoms as atoms, formatExactQuantityAtoms as format } from './exactQuantity';
@@ -89,6 +90,9 @@ export async function deliverReturnWithin(tx: Tx, group: ReturnGroup, actorId: s
         evidenceIds.push(await append(tx, dispatch, format(part.matched), {
           returnCaseId: group.caseId, projectReturnDraftId: group.draftId, actorId, disposition,
           netRateRials: row.netRateRials!, itemId: row.itemId,
+          ...(disposition === 'REDELIVERY' && { originalRials: row.amountRials, originalQuantity: row.quantity,
+            ...(row.redeliveryAgreement && { agreementReference: row.redeliveryAgreement.reference,
+              agreedRateRials: row.redeliveryAgreement.rateRials }) }),
         }, JSON.stringify([group.draftId, row.itemId, index, dispatch.id, disposition])));
       }
     }
@@ -105,6 +109,12 @@ export async function undoDeliveryWithin(tx: Tx, ids: string[], draftId: string,
     if (!row.dispatchEvidence || row.kind !== 'EXCESS_RETURN_FINALIZED' ||
         metadata.projectReturnDraftId !== draftId || metadata.reversesReturnId) return conflict();
     await lock(tx, row.dispatchEvidence);
+    if (metadata.disposition === 'REDELIVERY') {
+      try { await assertRedeliveryUnused(tx, row); } catch (error) {
+        if (error instanceof RedeliveryError) throw new StoneReturnAllocationError(409, error.message);
+        throw error;
+      }
+    }
     await append(tx, row.dispatchEvidence, exactQuantityText(row.quantity), { ...metadata, actorId,
       reversesReturnId: id }, 'reverse-return:' + id);
   }

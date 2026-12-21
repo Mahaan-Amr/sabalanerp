@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { ErpButton, ErpField, ErpInlineState, ErpSection, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
-import { displayReturnToman } from './stoneReturnApi';
+import { toPersianDigits } from '@/lib/numberFormat';
+import { displayReturnToman, displayStoneReturnQuantity } from './stoneReturnApi';
 import { projectReturnAllocationApi, type ProjectReturnAllocationReview } from './projectReturnAllocationApi';
 
 const labels = { POST: 'ثبت قطعی', CORRECT: 'اصلاح ثبت قطعی', CANCEL: 'لغو کامل ثبت مشتری اشتباه' };
@@ -44,6 +45,12 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
     {review.postings?.map(entry => <div key={entry.id} className="space-y-1 text-sm">
       <strong>{labels[entry.kind]} · {displayReturnToman(entry.amountRials)} · {new Date(entry.createdAt).toLocaleDateString('fa-IR')}</strong>
       {entry.reason && <p>{entry.reason}</p>}
+      {entry.redeliveries?.map(row => <p key={row.revisionLineId + row.evidenceId}>
+        ارسال مجدد · {displayStoneReturnQuantity(row.quantity, row.unit)} · {new Date(row.occurredAt).toLocaleDateString('fa-IR')}
+        {' · '}بارگیری {toPersianDigits(row.loadingNumber)} · {row.released ? 'آزادشده' :
+          row.invoiceNumber ? 'فاکتور ' + toPersianDigits(row.invoiceNumber) : 'در انتظار صدور فاکتور'}
+        {' · '}{row.agreement ? displayReturnToman(row.agreement.rateRials) + ' · ' + row.agreement.reference : 'نرخ اصلی قرارداد'}
+      </p>)}
       {entry.documents.map(doc => <div key={doc.voucherId}>
         <p>سند {doc.number?.toLocaleString('fa-IR')} · {doc.voucherId} · {doc.status === 'POSTED' ? 'قطعی' : doc.status}</p>
         {doc.tax && <p>مالیات {doc.tax.serial} · مرجع {doc.tax.reference} · {doc.tax.externalId} · {doc.tax.status}</p>}

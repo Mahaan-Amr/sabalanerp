@@ -8,6 +8,7 @@ import {
   projectReturnReceiptApi, projectReturnListHref, projectReturnReceiptStatus,
   type ProjectReturnReceipt, type ProjectReturnReceiptDetails,
 } from './projectReturnReceiptApi';
+import { ProjectReturnExchange } from './ProjectReturnExchange';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
 import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
 import { ProjectReturnIntake } from './ProjectReturnIntake';
@@ -136,6 +137,8 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
           </div>}
         </>}
         </ErpSection>
+        {!historical && receipt.canManage && <ProjectReturnExchange key={receipt.version.id} receipt={receipt}
+          reload={() => setRetry(value => value + 1)} />}
         {actionError && <ErpInlineState kind="error" title={actionError}
           action={{ label: 'بارگذاری دوباره', onClick: () => setRetry(value => value + 1) }} />}
         {receipt.canSubmitCorrection && <ProjectReturnCorrectionForm key={receipt.version.id} receipt={receipt}

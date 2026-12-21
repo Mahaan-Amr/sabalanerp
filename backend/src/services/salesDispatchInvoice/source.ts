@@ -136,9 +136,10 @@ export async function readInvoiceSource(
   tx: Prisma.TransactionClient,
   loadingId: string,
   includePrint = false,
+  queueTurnId?: string,
 ): Promise<InvoiceSource> {
   try {
-    return await buildInvoiceSource(tx, loadingId, includePrint);
+    return await buildInvoiceSource(tx, loadingId, includePrint, undefined, queueTurnId);
   } catch (error) {
     if (
       error instanceof SalesInvoiceError ||
@@ -172,12 +173,13 @@ async function buildInvoiceSource(
   loadingId: string,
   includePrint: boolean,
   issued?: InvoiceSource,
+  queueTurnId?: string,
 ): Promise<InvoiceSource> {
   const loading = await tx.logisticsLoading.findUnique({
     where: { id: loadingId },
     include: {
       canonicalAllocationRevisions: {
-        ...(issued ? { where: { id: { in: issued.evidence.map(item => item.revisionId) } } } : {}),
+        ...(issued ? { where: { id: { in: issued.evidence.map(item => item.revisionId) } } } : { where: { queueTurnId } }),
         orderBy: [{ queueTurnId: "asc" }, { revisionNumber: "desc" }],
         include: {
           lines: true,
@@ -261,7 +263,7 @@ async function buildInvoiceSource(
       !waybill
     ) {
       throw new SalesInvoiceError(
-        "تأیید حسابداری و بارنامه معتبر همه راننده‌های این بارگیری باید کامل شود.",
+        "تأیید حسابداری و بارنامه معتبر سفر باید کامل شود.",
       );
     }
     if (!issued && waybill.dispatchCorrections.some((c) => c.status !== "POSTED"))

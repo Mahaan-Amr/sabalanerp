@@ -1365,8 +1365,8 @@ export const createAccountingAPI = (api: RequestClient) => ({
     api.get(`/accounting/loadings/${encodeURIComponent(loadingId)}/sepidar-reference`, { signal }),
   saveSepidarDispatchInvoices: (loadingId: string, data: { invoices: { number: string; amountRial: string }[]; expectedVersion: string | null; reason?: string }) =>
     api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/sepidar-reference`, data),
-  issueLoadingDocuments: (loadingId: string, commandId: string, recovery?: { waybillId: string; invoiceId: string; reason: string }) =>
-    api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents`, { commandId, recovery }),
+  issueLoadingDocuments: (loadingId: string, commandId: string, recovery?: { waybillId: string; invoiceId: string; reason: string }, queueTurnId?: string) =>
+    api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents`, { commandId, recovery, queueTurnId }),
   getLoadingDocumentIssueReceipt: (loadingId: string, commandId: string) =>
     api.get(`/accounting/loadings/${encodeURIComponent(loadingId)}/issue-dispatch-documents/${encodeURIComponent(commandId)}`),
   returnSellerDispatchDuty: (loadingId: string) => api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/return-seller-duty`),

@@ -199,6 +199,7 @@ export class PhysicalGateExitService {
       const exitId = randomUUID();
       const historicalInvoice = await tx.salesDispatchInvoice.findFirst({
         where: { loadingId: loading.id, issuedAt: { lte: input.occurredAt },
+          AND: { OR: [{ queueTurnId: turn.id }, { queueTurnId: null }] },
           OR: [{ voidedAt: null }, { voidedAt: { gt: input.occurredAt } }] },
         select: { id: true, snapshot: true }, orderBy: { issuedAt: 'desc' },
       });
@@ -357,7 +358,7 @@ export class PhysicalGateExitService {
       const waybill = authorization.waybill;
       const revision = waybill.candidate.allocationRevision;
       let salesInvoiceId: string;
-      try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId); }
+      try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, revision.queueTurnId); }
       catch (error) { if (error instanceof SalesInvoiceError) throw new PhysicalGateExitConflictError(error.message); throw error; }
       if (!await assertDispatchCommercialPricingCurrent(tx, revision.id, PhysicalGateExitConflictError)) {
         await assertOrdinaryContractsDispatchEligible(tx, revision.lines.map(line => line.sourceContractId), PhysicalGateExitConflictError);

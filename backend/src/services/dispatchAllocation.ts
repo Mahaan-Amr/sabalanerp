@@ -1895,10 +1895,10 @@ export const voidAccountingDispatchWaybill = async (prisma: Database, input: {
   const reason = required(input.reason, 'reason');
   if (input.expectedInvoiceId !== undefined) {
     const candidate = await tx.accountingDispatchCandidate.findUniqueOrThrow({
-      where: { id: waybill.candidateId }, select: { allocationRevision: { select: { loadingId: true } } },
+      where: { id: waybill.candidateId }, select: { allocationRevision: { select: { queueTurnId: true, loadingId: true } } },
     });
     const { voidSalesInvoiceInTransaction } = await import('./salesDispatchInvoice/service');
-    await voidSalesInvoiceInTransaction(tx, { actorId: input.actorId, workspace: 'accounting' },
+    await voidSalesInvoiceInTransaction(tx, { actorId: input.actorId, workspace: 'accounting', queueTurnId: candidate.allocationRevision.queueTurnId },
       candidate.allocationRevision.loadingId, input.expectedInvoiceId, reason, true);
   }
   const now = new Date();

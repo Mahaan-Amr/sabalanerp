@@ -280,7 +280,9 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
             plate: { plate: original?.plate?.plate },
           }, deliveryReceipts };
       }
-      const invoiceNumbers = loadingId ? invoices.get(loadingId) : undefined;
+      const invoiceNumbers = loadingId ? {
+        ...invoices.get(loadingId), ...invoices.get(JSON.stringify([loadingId, turn.id])),
+      } : undefined;
       return { ...responseTurn(turn, redacted), ...(driverPhone !== undefined && { driverPhone }),
         ...invoiceNumbers,
         ...(deliveryReceipts.length && { deliveryReceipts }) };

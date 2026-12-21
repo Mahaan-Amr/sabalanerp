@@ -27,9 +27,14 @@ export function createSalesInvoiceRouter(input: {
           .json({ success: false, error: "عملیات فاکتور فروش انجام نشد." });
       }
     };
+  const trip = (value: unknown) => {
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new SalesInvoiceError('سفر معتبر نیست.', 400);
+    return value as string | undefined;
+  };
   const context = (req: any) => ({
     actorId: req.user.id,
     workspace: input.workspace,
+    queueTurnId: trip(req.query.queueTurnId),
   });
   router.get(
     "/loadings/:loadingId/sales-invoices",
@@ -66,7 +71,7 @@ export function createSalesInvoiceRouter(input: {
       input.edit,
       handle(async (req, res) => res.json({
         success: true,
-        data: await service.issue(context(req), req.params.loadingId, String(req.body?.idempotencyKey ?? ''), undefined, {
+        data: await service.issue({ ...context(req), queueTurnId: trip(req.body?.queueTurnId) }, req.params.loadingId, String(req.body?.idempotencyKey ?? ''), undefined, {
           invoiceId: req.params.invoiceId, widthCm: req.body?.widthCm, reason: req.body?.reason,
         }),
       })),
@@ -95,7 +100,7 @@ export function createSalesInvoiceRouter(input: {
         res.json({
           success: true,
           data: await service.issue(
-            context(req),
+            { ...context(req), queueTurnId: trip(req.body?.queueTurnId) },
             req.params.loadingId,
             String(req.get("Idempotency-Key") || req.body.idempotencyKey || ""),
           ),

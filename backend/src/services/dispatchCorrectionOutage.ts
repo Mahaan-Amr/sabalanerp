@@ -622,7 +622,7 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
     }
     if (waybill.status !== 'ISSUED' || revision.queueTurn.status !== 'LOADING_FINALIZED') throw new DispatchRecoveryConflictError('Waybill or queue state conflicts with the paper record.');
     let salesInvoiceId: string;
-    try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, record.actualOccurredAt); }
+    try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, revision.queueTurnId, record.actualOccurredAt); }
     catch (error) { if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message); throw error; }
     const revisionSnapshot = revision.snapshot as Record<string, any>;
     const admission = revision.queueTurn.admissionSnapshot as Record<string, any>;

@@ -355,7 +355,7 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       await lock(tx, [`ACCOUNTING_DISPATCH_WAYBILL:${input.waybillId}`]);
       const waybill = await tx.accountingDispatchWaybill.findUnique({ where: { id: input.waybillId }, include: {
         physicalExit: true, manualOutageExit: true,
-        candidate: { include: { allocationRevision: { select: { sourceKind: true, partnerCaseId: true, loadingId: true } } } },
+        candidate: { include: { allocationRevision: { select: { sourceKind: true, partnerCaseId: true, queueTurnId: true, loadingId: true } } } },
       } });
       if (!waybill) throw new DispatchDocumentValidationError('Dispatch waybill was not found.');
       if (waybill.candidate.allocationRevision.sourceKind === 'PARTNER_CASE' && !await authorizePartnerAccountingWrite(tx, {
@@ -366,7 +366,7 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       if (prior) return prior;
       if (input.expectedInvoiceId !== undefined) {
         const { voidSalesInvoiceInTransaction } = await import('../salesDispatchInvoice/service');
-        await voidSalesInvoiceInTransaction(tx, { actorId: input.actorId, workspace: 'accounting' },
+        await voidSalesInvoiceInTransaction(tx, { actorId: input.actorId, workspace: 'accounting', queueTurnId: waybill.candidate.allocationRevision.queueTurnId },
           waybill.candidate.allocationRevision.loadingId, input.expectedInvoiceId, input.reason, true);
       }
       return voidDispatchBundleInTransaction(tx, waybill, input);

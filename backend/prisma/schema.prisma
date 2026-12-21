@@ -1207,6 +1207,7 @@ model DispatchMasterDataAudit {
 }
 
 model GuardDriverQueueTurn {
+  dispatchInvoices SalesDispatchInvoice[]
   id                    String                        @id @default(cuid())
   driverSource          GuardDriverSource
   status                GuardDriverQueueTurnStatus    @default(WAITING_AT_GATE)
@@ -3400,8 +3401,13 @@ model SepidarDispatchInvoice {
   @@map("sepidar_dispatch_invoices")
 }
 
-// Whole-loading document only; issuance never posts a financial transaction.
+// One non-posting document per queue turn. Null scope preserves historical whole-loading evidence.
 model SalesDispatchInvoice {
+  splitFromId    String?
+  splitFrom      SalesDispatchInvoice? @relation("SalesInvoiceSplit", fields: [splitFromId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  splitInvoices  SalesDispatchInvoice[] @relation("SalesInvoiceSplit")
+  queueTurnId    String?
+  queueTurn      GuardDriverQueueTurn? @relation(fields: [queueTurnId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   id             String   @id @default(cuid())
   number         BigInt   @unique @default(dbgenerated("nextval('sales_dispatch_invoice_number_seq'::regclass)"))
   loadingId      String

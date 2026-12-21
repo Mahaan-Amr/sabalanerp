@@ -1,3 +1,4 @@
+import { createDispatchInvoiceProduct } from './dispatchInvoiceProduct';
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -7,6 +8,7 @@ import {
 } from "../salesDispatchInvoice/service";
 import {
   readInvoiceSource,
+  invoiceSourceHash,
   sourceHash,
   bytesHash,
   SalesInvoiceError,
@@ -63,11 +65,7 @@ async function run() {
           code: `HIST-${randomUUID()}`, namePersian: "نیم لول", pricePerMeter: 70000,
         } });
         const customer = await tx.crmCustomer.create({ data: { firstName: "مشتری", lastName: "آزمون فاکتور" } });
-        const template = await tx.salesContract.findFirstOrThrow({
-          include: { items: { take: 1 } },
-        });
-        const product =
-          template.items[0] || (await tx.contractItem.findFirstOrThrow());
+        const { department, product } = await createDispatchInvoiceProduct(tx);
         const project = await tx.projectAddress.create({
           data: {
             customerId: customer.id,
@@ -93,7 +91,15 @@ async function run() {
         });
         const financeIds: string[] = [];
         const candidates: string[] = [];
-        for (let index = 0; index < 2; index++) {
+        const vehicle = await tx.externalVehicle.create({
+          data: {
+            vehicleType: "آزمون",
+            statusRecordedBy: actor.id,
+            createdBy: actor.id,
+          },
+        });
+        let openTrip: { snapshot: unknown; revision: { id: string } } | undefined;
+        for (let index = 0; index < 3; index++) {
           const rowId = randomUUID(),
             contractId = randomUUID(),
             versionId = randomUUID(),
@@ -158,7 +164,7 @@ async function run() {
               titlePersian: "آزمون",
               content: "آزمون",
               customerId: customer.id,
-              departmentId: template.departmentId,
+              departmentId: department.id,
               createdBy: actor.id,
               responsibleSellerId: actor.id,
               currency: "TOMAN",
@@ -170,7 +176,7 @@ async function run() {
             data: {
               id: itemId,
               contractId,
-              productId: product.productId,
+              productId: product.id,
               productRowId: rowId,
               quantity: 3,
               unitPrice: 10,
@@ -268,66 +274,63 @@ async function run() {
           });
           const admission = {
             driver: { firstName: "راننده", lastName: String(index) },
-            plate: { plate: `۱۲-${index}-۳۴۵` },
+            plate: { plate: "۱۲-ب-۳۴۵" },
           };
-          const driver = await tx.externalDriver.create({
-            data: {
-              firstName: "آزمون",
-              lastName: "راننده",
-              nationalCode: String(Math.floor(Math.random() * 1e10)).padStart(
-                10,
-                "0",
-              ),
-              phone: "09120000000",
-              statusRecordedBy: actor.id,
-              createdBy: actor.id,
-            },
-          });
-          const vehicle = await tx.externalVehicle.create({
-            data: {
-              vehicleType: "آزمون",
-              statusRecordedBy: actor.id,
-              createdBy: actor.id,
-            },
-          });
-          const turn = await tx.guardDriverQueueTurn.create({
-            data: {
-              driverSource: "EXTERNAL",
-              externalDriverId: driver.id,
-              externalVehicleId: vehicle.id,
-              status: "LOADING_FINALIZED",
-              admittedBy: actor.id,
-              admissionSnapshot: json(admission),
-              integrityHash: randomUUID(),
-              loadingId: loading.id,
-            },
-          });
-          const snapshot = {
-            loading: {
-              id: loading.id,
-              number: loading.loadingNumber,
-              customer: { id: customer.id, name: "مشتری آزمون" },
-              project: { name: `پروژه ${index}` },
-            },
-            queueTurn: { admissionSnapshot: admission },
+          const makeTrip = async () => {
+            const driver = await tx.externalDriver.create({
+              data: {
+                firstName: "آزمون",
+                lastName: "راننده",
+                nationalCode: String(Math.floor(Math.random() * 1e10)).padStart(
+                  10,
+                  "0",
+                ),
+                phone: "09120000000",
+                statusRecordedBy: actor.id,
+                createdBy: actor.id,
+              },
+            });
+            const turn = await tx.guardDriverQueueTurn.create({
+              data: {
+                driverSource: "EXTERNAL",
+                externalDriverId: driver.id,
+                externalVehicleId: vehicle.id,
+                status: index === 0 ? "EXIT_RECORDED" : "LOADING_FINALIZED",
+                admittedBy: actor.id,
+                admissionSnapshot: json(admission),
+                integrityHash: randomUUID(),
+                loadingId: loading.id,
+              },
+            });
+            const snapshot = {
+              loading: {
+                id: loading.id,
+                number: loading.loadingNumber,
+                customer: { id: customer.id, name: "مشتری آزمون" },
+                project: { name: `پروژه ${index}` },
+              },
+              queueTurn: { admissionSnapshot: admission },
+            };
+            return { snapshot, revision: await tx.logisticsAllocationRevision.create({
+              data: {
+                batchId: batch.id,
+                loadingId: loading.id,
+                queueTurnId: turn.id,
+                revisionNumber: 1,
+                snapshot: json(snapshot),
+                integrityHash: randomUUID(),
+                finalizedBy: actor.id,
+              },
+            }) };
           };
-          const revision = await tx.logisticsAllocationRevision.create({
-            data: {
-              batchId: batch.id,
-              loadingId: loading.id,
-              queueTurnId: turn.id,
-              revisionNumber: 1,
-              snapshot: json(snapshot),
-              integrityHash: randomUUID(),
-              finalizedBy: actor.id,
-            },
-          });
+          const { snapshot, revision } = openTrip ?? await makeTrip();
+          openTrip = { snapshot, revision };
           const revisionLine = await tx.logisticsAllocationRevisionLine.create({
             data: {
               revisionId: revision.id,
               sourceContractId: contractId,
               sourceContractItemId: itemId,
-              productId: product.productId,
+              productId: product.id,
               productRowId: rowId,
               quantity: "1.25",
               unit: "m2",
@@ -366,6 +369,8 @@ async function run() {
               integrityHash: pricedAllocationIntegrityHash(payload),
             },
           });
+          if (index === 1) continue; // Second trip carries two contracts.
+          openTrip = undefined;
           await tx.logisticsAllocationRevision.update({
             where: { id: revision.id },
             data: { sealedAt: new Date() },
@@ -414,7 +419,15 @@ async function run() {
           async (snapshot, reason, sepidarInvoiceNumbers) =>
             Buffer.from(renderSalesInvoice(snapshot, reason, sepidarInvoiceNumbers)),
         );
-        const ctx = { actorId: actor.id, workspace: "accounting" as const };
+        const trips = await Promise.all(candidates.map(id => tx.accountingDispatchCandidate.findUniqueOrThrow({
+          where: { id }, select: { allocationRevision: { select: { queueTurnId: true } } },
+        })));
+        const [firstTrip, repeatTrip] = trips.map(item => item.allocationRevision.queueTurnId);
+        const ctx = { actorId: actor.id, workspace: "accounting" as const, queueTurnId: firstTrip };
+        await assert.rejects(() => service.issue({ ...ctx, queueTurnId: undefined }, loading.id, "ambiguous"), /سفر/);
+        const controlId = 'customer-shipment-statements';
+        await tx.shipmentStatementCutover.upsert({ where: { id: controlId }, create: { id: controlId }, update: {} });
+        await tx.shipmentStatementOperationsControl.upsert({ where: { id: controlId }, create: { id: controlId, reason: 'Synthetic document control' }, update: {} });
         const previousStatementFlag = process.env.CUSTOMER_SHIPMENT_STATEMENTS_ENABLED;
         process.env.CUSTOMER_SHIPMENT_STATEMENTS_ENABLED = 'false';
         try {
@@ -426,14 +439,35 @@ async function run() {
           else process.env.CUSTOMER_SHIPMENT_STATEMENTS_ENABLED = previousStatementFlag;
         }
         await assert.rejects(
-          () => assertLoadingSalesInvoice(tx, loading.id),
+          () => assertLoadingSalesInvoice(tx, loading.id, firstTrip),
           /هنوز صادر نشده/,
         );
         const source = await readInvoiceSource(tx, loading.id);
-        assert.equal(source.lines.length, 2);
+        assert.equal(source.lines.length, 3);
         assert.equal(source.drivers.length, 2);
-        assert.equal(source.grossAmount, "25.000000000000");
-        assert.equal(source.netAmount, "20.000000000000");
+        assert.equal(source.grossAmount, "37.500000000000");
+        assert.equal(source.netAmount, "30.000000000000");
+        await tx.$executeRawUnsafe("SAVEPOINT invoice_legacy");
+        const oldBytes = Buffer.from('historical');
+        const legacyData = {
+          loadingId: loading.id, number: fakeNumber++, issuedBy: actor.id, requestKey: randomUUID(),
+          sourceHash: invoiceSourceHash(source), pdf: oldBytes, pdfSha256: bytesHash(oldBytes),
+          snapshot: json({ ...source, number: String(fakeNumber - 1n), issuedAt: new Date().toISOString(), replacesNumber: null }),
+        };
+        const historical = await tx.salesDispatchInvoice.create({ data: legacyData });
+        assert.equal(await assertLoadingSalesInvoice(tx, loading.id, repeatTrip), historical.id);
+        assert.equal((await service.issue({ ...ctx, queueTurnId: undefined }, loading.id, legacyData.requestKey)).id, historical.id);
+        assert.equal((await service.download(ctx, loading.id, historical.id, true, true)).bytes.toString(), 'historical');
+        await service.void(ctx, loading.id, historical.id, 'تقسیم به دو سفر');
+        for (const queueTurnId of [firstTrip, repeatTrip]) {
+          const scoped = { ...ctx, queueTurnId };
+          await service.issue(scoped, loading.id, randomUUID());
+          assert.equal((await service.list(scoped, loading.id)).invoices[0].splitFromId, historical.id);
+        }
+        await assert.rejects(tx.salesDispatchInvoice.create({
+          data: { ...legacyData, number: fakeNumber++, requestKey: randomUUID() },
+        }), (error: any) => error.code === 'P2002');
+        await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT invoice_legacy");
         const queueCandidates = await tx.accountingDispatchCandidate.findMany({
           where: { id: { in: candidates } },
           select: {
@@ -446,11 +480,12 @@ async function run() {
         })), new Map(queueCandidates.map(row => [row.id, row.allocationRevision.snapshot])),
         { state: 'ISSUED', page: 1, pageSize: 50 });
         assert.equal(queue.rows.length, 2);
-        assert.ok(queue.rows.every(row => row.total.amount === '10.000000000000' && row.total.currency === 'TOMAN'),
+        assert.deepEqual(queue.rows.map(row => row.total.amount).sort(), ['10.000000000000', '20.000000000000']);
+        assert.ok(queue.rows.every(row => row.total.currency === 'TOMAN'),
           'each driver summary preserves the exact priced allocation and original currency');
         const sepidarTotal = await readSepidarLoadingTotal(tx, loading.id);
-        assert.equal(sepidarTotal, "200", "both drivers' bound net totals are converted from tomans to rials");
-        const split = parseSepidarInvoices([{ number: "۰۰۱۲۳", amountRial: "۱۲۰.۵" }, { number: "00456", amountRial: "79.5" }]);
+        assert.equal(sepidarTotal, "300", "both drivers' bound net totals are converted from tomans to rials");
+        const split = parseSepidarInvoices([{ number: "۰۰۱۲۳", amountRial: "۱۲۰.۵" }, { number: "00456", amountRial: "179.5" }]);
         assert.ok(split);
         assert.equal(split[0].number, "00123");
         assert.equal(sumSepidarInvoiceAmounts(split), sepidarTotal);
@@ -521,9 +556,9 @@ async function run() {
           where: { id: { in: candidates } }, select: { id: true, allocationRevisionId: true },
         });
         const group = { loadingId: loading.id, invoicePredecessorId: null,
-          parts: issuedParts.map(part => ({ candidateId: part.id, revisionId: part.allocationRevisionId, state: 'COMPLETE' as const })),
+          parts: issuedParts.filter(part => part.id === candidates[0]).map(part => ({ candidateId: part.id, revisionId: part.allocationRevisionId, state: 'COMPLETE' as const })),
           issueWaybill: async () => { throw new Error('A completed waybill must not be reissued.'); },
-          issueInvoice: (key: string) => service.issue({ ...ctx, expectedRevisionIds: issuedParts.map(part => part.allocationRevisionId) },
+          issueInvoice: (key: string) => service.issue({ ...ctx, expectedRevisionIds: issuedParts.filter(part => part.id === candidates[0]).map(part => part.allocationRevisionId) },
             loading.id, key, command),
         };
         assert.equal(await service.loadingIssueReceipt(ctx, loading.id, command.id), undefined);
@@ -547,19 +582,31 @@ async function run() {
           "PDF issuance never creates financial records",
         );
         assert.equal(
-          await assertLoadingSalesInvoice(tx, loading.id),
+          await assertLoadingSalesInvoice(tx, loading.id, firstTrip),
           issued.id,
         );
+        await assert.rejects(assertLoadingSalesInvoice(tx, loading.id, repeatTrip), /هنوز صادر نشده/);
+        const repeat = { ...ctx, queueTurnId: repeatTrip };
+        await assert.rejects(service.issue(repeat, loading.id, "loading-document-invalid", command), /سفر/);
+        const other = await service.issue(repeat, loading.id, "repeat");
+        assert.notEqual(other.id, issued.id);
+        const repeatPrint = Buffer.from((await service.download(repeat, loading.id, other.id, true)).bytes).toString();
+        assert.equal(repeatPrint.match(/<h2>مشخصات پروژه · قرارداد/g)?.length, 2);
+        assert.equal(await assertLoadingSalesInvoice(tx, loading.id, repeatTrip), other.id);
+        assert.equal((await service.list({ ...ctx, queueTurnId: undefined }, loading.id)).invoices.filter(i => i.status === 'ISSUED').length, 2);
         const first = await service.download(ctx, loading.id, issued.id),
           second = await service.download(ctx, loading.id, issued.id);
         assert.equal(bytesHash(first.bytes), bytesHash(second.bytes));
-        const invoiceHtml = Buffer.from(first.bytes).toString();
+        assert.doesNotMatch(Buffer.from(first.bytes).toString(), /سنگ مصوب 1/);
+        // Keep the historical whole-loading rendering contract under test.
+        const invoiceHtml = renderSalesInvoice({ ...await readInvoiceSource(tx, loading.id, true),
+          number: issued.number, issuedAt: new Date().toISOString(), replacesNumber: null });
         assert.doesNotMatch(invoiceHtml, /شماره فاکتور سپیدار/);
         const fixtureNumber = `00${BigInt(`0x${randomUUID().replace(/-/g, "")}`)}`;
         const secondNumber = `${fixtureNumber}1`;
         await tx.sepidarDispatchInvoice.createMany({ data: [
           { loadingId: loading.id, number: fixtureNumber, amountRial: null },
-          { loadingId: loading.id, number: secondNumber, amountRial: 200 },
+          { loadingId: loading.id, number: secondNumber, amountRial: 300 },
         ] });
         const localized = (number: string) => number.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
         const withSepidar = await service.download(ctx, loading.id, issued.id, true);
@@ -574,7 +621,7 @@ async function run() {
         assert.equal(bytesHash((await service.download(ctx, loading.id, issued.id)).bytes), bytesHash(first.bytes));
         assert.match(invoiceHtml, /کارشناس فروش<\/strong> آزمون فاکتور/);
         assert.equal(invoiceHtml.match(/<strong>خریدار<\/strong>/g)?.length, 1);
-        assert.equal(invoiceHtml.match(/<h2>مشخصات پروژه · قرارداد/g)?.length, 2);
+        assert.equal(invoiceHtml.match(/<h2>مشخصات پروژه · قرارداد/g)?.length, 3);
         assert.match(invoiceHtml, /بلوار دکتر حسابی/);
         assert.match(invoiceHtml, /تلفن ثابت<\/strong> <bdi dir="ltr">۰۷۱۹۱۰۱۰۹۰۰/);
         assert.match(invoiceHtml, /قیمت اقلام و نحوهٔ تسویه طبق قراردادهای شمارهٔ <bdi dir="ltr">IT-/);
@@ -600,20 +647,20 @@ async function run() {
           assert.ok(row);
           assert.match(row, /نامشخص/);
         }
-        // The issued whole-loading document includes two contracts/drivers;
+        // The issued whole-loading document includes three contracts on two trips;
         // each operation belongs to that driver's 1.25 / 3 approved share.
         const operationRows = invoiceHtml.match(/<tr class="operation">[\s\S]*?<\/tr>/g) || [];
         const tools = operationRows.filter(row => row.includes('ابزار نیم‌لول'));
-        assert.equal(tools.length, 2);
+        assert.equal(tools.length, 3);
         for (const row of tools) assert.match(row, /۰٫۸۳۳۳/);
         for (const row of operationRows.filter(row => row.includes('برش طولی'))) assert.match(row, /۰٫۴۱۶۷/);
         for (const row of operationRows.filter(row => row.includes('ساب آزمون'))) assert.match(row, /۱٫۲۵/);
         for (const row of operationRows.filter(row => row.includes('پرداخت طولی رایگان'))) assert.match(row, /۳٫۷۵/);
         for (const row of operationRows.filter(row => row.includes('پرداخت تعدادی رایگان'))) assert.match(row, /<td>۵<\/td>/);
-        assert.equal(operationRows.filter(row => row.includes('پرداخت طولی رایگان')).length, 2);
-        assert.equal(operationRows.filter(row => row.includes('پرداخت تعدادی رایگان')).length, 2);
+        assert.equal(operationRows.filter(row => row.includes('پرداخت طولی رایگان')).length, 3);
+        assert.equal(operationRows.filter(row => row.includes('پرداخت تعدادی رایگان')).length, 3);
         const layers = operationRows.filter(row => row.includes('لایه رایگان آزمون'));
-        assert.equal(layers.length, 2);
+        assert.equal(layers.length, 3);
         for (const row of layers) assert.match(row, /۱٫۲۵ ست/);
         assert.match(invoiceHtml, /امضای تحویل‌گیرنده/);
         const record = await tx.salesDispatchInvoice.findUniqueOrThrow({ where: { id: issued.id } });
@@ -690,14 +737,15 @@ async function run() {
           where: { id: candidates[1] },
           data: { status: "PENDING" },
         });
+        assert.equal(await assertLoadingSalesInvoice(tx, loading.id, firstTrip), issued.id);
         await assert.rejects(
-          () => assertLoadingSalesInvoice(tx, loading.id),
+          () => assertLoadingSalesInvoice(tx, loading.id, repeatTrip),
           /تأیید حسابداری/,
         );
         await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT invoice_candidate");
         await service.void(ctx, loading.id, issued.id, "اصلاح سند آزمایشی");
         await assert.rejects(
-          () => assertLoadingSalesInvoice(tx, loading.id),
+          () => assertLoadingSalesInvoice(tx, loading.id, firstTrip),
           /هنوز صادر نشده/,
         );
         assert.match(
@@ -765,7 +813,7 @@ async function run() {
           null,
         );
         const correctedSource = await readInvoiceSource(tx, loading.id);
-        assert.equal(correctedSource.netAmount, "18.000000000000");
+        assert.equal(correctedSource.netAmount, "28.000000000000");
         assert.equal(
           (await service.list(ctx, loading.id)).invoices[0].status,
           "INVALIDATED",
@@ -783,7 +831,7 @@ async function run() {
         );
         assert.notEqual(correctedInvoice.number, replacement.number);
         const afterExitReason = 'مقدار فاکتور پس از خروج نیاز به اصلاح دارد';
-        await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /همه راننده/);
+        await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /خروج این سفر/);
         await tx.$executeRawUnsafe("SAVEPOINT invoice_after_exit");
         const finalWaybills = await tx.accountingDispatchWaybill.findMany({
           where: { candidateId: { in: candidates } },
@@ -808,7 +856,7 @@ async function run() {
             occurredAt: new Date(), recordedBy: actor.id, snapshot: {}, integrityHash: randomUUID(),
           } });
           if (index === 0) {
-            await assert.rejects(service.voidAfterExit(ctx, loading.id, correctedInvoice.id, afterExitReason, null), /همه راننده/);
+            assert.equal((await service.list(ctx, loading.id)).canVoidAfterExit, revision.queueTurnId === firstTrip);
           }
         }
         assert.equal((await service.list(ctx, loading.id)).canVoidAfterExit, true);
@@ -844,7 +892,7 @@ async function run() {
           "INVALIDATED",
         );
         await assert.rejects(
-          () => assertLoadingSalesInvoice(tx, loading.id),
+          () => assertLoadingSalesInvoice(tx, loading.id, firstTrip),
           /رکورد مالی/,
         );
         assert.match(

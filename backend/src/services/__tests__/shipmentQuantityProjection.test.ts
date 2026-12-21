@@ -367,3 +367,13 @@ test('project redelivery reopens only evidenced quantity without retiring the ob
   })]).rows[0];
   assert.equal(row.quantities?.availableToLoad, '18.000');
 });
+
+test('linked project correction restores original dispatch once and preserves historical availability', () => {
+  const metadata = { returnCaseId: 'case', actorId: 'accountant', projectReturnDraftId: 'draft', disposition: 'REDELIVERY' };
+  const undo = excessReturnEvidence('undo','8', { effectiveAt: '2026-08-03T08:00:00.000Z',
+    metadata: { ...metadata, reversesReturnId:'return' } });
+  const events = [...excessReturnShipment, excessReturnEvidence('return','8',{metadata}), undo];
+  assert.equal(projectShipmentQuantities(events).rows[0].quantities?.availableToLoad, '10.000');
+  assert.equal(projectShipmentQuantities(events,{cutoff:'2026-08-02T18:00:00.000Z'}).rows[0].quantities?.availableToLoad, '18.000');
+  assert.equal(projectShipmentQuantities([...events, { ...undo, id:'again' }]).rows[0].health,'EVIDENCE_CONFLICT');
+});

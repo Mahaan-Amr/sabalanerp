@@ -5,6 +5,7 @@ import {
   ErpButton, ErpCheckbox, ErpCard, ErpField, ErpFieldView, ErpInlineState, ErpInput,
   ErpPage, ErpSection, ErpSheet, ErpSkeleton, ErpStatus,
 } from '@/components/erp';
+import { toPersianDigits } from '@/lib/numberFormat';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import {
   isProjectReturnAllocationEditable, projectReturnAccountingHref, projectReturnAllocationApi, projectReturnAllocationStatuses,
@@ -12,6 +13,7 @@ import {
 } from './projectReturnAllocationApi';
 import { displayExactDecimal, displayReturnToman, displayStoneReturnQuantity, stoneReturnUnitLabels, type StoneReturnSourceKey } from './stoneReturnApi';
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms } from './stoneReturnQuantityInput';
+import { ProjectReturnSettlementPreview } from './ProjectReturnSettlementPreview';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
 import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
 import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
@@ -187,11 +189,11 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
               </div>
               {editable ? <ErpField label="مقدار تخصیص" error={errors?.quantities[key]}>
                 <ErpInput aria-label={`مقدار تخصیص ${financial ? 'رکورد مالی' : 'صورتحساب'} ${candidate.originalInvoiceNumber}${delivery ? ` · ${delivery}` : ''}`}
-                  inputMode="decimal" maxLength={100} value={entered} disabled={pending}
+                  inputMode="decimal" maxLength={100} value={toPersianDigits(entered).replace('.', '٫')} disabled={pending}
                   onChange={event => changeQuantity(key, event.target.value)} />
               </ErpField> : savedRows.has(key) && <ErpFieldView label="مقدار تخصیص‌یافته" value={quantity(savedRows.get(key)!)} />}
               {editable ? <ErpField label="از این مقدار برای ارسال مجدد" hint="باقی‌مانده برگشت قطعی است.">
-                <ErpInput inputMode="decimal" maxLength={100} disabled={pending} value={fields.redelivery[key] ?? ''}
+                <ErpInput inputMode="decimal" maxLength={100} disabled={pending} value={toPersianDigits(fields.redelivery[key] ?? '').replace('.', '٫')}
                   onChange={event => onChange({ ...fields, redelivery: { ...fields.redelivery, [key]: event.target.value } })} />
               </ErpField> : savedRows.has(key) && <ErpFieldView label="ارسال مجدد" value={quantity(fields.redelivery[key] || '0')} />}
             </li>;
@@ -389,21 +391,7 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
         }} />)}
         </div>
       </ErpSection>
-      {!previewBlocked && review.settlementPreview?.message && <ErpInlineState kind="stale" title={review.settlementPreview.message} />}
-      {!previewBlocked && review.settlementPreview?.groups.map((group, index) => <ErpSection key={index}
-        title={`پیش‌نمایش تسویه · قرارداد ${group.contractNumber}`}>
-        <ProjectReturnFacts className="grid-cols-1 md:grid-cols-3" items={[
-          { label: 'تهاتر بدهی', value: displayReturnToman(group.offsetRials) },
-          { label: 'اعتبار آزاد', value: displayReturnToman(group.freeRials) },
-          { label: 'اختصاص به قرارداد', value: displayReturnToman(group.designatedRials) },
-        ]} />
-        {group.rows.map((row, i) => <ProjectReturnFacts key={i} className="grid-cols-2 md:grid-cols-4" items={[
-          { label: row.product + ' · برگشت قطعی', value: displayStoneReturnQuantity(row.finalQuantity, row.unit) + ' · ' + displayReturnToman(row.finalRials) },
-          { label: 'ارزش ارسال مجدد', value: displayReturnToman(row.redeliveryRials) },
-          { label: 'تعهد قابل ارسال', value: displayStoneReturnQuantity(row.reopenedQuantity, row.unit) },
-          { label: 'در انتظار تطبیق خروج', value: displayStoneReturnQuantity(row.pendingRedeliveryQuantity, row.unit) },
-        ]} />)}
-      </ErpSection>)}
+      {!previewBlocked && <ProjectReturnSettlementPreview preview={review.settlementPreview} />}
       {saved && <ErpInlineState kind="success" title="پیش‌نویس تخصیص ذخیره شد." />}
       {error && <ErpInlineState kind="error" title={error} action={{ label: 'بارگذاری دوباره', onClick: () => setReload(value => value + 1) }} />}
       {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}

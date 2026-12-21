@@ -1386,6 +1386,10 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     } }),
     database.accountingTreasuryTransaction.findMany({ where: { profileId: { in: input.profileIds }, kind: { in: customerRefundKinds }, occurredAt: { lte: input.asOf }, createdAt: { lte: input.asOf } } }),
   ]);
+  const correctedReturns = new Set(allItems.some(row => row.sourceKind === 'PROJECT_RETURN') ?
+    (await database.accountingCustomerCommand.findMany({ where: {
+      profileId: { in: input.profileIds }, kind: 'RETURN_CORRECTION', createdAt: { lte: input.asOf },
+    }, select: { idempotencyKey: true } })).map(row => row.idempotencyKey) : []);
   const legacyChecks = await database.accountingCheckInstrument.findMany({ where: { id: { in: allReceipts.filter(receipt => receipt.sourceType === 'CHECK_INSTRUMENT' && !receipt.checkInstrumentId).map(receipt => receipt.sourceId) } }, include: { events: { orderBy: { sequence: 'asc' } } } });
   const voucherIds = [...new Set([
     ...allItems.map(row => row.invoice?.ledgerVoucherId ?? row.ledgerVoucherId),
@@ -1439,7 +1443,8 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   for (const event of replacementHistory) for (const row of event.shares)
     pledged.set(row.receiptId, (pledged.get(row.receiptId) ?? 0n) + row.amountRials);
   const backingDate = input.backingDate ?? input.asOf;
-  const returns = items.filter(item => item.kind === 'CREDIT' && (item.invoice?.referenceInvoiceId || item.sourceKind === 'PROJECT_RETURN'))
+  const returns = items.filter(item => item.kind === 'CREDIT' &&
+    !correctedReturns.has('return-correction:' + item.id) && (item.invoice?.referenceInvoiceId || item.sourceKind === 'PROJECT_RETURN'))
     .sort((a, b) => a.postedAt.getTime() - b.postedAt.getTime() || a.id.localeCompare(b.id));
   const debts = new Map(items.filter(item => item.kind === 'RECEIVABLE').map(item => [item.id, item]));
   const caps = returnCreditBacking(returns.map(item => ({ id: item.id, referenceInvoiceId: item.invoice?.referenceInvoiceId ?? null,

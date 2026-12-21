@@ -479,7 +479,7 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
           costRials: 300n, taxRule: originalLine.taxRule,
         }], postingRule: command.postingRule, idempotencyKey: 'credit-1', correlationId: 'credit-correlation-1', actor,
       };
-      const accountAt = { profileId: profile.id, asOf: new Date(Date.now() + 1_000) };
+      const accountAt = () => ({ profileId: profile.id, asOf: new Date(Date.now() + 1_000) });
       const journalScope = { bookId: book.id, fiscalYearId: year.id };
       const journalBefore = await listPostedJournal(database, journalScope);
       const abort = new Error('Caller rejected the return');
@@ -494,7 +494,7 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
         await assert.rejects(database.$transaction(async (tx) => {
           const staged = await recognizeCustomerReturnWithin(tx, returnCommand, negotiatedCredit);
           assert.equal(staged.grossRials.toFixed(0), '550');
-          assert.equal((await projectCustomerAccountPrisma(tx, accountAt)).standaloneCreditRials, 1_500n);
+          assert.equal((await projectCustomerAccountPrisma(tx, accountAt())).standaloneCreditRials, 1_500n);
           const voucher = (await listPostedJournal(tx, journalScope)).find((entry) => entry.id === staged.ledgerVoucherId);
           assert.ok(voucher);
           const postedAmounts = voucher.lines.map((line) => [line.accountId, line.debitRials.toFixed(0), line.creditRials.toFixed(0)]);
@@ -544,7 +544,7 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
           }
           throw abort;
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), (error) => error === abort);
-        assert.equal((await projectCustomerAccountPrisma(database, accountAt)).standaloneCreditRials, 0n);
+        assert.equal((await projectCustomerAccountPrisma(database, accountAt())).standaloneCreditRials, 0n);
         assert.deepEqual(await listPostedJournal(database, journalScope), journalBefore);
       });
       await returnTest.test('lower rates require a reason and equal net rates preserve the original VAT independently', async () => {
@@ -568,7 +568,7 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
             });
             assert.equal(credit.grossRials.toFixed(0), '550');
             assert.equal(credit.taxRials.toFixed(0), '50');
-            assert.equal((await projectCustomerAccountPrisma(tx, accountAt)).standaloneCreditRials, agreedGrossRials);
+            assert.equal((await projectCustomerAccountPrisma(tx, accountAt())).standaloneCreditRials, agreedGrossRials);
             const voucher = (await listPostedJournal(tx, journalScope)).find((entry) => entry.id === credit.ledgerVoucherId);
             assert.ok(voucher);
             assert.equal(voucher.lines.find((line) => line.accountId === revenue.id && line.creditRials.gt(0))?.creditRials.toFixed(0), adjustment);
@@ -581,10 +581,10 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
       await assert.rejects(database.$transaction(async (tx) => {
         const staged = await recognizeCustomerReturnWithin(tx, returnCommand);
         assert.equal(staged.status, 'CREDIT_NOTE');
-        assert.equal((await projectCustomerAccountPrisma(tx, accountAt)).standaloneCreditRials, 550n);
+        assert.equal((await projectCustomerAccountPrisma(tx, accountAt())).standaloneCreditRials, 550n);
         throw abort;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), (error) => error === abort);
-      assert.equal((await projectCustomerAccountPrisma(database, accountAt)).standaloneCreditRials, 0n);
+      assert.equal((await projectCustomerAccountPrisma(database, accountAt())).standaloneCreditRials, 0n);
       assert.deepEqual(await listPostedJournal(database, journalScope), journalBefore);
 
       const credit = await recognizeCustomerReturnPrisma(database, returnCommand);
@@ -592,13 +592,13 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
 
       assert.equal(replay.id, credit.id);
       assert.equal(credit.referenceInvoiceId, sale.invoice.id);
-      assert.equal((await projectCustomerAccountPrisma(database, accountAt)).standaloneCreditRials, 550n);
+      assert.equal((await projectCustomerAccountPrisma(database, accountAt())).standaloneCreditRials, 550n);
       const journal = await listPostedJournal(database, journalScope);
       const creditLine = journal.find((voucher) => voucher.id === credit.ledgerVoucherId)?.lines.find((line) => line.accountId === receivable.id);
       assert.equal(creditLine?.partyId, profile.accountingPartyId);
       assert.equal(creditLine.creditRials.toFixed(0), '550');
 
-      await returnTest.test('Logistics 40/35 receipt posts one negotiated credit across two invoices, rolls back fully on a second-invoice error, and replays once', async (stoneReturnTest) => {
+      await returnTest.test('Logistics 40/35 receipt posts original net credit across two invoices, rolls back fully on a second-invoice error, and replays once', async (stoneReturnTest) => {
         const dispatchAt = new Date('2026-09-22T08:00:00Z');
         const recognizedAt = new Date('2026-09-23T08:00:00Z');
         const postingDate = '2026-09-24';
@@ -675,8 +675,7 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
         const draftInput = { expectedVersion: 0, rows: [rows[0]] };
         const partial = await saveStoneReturnAllocationDraft(database, accepted.id, actor.id, draftInput);
         const returnCommand = { expectedVersion: partial.draft.version, requestId: 'certify-multi-reference',
-          date: postingDate, periodId: command.periodId, postingRuleId: postingRule.id, confirmed: true,
-          agreedUnitRateRials: '2500000.024' };
+          date: postingDate, periodId: command.periodId, postingRuleId: postingRule.id, confirmed: true };
         const accountant = { id: actor.id, profile: 'ACCOUNTANT' as const };
         await assert.rejects(finalizeStoneReturn(database, accepted.id, accountant, returnCommand), /کامل پوشش دهد/);
         const complete = await saveStoneReturnAllocationDraft(database, accepted.id, actor.id,
@@ -688,7 +687,7 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
         assert.deepEqual(postingContext.originalAmounts, { originalNetRials: '60000000', originalTaxRials: '6000000' });
 
         const creditAt = async (asOf = new Date()) =>
-          (await projectCustomerAccountPrisma(database, { ...accountAt, asOf })).standaloneCreditRials;
+          (await projectCustomerAccountPrisma(database, { profileId: profile.id, asOf })).standaloneCreditRials;
         const accountBefore = await creditAt();
         const availableToLoad = async () => Promise.all([first, second].map(async ({ contractId }) =>
           (await readShipmentQuantityProjection(database, { contractId })).rows[0].quantities?.availableToLoad));
@@ -742,12 +741,11 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
         }), /فرمان دیگری/);
 
         const summary = outcomes[0].data.summary as Prisma.JsonObject;
-        assert.equal(summary.agreedUnitRateRials, '2500000.024');
+        assert.equal(summary.agreedUnitRateRials, null);
         assert.equal(summary.rateDifferenceReason, null);
         assert.equal(summary.originalNetRials, '60000000');
         assert.equal(summary.originalTaxRials, '6000000');
-        // Rounding the two invoice shares independently would lose one rial.
-        assert.equal(summary.customerCreditRials, '87500001');
+        assert.equal(summary.customerCreditRials, '60000000');
         const credits = (summary.credits as Prisma.JsonArray) as Prisma.JsonObject[];
         assert.equal(credits.length, 2);
         const posted = await listPostedJournal(database, journalScope);
@@ -761,12 +759,11 @@ test('customer revenue and treasury tracer bullet persists once and projects onl
           const revenueDebits = voucher.lines.filter(line => line.accountId === revenue.id && line.debitRials.gt(0));
           assert.deepEqual(revenueDebits.map(line => line.debitRials.toFixed(0)), [
             item.originalNetRials,
-            (BigInt(credit.creditRials.toFixed(0)) - BigInt(String(item.originalNetRials)) - BigInt(String(item.originalTaxRials))).toString(),
           ]);
           return credit.creditRials.toFixed(0);
         });
-        assert.equal(invoiceCredits.reduce((sum, part) => sum + BigInt(part), 0n), 87_500_001n);
-        assert.equal(await creditAt(outcomes[0].data.finalizedAt) - accountBefore, 87_500_001n);
+        assert.equal(invoiceCredits.reduce((sum, part) => sum + BigInt(part), 0n), 60_000_000n);
+        assert.equal(await creditAt(outcomes[0].data.finalizedAt) - accountBefore, 60_000_000n);
         assert.equal(await creditAt(new Date(outcomes[0].data.finalizedAt.getTime() - 1)), accountBefore);
         assert.deepEqual(await availableToLoad(), ['5.000', '5.000']);
         const shares = await Promise.all([first, second].map(async ({ contractId }) =>

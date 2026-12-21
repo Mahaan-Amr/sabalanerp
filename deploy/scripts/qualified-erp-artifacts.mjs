@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {reserveForQualifiedInstall} from './erp-layer-reserve.mjs';
+import {mountedContent,reserveForQualifiedInstall} from './erp-layer-reserve.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -1018,7 +1018,8 @@ function runningSnapshotChains() {
     const image = inspect(row.Image);
     assert.equal(image.Id,row.Image);
     assert.equal(image.RootFS.Type,'layers');
-    return image.RootFS.Layers;
+    assert.equal(image.Descriptor.digest,row.Image);
+    return {chain:image.RootFS.Layers,index:image.Descriptor,container:row.Id};
   });
 }
 
@@ -1053,18 +1054,21 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
   assert.equal(await performanceSourceHash(),value.sourceHash);
   if (present(directory)) privateDirectory(directory);
   const requested = roles.filter(role=>!present(archiveFile(directory,role)));
-  const reserve = (pending,proof)=>{
+  const reserve = async (pending,proof)=>{
     current();
     const chains = runningSnapshotChains();
-    const plan = {format:'sabalan-storage-transfer/v1',directory,archiveBytes:raw.length,
+    const content = await mountedContent(chains.map(row=>row.index),
+      new Set(roles.flatMap(role=>proof[role].map(layer=>layer.digest))));
+    const plan = {format:'sabalan-storage-transfer/v2',directory,archiveBytes:raw.length,loadWorkspaceBytes:0,
       uncompressedBytes:0,installArchiveBytes:0};
     for (const role of roles) {
       const expected = value.images[role];
       if (pending.includes(role)) plan.archiveBytes+=expected.archiveGraph.archiveBytes;
-      const costs = reserveForQualifiedInstall(expected,proof[role],chains);
+      const costs = reserveForQualifiedInstall(expected,proof[role],chains.map(row=>row.chain),content);
       if (!inspect(expected.archiveGraph.index)) {
         plan.uncompressedBytes+=costs.uncompressedBytes;
         plan.installArchiveBytes+=costs.installArchiveBytes;
+        plan.loadWorkspaceBytes+=costs.loadWorkspaceBytes;
       }
     }
     capacity(repository,envFile,productionErpTarget,plan,{},true,budget);
@@ -1072,7 +1076,7 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
     current();
   };
   assert.ok(budget);
-  reserve(requested,layers);
+  await reserve(requested,layers);
   if (!present(directory)) fs.mkdirSync(directory,{mode:0o700});
   privateDirectory(directory);
   installPrivate(manifest,raw,pin);
@@ -1080,7 +1084,7 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
   await receiveArchives(directory,value,requested,stream);
   const observed = await measureNativeBundle(directory,pin);
   assert.deepEqual(observed,layers);
-  reserve([],observed);
+  await reserve([],observed);
   for (const role of roles) {
     const expected = value.images[role];
     const id = expected.archiveGraph.index;

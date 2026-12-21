@@ -17,3 +17,10 @@ test('rejects understated or reordered layer measurements before granting credit
   assert.throws(()=>plan([...layers].reverse()));
   assert.throws(()=>plan(layers.map((row,i)=>({...row,bytes:[-100,400,300][i]}))));
 });
+
+test('credits only measured content retained by a running image and never reduces load workspace',()=>{
+  const measured=layers.map((layer,i)=>({...layer,digest:hash(i+10),compressed:10}));
+  const content=new Map([[hash(10),10],[hash(11),11]]);
+  assert.deepEqual(reserveForQualifiedInstall(selected,measured,[],content),
+    {installArchiveBytes:9990,uncompressedBytes:600,loadWorkspaceBytes:10000});
+});

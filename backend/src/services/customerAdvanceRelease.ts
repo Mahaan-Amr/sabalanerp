@@ -31,8 +31,10 @@ export function advanceReleasePlan<T extends Movement>(rows: T[], retain: bigint
     const available = remaining - reserved;
     if (available < 0n || reserved < 0n) throw new Error('INVALID_ADVANCE_BALANCE');
     const amount = available < excess ? available : excess;
-    if (amount > 0n) releases.push({ origin, amount });
-    if (amount > 0n) excess -= amount;
+    if (amount > 0n) {
+      releases.push({ origin, amount });
+      excess -= amount;
+    }
   }
   if (excess > 0n) throw new AccountingCustomerTreasuryError('ADVANCE_RESERVED',
     'ابتدا رزرو فاکتور خروج را تعدیل یا لغو کنید.', 409);

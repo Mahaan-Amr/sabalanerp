@@ -149,6 +149,18 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
     assert.equal(designated.receipts[0].freeRials, 0n);
     assert.equal(designated.contracts[0].advance?.designatedRials, 2n);
     assert.equal(designated.netBalanceRials, before.netBalanceRials);
+    const release = { ...mixed, sourceAllocations: [], idempotencyKey: randomUUID(), allocationVersion: designated.allocationVersion,
+      designations: [{ receiptId: receipt.id, amountRials: '1', release: true, originId: designated.advanceMovements[0].id,
+        contractId: contract.id, version: designated.allocationVersion }] };
+    assert.equal((await send('/allocation-intent', release)).status, 200);
+    assert.equal((await send('', { ...release, designations: [{ ...release.designations[0], release: false }] })).status, 409);
+    const released = await send('', release);
+    assert.equal(released.status, 200, await released.clone().text());
+    assert.deepEqual((await (await send('', release)).json() as any).data, (await released.json() as any).data);
+    const afterRelease = await read();
+    assert.equal(afterRelease.receipts[0].freeRials, 1n);
+    assert.equal(afterRelease.netBalanceRials, before.netBalanceRials);
+    assert.equal(afterRelease.advanceMovements.find(row => row.kind === 'RELEASE')!.originId, designated.advanceMovements[0].id);
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve())); }
     await prisma.$disconnect();

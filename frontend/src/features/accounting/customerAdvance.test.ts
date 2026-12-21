@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
+import { redirectPlan, customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
 import type { CustomerAccount } from './customerAccountModel';
 
 test('500 toman across two free sources against 300 awaiting exit warns without capping', () => {
@@ -37,7 +37,6 @@ test('one 500 toman plan covers advance, invoice and prior obligation with edita
   assert.equal(plan.selectedDebts.find(row => row.item.id === 'o')!.remaining, BigInt(3000));
 });
 
-import { redirectPlan } from './customerAllocationPlan';
 test('redirecting an advance accepts Persian tenths and excludes the reserved share', () => {
   const account = { allocationVersion: 'snapshot', advanceMovements: [
     { id: 'm', contractId: 'old', receiptId: 'r', availableRials: '1234' },

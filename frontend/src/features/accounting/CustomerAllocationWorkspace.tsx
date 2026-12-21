@@ -93,7 +93,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const origin = account.advanceMovements?.find(row => row.id === redirect?.originId);
   const validPlan = redirect ? Boolean(move) : plan.valid;
   const retainedCommand = uncertain ? request.current?.command : undefined;
-  const remoteOnly = recovered && draft.selected.length === 0;
+  const remoteOnly = recovered && draft.selected.length === 0 && !retainedCommand?.designations?.[0]?.originId;
   const locked = pending || uncertain || posted || storageState !== 'ready';
   useUnarchivedDraftGuard('customer-allocation', review || locked || draft.selected.length > 0 || draft.enabled.length > 0 || Object.keys(draft.amounts).length > 0 || Object.keys(draft.budgets).length > 0 || Boolean(reason || reference || periodId || ruleId) || date !== todayTehran());
   const canAllocate = account.capabilities.canManageTreasury;
@@ -234,10 +234,13 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       if (!validPlan || !validEvidence || !confirmed) return;
       // Persist the same JSON shape sent over HTTP; optional source IDs may be undefined in the view model.
       const sourceAllocations = JSON.parse(JSON.stringify(move ? [] : plan.sourceAllocations)) as AllocationCommand['sourceAllocations'];
+      const designations = move ? [move.designation] : plan.designations;
       const payload = { kind: 'ALLOCATION' as const, amountRials: '0', allocations: [] as never[], sourceAllocations,
         ...(account.allocationVersion ? { allocationVersion: account.allocationVersion } : {}),
-        ...(move ? { designations: JSON.parse(JSON.stringify([move.designation])) as AllocationCommand['designations'] } : plan.designations.length ? { designations: JSON.parse(JSON.stringify(plan.designations)) as typeof plan.designations } : {}),
-        occurredAt: new Date(`${date}T00:00:00.000Z`).toISOString(), periodId, postingRuleId: ruleId, reason: reason.trim(), reference: reference.trim(), confirmed: true };
+        ...(designations.length ? { designations: JSON.parse(JSON.stringify(designations)) as AllocationCommand['designations'] } : {}),
+        // An invoice reservation may have been adjusted earlier today.
+        occurredAt: move && date === todayTehran() ? new Date().toISOString() : new Date(`${date}T00:00:00.000Z`).toISOString(),
+        periodId, postingRuleId: ruleId, reason: reason.trim(), reference: reference.trim(), confirmed: true };
       const fingerprint = JSON.stringify(payload);
       if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, command: { ...payload, idempotencyKey: crypto.randomUUID() } };
     }
@@ -412,6 +415,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       {account.advanceMovements?.map(row => <div key={row.id} className={styles.source}>
         <strong>قرارداد {account.contracts.find(contract => contract.id === row.contractId)?.contractNumber ?? row.contractId} · {dateFa(row.occurredAt)}</strong>
         <span>{row.receiptId ? 'دریافت' : 'بستانکاری'} {row.receiptId ?? row.creditItemId} · تغییر اختصاص {tomanMoney(BigInt(row.deltaRials))} · تغییر رزرو {tomanMoney(BigInt(row.reservedDeltaRials))}</span>
+        <p className={styles.hint}>شناسه گردش {row.id}{row.originId && ` · گردش مبنا ${row.originId}`}</p>
         <p className={styles.hint}>{row.reason} · ثبت‌کننده {row.actorId} · شناسه عملیات {row.commandKey}</p>
         {BigInt(row.availableRials ?? '0') > ZERO && <ErpButton disabled={!canAllocate || locked || draft.selected.length > 0}
           label={`انتقال یا آزادسازی · قابل استفاده ${tomanMoney(BigInt(row.availableRials!))}`} onClick={() => {
@@ -444,6 +448,9 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       </div>}>
       <div className={styles.review}>
         {error && <ErpInlineState kind="error" title={error} />}
+        {retainedCommand?.designations?.[0]?.originId && <strong>
+          {retainedCommand.designations[0].release ? 'آزادسازی از قرارداد' : 'انتقال به قرارداد'} {account.contracts.find(row => row.id === retainedCommand.designations?.[0]?.contractId)?.contractNumber}
+        </strong>}
         {retainedCommand ? <ErpSummaryGrid columns={3} items={[
           { label: 'جمع درخواست محفوظ', value: tomanMoney(allocationCommandTotal(retainedCommand)) },
           { label: 'مرجع مستندات', value: retainedCommand.reference },

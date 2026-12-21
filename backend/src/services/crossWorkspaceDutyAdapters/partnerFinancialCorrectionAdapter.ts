@@ -1,4 +1,3 @@
-
 import { releaseContractAdvanceWithin, releaseOnReduction } from '../customerAdvanceRelease';
 import { randomUUID } from 'node:crypto';
 import { enqueueContractCancellationNotice } from '../contractCancellationNotice';

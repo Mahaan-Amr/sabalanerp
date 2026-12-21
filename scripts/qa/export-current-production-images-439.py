@@ -318,7 +318,7 @@ def public_inquiry_env_example(entry, expanded):
         '7559e1a51bd57102d70c79faddc066576518c8ef8f8db0f14a448cc1427a8bf2'
 
 
-def oci_proof(path, image, allow_config_identity=False, measure_expanded=False):
+def oci_proof(path, image, allow_config_identity=False, measure_expanded=False, layer_sizes=None):
     code = ("import {inspectPrivateDockerArchive} from './scripts/lib/private-docker-image-archive.mjs';"
             "console.log(JSON.stringify(inspectPrivateDockerArchive(process.argv[1],process.argv[2],"
             "{allowConfigIdentity:process.argv[3]==='config-or-index'})));")
@@ -343,6 +343,7 @@ def oci_proof(path, image, allow_config_identity=False, measure_expanded=False):
         blocked_paths = []
         expanded_bytes = 0
         for layer, expected in zip(manifest['layers'], proof['rootfsDiffIds']):
+            start_bytes = expanded_bytes
             raw = blob(layer['digest'])
             if layer['mediaType'].endswith('+gzip'):
                 raw = gzip.GzipFile(fileobj=raw)
@@ -355,6 +356,9 @@ def oci_proof(path, image, allow_config_identity=False, measure_expanded=False):
                     expanded_bytes += len(chunk)
                     require(expanded_bytes < 32 * 1024 ** 3, 'OCI_EXPANDED_SIZE_OUT_OF_RANGE')
             require('sha256:' + digest.hexdigest() == expected, 'ROOTFS_DIFF_ID_MISMATCH')
+            if layer_sizes is not None:
+                require(measure_expanded, 'OCI_LAYER_MEASUREMENT_REQUIRED')
+                layer_sizes.append(dict(diffId=expected, bytes=expanded_bytes-start_bytes))
             raw = blob(layer['digest'])
             mode = 'r|gz' if layer['mediaType'].endswith('+gzip') else 'r|'
             with tarfile.open(fileobj=raw, mode=mode) as expanded:

@@ -88,13 +88,13 @@ def package_archive(raw, destination, role, browser_id):
         return identity
 
 
-def qualify(archive, image, role, browser_id):
+def qualify(archive, image, role, browser_id, layer_sizes=None):
     spec = importlib.util.spec_from_file_location('maintenance_image_archive',
         Path(__file__).with_name('maintenance-image-archive.py'))
     observer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(observer)
     before = Path(archive).stat()
-    observed = observer.observe(archive, image, role, measure_expanded=True)
+    observed = observer.observe(archive, image, role, measure_expanded=True, layer_sizes=layer_sizes)
     graph = observed['graph']
     result = {'archiveGraph': graph, 'browser': observed['browser'],
               'uncompressedBytes': graph.pop('uncompressedBytes')}
@@ -125,6 +125,9 @@ if __name__ == '__main__':
     assert len(args) == 4
     if action == 'package':
         print(package_archive(*args))
+    elif action == 'measure-install':
+        layers = []
+        print(json.dumps(dict(observed=qualify(*args, layer_sizes=layers), layers=layers)))
     elif action == 'qualified':
         print(json.dumps(qualify(*args)))
     else:

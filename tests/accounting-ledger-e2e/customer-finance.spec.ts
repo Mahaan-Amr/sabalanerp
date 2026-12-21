@@ -99,10 +99,9 @@ test('accountant confirms the cash and uncleared cheque shares together; refund 
   await workspace.getByRole('checkbox', { name: /^چک/ }).check();
   await workspace.getByRole('checkbox', { name: 'انتخاب بدهی آزمون', exact: true }).check();
   await workspace.getByRole('button', { name: 'تکمیل مانده انتخاب‌شده', exact: true }).click();
-  await workspace.getByRole('button', { name: 'بررسی تخصیص', exact: true }).click();
-  await commonEvidence(page);
-  await page.getByRole('dialog').getByRole('checkbox', { name: 'مبلغ بدهی‌ها و سهم دقیق منابع را بررسی و تأیید می‌کنم.', exact: true }).check();
-  await page.getByRole('button', { name: 'ثبت قطعی تخصیص', exact: true }).click(); await expect(page.getByRole('dialog')).toHaveCount(0);
+  await workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true }).click();
+  await expect.poll(() => commands.length).toBe(1);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(commands[0].sourceAllocations).toEqual([{ receiptId: 'cash', allocations: [{ openItemId: 'debt', amountRials: '100' }] }, { receiptId: 'cheque', allocations: [{ openItemId: 'debt', amountRials: '50' }] }]);
   await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click(); await page.getByRole('button', { name: 'استرداد وجه', exact: true }).click();
   await page.getByRole('combobox', { name: 'منبع وجه' }).click();
@@ -212,7 +211,7 @@ test('cheque endorsement loads the selected supplier obligations and submits the
 
 test('source-share operations report closure before collecting any evidence', async ({ page }) => {
   await login(page);
-  const commands = await installFixture(page, { openingReview: { evidence: { review: { lines: [] } } } });
+  const commands = await installFixture(page, { capabilities: { ...fixture.capabilities, canReverseSettlement: true }, openingReview: { evidence: { review: { lines: [] } } } });
   for (const operation of [
     'اصلاح دریافت', 'لغو دریافت', 'تطبیق ابزار یا اصلاح بانک دریافت', 'واگذاری چک به بانک', 'وصول / عدم پرداخت چک',
     'خرج‌کردن چک مشتری', 'بازگشت چک از گیرنده', 'تطبیق انتساب افتتاحیه',

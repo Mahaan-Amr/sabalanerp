@@ -66,20 +66,25 @@ render(<AuthProvider><App/></AuthProvider>)`;
       await field('تخصیص ' + target).fill(value);
       await expect(field('تخصیص ' + target)).toHaveValue(previous ? '123.4' : value);
     }
-    await btn('بررسی تخصیص').click();
+    if (previous) await btn('بررسی تخصیص').click();
+    else {
+      await page.getByRole('button', { name: /^سهم منابع و مانده هر مقصد/ }).click();
+      await page.getByRole('button', { name: /^مشخصات ثبت/ }).click();
+    }
     const review = page.getByRole('dialog');
     if (!previous)
       for (const expected of [
         '۴۵۰ تومان',
         '۵۰ تومان',
-        'مانده قبل: ۳۰۰ تومان',
-        'مانده بعد: ۲۰۰ تومان',
+        'مانده فعلی ۳۰۰ تومان',
+        'مانده پس از تخصیص ۲۰۰ تومان',
         '۱۴۰۵/۰۷/۱۸',
       ])
-        await expect(review).toContainText(expected);
+        await expect(page.locator('body')).toContainText(expected);
     await field('دلیل / شرح عملیات').fill('آزمون تخصیص ترکیبی');
     await field('مرجع مستندات').fill('مدرک آزمون');
-    await review.getByRole('checkbox').click();
+    if (previous) await review.getByRole('checkbox').click();
+    else await expect(review).toHaveCount(0);
 
     const endpoint = origin + path + '/treasury';
 
@@ -94,22 +99,21 @@ render(<AuthProvider><App/></AuthProvider>)`;
         },
         { times: 1 },
       );
-      await btn('ثبت قطعی تخصیص').click();
+      await btn('ثبت تخصیص').click();
       await expect(btn('لغو درخواست تخصیص')).toBeVisible();
       await page.reload();
       await btn('ادامه بررسی درخواست قبلی').click();
 
       await btn('لغو درخواست تخصیص').click();
       await expect(review).toHaveCount(0);
-      await expect(btn('بررسی تخصیص')).toBeEnabled();
+      await expect(btn('ثبت تخصیص')).toBeEnabled();
       const stale = await page.request.post(endpoint, { data: canceled });
       assert.equal(stale.status(), 409, await stale.text());
       const clean = await read();
       assert.deepEqual(clean.openItems, a.openItems);
       assert.equal(clean.netBalanceRials, a.netBalanceRials);
 
-      await btn('بررسی تخصیص').click();
-      await review.getByRole('checkbox').click();
+      await expect(review).toHaveCount(0);
     }
     // Lose the response after commit, then recover the same command after reload.
     let response, body;
@@ -122,7 +126,7 @@ render(<AuthProvider><App/></AuthProvider>)`;
       },
       { times: 1 },
     );
-    await btn('ثبت قطعی تخصیص').click();
+    await btn(previous ? 'ثبت قطعی تخصیص' : 'ثبت تخصیص').click();
     await expect(btn(previous ? 'تلاش دوباره همان درخواست' : 'بررسی وضعیت درخواست')).toBeVisible();
     assert.ok(response.ok(), await response.text());
     await page.reload();

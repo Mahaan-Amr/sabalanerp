@@ -11,6 +11,8 @@ import { accountBalanceLabel, accountMoney, accountOperationLabels, accountStatu
 import { cancellationBlocker, operationBlocker, relatedReceiptDocuments } from '@/features/accounting/customerReceiptCancellation';
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
+import { balanceFilters, customerBalanceEntries, type BalanceFilter } from '@/features/accounting/customerBalanceEntries';
+import { allocatableRials, customerAllocationData } from '@/features/accounting/customerAllocationPlan';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
 import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvidence';
 import CustomerAccountAnalytics, { AccountMeasures } from '@/features/accounting/CustomerAccountAnalytics';
@@ -50,7 +52,7 @@ export default function CustomerAccountDetailPage() {
   const [operationsOpen, setOperationsOpen] = useState(false);
   const [itemId, setItemId] = useState<string>();
   const [itemSearch, setItemSearch] = useState('');
-  const [itemFilter, setItemFilter] = useState<'open' | 'all' | 'overdue' | 'credit'>('open');
+  const [itemFilter, setItemFilter] = useState<BalanceFilter>('all');
   const sequence = useRef(0);
   const intakeOpened = useRef(false);
   const load = useCallback(async (afterSave = false) => {
@@ -69,7 +71,7 @@ export default function CustomerAccountDetailPage() {
     catch (reason) { if (request === sequence.current) setError(afterSave ? 'بازخوانی مانده‌ها پس از ثبت انجام نشد.' : accountingFailureMessage(reason, 'پرونده مالی مشتری بارگیری نشد.')); }
     finally { if (request === sequence.current) setLoading(false); }
   }, [accountId, searchParams]);
-  useEffect(() => { intakeOpened.current = false; setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('open'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
+  useEffect(() => { intakeOpened.current = false; setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('all'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
   const download = async (format: 'pdf' | 'xlsx', range?: StatementRange) => {
     if (!data?.profile || exporting) return;
     setExporting(true); setError(null);
@@ -146,7 +148,7 @@ export default function CustomerAccountDetailPage() {
       {tab !== 'allocation' && <ErpCard className={workspaceStyles.summary}>
         <div className={workspaceStyles.balance}><span className="text-xs sds-text-secondary">مانده · {accountBalanceLabel(data.netBalanceRials)}</span><strong>{accountMoney(data.netBalanceRials)}</strong></div>
         <div><span className="text-sm sds-text-secondary">بدهی باز قطعی</span><strong>{accountMoney(data.debitOpenRials ?? data.receivableRials)}</strong>{insight && BigInt(insight.overdueRials) > BigInt(0) && <ErpBadge tone="danger">{accountMoney(insight.overdueRials)} معوق</ErpBadge>}</div>
-        <div><span className="text-sm sds-text-secondary">دریافت آماده تخصیص</span><strong className={workspaceStyles.success}>{accountMoney(data.unallocatedCreditRials)}</strong></div>
+        <div><span className="text-sm sds-text-secondary">دریافت آماده تخصیص</span><strong className={workspaceStyles.success}>{accountMoney(allocatableRials(customerAllocationData(data).sources).toString())}</strong></div>
       </ErpCard>}
       {reminder && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
         action={{ label: 'پیگیری وصول', onClick: () => setTab('collections') }} />}
@@ -168,15 +170,25 @@ export default function CustomerAccountDetailPage() {
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>
-        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={itemFilter} onChange={setItemFilter} options={[{value:'open',label:'باز'},{value:'all',label:'همه'},{value:'overdue',label:'معوق'},{value:'credit',label:'بستانکاری'}]} />
-        <AccountCards key={itemFilter + itemSearch} items={data.activityItems.filter(item => {
-          const record = recordForPostedItem(data,item);
-          return (itemFilter === 'all' || itemFilter === 'overdue' && item.kind === 'RECEIVABLE' && item.agingDays > 0 && BigInt(item.remainingRials) > BigInt(0) || itemFilter === 'credit' && item.kind === 'CREDIT' || itemFilter === 'open' && BigInt(item.remainingRials) > BigInt(0))
-            && (item.invoiceNumber + ' ' + (item.description || '') + ' ' + contractName(item.contractId) + ' ' + (record?.systemInvoiceNumber || '')).includes(itemSearch);
-        })} empty="قلمی پیدا نشد" render={item => <ErpCard key={item.id} className="space-y-3 p-4" tone={item.kind === 'CREDIT' || BigInt(item.remainingRials) === BigInt(0) ? 'success' : item.agingDays > 0 ? 'danger' : 'neutral'}>
-          <div className="flex flex-wrap justify-between gap-3"><div className="min-w-0"><strong className="break-words">{item.invoiceNumber}</strong><p className="mt-1 text-xs sds-text-secondary">{contractName(item.contractId)} · {item.kind === 'CREDIT' ? 'بستانکاری' : 'دریافتنی'} · {dateFa(item.dueAt)}</p></div><strong>{accountMoney(item.remainingRials)}</strong></div>
-          <ErpButton label="جزئیات بدهی / اعتبار" tone="neutral" onClick={() => setItemId(item.id)} />
-        </ErpCard>} />
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={itemFilter} onChange={setItemFilter} options={[...balanceFilters]} />
+        <ErpSummaryGrid columns={3} items={(data.measures ?? []).filter(metric => ['free','designated','reserved'].includes(metric.key))
+          .map(metric => ({ label: metric.label, value: metric.amountRials === null ? 'نامشخص' : accountMoney(metric.amountRials) }))} />
+        <AccountCards key={itemFilter + itemSearch} items={customerBalanceEntries(data, itemFilter, itemSearch)}
+          empty="قلمی پیدا نشد" render={({ key, item, title, label, amount, at, detail, overdue, voucher }) =>
+          <ErpCard key={key} className="space-y-3 p-4" tone={overdue ? 'danger' : 'neutral'}>
+            <div className="flex flex-wrap justify-between gap-3">
+              <div className="min-w-0"><strong className="break-words">{title}</strong>
+                <p className="mt-1 text-sm sds-text-secondary">{label} · {dateFa(at)}</p>
+              </div>
+              <strong>{item && 'مانده '}{accountMoney(amount)}</strong>
+            </div>
+            {detail && <p className="break-words text-sm sds-text-secondary">{detail}</p>}
+            {item && <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>مبلغ اولیه {accountMoney(item.originalRials)}</span>
+              <ErpButton label="جزئیات بدهی / اعتبار" tone="neutral" onClick={() => setItemId(item.id)} />
+            </div>}
+            {voucher && data.capabilities.canViewEvidence && <ErpButton label="مشاهده سند" tone="neutral" disabled={evidenceLoading} onClick={() => void openEvidence(voucher)} />}
+          </ErpCard>} />
       </>}
       {tab === 'overview' && <>
         <ErpDisclosure title="اطلاعات حساب"><ErpSummaryGrid columns={3} items={[

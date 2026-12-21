@@ -81,6 +81,10 @@ export function customerAllocationData(account: CustomerAccount) {
   return { groups, debts, sources };
 }
 
+export function allocatableRials(sources: AllocationSource[]) {
+  return sources.reduce((sum, source) => source.unavailable ? sum : sum + source.remaining, ZERO);
+}
+
 export function visibleAllocationGroups(groups: AllocationGroup[], search: string): AllocationGroup[] {
   const query = allocationSearch(search);
   if (!query) return groups;

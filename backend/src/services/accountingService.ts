@@ -2472,7 +2472,7 @@ const saveInvoiceDraft = async (command: AccountingActionRequest, actor: Actor) 
 
 async function runFinancialRecordTransaction<T>(
   work: (tx: Prisma.TransactionClient) => Promise<T>,
-  options?: { timeout: number },
+  options?: { timeout: number; isolationLevel?: Prisma.TransactionIsolationLevel },
 ): Promise<T> {
   const run = () => observeInteractiveWrite<T>(execute => prisma.$transaction(execute, options), work);
   try {
@@ -3120,12 +3120,29 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
     await assertOrdinaryAccountingCommercialGate(tx, contract.id, 'CREATE_RECEIVABLE', contract.commercialRevision);
     const currentSourceInvoice = await tx.accountingFinancialRecord.findFirst({
       where: { id: sourceInvoice.id, contractId: contract.id, ...issuedInvoiceWhere },
-      select: { id: true },
+      select: { id: true, systemInvoiceNumber: true, systemInvoiceDate: true, customerId: true },
     });
     if (!currentSourceInvoice) {
       throw accountingVoidInputError('فاکتور صادرشده دیگر قابل استفاده نیست. صفحه را تازه‌سازی و فاکتور دیگری انتخاب کنید.');
     }
     await blockNewActivityForOpenVoidCase(tx, currentSourceInvoice.id);
+    if (currentSourceInvoice.customerId && currentSourceInvoice.customerId !== contract.customerId) {
+      throw accountingVoidInputError('مشتری فاکتور مبدأ با قرارداد یکسان نیست.');
+    }
+    const opening = await tx.accountingCustomerOpeningReview.findFirst({ where: {
+      profile: { partySourceKind: 'CUSTOMER', partySourceId: contract.customerId },
+      OR: [{ basisAt: { gte: currentSourceInvoice.systemInvoiceDate ?? new Date(0) } },
+        { attributions: { some: { financialRecordId: currentSourceInvoice.id } } },
+        { evidence: { path: ['review', 'lines'], array_contains: [{ financialRecordId: currentSourceInvoice.id }] } }],
+    }, select: { id: true } });
+    if (opening) throw accountingVoidInputError('این فاکتور نیازمند تطبیق با مانده افتتاحیه مشتری است.');
+    const previous = await tx.accountingReceivable.findFirst({ where: {
+      invoiceRecordId: currentSourceInvoice.id, status: { not: 'VOIDED' },
+    }, select: { id: true } });
+    const number = currentSourceInvoice.systemInvoiceNumber?.trim();
+    if (previous || (number && await tx.accountingCommercialCustomerInvoice.findUnique({
+      where: { number }, select: { id: true },
+    }))) throw accountingVoidInputError('این فاکتور قبلاً دریافتنی دارد. سابقه را در پرونده مشتری بررسی کنید.');
     const record = await tx.accountingFinancialRecord.create({
       data: {
         kind: FinancialRecordKind.RECEIVABLE,
@@ -3177,7 +3194,7 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
 
     await publishAccountingActionWithinTransaction(notificationHook, tx, command.kind, contract, record.id);
     return { record, receivable };
-  });
+  }, { timeout: 30_000, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   return actionResponse('APPLIED', 'دریافتنی ایجاد شد', { contractId: contract.id, financialRecordIds: [result.record.id], receivableIds: [result.receivable.id] });
 };

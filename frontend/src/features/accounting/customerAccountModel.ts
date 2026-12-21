@@ -9,6 +9,8 @@ export type CustomerAccount = {
   collections?: CollectionEvent[];
   reconciliation?: {
     ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
+    recognition?: Array<{ status: 'EXACT' | 'CONFLICT' | 'UNPROVEN'; itemId: string; voucherId: string | null;
+      invoiceNumber: string | null; originalRials: string | null; ledgerRials: string | null; remainingRials: string | null }>;
     issues: { code: string; recordId: string | null; expectedRials: string; actualRials: string | null }[];
   } | null;
   sourceShareWrites?: OperationAvailability;

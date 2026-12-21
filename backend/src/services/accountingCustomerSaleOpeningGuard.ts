@@ -6,6 +6,22 @@ export async function requireNewCustomerSaleAfterOpening(tx: Prisma.TransactionC
   profileId: string; customerId: string; contractId: string; recognizedAt: Date; invoiceNumber: string; financialRecordId?: string;
 }) {
   const review = await tx.accountingCustomerOpeningReview.findUnique({ where: { profileId: input.profileId }, include: { attributions: { orderBy: { sequence: 'desc' } } } });
+  const number = input.invoiceNumber.trim();
+  const sources = await tx.accountingFinancialRecord.findMany({ where: {
+    OR: [{ contractId: input.contractId, systemInvoiceNumber: number }, ...(input.financialRecordId ? [{ id: input.financialRecordId }] : [])],
+  } });
+  if (sources.length > 1 || (input.financialRecordId && !sources.length) || sources.some(source =>
+    source.contractId !== input.contractId || (source.customerId && source.customerId !== input.customerId)
+    || source.kind !== 'INVOICE_CANDIDATE' || source.systemInvoiceNumber !== number || source.voidedAt
+    || (input.financialRecordId && source.id !== input.financialRecordId))) {
+    throw new AccountingCustomerTreasuryError('SALE_SOURCE_MISMATCH', 'مشتری، قرارداد یا شماره فاکتور مبدأ با فروش منطبق نیست.', 409);
+  }
+  if (await tx.accountingReceivable.findFirst({ where: { status: { not: 'VOIDED' }, OR: [
+    { invoiceRecordId: { in: sources.map(source => source.id) } },
+    { contractId: input.contractId, ...(sources.length ? { invoiceRecordId: null } : {}) },
+  ] }, select: { id: true } })) {
+    throw new AccountingCustomerTreasuryError('SALE_ALREADY_RECOGNIZED', 'دریافتنی قبلی این فروش باید پیش از ثبت مجدد تطبیق داده شود.', 409);
+  }
   if (!review) return;
   const fail = (message: string): never => { throw new AccountingCustomerTreasuryError('SALE_OPENING_RECONCILIATION_REQUIRED', message, 409); };
   if (input.recognizedAt <= review.basisAt) fail('فروش مربوط به تاریخ مبنای افتتاحیه یا قبل از آن دوباره ثبت نمی‌شود؛ ریز افتتاحیه را با حفظ سابقه تطبیق دهید.');

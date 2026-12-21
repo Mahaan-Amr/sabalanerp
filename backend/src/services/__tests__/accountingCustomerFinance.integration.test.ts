@@ -225,7 +225,14 @@ test('reviewed opening prevents historical sale recognition even for an unattrib
     const approved = { ...futureCommand, commercialInvoiceNumber: newNumber, financialRecordId: newRecord.id };
     assert.equal((await recognizeCustomerSalePrisma(f.db, approved)).kind, 'POSTED');
     assert.equal((await recognizeCustomerSalePrisma(f.db, approved)).kind, 'POSTED');
-    assert.equal((await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id })).netBalanceRials, 500n);
+    const reconciled = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(reconciled.netBalanceRials, 500n);
+    assert.equal(reconciled.reconciliation?.recognition.find(row => row.invoiceNumber === newNumber)?.status, 'EXACT');
+    await assert.rejects(recognizeCustomerSalePrisma(f.db, { ...approved, actor: { ...f.actor, profile: 'VIEWER' } }),
+      { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
+    await assert.rejects(recognizeCustomerSalePrisma(f.db, { ...approved, partySourceId: 'other' }), { code: 'SOURCE_COMMAND_CONFLICT' });
+    await assert.rejects(recognizeCustomerSalePrisma(f.db, { ...approved, evidence: { ...approved.evidence, id: 'alternate' },
+      idempotencyKey: randomUUID() }), { code: 'SALE_ALREADY_RECOGNIZED' });
   } finally { await f.close(); }
 });
 test('legacy cheque receipts with unknown component lineage cannot be newly allocated by guessing a source share', { skip: !url, timeout: 240_000 }, async () => {

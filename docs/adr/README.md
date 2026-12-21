@@ -168,6 +168,7 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0146 · مرجع فروش مستند و مبنای نرخ سنگ طولی در مرجوعی پروژه](0146-qualify-project-return-sources-by-evidence-and-price-linear-stone-by-area.md)
 - [0146 · Keep staged Sepidar openings and cheque histories reconciled](0146-reconcile-staged-sepidar-opening-transfers.md)
 - [0147 · تفکیک دریافت سنگ از تخصیص فروش در مرجوعی پروژه](0147-allocate-project-returns-by-healthy-receipt-quantity.md)
+- [0147 · Confirm the exact debts reopened by a customer receipt cancellation](0147-review-customer-receipt-cancellation.md)
 - [0148 · Version configurable Sales goals and preserve period history](0148-version-configurable-sales-goals-and-preserve-period-history.md)
 - [0149 · Record past dispatch exits without rewriting cancellations](0149-record-past-dispatch-exits-without-rewriting-cancellations.md)
 - [0150 · ثبت رسید تحویل در سطح خروج واقعی](0150-track-delivery-receipts-by-physical-exit.md)
@@ -179,6 +180,8 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0155 · شمارش بارگیری یکتا در تحلیل دوره‌ای فروشندگان](0155-count-unique-seller-loadings-within-each-report-window.md)
 - [0156 · Separate same-release recovery from deployment](0156-separate-same-release-recovery-from-deployment.md)
 - [0157 · Make direct development and release the default](0157-make-direct-development-and-release-the-default.md)
+- [0158 · 0158 Allow authorized users to perform customer finance operations directly](0158-customer-finance-direct-access.md)
+- [0159 · Settle dispatched sales from explicitly designated customer advances](0159-settle-dispatch-from-designated-customer-advances.md)
 
 ## Historical decisions
 

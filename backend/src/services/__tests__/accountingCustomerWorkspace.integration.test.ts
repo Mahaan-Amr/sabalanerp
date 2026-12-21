@@ -8,6 +8,7 @@ import { createCustomerPostingRulePrisma, projectCustomerAccountPrisma, customer
 import * as XLSX from 'xlsx';
 import { listCustomerWorkspaceAccounts, readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 import { listPostedTrialBalance } from '../accountingLedgerPrismaRepository';
+import { attributeCustomerOpening } from '../accountingCustomerOpeningAttribution';
 import { customerFinanceFixture } from './customerFinanceFixture';
 import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
 const sourceDatabaseUrl = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
@@ -23,7 +24,21 @@ test('a documented manual opening posts 280,000 rials once with direct customer 
       currencyBehavior: 'BASE_ONLY', effectiveFrom: year.startsAt, actorId: actor.id,
     });
     const read = () => readCustomerWorkspace(db, { id, asOf: new Date(), userId: actor.id, openingBasisAt: common.occurredAt });
+    const invoice = await db.accountingFinancialRecord.create({ data: {
+      kind: 'INVOICE_CANDIDATE', sourceKind: 'SALES_CONTRACT', status: 'ISSUED', customerId: id.slice(9),
+      systemInvoiceNumber: 'test-101', systemInvoiceDate: common.occurredAt, amount: '101', createdBy: actor.id,
+    } });
+    const legacy = await db.accountingReceivable.create({ data: { customerId: id.slice(9), invoiceRecordId: invoice.id,
+      originalAmount: '101', paidAmount: '1', remainingAmount: '100', dueDate: common.occurredAt, createdBy: actor.id } });
+    const matching = await db.accountingFinancialRecord.create({ data: {
+      kind: 'INVOICE_CANDIDATE', sourceKind: 'SALES_CONTRACT', status: 'ISSUED', customerId: id.slice(9),
+      systemInvoiceNumber: 'test-280001', systemInvoiceDate: common.occurredAt, amount: '280001', createdBy: actor.id,
+    } });
+    const paid = await db.accountingReceivable.create({ data: { customerId: id.slice(9), invoiceRecordId: matching.id,
+      originalAmount: '280001', paidAmount: '1', remainingAmount: '280000', dueDate: common.occurredAt, createdBy: actor.id } });
     const before = await read();
+    assert.equal(before.profile, null);
+    assert.equal(before.reconciliation?.recognition.find(row => row.itemId === legacy.id)?.status, 'UNPROVEN');
     const opening = {
       ...common, kind: 'OPENING' as const, amountRials: 280_000n, counterAccountId: clearing.id,
       reference: 'Sepidar customer statement', idempotencyKey: randomUUID(), openingReview: {
@@ -37,6 +52,11 @@ test('a documented manual opening posts 280,000 rials once with direct customer 
     await assert.rejects(recordCustomerAccountOperation(db, id, {
       ...opening, openingReview: { ...opening.openingReview, expectedSnapshotHash: 'a'.repeat(64) },
     }), { code: 'OPENING_REVIEW_INVALID' });
+    await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening,
+      openingReview: { ...opening.openingReview, lines: ['a', 'b'].map(key => ({
+        ...opening.openingReview.lines[0], key, financialRecordId: matching.id, amountRials: 140_000n,
+      })) },
+    }), { code: 'OPENING_REVIEW_INVALID' });
     assert.equal((await read()).openingReview, null);
 
     const [posted, concurrentRetry] = await Promise.all([
@@ -49,6 +69,23 @@ test('a documented manual opening posts 280,000 rials once with direct customer 
     await assert.rejects(recordCustomerAccountOperation(db, id, { ...opening, idempotencyKey: randomUUID() }), { code: 'OPENING_ALREADY_RECORDED' });
     const after = await read();
     assert.equal(after.netBalanceRials, 280_000n);
+    assert.deepEqual(after.reconciliation?.recognition.find(row => row.itemId === legacy.id), {
+      status: 'UNPROVEN', itemId: legacy.id, voucherId: null, invoiceNumber: 'test-101',
+      originalRials: 101n, ledgerRials: null, remainingRials: 100n,
+    });
+    assert.deepEqual(after.reconciliation?.recognition.filter(row => row.voucherId), [{
+      status: 'UNPROVEN', itemId: after.activityItems[0].id, voucherId: posted.voucherId,
+      invoiceNumber: null, originalRials: 280_000n, ledgerRials: 280_000n, remainingRials: 280_000n,
+    }]);
+    const linked = await read();
+    await attributeCustomerOpening(db, id, { lineKey: 'opening', expectedSequence: 0,
+      expectedSnapshotHash: linked.openingSnapshotHash!, financialRecordId: invoice.id, reason: 'درخواست بررسی مغایرت مبلغ',
+      reference: 'test-101', confirmed: true, idempotencyKey: randomUUID(), actor });
+    assert.equal((await read()).reconciliation?.recognition.find(row => row.itemId === legacy.id)?.status, 'CONFLICT');
+    await attributeCustomerOpening(db, id, { lineKey: 'opening', expectedSequence: 1,
+      expectedSnapshotHash: (await read()).openingSnapshotHash!, financialRecordId: matching.id, reason: 'اصلاح انتساب به مانده مستند',
+      reference: 'test-280001', confirmed: true, idempotencyKey: randomUUID(), actor });
+    assert.equal((await read()).reconciliation?.recognition.find(row => row.itemId === paid.id)?.status, 'EXACT');
     assert.equal(after.openingReview?.transferRials.toString(), '280000');
     assert.deepEqual(after.openItems.map(item => item.originalRials), [280_000n]);
     const trial = await listPostedTrialBalance(db, { bookId: book.id, fiscalYearId: year.id });

@@ -83,6 +83,7 @@ export type DraftVoucherPersistence = Omit<
 export interface AccountingLedgerRepository {
   transaction<T>(operation: (repository: AccountingLedgerRepository) => Promise<T>): Promise<T>;
   getPostingContext(input: {
+    source?: { type: string };
     bookId: string; fiscalYearId: string; periodId: string; documentDate: Date;
     lines: ReadonlyArray<Pick<LedgerLineInput, 'accountId' | 'partyId' | 'financialAccountId' | 'dimensions'>>;
   }): Promise<PostingContext>;

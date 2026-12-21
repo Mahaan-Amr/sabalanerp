@@ -165,6 +165,7 @@ const reportVoucherSelect = {
 export const createAccountingLedgerPrismaRepository = (
   database: Database,
   transactional = false,
+  entry: 'manual' | 'domain' = 'domain',
 ): AccountingLedgerRepository => {
   const repository: AccountingLedgerRepository = {
     requiresCustomerAccountCorrection: async voucherId => {
@@ -182,7 +183,7 @@ export const createAccountingLedgerPrismaRepository = (
       for (let attempt = 1; attempt <= 4; attempt += 1) {
         try {
           return await (database as PrismaClient).$transaction(
-            (tx) => operation(createAccountingLedgerPrismaRepository(tx, true)),
+            (tx) => operation(createAccountingLedgerPrismaRepository(tx, true, entry)),
             { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
           );
         } catch (error) {
@@ -196,11 +197,20 @@ export const createAccountingLedgerPrismaRepository = (
       throw new Error('تراکنش حسابداری پس از تلاش مجدد کامل نشد.');
     },
 
-    getPostingContext: async ({ bookId, fiscalYearId, periodId, documentDate, lines }): Promise<PostingContext> => {
+    getPostingContext: async ({ bookId, fiscalYearId, periodId, documentDate, lines, source }): Promise<PostingContext> => {
       // Posting and period-state transitions take the same transaction-scoped
       // lock, so neither can cross a hard-close boundary after validating it.
       if (transactional) await database.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${periodId}))`;
       const accountIds = [...new Set(lines.map(line => line.accountId))];
+      // Manual drafts (including old drafts at posting time) cannot impersonate a sale
+      // or bypass open items by relabelling a customer control account entry.
+      if (entry === 'manual' && (['CONTROL_TRANSFER', 'CUSTOMER_ACCOUNT_OPERATION'].includes(source?.type ?? '')
+        || (source?.type !== 'SEPIDAR_ACC_VOUCHER' && await database.accountingCustomerPostingRule.findFirst({
+          where: { OR: [{ receivableAccountId: { in: accountIds } }, { customerAdvanceAccountId: { in: accountIds } }] },
+          select: { id: true },
+        })))) {
+        throw new AccountingLedgerError('CUSTOMER_OPERATION_REQUIRED', 'ثبت حساب مشتری را از پرونده مشتری انجام دهید.', 409);
+      }
       const partyIds = [...new Set(lines.flatMap(line => line.partyId ? [line.partyId] : []))];
       const financialAccountIds = [...new Set(lines.flatMap(line => line.financialAccountId ? [line.financialAccountId] : []))];
       const dimensions = lines.flatMap(line => line.dimensions);

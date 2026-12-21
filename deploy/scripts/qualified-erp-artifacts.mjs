@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {mountedContent,reserveForQualifiedInstall} from './erp-layer-reserve.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -197,7 +196,7 @@ export function debianBuildMirrorArgs(environment) {
   return args;
 }
 
-async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile, ...lane]) {
+async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile, ...lane], nativeBudget) {
   assert.match(ref, /^refs\/(heads|tags)\/[a-zA-Z0-9_./-]+$/);
   assert.match(builder, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/);
   assert.match(postgresRef, postgresReference);
@@ -205,13 +204,20 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
   const identity = checkout(root);
   const published = command('git', ['ls-remote', '--exit-code', 'origin', ref]).trim();
   assert.equal(published, identity.head + '\t' + ref, 'QUALIFIED_SOURCE_MUST_BE_PUBLISHED');
+  const preflight = nativeBudget && JSON.parse(command('ssh',nativeArtifactCommand(host,identity.head,'native-preflight',
+    [postgresId,postgresRef,encodeBudget(nativeBudget)])));
   const value = {
     format: 'sabalan-qualified-erp-artifacts/v1',
     commit: identity.head, tree: identity.tree, sourceHash: await performanceSourceHash(),
-    operations: sha(JSON.stringify(operations(root))), browserId: 'erp_' + randomBytes(16).toString('hex'),
+    operations: preflight ? preflight.operations : sha(JSON.stringify(operations(root))), browserId: 'erp_' + randomBytes(16).toString('hex'),
     recoveryPostgres: postgresId, postgresRef, images: {},
   };
-  command('ssh', remoteCommand(host, repository, envFile, lane, 'preflight', value.commit, postgresId, postgresRef), { log: true });
+  if (nativeBudget) {
+    assert.equal(preflight.commit,value.commit);
+    assert.equal(preflight.tree,value.tree);
+    assert.equal(preflight.sourceHash,value.sourceHash);
+    assert.match(preflight.operations,digest);
+  } else command('ssh', remoteCommand(host, repository, envFile, lane, 'preflight', value.commit, postgresId, postgresRef), { log: true });
   directory = path.resolve(directory);
   assert.ok(!directory.startsWith(root + path.sep) && directory !== root, 'ARTIFACT_DIRECTORY_MUST_BE_OUTSIDE_SOURCE');
   assert.ok(!directory.includes(','), 'ARTIFACT_DIRECTORY_MUST_NOT_CONTAIN_COMMAS');
@@ -248,7 +254,9 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
   const pin = sha(raw);
   manifestFrom(raw, pin);
   writePrivate(path.join(directory, 'release.json'), raw);
-  syncDirectory(directory);
+  if (process.platform==='win32' && nativeBudget) {
+    await readQualifiedBundle(directory,pin);
+  } else syncDirectory(directory);
   console.log(JSON.stringify({ manifest: path.join(directory, 'release.json'), sha256: pin, commit: value.commit }));
 }
 
@@ -318,9 +326,12 @@ export async function readQualifiedBundle(directory, pin) {
   return { directory, raw };
 }
 
-async function update([input, pin, host, repository, envFile, ...lane]) {
+async function update([input, pin, host, repository, envFile, ...lane], nativeBudget) {
   const { directory, raw } = await readQualifiedBundle(input, pin);
-  const ssh = spawn('ssh', remoteCommand(host, repository, envFile, lane, 'receive', pin, raw.toString('base64url')), {
+  const args = nativeBudget ? nativeArtifactCommand(host,manifestFrom(raw,pin).commit,'native-stage',
+    [pin,raw.toString('base64url'),Buffer.from(JSON.stringify(await measureNativeBundle(directory,pin))).toString('base64url'),
+      encodeBudget(nativeBudget)]) : remoteCommand(host, repository, envFile, lane, 'receive', pin, raw.toString('base64url'));
+  const ssh = spawn('ssh', args, {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const done = completion(ssh);
@@ -463,17 +474,7 @@ function capacity(repository, envFile, target, plan, selections = {}, privateFro
       'os.execvp("sh", ["sh", *sys.argv[2:]])',
     ].join('\n'), JSON.stringify(plan), ...args], { stdio, env, cwd:repository });
     if (privateFrontend) {
-      if (nativeBudget) {
-        const {readbacks, retainedReadBytes, quota, history} = nativeBudget;
-        assert.ok(Number.isSafeInteger(readbacks) && readbacks > 0 &&
-          Number.isSafeInteger(retainedReadBytes) && retainedReadBytes >= 0);
-        const args = ['-IB',path.join(here,'erp_release_budget.py'),'--readbacks',String(readbacks),
-          '--retained-read-bytes',String(retainedReadBytes)];
-        if (quota || history) args.push('--quota',quota,'--history',history);
-        const decision = JSON.parse(command('python3',args,{input:receipts,stdio:['pipe','pipe','inherit']}));
-        assert.equal(decision.decision,'within-plan');
-        console.error(JSON.stringify(decision));
-      }
+      if (nativeBudget) verifyNativeBudget(receipts,nativeBudget);
       const rows = receipts.trim().split('\n').map(line=>JSON.parse(line));
       assert.equal(rows.length,3,'ERP_PREVIEW_STORAGE_RECEIPTS_REQUIRED');
       const [local,remote] = rows.slice(1);
@@ -965,6 +966,16 @@ async function eligibleFrontendRelease(repository,value,pin) {
 
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
+  if (mode==='build-native' && args.length===7) return build(args.slice(0,6),budgetFromFile(args[6]));
+  if (mode==='send-native' && args.length===4) return update(args.slice(0,3),budgetFromFile(args[3]));
+  if (mode==='native-preflight' && args.length===4) return nativeBuildPreflight(...args);
+  if (mode==='native-stage' && args.length===5) {
+    const [expectedCommit,pin,manifest,measurements,policy] = args;
+    const result = await stageNativeBundle({expectedCommit,pin,raw:Buffer.from(manifest,'base64url'),
+      layers:JSON.parse(Buffer.from(measurements,'base64url')),budget:decodeBudget(policy),stream:process.stdin});
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (mode === 'build' || mode === 'update') {
     const required = mode === 'build' ? 8 : 5;
     if (args.length === required + 3 || mode === 'update' && args.length === required + 6) {
@@ -1032,6 +1043,7 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
   assert.ok(process.platform==='linux' && process.getuid()===0 && process.cwd()===root);
   assert.deepEqual(verifyProtectedErpTarget(repository,envFile),productionErpTarget);
   for (const key of ['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','SABALAN_STORAGE_MANAGE']) assert.ok(!process.env[key]);
+  const {mountedContent,reserveForQualifiedInstall} = await import('./erp-layer-reserve.mjs');
   const value = manifestFrom(raw,pin);
   const directory = path.join(state,'qualified-erp-'+pin);
   const manifest = path.join(directory,'release.json');
@@ -1100,4 +1112,69 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
   current();
   syncDirectory(directory);
   return {directory,commit:value.commit,pin,releaseAdmission:false};
+}
+
+export function nativeArtifactCommand(host,commit,action,args) {
+  assert.match(host,/^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/);
+  assert.match(commit,/^[0-9a-f]{40}$/);
+  assert.ok(['native-preflight','native-stage'].includes(action));
+  for (const arg of args) assert.match(arg,/^[A-Za-z0-9_./:@-]+$/);
+  const operator='/var/lib/sabalan-blue-green/operator-'+commit;
+  const script='set -eu; umask 077; cd '+operator+'; exec 9</opt/sabalanerp/.deploy-state/deployment.lock; '+
+    'flock -xn 9; exec node deploy/scripts/qualified-erp-artifacts.mjs '+[action,commit,...args].join(' ');
+  return ['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15',
+    '-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3',host,script];
+}
+
+function budgetFromFile(file) {
+  const budget=JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.ok(Number.isSafeInteger(budget.buildBytes) && budget.buildBytes>0);
+  assert.ok(Number.isSafeInteger(budget.readbacks) && budget.readbacks>0);
+  assert.ok(Number.isSafeInteger(budget.retainedReadBytes) && budget.retainedReadBytes>=0);
+  return budget;
+}
+function encodeBudget(value) { return Buffer.from(JSON.stringify(value)).toString('base64url'); }
+function decodeBudget(encoded) { return JSON.parse(Buffer.from(encoded,'base64url')); }
+
+async function nativeBuildPreflight(commit,postgresId,postgresRef,encoded) {
+  const repository='/opt/sabalanerp';
+  const envFile=repository+'/deploy/.env.prod';
+  const budget=decodeBudget(encoded);
+  assert.match(commit,/^[0-9a-f]{40}$/);
+  assert.equal(root,'/var/lib/sabalan-blue-green/operator-'+commit);
+  assert.equal(process.cwd(),root);
+  assert.equal(process.getuid(),0);
+  assertLock(repository);
+  assert.deepEqual(verifyProtectedErpTarget(repository,envFile),productionErpTarget);
+  for (const key of ['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','SABALAN_STORAGE_MANAGE']) assert.ok(!process.env[key]);
+  const identity=checkout(root);
+  assert.equal(identity.head,commit);
+  assert.match(postgresId,image);
+  assert.match(postgresRef,postgresReference);
+  assert.equal(inspect(postgresRef)?.Id,postgresId);
+  const [retired]=JSON.parse(command('docker',['inspect','--type=container','sabalanerp-postgres-1']));
+  assert.equal(retired.State.Status,'exited');
+  assert.equal(retired.Image,postgresId);
+  assert.equal(retired.Config.Labels['com.docker.compose.project'],'sabalanerp');
+  assert.equal(retired.Config.Labels['com.docker.compose.service'],'postgres');
+  assert.ok(Number.isSafeInteger(budget.buildBytes) && budget.buildBytes>0);
+  const receipts=command('sh',[path.join(here,'storage-preflight.sh'),envFile,repository,root,
+    String(budget.buildBytes),'0','docker-compose.prod.yml'],{cwd:repository,stdio:lockStdio,
+    env:{...process.env,DEPLOYMENT_APPLICATION_TOPOLOGY:'erp-only',DEPLOYMENT_STORAGE_STAGE:'native-build'}});
+  verifyNativeBudget(receipts,budget);
+  assertLock(repository);
+  console.log(JSON.stringify({commit,tree:identity.tree,operations:sha(JSON.stringify(operations(root))),
+    sourceHash:await performanceSourceHash()}));
+}
+
+function verifyNativeBudget(receipts,nativeBudget) {
+  const {readbacks, retainedReadBytes, quota, history} = nativeBudget;
+  assert.ok(Number.isSafeInteger(readbacks) && readbacks > 0 &&
+    Number.isSafeInteger(retainedReadBytes) && retainedReadBytes >= 0);
+  const args = ['-IB',path.join(here,'erp_release_budget.py'),'--readbacks',String(readbacks),
+    '--retained-read-bytes',String(retainedReadBytes)];
+  if (quota || history) args.push('--quota',quota,'--history',history);
+  const decision = JSON.parse(command('python3',args,{input:receipts,stdio:['pipe','pipe','inherit']}));
+  assert.equal(decision.decision,'within-plan');
+  console.error(JSON.stringify(decision));
 }

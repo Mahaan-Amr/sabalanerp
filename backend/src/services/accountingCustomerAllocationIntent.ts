@@ -18,6 +18,9 @@ export async function prepareCustomerAllocationIntent(database: PrismaClient, ac
     || (input.allocationVersion !== undefined && !/^[a-f0-9]{64}$/.test(input.allocationVersion))
     || (input.designations && (!input.designations.length || input.designations.length > 500 || input.designations.some(row =>
       Boolean(row.receiptId) === Boolean(row.creditItemId) || typeof (row.receiptId ?? row.creditItemId) !== 'string' || !row.contractId || !/^[a-f0-9]{64}$/.test(row.version) || row.amountRials <= 0n)))
+    || (input.designations?.some(row => row.originId !== undefined || row.release !== undefined)
+      && (input.designations.length !== 1 || plan.length || !input.allocationVersion || !input.designations[0].originId
+        || ![true, undefined].includes(input.designations[0].release)))
     || !allocationKey.test(input.idempotencyKey)
     || !Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()
     || !input.periodId || !input.postingRuleId || input.reason.trim().length < 8 || !input.reference.trim()

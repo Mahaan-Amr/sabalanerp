@@ -3404,6 +3404,7 @@ model SepidarDispatchInvoice {
 
 // One non-posting document per queue turn. Null scope preserves historical whole-loading evidence.
 model SalesDispatchInvoice {
+  advanceMovements AccountingCustomerAdvanceMovement[]
   splitFromId    String?
   splitFrom      SalesDispatchInvoice? @relation("SalesInvoiceSplit", fields: [splitFromId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   splitInvoices  SalesDispatchInvoice[] @relation("SalesInvoiceSplit")
@@ -13951,6 +13952,9 @@ model StoneReturnFinalization {
 }
 
 model AccountingCustomerAdvanceMovement {
+  invoiceId          String?
+  invoice            SalesDispatchInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@index([invoiceId])
   id                 String   @id @default(cuid())
   profileId          String
   contractId         String

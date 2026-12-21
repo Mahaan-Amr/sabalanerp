@@ -1,3 +1,6 @@
+import { releaseOnReduction } from '../../customerAdvanceRelease';
+import { caseComparableAmount } from '../reporting/comparable';
+import { TotalsSchema } from '@sabalanerp/partner-sales-contracts';
 import { assertOperationQuantityMinimums, standaloneMinimumQuantities } from '../../operationMinimumGuard';
 import { PARTNER_CREATION_TRANSACTION_OPTIONS } from '../creationTransactionBudget';
 import { collectCalculatedOperationQuantities } from '@sabalanerp/contract-product-graph';
@@ -380,6 +383,13 @@ async function reviseDraft(tx: Transaction, dependencies: PartnerCaseDependencie
   if (updated.count !== 1) return { ok: false, error: partnerError('ROW_STALE') } as const;
   if (current.internalRecordId) await tx.sabalanToPartnerSaleRecord.update({ where: { id: current.internalRecordId },
     data: { expectedRevision: revision, integrityHash, pricingState: evidence.value.pricingState } });
+  if (current.internalRecordId && commercialChanged) {
+    const prior = TotalsSchema.safeParse((current.head.wholesaleEnvelope as { totals?: unknown } | null)?.totals);
+    const next = TotalsSchema.safeParse(evidence.value.wholesaleEnvelope?.totals);
+    if (prior.success && next.success) await releaseOnReduction(tx, current.internalRecordId, dependencies.actorId,
+      { totalAmount: caseComparableAmount(prior.data), currency: prior.data.currency },
+      { totalAmount: caseComparableAmount(next.data), currency: next.data.currency });
+  }
   if (current.customerContractId && projections.value.customer) await tx.salesContract.update({ where: { id: current.customerContractId }, data: {
     partnerRevision: revision, partnerIntegrityHash: integrityHash, customerId: resolved.value.customerId,
     totalAmount: evidence.value.retailEnvelope.totals.payable, content: resolved.value.legalText,

@@ -9,6 +9,7 @@ import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt, enq
   isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
+import { releaseInvoiceReservations } from './salesDispatchInvoice/reservations';
 import { freezeSalesInvoiceCorrection } from './salesDispatchInvoice/correction';
 import { createHash, randomUUID } from 'node:crypto';
 import { AccountingDispatchWaybillStatus, GuardDriverQueueTurnStatus, Prisma, PrismaClient } from '@prisma/client';
@@ -247,7 +248,7 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
     await lock(tx, [`DISPATCH_CORRECTION:${input.correctionId}`]);
     const scope = await tx.dispatchCorrection.findUnique({ where: { id: input.correctionId }, select: {
       waybillId: true, waybill: { select: { candidate: { select: { allocationRevision: { select: {
-        sourceKind: true,
+        sourceKind: true, loadingId: true, queueTurnId: true,
         lines: { select: { sourceKind: true, sourceContractId: true, sourceContractItemId: true,
           productId: true, productRowId: true, unit: true } },
         pricingReferences: { select: { pricingVersionId: true, pricingVersion: { select: { rows: { select: {
@@ -366,6 +367,13 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
     let salesInvoiceCorrection: Awaited<ReturnType<typeof freezeSalesInvoiceCorrection>> = null;
     try { salesInvoiceCorrection = adjustment ? null : await freezeSalesInvoiceCorrection(tx, correction.id, input.actorId); }
     catch (error) { if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message); throw error; }
+    // A posted correction supersedes the invoice basis even when the optional
+    // statement workflow owns the correction. Only unconsumed shares can lapse.
+    const { loadingId, queueTurnId } = scope.waybill.candidate.allocationRevision;
+    const invoice = await tx.salesDispatchInvoice.findFirst({
+      where: { loadingId, queueTurnId, voidedAt: null }, select: { id: true },
+    });
+    if (invoice) await releaseInvoiceReservations(tx, invoice.id, input.actorId, correction.reason, 'correction:' + correction.id);
     await refreshProjectionContracts(tx, correction.lines.map((line) => line.contractId));
     await appendAudit(tx, { aggregateType: 'DISPATCH_CORRECTION', aggregateId: correction.id, eventType: 'CORRECTION_POSTED',
       payload: { waybillId: correction.waybillId, beforeStatus: 'DRAFT', afterStatus: 'POSTED', integrityHash,

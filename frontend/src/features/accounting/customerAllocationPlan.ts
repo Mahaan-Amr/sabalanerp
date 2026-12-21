@@ -171,3 +171,19 @@ export function fillCustomerAllocation(data: ReturnType<typeof customerAllocatio
   }
   return { ...draft, amounts };
 }
+
+export type RedirectDraft = { originId: string; destination: string; amount: string };
+export function redirectPlan(account: CustomerAccount, draft: RedirectDraft) {
+  const origin = account.advanceMovements?.find(row => row.id === draft.originId);
+  const target = account.contracts.find(row => row.id === draft.destination)?.advance;
+  const amount = tomanRials(draft.amount);
+  if (!origin || !amount || amount > BigInt(origin.availableRials ?? '0') || !account.allocationVersion
+    || (draft.destination && (!target || draft.destination === origin.contractId))) return;
+  const after = target ? BigInt(target.designatedRials) + amount : amount;
+  const excess = target ? after - BigInt(target.awaitingExitRials) : ZERO;
+  return { amount, after, excess, designation: {
+    originId: origin.id, receiptId: origin.receiptId ?? undefined, creditItemId: origin.creditItemId ?? undefined,
+    contractId: draft.destination || origin.contractId, version: target?.version ?? account.allocationVersion,
+    release: draft.destination ? undefined : true, amountRials: amount.toString(),
+  } };
+}

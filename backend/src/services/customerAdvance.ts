@@ -1,3 +1,4 @@
+import { advanceShares } from './customerAdvanceRelease';
 import { readLogisticsReportContractQuantities } from './shipmentQuantityProjectionStore';
 import { amountInToman } from './sellerCommitments/money';
 import { isCommerciallyFinal } from './ordinaryContractLifecycle';
@@ -16,6 +17,7 @@ const contractSelect = {
   salesApprovalRevision: true, customerAcceptanceRevision: true, totalAmount: true, currency: true,
 } as const;
 export type Designation = {
+  originId?: string; release?: boolean;
   receiptId?: string; creditItemId?: string; contractId: string; version: string; amountRials: bigint;
 };
 
@@ -77,6 +79,31 @@ export async function designateWithin(tx: Prisma.TransactionClient, input: {
   const result: string[] = [];
   for (const row of input.designations) {
     const contract = contracts.find(item => item.id === row.contractId);
+    if (row.originId) {
+      const share = advanceShares(account.advanceMovements).find(item => item.origin.id === row.originId);
+      if (!share || snapshot !== input.allocationVersion || row.amountRials <= 0n ||
+        share.remaining - share.reserved < row.amountRials || share.origin.receiptId !== (row.receiptId ?? null)
+        || share.origin.creditItemId !== (row.creditItemId ?? null)
+        || account.advanceMovements.some(item => item.occurredAt > input.occurredAt &&
+          (item.id === row.originId || item.originId === row.originId))) return stale();
+      const { receiptId, creditItemId, contractId } = share.origin;
+      if (row.release ? contractId !== row.contractId || row.version !== snapshot
+        : contractId === row.contractId || previews.get(row.contractId)?.version !== row.version) return stale();
+      const common = { receiptId, creditItemId, profileId: input.profileId, actorId: input.actor.id,
+        occurredAt: input.occurredAt, reason: input.reason.trim(), commandKey: input.correlationId };
+      const outgoing = await tx.accountingCustomerAdvanceMovement.create({ data: {
+        ...common, contractId, originId: row.originId, deltaRials: (-row.amountRials).toString(),
+        kind: row.release ? 'RELEASE' : 'TRANSFER_OUT',
+      } });
+      result.push(outgoing.id);
+      if (!row.release) {
+        const incoming = await tx.accountingCustomerAdvanceMovement.create({ data: {
+          ...common, contractId: row.contractId, originId: outgoing.id, deltaRials: row.amountRials.toString(), kind: 'TRANSFER_IN',
+        } });
+        result.push(incoming.id);
+      }
+      continue;
+    }
     if (!contract || previews.get(contract.id)?.version !== row.version || !row.version) return stale();
     const source = { receiptId: row.receiptId, creditItemId: row.creditItemId };
     await requireCustomerConsumptionDate(tx, source, input.occurredAt);

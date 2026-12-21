@@ -1,3 +1,4 @@
+import { releaseInvoiceReservations } from './reservations';
 import type { Prisma } from "@prisma/client";
 import { dispatchDocumentLifecycleAuditEventHash } from "../dispatchDocuments/prismaRepository";
 
@@ -42,6 +43,7 @@ export async function voidSalesInvoiceInTransaction(
   invoice: { id: string; loadingId: string; number: bigint },
   input: { actorId: string; reason: string; at?: Date; afterExit?: { customerInvoiceNumber: string | null } },
 ) {
+  await releaseInvoiceReservations(tx, invoice.id, input.actorId, input.reason);
   await tx.salesDispatchInvoice.update({ where: { id: invoice.id }, data: {
     voidedAt: input.at ?? new Date(), voidedBy: input.actorId, voidReason: input.reason,
   } });

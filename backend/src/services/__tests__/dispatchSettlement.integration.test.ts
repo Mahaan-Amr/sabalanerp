@@ -114,7 +114,8 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.equal((await read()).advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
     const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
     const accountId='partner:historical-account';
-    const partnerRead=(userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,asOf:new Date()});
+    const partnerRead=async (userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,
+      asOf:(await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at});
     await assert.rejects(partnerRead('historical-partner'),{status:403});
     const internal=await partnerRead(seeded.actorId);
     assert.deepEqual(internal.contracts.map(row=>row.id),[seeded.fixture.row.internalRecordId]);
@@ -122,6 +123,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const receipt=await recordCustomerWorkspaceTreasury(db,accountId,{...partnerCommon,kind:'RECEIPT',
       financialAccountId:f.financial.id,bankLedgerId:f.bank.id,amountRials:1234n,allocations:[],idempotencyKey:randomUUID()});
     const workspace=await partnerRead(seeded.actorId);
+    assert.ok(workspace.receipts.some(row=>row.id===receipt.id));
     const target=workspace.contracts[0];
     const plan={...partnerCommon,kind:'ALLOCATION' as const,allocations:[],amountRials:0n,idempotencyKey:randomUUID(),sourceAllocations:[],
       designations:[{contractId:target.id,version:target.advance!.version,receiptId:receipt.id,amountRials:1234n}]};

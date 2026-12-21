@@ -13,7 +13,7 @@ test('500 toman across two free sources against 300 awaiting exit warns without 
     amounts: { 'advance:c': '500' }, budgets: { 'credit:a': '200.1' } });
   assert.equal(plan.valid, true);
   assert.deepEqual(plan.designations.map(row => row.amountRials), ['2001','2999']);
-  assert.equal(plan.excess['advance:c'], 2000n);
+  assert.equal(plan.excess['advance:c'], BigInt(2000));
   assert.deepEqual(plan.sourceAllocations, []);
 });
 
@@ -31,8 +31,8 @@ test('one 500 toman plan covers advance, invoice and prior obligation with edita
   const plan = customerAllocationPlan(data, { selected: ['advance:c','i','o'], enabled: ['credit:a','credit:b'],
     amounts: { 'advance:c': '۲۰۰', i: '۱۵۰', o: '۱۰۰', 'share:i:credit:a': '۱۲۳٫۴' }, budgets: {} });
   assert.equal(plan.valid, true);
-  assert.equal(plan.capacity - plan.total, 500n);
+  assert.equal(plan.capacity - plan.total, BigInt(500));
   assert.equal(plan.sourceAllocations[0].allocations[0].amountRials, '1234');
   assert.equal(plan.sourceAllocations[1].allocations[0].amountRials, '266');
-  assert.equal(plan.selectedDebts.find(row => row.item.id === 'o')!.remaining, 3000n);
+  assert.equal(plan.selectedDebts.find(row => row.item.id === 'o')!.remaining, BigInt(3000));
 });

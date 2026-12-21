@@ -4,6 +4,7 @@ import axios from 'axios';
 
 import type { AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import { createClientRequestId } from './requestIdentity';
+import { compatibleLoadingPage } from './compatibleLoadingPage';
 import { buildLoadingFinalizeRequest } from './loadingFinalizeRequest';
 import { buildAuthorizedPhysicalExitRequest } from './authorizedPhysicalExitRequest';
 import { createPrivateClient } from './privateClientScope';
@@ -1507,7 +1508,8 @@ export const logisticsAPI = {
   getRemaining: (projectId: string) => api.get(`/logistics/projects/${projectId}/remaining`),
   createOrResumeDraft: (projectId: string, data?: any) => api.post(`/logistics/projects/${projectId}/draft`, data || {}),
   getLoadings: (params?: { page?: number; search?: string; status?: string; projectId?: string }, signal?: AbortSignal) =>
-    api.get('/logistics/loadings', { params, signal }),
+    api.get('/logistics/loadings', { params, signal }).then(response => params?.page === undefined ? response :
+      { ...response, data: compatibleLoadingPage(response.data, params) }),
   createLoading: (data: any) => api.post('/logistics/loadings', data),
   getLoading: (id: string) => api.get(`/logistics/loadings/${id}`),
   updateLoading: (id: string, data: any) => api.put(`/logistics/loadings/${id}`, data),

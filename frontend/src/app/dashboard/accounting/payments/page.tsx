@@ -173,7 +173,7 @@ export default function AccountingPaymentsPage() {
       eyebrow="حسابداری"
       title="دریافت‌ها و چک‌ها"
       description="پیگیری وضعیت دریافت نقدی، کارت، حواله و چک بدون تغییر دادن برنامه پرداخت ثبت شده در فروش."
-      actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: () => loadRows(), tone: 'neutral' }]}
+      actions={[{ label: 'ثبت دریافت مشتری', href: '/dashboard/accounting/customer-receipts' }, { label: 'به‌روزرسانی', icon: FaSync, onClick: () => loadRows(), tone: 'neutral' }]}
       filters={[
         { id: 'search', label: 'جستجو', type: 'search', value: searchInput, onChange: setSearchInput, placeholder: 'شماره قرارداد یا مشتری...' },
         { id: 'checkStatus', label: 'وضعیت چک', type: 'select', value: query.status, onChange: (value) => updateQuery({ status: value }), options: checkStatusOptions },

@@ -7,7 +7,7 @@ import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 
 export type CustomerReceiptPart = {
-  key: string; kind: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; amountRials: bigint;
+  key: string; payerName?: string; kind: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; amountRials: bigint;
   financialAccountId: string; ledgerAccountId: string;
   check?: { serialNumber: string; sayadId?: string; bankName: string; dueAt: Date };
   feeRials?: bigint; feeLedgerAccountId?: string;
@@ -24,6 +24,7 @@ export async function recordCustomerReceiptPartsWithin(tx: Prisma.TransactionCli
     || input.parts.reduce((sum, part) => sum + part.amountRials, 0n) !== input.amountRials || input.idempotencyKey.length < 8) invalid('جمع اجزای دریافت یا شناسه‌های آنها معتبر نیست.');
   const receipts: Array<Awaited<ReturnType<typeof recordCustomerReceiptPrisma>>> = [];
   for (const part of input.parts) {
+    if (part.payerName !== undefined && (!part.payerName.trim() || part.payerName.length > 150)) invalid('نام پرداخت‌کننده معتبر نیست.');
     if (!part.key.trim() || part.amountRials <= 0n || !['BANK', 'CASH', 'CARD', 'CHECK'].includes(part.kind)) invalid('نوع، مبلغ یا شناسه جزء دریافت معتبر نیست.');
     const [financial, account, prior] = await Promise.all([
       tx.accountingFinancialAccount.findUnique({ where: { id: part.financialAccountId } }),
@@ -35,12 +36,12 @@ export async function recordCustomerReceiptPartsWithin(tx: Prisma.TransactionCli
     if (!account || account.bookId !== input.bookId || account.level !== 'MOIN' || account.retiredAt || account.statementRole !== 'ASSET'
       || account.normalSide !== 'DEBIT' || [input.customerAdvanceLedgerId, input.receivableLedgerId].includes(account.id)
       || (part.kind === 'CHECK' ? account.partyRequirement !== 'REQUIRED' || account.financialAccountRequirement !== 'FORBIDDEN' : account.financialAccountRequirement === 'FORBIDDEN')) invalid('حساب دفتر جزء دریافت با ماهیت ابزار منطبق نیست.');
-    const payload = { profileId: input.profileId, parts: input.parts, amountRials: input.amountRials, reason: input.reason, reference: input.reference };
+    const payload = { ...(part.payerName ? { payerName: part.payerName } : {}), profileId: input.profileId, parts: input.parts, amountRials: input.amountRials, reason: input.reason, reference: input.reference };
     let checkId = prior?.checkInstrumentId ?? undefined;
     if (part.kind === 'CHECK') {
       if (!part.check?.serialNumber.trim() || !part.check.bankName.trim() || !Number.isFinite(part.check.dueAt.getTime())) invalid('شماره، بانک و سررسید چک لازم است.');
       if (!checkId) checkId = (await createReceivableCheckPrisma(tx, { legalEntityId: input.legalEntityId, profileId: input.profileId,
-        ...part.check!, amountRials: part.amountRials, occurredAt: input.occurredAt, evidence: payload, actor: input.actor })).id;
+        ...part.check!, rejectDuplicateCustodyIdentity: true, amountRials: part.amountRials, occurredAt: input.occurredAt, evidence: payload, actor: input.actor })).id;
     } else if (part.check) invalid('اطلاعات چک فقط برای جزء چکی مجاز است.');
     const receipt = await recordCustomerReceiptPrisma(tx, { profileId: input.profileId, bookId: input.bookId, fiscalYearId: input.fiscalYearId,
       periodId: input.periodId, amountRials: part.amountRials, occurredAt: input.occurredAt, financialAccountId: part.financialAccountId,

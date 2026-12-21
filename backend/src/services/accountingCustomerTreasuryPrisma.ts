@@ -1266,6 +1266,17 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     ...allReceipts.flatMap(row => row.allocations.flatMap(a => [a.ledgerVoucherId, a.reversedBy?.ledgerVoucherId])),
   ].filter((id): id is string => Boolean(id)))];
   const vouchers = await database.accountingLedgerVoucher.findMany({ where: { id: { in: voucherIds } }, select: { id: true, documentDate: true, postedAt: true } });
+  const mixedVoucherIds = allReceipts.flatMap(row => row.receiptGroupId && !row.sourceParentId && row.postedVoucherId ? [row.postedVoucherId] : []);
+  const payers = new Map<string, string>();
+  if (mixedVoucherIds.length) {
+    const evidence = await database.accountingLedgerVoucher.findMany({
+      where: { id: { in: mixedVoucherIds } }, select: { id: true, sourcePayload: true },
+    });
+    for (const { id, sourcePayload } of evidence) {
+      const payer = (sourcePayload as { payerName?: unknown } | null)?.payerName;
+      if (typeof payer === 'string') payers.set(id, payer);
+    }
+  }
   const accountingDate = (id: string | null | undefined, fallback: Date) => vouchers.find(v => v.id === id)?.documentDate ?? fallback;
   const reversalDetails = (row: { createdAt: Date; ledgerVoucherId: string | null } | null) =>
     row && row.createdAt <= input.asOf
@@ -1327,6 +1338,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       const cashFree = isCheck ? cleared - allocatedRials - refundedReceipt(receipt.id) : remainingRials;
       const refundableRials = cashFree <= 0n || remainingRials <= 0n ? 0n : cashFree < remainingRials ? cashFree : remainingRials;
       return { id: receipt.id, contractId: receipt.contractId, financialAccountId: receipt.financialAccountId,
+      payerName: payers.get(receipt.postedVoucherId ?? ''),
       componentKind: receipt.componentKind, receiptGroupId: receipt.receiptGroupId, checkInstrumentId: receipt.checkInstrumentId, sourceParentId: receipt.sourceParentId,
       sourceAssetLedgerId: receipt.sourceAssetLedgerId,
       resolutionOccurredAt: receipt.sourceParentId ? sourceResolutions.find(row => row.receiptId === receipt.sourceParentId)?.occurredAt : undefined,

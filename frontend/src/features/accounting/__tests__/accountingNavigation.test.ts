@@ -23,3 +23,8 @@ test('Accounting opens returned stone receipts from Review and Follow-up', () =>
   const review = accountingNavigationGroups.find(group => group.id === 'review');
   assert(review?.links.some(link => link.label === 'مرجوعی‌ها' && link.href === '/dashboard/accounting/returns'));
 });
+
+test('دریافت مشتری از منوی دریافت و پرداخت باز می‌شود', () => {
+  const links = accountingNavigationGroups.find(group => group.id === 'money')?.links;
+  assert(links?.some(link => link.label === 'ثبت دریافت مشتری' && link.href === '/dashboard/accounting/customer-receipts'));
+});

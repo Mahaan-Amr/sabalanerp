@@ -310,6 +310,9 @@ export default function TreasuryControlPage() {
             {data.capabilities?.canManage && (
               <ErpCard className={receiptTab === "receipt" ? "mb-4 p-4" : "hidden"}>
                 <strong>ثبت دریافت مشتری</strong>
+                <ErpButton label="دریافت ترکیبی مشتری" href={receipt.profileId
+                  ? '/dashboard/accounting/customer-accounts/' + encodeURIComponent(receipt.profileId) + '?receipt=new'
+                  : '/dashboard/accounting/customer-receipts'} />
                 <div className="mt-3 grid gap-3 md:grid-cols-3">
                   {workspaceTab === "receipts" && receiptTab === "receipt" && <>
                     <TreasuryCustomerPicker selected={receiptCustomer} onChange={selectReceiptCustomer} onDenied={denyLookup} />

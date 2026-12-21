@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
-import { resolveCustomerWorkspace, type recordCustomerWorkspaceTreasury } from './accountingCustomerWorkspace';
+import { readCustomerAllocationCommandStatus, resolveCustomerWorkspace, type recordCustomerWorkspaceTreasury } from './accountingCustomerWorkspace';
 import { serializeCustomerAllocationWithin } from './accountingCustomerAllocationFence';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 
@@ -158,14 +158,15 @@ export async function reconcileCustomerAllocationIntent(database: PrismaClient, 
 
 /** Reconcile a known exact command, including terminal results. Missing or
  * mismatched evidence is never proof that a financial command did not run.
- * This is not an activation or cancellation authority and is not exposed. */
+ * Older grouped commands may have a durable parent without an intent. */
 export async function readCustomerAllocationIntentByCommand(database: PrismaClient, accountId: string, input: AllocationInput) {
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (input.kind !== 'ALLOCATION' || !input.sourceAllocations || input.idempotencyKey.length < 8) return unknown();
   const resolved = await resolveCustomerWorkspace(database, accountId);
   if (!resolved.profile) return unknown();
   const intent = await database.accountingCustomerAllocationIntent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
-  if (!intent || intent.profileId !== resolved.profile.id || intent.ownerId !== input.actor.id
+  if (!intent) return readCustomerAllocationCommandStatus(database, accountId, input);
+  if (intent.profileId !== resolved.profile.id || intent.ownerId !== input.actor.id
     || intent.commandHash !== hashAccountingEvidence({ ...input, actor: undefined })) return unknown();
   if (intent.state === 'PENDING') return { status: 'PENDING' as const };
   if (intent.state === 'CANCELED') return { status: 'CANCELED' as const };

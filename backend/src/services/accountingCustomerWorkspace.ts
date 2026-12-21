@@ -290,6 +290,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
       if (!input.receiptId || !input.financialAccountId || input.expectedSequence == null) return fail('CHECK_BANK_EVIDENCE_REQUIRED', 'دریافت، نسخه ابزار و حساب بانکی برای عملیات چک لازم است.');
       return recordCustomerCheckBankWithin(tx, { ...context, kind: input.kind, profileId: profile.id, receiptId: input.receiptId,
         ...(input.feeRials !== undefined ? { feeRials: input.feeRials, feeLedgerAccountId: input.feeLedgerAccountId } : {}),
+        ...(input.allocationVersion !== undefined ? { allocationVersion: input.allocationVersion } : {}),
         amountRials: input.amountRials, unpaidRials: input.unpaidRials ?? 0n, expectedSequence: input.expectedSequence,
         financialAccountId: input.financialAccountId, bankLedgerId: input.bankLedgerId, collectionLedgerId: input.collectionLedgerId,
         reversals: input.reversals ?? [], receivableLedgerId: rule.receivableAccountId, customerAdvanceLedgerId: rule.customerAdvanceAccountId,

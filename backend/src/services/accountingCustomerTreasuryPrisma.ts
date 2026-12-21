@@ -1238,6 +1238,11 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   }
   if (original.reversedBy) return original.reversedBy;
   await requireAllocationReservationWithin(tx, profile.id);
+  if (original.transaction?.checkInstrumentId && await tx.accountingCheckInstrumentEvent.findFirst({
+    where: { checkInstrumentId: original.transaction.checkInstrumentId,
+      evidence: { path: ['obligationId'], not: Prisma.AnyNull } }, select: { id: true },
+  })) throw new AccountingCustomerTreasuryError('CHECK_OBLIGATION_LINKED',
+    'تخصیص چک برگشتی به تعهد جداگانه پیوند دارد و با برگشت ساده قابل اصلاح نیست.', 409);
   await requireSettlementSource(tx, original.ledgerVoucherId, input.bookId, input.documentDate);
   await lockSettlementContracts(tx, original.lines.map(line => line.openItemId));
   const app = ledgerApp(tx, new Date());
@@ -1313,6 +1318,11 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   const offsets = new Map(allRefunds.filter(row => row.profileId === profile.id && row.kind === 'CUSTOMER_REFUND_REVERSAL').map(row => [row.sourceId, row]));
   const refunds = allRefunds.filter(row => row.kind === 'CUSTOMER_REFUND' && row.profileId === profile.id && (!row.refundOfId || !resolvedIds.has(row.refundOfId) || offsets.has(row.id)) && (!row.sourceParentId || resolvedIds.has(row.sourceParentId)));
   const activeAt = <T extends { reversedBy: { createdAt: Date } | null }>(item: T) => !item.reversedBy || item.reversedBy.createdAt > input.asOf;
+  const checkObligations = new Map(receipts.flatMap(receipt => receipt.checkInstrument?.events.flatMap(event => {
+    const evidence = event.evidence as { obligationId?: string } | null;
+    return evidence?.obligationId && event.ledgerVoucherId
+      ? [[evidence.obligationId, { voucherId: event.ledgerVoucherId, checkInstrumentId: event.checkInstrumentId }] as const] : [];
+  }) ?? []));
   const activityItems = items.map((item) => { const allocated = item.allocationLines.filter((line) => activeAt(line.allocation))
     .reduce((total, line) => total + toBigInt(line.amountRials), 0n)
     + item.sourceSettlements.filter(activeAt).flatMap(allocation => allocation.lines).reduce((total, line) => total + toBigInt(line.amountRials), 0n);
@@ -1320,7 +1330,10 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     const link = (review?.evidence as { itemLinks?: Array<{ lineKey: string; itemId: string }> } | undefined)?.itemLinks?.find(row => row.itemId === item.id);
     const attribution = link ? attributions.find(row => row.openingReviewId === review!.id && row.lineKey === link.lineKey) : undefined;
     const reviewedLine = link ? (review?.evidence as { review?: { lines?: Array<{ key: string; financialRecordId?: string }> } } | undefined)?.review?.lines?.find(row => row.key === link.lineKey) : undefined;
-    return { id: item.id, kind: item.kind, sourceKind: item.sourceKind, description: item.description, openingLineKey: link?.lineKey,
+    const obligation = checkObligations.get(item.id);
+    return { id: item.id, kind: item.kind,
+      checkInstrumentId: obligation && obligation.voucherId === item.ledgerVoucherId ? obligation.checkInstrumentId : null,
+      sourceKind: item.sourceKind, description: item.description, openingLineKey: link?.lineKey,
       attribution, financialRecordId: attribution ? attribution.financialRecordId : reviewedLine?.financialRecordId ?? null,
       postedAt: item.postedAt, occurredAt: accountingDate(item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId, item.postedAt), invoiceId: item.invoiceId, invoiceNumber: item.invoice?.number ?? item.description ?? 'ثبت مستقل', contractId: attribution ? attribution.contractId : item.contractId, dueAt: item.dueAt,
       ...advanceBalance(advanceMovements.filter(row => row.creditItemId === item.id), toBigInt(item.originalRials) - allocated),
@@ -1393,7 +1406,7 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 /** One chronological projection owns the on-screen and exported customer balance. */
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
-  const labels: Record<string, string> = { OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const labels: Record<string, string> = { BOUNCED_CHECK: 'عدم پرداخت چک', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
     ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),

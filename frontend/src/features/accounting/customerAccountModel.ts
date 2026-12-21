@@ -42,7 +42,7 @@ export type CustomerAccount = {
   treasuryChecks: Array<{ id: string; serialNumber: string; sayadId?: string | null; receipt?: { id: string } | null; bankName: string; amountRials: string; clearedRials?: string; unpaidRials?: string;
     dueAt: string; status: string; direction: string; events?: Array<{ sequence: number }> }>;
   openItems: AccountItem[]; activityItems: AccountItem[];
-  receipts: Array<{ id: string; amountRials: string; freeRials?: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
+  receipts: Array<{ id: string; amountRials: string; freeRials?: string; reservedRials?: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
     componentKind?: string; payerName?: string; receiptGroupId?: string | null; checkInstrumentId?: string | null; sourceParentId?: string | null; sourceAssetLedgerId?: string | null; source?: { type: string; id: string };
     allocatedRials: string; refundedRials: string; occurredAt: string; postedVoucherId: string;
     adjustments?: Array<{ id: string; kind: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string; reason: string; reference: string }>;

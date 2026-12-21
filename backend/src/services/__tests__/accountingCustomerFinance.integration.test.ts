@@ -477,7 +477,7 @@ test('bank fee is a company expense and does not reduce or duplicate the custome
   } finally { await f.close(); }
 });
 
-test('partial cheque nonpayment reopens only invalid consumption and preserves the cash component', { skip: !url, timeout: 240_000 }, async () => {
+test('partial cheque nonpayment retains settlement, creates an independent obligation and preserves the cash component', { skip: !url, timeout: 240_000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const id = await f.customer();
@@ -493,21 +493,23 @@ test('partial cheque nonpayment reopens only invalid consumption and preserves t
     const check = before.receipts.find(row => row.componentKind === 'CHECK')!;
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', receiptId: cash.id, amountRials: 0n,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 100n }] });
-    const allocation = await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', receiptId: check.id, amountRials: 0n,
+    await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', receiptId: check.id, amountRials: 0n,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 150n }] });
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'CHECK_DEPOSIT', receiptId: check.id, amountRials: 0n,
       expectedSequence: 1, financialAccountId: f.financial.id, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID(), allocations: [] } as any);
-    const settlement = { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'CHECK_SETTLE', receiptId: check.id, amountRials: 60n, unpaidRials: 140n,
+    const settlement = { ...f.common, kind: 'CHECK_SETTLE' as const, receiptId: check.id, amountRials: 60n, unpaidRials: 140n,
       expectedSequence: 2, financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID(), allocations: [],
-      reversals: [{ allocationId: (allocation as { id: string }).id, lines: [{ openItemId: debt.id, amountRials: 90n }] }] };
-    const saved = await recordCustomerWorkspaceTreasury(f.db, id, settlement as any);
-    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, settlement as any), saved);
+      reversals: [] };
+    const saved = await recordCustomerWorkspaceTreasury(f.db, id, settlement);
+    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, settlement), saved);
     const after = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(after.receipts.find(row => row.id === cash.id)?.allocatedRials, 100n);
-    assert.equal(after.receipts.find(row => row.id === check.id)?.effectiveAmountRials, 60n);
-    assert.equal(after.receipts.find(row => row.id === check.id)?.allocatedRials, 60n);
+    assert.equal(after.receipts.find(row => row.id === check.id)?.effectiveAmountRials, 150n);
+    assert.equal(after.receipts.find(row => row.id === check.id)?.allocatedRials, 150n);
     assert.equal(after.unallocatedCreditRials, 0n);
-    assert.equal(after.openItems[0].remainingRials, 90n);
+    assert.equal(after.activityItems.find(item => item.id === debt.id)?.remainingRials, 0n);
+    assert.deepEqual(after.reconciliation?.issues, []);
+    assert.deepEqual(after.openItems.filter(item => item.sourceKind === 'BOUNCED_CHECK').map(item => item.remainingRials), [90n]);
     assert.equal(after.netBalanceRials, 90n);
     assert.equal(after.movements.at(-1)?.balance, '90');
   } finally { await f.close(); }

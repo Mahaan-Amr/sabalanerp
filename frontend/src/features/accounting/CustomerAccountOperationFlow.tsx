@@ -11,7 +11,7 @@ import CustomerReceiptPartsFields, { CustomerFeeFields, type CustomerFinanceCont
 import CustomerOpeningFields from './CustomerOpeningFields';
 import CustomerChequeReceiptFields from './CustomerChequeReceiptFields';
 
-import { reversalPermissionBlocker, requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker } from './customerReceiptCancellation';
+import { chequeNonpaymentPreview, reversalPermissionBlocker, requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker } from './customerReceiptCancellation';
 import { accountBalanceLabel } from './customerAccountModel';
 
 export default function CustomerAccountOperationFlow({ accountId, account, kind, allocationId, initialReceiptId, onClose, onSaved }: {
@@ -109,9 +109,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const entered = previewRials(value, isBalance);
   const unpaidAmount = previewRials(unpaid);
   const feeAmount = previewRials(fee || '0');
-  const nextAmount = kind === 'CHECK_SETTLE' && receipt && unpaidAmount !== null
-    ? (BigInt(receipt.effectiveAmountRials ?? receipt.amountRials) - unpaidAmount).toString()
-    : kind === 'CORRECT_RECEIPT' ? entered?.toString() : undefined;
+  const nonpayment = kind === 'CHECK_SETTLE' && receipt && unpaidAmount !== null
+    ? chequeNonpaymentPreview(receipt, unpaidAmount) : undefined;
+  const nextAmount = kind === 'CORRECT_RECEIPT' ? entered?.toString() : undefined;
   const requiredReversal = receipt && nextAmount !== undefined ? requiredConsumptionReversal(receipt, nextAmount) : undefined;
   const reversalDenied = reversalPermissionBlocker(kind, account.capabilities.canReverseSettlement,
     isResolution ? receipt?.allocatedRials : requiredReversal);
@@ -180,11 +180,12 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       allocationId, occurredAt: chequeReceipt?.occurredAt ?? new Date(date).toISOString(), cheque: chequeReceipt?.cheque, reason, reference, confirmed, allocations: isChequeAllocation ? chequeAllocations : kind === 'CHECK_ENDORSE' ? Object.entries(shares.supplier || {}).filter(([, amount]) => amount.trim()).map(([openItemId, amount]) => ({ openItemId, amountRials: rialsInput(amount) })) : [], supplierPartyId: supplierId || undefined,
       expectedBalanceRials: kind === 'SET_BALANCE' ? account.netBalanceRials : undefined, parts: componentPayload,
       expectedAmountRials: isCorrection || isResolution ? receipt?.effectiveAmountRials ?? receipt?.amountRials : undefined,
+      allocationVersion: kind === 'CHECK_SETTLE' ? account.allocationVersion : undefined,
       expectedSequence: isCheckBank || isEndorsement ? check?.events?.[0]?.sequence : undefined, collectionLedgerId: collectionId || undefined,
       resolvedShares: isResolution ? parts.map(part => ({ partKey: part.key, allocations: Object.entries(shares[part.key] || {}).filter(([, amount]) => amount.trim()).map(([openItemId, amount]) => ({ openItemId, amountRials: rialsInput(amount) })),
         refunds: Object.entries(refundShares[part.key] || {}).filter(([, amount]) => amount.trim()).map(([refundId, amount]) => ({ refundId, amountRials: rialsInput(amount) })) })) : undefined,
       ...outcome,
-      reversals: preview ? preview.reversals : isCorrection || kind === 'CHECK_SETTLE' ? Object.entries(reversals).map(([allocationId, amounts]) => ({ allocationId, lines: Object.entries(amounts).filter(([, value]) => value.trim()).map(([openItemId, value]) => ({ openItemId, amountRials: rialsInput(value) })) })).filter(row => row.lines.length) : undefined,
+      reversals: preview ? preview.reversals : isCorrection ? Object.entries(reversals).map(([allocationId, amounts]) => ({ allocationId, lines: Object.entries(amounts).filter(([, value]) => value.trim()).map(([openItemId, value]) => ({ openItemId, amountRials: rialsInput(value) })) })).filter(row => row.lines.length) : undefined,
       openingReview: kind === 'OPENING' && opening ? { expectedSnapshotHash: opening.openingSnapshotHash, identityConfirmed, totalConfirmed, lines: openingLinesPayload(openingLines, opening, value) } : undefined,
       lineKey, contractId: contractId || undefined, financialRecordId: recordId || undefined, expectedSnapshotHash: account.openingSnapshotHash,
       attributionSequence: account.openingAttributions?.find(row => row.lineKey === lineKey)?.sequence ?? 0 };
@@ -313,7 +314,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
             {preview.reversals.flatMap(row => row.lines.map(line =>
               <p key={row.allocationId + ':' + line.openItemId}>بازگشت بدهی · {account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی مستقل'} · {accountMoney(line.amountRials)}</p>))}
             <ErpInlineState kind="stale" title="سند اصلی باقی می‌ماند و سند برگشت صادر می‌شود. هیچ وجهی به مشتری پرداخت نمی‌شود." />
-          </> : account.capabilities.canReverseSettlement && receipt.allocations.filter(row => !row.reversedAt).map(allocation => <ErpDisclosure key={allocation.id} title={`برگشت مصرف · ${dateFa(allocation.createdAt)}`}><div className="grid gap-3 md:grid-cols-2">{allocation.lines.map(line => <ErpField key={line.openItemId} label={account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی'} hint={`تخصیص فعلی: ${accountMoney(line.amountRials)}`}><ErpInput numberFormat="persian-money" value={reversals[allocation.id]?.[line.openItemId] || ''} onChange={event => { const next = event.target.value; setReversals(current => ({ ...current, [allocation.id]: { ...current[allocation.id], [line.openItemId]: next } })); }} placeholder="مبلغ مصرف نامعتبر برای برگشت (تومان)" /></ErpField>)}</div></ErpDisclosure>)}
+          </> : isCorrection && account.capabilities.canReverseSettlement && receipt.allocations.filter(row => !row.reversedAt).map(allocation => <ErpDisclosure key={allocation.id} title={`برگشت مصرف · ${dateFa(allocation.createdAt)}`}><div className="grid gap-3 md:grid-cols-2">{allocation.lines.map(line => <ErpField key={line.openItemId} label={account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی'} hint={`تخصیص فعلی: ${accountMoney(line.amountRials)}`}><ErpInput numberFormat="persian-money" value={reversals[allocation.id]?.[line.openItemId] || ''} onChange={event => { const next = event.target.value; setReversals(current => ({ ...current, [allocation.id]: { ...current[allocation.id], [line.openItemId]: next } })); }} placeholder="مبلغ مصرف نامعتبر برای برگشت (تومان)" /></ErpField>)}</div></ErpDisclosure>)}
         </>}
         {isCheckBank && check && <ErpInlineState kind="stale" title={`${check.bankName} · ${check.serialNumber} · ${accountStatusLabels[check.status] || check.status}؛ نتیجه فقط با مدرک بانک ثبت شود.`} />}
         {kind === 'CHECK_SETTLE' && <ErpField label="مبلغ پرداخت‌نشده (تومان)" required><ErpInput numberFormat="persian-money" required value={unpaid} onChange={event => { setUnpaid(event.target.value); }} /></ErpField>}
@@ -348,6 +349,12 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           ] : []),
           { label: 'تاریخ عملیات', value: dateFa(date) },
         ]} />}
+        {nonpayment && unpaidAmount && unpaidAmount > BigInt(0) ? <ErpSummaryGrid items={[
+          { label: 'کاهش اعتبار آزاد', value: accountMoney(nonpayment.free) },
+          { label: 'کاهش پیش‌دریافت بدون رزرو', value: accountMoney(nonpayment.designated) },
+          { label: 'کاهش رزرو فاکتورها', value: accountMoney(nonpayment.reserved) },
+          { label: 'تعهد معوق جدید با حفظ تسویه‌های قبلی', value: accountMoney(nonpayment.overdue) },
+        ]} /> : null}
         <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label="اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود." />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />

@@ -1,5 +1,5 @@
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
-import { designatedSourceRials } from './customerAdvanceBalance';
+import { chequeDishonourPlan } from './customerCheckDishonour';
 import { postCustomerReceiptFee } from './accountingCustomerReceiptParts';
 import { customerRefundTotal } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
@@ -7,16 +7,17 @@ import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
 import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
-import { reverseReceiptConsumptionWithin, type CustomerReceiptAllocationReversal } from './accountingCustomerReceiptCorrection';
+import { type CustomerReceiptAllocationReversal } from './accountingCustomerReceiptCorrection';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
-import { requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
+import { allocationVersion } from './customerAdvance';
+import { projectCustomerAccountPrisma, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSource';
 
 export type CustomerCheckBankCommand = {
   kind: 'CHECK_DEPOSIT' | 'CHECK_SETTLE'; profileId: string; receiptId: string; amountRials: bigint; unpaidRials: bigint;
   feeRials?: bigint; feeLedgerAccountId?: string;
-  expectedSequence: number; financialAccountId: string; bankLedgerId?: string; collectionLedgerId?: string;
+  allocationVersion?: string; expectedSequence: number; financialAccountId: string; bankLedgerId?: string; collectionLedgerId?: string;
   reversals: CustomerReceiptAllocationReversal[]; bookId: string; fiscalYearId: string; periodId: string;
   receivableLedgerId: string; customerAdvanceLedgerId: string; postingRuleVersion: number;
   occurredAt: Date; reason: string; reference: string; idempotencyKey: string; actor: CustomerTreasuryActor;
@@ -35,9 +36,10 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
   const check = receipt!.checkInstrument!;
   await requireCustomerReceiptSourceDate(tx, receipt!, input.occurredAt);
   if (prior) {
-    if (prior.checkInstrumentId !== check.id || prior.evidenceHash !== hash) fail('IDEMPOTENCY_KEY_REUSED', 'کلید عملیات بانکی برای اطلاعات دیگری استفاده شده است.');
+    if (prior.actorId !== input.actor.id || prior.checkInstrumentId !== check.id || prior.evidenceHash !== hash) fail('IDEMPOTENCY_KEY_REUSED', 'کلید عملیات بانکی برای اطلاعات دیگری استفاده شده است.');
     return prior;
   }
+  if (input.reversals.length) fail('CHECK_REVERSAL_FORBIDDEN', 'عدم پرداخت چک تسویه‌های قبلی را تغییر نمی‌دهد.');
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${check.id}))`;
   await requireAllocationReservationWithin(tx, input.profileId);
   const events = await tx.accountingCheckInstrumentEvent.findMany({ where: { checkInstrumentId: check.id }, orderBy: { sequence: 'desc' } });
@@ -60,9 +62,9 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
   const partyId = receipt!.profile!.accountingPartyId;
   const sequence = last.sequence + 1;
   const evidence = { type: 'CHECK_INSTRUMENT', id: check.id, version: sequence,
-    payload: { ...input, actor: undefined, assetLedgerId: input.kind === 'CHECK_DEPOSIT' ? input.collectionLedgerId : sourceAsset },
+    payload: { ...input, overdueRials: 0n, unusedRials: 0n, obligationId: null as string | null, actor: undefined, assetLedgerId: input.kind === 'CHECK_DEPOSIT' ? input.collectionLedgerId : sourceAsset },
     hash: '' };
-  evidence.hash = hashAccountingEvidence(evidence.payload);
+
   const line = (accountId: string, amount: bigint, debit: boolean, financialAccountId?: string) => ({ accountId,
     ...(financialAccountId ? { financialAccountId } : { partyId }), debitRials: debit ? amount : 0n, creditRials: debit ? 0n : amount,
     description: input.reason, dimensions: [], originalAmount: amount.toString(), originalCurrency: 'IRR',
@@ -89,20 +91,41 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
       || input.amountRials + input.unpaidRials <= 0n || cleared + unpaid + input.amountRials + input.unpaidRials > BigInt(check.amountRials.toString())) fail('CHECK_OUTCOME_INVALID', 'مبالغ وصول و عدم پرداخت با وضعیت و مبلغ چک منطبق نیست.');
     const bank = input.bankLedgerId ? await tx.accountingLedgerAccount.findUnique({ where: { id: input.bankLedgerId } }) : null;
     if (input.amountRials > 0n && (!bank || bank.bookId !== input.bookId || bank.statementRole !== 'ASSET' || bank.financialAccountRequirement === 'FORBIDDEN')) fail('FINANCIAL_ACCOUNT_INVALID', 'حساب دفترکل وصول معتبر نیست.');
-    await reverseReceiptConsumptionWithin(tx, { ...input });
+
+    if (input.allocationVersion !== undefined && allocationVersion(await projectCustomerAccountPrisma(tx, {
+      profileId: input.profileId, asOf: new Date(),
+    })) !== input.allocationVersion) fail('CHECK_CHANGED', 'مانده یا رزرو چک تغییر کرده است. پیش‌نمایش را تازه کنید.');
     const [uses, refunds] = await Promise.all([
       tx.accountingSettlementAllocationLine.findMany({ where: { allocation: { treasuryTransactionId: receipt!.id, reversesId: null, reversedById: null } } }),
       customerRefundTotal(tx, receipt!.id),
     ]);
-    const valid = effectiveCustomerReceiptRials(receipt!) - input.unpaidRials;
-    const consumed = uses.reduce((sum, row) => sum + BigInt(row.amountRials.toString()), 0n) + refunds + await designatedSourceRials(tx, { receiptId: input.receiptId });
-    if (consumed > valid || (input.reversals.length && consumed !== valid)) fail('CHECK_ALLOCATION_REVERSAL_REQUIRED', 'تخصیص یا استرداد مربوط به بخش پرداخت‌نشده را تعیین تکلیف کنید.');
+    const allocated = uses.reduce((sum, row) => sum + BigInt(row.amountRials.toString()), 0n);
+    const remainingCredit = effectiveCustomerReceiptRials(receipt!) - allocated - refunds;
+    const movements = await tx.accountingCustomerAdvanceMovement.findMany({
+      where: { receiptId: input.receiptId }, orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+    });
+    const { unused, overdue, reductions } = chequeDishonourPlan(movements.map(row => ({
+      ...row, deltaRials: BigInt(row.deltaRials.toFixed()), reservedDeltaRials: BigInt(row.reservedDeltaRials.toFixed()),
+    })), remainingCredit, input.unpaidRials);
+    // The invoice preview and its version both derive from these same immutable movements.
+    for (const { contractId, originId, invoiceId, amountRials } of reductions) {
+      await tx.accountingCustomerAdvanceMovement.create({ data: {
+        contractId, originId, invoiceId, receiptId: input.receiptId, profileId: input.profileId, kind: 'DISHONOUR',
+        commandKey: input.idempotencyKey, reason: input.reason, actorId: input.actor.id, occurredAt: input.occurredAt,
+        deltaRials: (-amountRials).toString(), reservedDeltaRials: invoiceId ? (-amountRials).toString() : '0',
+      } });
+    }
+    evidence.payload.unusedRials = unused;
+    evidence.payload.overdueRials = overdue;
+    if (overdue) evidence.payload.obligationId = randomUUID();
     lines = [...(input.amountRials > 0n ? [line(input.bankLedgerId!, input.amountRials, true, input.financialAccountId)] : []),
-      ...(input.unpaidRials > 0n ? [line(input.customerAdvanceLedgerId, input.unpaidRials, true)] : []),
+      ...(unused > 0n ? [line(input.customerAdvanceLedgerId, unused, true)] : []),
+      ...(overdue > 0n ? [line(input.receivableLedgerId, overdue, true)] : []),
       line(sourceAsset!, input.amountRials + input.unpaidRials, false)];
     const remaining = BigInt(check.amountRials.toString()) - cleared - unpaid - input.amountRials - input.unpaidRials;
     status = remaining > 0n ? check.status : unpaid + input.unpaidRials === 0n ? 'CLEARED' : cleared + input.amountRials === 0n ? 'BOUNCED' : 'PARTIAL_SETTLED';
   }
+  evidence.hash = hashAccountingEvidence(evidence.payload);
   const draft = await app.createManualDraft({ bookId: input.bookId, fiscalYearId: input.fiscalYearId, periodId: input.periodId,
     idempotencyKey: input.idempotencyKey, correlationId: input.idempotencyKey, documentDate: input.occurredAt, occurredAt: input.occurredAt,
     description: input.reason, source: evidence, actor: input.actor, lines });
@@ -114,8 +137,14 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
     key: check.id, kind: 'BANK', amountRials: input.amountRials, ledgerAccountId: input.bankLedgerId!,
     financialAccountId: input.financialAccountId, feeRials: fee, feeLedgerAccountId: input.feeLedgerAccountId,
   }, input.idempotencyKey + ':fee', sequence);
-  if (input.unpaidRials > 0n) await tx.accountingCustomerReceiptAdjustment.create({ data: { receiptId: receipt!.id, kind: 'CHECK_NONPAYMENT',
-    deltaRials: (-input.unpaidRials).toString(), occurredAt: input.occurredAt, ledgerVoucherId: posted.id,
+  const { obligationId, overdueRials, unusedRials } = evidence.payload;
+  if (obligationId) await tx.accountingCustomerOpenItem.create({ data: {
+    id: obligationId, profileId: input.profileId, kind: 'RECEIVABLE', sourceKind: 'BOUNCED_CHECK',
+    description: `تعهد چک برگشتی ${check.serialNumber} · ${input.reference}`,
+    originalRials: overdueRials.toString(), dueAt: input.occurredAt, postedAt: new Date(), ledgerVoucherId: posted.id,
+  } });
+  if (unusedRials > 0n) await tx.accountingCustomerReceiptAdjustment.create({ data: { receiptId: receipt!.id, kind: 'CHECK_NONPAYMENT',
+    deltaRials: (-unusedRials).toString(), occurredAt: input.occurredAt, ledgerVoucherId: posted.id,
     idempotencyKey: input.idempotencyKey, commandHash: hash, reason: input.reason, reference: input.reference, createdBy: input.actor.id } });
   const event = await tx.accountingCheckInstrumentEvent.create({ data: { checkInstrumentId: check.id, sequence, idempotencyKey: input.idempotencyKey,
     eventType: input.kind === 'CHECK_DEPOSIT' ? 'DEPOSITED' : status === 'DEPOSITED' || status === 'RECEIVED' ? 'PARTIAL_BANK_OUTCOME' : status,

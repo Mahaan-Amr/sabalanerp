@@ -56,7 +56,7 @@ import {
 
 const router = express.Router();
 const administration = createAccountingLedgerAdministration(prisma);
-const ledger = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(prisma), {
+const ledger = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(prisma, false, 'manual'), {
   now: () => new Date(),
   nextReference: () => `عطف-${randomUUID()}`,
 });

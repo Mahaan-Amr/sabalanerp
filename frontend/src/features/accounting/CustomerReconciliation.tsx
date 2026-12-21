@@ -27,11 +27,22 @@ export default function CustomerReconciliation({ report }: { report: NonNullable
         { label: 'تخصیص فعال', value: accountMoney(report.appliedRials) },
         { label: 'جمع استرداد', value: accountMoney(report.refundedRials) },
       ]} />
+      {(['CONFLICT', 'UNPROVEN', 'EXACT'] as const).map(status => {
+        const rows = report.recognition?.filter(row => row.status === status);
+        if (!rows?.length) return null;
+        return <section key={status} className="space-y-2 text-sm">
+          <h3>{{ EXACT: 'تطبیق قطعی', CONFLICT: 'مغایرت سند', UNPROVEN: 'نیازمند بررسی منشأ و مصرف' }[status]}</h3>
+          {rows.map(row => <div key={row.itemId} className="break-all">
+            <p>{row.invoiceNumber && <>فاکتور <bdi>{row.invoiceNumber}</bdi>، </>}قلم <bdi>{row.itemId}</bdi>، سند <bdi>{row.voucherId ?? 'نامشخص'}</bdi></p>
+            <p>مبلغ اولیه {accountMoney(row.originalRials)}، ثبت دفتر {accountMoney(row.ledgerRials)}، مانده {accountMoney(row.remainingRials)}</p>
+          </div>)}
+        </section>;
+      })}
       {report.issues.length ? report.issues.map((issue, index) => <div key={index} className="space-y-1 break-words text-sm">
         <ErpInlineState kind="stale" title={actions[issue.code] ?? 'اسناد حساب را بررسی کنید.'} />
         {issue.recordId && <p>شناسه رکورد <bdi className="break-all">{issue.recordId}</bdi></p>}
         {issue.code !== 'TARGET' && <p>مبلغ مورد انتظار {accountMoney(issue.expectedRials)}، مبلغ ثبت‌شده {accountMoney(issue.actualRials)}</p>}
-      </div>) : <p className="sds-text-secondary text-sm">در اقلام بررسی‌شده مغایرتی پیدا نشد.</p>}
+      </div>) : !report.recognition?.some(row => row.status !== 'EXACT') && <p className="sds-text-secondary text-sm">در اقلام بررسی‌شده مغایرتی پیدا نشد.</p>}
     </div>
   </ErpSection>;
 }

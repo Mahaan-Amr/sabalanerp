@@ -13,3 +13,16 @@ test('a bank mismatch names the receipt, the expected amount and the action, eve
   assert.match(html, /۱۲ ریال/);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
 });
+
+test('invoice matching separates ledger conflicts and uncertain usage even when net balances agree', () => {
+  const row = { invoiceNumber: 'sale-1', itemId: 'item-1', voucherId: 'voucher-1',
+    originalRials: '101', remainingRials: '1', ledgerRials: '101' };
+  const html = renderToStaticMarkup(<CustomerReconciliation report={{ ledgerRials: '1', allocatableRials: '0',
+    appliedRials: '100', refundedRials: '0', issues: [], recognition: [
+      { ...row, status: 'EXACT' }, { ...row, itemId: 'item-2', status: 'CONFLICT', ledgerRials: '100' },
+      { ...row, itemId: 'item-3', status: 'UNPROVEN', invoiceNumber: null },
+    ] }} />);
+  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'sale-1', 'voucher-1', '۱۰۱ ریال', '۱ ریال'])
+    assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
+});

@@ -196,6 +196,7 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
       .filter(item => item.kind === 'PHYSICAL_EXIT' && item.sourceType === MANAGER_RECORDED_PAST_EXIT_SOURCE
         && typeof item.metadata?.cancellationReleaseId === 'string')
       .map(item => [item.metadata!.cancellationReleaseId, item]));
+    const reversedReturns = new Set<string>();
     const returnedByDispatch = new Map<string, bigint>();
     let reserved = 0n;
     let dispatched = 0n;
@@ -260,14 +261,29 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
             worsenHealth('EVIDENCE_CONFLICT', failure || 'Excess return lacks matching physical dispatch evidence');
             break;
           }
-          const returned = (returnedByDispatch.get(dispatchId) || 0n) + quantity;
+          const reversal = item.metadata?.reversesReturnId;
+          if (reversal) {
+            const prior = events.find(candidate => candidate.id === reversal);
+            if (!prior || prior.kind !== 'EXCESS_RETURN_FINALIZED' || prior.metadata?.reversesReturnId
+              || !prior.metadata?.projectReturnDraftId || prior.metadata.projectReturnDraftId !== item.metadata?.projectReturnDraftId
+              || prior.metadata.disposition !== item.metadata?.disposition || prior.dispatchEvidenceId !== dispatchId
+              || prior.quantity !== item.quantity || prior.effectiveAt > item.effectiveAt || reversedReturns.has(prior.id)) {
+              worsenHealth('EVIDENCE_CONFLICT', 'Invalid reversal of project return');
+              break;
+            }
+            reversedReturns.add(prior.id);
+          }
+          const net = reversal ? -quantity : quantity;
+          const returned = (returnedByDispatch.get(dispatchId) || 0n) + net;
           if (quantity <= 0n || returned > parseShipmentQuantityToScaledInteger(dispatch.quantity)) {
             worsenHealth('EVIDENCE_CONFLICT', 'Excess return exceeds its remaining physical dispatch quantity');
             break;
           }
           returnedByDispatch.set(dispatchId, returned);
-          excessRetired += quantity;
-          dispatched -= quantity;
+          if (!(item.metadata?.projectReturnDraftId && item.metadata.disposition === 'REDELIVERY')) {
+            excessRetired += net;
+          }
+          dispatched -= net;
           break;
         }
         case 'GUARD_RETURN_VERIFIED': {

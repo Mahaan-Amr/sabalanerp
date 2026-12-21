@@ -1,3 +1,4 @@
+import { requiresTripRecognition } from '../../salesDispatchInvoice/recognitionOwner';
 import { partnerFinancialChainIsVoiding } from './financialVoidSource';
 import { randomUUID } from 'node:crypto';
 import { assertPartnerFinancialFinality } from '../cases/commercialLifecycle';
@@ -175,8 +176,7 @@ export function createPrismaPartnerAccountingRepository(input: {
             return row ? receivable(row) ?? null : null;
           },
           insertReceivable: async value => {
-            if (await tx.accountingCommercialCustomerInvoice.findFirst({where:{
-              contractId:value.internalRecordId,dispatchInvoiceId:{not:null}},select:{id:true}}))
+            if (await requiresTripRecognition(tx, value.internalRecordId, true))
               throw new RollbackResult({ok:false,error:partnerError('DEPENDENCY_BLOCKED')});
             await tx.accountingReceivable.create({ data: { id: value.id, invoiceRecordId: value.invoiceRecordId,
               originalAmount: value.originalAmount.amount, remainingAmount: value.originalAmount.amount,

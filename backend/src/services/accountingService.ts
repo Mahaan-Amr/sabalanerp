@@ -1,3 +1,4 @@
+import { requiresTripRecognition } from './salesDispatchInvoice/recognitionOwner';
 import { observeInteractiveWrite } from '../middleware/writeRequestObserver';
 import { reconcilePartnerFinancialRealization } from './partnerSales/accounting/commercialRealization';
 import { readPartnerInvoiceSource } from './partnerSales/accounting/invoiceSource';
@@ -3140,6 +3141,8 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
       invoiceRecordId: currentSourceInvoice.id, status: { not: 'VOIDED' },
     }, select: { id: true } });
     const number = currentSourceInvoice.systemInvoiceNumber?.trim();
+    if (await requiresTripRecognition(tx, contract.id))
+      throw accountingVoidInputError('فروش بارگیری قطعی از مسیر تطبیق فاکتور خروج ثبت می‌شود.');
     if (previous || await tx.accountingCommercialCustomerInvoice.findFirst({ where: {
       contractId: contract.id, dispatchInvoiceId: { not: null },
     }, select: { id: true } }) || (number && await tx.accountingCommercialCustomerInvoice.findUnique({

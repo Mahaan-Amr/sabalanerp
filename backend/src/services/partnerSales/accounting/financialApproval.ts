@@ -1,3 +1,4 @@
+import { requiresTripRecognition } from '../../salesDispatchInvoice/recognitionOwner';
 import { partnerFinancialChainIsVoiding } from './financialVoidSource';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type AccountingFinancialRecord } from '@prisma/client';
@@ -172,8 +173,7 @@ export async function approvePartnerFinancialSourceWithinTransaction(
     }
     return updated;
   }
-  if (await tx.accountingCommercialCustomerInvoice.findFirst({where:{
-    contractId:prepared.value.internalRecordId,dispatchInvoiceId:{not:null}},select:{id:true}}))
+  if (await requiresTripRecognition(tx, prepared.value.internalRecordId, true))
     throw new Error('فروش خروج همکار قبلاً در دفتر ثبت شده است.');
   const receivable = {
     id: `partner-receivable:${(await canonicalHash(record.id)).slice(10)}`,

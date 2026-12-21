@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { AccountingCustomerTreasuryError, hashCustomerTreasuryEvidence, type CustomerTreasuryActor, type CustomerSaleRecognitionCommand } from '../accountingCustomerTreasury';
+import { AccountingCustomerTreasuryError, hashCustomerTreasuryEvidence, type CustomerTreasuryActor } from '../accountingCustomerTreasury';
 import { AccountingLedgerError, hashAccountingEvidence } from '../accountingLedgerFoundation';
-import { postCustomerSaleWithin } from '../accountingCustomerTreasuryPrisma';
+import { postCustomerSaleWithin, provisionApprovedSalesContractCustomer, type CustomerSalePosting } from '../accountingCustomerTreasuryPrisma';
 import { requireNewCustomerSaleAfterOpening } from '../accountingCustomerSaleOpeningGuard';
 import { requireAllocationReservationWithin } from '../accountingCustomerAllocationFence';
 import { guardPhysicalExitIntegrityHash } from '../physicalGateExit';
@@ -41,23 +41,25 @@ export async function dispatchReviews(db:PrismaClient,actor:CustomerTreasuryActo
     const pending=await tx.accountingExceptionCase.findMany({where:{status:'OPEN',code:{in:['DISPATCH_REVIEW','DISPATCH_COST_PENDING']}},
       orderBy:[{createdAt:'asc'},{id:'asc'}]});
     const rows:Array<{id:string;code:string;message:string;loadingId:string;queueTurnId:string;exitId:string;waybillId:string;
-      invoice:{id:string;number:bigint}|null;postingId?:string;amountRials?:string;createdAt:Date}>=[];
+      loadingNumber:string;waybillNumber:string;occurredAt:Date;portionNumber?:string;invoice:{id:string;number:bigint}|null;postingId?:string;amountRials?:string;createdAt:Date}>=[];
     for (const item of pending) {
       const posting=item.code==='DISPATCH_COST_PENDING' ? await tx.accountingCommercialCustomerInvoice.findUniqueOrThrow({where:{id:item.sourceId}}) : null;
       const exitId=posting?.controlEvidenceId ?? item.sourceId;
-      const exit=await tx.guardPhysicalExit.findUnique({where:{id:exitId},include:{allocationRevision:true}}) ??
-        await tx.manualOutageExit.findUniqueOrThrow({where:{id:exitId},include:{allocationRevision:true}});
+      const exit=await tx.guardPhysicalExit.findUnique({where:{id:exitId},include:{allocationRevision:{include:{loading:true}}}}) ??
+        await tx.manualOutageExit.findUniqueOrThrow({where:{id:exitId},include:{allocationRevision:{include:{loading:true}}}});
       const {loadingId,partnerCaseId}=exit.allocationRevision;
       if (partnerCaseId) {
         const partner=await tx.sabalanToPartnerSaleRecord.findUniqueOrThrow({where:{caseId:partnerCaseId}});
-        try { await partnerOwner(tx,partner.commercialAccountId,{actorId:actor.id}); }
+        try { await partnerOwner(tx,partner.commercialAccountId,{actorId:actor.id,write:true}); }
         catch (error) {
           if (error instanceof AccountingCustomerTreasuryError && error.status===403) continue;
           throw error;
         }
       }
       const invoice=await tx.salesDispatchInvoice.findFirst({where:{loadingId,queueTurnId:exit.queueTurnId,voidedAt:null},select:{id:true,number:true}});
-      rows.push({id:item.id,code:item.code,message:item.messagePersian,loadingId,queueTurnId:exit.queueTurnId,
+      const bill=await tx.accountingDispatchWaybill.findUniqueOrThrow({where:{id:exit.waybillId}});
+      rows.push({loadingNumber:exit.allocationRevision.loading.loadingNumber,waybillNumber:bill.number.toString(),portionNumber:posting?.number,
+        occurredAt:'occurredAt' in exit ? exit.occurredAt : exit.actualOccurredAt,id:item.id,code:item.code,message:item.messagePersian,loadingId,queueTurnId:exit.queueTurnId,
         exitId,waybillId:exit.waybillId,invoice,postingId:posting?.id,amountRials:posting?.grossRials.toFixed(),createdAt:item.createdAt});
     }
     return rows;
@@ -151,6 +153,16 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
       sourceKind:'PARTNER_INTERNAL_RECORD',sourceId:partner.id}},select:{id:true}}))
       return conflict('دریافتنی قبلی همکار باید پیش از ثبت فروش خروج تطبیق شود.');
   }
+  if (!partner) for (const {contractId} of portions) {
+    const finance=await tx.accountingFinancialRecord.findFirst({where:{id:{in:evidence.financialRecordIds},contractId,customerId,
+      kind:'INVOICE_CANDIDATE',voidedAt:null,financiallyApprovedAt:{lte:at}}});
+    if (!finance?.financiallyApprovedAt || !finance.financiallyApprovedBy)
+      return conflict('تأیید مالی معتبر پیش از خروج برای قرارداد لازم است.');
+    if (await tx.accountingReceivable.findFirst({where:{status:{not:'VOIDED'},invoiceRecord:{contractId}},select:{id:true}}))
+      return conflict('دریافتنی قبلی قرارداد را پیش از ثبت فروش خروج تطبیق دهید.');
+    if (!await tx.accountingCustomerRelationship.findFirst({where:{sourceType:'SALES_CONTRACT',sourceId:contractId}}))
+      await provisionApprovedSalesContractCustomer(tx,{contractId,approvedAt:finance.financiallyApprovedAt,actorId:finance.financiallyApprovedBy});
+  }
   let profile = await tx.accountingCustomerProfile.findUnique({where:{legalEntityId_partySourceKind_partySourceId:{
     legalEntityId,partySourceKind:partner?'PARTNER':'CUSTOMER',partySourceId:customerId}}});
   if (!profile && partner) {
@@ -168,8 +180,8 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   for (const {contractId,amountRials} of portions.sort((a,b)=>a.contractId.localeCompare(b.contractId))) {
     const [policy,...more] = await tx.accountingControlTransferPolicy.findMany({where:{
       contractId,effectiveFrom:{lte:at},OR:[{effectiveTo:null},{effectiveTo:{gte:at}}]}});
-    if (!policy || more.length || policy.recognitionPoint!=='GUARD_EXIT' || policy.carriage!=='CUSTOMER_APPOINTED')
-      return conflict('سیاست مؤثر انتقال کنترل در خروج را بررسی کنید.');
+    if (!reviewer && (more.length || (policy && policy.recognitionPoint!=='GUARD_EXIT')))
+      return conflict('سیاست قبلی انتقال کنترل با خروج متفاوت است. پس از بررسی قرارداد، دلیل شناسایی فروش در خروج را ثبت کنید.');
     const relationship = await tx.accountingCustomerRelationship.findFirst({where:{profileId:profile.id,
       sourceType:'SALES_CONTRACT',sourceId:contractId,cancelledAt:null,approvedAt:{lte:at}},orderBy:{sourceVersion:'desc'}});
     if (!relationship && !partner) return conflict('رابطه فروش فعال مشتری لازم است.');
@@ -192,9 +204,9 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
       return conflict('جمع ردیف‌های فروش با سهم قرارداد سازگار نیست.');
     const witness = {id:exit.id,version:1,type:'GUARD_EXIT',occurredAt:at,contractId,contractVersion,
       productRows:lines.map(row=>({id:row.productRowId,quantity:row.quantity}))};
-    const command:CustomerSaleRecognitionCommand={...context,contractId,contractVersion,partySourceId:customerId,partyDisplayName:profile.displayName,
+    const command:CustomerSalePosting={...context,contractId,contractVersion,partySourceId:customerId,partyDisplayName:profile.displayName,
       commercialInvoiceNumber,transferredAt:at,dueAt:at,lines,evidence:{...witness,hash:hashCustomerTreasuryEvidence(witness)},
-      policy:{id:policy.id,version:policy.version,carriage:'CUSTOMER_APPOINTED',recognitionPoint:'GUARD_EXIT'},
+      policy:{id:'ADR-0159',version:1,recognitionPoint:'GUARD_EXIT',reviewedPolicies:policy?[policy,...more]:[]},
       accounts:{receivable:rule.receivableAccountId,revenue:rule.revenueAccountId,outputTax:rule.outputTaxAccountId,
         inventory:rule.inventoryAccountId,cost:rule.costAccountId},correlationId:exit.id,idempotencyKey:'dispatch:' +hashAccountingEvidence([exit.id,contractId])};
     const result=await postCustomerSaleWithin(tx,command,profile,rule,command.evidence,hashCustomerTreasuryEvidence(command),

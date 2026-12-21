@@ -93,7 +93,7 @@ export async function listCustomerWorkspaceAccounts(database: PrismaClient, inpu
       const receivable = projection?.receivableRials ?? 0n;
       const unallocated = projection?.unallocatedCreditRials ?? 0n;
       return { id: profile?.id ?? `customer:${customer.id}`, customerId: customer.id, displayName: customerName(customer),
-        trustCategory: customer.trustCategory, historical: Boolean(customer.cardDeletedAt), receivableRials: receivable,
+        sourceKind:'CUSTOMER' as 'CUSTOMER'|'PARTNER', trustCategory: customer.trustCategory, historical: Boolean(customer.cardDeletedAt), receivableRials: receivable,
         unallocatedCreditRials: unallocated, netBalanceRials: receivable - unallocated, openItemCount: projection?.openItems.length ?? 0,
         hasActivity: Boolean(projection && (projection.activityItems.length || projection.receipts.length)) };
     });
@@ -103,7 +103,7 @@ export async function listCustomerWorkspaceAccounts(database: PrismaClient, inpu
       const receivableRials=projection?.receivableRials ?? 0n;
       const unallocatedCreditRials=projection?.unallocatedCreditRials ?? 0n;
       items.push({id:profile?.id ?? 'partner:'+partner.id,customerId:partner.id,displayName:profile?.displayName ?? partner.displayName,
-        trustCategory:'NORMAL',historical:false,receivableRials,unallocatedCreditRials,netBalanceRials:receivableRials-unallocatedCreditRials,
+        sourceKind:'PARTNER',trustCategory:'NORMAL',historical:false,receivableRials,unallocatedCreditRials,netBalanceRials:receivableRials-unallocatedCreditRials,
         openItemCount:projection?.openItems.length ?? 0,hasActivity:Boolean(projection && (projection.activityItems.length || projection.receipts.length))});
     }
     return { items, total:total+visible.length, page, pageSize };
@@ -123,6 +123,14 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
   return withAccountingReadScope(database, { userId: input.userId }, async scope => {
     const tx = scope.database;
     const resolved = await resolveCustomerWorkspace(tx, input.id,{actorId:input.userId});
+    let partyWritable=true;
+    if (resolved.sourceKind==='PARTNER') {
+      try { await partnerOwner(tx,resolved.customerId,{actorId:input.userId,write:true}); }
+      catch (error) {
+        if (!(error instanceof AccountingCustomerTreasuryError && error.status===403)) throw error;
+        partyWritable=false;
+      }
+    }
     const projection = resolved.profile ? await projectCustomerAccountPrisma(tx, { profileId: resolved.profile.id, asOf: input.asOf }) : null;
     const available = new Map(advanceShares(projection?.advanceMovements ?? []).map(share =>
       [share.origin.id, share.remaining - share.reserved]));
@@ -186,7 +194,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const opening = resolved.book && resolved.sourceKind==='CUSTOMER' ? await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: resolved.profile?.id,
       bookId: resolved.book.id, basisAt: input.openingBasisAt ?? openingReview?.basisAt ?? input.asOf }) : null;
     return { ...projection,
-      ...customerOperations(resolved.book), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
+      sourceKind:resolved.sourceKind,partyWritable,...customerOperations(resolved.book), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),

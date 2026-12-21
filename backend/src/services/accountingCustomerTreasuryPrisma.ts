@@ -1,3 +1,4 @@
+import { requiresTripRecognition } from './salesDispatchInvoice/recognitionOwner';
 import { returnCreditBacking } from './customerCheckDishonour';
 import { advanceBalance, designatedSourceRials } from './customerAdvanceBalance';
 import { partnerOwner } from './accountingPartnerWorkspace';
@@ -120,7 +121,7 @@ export const provisionCustomerAccountingProfile = async (database: PrismaClient,
 export const provisionApprovedSalesContractCustomer = async (tx: Database, input: { contractId: string; approvedAt: Date; actorId: string }) => {
   const [book, contract] = await Promise.all([
     tx.accountingBook.findFirst({ where: { isPrimary: true }, orderBy: { createdAt: 'asc' }, select: { legalEntityId: true } }),
-    tx.salesContract.findUnique({ where: { id: input.contractId }, select: { id: true, customerId: true,
+    tx.salesContract.findFirst({ where: { id: input.contractId, partnerKind:null,partnerCaseId:null,partnerCaseLink:null,customer:{partnerOwnerProfileId:null} }, select: { id: true, customerId: true,
       customer: { select: { firstName: true, lastName: true, companyName: true } } } }),
   ]);
   // Sales keeps ownership of approval. During a fresh installation there may
@@ -138,7 +139,7 @@ export const provisionApprovedSalesContractCustomer = async (tx: Database, input
 };
 
 export const backfillApprovedSalesContractCustomers = async (database: PrismaClient, input: { actorId: string }) => database.$transaction(async (tx) => {
-  const contracts = await tx.salesContract.findMany({ where: { OR: [{ status: { in: ['APPROVED', 'SIGNED', 'PRINTED'] } },
+  const contracts = await tx.salesContract.findMany({ where: { partnerKind:null,partnerCaseId:null,partnerCaseLink:null,customer:{partnerOwnerProfileId:null}, OR: [{ status: { in: ['APPROVED', 'SIGNED', 'PRINTED'] } },
     { status: 'PENDING_APPROVAL', commercialFlowVersion: 1, partnerKind: null, partnerCaseId: null,
       customerCreditAmountRials: { gt: 0 }, customerCreditRevision: { equals: tx.salesContract.fields.commercialRevision },
       salesApprovalRevision: { equals: tx.salesContract.fields.commercialRevision } }] },
@@ -327,8 +328,7 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
   if (command.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   const commandHash = hashCustomerTreasuryEvidence({ ...command, actor: undefined, idempotencyKey: undefined, correlationId: undefined });
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${command.contractId}:${command.evidence.id}:${command.evidence.version}`}))`;
-  if (await tx.accountingCommercialCustomerInvoice.findFirst({ where: { contractId: command.contractId, dispatchInvoiceId: { not: null },
-    referenceInvoiceId: null }, select: { id: true } }) || (command.evidence.type === 'GUARD_EXIT' &&
+  if (await requiresTripRecognition(tx, command.contractId) || (command.evidence.type === 'GUARD_EXIT' &&
     await tx.guardPhysicalExit.findFirst({ where: { id: command.evidence.id, OR: [
       { snapshot: { path: ['salesInvoiceId'], not: Prisma.AnyNull } },
       { method: 'MANAGER_RECORDED_PAST_EXIT' },
@@ -556,7 +556,10 @@ export async function issueCustomerTaxWithin(tx: Prisma.TransactionClient, input
 
 // Evidence admission is owned separately by legacy manual sales and trip settlement.
 // Dispatch metadata is never read from a client command.
-export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, command: CustomerSaleRecognitionCommand,
+export type CustomerSalePosting = Omit<CustomerSaleRecognitionCommand, 'policy'> & {
+  policy: CustomerSaleRecognitionCommand['policy'] | { id: 'ADR-0159'; version:1; recognitionPoint:'GUARD_EXIT'; reviewedPolicies: unknown[] }
+};
+export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, command: CustomerSalePosting,
   profile: import('@prisma/client').AccountingCustomerProfile, postingRule: import('@prisma/client').AccountingCustomerPostingRule,
   authoritativeEvidence: CustomerSaleRecognitionCommand['evidence'], commandHash: string,
   dispatch?: { invoiceId: string; exitHash: string; recordedBy: string; reason: string; ruleId: string }) {

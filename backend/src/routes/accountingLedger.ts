@@ -206,10 +206,16 @@ router.post('/evidence/vat-inputs', ...evidenceCommandAccess, run((req) => publi
   occurredAt: validDate(req.body.occurredAt, 'زمان شاهد ارزش افزوده'),
 })));
 
-router.get('/customer-accounts', ...viewAccess, run(req => listCustomerWorkspaceAccounts(prisma, {actorId:req.user!.id,
+router.get('/customer-accounts', ...viewAccess, preventPrivateReadCaching, run(async req => {
+  const canReviewDispatch=profileOf(req)==='ACCOUNTING_MANAGER' && (await Promise.all(
+    [FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE].map(feature=>
+      resolveNarrowFeatureAccess(prisma,{userId:req.user!.id,role:req.user!.role,workspace:WORKSPACES.ACCOUNTING,
+        feature,requiredPermission:FEATURE_PERMISSIONS.EDIT})))).every(access=>access.allowed);
+  return {canReviewDispatch,...await listCustomerWorkspaceAccounts(prisma, {actorId:req.user!.id,
   search: String(req.query.search || ''), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
   asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
-})));
+})};
+}));
 router.post('/customer-accounts/:id/collections', ...customerPostingAccess, preventPrivateReadCaching, run(req =>
   recordCustomerCollection(prisma, req.params.id, actorOf(req), req.body)));
 router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, run(async req => {
@@ -221,10 +227,10 @@ router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, r
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_TREASURY_MANAGE, requiredPermission: FEATURE_PERMISSIONS.EDIT }),
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE, requiredPermission: FEATURE_PERMISSIONS.EDIT }),
   ]);
-  const editable = ['edit', 'admin'].includes(req.workspacePermission || '');
+  const editable = data.partyWritable && ['edit', 'admin'].includes(req.workspacePermission || '');
   const collections = data.profile ? await customerCollectionHistory(prisma, data.profile.id, asOf) : [];
   return { ...data, collections, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
-    canReverseSettlement: profileOf(req) === 'ACCOUNTING_MANAGER' && treasuryCapability.allowed,
+    canReverseSettlement: editable && profileOf(req) === 'ACCOUNTING_MANAGER' && treasuryCapability.allowed,
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,

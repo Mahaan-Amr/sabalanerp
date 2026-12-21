@@ -1197,6 +1197,8 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   } });
   const profile = original?.transaction?.profile ?? original?.creditSource?.profile;
   if (!original || original.reversesId || !profile || profile.partySourceId !== lockedCustomer) throw new AccountingCustomerTreasuryError('ALLOCATION_NOT_FOUND', 'تخصیص پیدا نشد.', 404);
+  if (await tx.accountingCustomerOpenItem.findFirst({ where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: 'TRANSFER_OUT' } }))
+    throw new AccountingCustomerTreasuryError('TRANSFER_REVERSAL_FORBIDDEN', 'انتقال بین مشتریان با برگشت تخصیص قابل تغییر نیست.', 409);
   const groupedCredit = original.creditItemId !== null && original.treasuryTransactionId === null;
   if (original.creditItemId !== null || original.treasuryTransactionId === null) {
     // Admission for a new allocation is independent of the right to correct
@@ -1406,7 +1408,8 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 /** One chronological projection owns the on-screen and exported customer balance. */
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
-  const labels: Record<string, string> = { BOUNCED_CHECK: 'عدم پرداخت چک', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const transferVouchers = new Set(account.activityItems.filter(item => item.sourceKind === 'TRANSFER_OUT').map(item => item.ledgerVoucherId));
+  const labels: Record<string, string> = { BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
     ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),
@@ -1417,7 +1420,7 @@ export const customerStatementMovements = (account: Awaited<ReturnType<typeof pr
     ...account.refunds.flatMap(row => row.reversedAt ? [{ id: row.id + ':offset', label: 'برگشت استرداد', at: row.reversedAt.toISOString(), debit: 0n, credit: row.amountRials, voucherId: row.reversalVoucherId, contractId: row.contractId }] : []),
     ...account.refunds.map(row => ({ id: row.id, label: 'استرداد وجه', at: row.occurredAt.toISOString(), debit: row.amountRials, credit: 0n, voucherId: row.postedVoucherId, contractId: row.contractId })),
     ...[...statementReceipts.flatMap(row => row.allocations.map(allocation => ({ ...allocation, contractId: row.contractId, label: 'تخصیص دریافت' }))),
-      ...account.creditAllocations.map(allocation => ({ ...allocation, contractId: null, label: 'تخصیص اعتبار مستقل' }))].flatMap(a => {
+      ...account.creditAllocations.map(allocation => ({ ...allocation, contractId: null, label: 'تخصیص اعتبار مستقل' }))].filter(a => !transferVouchers.has(a.ledgerVoucherId)).flatMap(a => {
       const total = a.lines.reduce((sum, line) => sum + line.amountRials, 0n);
       return [{ id: a.id, label: a.label, at: a.occurredAt.toISOString(), debit: total, credit: total, voucherId: a.ledgerVoucherId, contractId: a.contractId },
         ...(a.reversedAt ? [{ id: `${a.id}:reverse`, label: 'برگشت تخصیص', at: a.reversedAt.toISOString(), debit: total, credit: total, voucherId: a.reversalVoucherId, contractId: a.contractId }] : [])];

@@ -117,7 +117,7 @@ export async function chequeOutcome(tx: Prisma.TransactionClient, fixture: Await
   await reverseCustomerAllocationPrisma(tx, {allocationId: allocation.id, reason, reference,
     bookId: f.book.id, fiscalYearId: f.year.id, periodId: f.common.periodId, customerAdvanceLedgerId: f.advance.id,
     receivableLedgerId: f.receivable.id, documentDate: occurredAt, idempotencyKey: idempotencyKey + ':reverse:' + allocation.id,
-    correlationId: idempotencyKey, actor: f.actor});
+    correlationId: idempotencyKey, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }});
   if (!cancelled) await allocate(cheque.id, 50000000000n, occurredAt);
   const evidence = {kind: cancelled ? 'CANCEL_RECEIPT' : 'CHECK_SETTLE', receiptId: cheque.id, reversals, reason, reference,
     unpaidRials: cancelled ? '0' : String(reversed)};

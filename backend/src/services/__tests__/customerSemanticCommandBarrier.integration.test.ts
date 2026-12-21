@@ -99,7 +99,7 @@ test('closed barrier preserves ordinary bank receipt retry, allocation reversal 
     assert.deepEqual(await db.accountingLedgerVoucher.findMany({ select: { id: true }, orderBy: { id: 'asc' } }), identities);
     const allocation = await recordCustomerWorkspaceTreasury(db, id, { ...f.common, kind: 'ALLOCATION', amountRials: 0n,
       receiptId: receipt.id, allocations: [{ openItemId: debt.id, amountRials: 100n }], idempotencyKey: randomUUID() });
-    await recordCustomerWorkspaceTreasury(db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', amountRials: 0n,
+    await recordCustomerWorkspaceTreasury(db, id, { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION', amountRials: 0n,
       allocationId: allocation.id, allocations: [], idempotencyKey: randomUUID() });
     await recordCustomerAccountOperation(db, id, { ...f.common, kind: 'REFUND', amountRials: 30n, creditItemId: credit.id,
       financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID() });

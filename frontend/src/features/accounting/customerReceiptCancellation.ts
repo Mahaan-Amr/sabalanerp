@@ -2,6 +2,13 @@ import { receiptIsCheck, type AccountOperationKind, type CustomerAccount } from 
 
 type Receipt = CustomerAccount['receipts'][number];
 
+export function reversalPermissionBlocker(kind: AccountOperationKind, allowed?: boolean, consumedRials = '0') {
+  if (allowed) return;
+  if (kind === 'CANCEL_RECEIPT' || kind === 'REVERSE_ALLOCATION'
+    || (['CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_SETTLE'].includes(kind) && BigInt(consumedRials) > BigInt(0)))
+    return 'برگشت تخصیص مصرف‌شده یا لغو دریافت قطعی به مجوز مدیر حسابداری نیاز دارد.';
+}
+
 export function cancellationBlocker(receipt: Receipt, checks: CustomerAccount['treasuryChecks']) {
   if (!receipt.postedVoucherId || BigInt(receipt.effectiveAmountRials ?? receipt.amountRials) <= BigInt(0))
     return 'دریافت قطعی با مبلغ مؤثر مثبت لازم است.';

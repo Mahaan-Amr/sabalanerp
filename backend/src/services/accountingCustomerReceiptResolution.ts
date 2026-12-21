@@ -2,7 +2,7 @@ import { activeCustomerRefunds } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
-import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
+import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { lockCustomerReceiptWithin, createReceivableCheckPrisma, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate, requireSettlementSource } from './accountingCustomerTreasuryPrisma';
 import { effectiveCustomerReceiptRials, collectedCustomerCheckRials } from './accountingCustomerReceiptBalance';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
@@ -19,6 +19,7 @@ export async function resolveCustomerReceiptWithin(tx: Prisma.TransactionClient,
   customerAdvanceLedgerId: string; receivableLedgerId: string; reason: string; reference: string; idempotencyKey: string; actor: CustomerTreasuryActor;
 }) {
   assertCustomerFinanceTransaction(tx);
+  if (input.shares.some(share => share.allocations.length)) requireCustomerReversalManager(input.actor);
   const fail = (message: string): never => { throw new AccountingCustomerTreasuryError('RECEIPT_RESOLUTION_INVALID', message, 409); };
   const commandHash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCustomerReceiptResolution.findUnique({ where: { idempotencyKey: input.idempotencyKey } });

@@ -139,7 +139,7 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     projected = await projectCustomerAccountPrisma(db, { profileId, asOf: new Date() });
     assert.equal(projected.openItems.find(row => row.id === credit.id)?.remainingRials, 50n);
     assert.equal(projected.receivableRials - projected.unallocatedCreditRials, 400n);
-    await recordCustomerWorkspaceTreasury(db, id, { ...common, kind: 'REVERSE_ALLOCATION', amountRials: 0n, allocationId: (allocation as { id: string }).id, allocations: [], idempotencyKey: randomUUID() });
+    await recordCustomerWorkspaceTreasury(db, id, { ...common, actor: { ...actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION', amountRials: 0n, allocationId: (allocation as { id: string }).id, allocations: [], idempotencyKey: randomUUID() });
     projected = await projectCustomerAccountPrisma(db, { profileId, asOf: new Date() });
     assert.equal(projected.receivableRials - projected.unallocatedCreditRials, 400n);
     assert.equal(projected.activityItems.find(row => row.id === item.id)?.originalRials, 1000n);

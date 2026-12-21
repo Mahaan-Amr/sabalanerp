@@ -69,6 +69,12 @@ test('status HTTP boundary requires treasury authority and the exact original no
     const before = await Promise.all([f.db.accountingCustomerCommand.count(), f.db.accountingLedgerVoucher.count(), f.db.accountingSettlementAllocation.count()]);
     const response = await send('/status', owner.token); assert.equal(response.status, 200); assert.match(response.headers.get('cache-control') || '', /no-store/);
     assert.deepEqual((await response.json() as any).data, { status: 'COMMITTED', result });
+    // The compatible predecessor may have committed before intents existed.
+    const recovered = await send('/allocation-intent/status', owner.token);
+    assert.match(recovered.headers.get('cache-control') || '', /no-store/);
+    assert.deepEqual((await recovered.json() as any).data, { status: 'COMMITTED', result });
+    assert.deepEqual((await (await send('/allocation-intent/status', another.token)).json() as any).data, { status: 'UNKNOWN' });
+    assert.deepEqual((await (await send('/allocation-intent/status', owner.token, { ...body, reference: 'altered evidence' })).json() as any).data, { status: 'UNKNOWN' });
     assert.deepEqual((await (await send('/status', another.token)).json() as any).data, { status: 'UNKNOWN' });
     assert.deepEqual((await (await send('/status', owner.token, { ...body, reference: 'altered evidence' })).json() as any).data, { status: 'UNKNOWN' });
     const otherCustomer = await f.customer();

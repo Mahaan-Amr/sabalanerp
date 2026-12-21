@@ -48,7 +48,10 @@ async function installFixture(page: Page, overrides: Record<string, unknown> = {
         return route.fulfill({ json: { success: true, data: { status: 'PENDING', idempotencyKey: command.idempotencyKey } } });
       }
       commands.push(command);
-      return route.fulfill({ json: { success: true, data: { id: 'saved' } } });
+      const data = command.sourceAllocations
+        ? { id: command.idempotencyKey, allocationIds: command.sourceAllocations.map((_: unknown, i: number) => String(i)) }
+        : { id: 'saved' };
+      return route.fulfill({ json: { success: true, data } });
     }
     const data = pathname.endsWith('/context') ? { ...context, receiptCancellation: overrides.receiptCancellation ?? fixture.receiptCancellation }
       : pathname.endsWith('/allocation-intent') ? { status: 'UNKNOWN' }

@@ -21,7 +21,7 @@ export function tomanNumber(rials: bigint): string {
 export const tomanMoney = (rials: bigint) => `${tomanNumber(rials)} تومان`;
 export const allocationSearch = (value: string) => normalizeAccountAmount(value).trim().toLocaleLowerCase('fa-IR');
 
-export type AllocationDebt = { item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays' | 'checkInstrumentId'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
+export type AllocationDebt = { partnerCheck?: CustomerAccount['treasuryChecks'][number]; item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays' | 'checkInstrumentId'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
 export type AllocationGroup = { id: string; label: string; debts: AllocationDebt[] };
 export type AllocationSource = { key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
 export type AllocationDraft = { selected: string[]; enabled: string[]; amounts: Record<string, string>; budgets: Record<string, string> };
@@ -32,7 +32,10 @@ export function customerAllocationData(account: CustomerAccount) {
   const debts: AllocationDebt[] = [];
   for (const item of account.openItems) {
     if (item.kind !== 'RECEIVABLE' || BigInt(item.remainingRials) <= ZERO) continue;
-    const debt = { item, groupId: ['OPENING', 'CHECK_OBLIGATION', 'BOUNCED_CHECK'].includes(item.sourceKind)
+    const debt = { item,
+      partnerCheck: account.sourceKind === 'PARTNER' && item.checkInstrumentId
+        ? account.treasuryChecks.find(row => row.id === item.checkInstrumentId) : undefined,
+      groupId: ['OPENING', 'CHECK_OBLIGATION', 'BOUNCED_CHECK'].includes(item.sourceKind)
       ? 'standalone' : item.contractId || (['SALE', 'DISPATCH_INVOICE'].includes(item.sourceKind) ? 'invoices' : 'standalone'),
       label: item.invoiceNumber || item.description || item.ledgerVoucherId || item.id, remaining: BigInt(item.remainingRials), original: BigInt(item.originalRials) };
     debts.push(debt);

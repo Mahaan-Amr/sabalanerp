@@ -1,3 +1,4 @@
+import { requireVerifiedOpeningSource } from './customerOpeningUsage';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
 import { findPostingAccount } from './accountingSupplyChainPosting';
 import { randomUUID } from 'node:crypto';
@@ -57,6 +58,7 @@ export async function replaceCheckWithin(tx: Prisma.TransactionClient, input: Co
     || original.kind !== 'CUSTOMER_RECEIPT' || !['RECEIVED','ENDORSED'].includes(check.status))
     return invalid('اصل چک نزد صندوق یا تأمین‌کننده را انتخاب کنید.');
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${check.id}))`;
+  await requireVerifiedOpeningSource(tx, input.profileId, 'receipt:' + original.id);
   await requireCustomerConsumptionDate(tx, { receiptId: original.id }, input.occurredAt);
   await requireCustomerReceiptSourceDate(tx, original, input.occurredAt);
   await requireSettlementSource(tx, original.postedVoucherId, input.bookId, input.occurredAt);
@@ -106,6 +108,7 @@ export async function replaceCheckWithin(tx: Prisma.TransactionClient, input: Co
     id: { in: input.replacements.map(row => row.receiptId) }, profileId: input.profileId, kind: 'CUSTOMER_RECEIPT',
   }, include: { checkInstrument: true, adjustments: true } });
   for (const source of sources) {
+    await requireVerifiedOpeningSource(tx, input.profileId, 'receipt:' + source.id);
     await requireCustomerReceiptSourceDate(tx, source, input.occurredAt);
     await requireSettlementSource(tx, source.postedVoucherId, input.bookId, input.occurredAt);
     await requireCustomerConsumptionDate(tx, { receiptId: source.id }, input.occurredAt);

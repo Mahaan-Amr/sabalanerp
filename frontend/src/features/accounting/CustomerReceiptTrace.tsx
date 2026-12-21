@@ -49,14 +49,15 @@ export default function CustomerReceiptTrace({ account, onAllocate, onItem, onEv
       {!shares.length && <ErpEmptyState title="تخصیص فعالی ندارد" />}
       {shares.map(share => {
         const item = account.activityItems.find(row => row.id === share.openItemId);
+        const originalReceipt = item?.checkInstrumentId
+          ? account.receipts.find(row => row.checkInstrumentId === item.checkInstrumentId) : undefined;
         const record = item ? recordForPostedItem(account, item) : undefined;
         const contract = account.contracts.find(row => row.id === item?.contractId);
         return <ErpCard key={share.key} className="space-y-3 p-4" tone="success"><div className="flex flex-wrap justify-between gap-3"><strong>{contract ? `قرارداد ${contract.contractNumber}` : item?.contractId ? 'قرارداد تاریخی' : 'مستقل از قرارداد'}</strong><strong>{accountMoney(share.amountRials)}</strong></div>
           <p className="break-words text-sm sds-text-secondary">{record ? `فاکتور ${record.systemInvoiceNumber || 'بدون شماره'}` : item?.invoiceNumber || 'قلم تاریخی'}</p>
           {item && <p className="text-sm">مانده بدهی: {accountMoney(item.remainingRials)}</p>}
           <div className="flex flex-wrap gap-2">{item && <ErpButton label="جزئیات بدهی" tone="neutral" onClick={() => onItem(item.id)} />}
-            {item?.checkInstrumentId && <ErpButton label="چک مرجع" tone="neutral"
-              href={`/dashboard/accounting/treasury?checkId=${encodeURIComponent(item.checkInstrumentId)}`} />}
+            {originalReceipt && <ErpButton label="دریافت چک مرجع" tone="neutral" onClick={() => setSelected(originalReceipt.id)} />}
             <ErpButton label="سند تخصیص" tone="neutral" disabled={evidenceLoading} onClick={() => onEvidence(share.allocation.ledgerVoucherId)} /></div>
         </ErpCard>;
       })}

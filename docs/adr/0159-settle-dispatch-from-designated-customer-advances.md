@@ -28,6 +28,12 @@ An invoice reduction restores excess consumption to the original sources for tha
 
 On full dishonour, reverse the unused cheque credit and record only the portion already consumed as an overdue obligation. Preserve the full instrument history. For a cheque of 500 with 200 consumed, remove 300 of unused credit and record 200 overdue.
 
+### Correcting a posted trip
+
+Retain the original invoice, PDF, buyer evidence and commercial posting. Administrative void alone does not release consumed funds. When a replacement changes the amount, or a verified dispatch correction is posted, compute the difference against the latest posted amount by contract using the frozen price and original tax rule. Link the difference voucher to the original commercial invoice, exit, reason, actor and correction. The same correction cannot be posted a second time on reissue.
+
+Apply a reduction to outstanding debt first. Unwind excess from later allocations first and then in reverse reservation order. Preserve the exact source and unaffected destinations. Restore designated consumption to its original contract and release restored credit if the contract is closed. Keep other released funds free. A new charge remains payable until an explicit allocation. Reject corrections conflicting with a closed period, dependent return or a consumed cheque linked to a separate obligation. The original financial effect survives a failed replacement.
+
 ## Cheque obligations and customer identity
 
 Before maturity, a customer may replace a cheque with multiple cheques and cash together. Record the disposition of the original instrument. Partial payments reduce the open obligation by the applied amount only. For a cheque endorsed to a supplier, accept linked replacement receipts but keep the original instrument open until its disposition with the supplier is resolved. Count the exposure once.

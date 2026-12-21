@@ -1,3 +1,4 @@
+import { correctPostedTrip } from './salesDispatchInvoice/financialCorrection';
 import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { lockPartnerOperationsControl } from './partnerSales/authorization/technicalRollout';
 import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
@@ -5,7 +6,7 @@ import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
 import { exactQuantityText } from './exactQuantity';
-import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
+import { assertLoadingSalesInvoice, readCurrentTripSource } from './salesDispatchInvoice/service';
 import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt, enqueueDispatchDeliveryCode,
   isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
@@ -336,6 +337,8 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
           || line.quantity.negated().gt(returnEvidence!.quantity)) {
           throw new DispatchRecoveryConflictError(failure || 'Correction exceeds or misattributes the verified physical return.');
         }
+        if (await tx.accountingReturnEvidenceConsumption.findFirst({where:{evidenceId:line.returnEvidenceId}}))
+          throw new DispatchRecoveryConflictError('شاهد برگشت قبلاً در اصلاح مالی مصرف شده است.');
         const consumed = await tx.shipmentQuantityEvidence.findFirst({ where: { kind: 'DISPATCH_CORRECTION_POSTED', returnEvidenceId: line.returnEvidenceId } });
         if (consumed) throw new DispatchRecoveryConflictError('Verified Guard return evidence was already consumed by a posted correction.');
       }
@@ -376,6 +379,17 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
     });
     if (invoice) await releaseInvoiceReservations(tx, invoice.id, input.actorId, correction.reason, 'correction:' + correction.id);
     await refreshProjectionContracts(tx, correction.lines.map((line) => line.contractId));
+    const exit=await tx.guardPhysicalExit.findUnique({where:{waybillId:correction.waybillId}}) ??
+      await tx.manualOutageExit.findFirst({where:{waybillId:correction.waybillId,status:'REGISTERED'}});
+    if (exit && await tx.accountingCommercialCustomerInvoice.findFirst({where:{controlEvidenceId:exit.id,dispatchInvoiceId:{not:null}}})) {
+      try {
+        const source=await readCurrentTripSource(tx,loadingId,queueTurnId);
+        await correctPostedTrip(tx,{source,actorId:input.actorId,correctionId:correction.id,reason:correction.reason});
+      } catch (error) {
+        if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message);
+        throw error;
+      }
+    }
     await appendAudit(tx, { aggregateType: 'DISPATCH_CORRECTION', aggregateId: correction.id, eventType: 'CORRECTION_POSTED',
       payload: { waybillId: correction.waybillId, beforeStatus: 'DRAFT', afterStatus: 'POSTED', integrityHash,
         effectiveAt: correction.effectiveAt, recordedAt: at, reason: correction.reason, correlationId, idempotencyKey,

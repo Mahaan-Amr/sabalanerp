@@ -80,9 +80,9 @@ export async function planProjectReturnWithin(tx: Tx, review: Review, preview = 
     const { activityItems } = await projectCustomerAccountPrisma(tx, { profileId: group.profileId, asOf: new Date() });
     const first = group.rows[0];
     const debts = activityItems.filter(item => item.kind === 'RECEIVABLE' && item.contractId === group.contractId &&
-      (group.referenceInvoiceId ? item.invoiceId === group.referenceInvoiceId :
+      (group.referenceInvoiceId ? (item.invoiceId ?? item.correctionInvoiceId) === group.referenceInvoiceId :
         item.sourceKind === 'OPENING' && 'financialRecordId' in first && item.financialRecordId === first.financialRecordId));
-    if ((group.referenceInvoiceId && debts.length !== 1) || !BigInt(group.amountRials)) return conflict();
+    if ((group.referenceInvoiceId && debts.filter(item => item.invoiceId === group.referenceInvoiceId).length !== 1) || !BigInt(group.amountRials)) return conflict();
     let remaining = BigInt(group.amountRials);
     for (const debt of debts) {
       const used = debt.remainingRials < remaining ? debt.remainingRials : remaining;

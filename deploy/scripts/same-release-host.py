@@ -74,7 +74,39 @@ PG_SOCKET = '/run/sabalan-postgres'
 EDGE_SOCKET = '/run/sabalan-ingress'
 
 
-def identities(fleet, interrupted, *, native=False, edge=None):
+ROTATING_EDGE = 'sabalan-erp-edge-recovery/v2'
+BROWSER_SERVICES = {'frontend', 'frontend-green', 'frontend-staging'}
+
+
+def rotating(edge):
+    return bool(edge and edge['format'] == ROTATING_EDGE)
+
+
+def preview_carrier(name, labels, edge):
+    return edge and (name == 'frontend-green' or rotating(edge) and
+                     (name == 'frontend-staging' or name == 'frontend' and 'io.sabalan.erp-preview.owner' in labels))
+
+
+def is_api(name):
+    return bool(re.fullmatch('backend-api-[a-f0-9]{48}', name))
+
+
+def api_grants(pin):
+    worker = pin['activeSha256']
+    require(re.fullmatch('[a-f0-9]{64}', worker))
+    grants = []
+    for service, row in pin['fleet'].items():
+        if not is_api(service):
+            continue
+        slot = row['slot']
+        require(re.fullmatch('[a-f0-9]{64}', slot) and service == 'backend-api-' + slot[:48])
+        file = Path('/var/lib/sabalan-blue-green/api-grants') / slot / (worker + '.json')
+        grants.append((file, dict(format='sabalan-api-rebind/v1', workerSha256=worker,
+                                  service=service, container=row['container'], image=row['image'])))
+    return grants
+
+
+def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False):
     result = {}
     for item in fleet:
         labels = item['Config']['Labels']
@@ -83,7 +115,8 @@ def identities(fleet, interrupted, *, native=False, edge=None):
                 and re.fullmatch('[a-f0-9]{64}', item['Id'])
                 and re.fullmatch('sha256:[a-f0-9]{64}', item['Image'])
                 and item['State']['Status'] == 'running')
-        if not (interrupted and name == 'backend'):
+        api = rotating(edge) and is_api(name)
+        if not ((interrupted and name == 'backend') or (api and (interrupted or rebinding))):
             require(item['State']['Health']['Status'] == 'healthy')
         if native:
             config, network = item['HostConfig'], item['NetworkSettings']
@@ -93,7 +126,12 @@ def identities(fleet, interrupted, *, native=False, edge=None):
                 base = '/var/lib/sabalan-blue-green/' + edge['operations'] + '/deploy/'
                 compose += ',' + base + 'docker-compose.erp-blue-green-edge.yml,' + base + 'docker-compose.erp-native-edge.yml'
                 networks.add('sabalanerp_erp_edge_ingress')
-            if edge and name == 'frontend-green':
+            if api:
+                build = labels['io.sabalan.browser.build-id']
+                require(re.fullmatch('[a-z][a-z0-9_-]{7,95}', build))
+                slot = hashlib.sha256(build.encode('ascii')).hexdigest()
+                require(name == 'backend-api-' + slot[:48])
+            elif preview_carrier(name, labels, edge):
                 require(config['ReadonlyRootfs'] and config['Memory'] == 768 * 1024 ** 2
                         and all(m['Type'] == 'tmpfs' for m in item['Mounts']))
             else:
@@ -104,11 +142,22 @@ def identities(fleet, interrupted, *, native=False, edge=None):
                     and config['Privileged'] is False
                     and all(value is None for value in network['Ports'].values()))
         result[name] = dict(container=item['Id'], image=item['Image'])
+        if api:
+            result[name]['slot'] = slot
     expected = {'backend', 'frontend', 'nginx'}
     if edge:
         require(native)
         expected.add('erp-release-edge')
-        if 'frontend-green' in result:
+        if rotating(edge):
+            # The pinned Node witness requires the exact published set plus at most one enrolled preview.
+            carriers = BROWSER_SERVICES.intersection(result)
+            require(carriers)
+            expected.discard('frontend')
+            expected.update(carriers)
+            apis = {name for name in result if is_api(name)}
+            require(len(apis) <= len(carriers))
+            expected.update(apis)
+        elif 'frontend-green' in result:
             expected.add('frontend-green')
     if not native:
         expected.add('postgres')
@@ -335,7 +384,7 @@ def verify_native_mounts(services, edge=None):
     spec = importlib.util.spec_from_file_location('transport', Path(__file__).with_name('native_postgres_transport.py'))
     transport = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(transport)
-    transport.verify_live_volumes(services, docker)
+    transport.verify_live_volumes(services, docker, rotating_edge=rotating(edge))
     sources = {name: [str(Path(m['Source']).resolve(strict=True)) for m in item['Mounts']
                       if m['Type'] == 'bind'] for name, item in services.items()}
     if edge:
@@ -420,17 +469,33 @@ def edge_policy():
     trusted(file)
     require(stat.S_IMODE(file.stat().st_mode) == 0o400)
     value = json.loads(file.read_bytes())
-    require(set(value) == {'format', 'operations', 'observerTreeSha256', 'bootstrap', 'promote'}
-            and value['format'] == 'sabalan-erp-edge-recovery/v1'
-            and re.fullmatch('[a-f0-9]{40}', value['operations'])
+    required = {'format', 'operations', 'observerTreeSha256', 'bootstrap', 'promote'}
+    if rotating(value):
+        required.update(('observer', 'observerSha256', 'qualifications'))
+        require(re.fullmatch('[a-f0-9]{40}', value['observer'])
+                and re.fullmatch('[a-f0-9]{64}', value['observerSha256'])
+                and isinstance(value['qualifications'], dict) and len(value['qualifications']) <= 3
+                and all(re.fullmatch('[a-f0-9]{40}', commit) and re.fullmatch('[a-f0-9]{64}', digest)
+                        for commit, digest in value['qualifications'].items()))
+    else:
+        require(value['format'] == 'sabalan-erp-edge-recovery/v1')
+    require(set(value) == required and re.fullmatch('[a-f0-9]{40}', value['operations'])
             and all(re.fullmatch('[a-f0-9]{64}', value[k]) for k in ('observerTreeSha256', 'bootstrap', 'promote')))
     return value
 
 
-def edge_identity(policy, ids, operation):
+def edge_identity(policy, ids, operation, worker, interrupted, rebinding):
     directory = Path('/var/lib/sabalan-blue-green') / policy['operations']
-    require(private_observer_tree(directory) == policy['observerTreeSha256'])
+    mounted = directory
+    digest = policy['observerTreeSha256']
+    require(private_observer_tree(mounted) == digest)
     request = dict(bootstrap=policy['bootstrap'], promote=policy['promote'], ids=ids, operation=operation)
+    if rotating(policy):
+        directory = mounted.parent / policy['observer']
+        digest = policy['observerSha256']
+        require(private_observer_tree(directory) == digest)
+        request.update(edge=policy['operations'], qualifications=policy['qualifications'],
+                       workerSha256=worker, interrupted=interrupted, rebinding=rebinding)
     result = subprocess.run(['/usr/bin/node', str(directory / 'deploy/scripts/erp-native-recovery.mjs'),
                              json.dumps(request)], check=True, capture_output=True, timeout=40,
                             env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd=directory)
@@ -438,7 +503,10 @@ def edge_identity(policy, ids, operation):
     require(set(observed) == {'bootstrap', 'promote', 'head', 'adoption'}
             and all(re.fullmatch('[a-f0-9]{64}', v) for v in observed.values())
             and all(policy[k] == observed[k] for k in ('bootstrap', 'promote'))
-            and private_observer_tree(directory) == policy['observerTreeSha256'])
+            and private_observer_tree(directory) == digest)
+    if rotating(policy):
+        require(private_observer_tree(mounted) == policy['observerTreeSha256'])
+        observed['policySha256'] = pin_digest(policy)
     return observed
 
 
@@ -461,6 +529,8 @@ def authority_file(state, pin, pending=False):
         head = pin['release']['erpEdge']['head']
         require(re.fullmatch('[a-f0-9]{64}', head))
         carriers = sorted(pin['fleet'])
+        if 'policySha256' in pin['release']['erpEdge']:
+            carriers = [pin['release']['erpEdge']['policySha256'], pin['fleet']]
         prefix += 'edge-' + head + '-' + hashlib.sha256(owner.encode(carriers)).hexdigest()[:16] + '-'
     if 'privateGreen' in pin['release']:
         owner_hash = pin['release']['privateGreen']['ownerSha256']
@@ -470,7 +540,7 @@ def authority_file(state, pin, pending=False):
     return state / (prefix + pin['activeSha256'] + '.json')
 
 
-def collect(interrupted, *, listening):
+def collect(interrupted, *, listening, rebinding=False):
     root = Path('/opt/sabalanerp')
     state = root / '.deploy-state'
     trusted(root / 'reports/deploy', True)
@@ -484,15 +554,17 @@ def collect(interrupted, *, listening):
         require(info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o600)
     edge = edge_policy()
     require(not (policy or edge) or native)
-    require(len(ids) in (4, 5) if edge else len(ids) == (3 if native else 4) + int(bool(policy)))
+    require(len(ids) in (range(4, 10) if rotating(edge) else (4, 5)) if edge else len(ids) == (3 if native else 4) + int(bool(policy)))
     fleet = json.loads(docker('inspect', '--type=container', *ids))
     if policy:
         green, = [item for item in fleet if item['Config']['Labels']['com.docker.compose.service'] == 'frontend-green']
         fleet = [item for item in fleet if item is not green]
-    identity = identities(fleet, interrupted, native=native, edge=edge)
+    identity = identities(fleet, interrupted, native=native, edge=edge, rebinding=rebinding)
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
     if native:
-        verify_native_mounts({k: services[k] for k in ('backend', 'frontend', 'nginx')}, edge)
+        original = 'frontend' in services and not preview_carrier('frontend', services['frontend']['Config']['Labels'], edge)
+        mounted = ('backend', 'frontend', 'nginx') if original else ('backend', 'nginx')
+        verify_native_mounts({k: services[k] for k in mounted}, edge)
     backend = services['backend']
     mount, = [m for m in backend['Mounts'] if m['Destination'] == '/run/sabalan-runtime']
     require(mount['Type'] == 'bind' and mount['RW'] is False
@@ -503,7 +575,7 @@ def collect(interrupted, *, listening):
     require(env['NODE_ENV'] == 'production' and env['DEPLOYMENT_APPLICATION_TOPOLOGY'] == 'erp-only'
             and re.fullmatch('[0-9a-f]{40}', env['APP_COMMIT']) and env['DEPLOYMENT_RELEASE_ID']
             and not backend['HostConfig']['PidMode'] and not backend['HostConfig']['Privileged'])
-    for name in ('backend', 'frontend'):
+    for name in (('backend',) if native and not original else ('backend', 'frontend')):
         require(services[name]['Config']['Labels']['io.sabalan.performance.source-commit'] == env['APP_COMMIT'])
     def coordination(name):
         mount, = [m for m in services[name]['Mounts'] if m['Destination'] == '/app/recovery-coordination']
@@ -565,7 +637,8 @@ def collect(interrupted, *, listening):
         release['privateGreen'] = evidence
         require(preview_policy(os.listdir(state)) == policy)
     if edge:
-        release['erpEdge'] = edge_identity(edge, ids, release['operation'])
+        release['erpEdge'] = edge_identity(edge, ids, release['operation'], hashlib.sha256(raw).hexdigest(),
+                                           interrupted, rebinding)
         require(edge_policy() == edge)
     release['host'] = installed()
     require(hashlib.sha256((container_root / 'app/scripts/backend-runtime-owner.py').read_bytes()).hexdigest()
@@ -581,8 +654,8 @@ def report_holds(review, repeated):
     print(owner.encode(review).decode(), end='')
 
 
-def observe(interrupted, *, listening=True):
-    pin, directory, pid, review = collect(interrupted, listening=listening)
+def observe(interrupted, *, listening=True, rebinding=False):
+    pin, directory, pid, review = collect(interrupted, listening=listening, rebinding=rebinding)
     operation = pin['release']['operation']
     receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + operation + '.json')
     _, raw = owner.read_state(receipt)
@@ -820,7 +893,7 @@ def main():
         print('LISTENING_UNARMED')
         return
     recovering = sys.argv[1] == 'recover'
-    pin, directory, pid = observe(recovering)
+    pin, directory, pid = observe(recovering, rebinding=sys.argv[1]=='resume')
     armed = authority_file(state, pin)
     marker = directory / 'runtime-recovery-closed.json'
     if sys.argv[1] in ('check', 'arm'):
@@ -869,7 +942,7 @@ def main():
         require(subprocess.check_output(['curl', '-q', '--noproxy', '*', '-sS', '--max-time', '5',
             '--resolve', domain + ':443:127.0.0.1', '-o', '/dev/null', '-w', '%{http_code}',
             'https://' + domain + path]) == b'503')
-    require(observe(recovering) == (pin, directory, pid))
+    require(observe(recovering, rebinding=not recovering) == (pin, directory, pid))
     if recovering:
         print('RUNTIME_INTERRUPTED_VERIFY_EXTERNAL_DELIVERIES', pin['activeSha256'], file=sys.stderr, flush=True)
         # Keep the original hold across repeated interruptions. Only the exact
@@ -883,6 +956,18 @@ def main():
         for _ in range(60):
             health = docker('inspect', '--format={{.State.Health.Status}}', pin['fleet']['backend']['container'])
             if health.strip() == b'healthy':
+                break
+            time.sleep(2)
+    grants = api_grants(successor)
+    if grants:
+        require(observe(False, rebinding=True) == (successor, directory, pid)
+                and owner.read_state(marker)[1] == raw)
+        for file, grant in grants:
+            trusted(file.parent, True)
+            publish(file, grant)
+        for _ in range(30):
+            if all(docker('inspect', '--format={{.State.Health.Status}}', grant['container']).strip() == b'healthy'
+                   for _, grant in grants):
                 break
             time.sleep(2)
     require(observe(False) == (successor, directory, pid))

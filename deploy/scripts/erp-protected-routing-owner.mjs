@@ -12,7 +12,7 @@ import {productionImageStore} from './production-image-execution-binding.mjs';
 import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
 import {loseErpQaAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
   verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
-import {erpFrontendRotationPlan,erpFrontendService} from './erp-frontend-slots.mjs';
+import {erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback} from './erp-frontend-slots.mjs';
 import {openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
 
 const project = 'sabalanerp';
@@ -438,14 +438,20 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   function publicGet(host,resource) {
     return native(repository,'curl',[...publicCurl,'--noproxy','*','--fail','--max-time','10','--silent','--show-error','https://'+host+resource]);
   }
-  const readBack = async build => {
+  const readBack = async (build,publication) => {
     const probe = (resource,buildId) => docker(['exec',baseline.nginx.Id,'wget','-q','-O','-',
       '--header','Host: '+domain,'--header','X-Forwarded-Proto: https','--header','X-Forwarded-For: 127.0.0.1',
       ...(buildId?['--header','x-deployment-id: '+buildId]:[]),'http://erp-routing-ingress:3199'+resource]);
     const page = probe('/login');
     assert.ok(page.includes('dpl='+build.id),'ERP_ROUTING_FIRST_BROWSER_NOT_OBSERVED');
     assert.deepEqual(JSON.parse(probe('/api/ready',build.id)),{ready:true,runtimeRole:'standalone'},'ERP_ROUTING_BACKEND_NOT_OBSERVED');
-    if (online) assert.ok(publicGet(domain,'/login').includes('dpl='+build.id),'ERP_ROUTING_PUBLIC_BROWSER_NOT_OBSERVED');
+    if (online) {
+      assert.equal(publication.registry.current.erp,build.id);
+      verifyErpBrowserReadback(publication,(resource,id)=>execFileSync('/usr/bin/curl',[
+        '--disable',...publicCurl,'--noproxy','*','--globoff','--fail','--max-time','10','--silent','--show-error',
+        ...(id?['--header','x-deployment-id: '+id]:[]),'https://'+domain+resource],
+        {env:nativeEnvironment,encoding:resource==='/login'?'utf8':null,maxBuffer:2*1024**2,timeout:12000}));
+    }
     await assertOperationalAuthority();
   };
   const backend = {slotId:'backend_single',image:baseline.backend.Image,manifestSha256:createHash('sha256')
@@ -518,7 +524,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const after = await store.readPublication();
     assert.equal(after.publicationSha256,remaining.publicationSha256,'ERP_ROUTING_RETIREMENT_PUBLICATION_CHANGED');
     assert.ok(after.registry.builds.every(build=>erpFrontendService(build.slotId,build.id)!==target),'ERP_ROUTING_SLOT_STILL_HELD');
-    await readBack(current);
+    await readBack(current,after);
     validateOwnedNetwork();
     const pinned = service(target,true);
     assert.deepEqual(birth(pinned),birth(carrier),'ERP_ROUTING_RETIREMENT_CARRIER_CHANGED');
@@ -592,7 +598,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.ok(!physical.includes(decision.slotService),'ERP_ROUTING_CANDIDATE_SLOT_STILL_HELD');
       const original = observe(currentCarrier,current.slotId).browser;
       assert.equal(original.manifestSha256,current.manifestSha256,'ERP_ROUTING_RETAINED_BROWSER_CHANGED');
-      await readBack(current);
+      await readBack(current,head);
       const {manifestFrom} = await import('./qualified-erp-artifacts.mjs');
       const artifact = manifestFrom(readPinnedContent(artifactManifestFile,artifactManifestSha256,{privatePlan:true,maximum:64 * 1024}),artifactManifestSha256);
       const [imageInspection] = JSON.parse(docker(['image','inspect',green.image]));
@@ -606,10 +612,10 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         green.image,'ERP_ROUTING_CANDIDATE_IMAGE_CHANGED');
       validateInstalledApplicationGraph({...artifact.images.frontend,image:green.image},imageInspection,imageStore);
       const record = await store.promoteErpFrontend(green,backend,expectedPublicationSha256);
-      try {await readBack(green);}
+      try {await readBack(green,record);}
       catch(error) {
-        await store.rollbackErpFrontend(record.publicationSha256);
-        await readBack(current);
+        const returned = await store.rollbackErpFrontend(record.publicationSha256);
+        await readBack(current,returned);
         throw error;
       }
       loseErpQaAcknowledgement(qaAuthority,operation);
@@ -620,13 +626,13 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.equal(current.image,decision.blueImage,'ERP_ROUTING_ROLLBACK_FRONTEND_CHANGED');
       assert.equal(servingCommit,decision.servingCommit,'ERP_ROUTING_QUALIFIED_BLUE_CHANGED');
       assert.deepEqual(observe(currentCarrier,current.slotId).browser,current,'ERP_ROUTING_RETAINED_BROWSER_CHANGED');
-      await readBack(current);
+      await readBack(current,head);
       lock.assertOwned();
       assert.equal((await store.readPublication(observation)).publicationSha256,head.publicationSha256);
       return head;
     }
     assert.equal(head.registry.current.erp,green.id,'ERP_ROUTING_CURRENT_GREEN_REQUIRED');
-    if (operation === 'observe') await readBack(green);
+    if (operation === 'observe') await readBack(green,head);
     assert.equal(prior?.image,decision.blueImage,'ERP_ROUTING_ROLLBACK_FRONTEND_CHANGED');
     const priorCarrier = baseline[erpFrontendService(prior.slotId,prior.id)];
     assert.equal(priorCarrier.Config.Labels['io.sabalan.performance.source-commit'],decision.servingCommit);
@@ -634,7 +640,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.equal(original.manifestSha256,prior.manifestSha256,'ERP_ROUTING_RETAINED_BROWSER_CHANGED');
     if (operation === 'observe') return head;
     const record = await store.rollbackErpFrontend(expectedPublicationSha256);
-    await readBack(prior);
+    await readBack(prior,record);
     loseErpQaAcknowledgement(qaAuthority,operation);
     return record;
   } finally {fs.closeSync(fd);}

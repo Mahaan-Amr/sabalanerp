@@ -133,7 +133,14 @@ def enrollment(mode, bootstrap):
         proof = BASE / ('qualification-' + policy['bootstrap']) / plan[name]
         require(proof.name == plan[name] and recovery.file_digest(proof) == policy[name])
     if mode == 'preview':
-        require(recovery.edge_policy() == policy)
+        enrolled = recovery.edge_policy()
+        if recovery.rotating(enrolled):
+            require(HERE.parents[1] != stage and policy['format'] == 'sabalan-erp-edge-recovery/v1')
+            require(all(enrolled[key] == policy[key] for key in ('operations','observerTreeSha256','bootstrap','promote')))
+            require(enrolled['observer'] == receipt['operations']
+                    and enrolled['observerSha256'] == receipt['observerTreeSha256'])
+        else:
+            require(enrolled == policy)
         pin, directory, _ = recovery.observe(False)
         require('erpEdge' in pin['release'] and recovery.owner.read_state(recovery.authority_file(STATE,pin))[0] == pin)
         require(recovery.readiness(pin,pin,os.listdir(directory)) == 'ARMED')

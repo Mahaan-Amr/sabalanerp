@@ -1,4 +1,4 @@
-// Read-only witness for the two qualified carriers and the original backend.
+// Read-only witness for the qualified ERP browser fleet and the original backend.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import {previewCarrierSpec,validatePreviewCarrier} from './erp-preview-carriers.
 import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
-import {erpFrontendService} from './erp-frontend-slots.mjs';
+import {verifyErpFrontendFleet} from './erp-frontend-slots.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 
 const repository='/opt/sabalanerp';
@@ -20,13 +20,24 @@ const docker=(...args)=>execFileSync('/usr/bin/docker',['--host=unix:///var/run/
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']});
 const read=file=>readPinnedContent(root+'/'+file,undefined,{privatePlan:true,maximum:16384});
 assert.equal(process.getuid(),0);
-const {bootstrap,promote,operation,ids}=JSON.parse(process.argv[2]);
+const {bootstrap,promote,operation,ids,edge:mounted,qualifications={}}=JSON.parse(process.argv[2]);
 assert.match(bootstrap,/^[a-f0-9]{64}$/);
 assert.match(promote,/^[a-f0-9]{64}$/);
 const base='/var/lib/sabalan-blue-green/qualification-'+bootstrap+'/';
 const d=verifyErpNativeQualification({file:base+'bootstrap.json',sha256:bootstrap,repository,operation:'bootstrap'});
 const other=verifyErpNativeQualification({file:base+d.candidateCommit+'.json',sha256:promote,repository,operation:'promote'});
 assert.deepEqual({...d,operation:'promote'},other);
+if(mounted!==undefined) assert.match(mounted,/^[a-f0-9]{40}$/);
+const edgeScripts=mounted ? '/var/lib/sabalan-blue-green/'+mounted+'/deploy/scripts' : here;
+const decisions=[other];
+for(const [commit,sha256] of Object.entries(qualifications)){
+  assert.match(commit,/^[a-f0-9]{40}$/);
+  const file=root+'/qualifications/'+commit+'.json';
+  const next=verifyErpNativeQualification({file,sha256,repository,operation:'promote'});
+  assert.equal(next.candidateCommit,commit);
+  for(const key of ['backendCommit','backendImage','postgresImage','edgeImage']) assert.equal(next[key],d[key]);
+  decisions.push(next);
+}
 for(const name of ['protected-detach.json','ingress-transition.json'])
   assert.equal(fs.lstatSync(root+'/'+name,{throwIfNoEntry:false}),undefined);
 const adoption=JSON.parse(read('adopted.json'));
@@ -45,13 +56,12 @@ assert.equal(Object.keys(services).length,ids.length);
 const edge=services['erp-release-edge'],nginx=services.nginx,backend=services.backend;
 assert.equal(edge.Image,d.edgeImage);
 assert.equal(backend.Image,d.backendImage);
-assert.equal(services.frontend.Image,d.blueImage);
 assert.equal(backend.Config.Labels['io.sabalan.performance.source-commit'],d.backendCommit);
 assert.deepEqual(edge.Config.Entrypoint,['node','/opt/sabalan-edge/erp-blue-green-edge-service.mjs']);
 assert.equal(edge.HostConfig.Memory,512*1024**2);
 assert.ok(edge.HostConfig.ReadonlyRootfs && edge.HostConfig.Init);
 assert.deepEqual(edge.HostConfig.CapDrop,['ALL']);
-for(const [target,source,rw] of [['/opt/sabalan-edge',here,false],
+for(const [target,source,rw] of [['/opt/sabalan-edge',edgeScripts,false],
   ['/run/sabalan-erp-publications',directory,false],['/run/sabalan-erp-edge',root+'/configuration',false],
   ['/app/erp-edge-journals',root+'/journals',true]]) {
   const found=edge.Mounts.filter(m=>m.Destination===target);
@@ -74,34 +84,29 @@ const rendered=template.toString().replaceAll('${DOMAIN}','sabalanerp.com').repl
 assert.equal(docker('exec',nginx.Id,'cat','/etc/nginx/conf.d/default.conf'),rendered);
 assert.ok(docker('exec',nginx.Id,'nginx','-T').includes(rendered));
 const builds=head.registry.builds;
+assert.deepEqual(Object.keys(services).filter(name=>name.startsWith('backend-api-')),[]);
 const [app]=JSON.parse(docker('network','inspect','sabalanerp_app_network'));
 assert.deepEqual(Object.keys(app.Containers).sort(),[...ids].sort());
-const green=services['frontend-green'];
-if(green){
-  assert.equal(d.slotService,'frontend-green');
-  const owner=JSON.parse(read('preview-carriers/frontend-green.json'));
+const history=await store.readErpFrontendHistory();
+for(const {role,decision,predecessor} of verifyErpFrontendFleet({head,history,services,decisions})){
+  const owner=JSON.parse(read('preview-carriers/'+role+'.json'));
   assert.equal(owner.format,'sabalan-erp-private-carrier-owner/v1');
   assert.match(owner.nonce,/^[a-f0-9]{64}$/);
-  const bytes=readPinnedContent(root+'/preview-carriers/'+owner.nonce+'.artifact',d.artifactManifestSha256,
+  const pin=decision.artifactManifestSha256;
+  const bytes=readPinnedContent(root+'/preview-carriers/'+owner.nonce+'.artifact',pin,
     {privatePlan:true,maximum:65536});
-  const artifact=manifestFrom(bytes,d.artifactManifestSha256);
-  const spec=previewCarrierSpec(artifact,d.artifactManifestSha256,d.greenImage,d.slotService,app.Id,adoption.publicationSha256);
+  const artifact=manifestFrom(bytes,pin);
+  const spec=previewCarrierSpec(artifact,pin,decision.greenImage,role,app.Id,predecessor);
   assert.deepEqual(owner.spec,spec);
-  assert.equal(spec.commit,d.candidateCommit);
-  const birth=validatePreviewCarrier(green,owner,args=>docker(...args),file=>fs.readFileSync(file,'utf8'));
+  assert.equal(spec.commit,decision.candidateCommit);
+  assert.equal(spec.slotId,decision.slotId);
+  const birth=validatePreviewCarrier(services[role],owner,args=>docker(...args),file=>fs.readFileSync(file,'utf8'));
   assert.deepEqual(birth,JSON.parse(read('preview-carriers/'+owner.nonce+'.birth.json')));
 }
 assert.ok(builds.some(build=>build.id===head.registry.current.erp));
 if(head.generation===1)assert.equal(head.publicationSha256,adoption.publicationSha256);
-const colors=builds.map(build=>erpFrontendService(build.slotId,build.id));
-assert.deepEqual(colors.sort(),services['frontend-green'] && head.generation>1 ? ['frontend','frontend-green'] : ['frontend']);
 assert.equal(head.registry.apiBindings.length,builds.length);
 for(const build of builds){
-  const role=erpFrontendService(build.slotId,build.id);
-  const row=services[role];
-  assert.equal(row.Image,role==='frontend'?d.blueImage:d.greenImage);
-  assert.equal(build.image,row.Image);
-  assert.equal(build.id,row.Config.Labels['io.sabalan.browser.build-id']);
   assert.deepEqual(head.registry.apiBindings.find(b=>b.buildId===build.id),{
     slotId:'backend_single',image:d.backendImage,manifestSha256:sha(d.backendImage+':'+d.backendCommit),
     buildId:build.id,browserManifestSha256:build.manifestSha256});

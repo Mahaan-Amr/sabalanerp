@@ -81,8 +81,11 @@ def verify_backing(names, docker):
     return paths
 
 
-def verify_live_volumes(services, docker):
-    require(services.keys() == FLEET.keys())
+def verify_live_volumes(services, docker, *, rotating_edge=False):
+    # The original frontend has no volumes. Replacements are tmpfs-only and
+    # their full custody is checked by the separate pinned edge observer.
+    require(services.keys() == FLEET.keys() or
+            (rotating_edge and not FLEET['frontend'] and services.keys() == {'backend', 'nginx'}))
     paths = verify_backing(fleet_names(), docker)
     for role, item in services.items():
         targets = FLEET[role]

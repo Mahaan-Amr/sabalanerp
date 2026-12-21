@@ -14,7 +14,7 @@ const hash = input => createHash('sha256').update(input).digest('hex');
 const image = digit => 'sha256:'+digit.repeat(64);
 const bytes = value => Buffer.from(JSON.stringify(value));
 
-function rehearsal() {
+function rehearsal(rotating=false) {
   const blueBuild = 'erp_'+'b'.repeat(32);
   const greenBuild = 'erp_'+'e'.repeat(32);
   const artifact = {
@@ -33,10 +33,12 @@ function rehearsal() {
     backendImage:image('6'),blueImage:image('8'),greenImage:image('b'),edgeImage:image('8'),postgresImage:image('a'),
     slotId:'frontend_green',
   };
+  const service = rotating?'frontend-staging':'frontend-green';
+  if (rotating) decision.slotId = 'frontend_staging_'+hash(greenBuild);
   const producer = (id,slotId,producerImage,manifestSha256) =>
     ({id,slotId,image:producerImage,manifestSha256,application:'erp',assets:[],actionIds:[],retiredAt:null,supportUntil:null});
   const blue = producer(blueBuild,'frontend_blue',decision.blueImage,'4'.repeat(64));
-  const green = producer(greenBuild,'frontend_green',decision.greenImage,'5'.repeat(64));
+  const green = producer(greenBuild,decision.slotId,decision.greenImage,'5'.repeat(64));
   const retire = record => ({...record,retiredAt:'2026-12-14T11:00:00.000Z',supportUntil:'2026-12-15T11:00:00.000Z'});
   const publication = (generation,previousPublicationSha256,current,builds) => {
     const registry = {format:ERP_ROUTING_FORMAT,generation,current:{erp:current},legacy:{erp:blueBuild},builds,
@@ -46,15 +48,18 @@ function rehearsal() {
       registryIdentity:browserRoutingIdentity(registry),registry});
     return {raw,sha256:hash(raw)};
   };
-  const baseline = publication(1,null,blueBuild,[blue]);
-  const promoted = publication(2,baseline.sha256,greenBuild,[retire(blue),green]);
-  const rolledBack = publication(3,promoted.sha256,blueBuild,[blue,retire(green)]);
+  const older = rotating ? [retire(producer('erp_old_retained','frontend_green',image('a'),'7'.repeat(64)))] : [];
+  const generation = rotating ? 2 : 1;
+  const baseline = publication(generation,rotating?'8'.repeat(64):null,blueBuild,[...older,blue]);
+  const promoted = publication(generation+1,baseline.sha256,greenBuild,[...older,retire(blue),green]);
+  const rolledBack = publication(generation+2,promoted.sha256,blueBuild,[...older,blue,retire(green)]);
   const runtime = Object.fromEntries([
     ['backend',decision.backendImage,decision.backendCommit],['postgres',decision.postgresImage,null],['nginx',image('1'),null],
     ['edge',decision.edgeImage,decision.backendCommit],['blue',decision.blueImage,decision.servingCommit],
     ['green',decision.greenImage,decision.candidateCommit],
   ].map(([role,immutableImage,sourceCommit],index)=>[role,{id:String(index+1).repeat(64),image:immutableImage,
     sourceCommit,pid:1000+index,startedAt:'2026-12-14T10:00:00.000Z'}]));
+  if (rotating) runtime['frontend-green'] = {...runtime.blue,id:'a'.repeat(64),image:image('a')};
   const plan = {format:'sabalan-qa-rehearsal-target/v2',domain:'erp.qa.test',qaRoot:'/srv/sabalanerp-qa',
     networkNamespace:'sabalanerp-qa',networkNamespaceIdentity:'net:[145]',backupHost:'qa-backup',productionBackupHost:'prod-backup',
     applicationCommit:decision.backendCommit,applicationTree:'7'.repeat(40),environmentSha256:'f'.repeat(64),
@@ -84,7 +89,7 @@ function rehearsal() {
     preview:JSON.stringify({format:'sabalan-erp-private-preview-observation/v1',servingCommit:decision.servingCommit,
       backendCommit:decision.backendCommit,candidateCommit:decision.candidateCommit,edgeImage:decision.edgeImage,
       manifestSha256:decision.artifactManifestSha256,publicationSha256:baseline.sha256,
-      slot:{...runtime.green,service:'frontend-green',slotId:decision.slotId,buildId:greenBuild,browserManifestSha256:green.manifestSha256},
+      slot:{...runtime.green,service,slotId:decision.slotId,buildId:greenBuild,browserManifestSha256:green.manifestSha256},
       baseline:{backend:runtime.backend,postgres:runtime.postgres,nginx:runtime.nginx,frontend:runtime.blue}}),
     runtime:{before:runtime,promoted:runtime,rolledBack:runtime,completed:runtime},
     tls:{before:route(blueBuild,'/login','<body>dpl='+blueBuild),promoted:route(greenBuild,'/login','<body>dpl='+greenBuild),
@@ -197,4 +202,17 @@ test('a lost rollback result needs a fresh protected observation of the exact Bl
   const fixture = rehearsal();
   fixture.run.invocations = fixture.run.invocations.slice(0,3);
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PROTECTED_INVOCATIONS_UNPROVEN/);
+});
+
+test('the qualified physical carrier must be the one rehearsed',()=>{
+  const fixture = rehearsal();
+  fixture.decision.slotService = 'frontend-staging';
+  assert.throws(()=>enroll(fixture),/SLOT_CHANGED/);
+});
+
+test('the third carrier needs runtime proof of the older retained producer through return',()=>{
+  const fixture = rehearsal(true);
+  assert.equal(enroll(fixture).slotService,'frontend-staging');
+  delete fixture.run.runtime.before['frontend-green'];
+  assert.throws(()=>enroll(fixture),/RETAINED/);
 });

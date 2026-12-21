@@ -154,7 +154,8 @@ export class BrowserRoutingStore {
         rollbackBuildId = previous.current.erp;
         const build = record.registry.builds.find(item => item.id === record.registry.current.erp);
         if (!previous.builds.some(item => item.id === build.id)) {
-          promotedFrontends.set(build.id, { predecessor: prior.sha256, publicationSha256: current.sha256, build });
+          promotedFrontends.set(build.id, { predecessor: prior.sha256, publicationSha256: current.sha256, build,
+            previousImage: previous.builds.find(row => row.id === previous.current.erp).image });
         }
       }
       prior = current;

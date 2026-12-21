@@ -187,6 +187,7 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.match(preview.slot.buildId,build);
   const slotService = erpFrontendService(decision.slotId,artifact.browserId);
   assert.equal(slotService,preview.slot.service);
+  if (decision.slotService!==undefined) assert.equal(slotService,decision.slotService,'ERP_EDGE_QA_SLOT_CHANGED');
   const {before,promoted,reconciled,rolledBack} = run.publications;
   assert.equal(before.sha256,preview.publicationSha256,'ERP_EDGE_QA_PREVIEW_PUBLICATION_CHANGED');
   assert.deepEqual(reconciled,promoted,'ERP_EDGE_QA_LOST_ACK_REPLAY_CHANGED');
@@ -197,6 +198,17 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(blue.previousPublicationSha256,promoted.sha256);
   const blueBuild = baseline.registry.current.erp;
   const greenBuild = green.registry.current.erp;
+  const physical = new Set([slotService]);
+  for (const retained of baseline.registry.builds) {
+    const role = erpFrontendService(retained.slotId,retained.id);
+    assert.ok(!physical.has(role),'ERP_EDGE_QA_SLOT_CHANGED');
+    physical.add(role);
+    if (retained.id===blueBuild) continue;
+    const runtime = run.runtime.before[role];
+    assert.ok(runtime,'ERP_EDGE_QA_RETAINED_RUNTIME_REQUIRED');
+    assert.match(runtime.sourceCommit,commit);
+    assertNativeIdentity(runtime,retained.image,runtime.sourceCommit);
+  }
   assert.equal(greenBuild,artifact.browserId);
   assert.equal(blue.registry.current.erp,blueBuild);
   assert.notEqual(blueBuild,greenBuild);
@@ -385,6 +397,10 @@ async function qualify(args) {
   };
   const originalServices = {backend:'backend',postgres:'postgres',nginx:'nginx',edge:'erp-release-edge',
     blue:blueService,green:preview.slot.service};
+  for (const build of baseline.registry.builds) {
+    const role = erpFrontendService(build.slotId,build.id);
+    if (role!==blueService) originalServices[role]=role;
+  }
   const runtime = () => Object.fromEntries(Object.entries(originalServices).map(([role,service])=>
     [role,qaRuntimeIdentity(qa.service(service))]));
   const trace = {format:evidenceFormat,runId:randomUUID(),repository:destination,preview:previewRaw,

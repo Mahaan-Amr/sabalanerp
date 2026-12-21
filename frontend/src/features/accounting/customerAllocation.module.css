@@ -3,16 +3,29 @@
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: 1rem; }
 .tableWrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: .85rem; text-align: right; }
-.table th { color: var(--sds-text-secondary); font-weight: 500; padding: .85rem .65rem; white-space: nowrap; background: var(--sds-surface-subtle); }
+.table th { color: var(--sds-text-secondary); font-weight: 500; padding: .85rem .65rem; white-space: normal; background: var(--sds-surface-subtle); }
 .table td { padding: .65rem; border-bottom: 1px solid var(--sds-border-subtle); vertical-align: middle; }
 .group th { background: var(--sds-accent-soft); color: var(--sds-accent-on-soft); padding: .65rem 1rem; text-align: right; white-space: normal; font-weight: 700; }
 .selected { background: var(--sds-surface-subtle); }
 .amount { min-width: 9rem; width: 10rem; }
 .money { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .source { padding-block: .75rem; border-bottom: 1px solid var(--sds-border-subtle); display: grid; align-content: start; gap: .65rem; min-width: 0; }
-.sourceTop { display: flex; align-items: start; justify-content: space-between; gap: .5rem; }
-.sourceBudgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
-.sourceBudgets > p { grid-column: 1 / -1; }
+.sourceBudgets { display: grid; gap: .75rem; min-width: 0; container-type: inline-size; }
+.sourceRow { display: grid; align-items: center; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .875rem; gap: .75rem; overflow-wrap: anywhere; }
+.sourceRow:has(input:checked) { border-color: var(--sds-accent); background: var(--sds-accent-soft); }
+.sourceRow strong { display: block; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.identity, .limit { grid-column: 1 / -1; min-width: 0; }
+.identity label { min-height: 44px; }
+.sourceTotals { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; font-size: .875rem; }
+.sourceTotals strong { margin-inline-start: .4rem; }
+@container (min-width: 32rem) {
+  .sourceRow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 48rem) {
+  .sourceRow { grid-template-columns: 2fr repeat(3, 1fr) 1.45fr; }
+  .identity { grid-column: 1; }
+  .limit { grid-column: 5; }
+}
 .footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem; border-top: 1px solid var(--sds-border-default); }
 .review { display: grid; gap: 1rem; }
 .share { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; padding: .65rem 0; border-bottom: 1px solid var(--sds-border-subtle); }
@@ -27,5 +40,5 @@
   .table .group th { display: block; padding: .8rem; }
   .table td.amount { width: 100%; }
   .money { white-space: normal; }
-  .sourceBudgets { grid-template-columns: minmax(0, 1fr); }
+
 }

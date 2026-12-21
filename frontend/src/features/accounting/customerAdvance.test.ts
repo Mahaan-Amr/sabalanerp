@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { redirectPlan, customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
+import { allocationBalances, redirectPlan, customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
 import type { CustomerAccount } from './customerAccountModel';
 
 test('500 toman across two free sources against 300 awaiting exit warns without capping', () => {
@@ -64,4 +64,27 @@ test('later receipt settles selected trips independently in Persian tomans down 
     { openItemId: 'first', amountRials: '24' }, { openItemId: 'second', amountRials: '100' },
   ] }]);
   assert.equal(plan.capacity - plan.total, BigInt(1));
+});
+
+test('contract coverage subtracts designated funds once, including reservations, and separates excess', () => {
+  const data = customerAllocationData({
+    contracts: [{ id: 'c', contractNumber: '100888', advance: { awaitingExitRials: '280000000',
+      designatedRials: '100000000', reservedRials: '25000000', version: 'v' } }],
+    receipts: [], treasuryChecks: [], openItems: [],
+  } as unknown as CustomerAccount);
+  const contract = data.debts[0];
+  const before = BigInt(180000000);
+  assert.deepEqual(allocationBalances(contract, BigInt(0)), { before, after: before, excess: BigInt(0) });
+  assert.equal(allocationBalances(contract, BigInt(5001)).after, BigInt(179994999));
+  assert.deepEqual(allocationBalances(contract, before), { before, after: BigInt(0), excess: BigInt(0) });
+  assert.deepEqual(allocationBalances(contract, before + BigInt(1)), { before, after: BigInt(0), excess: BigInt(1) });
+  assert.deepEqual(allocationBalances({ ...contract, remaining: BigInt(0) }, BigInt(1)),
+    { before: BigInt(0), after: BigInt(0), excess: BigInt(100000001) });
+});
+
+test('invoices and previous obligations use open balance without subtracting prior payments twice', () => {
+  const debt = { remaining: BigInt(1500), original: BigInt(3000) };
+  assert.deepEqual(allocationBalances(debt, BigInt(500)),
+    { before: BigInt(1500), after: BigInt(1000), excess: BigInt(0) });
+  assert.equal(allocationBalances(debt, BigInt(1501)).after, BigInt(-1));
 });

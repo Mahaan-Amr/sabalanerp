@@ -9,7 +9,7 @@ import { accountingFailureMessage, dateFa } from './accountingUi';
 import type { CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
-import { redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
+import { allocationBalances, redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
 import styles from './customerAllocation.module.css';
 
@@ -394,21 +394,33 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     {!canAllocate && <ErpInlineState kind="permission" title="دسترسی ثبت تخصیص برای این حساب ندارید." />}
     {uncertain && <ErpInlineState kind="error" title="نتیجه درخواست قبلی هنوز مشخص نیست؛ پیش‌نویس آن حفظ شده است." action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
     {posted && <ErpInlineState kind="stale" title="تخصیص ثبت شده است؛ مانده‌ها باید بازخوانی شوند." action={{ label: 'به‌روزرسانی مانده‌ها', onClick: () => void refreshPosted() }} />}
-    <ErpDisclosure title={`منابع تخصیص · ${draft.enabled.length.toLocaleString('fa-IR')} منبع انتخاب‌شده`} expanded>
+    <ErpDisclosure title={`منابع قابل تخصیص · ${draft.enabled.length.toLocaleString('fa-IR')} منبع انتخاب‌شده`} expanded>
       <div className={styles.sourceBudgets}>
         {!data.sources.length && <ErpEmptyState title="منبع قابل تخصیص وجود ندارد" />}
-        {data.sources.map(source => <div key={source.key} className={styles.source}>
-          <div className={styles.sourceTop}><ErpCheckbox checked={draft.enabled.includes(source.key)} disabled={!canAllocate || locked || Boolean(source.unavailable)} label={source.label}
-            onChange={event => changeDraft({ ...draft, enabled: event.target.checked ? [...draft.enabled, source.key] : draft.enabled.filter(key => key !== source.key) })} />
-            <ErpBadge tone="neutral">{tomanMoney(source.remaining)}</ErpBadge></div>
-          <p className={styles.hint}>{source.note}</p>
-          {source.unavailable && <p className={styles.error}>{source.unavailable}</p>}
-          {draft.enabled.includes(source.key) && <><ErpField label="سقف مصرف این منبع · تومان" error={plan.sourceErrors[source.key]}>
-            <ErpInput numberFormat="persian-money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
-              onChange={event => changeDraft({ ...draft, budgets: { ...draft.budgets, [source.key]: event.target.value } })} />
-          </ErpField><p className={styles.hint}>مصرف این‌بار: {tomanMoney(sourceUse(source.key))} · پس از تخصیص: {tomanMoney(source.remaining - sourceUse(source.key))}</p></>}
-        </div>)}
-        <p className={styles.hint}>سهم‌ها به ترتیب نمایش منابع پیشنهاد می‌شوند؛ پیش از تأیید قابل بررسی‌اند. همه مبالغ به تومان است.</p>
+        {data.sources.map(source => {
+          const selected = draft.enabled.includes(source.key);
+          const used = sourceUse(source.key);
+          return <ErpCard key={source.key} className={styles.sourceRow}>
+            <div className={styles.identity}>
+              <ErpCheckbox checked={selected} disabled={!canAllocate || locked || Boolean(source.unavailable)} label={source.label}
+                onChange={event => changeDraft({ ...draft, enabled: event.target.checked ? [...draft.enabled, source.key] : draft.enabled.filter(key => key !== source.key) })} />
+              {source.note && <p className={styles.hint}>{source.note}</p>}
+              {source.unavailable && <p className={styles.error}>{source.unavailable}</p>}
+            </div>
+            <div><span className={styles.hint}>موجودی آزاد</span><strong>{tomanMoney(source.remaining)}</strong></div>
+            <div><span className={styles.hint}>سهم این‌بار</span><strong>{tomanMoney(used)}</strong></div>
+            <div><span className={styles.hint}>مانده پس از تخصیص</span><strong>{tomanMoney(source.remaining - used)}</strong></div>
+            {selected && <div className={styles.limit}><ErpField label="سقف مصرف این منبع · تومان" error={plan.sourceErrors[source.key]}>
+              <ErpInput numberFormat="persian-money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
+                onChange={event => changeDraft({ ...draft, budgets: { ...draft.budgets, [source.key]: event.target.value } })} />
+            </ErpField></div>}
+          </ErpCard>;
+        })}
+        {plan.enabledSources.length > 0 && <div className={styles.sourceTotals} aria-live="polite">
+          <span>جمع موجودی انتخاب‌شده <strong>{tomanMoney(plan.enabledSources.reduce((sum, source) => sum + source.remaining, ZERO))}</strong></span>
+          <span>سقف قابل مصرف <strong>{tomanMoney(plan.capacity)}</strong></span>
+          <span>جمع سهم‌ها <strong>{tomanMoney(plan.shares.reduce((sum, share) => sum + share.amountRials, ZERO))}</strong></span>
+        </div>}
       </div>
     </ErpDisclosure>
     {Boolean(account.advanceMovements?.length) && <ErpDisclosure title="گردش پیش‌دریافت قراردادها">
@@ -479,8 +491,8 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         {plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).map(debt => <ErpCard key={debt.item.id} className="p-4">
           <strong>{data.groups.find(row => row.id === debt.groupId)?.label} / {debt.label}</strong>
           {debt.advance?.needsReview && <ErpBadge tone="warning">مانده خروج نیازمند تطبیق است</ErpBadge>}
-          {debt.advance ? <p className={styles.hint}>پیش‌دریافت قبل {tomanMoney(debt.original)} · بعد {tomanMoney(debt.original + (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))} · در انتظار خروج {tomanMoney(debt.remaining)}</p> :
-          <p className={styles.hint}>مانده قبل: {tomanMoney(debt.remaining)} · مانده بعد: {tomanMoney(debt.remaining - (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))}</p>}
+          {debt.advance && <p className={styles.hint}>مبلغ کلی پیش‌دریافت‌ها {tomanMoney(debt.original)} · ارزش در انتظار خروج {tomanMoney(debt.remaining)}</p>}
+          <p className={styles.hint}>مانده فعلی {tomanMoney(allocationBalances(debt, ZERO).before)} · مانده پس از تخصیص {tomanMoney(allocationBalances(debt, tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO).after)}</p>
           {plan.excess[debt.item.id] && <ErpBadge tone="warning">مازاد بر کالای در انتظار خروج {tomanMoney(plan.excess[debt.item.id])}</ErpBadge>}
           {plan.enabledSources.map(source => {
             const key = shareKey(debt.item.id, source.key);

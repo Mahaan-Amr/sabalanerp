@@ -51,6 +51,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [feeLedgerId, setFeeLedgerId] = useState('');
   const [unpaid, setUnpaid] = useState('');
   const [collectionId, setCollectionId] = useState('');
+  const [usageConfirmed, setUsageConfirmed] = useState(false);
   const [lineKey, setLineKey] = useState('');
   const [contractId, setContractId] = useState('');
   const [recordId, setRecordId] = useState('');
@@ -178,7 +179,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     }).catch(reason => { if (current) setError(accountingFailureMessage(reason, 'تطبیق افتتاحیه بارگیری نشد.')); });
     return () => { current = false; };
   }, [accountId, kind, date, retry]);
-  useEffect(() => { setConfirmed(false); }, [account, destinationId, customerRequest, receiptMethod, chequeDraft, debtAmounts, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, replacementId, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
+  useEffect(() => { setConfirmed(false); }, [account, destinationId, customerRequest, receiptMethod, chequeDraft, debtAmounts, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, replacementId, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, usageConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (transferBlocked || (reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || supplierItemsPending || chequeUnavailable || inFlight.current || sourceSharesUnavailable || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview)) return;
@@ -213,6 +214,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       ...outcome,
       reversals: preview ? preview.reversals : isCorrection ? Object.entries(reversals).map(([allocationId, amounts]) => ({ allocationId, lines: Object.entries(amounts).filter(([, value]) => value.trim()).map(([openItemId, value]) => ({ openItemId, amountRials: rialsInput(value) })) })).filter(row => row.lines.length) : undefined,
       openingReview: kind === 'OPENING' && opening ? { expectedSnapshotHash: opening.openingSnapshotHash, identityConfirmed, totalConfirmed, lines: openingLinesPayload(openingLines, opening, value) } : undefined,
+      usageConfirmed: kind === 'ATTRIBUTION' && usageConfirmed && account.pendingOpeningLines?.includes(lineKey),
       lineKey, contractId: contractId || undefined, financialRecordId: recordId || undefined, expectedSnapshotHash: account.openingSnapshotHash,
       attributionSequence: account.openingAttributions?.find(row => row.lineKey === lineKey)?.sequence ?? 0 };
     if (requiredReversal !== undefined && payload.reversals?.flatMap(row => row.lines).reduce((sum, line) => sum + BigInt(line.amountRials), BigInt(0)) !== BigInt(requiredReversal))
@@ -367,7 +369,8 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         {kind === 'CHECK_SETTLE' && <CustomerFeeFields context={context} fee={fee} feeLedgerId={feeLedgerId} label="معین هزینه وصول" onFee={setFee} onLedger={setFeeLedgerId} />}
         {kind === 'CHECK_DEPOSIT' && <ErpField label="معین اسناد در جریان وصول" required><ErpSearchableSelect required aria-label="معین اسناد در جریان وصول" value={collectionId} onChange={event => setCollectionId(event.target.value)}><option value="">انتخاب معین</option>{context.accounts.filter(row => row.statementRole === 'ASSET' && row.partyRequirement === 'REQUIRED' && row.financialAccountRequirement === 'FORBIDDEN').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
         {kind === 'ATTRIBUTION' && <div className="grid gap-3 md:grid-cols-2">
-          <ErpField label="قلم افتتاحیه" required><ErpSearchableSelect required aria-label="قلم افتتاحیه" value={lineKey} onChange={event => setLineKey(event.target.value)}><option value="">انتخاب قلم</option>{account.openingReview?.evidence.review.lines.map(line => <option key={line.key} value={line.key}>{line.reference}</option>)}</ErpSearchableSelect></ErpField>
+          <ErpField label="قلم افتتاحیه" required><ErpSearchableSelect required aria-label="قلم افتتاحیه" value={lineKey} onChange={event => { setUsageConfirmed(false); setLineKey(event.target.value); }}><option value="">انتخاب قلم</option>{account.openingReview?.evidence.review.lines.map(line => <option key={line.key} value={line.key}>{line.reference}{account.pendingOpeningLines?.includes(line.key) ? ' · در انتظار بررسی مصرف' : ''}</option>)}</ErpSearchableSelect></ErpField>
+          {account.pendingOpeningLines?.includes(lineKey) && <ErpCheckbox label="مصرف قبلی را با مدرک تطبیق دادم و مانده این قلم قابل استفاده است" checked={usageConfirmed} onChange={event => setUsageConfirmed(event.target.checked)} />}
           <ErpField label="قرارداد منطبق"><ErpSearchableSelect aria-label="قرارداد منطبق" value={contractId} onChange={event => { setContractId(event.target.value); setRecordId(''); }}><option value="">فاقد انتساب</option>{account.contracts.map(row => <option key={row.id} value={row.id}>{row.contractNumber}</option>)}</ErpSearchableSelect></ErpField>
           <ErpField label="فاکتور منطبق"><ErpSearchableSelect aria-label="فاکتور منطبق" value={recordId} onChange={event => { setRecordId(event.target.value); setContractId(account.financialRecords.find(row => row.id === event.target.value)?.contractId || ''); }}><option value="">فاقد انتساب</option>{account.financialRecords.filter(row => !contractId || row.contractId === contractId).map(row => <option key={row.id} value={row.id}>{row.systemInvoiceNumber || 'بدون شماره'} · {accountMoney(row.amount, row.currency)}</option>)}</ErpSearchableSelect></ErpField>
           <ErpInlineState kind="empty" title="این ثبت فقط انتساب را اصلاح می‌کند؛ مانده و سند مالی ثابت می‌مانند." />

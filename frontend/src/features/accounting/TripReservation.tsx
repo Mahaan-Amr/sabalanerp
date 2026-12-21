@@ -79,7 +79,7 @@ export function TripReservation({ url, number }: { url: string; number: string }
       setError(userFacingError(e, 'وضعیت رزرو را تازه کنید.'));
     } finally { busy.current = false; setPending(false); }
   }
-  const invalid = draft.some((item,i) => {
+  const invalidRows = draft.map((item,i) => {
     const target = tomanRials(item.amountTomans);
     return !item.amountTomans.trim() || target === null || target > BigInt(data!.defaults[i].amountRials);
   });
@@ -100,7 +100,8 @@ export function TripReservation({ url, number }: { url: string; number: string }
           return <ErpCard key={item.contractId}>
             <div className="space-y-3">
               <strong>قرارداد {toPersianDigits(contract.contractNumber)} · {accountMoney(contract.amountRials)}</strong>
-              {data.editable && <ErpField label="مبلغ رزرو (تومان)" hint={`حداکثر ${accountMoney(maximum)}`}>
+              {data.editable && <ErpField label="مبلغ رزرو (تومان)" hint={`حداکثر ${accountMoney(maximum)}`}
+                error={invalidRows[index] && 'مبلغ این قرارداد باید بین صفر و حداکثر رزرو باشد.'}>
                 <ErpInput numberFormat="persian-money" value={item.amountTomans} disabled={pending}
                   onChange={event => update({ amountTomans:event.target.value })} />
               </ErpField>}
@@ -130,11 +131,10 @@ export function TripReservation({ url, number }: { url: string; number: string }
         {data.editable && <>
           <ErpButton label="لغو همه رزروها" variant="outline" disabled={pending}
             onClick={() => setDraft(draft.map(row => ({ ...row, amountTomans:'۰' })))} />
-          {invalid && <ErpInlineState kind="error" title="مبلغ هر قرارداد باید بین صفر و حداکثر رزرو باشد." />}
           <ErpField label="دلیل تغییر رزرو" required>
             <ErpTextarea value={reason} maxLength={2000} disabled={pending} onChange={e => setReason(e.target.value)} />
           </ErpField>
-          <ErpButton label="تأیید مبلغ و ترتیب منابع" disabled={pending || invalid || reason.trim().length < 3}
+          <ErpButton label="تأیید مبلغ و ترتیب منابع" disabled={pending || invalidRows.some(Boolean) || reason.trim().length < 3}
             onClick={() => void run(true)} />
         </>}
         {data.history.length > 0 && <ErpButton label="چاپ سابقه رزرو" variant="outline" onClick={printHistory} />}

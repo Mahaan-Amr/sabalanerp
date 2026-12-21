@@ -14,9 +14,14 @@ export async function customerPosition(tx: Prisma.TransactionClient,
     const contracts = resolved.sourceKind==='PARTNER' ? await internalContracts(tx,resolved.customerId,input.asOf)
       : await tx.salesContract.findMany({ where: { customerId: resolved.customerId, partnerKind: null, partnerCaseId: null, partnerCaseLink: null, createdAt: { lte: input.asOf } },
       select: { id: true, contractNumber: true, titlePersian: true, totalAmount: true, currency: true, status: true, isInactive: true,
-        createdAt: true, commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true, customerAcceptanceRevision: true,
+        createdAt: true, updatedAt: true, commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true, customerAcceptanceRevision: true,
         customerCreditAmountRials: true, customerCreditPromisedDate: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] });
-    const advances = await previewAdvances(tx, contracts, projection ?? {advanceMovements:[]}, version ?? "", input.asOf);
+    // A later ordinary contract edit invalidates the current commercial snapshot
+    // for this cutoff. Keep the identity for ledger links but omit its preview.
+    const datedContracts = contracts.map(contract => ({ ...contract,
+      historyUnavailable: 'updatedAt' in contract && contract.updatedAt > input.asOf,
+    }));
+    const advances = await previewAdvances(tx, datedContracts.filter(row => !row.historyUnavailable), projection ?? {advanceMovements:[]}, version ?? "", input.asOf);
     const chequeSelect = {
       id: true, serialNumber: true, sayadId: true, bankName: true, amountRials: true, clearedRials: true,
       unpaidRials: true, receipt: { select: { id: true } }, dueAt: true, status: true, direction: true,
@@ -26,7 +31,8 @@ export async function customerPosition(tx: Prisma.TransactionClient,
     type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
     const treasuryChecks = await (resolved.profile ? tx.accountingCheckInstrument.findMany({
         where: { profileId: resolved.profile.id, OR: [
-          { sepidarOpening: null, createdAt: { lte: input.asOf } },
+          { sepidarOpening: null, events: { some: { eventType: 'RECEIVED', occurredAt: { lte: input.asOf } } } },
+          { sepidarOpening: null, events: { none: { eventType: 'RECEIVED' } }, createdAt: { lte: input.asOf } },
           { sepidarOpening: { openingEvent: { occurredAt: { lte: input.asOf } } } },
         ] },
         select: { ...chequeSelect,
@@ -44,7 +50,7 @@ export async function customerPosition(tx: Prisma.TransactionClient,
         ? [event.ledgerVoucherId] : []);
       return [{ check, snapshot, settlementIds }];
     });
-    return { version, contracts:contracts.map(contract=>({...contract,advance:advances.get(contract.id)})), checks,
+    return { version, contracts:datedContracts.map(contract=>({...contract,advance:advances.get(contract.id)})), checks,
       checkBalances: checks.map(({check,snapshot,settlementIds})=>({id:check.id, direction:check.direction, serialNumber:check.serialNumber,
         dueAt:check.dueAt, amountRials:amount(check.amountRials), ...snapshot, settlementIds})) };
 }

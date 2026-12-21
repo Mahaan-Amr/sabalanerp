@@ -6,7 +6,7 @@ Use installed root, frontend and backend dependencies, built shared packages, th
 npm run docker:local:ps
 if ($LASTEXITCODE) { throw 'Check the local Compose project' }
 Set-Location backend
-node --import tsx --test --test-concurrency=1 tests/customer-account/forms.test.cjs tests/customer-account/indicators.test.cjs tests/customer-account/cheque.test.cjs tests/customer-account/previous.test.cjs src/services/__tests__/tripReservation.integration.test.ts
+node --import tsx --test --test-concurrency=1 tests/customer-account/forms.test.cjs tests/customer-account/indicators.test.cjs tests/customer-account/partner.test.cjs tests/customer-account/cheque.test.cjs tests/customer-account/previous.test.cjs src/services/__tests__/tripReservation.integration.test.ts
 ```
 
 Each file owns a separate migrated database via the repository concurrency harness. Keep Node's default process isolation. The test router binds a random loopback port, checks the current database, creates an authoritative session, and uses the real auth and ledger endpoints. The browser runs in Persian with Tehran time, fixed to ۱۴۰۵/۰۷/۱۸ for the synthetic fiscal period. Each request marked as lost is either aborted before delivery for cancellation or forwarded and committed before its response is discarded.
@@ -19,6 +19,12 @@ Each file owns a separate migrated database via the repository concurrency harne
 - **Retained form** loads the earlier TypeScript component sources from Git on the first navigation. The default revision is 317eeb26. Override `CUSTOMER_ACCOUNT_PREDECESSOR` with a compatible commit if needed. The candidate recovered the old command after reload with 1234 rials applied and 266 still due on the invoice.
 - **Concurrency** covered competing intents sharing only a receipt, credit or debt and concurrent posts with the same key or a legacy writer. The successful group applied 734 and 500 rials with two vouchers. The remaining net was −200 rials. Wrong period, posting rule, foreign receipt, excessive credit and changed payload failed without additional posting. The repeat-trip service test also passed with a bounded wait for host and database clocks.
 
+## Historical and Partner regressions
+
+The Partner browser case selects the internal account from the Persian list, follows the issued profile link and designates ۱۲۳٫۴ tomans of a seeded ۱۵۰ toman receipt. After reload, check the internal sale ID, the single 1234-rial movement and the remaining 266 rials. The retail contract must stay out of the account.
+
+For the report cutoff, run `customerCheckReplacement.integration.test.ts` and `customerAdvance.integration.test.ts` under `backend/src/services/__tests__` with the same isolated database harness. The first verifies the 5000-rial uncollected instrument in the workspace and Excel detail using the effective receipt date. The second verifies that both contract measures require review when the contract was edited after the cutoff, while a current preview still supports designation.
+
 ## Scope
 
-These are authenticated component and HTTP checks on synthetic ordinary customer data. They exercise application permissions with the local fixture database owner. The harness supplies Next navigation, the component host, CSS module loading and a placeholder dispatch PDF. The predecessor check uses current dependencies and CSS. Separate tests cover Partner identities, mixed returns, repeated opening reviews and production-role behavior. These checks do not certify the full Next application, deployed browser assets, production roles, login UI, ingress or deployment readiness.
+These are authenticated component and HTTP checks on synthetic ordinary customer and Partner data. They exercise application permissions with the local fixture database owner. The harness supplies Next navigation, the component host, CSS module loading and a placeholder dispatch PDF. The predecessor check uses current dependencies and CSS. Only the two-contract field validation uses a synthetic reservation preview. Separate tests cover Partner exits, mixed returns, repeated opening reviews and production-role behavior. These checks do not certify the full Next application, deployed browser assets, production roles, login UI, ingress or deployment readiness.

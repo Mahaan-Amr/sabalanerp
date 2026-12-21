@@ -1,10 +1,11 @@
 import { prepareCustomerAllocationIntent } from '../accountingCustomerAllocationIntent';
-import { provisionCustomerAccountingProfile, createControlTransferPolicyPrisma, recognizeCustomerSalePrisma, createAccountingTaxRulePrisma } from '../accountingCustomerTreasuryPrisma';
+import * as XLSX from 'xlsx';
+import { exportCustomerStatementPrisma, provisionCustomerAccountingProfile, createControlTransferPolicyPrisma, recognizeCustomerSalePrisma, createAccountingTaxRulePrisma } from '../accountingCustomerTreasuryPrisma';
 import { hashCustomerTreasuryEvidence } from '../accountingCustomerTreasury';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { customerFinanceFixture } from './customerFinanceFixture';
+import { customerFinanceFixture, signedCustomerContract } from './customerFinanceFixture';
 import { readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
@@ -25,6 +26,15 @@ test('pre-maturity cash and multiple replacement cheques retire exposure once in
     };
     await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'DEBIT', amountRials: 5000n, idempotencyKey: randomUUID() });
     const original = await receive(5000n, 'original');
+    const dated = await readCustomerWorkspace(f.db, { id, asOf: new Date('2026-10-10'), userId: f.actor.id });
+    const uncollected = dated.measures.find(row => row.key === 'uncollected')!;
+    assert.equal(uncollected.amountRials, '5000');
+    assert.equal(uncollected.rows[0].checkInstrumentId, original.checkInstrumentId);
+    const exported = await exportCustomerStatementPrisma(f.db, { profileId: dated.profile!.id,
+      asOf: new Date('2026-10-10'), actorId: f.actor.id, format: 'xlsx' });
+    const details = XLSX.read(exported.bytes).Sheets['گردش شاخص‌ها'];
+    const rows = XLSX.utils.sheet_to_json<string[]>(details, { header: 1 });
+    assert.ok(rows.some(row => row[0] === uncollected.label && row[3] === '5000' && row[11] === original.checkInstrumentId));
     const debt = (await read()).openItems[0];
     await post({ ...f.common, kind: 'ALLOCATION', receiptId: original.id, amountRials: 0n,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 5000n }] });
@@ -74,11 +84,7 @@ test('mixed destination command settles a real bounced cheque, an invoice and a 
     await db.user.create({ data: { id: f.actor.id, username: f.actor.id, email: 'advance@example.invalid',
       password: 'no-login', firstName: 'Test', lastName: 'Accountant', role: 'ADMIN' } });
     const department = await db.department.create({ data: { name: randomUUID(), namePersian: 'آزمون' } });
-    const makeContract = () => db.salesContract.create({ data: { customerId: customer.slice(9), createdBy: f.actor.id,
-      responsibleSellerId: f.actor.id, departmentId: department.id, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون',
-      content: '', status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
-      customerAcceptanceRevision: 1, createdAt: f.common.occurredAt, totalAmount: 300 } });
-    const contract = await makeContract();
+    const contract = await signedCustomerContract(f, customer, department.id);
     await provisionCustomerAccountingProfile(f.db, { legalEntityId: f.book.legalEntityId, relationshipId: contract.id, relationshipVersion: 1,
       partySourceId: customerId, displayName: 'مشتری', approvedAt: f.common.occurredAt, evidence: { contractId: contract.id }, actor: f.actor });
     const manager = { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const };

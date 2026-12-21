@@ -13,6 +13,15 @@ export async function customerFinanceFixture(sourceDatabaseUrl: string) {
   } catch (error) { await db.$disconnect(); await temporary.cleanup(); throw error; }
 }
 
+export function signedCustomerContract(f: Awaited<ReturnType<typeof customerFinanceData>>, customer: string, departmentId: string) {
+  return f.db.salesContract.create({ data: {
+    customerId: customer.slice('customer:'.length), createdBy: f.actor.id, responsibleSellerId: f.actor.id,
+    departmentId, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون', content: '',
+    status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
+    customerAcceptanceRevision: 1, createdAt: f.common.occurredAt, totalAmount: 300,
+  } });
+}
+
 /** Seed the established financial fixture into a caller-owned isolated database.
  * The caller retains connection/database cleanup ownership.
  */

@@ -12,7 +12,7 @@ type Account = {
 };
 type Check = { id: string; serialNumber: string; status: string; direction: string; dueAt: Date;
   amountRials: bigint; clearedRials: bigint; unpaidRials: bigint; replacedRials: bigint };
-type Contract = { id: string; contractNumber: string; createdAt: Date; advance?: {
+type Contract = { historyUnavailable?: boolean; id: string; contractNumber: string; createdAt: Date; advance?: {
   grossRials: bigint; awaitingExitRials: bigint; needsReview: boolean } };
 
 const kinds: Record<string,string> = { CASH:'نقد', BANK:'واریز بانکی', CARD:'کارت', CHECK:'چک' };
@@ -25,6 +25,7 @@ export function customerMeasures(account: Account | null, contracts: Contract[],
       .map(row => ({ ...row, at: row.at.toISOString(), amountRials: String(row.amountRials) }));
     return { key, label, amountRials: unavailable ? null : String(entries.reduce((sum,row)=>sum+row.amountRials,0n)), rows };
   }
+  const missingHistory = contracts.some(row => row.historyUnavailable);
   const finalized = contracts.flatMap(row => row.advance ? [{ id: row.id, contractId: row.id,
     at: row.createdAt, label: row.contractNumber, amountRials: row.advance.grossRials, advance: row.advance }] : []);
   const numbers = new Map(contracts.map(row=>[row.id,row.contractNumber]));
@@ -53,9 +54,9 @@ export function customerMeasures(account: Account | null, contracts: Contract[],
       label:[kinds[row.componentKind ?? ''] ?? 'دریافت',row.payerName,check && check.serialNumber].filter(Boolean).join(' · ')} };
   });
   return [
-    measure('finalized','قراردادهای قطعی',finalized.map(({advance,...row})=>row)),
+    measure('finalized','قراردادهای قطعی',finalized.map(({advance,...row})=>row),missingHistory),
     measure('awaitingExit','در انتظار خروج',finalized.filter(row=>!row.advance.needsReview)
-      .map(({advance,...row})=>({...row,amountRials:advance.awaitingExitRials})),finalized.some(row=>row.advance.needsReview)),
+      .map(({advance,...row})=>({...row,amountRials:advance.awaitingExitRials})),missingHistory || finalized.some(row=>row.advance.needsReview)),
     measure('invoiced','فاکتورهای فروش',invoices.map(({item,ref})=>({...ref,amountRials:item.kind==='CREDIT'?-item.originalRials:item.originalRials}))),
     measure('outstanding','مانده فاکتورها',invoices.filter(({item})=>item.kind==='RECEIVABLE')
       .map(({item,ref})=>({...ref,amountRials:item.remainingRials}))),

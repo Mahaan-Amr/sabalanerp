@@ -1,3 +1,4 @@
+import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { lockPartnerOperationsControl } from './partnerSales/authorization/technicalRollout';
 import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
@@ -636,7 +637,7 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
     const admission = revision.queueTurn.admissionSnapshot as Record<string, any>;
     const phoneNumber = String(revisionSnapshot?.notification?.confirmationPhone || '').trim() || null;
     const vehiclePlate = String(admission?.plate?.plate || admission?.vehicle?.plate || '').trim();
-    const snapshot = { schemaVersion: 1, method: 'MANUAL_OUTAGE_EXIT', paperNumber: record.paperNumber,
+    const snapshot = { schemaVersion: 1, salesInvoiceId, method: 'MANUAL_OUTAGE_EXIT', paperNumber: record.paperNumber,
       outageId: record.outageId, waybillId: waybill.id, waybillIntegrityHash: waybill.integrityHash,
       allocationRevisionId: revision.id, allocationIntegrityHash: revision.integrityHash, queueTurnId: revision.queueTurnId,
       actualOccurredAt: record.actualOccurredAt, recordedAt: at, accountingApprovedBy: record.accountingApprovedBy,
@@ -668,6 +669,7 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
       actorId: input.actorId, payload: { manualOutageExitId: record.id, paperNumber: record.paperNumber, waybillId: waybill.id } });
     const registered = await tx.manualOutageExit.update({ where: { id: record.id }, data: { status: 'REGISTERED',
       recordedAt: at, recordedBy: input.actorId, snapshot: json(snapshot), integrityHash } });
+    await settleExitWithin(tx,record.id,salesInvoiceId);
     if (eligible) {
       await createDispatchDeliveryReceipt(tx, { manualOutageExitId: record.id, confirmationPhone: phoneNumber,
         now: at, sendCode: input.notifyBuyer === true });

@@ -53,6 +53,23 @@ test('status HTTP boundary requires treasury authority and the exact original no
     const send = (path: string, token?: string, data: unknown = body) => fetch(`${base}${path}`, { method: 'POST', headers: {
       'content-type': 'application/json', ...(token ? { cookie: `sabalan_session=${token}` } : {}),
     }, body: JSON.stringify(data) });
+    const dispatchAccess = (path:string, token:string, post=false) => fetch(new URL(path,base),{
+      headers:{cookie:`sabalan_session=${token}`,'content-type':'application/json'},
+      ...(post && {method:'POST',body:'{}'}),
+    });
+    const reviews='/customer-sales/dispatch-reviews';
+    for (const token of [viewer.token,denied.token]) {
+      const listing=await dispatchAccess('/customer-accounts',token);
+      assert.equal(listing.status,200);
+      assert.equal((await listing.json() as any).data.canReviewDispatch,false);
+      assert.equal((await dispatchAccess(reviews,token)).status,403);
+      assert.equal((await dispatchAccess(reviews+'/example/reconcile',token,true)).status,403);
+      assert.equal((await dispatchAccess('/customer-sales/dispatch-postings/example/cost',token,true)).status,403);
+    }
+    const managerListing=await dispatchAccess('/customer-accounts',supervisor.token);
+    assert.equal((await managerListing.json() as any).data.canReviewDispatch,true);
+    assert.equal((await dispatchAccess(reviews,supervisor.token)).status,200);
+    assert.equal((await dispatchAccess(reviews+'/example/reconcile',supervisor.token,true)).status,409);
     const payload = { customerId: account.customerId };
     const source = { type: 'MANUAL', id: randomUUID(), version: 1, payload, hash: hashAccountingEvidence(payload) };
     const line = { dimensions: [], description: 'تکرار بدهی مشتری', originalAmount: '100', originalCurrency: 'IRR',

@@ -10,7 +10,7 @@ const Decimal = Prisma.Decimal.clone({ precision: 100 });
 
 // Line keys identify immutable physical allocations. A printed contract number
 // may instead identify a retail document, and must never select the debtor.
-export async function invoicePortions(tx: Tx, snapshot: InvoiceSource): Promise<Portion[]> {
+export async function invoicePortions(tx: Tx, snapshot: InvoiceSource, lineRials?: Map<string,bigint>): Promise<Portion[]> {
   const allocations = await tx.logisticsAllocationRevisionLine.findMany({
     where: { id: { in: snapshot.lines.map(line => line.key) }, revisionId: { in: snapshot.evidence.map(e => e.revisionId) } },
     select: { id: true, sourceContractId: true, partnerCaseId: true },
@@ -32,7 +32,9 @@ export async function invoicePortions(tx: Tx, snapshot: InvoiceSource): Promise<
     // Match invoice print rounding cumulatively, including fractional lines.
     const previous = BigInt(total.toFixed(0));
     total = total.plus(new Decimal(line.netAmount).mul(factor));
-    portion.amountRials += BigInt(total.toFixed(0)) - previous;
+    const amountRials = BigInt(total.toFixed(0)) - previous;
+    portion.amountRials += amountRials;
+    lineRials?.set(line.key,amountRials);
     result.set(contractId, portion);
   }
   if (!total.eq(new Decimal(snapshot.netAmount).mul(factor)))

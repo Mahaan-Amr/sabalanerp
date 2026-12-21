@@ -1,4 +1,5 @@
 export type CustomerAccountRow = {
+  sourceKind?: 'PARTNER'|'CUSTOMER';
   id: string; customerId: string; displayName: string; trustCategory: string; historical: boolean;
   receivableRials: string; unallocatedCreditRials: string; netBalanceRials: string; openItemCount: number; hasActivity: boolean;
 };
@@ -6,6 +7,7 @@ export type OperationAvailability = { status: 'CLOSED'; message: string } | { st
 export type CollectionPlan = { note: string; reminderDate: string | null; promiseDate: string | null; amountRials: string | null };
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type CustomerAccount = {
+  sourceKind?: 'PARTNER'|'CUSTOMER';
   allocationVersion?: string;
   advanceMovements?: Array<{ id: string; availableRials?: string; originId?: string | null; receiptId: string | null; creditItemId: string | null; contractId: string;
     actorId: string; occurredAt: string; deltaRials: string; reservedDeltaRials: string; reason: string; commandKey: string }>;

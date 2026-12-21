@@ -39,9 +39,9 @@ export async function prepareCustomerAllocationIntent(database: PrismaClient, ac
   const command = JSON.parse(serialized) as Prisma.InputJsonValue;
   const commandHash = hashAccountingEvidence(payload);
   return database.$transaction(async tx => {
-    const initial = await resolveCustomerWorkspace(tx, accountId);
+    const initial = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
-    const resolved = await resolveCustomerWorkspace(tx, accountId);
+    const resolved = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     if (resolved.customerId !== initial.customerId || !resolved.profile) return fail('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
     const prior = await tx.accountingCustomerAllocationIntent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
     if (prior) {
@@ -70,9 +70,9 @@ export async function cancelCustomerAllocationIntent(database: PrismaClient, acc
   if (Buffer.byteLength(serialized, 'utf8') > 1_000_000) return unknown();
   const commandHash = hashAccountingEvidence(payload);
   return database.$transaction(async tx => {
-    const initial = await resolveCustomerWorkspace(tx, accountId);
+    const initial = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
-    const resolved = await resolveCustomerWorkspace(tx, accountId);
+    const resolved = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     if (resolved.customerId !== initial.customerId || !resolved.profile) return unknown();
     const identity = {
       idempotencyKey: input.idempotencyKey, profileId: resolved.profile.id, ownerId: input.actor.id, commandHash,
@@ -119,7 +119,7 @@ export async function cancelCustomerAllocationIntent(database: PrismaClient, acc
  * only learn that this account is blocked, never the command or owner. */
 export async function readCustomerAllocationIntent(database: PrismaClient, accountId: string, actor: AllocationInput['actor']) {
   if (actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
-  const resolved = await resolveCustomerWorkspace(database, accountId);
+  const resolved = await resolveCustomerWorkspace(database, accountId,{actorId:actor.id,write:true});
   if (!resolved.profile) return unknown();
   const pending = await database.accountingCustomerAllocationIntent.findFirst({ where: { profileId: resolved.profile.id, state: 'PENDING' } });
   if (!pending) return unknown();
@@ -138,9 +138,9 @@ export async function reconcileCustomerAllocationIntent(database: PrismaClient, 
     return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'شناسه درخواست و دلیل مستند لغو لازم است.', 400);
   }
   return database.$transaction(async tx => {
-    const initial = await resolveCustomerWorkspace(tx, accountId);
+    const initial = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
-    const resolved = await resolveCustomerWorkspace(tx, accountId);
+    const resolved = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     if (resolved.customerId !== initial.customerId || !resolved.profile) return unknown();
     const intent = await tx.accountingCustomerAllocationIntent.findFirst({
       where: { id: input.intentId, profileId: resolved.profile.id },
@@ -168,7 +168,7 @@ export async function reconcileCustomerAllocationIntent(database: PrismaClient, 
 export async function readCustomerAllocationIntentByCommand(database: PrismaClient, accountId: string, input: AllocationInput) {
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (input.kind !== 'ALLOCATION' || !input.sourceAllocations || input.idempotencyKey.length < 8) return unknown();
-  const resolved = await resolveCustomerWorkspace(database, accountId);
+  const resolved = await resolveCustomerWorkspace(database, accountId,{actorId:input.actor.id,write:true});
   if (!resolved.profile) return unknown();
   const intent = await database.accountingCustomerAllocationIntent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   if (!intent) return readCustomerAllocationCommandStatus(database, accountId, input);

@@ -1,3 +1,4 @@
+import { internalContracts } from './accountingPartnerWorkspace';
 import { customerCompoundCommandWithin } from './accountingCustomerCommand';
 import { advanceShares } from './customerAdvanceRelease';
 import { readLogisticsReportContractQuantities } from './shipmentQuantityProjectionStore';
@@ -12,7 +13,7 @@ import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSou
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 
 type Projection = Awaited<ReturnType<typeof projectCustomerAccountPrisma>>;
-type Contract = Prisma.SalesContractGetPayload<{ select: typeof contractSelect }>;
+type Contract = Prisma.SalesContractGetPayload<{ select: typeof contractSelect }> & {internal?:{needsReview:boolean;awaitingExitRials:bigint;hash:string}};
 const contractSelect = {
   id: true, commercialRevision: true, commercialFlowVersion: true, status: true, isInactive: true,
   salesApprovalRevision: true, customerAcceptanceRevision: true, totalAmount: true, currency: true,
@@ -33,7 +34,7 @@ export function allocationVersion(account: Projection) {
 
 export async function previewAdvances(tx: Prisma.TransactionClient, contracts: Contract[], account: Projection, snapshot: string, asOf: Date) {
   const eligible = contracts.filter(isCommerciallyFinal);
-  const contractIds = eligible.map(row => row.id);
+  const contractIds = eligible.filter(row=>!row.internal).map(row => row.id);
   const result = new Map<string, { awaitingExitRials: bigint; designatedRials: bigint; version: string; needsReview: boolean }>();
   if (!eligible.length) return result;
   const items = await tx.contractItem.findMany({ where: { contractId: { in: contractIds }, retiredAt: null },
@@ -44,16 +45,16 @@ export async function previewAdvances(tx: Prisma.TransactionClient, contracts: C
     const total = contract.totalAmount && amountInToman(contract.totalAmount, contract.currency)?.mul(10);
     if (!total || !total.isInteger() || total.isNegative()) continue;
     const gross = BigInt(total.toFixed(0));
-    let needsReview = false;
+    let needsReview = contract.internal?.needsReview ?? false;
     const lines = items.filter(item => item.contractId === contract.id && item.productType?.toLowerCase() !== 'service').map(item => {
       const row = quantities.get(item.id);
       if (!row?.quantities || row.health !== 'CURRENT') needsReview = true;
       return { id: item.id, gross: item.totalPrice.toFixed(), contracted: row?.quantities?.contracted ?? '1',
         dispatched: row?.quantities?.physicallyDispatched ?? '0' };
     });
-    const awaitingExitRials = awaitingExitValue(gross, lines);
+    const awaitingExitRials = contract.internal?.awaitingExitRials ?? awaitingExitValue(gross, lines);
     const designatedRials = account.advanceMovements.filter(row => row.contractId === contract.id).reduce((sum, row) => sum + row.deltaRials, 0n);
-    const version = hashAccountingEvidence({ snapshot, lines, needsReview, contractId: contract.id, revision: contract.commercialRevision,
+    const version = hashAccountingEvidence({ snapshot, lines, needsReview, ...(contract.internal && {internal:contract.internal}), contractId: contract.id, revision: contract.commercialRevision,
       status: contract.status, gross, awaitingExitRials, designatedRials });
     result.set(contract.id, { awaitingExitRials, designatedRials, version, needsReview });
   }
@@ -94,7 +95,9 @@ export async function designateWithin(tx: Prisma.TransactionClient, input: Plan)
   await requireAllocationReservationWithin(tx, input.profileId, input);
   const ids = [...new Set(input.designations.map(row => row.contractId))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM sales_contracts WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
-  const contracts = await tx.salesContract.findMany({ where: { id: { in: ids }, customerId: input.customerId,
+  const profile=await tx.accountingCustomerProfile.findUniqueOrThrow({where:{id:input.profileId}});
+  const contracts = profile.partySourceKind==='PARTNER' ? await internalContracts(tx,profile.partySourceId,new Date())
+    : await tx.salesContract.findMany({ where: { id: { in: ids }, customerId: input.customerId,
     partnerKind: null, partnerCaseId: null, partnerCaseLink: null }, select: contractSelect });
   const account = await projectCustomerAccountPrisma(tx, { profileId: input.profileId, asOf: new Date() });
   const snapshot = allocationVersion(account);

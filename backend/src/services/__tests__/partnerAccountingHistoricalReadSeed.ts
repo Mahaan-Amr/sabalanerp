@@ -5,7 +5,7 @@ import { historicalAccountingFixture, writerBoundAccountingFixture, type Histori
 const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(value));
 
 export async function seedHistoricalAccountingRead(database: PrismaClient, password = 'HistoricalAccountingQa2026!', writerBound = false,
-  identity: HistoricalAccountingFixtureIdentity = {}): Promise<{
+  identity: HistoricalAccountingFixtureIdentity = {}, includeDispatchRows=false): Promise<{
   fixture: Awaited<ReturnType<typeof historicalAccountingFixture>> | Awaited<ReturnType<typeof writerBoundAccountingFixture>>;
   actorId: string; username: string; password: string;
 }> {
@@ -38,6 +38,17 @@ export async function seedHistoricalAccountingRead(database: PrismaClient, passw
         title: 'Historical test', titlePersian: 'آزمون تاریخچه', content: 'Fixture', customerId: 'historical-customer',
         departmentId: 'historical-department', createdBy: 'historical-partner', responsibleSellerId: 'historical-partner', partnerKind: 'PARTNER_CUSTOMER',
         partnerCaseId: row.id, partnerRevision: 1, partnerIntegrityHash: row.integrityHash } });
+      if (includeDispatchRows) {
+        const {id:caseId,integrityHash,internalRecordId}=f.row;
+        const {productRowId,unit,quantity,configurationHash}=f.revision.wholesaleEnvelope.products[0];
+        const deliveryId='historical-dispatch-row';
+        await tx.partnerProductRow.create({data:{id:productRowId,caseId}});
+        await tx.partnerCaseRowBinding.create({data:{caseId,revision:1,productRowId,configurationHash,quantity,unit,precisionPolicyVersion:'exact-v1'}});
+        await tx.partnerCaseDelivery.create({data:{caseId,revision:1,id:deliveryId,date:new Date(),destination:'آزمون'}});
+        await tx.partnerCaseDeliveryItem.create({data:{caseId,revision:1,deliveryId,productRowId,quantity}});
+        await tx.partnerFulfillmentLineage.create({data:{id:'historical-dispatch-row',caseId,caseRevision:1,integrityHash,
+          internalRecordId,productRowId,quantity,unit,recipient:{},deliveryIds:[deliveryId],commandId:'historical-dispatch-row'}});
+      }
       for (let version = 1; version <= f.persistedPlan.version; version++) {
         const id = version >= 4 ? `current-plan-${version}` : `historical-plan-${version}`;
         const original = version === 4 && writerBound ? f.storedPlans.get('current-plan-4')!.evidence

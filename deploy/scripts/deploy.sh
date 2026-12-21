@@ -2345,6 +2345,8 @@ $refresh_data
 EOF
     edge_stage="/var/lib/sabalan-blue-green/$edge_sha"
     refresh_stage="/var/lib/sabalan-blue-green/$refresh_sha"
+    SABALAN_NATIVE_STORAGE_OPERATOR="$OPERATIONS_ROOT"
+    SABALAN_NATIVE_STORAGE_COMMIT="$refresh_sha"
     [ "$OPERATIONS_ROOT" = "/var/lib/sabalan-blue-green/operator-$refresh_sha" ] &&
       [ "$(git -C "$OPERATIONS_ROOT" rev-parse HEAD)" = "$refresh_sha" ] && [ "$(git rev-parse HEAD)" = "$edge_commit" ] || exit 1
     export SABALAN_POSTGRES_SOCKET_GID

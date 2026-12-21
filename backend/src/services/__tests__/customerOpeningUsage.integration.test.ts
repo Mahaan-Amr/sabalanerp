@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createReceivableCheckPrisma } from '../accountingCustomerTreasuryPrisma';
-import { customerFinanceData } from './customerFinanceFixture';
+import { customerFinanceData, signedCustomerContract } from './customerFinanceFixture';
 import { createAuthoritativeSession } from '../identitySessionService';
 import { prisma as db } from '../../lib/prisma';
 import type { AddressInfo } from 'node:net';
@@ -39,11 +39,7 @@ test('historical review preserves settlements, isolates unknown usage and retrie
       headers: { 'content-type': 'application/json', cookie: 'sabalan_session=' + token },
       body: JSON.stringify(body, (_, value) => typeof value === 'bigint' ? value.toString() : value) });
     const department = await db.department.create({ data: { name: randomUUID(), namePersian: 'آزمون' } });
-    const makeContract = () => db.salesContract.create({ data: { customerId: customer.slice(9), createdBy: f.actor.id,
-      responsibleSellerId: f.actor.id, departmentId: department.id, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون',
-      content: '', status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
-      customerAcceptanceRevision: 1, createdAt: f.common.occurredAt, totalAmount: 300 } });
-    const contract = await makeContract();
+    const contract = await signedCustomerContract(f, customer, department.id);
     const bank = { financialAccountId: f.financial.id, bankLedgerId: f.bank.id };
     const receipt = await recordCustomerWorkspaceTreasury(db, customer, { ...f.common, ...bank, kind: 'RECEIPT',
       amountRials: 3000n, allocations: [], idempotencyKey: randomUUID() });

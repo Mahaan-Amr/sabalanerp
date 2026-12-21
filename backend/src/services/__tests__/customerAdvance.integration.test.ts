@@ -3,7 +3,7 @@ import { releaseOnReduction } from '../customerAdvanceRelease';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { customerFinanceFixture } from './customerFinanceFixture';
+import { customerFinanceFixture, signedCustomerContract } from './customerFinanceFixture';
 import { prepareCustomerAllocationIntent } from '../accountingCustomerAllocationIntent';
 import { recordCustomerWorkspaceTreasury, readCustomerWorkspace, recordCustomerAccountOperation } from '../accountingCustomerWorkspace';
 
@@ -16,18 +16,31 @@ test('designating across receipt and credit preserves liabilities and fences dir
     await db.user.create({ data: { id: f.actor.id, username: f.actor.id, email: 'advance@example.invalid',
       password: 'no-login', firstName: 'Test', lastName: 'Accountant', role: 'ADMIN' } });
     const department = await db.department.create({ data: { name: randomUUID(), namePersian: 'آزمون' } });
-    const makeContract = () => db.salesContract.create({ data: { customerId: customer.slice(9), createdBy: f.actor.id,
-      responsibleSellerId: f.actor.id, departmentId: department.id, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون',
-      content: '', status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
-      customerAcceptanceRevision: 1, createdAt: f.common.occurredAt, totalAmount: 300 } });
-    const contract = await makeContract();
+    const contract = await signedCustomerContract(f, customer, department.id);
+    const past = await readCustomerWorkspace(db, { id: customer, asOf: new Date('2026-10-10'), userId: f.actor.id });
+    for (const key of ['finalized', 'awaitingExit']) {
+      const measure = past.measures.find(row => row.key === key)!;
+      assert.equal(measure.amountRials, null);
+      assert.deepEqual(measure.rows, []);
+    }
+    assert.equal(past.contracts[0].advance, undefined);
     const bank = { financialAccountId: f.financial.id, bankLedgerId: f.bank.id };
     const receipt = await recordCustomerWorkspaceTreasury(db, customer, { ...f.common, ...bank, kind: 'RECEIPT',
       amountRials: 3000n, allocations: [], idempotencyKey: randomUUID() });
     for (const [kind, amountRials] of [['CREDIT', 2001n], ['DEBIT', 100n]] as const) {
       await recordCustomerAccountOperation(db, customer, { ...f.common, kind, amountRials, idempotencyKey: randomUUID() });
     }
-    const read = async () => readCustomerWorkspace(db, { id: customer, asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: f.actor.id });
+    const read = async () => {
+      // Read only once the application clock has caught up with the committed
+      // database snapshot used for the next command's optimistic version.
+      const asOf = (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at;
+      const deadline = Date.now() + 5000;
+      while (Date.now() < asOf.getTime()) {
+        assert.ok(Date.now() < deadline, 'Database clock ahead of application by more than five seconds');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return readCustomerWorkspace(db, { id: customer, asOf: new Date(), userId: f.actor.id });
+    };
     const before = await read();
     const creditItemId = before.openItems.find(row => row.kind === 'CREDIT')!.id;
     const openItemId = before.openItems.find(row => row.kind === 'RECEIVABLE')!.id;
@@ -73,7 +86,7 @@ test('designating across receipt and credit preserves liabilities and fences dir
     assert.equal(final.contracts[0].advance!.designatedRials, 5001n);
     assert.equal(final.debitOpenRials, 99n);
     const origin = final.advanceMovements.find(row => row.receiptId === receipt.id)!;
-    const destination = await makeContract();
+    const destination = await signedCustomerContract(f, customer, department.id);
     const targetAdvance = (await read()).contracts.find(row => row.id === destination.id)!.advance!;
     const transfer = { ...base, idempotencyKey: randomUUID(), sourceAllocations: [], allocationVersion: final.allocationVersion,
       designations: [{ originId: origin.id, receiptId: receipt.id, amountRials: 1234n,

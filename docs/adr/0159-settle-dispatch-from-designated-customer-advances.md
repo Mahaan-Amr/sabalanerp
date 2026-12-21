@@ -88,6 +88,8 @@ If all 10 healthy metres are for redelivery but only 8 have evidenced exits, cre
 
 At the reporting date count each economic receipt once through its effective components. Drill from total receipts to the receipt and components and from active reservations to their source, contract and invoice. Reservation, release, designation and consumption never increase receipts. The net comes from the ledger.
 
+Use the effective receipt event for ordinary cheques and the opening event for imported opening cheques. For a legacy instrument without a receipt event, use the creation cutoff and any available event history. If an ordinary contract changed after the cutoff and its earlier commercial terms cannot be verified, omit its allocation preview and mark the finalized and awaiting-exit totals as requiring review. Preserve traceable rows for other contracts. A missing historical amount must never be treated as zero.
+
 Use the same allocation screen for partial or complete settlement of prior financial obligations, including cheque obligations. Show references, before and after balances, editable source shares and the link to the original instrument. Do not reopen an invoice settled with that instrument.
 
 Enter, display and confirm operational amounts in tomans with Persian digits and dates in the Jalali calendar. Keep API and ledger values in exact whole rials. A draft restored after an uncertain command must round-trip ۱۲۳٫۴ tomans as 1234 rials exactly once.

@@ -97,9 +97,12 @@ export const singleChequeReceipt = (receipt: CustomerAccount['receipts'][number]
   receipt.componentKind === 'CHECK' && Boolean(receipt.checkInstrumentId && receipt.sourceAssetLedgerId)
   && receipt.source?.type === 'CHECK_INSTRUMENT' && receipt.source.id === receipt.checkInstrumentId
   && !receipt.receiptGroupId && !receipt.sourceParentId;
+export function isChequeOperation(kind: AccountOperationKind) {
+  return ['CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
+}
+
 export function scopedChequeOperation(kind: AccountOperationKind, availability: OperationAvailability | undefined, receipts: CustomerAccount['receipts']) {
-  return ['CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind)
-    && availability?.status === 'AVAILABLE' && receipts.some(singleChequeReceipt);
+  return isChequeOperation(kind) && availability?.status === 'AVAILABLE' && receipts.some(singleChequeReceipt);
 }
 export function allocatableChequeReceipts(account: CustomerAccount) {
   const available = new Set(account.treasuryChecks

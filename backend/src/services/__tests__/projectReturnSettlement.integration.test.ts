@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { customerFinanceFixture } from './customerFinanceFixture';
+import { customerFinanceFixture, signedCustomerContract } from './customerFinanceFixture';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from '../accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from '../accountingLedgerPrismaRepository';
 import { reverseProjectReturnWithin, settleProjectReturnWithin } from '../projectReturnSettlement';
@@ -16,11 +16,7 @@ test('return settlement offsets 50 and fences 40 from free credit of 10', { skip
     await db.user.create({ data: { id: f.actor.id, username: f.actor.id, email: 'advance@example.invalid',
       password: 'no-login', firstName: 'Test', lastName: 'Accountant', role: 'ADMIN' } });
     const department = await db.department.create({ data: { name: randomUUID(), namePersian: 'آزمون' } });
-    const makeContract = () => db.salesContract.create({ data: { customerId: customer.slice(9), createdBy: f.actor.id,
-      responsibleSellerId: f.actor.id, departmentId: department.id, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون',
-      content: '', status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
-      customerAcceptanceRevision: 1, createdAt: f.common.occurredAt, totalAmount: 300 } });
-    const contract = await makeContract();
+    const contract = await signedCustomerContract(f, customer, department.id);
     const debit = await recordCustomerAccountOperation(db, customer, { ...f.common, kind:'DEBIT', amountRials:50n, idempotencyKey:randomUUID() });
     const read = () => readCustomerWorkspace(db, { id:customer, asOf:new Date(), userId:f.actor.id });
     const before = await read();

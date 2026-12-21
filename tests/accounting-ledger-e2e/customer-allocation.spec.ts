@@ -563,15 +563,24 @@ test('overview reconciles free and assigned receipts and links each card to its 
   await button('خلاصه').click();
   await expect(page.getByText('تخصیص نمونه',{exact:true})).toBeVisible();
   await expect(page.getByText(/^بانکی ·/).filter({visible:true})).toBeVisible();
-  await page.setViewportSize({width:390,height:844});
-  await assertNoHorizontalOverflow(page);
+  const stats = page.getByRole('group',{name:'شاخص‌های حساب'});
+  for (const [width,columns] of [[1742,4],[390,2]]) {
+    await page.setViewportSize({width,height:844});
+    await assertNoHorizontalOverflow(page);
+    const positions = await stats.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left));
+    expect(new Set(positions).size).toBe(columns);
+    await stats.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
+    await stats.screenshot({path:test.info().outputPath('overview-' + width + '.png')});
+  }
+  await expect(stats.getByRole('button')).toHaveCount(4);
+  await expect(stats).not.toContainText('تومان');
   for (const [label,total] of [
-    ['مجموع مالی کل قراردادها','۲۸۰٬۰۰۰٬۰۰۰ ریال'],['مجموع کل دریافتی‌ها','۱۱۰٬۰۰۵٬۰۰۰ ریال'],
-    ['خالص فاکتورهای فروش خارج‌شده','۱۰۰٬۰۰۰ ریال'],['مجموع مبالغ اختصاص‌نیافته (پیش‌دریافت‌ها)','۹٬۹۹۷٬۰۰۰ ریال'],
-    ['بستانکاری مستقل آزاد','۰ تومان'],['قابل استرداد نقدی','۹۹۹٬۷۰۰ تومان'],['مبلغ قراردادهای جاری','تومان'],
+    ['قراردادها','۲۸۰٬۰۰۰٬۰۰۰ ریال'],['دریافت‌ها','۱۱۰٬۰۰۵٬۰۰۰ ریال'],
+    ['فاکتورهای فروش','۱۰۰٬۰۰۰ ریال'],['پیش‌دریافت','۹٬۹۹۷٬۰۰۰ ریال'],
   ]) {
-    await expect(button(label)).toContainText(total);
-    await button(label).click();
+    const card = stats.getByRole('button',{name:label,exact:true});
+    await expect(card).toHaveText(label + total);
+    await card.click();
     await expect(button('بازگشت به خلاصه')).toBeVisible();
     if (label.includes('فاکتورهای')) await expect(page.getByText('برگشت فروش',{exact:true})).toBeVisible();
     await button('بازگشت به خلاصه').click();

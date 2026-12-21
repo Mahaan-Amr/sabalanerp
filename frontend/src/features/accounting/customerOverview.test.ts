@@ -15,13 +15,11 @@ test('overview keeps finalized, net receipts, net dispatched and free advances d
     exitedSales:[{amountRials:'9007199254740999'},{amountRials:'-200'}],
     openItems:[{id:'x',kind:'CREDIT',freeRials:'1000',refundableRials:'0'}],
   } as unknown as CustomerAccount;
-  const cards = customerOverview(account, 'جاری');
-  assert.deepEqual(cards.slice(0,4).map(row => row.value),
+  const cards = customerOverview(account);
+  assert.deepEqual(cards.map(row => row.value),
     ['280000000','110000000','9007199254740799','9997000'].map(rialText));
   assert.deepEqual(cards[3].rows.map(row => row.id), ['bank']);
-  assert.deepEqual(cards[4].rows.map(row => row.id), ['x']);
-  assert.equal(cards[6].value, 'جاری');
-  const unknown = customerOverview({...account,measures:[],exitedSales:undefined}, '');
+  const unknown = customerOverview({...account,measures:[],exitedSales:undefined});
   assert.equal(unknown[1].value, 'نیازمند بررسی');
   assert.equal(unknown[2].value, 'نیازمند بررسی');
 });

@@ -37,7 +37,7 @@ export default function CustomerChequeReceiptFields({ draft, onChange, candidate
         <ErpField label="شماره چک" required><ErpInput required value={draft.serialNumber} onChange={event => set({ serialNumber: event.target.value })} /></ErpField>
         <ErpField label="بانک چک" required><ErpInput required value={draft.bankName} onChange={event => set({ bankName: event.target.value })} /></ErpField>
         <ErpField label="شناسه صیادی"><ErpInput inputMode="numeric" value={draft.sayadId} onChange={event => set({ sayadId: event.target.value })} /></ErpField>
-        <ErpPersianDateField label="سررسید چک" value={draft.dueAt} onChange={dueAt => set({ dueAt })} valueFormat="iso-date" required />
+        <ErpPersianDateField persianDigits label="سررسید چک" value={draft.dueAt} onChange={dueAt => set({ dueAt })} valueFormat="iso-date" required />
       </>}
       <ErpField label="حساب مالی نگهداری چک" required>
         <ErpSearchableSelect required aria-label="حساب مالی نگهداری چک" value={financialId} onChange={event => onFinancialChange(event.target.value)}>

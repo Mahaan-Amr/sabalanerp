@@ -1,4 +1,5 @@
 'use client';
+import { toPersianDigits } from '@/lib/numberFormat';
 import { ErpField, ErpInput, ErpTextarea } from '@/components/erp';
 import React from 'react';
 import { partnerTrackingCode } from '@sabalanerp/partner-sales-contracts';
@@ -217,7 +218,7 @@ export const evidenceMoney = (amount: string | number | null | undefined, curren
 
 export const dateFa = (value?: string | Date | null) => {
   if (!value) return '—';
-  return PersianCalendar.formatForDisplay(String(value));
+  return toPersianDigits(PersianCalendar.formatForDisplay(String(value)));
 };
 
 export function PartnerAccountingIdentity({ context }: { context?: {

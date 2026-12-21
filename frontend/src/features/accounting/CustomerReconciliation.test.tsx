@@ -9,8 +9,8 @@ test('a bank mismatch names the receipt, the expected amount and the action, eve
     appliedRials: '0', refundedRials: '0', issues: [{ code: 'BANK', recordId: 'receipt-24', expectedRials: '20', actualRials: '12' }] }} />);
   assert.match(html, /receipt-24/);
   assert.match(html, /حساب مالی/);
-  assert.match(html, /۲۰ ریال/);
-  assert.match(html, /۱۲ ریال/);
+  assert.match(html, /۲ تومان/);
+  assert.match(html, /۱٫۲ تومان/);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
 });
 
@@ -22,7 +22,7 @@ test('invoice matching separates ledger conflicts and uncertain usage even when 
       { ...row, status: 'EXACT' }, { ...row, itemId: 'item-2', status: 'CONFLICT', ledgerRials: '100' },
       { ...row, itemId: 'item-3', status: 'UNPROVEN', invoiceNumber: null },
     ] }} />);
-  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'sale-1', 'voucher-1', '۱۰۱ ریال', '۱ ریال'])
+  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'sale-1', 'voucher-1', '۱۰٫۱ تومان', '۰٫۱ تومان'])
     assert.ok(html.includes(label), label);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
 });

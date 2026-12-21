@@ -39,7 +39,7 @@ export type CustomerAccount = {
   treasuryChecks: Array<{ id: string; serialNumber: string; sayadId?: string | null; receipt?: { id: string } | null; bankName: string; amountRials: string; clearedRials?: string; unpaidRials?: string;
     dueAt: string; status: string; direction: string; events?: Array<{ sequence: number }> }>;
   openItems: AccountItem[]; activityItems: AccountItem[];
-  receipts: Array<{ id: string; amountRials: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
+  receipts: Array<{ id: string; amountRials: string; freeRials?: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
     componentKind?: string; payerName?: string; receiptGroupId?: string | null; checkInstrumentId?: string | null; sourceParentId?: string | null; sourceAssetLedgerId?: string | null; source?: { type: string; id: string };
     allocatedRials: string; refundedRials: string; occurredAt: string; postedVoucherId: string;
     adjustments?: Array<{ id: string; kind: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string; reason: string; reference: string }>;
@@ -48,7 +48,7 @@ export type CustomerAccount = {
   receiptHistory?: Array<{ id: string; amountRials: string; effectiveAmountRials: string; occurredAt: string; postedVoucherId: string; resolutionOccurredAt: string;
     adjustments: Array<{ id: string; reason: string; reference: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string }> }>;
 };
-export type AccountItem = { id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
+export type AccountItem = { freeRials?: string; id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
   contractId: string | null; financialRecordId?: string | null; originalRials: string; remainingRials: string; dueAt: string; postedAt: string; ledgerVoucherId: string; agingDays: number };
 export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
 export const accountOperationLabels: Record<AccountOperationKind, string> = { RECEIPT: 'ثبت دریافت', ALLOCATION: 'تخصیص اعتبار', ALLOCATE_CHEQUE: 'تخصیص دریافت چکی', REVERSE_ALLOCATION: 'برگشت تخصیص',
@@ -67,6 +67,12 @@ export const accountStatusLabels: Record<string, string> = {
 export const receiptRemainingRials = (receipt: CustomerAccount['receipts'][number]) => receipt.remainingRials
   ?? (BigInt(receipt.effectiveAmountRials ?? receipt.amountRials) - BigInt(receipt.allocatedRials) - BigInt(receipt.refundedRials)).toString();
 export const receiptIsCheck = (receipt: CustomerAccount['receipts'][number]) => receipt.componentKind === 'CHECK' || receipt.source?.type === 'CHECK_INSTRUMENT';
+export const freeReceiptRials = (receipt: CustomerAccount['receipts'][number]) => receipt.freeRials ?? receiptRemainingRials(receipt);
+export function refundableReceiptRials(receipt: CustomerAccount['receipts'][number]) {
+  const free = freeReceiptRials(receipt);
+  const backed = receipt.refundableRials ?? (receiptIsCheck(receipt) ? '0' : free);
+  return BigInt(backed) < BigInt(free) ? backed : free;
+}
 export const singleChequeReceipt = (receipt: CustomerAccount['receipts'][number]) =>
   receipt.componentKind === 'CHECK' && Boolean(receipt.checkInstrumentId && receipt.sourceAssetLedgerId)
   && receipt.source?.type === 'CHECK_INSTRUMENT' && receipt.source.id === receipt.checkInstrumentId
@@ -80,17 +86,30 @@ export function allocatableChequeReceipts(account: CustomerAccount) {
     .filter(row => ['RECEIVED', 'DEPOSITED', 'CLEARED', 'PARTIAL_SETTLED', 'ENDORSED', 'ASSIGNED'].includes(row.status))
     .map(row => row.id));
   return account.receipts.filter(row => row.checkInstrumentId && available.has(row.checkInstrumentId)
-    && row.postedVoucherId && BigInt(receiptRemainingRials(row)) > BigInt(0));
+    && row.postedVoucherId && BigInt(freeReceiptRials(row)) > BigInt(0));
 }
 export const accountBalanceLabel = (value: string) => BigInt(value) > BigInt(0) ? 'بدهکار' : BigInt(value) < BigInt(0) ? 'بستانکار' : 'تراز';
 export const normalizeAccountAmount = (value: string) => value.replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
   .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit))).replace(/[,٬\s]/g, '').replace(/−/g, '-');
+
+function moneyText(value: string, rials: boolean) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!match) return null;
+  const [, sign, digits, decimals = ''] = match;
+  const whole = rials ? digits.slice(0, -1) || '0' : digits;
+  const fraction = ((rials ? digits.slice(-1) : '') + decimals).replace(/0+$/, '');
+  const integer = BigInt(whole).toLocaleString('fa-IR');
+  return sign + integer + (fraction ? '٫' + fraction.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : '');
+}
+
+export function editableTomans(rials: string) {
+  return moneyText(rials, true) ?? '';
+}
+
 export function accountMoney(value: string | null | undefined, currency = 'IRR') {
   if (value == null) return 'تعیین نشده';
-  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
-  if (!match) return 'مبلغ نامعتبر';
-  const integer = (match[1] && BigInt(match[2]) === BigInt(0) && match[3] ? "−" : "") + BigInt(`${match[1]}${match[2]}`).toLocaleString('fa-IR');
-  const fraction = match[3]?.replace(/0+$/, '');
-  const suffix = currency === 'IRR' || currency === 'ریال' ? 'ریال' : currency === 'IRT' || currency === 'تومان' ? 'تومان' : currency;
-  return `${integer}${fraction ? `٫${fraction.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)])}` : ''} ${suffix}`;
+  const rials = currency === 'IRR' || currency === 'ریال';
+  const amount = moneyText(value, rials);
+  if (amount === null) return 'مبلغ نامعتبر';
+  return amount.replace('-', '−') + ' ' + (rials || currency === 'IRT' ? 'تومان' : currency);
 }

@@ -1,0 +1,74 @@
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { AccountingCustomerTreasuryError, hashCustomerTreasuryEvidence, type CustomerSaleRecognitionCommand, type CustomerTreasuryActor } from '../accountingCustomerTreasury';
+import { issueCustomerTaxWithin } from '../accountingCustomerTreasuryPrisma';
+import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from '../accountingLedgerFoundation';
+import { createAccountingLedgerPrismaRepository } from '../accountingLedgerPrismaRepository';
+
+import { partnerOwner } from '../accountingPartnerWorkspace';
+type Line = CustomerSaleRecognitionCommand['lines'][number];
+type Source = {dispatch:{ruleId:string;invoiceId:string};assessedLines:Line[]};
+type Result = { costRials:string; taxInvoiceId:string; voucherId:string|null; actorId:string };
+function unavailable(): never {
+  throw new AccountingCustomerTreasuryError('DISPATCH_COST_REQUIRED','برای همه ردیف‌های همین خروج، آخرین شاهد معتبر بهای انبار و دوره باز لازم است.',409);
+}
+
+// Valuation can only be published after shipment evidence commits. Never invent
+// a zero cost in a tax line or expose a pending line as a return candidate.
+export async function completeDispatchCost(db: PrismaClient, input:{invoiceId:string;actor:CustomerTreasuryActor}) {
+  const { actor,invoiceId } = input;
+  if (actor.profile!=='ACCOUNTING_MANAGER') throw new AccountingCustomerTreasuryError('ACCOUNTING_MANAGER_REQUIRED','تکمیل بهای خروج به مدیر حسابداری نیاز دارد.',403);
+  return db.$transaction(async tx=>{
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dispatch-cost:'+invoiceId}))`;
+    const invoice=await tx.accountingCommercialCustomerInvoice.findUnique({where:{id:invoiceId},include:{profile:true}});
+    if (!invoice?.dispatchInvoiceId || !invoice.taxInvoiceId || invoice.status!=='POSTED') return unavailable();
+    if (invoice.profile.partySourceKind==='PARTNER') await partnerOwner(tx,invoice.profile.partySourceId,{actorId:actor.id,write:true});
+    const pending=await tx.accountingExceptionCase.findFirst({where:{code:'DISPATCH_COST_PENDING',sourceType:'COMMERCIAL_INVOICE',sourceId:invoiceId}});
+    if (!pending || pending.evidenceHash!==invoice.commandHash) return unavailable();
+    const sale=await tx.accountingLedgerVoucher.findUniqueOrThrow({where:{id:invoice.ledgerVoucherId},include:{period:true}});
+    if (sale.status!=='POSTED' || sale.sourceType!=='CONTROL_TRANSFER' || sale.sourceHash!==hashAccountingEvidence(sale.sourcePayload)) return unavailable();
+    if (pending.status==='RESOLVED') return pending.resolutionEvidence as Result;
+    const {dispatch,assessedLines}=sale.sourcePayload as unknown as Source;
+    if (dispatch.invoiceId!==invoice.dispatchInvoiceId || !assessedLines.length || sale.period.status!=='OPEN') return unavailable();
+    const rule=await tx.accountingCustomerPostingRule.findUniqueOrThrow({where:{id:dispatch.ruleId}});
+    if (rule.legalEntityId!==invoice.profile.legalEntityId) return unavailable();
+    const lines:Line[]=[];
+    for (const line of assessedLines) {
+      const witnesses=await tx.shipmentQuantityEvidence.findMany({where:{sourceId:invoice.controlEvidenceId+':'+line.id,
+        kind:{in:['PHYSICAL_EXIT','MANUAL_OUTAGE_EXIT']},productRowId:line.productRowId,effectiveAt:invoice.issuedAt}});
+      if (witnesses.length!==1) return unavailable();
+      const shipment=witnesses[0];
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'inventory-valuation:'+shipment.id}))`;
+      const latest=await tx.inventoryValuationEvidence.findFirst({where:{shipmentQuantityEvidenceId:shipment.id},orderBy:{valuationVersion:'desc'}});
+      if (!latest || latest.valuationMethod!=='SPECIFIC_IDENTIFICATION' || latest.contractId!==invoice.contractId ||
+          latest.productRowId!==line.productRowId || !latest.quantity.equals(line.quantity) || !shipment.quantity.eq(line.quantity)) return unavailable();
+      const cost=await tx.accountingInventoryCostEvidence.findUnique({where:{sourceType_sourceId_sourceVersion:{
+        sourceType:'INVENTORY_VALUATION_EVIDENCE',sourceId:latest.id,sourceVersion:latest.valuationVersion}}});
+      if (!cost || cost.legalEntityId!==rule.legalEntityId || cost.contractId!==invoice.contractId || cost.productRowId!==line.productRowId ||
+          !cost.quantity.eq(line.quantity) || !cost.costRials.eq(latest.totalCostRials) || cost.effectiveAt.getTime()!==invoice.issuedAt.getTime() ||
+          cost.evidenceHash!==hashCustomerTreasuryEvidence({legalEntityId:cost.legalEntityId,sourceType:cost.sourceType,
+            sourceId:cost.sourceId,sourceVersion:cost.sourceVersion,contractId:cost.contractId,productRowId:cost.productRowId,
+            quantity:cost.quantity.toFixed(3),costRials:BigInt(cost.costRials.toFixed()),effectiveAt:cost.effectiveAt,payload:cost.payload})) return unavailable();
+      lines.push({...line,netRials:BigInt(line.netRials),taxRials:BigInt(line.taxRials),costEvidenceId:cost.id,costRials:BigInt(cost.costRials.toFixed())});
+    }
+    const total=lines.reduce((sum,row)=>sum+row.costRials,0n);
+    const payload={invoiceId,originalVoucherId:sale.id,costEvidenceIds:lines.map(row=>row.costEvidenceId)};
+    const source={type:'DISPATCH_COST',id:invoiceId,version:1,payload,hash:hashAccountingEvidence(payload)};
+    let voucherId:string|null=null;
+    if (total>0n) {
+      const app=createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx,true),{now:()=>new Date(),nextReference:()=> 'ACC-'+randomUUID()});
+      const line=(accountId:string,debit:boolean)=>({accountId,debitRials:debit?total:0n,creditRials:debit?0n:total,dimensions:[],
+        description:'بهای موجودی فروش خروج',originalAmount:total.toString(),originalCurrency:'IRR',rawAmountBeforeRounding:total.toString(),
+        roundingRuleVersion:IRR_ROUNDING_RULE_V1,evidence:source});
+      const draft=await app.createManualDraft({bookId:sale.bookId,periodId:sale.periodId,fiscalYearId:sale.fiscalYearId,actor,source,
+        documentDate:invoice.issuedAt,occurredAt:invoice.issuedAt,idempotencyKey:'dispatch-cost:'+invoiceId,correlationId:sale.correlationId,
+        description:'بهای موجودی فروش خروج',lines:[line(rule.costAccountId,true),line(rule.inventoryAccountId,false)]});
+      voucherId=(await app.postVoucher({voucherId:draft.id,actor,reason:'تکمیل بهای موجودی با شناسایی ویژه'})).id;
+    }
+    await issueCustomerTaxWithin(tx,{taxInvoiceId:invoice.taxInvoiceId,invoiceId,legalEntityId:rule.legalEntityId,voucherId:sale.id,
+      recognizedAt:invoice.issuedAt,netRials:BigInt(invoice.netRials.toFixed()),taxRials:BigInt(invoice.taxRials.toFixed()),lines});
+    const result={voucherId,costRials:total.toString(),taxInvoiceId:invoice.taxInvoiceId,actorId:actor.id};
+    await tx.accountingExceptionCase.update({where:{id:pending.id,status:'OPEN'},data:{status:'RESOLVED',resolvedAt:new Date(),resolutionEvidence:result}});
+    return result;
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:30000});
+}

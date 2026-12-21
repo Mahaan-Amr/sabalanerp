@@ -13,8 +13,9 @@ const object = (value: unknown): Record<string, unknown> =>
 export class PartnerQuantityEvidenceConflictError extends Error {}
 const conflict = (): never => { throw new PartnerQuantityEvidenceConflictError('Partner shipment quantity evidence integrity conflict'); };
 
+import { shipmentQuantityEvidenceHashMatches } from '../../shipmentQuantityProjectionStore';
 const matchesPartnerEvidenceHash = (fact: PartnerPersistedShipmentEvidence) => {
-  if (fact.integrityHash === shipmentQuantityEvidenceIntegrityHash(fact)) return true;
+  if (shipmentQuantityEvidenceHashMatches(fact)) return true;
   // The original allocation writer hashed these fields in insertion order.
   // PostgreSQL jsonb can return the same fields in a different order.
   if (fact.sourceType !== 'PARTNER_LOGISTICS_ALLOCATION_REVISION' || fact.kind !== 'ALLOCATION_FINALIZED') return false;

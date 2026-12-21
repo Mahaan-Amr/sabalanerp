@@ -1,0 +1,9 @@
+# Trip debt and inventory reconciliation
+
+ADR-0159 establishes debt at physical departure for every carrier. A posted sale has one commercial invoice and one receivable per contract portion. The Guard or registered outage witness identifies the departure. The immutable trip invoice supplies the line values. The effective posting rule supplies the accounting authority. The Partner portion belongs to Sabalan’s internal sale to the Partner.
+
+Use حساب‌های مالی مشتریان → رسیدگی به خروج‌ها with Accounting administration and both customer posting and treasury edit access. Partner review additionally requires case write authority. For an unmatched past exit, open the loading and issue the missing trip invoice, then review the waybill and the proposed match. Record why the match and any conflicting historical transfer policy are resolved. Existing opening or receivable conflicts must be reconciled first. Missing active relationships may be provisioned from the exact approved financial source. Cancelled relationships stay cancelled.
+
+Check the single primary IRR book, open posting period and effective customer rule. In مرکز مالیات use one effective SALE rule for DISPATCH or an eligible ORIGINAL rule when DISPATCH is absent. INCLUSIVE preserves the invoiced gross and requires an exact whole-rial split. Ambiguous or unavailable rules leave the exit in review. Reprocessing uses the same witness and cannot consume the source twice.
+
+The initial voucher records receivable, revenue and applicable output tax. The trip remains in review pending inventory evidence. Publish specific identification valuation and cost for each physical shipment line. In the review list choose تأیید و ثبت بهای مستند while the original period is open. This records cost and inventory separately and completes the tax invoice and outbox exactly once. Pending cost is unknown. A pending sale has no tax lines available for a return. A closed period requires the existing period controls.

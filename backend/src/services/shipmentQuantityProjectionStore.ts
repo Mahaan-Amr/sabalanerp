@@ -164,7 +164,7 @@ const evidenceMetadataWriteOrder: Record<string, readonly string[]> = {
   CONTRACT_QUANTITY_VERSION_CAPTURE_CONFLICT: ['financialRecordId', 'financiallyApprovedAt', 'reason'],
 };
 
-export const shipmentQuantityEvidenceHashMatches = (item: ShipmentQuantityEvidence) => {
+export const shipmentQuantityEvidenceHashMatches = (item: ShipmentQuantityEvidence | PartnerPersistedShipmentEvidence) => {
   if (item.integrityHash === shipmentQuantityEvidenceIntegrityHash(item)) return true;
   const order = evidenceMetadataWriteOrder[item.sourceType];
   const stored = item.metadata || {};

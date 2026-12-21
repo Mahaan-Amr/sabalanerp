@@ -1,9 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { multiplyContractMonetaryAmounts, roundContractPayableTotal, sumContractMonetaryAmounts } from '@sabalanerp/contract-product-graph';
 import {
-  ErpButton, ErpCard, ErpField, ErpFieldView, ErpInlineState, ErpInput,
+  ErpButton, ErpCheckbox, ErpCard, ErpField, ErpFieldView, ErpInlineState, ErpInput,
   ErpPage, ErpSection, ErpSheet, ErpSkeleton, ErpStatus,
 } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
@@ -11,16 +10,16 @@ import {
   isProjectReturnAllocationEditable, projectReturnAccountingHref, projectReturnAllocationApi, projectReturnAllocationStatuses,
   type ProjectAllocationInput, type ProjectFinancialAllocationSource, type ProjectReturnAllocationReview, type ProjectReturnRateBasis,
 } from './projectReturnAllocationApi';
-import { displayExactDecimal, displayStoneReturnQuantity, stoneReturnUnitLabels, type StoneReturnSourceKey } from './stoneReturnApi';
+import { displayExactDecimal, displayReturnToman, displayStoneReturnQuantity, stoneReturnUnitLabels, type StoneReturnSourceKey } from './stoneReturnApi';
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms } from './stoneReturnQuantityInput';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
 import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
 import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 import { ProjectReturnPriorPosting } from './ProjectReturnPriorPosting';
-import { rateLabel } from './StoneReturnPosting';
 
-type DraftFields = { rate: string; quantities: Record<string, string> };
-type FieldErrors = { rate?: string; quantities: Record<string, string> };
+
+type DraftFields = { services: Record<string, number[]>; quantities: Record<string, string> };
+type FieldErrors = { quantities: Record<string, string> };
 type ReviewItem = ProjectReturnAllocationReview['items'][number];
 
 const sourceKey = (row: StoneReturnSourceKey | ProjectFinancialAllocationSource) => JSON.stringify('financialRecordId' in row
@@ -31,46 +30,12 @@ const dateText = (iso: string) => new Date(iso).toLocaleString('fa-IR', { dateSt
 const contractDateText = (value: string) => /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)
   ? new Date(value).toLocaleDateString('fa-IR', { dateStyle: 'short', timeZone: 'Asia/Tehran' })
   : value;
-const blankFields: DraftFields = { rate: '', quantities: {} };
+const blankFields: DraftFields = { services: {}, quantities: {} };
 const agreedRateBasis = (unit: string): ProjectReturnRateBasis => unit === 'meter' ? 'HEALTHY_SQUARE_METER' : 'RECEIPT_UNIT';
-const isPositiveRate = (rate: string) => rate.length <= 100 && /^\d+(?:\.\d+)?$/.test(rate) && nonzero(rate);
-
-function previewDraftAmount(item: ReviewItem, fields: DraftFields) {
-  const rate = normalizeStoneReturnQuantity(fields.rate, true);
-  const width = item.unit === 'meter' ? item.effectiveWidthMeters : '1';
-  if (!isPositiveRate(rate) || !width || unavailableRows(item, fields).length) return null;
-
-  const toAtoms = (value: string) => stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(value), item.unit);
-  const savedQuantities = new Map(item.rows.map(row => [sourceKey(row), toAtoms(row.quantity)]));
-  const quantities: string[] = [];
-  let total = BigInt(0);
-  let changed = false;
-  const zero = BigInt(0);
-  for (const candidate of item.candidates) {
-    const key = sourceKey(candidate);
-    const value = fields.quantities[key]?.trim();
-    const quantity = value ? toAtoms(value) : zero;
-    if (quantity === null) return null;
-    changed ||= quantity !== (savedQuantities.get(key) ?? zero);
-    if (quantity === zero) continue;
-
-    total += quantity;
-    quantities.push(normalizeStoneReturnQuantity(value!));
-  }
-  // A stale saved allocation remains stale when only its rate changes.
-  changed ||= item.rows.some(row => !item.candidates.some(candidate => sourceKey(candidate) === sourceKey(row)));
-  const healthy = toAtoms(item.healthyQuantity);
-  if ((item.allocationError && !changed) || total === zero || healthy === null || total > healthy) return null;
-  const allocated = sumContractMonetaryAmounts(quantities);
-
-  const billable = multiplyContractMonetaryAmounts(allocated, width);
-  return roundContractPayableTotal(multiplyContractMonetaryAmounts(billable, rate), 'IRR').roundedAmount;
-}
-
 function fieldsFromReview(review: ProjectReturnAllocationReview) {
   return Object.fromEntries(review.items.map(item => [
     item.id, {
-      rate: item.agreedUnitRateRials ?? '',
+      services: Object.fromEntries(item.rows.map(row => [sourceKey(row), row.serviceIndexes ?? []])),
       quantities: Object.fromEntries(item.rows.map(row => [sourceKey(row), normalizeStoneReturnQuantity(row.quantity)])),
     },
   ]));
@@ -122,17 +87,14 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
   const quantity = (value: string) => displayStoneReturnQuantity(value, item.unit);
   const healthy = nonzero(item.healthyQuantity);
   const linear = agreedRateBasis(item.unit) === 'HEALTHY_SQUARE_METER';
-  const rateFieldLabel = linear ? 'نرخ توافقی هر مترمربع سالم (ریال)' : rateLabel(item.unit);
-  const hasServices = item.candidates.some(candidate => candidate.serviceRates?.length);
-  const fieldsChanged = normalizeStoneReturnQuantity(fields.rate, true) !== (item.agreedUnitRateRials ?? '')
-    || item.candidates.some(candidate => {
+  const fieldsChanged = item.candidates.some(candidate => {
       const key = sourceKey(candidate);
       const saved = item.rows.find(row => sourceKey(row) === key);
-      return stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.quantities[key] || '0'), item.unit)
+      return JSON.stringify(fields.services[key] ?? []) !== JSON.stringify(saved?.serviceIndexes ?? [])
+        || stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.quantities[key] || '0'), item.unit)
         !== stoneReturnQuantityAtoms(saved?.quantity ?? '0', item.unit);
     });
-  const draftAmount = previewBlocked ? null : editable && fieldsChanged
-    ? hasServices ? null : previewDraftAmount(item, fields) : item.draftAmountRials;
+  const draftAmount = previewBlocked || fieldsChanged ? null : item.draftAmountRials;
   const savedRows = new Map(item.rows.map(row => [sourceKey(row), row.quantity]));
   const changeQuantity = (key: string, value: string) => onChange({ ...fields, quantities: { ...fields.quantities, [key]: value } });
 
@@ -156,18 +118,15 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
         label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} width={item.effectiveWidthMeters} />}
       {healthy && <>
         <div className="grid gap-2 sm:grid-cols-2">
-          {editable ? <ErpField label={rateFieldLabel} error={errors?.rate}>
-            <ErpInput numberFormat="money" value={fields.rate} disabled={pending}
-              onChange={event => onChange({ ...fields, rate: event.target.value })} />
-          </ErpField> : <ErpFieldView label={rateFieldLabel}
-            value={item.agreedUnitRateRials === null ? '—' : displayExactDecimal(item.agreedUnitRateRials)} />}
+          {item.agreedUnitRateRials && <ErpFieldView label="نرخ توافقی پیشین"
+            value={displayReturnToman(item.agreedUnitRateRials)} />}
           <ErpFieldView label="مبلغ پیش‌نویس تخصیص"
             hint={linear && !item.effectiveWidthMeters ? 'عرض مؤثر در رسید ثبت نشده است.'
-              : editable && hasServices && fieldsChanged ? 'مبلغ کل با ابزار و پرداخت پس از ذخیرهٔ پیش‌نویس نمایش داده می‌شود.' : undefined}
-            value={draftAmount == null ? '—' : `${displayExactDecimal(draftAmount)} ریال`} />
+              : editable && fieldsChanged ? 'مبلغ کل با خدمات انتخابی پس از ذخیرهٔ پیش‌نویس نمایش داده می‌شود.' : undefined}
+            value={draftAmount == null ? '—' : `${displayReturnToman(draftAmount)}`} />
         </div>
-        {item.legacyRateNeedsReview && !fields.rate && <ErpInlineState kind="stale"
-          title="نرخ قبلی بر مبنای متر طول است. نرخ توافقی مترمربع سالم را دوباره وارد کنید." />}
+        {(item.legacyRateNeedsReview || item.agreedUnitRateRials) && editable && <ErpInlineState kind="stale"
+          title="با ذخیرهٔ نسخهٔ جدید نرخ خالص هر مرجع و فقط خدمات انتخاب‌شده اعمال می‌شود." />}
         {!!item.missingServiceRates?.length && <ErpInlineState kind="stale"
           title={`نرخ یا مبنای محاسبه در مرجع فروش ثبت نشده است · ${item.missingServiceRates.join('، ')}`} />}
         {item.allocationError && <ErpInlineState kind="stale" title={item.allocationError} />}
@@ -194,18 +153,26 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
                 </p>}
                 {candidate.mandatory?.map((charge, index) => <p key={index} className="flex flex-wrap gap-x-3 text-xs sds-text-secondary">
                   <span>درصد حکمی {displayExactDecimal(charge.percent)}٪</span>
-                  <span>نرخ سنگ پس از حکمی {charge.rateRials === null ? '—' : `${displayExactDecimal(charge.rateRials)} ریال / ${stoneReturnUnitLabels[charge.unit] ?? charge.unit}`}</span>
-                  <span>مبلغ افزایش حکمی {charge.increaseRials === null ? '—' : `${displayExactDecimal(charge.increaseRials)} ریال`}</span>
+                  <span>نرخ سنگ پس از حکمی {charge.rateRials === null ? '—' : `${displayReturnToman(charge.rateRials)} / ${stoneReturnUnitLabels[charge.unit] ?? charge.unit}`}</span>
+                  <span>مبلغ افزایش حکمی {charge.increaseRials === null ? '—' : `${displayReturnToman(charge.increaseRials)}`}</span>
                 </p>)}
                 <p className="flex flex-wrap items-baseline gap-x-3 text-xs sds-text-secondary">
                   <span>ماندهٔ فروش <strong className="font-semibold">{quantity(candidate.draftRemainingQuantity)}</strong></span>
-                  {candidate.originalNetRateRials !== null && <span>نرخ فروش هر {stoneReturnUnitLabels[item.unit] ?? item.unit} <strong className="font-semibold">{displayExactDecimal(candidate.originalNetRateRials)} ریال</strong></span>}
+                  <span>نرخ خالص هر {linear ? 'مترمربع' : stoneReturnUnitLabels[item.unit] ?? item.unit} <strong className="font-semibold">{candidate.netAreaRate == null ? 'نامشخص' : displayReturnToman(candidate.netAreaRate)}</strong></span>
                 </p>
                 <p className="flex flex-wrap items-baseline gap-x-3 text-xs sds-text-secondary">
                   <span>{candidate.contractDate || !candidate.contractCreatedAt ? 'تاریخ قرارداد' : 'تاریخ ثبت قرارداد'} <bdi>{candidate.contractDate
                     ? contractDateText(candidate.contractDate) : candidate.contractCreatedAt ? contractDateText(candidate.contractCreatedAt) : '—'}</bdi></span>
                   <span>فروشنده <bdi>{candidate.sellerName || '—'}</bdi></span>
                 </p>
+                {candidate.serviceRates?.map((service, i) => {
+                  const selected = fields.services[key] ?? [];
+                  return <ErpCheckbox key={i} checked={selected.includes(i)}
+                    label={service.name + ' · ' + (service.rate == null ? 'فاقد نرخ' : displayReturnToman(service.rate) + ' / ' + (stoneReturnUnitLabels[service.unit] ?? service.unit))}
+                    disabled={!editable || pending || service.rate == null}
+                    onChange={event => onChange({ ...fields, services: { ...fields.services,
+                      [key]: event.target.checked ? [...selected, i] : selected.filter(index => index !== i) } })} />;
+                })}
                 {financial
                   ? <p className="text-xs sds-text-secondary">{candidate.financialParty.kind === 'PARTNER' ? 'فروش سبلان به همکار' : 'فروش مستقیم'}</p>
                   : <p className="break-words text-xs sds-text-secondary">{candidate.loadingNumber ? 'بارگیری' : 'تاریخ تحویل'} <bdi>{delivery}</bdi></p>}
@@ -281,10 +248,6 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
       const input = fields[item.id] ?? blankFields;
       if (unavailableRows(item, input).length) unavailable = true;
       const errors: FieldErrors = { quantities: {} };
-      const rate = normalizeStoneReturnQuantity(input.rate, true);
-      if (input.rate.trim() && !isPositiveRate(rate)) {
-        errors.rate = 'نرخ توافقی را به ریال و بزرگ‌تر از صفر وارد کنید.';
-      }
       const rows: ProjectAllocationInput['rows'] = [];
       for (const candidate of item.candidates) {
         const key = sourceKey(candidate);
@@ -298,14 +261,14 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
         }
         if (atoms === BigInt(0)) continue;
         if ('financialRecordId' in candidate) {
-          rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, quantity });
+          rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, serviceIndexes: input.services[key] ?? [], quantity });
         } else {
           const { originalInvoiceId, originalLineId, dispatchEvidenceId } = candidate;
-          rows.push({ originalInvoiceId, originalLineId, dispatchEvidenceId, quantity });
+          rows.push({ originalInvoiceId, originalLineId, dispatchEvidenceId, serviceIndexes: input.services[key] ?? [], quantity });
         }
       }
-      if (errors.rate || Object.keys(errors.quantities).length) invalidFields[item.id] = errors;
-      items.push({ itemId: item.id, agreedUnitRateRials: rate || null, agreedRateBasis: agreedRateBasis(item.unit), rows });
+      if (Object.keys(errors.quantities).length) invalidFields[item.id] = errors;
+      items.push({ itemId: item.id, agreedUnitRateRials: null, agreedRateBasis: agreedRateBasis(item.unit), rows });
     }
     setFieldErrors(invalidFields);
     if (unavailable) setError('تخصیص‌های فاقد مرجع معتبر را حذف کنید.');
@@ -405,7 +368,7 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
             for (const key of Object.keys(quantities)) {
               if (previous.quantities[key] !== next.quantities[key]) delete quantities[key];
             }
-            return { ...current, [item.id]: { rate: previous.rate === next.rate ? errors.rate : undefined, quantities } };
+            return { ...current, [item.id]: { quantities } };
           });
           setSaved(false);
         }} />)}

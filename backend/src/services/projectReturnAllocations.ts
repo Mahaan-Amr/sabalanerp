@@ -1,18 +1,18 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { parseCanonicalDecimal } from '@sabalanerp/contract-product-graph';
-import { formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
+import { ExactQuantityDecimal, formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
 import { listProjectReturnReceipts, projectReturnId, readProjectReturnReceipt } from './projectReturnReceipts';
 import { includePriorProjectReturnCapacity, readCurrentProjectReturnLegacyBase, requireCurrentLegacyProjectReturnBase } from './projectReturnLegacyBase';
 import { stoneReturnEvidenceRecord } from './projectReturnDispatch';
 import { loadProjectReturnFinancialCandidates, type CapturedProjectReturnSource } from './projectReturnFinancialCandidates';
-import { projectReturnPricing } from './projectReturnPricing';
+import { projectReturnPricing, selectReturnServices } from './projectReturnPricing';
 import { loadStoneReturnCandidates } from './stoneReturnCandidates';
 import {
   StoneReturnAllocationError, stoneReturnDraftBalances, validateStoneReturnAllocations, type AllocationSource,
 } from './stoneReturnAllocationRules';
 
 import {
-  lockProjectReturnCase, presentDraft, readLatestProjectReturnAllocationDraft, withProjectReturnCaseTransaction, type ProjectReturnDraftRow,
+  lockProjectReturnCase, presentDraft, readLatestProjectReturnAllocationDraft, withProjectReturnCaseTransaction,
   type ProjectReturnRateBasis,
 } from './projectReturnDraftState';
 export { lockProjectReturnCase, readLatestProjectReturnAllocationDraft, projectReturnDraftHasAllocations } from './projectReturnDraftState';
@@ -87,7 +87,7 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     const financial = parseExactQuantityAtoms(item.healthyQuantity) > 0n
       ? await loadProjectReturnFinancialCandidates(tx, {
         customerId: receipt.customerId, productId: item.productId, unit: item.unit,
-        projectIds, before: reviewedAt, contractSources,
+        projectIds, before: reviewedAt, contractSources, effectiveWidthMeters: item.effectiveWidthMeters,
       })
       : [];
     const physical = base ? includePriorProjectReturnCapacity(sources.candidates, base) : sources.candidates;
@@ -96,9 +96,15 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     const financialByRow = new Map(financial.map(row => [key(row), row]));
     const evidencedPhysical = physical.map(candidate => {
       const match = financialByRow.get(key(candidate));
-      return { ...candidate, productDetails: match?.productDetails, mandatory: match?.mandatory, serviceRates: match?.serviceRates };
+      const width = item.unit === 'meter' ? item.effectiveWidthMeters : '1';
+      const fallback = width ? new ExactQuantityDecimal(candidate.originalNetRateRials).div(width).toFixed() : null;
+      return { ...candidate, netAreaRate: match ? match.originalNetRateRials : fallback,
+        soldQuantity: match?.originalInvoicedQuantity ?? candidate.originalInvoicedQuantity, productDetails: match?.productDetails, mandatory: match?.mandatory, serviceRates: match?.serviceRates };
     });
-    return { ...item, ...sources, candidates: [...evidencedPhysical, ...financial.filter(row => !physicalKeys.has(key(row)))] };
+    return { ...item, ...sources, candidates: [...evidencedPhysical, ...financial.filter(row => !physicalKeys.has(key(row)) &&
+      (!contractSources || contractSources.some(source => !('dispatchEvidenceId' in source && source.dispatchEvidenceId)
+        && source.contractId === row.contractId && source.productRowId === row.productRowId)))
+      .map(row => ({ ...row, netAreaRate: row.originalNetRateRials, soldQuantity: row.originalInvoicedQuantity }))] };
   }));
 }
 
@@ -125,7 +131,7 @@ function priceDraftAllocation(
   const details = stoneReturnEvidenceRecord(item.productDetails);
   const receivedServices = [details.tools, details.finishings].flatMap(value =>
     Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : []);
-  const pricing = agreedUnitRateRials !== null && width && allocated > 0n && !allocationError && entry
+  const pricing = (agreedUnitRateRials !== null || entry?.rows.every(row => row.selectedServices)) && width && allocated > 0n && !allocationError && entry
     ? projectReturnPricing({ ...item, rate: agreedUnitRateRials, rows: entry.rows,
       allocatedQuantity: formatExactQuantityAtoms(allocated),
       complete: allocated === parseExactQuantityAtoms(item.healthyQuantity), legacy,
@@ -164,8 +170,8 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
       ? { code: 'ALLOCATION_STALE', message: 'مانده فروش تغییر کرده است. تخصیص‌های پرونده را دوباره بررسی کنید.' }
       : items.some(item => parseExactQuantityAtoms(item.unallocatedQuantity) !== 0n)
         ? { code: 'ALLOCATION_INCOMPLETE', message: 'برای ثبت قطعی باید تمام مقدار سالم به ردیف‌های معتبر فروش تخصیص یابد.' }
-        : items.some(item => item.rows.length && item.agreedUnitRateRials === null)
-          ? { code: 'RATE_REQUIRED', message: 'نرخ توافقی هر محصول تخصیص‌یافته را وارد کنید.' }
+        : items.some(item => item.rows.some(row => !row.netRateRials) && item.agreedUnitRateRials === null)
+          ? { code: 'RATE_REQUIRED', message: 'نرخ خالص مرجع فروش تأیید نشده است.' }
           : items.some(item => item.missingServiceRates.length)
             ? { code: 'SERVICE_RATE_REQUIRED', message: 'نرخ یا مبنای محاسبهٔ ابزار و پرداخت در مرجع فروش تأییدشده کامل نیست.' }
           : items.some(item => item.rows.length && item.unit === 'meter' && item.draftAmountRials === null)
@@ -221,19 +227,6 @@ function parseUnsignedDecimal(value: unknown, message: string) {
   return parseCanonicalDecimal(value);
 }
 
-function parseRate(rate: unknown) {
-  if (rate === null) return null;
-  const message = 'نرخ توافقی هر واحد باید مبلغ ریالی مثبت باشد.';
-  const canonical = parseUnsignedDecimal(rate, message);
-  if (canonical === '0') throw new StoneReturnAllocationError(400, message);
-  return canonical;
-}
-
-function parseRateBasis(basis: unknown): ProjectReturnRateBasis | undefined {
-  if (basis === undefined || basis === 'RECEIPT_UNIT' || basis === 'HEALTHY_SQUARE_METER') return basis;
-  throw new StoneReturnAllocationError(400, 'واحد نرخ توافقی را بررسی کنید.');
-}
-
 function parseCommand(body: unknown) {
   const { expectedVersionId, expectedDraftNumber, items } = asRecord(body);
   if (typeof expectedDraftNumber !== 'number' || !Number.isSafeInteger(expectedDraftNumber) || expectedDraftNumber < 0
@@ -251,23 +244,26 @@ function parseCommand(body: unknown) {
         throw new StoneReturnAllocationError(400, 'ردیف‌های تخصیص محصول را بررسی کنید.');
       }
       seen.add(itemId);
-      const rows: Array<AllocationSource & { quantity: string }> = item.rows.map(rawRow => {
+      const rows: Array<AllocationSource & { quantity: string; serviceIndexes: number[] }> = item.rows.map(rawRow => {
         const row = asRecord(rawRow);
+        const serviceIndexes = row.serviceIndexes === undefined ? [] : row.serviceIndexes;
+        if (!Array.isArray(serviceIndexes)) throw new StoneReturnAllocationError(400, 'فهرست خدمات معتبر نیست.');
         const quantity = parseUnsignedDecimal(row.quantity, 'مقدار تخصیص معتبر نیست.');
         if (row.financialRecordId !== undefined || row.financialLineId !== undefined) {
           if (row.originalInvoiceId != null || row.originalLineId != null || row.dispatchEvidenceId != null) {
             throw new StoneReturnAllocationError(400, 'برای هر سهم یک مرجع فروش انتخاب کنید.');
           }
           return { financialRecordId: projectReturnId(row.financialRecordId, 'رکورد مالی'),
-            financialLineId: projectReturnId(row.financialLineId, 'ردیف مالی'), quantity };
+            financialLineId: projectReturnId(row.financialLineId, 'ردیف مالی'), quantity, serviceIndexes };
         }
         return {
           originalInvoiceId: projectReturnId(row.originalInvoiceId, 'صورتحساب'),
           originalLineId: projectReturnId(row.originalLineId, 'ردیف فروش'),
-          dispatchEvidenceId: projectReturnId(row.dispatchEvidenceId, 'ارسال'), quantity,
+          dispatchEvidenceId: projectReturnId(row.dispatchEvidenceId, 'ارسال'), quantity, serviceIndexes,
         };
       });
-      return { itemId, agreedUnitRateRials: parseRate(item.agreedUnitRateRials), agreedRateBasis: parseRateBasis(item.agreedRateBasis), rows };
+      if (item.agreedUnitRateRials != null) throw new StoneReturnAllocationError(400, 'نرخ هر سهم از فروش اصلی محاسبه می‌شود.');
+      return { itemId, rows };
     }),
   };
 }
@@ -299,22 +295,19 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
     // Drafts do not consume invoice or dispatch balances. Revalidate against posted evidence on each save.
     const sources = await sourcesForReceipt(tx, receipt, base);
     const byItemId = new Map(sources.map(item => [item.id, item]));
-    const items = command.items.map(({ itemId, agreedUnitRateRials, agreedRateBasis, rows }) => {
+    const items = command.items.map(({ itemId, rows }) => {
       const item = byItemId.get(itemId);
       if (!item || parseExactQuantityAtoms(item.healthyQuantity) === 0n) {
         throw new StoneReturnAllocationError(409, 'یکی از ردیف‌ها مقدار سالم قابل تخصیص در این نسخه ندارد.');
       }
-      const expected = expectedRateBasis(item.unit);
-      if (agreedUnitRateRials !== null && (agreedRateBasis ?? 'RECEIPT_UNIT') !== expected) {
-        throw new StoneReturnAllocationError(400, item.unit === 'meter'
-          ? 'نرخ سنگ طولی را به ریال بر مترمربع سالم وارد کنید.'
-          : 'نرخ توافقی را به ریال بر واحد محصول وارد کنید.');
-      }
       const validated = validateStoneReturnAllocations({ acceptedQuantity: item.healthyQuantity, unit: item.unit }, item, rows, null, false, 'receipt');
       return {
-        itemId, agreedUnitRateRials, agreedRateBasis: agreedUnitRateRials === null ? null : expected,
-        rows: validated.rows.map(({ candidate, quantity }): ProjectReturnDraftRow => {
+        itemId, agreedUnitRateRials: null, agreedRateBasis: null,
+        rows: validated.rows.map(({ candidate, quantity }, index) => {
+          const { serviceIndexes } = rows[index];
+          const selectedServices = selectReturnServices(candidate.serviceRates ?? [], serviceIndexes);
           const common = {
+            serviceIndexes, selectedServices, netRateRials: candidate.netAreaRate, soldQuantity: candidate.soldQuantity,
             originalInvoiceNumber: candidate.originalInvoiceNumber, contractId: candidate.contractId,
             contractNumber: candidate.contractNumber, productRowId: candidate.productRowId, projectId: candidate.projectId!, quantity,
           };

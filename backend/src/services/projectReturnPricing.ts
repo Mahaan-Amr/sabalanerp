@@ -1,12 +1,12 @@
 import { roundContractPayableTotal } from '@sabalanerp/contract-product-graph';
 import { ExactQuantityDecimal as Decimal } from './exactQuantity';
 import { stoneReturnEvidenceRecord as record } from './projectReturnDispatch';
-import { stoneReturnSourceKey, type AllocationSource } from './stoneReturnAllocationRules';
+import { StoneReturnAllocationError, stoneReturnSourceKey, type AllocationSource } from './stoneReturnAllocationRules';
 import type { ProjectReturnServiceRate } from './projectReturnServiceRates';
 
 export type ProjectReturnPriceLine = {
   length: string | null; count: string | null; quantity: string; unit: string;
-  amount: string; mandatoryPercents: string[];
+  rate?: string; sourceIndex?: number; amount: string; mandatoryPercents: string[];
   services: Array<{ name: string; unit: string; rate: string; quantity: string; amount: string }>;
 };
 
@@ -18,14 +18,44 @@ type PricingCandidate = AllocationSource & {
 
 const round = (quantity: string) => BigInt(roundContractPayableTotal(quantity, 'IRR').roundedAmount);
 
-export function projectReturnPricing(input: {
+export type ReturnSharePrice = {
+  netRateRials?: string | null;
+  soldQuantity?: string;
+  selectedServices?: ProjectReturnServiceRate[];
+  serviceIndexes?: number[];
+};
+
+type PricingInput = {
   unit: string; healthyCalculation: unknown; effectiveWidthMeters?: string | null;
-  allocatedQuantity: string; rate: string;
-  rows: Array<AllocationSource & { quantity: string }>; candidates: PricingCandidate[];
+  allocatedQuantity: string; rate: string | null;
+  rows: Array<AllocationSource & ReturnSharePrice & { quantity: string }>; candidates: PricingCandidate[];
   complete: boolean; legacy: boolean;
   receivedServices?: string[];
-}) {
-  const { unit, rate, candidates } = input;
+};
+
+export function projectReturnPricing(input: PricingInput) {
+  if (input.rate !== null) return priceAtRate(input, input.rate);
+  const lines: ProjectReturnPriceLine[] = [];
+  const missingRates: string[] = [];
+  let total = 0n;
+  for (const [sourceIndex, row] of input.rows.entries()) {
+    if (!row.netRateRials || !row.soldQuantity || !row.selectedServices) {
+      return { amount: null, lines: [], missingRates };
+    }
+    const source = input.candidates.find(candidate => stoneReturnSourceKey(candidate) === stoneReturnSourceKey(row));
+    const share = priceAtRate({ ...input, allocatedQuantity: row.quantity,
+      complete: input.complete && input.rows.length === 1, legacy: false, receivedServices: [],
+      rows: [row], candidates: [{ ...row, originalInvoicedQuantity: row.soldQuantity,
+        mandatory: source?.mandatory, serviceRates: row.selectedServices }] }, row.netRateRials);
+    missingRates.push(...share.missingRates);
+    lines.push(...share.lines.map(line => ({ ...line, rate: row.netRateRials!, sourceIndex })));
+    total += BigInt(share.amount ?? '0');
+  }
+  return { lines, amount: missingRates.length ? null : total.toString(), missingRates };
+}
+
+function priceAtRate(input: PricingInput, rate: string) {
+  const { unit, candidates } = input;
   const linear = unit === 'meter';
   const width = new Decimal(linear ? input.effectiveWidthMeters! : '1');
   const allocated = new Decimal(input.allocatedQuantity);
@@ -92,4 +122,34 @@ export function projectReturnPricing(input: {
   });
   const total = [...serviceGroups.values()].reduce((sum, service) => sum + service.billed, billedStone);
   return { lines, amount: missingRates.size ? null : total.toString(), missingRates: [...missingRates] };
+}
+
+// Match the allocation ledger's scale and final eligible row remainder.
+// The approved discount basis excludes tools and finishings.
+export function netMaterialRate(input: {
+  material: string; mandatory: string; sold: string; width: string;
+  discount: string; eligibleBases: string[]; index: number;
+}) {
+  const bases = input.eligibleBases.map(amount => new Decimal(amount));
+  const total = bases.reduce((sum, amount) => sum.plus(amount), new Decimal(0));
+  const discount = new Decimal(input.discount);
+  const area = new Decimal(input.sold).mul(input.width);
+  if (!area.gt(0) || discount.gt(total) || discount.lt(0)) return null;
+  let remainder = discount;
+  let net = new Decimal(input.material).plus(input.mandatory);
+  bases.forEach((basis, index) => {
+    const share = index === bases.length - 1 ? remainder
+      : discount.mul(basis).div(total).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+    remainder = remainder.minus(share);
+    if (input.index === index) net = net.minus(share);
+  });
+  return net.gte(0) ? net.div(area).toFixed() : null;
+}
+
+export function selectReturnServices(services: ProjectReturnServiceRate[], indexes: number[]) {
+  if (!Array.isArray(indexes) || new Set(indexes).size !== indexes.length ||
+      indexes.some(i => !Number.isSafeInteger(i) || !services[i]?.rate)) {
+    throw new StoneReturnAllocationError(400, 'خدمت انتخابی یا نرخ آن در مرجع فروش معتبر نیست.');
+  }
+  return indexes.map(i => services[i]);
 }

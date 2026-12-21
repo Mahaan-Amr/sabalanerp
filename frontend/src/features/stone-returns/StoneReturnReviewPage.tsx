@@ -10,7 +10,7 @@ import { StoneReturnPosting, StoneReturnPostingResult } from './StoneReturnPosti
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { normalizeStoneReturnQuantity as quantityInput, stoneReturnQuantityAtoms } from './stoneReturnQuantityInput';
 import {
-  displayExactDecimal, displayStoneReturnQuantity, stoneReturnAllocationStatuses, stoneReturnApi,
+  displayReturnToman, displayStoneReturnQuantity, stoneReturnAllocationStatuses, stoneReturnApi,
   type StoneReturnAllocationInput, type StoneReturnCandidate, type StoneReturnReview, type StoneReturnSourceKey,
 } from './stoneReturnApi';
 
@@ -18,12 +18,7 @@ import { projectReturnAllocationApi, projectReturnHistoryHref, projectReturnRevi
 const candidateKey = (row: StoneReturnSourceKey) => JSON.stringify([row.originalInvoiceId, row.originalLineId, row.dispatchEvidenceId]);
 
 function candidateRate(rate: string) {
-  const [whole, fraction] = rate.split('.');
-  const shortened = fraction && fraction.length > 8;
-  const text = shortened ? `${whole}.${fraction.slice(0, 8)}` : rate;
-  return <span title={shortened ? `${displayExactDecimal(rate)} ریال` : undefined}>
-    {shortened && 'حدود '}{displayExactDecimal(text)} ریال
-  </span>;
+  return <span className="break-all">{displayReturnToman(rate)}</span>;
 }
 
 function StoneReturnCandidateFields({ candidate, quantity, editable, disabled, error, onChange }: {

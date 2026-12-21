@@ -53,9 +53,9 @@ export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: str
       });
       return item.priceLines.map((line, index) => ({
         ...line, name: item.productName, code: item.productCode,
-        references: index === 0 ? [...new Set(references)] : [],
+        references: line.sourceIndex !== undefined ? [references[line.sourceIndex]] : index === 0 ? [...new Set(references)] : [],
         thickness: thicknessById.get(item.productId), width: item.effectiveWidthMeters,
-        rate: item.agreedUnitRateRials!,
+        rate: line.rate ?? item.agreedUnitRateRials!,
       }));
     });
     const [reserved] = await tx.$queryRaw<Array<{ serial: bigint }>>

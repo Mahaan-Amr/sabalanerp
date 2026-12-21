@@ -14,7 +14,7 @@ type DraftItem = {
   itemId: string;
   agreedUnitRateRials: string | null;
   agreedRateBasis?: ProjectReturnRateBasis | null;
-  rows: ProjectReturnDraftRow[];
+  rows: (ProjectReturnDraftRow & import('./projectReturnPricing').ReturnSharePrice)[];
 };
 type Draft = Omit<ProjectReturnAllocationDraft, 'items'> & { items: DraftItem[] };
 

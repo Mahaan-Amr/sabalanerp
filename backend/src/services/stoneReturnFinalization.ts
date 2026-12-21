@@ -12,8 +12,8 @@ import { recordFinalizedExcessShipmentReturns } from './shipmentExcessReturns';
 import { lockStoneReturnCase, readStoneReturnAllocationDraft } from './stoneReturnAllocationDraft';
 import { StoneReturnAllocationError, stoneReturnSourceKey, validateStoneReturnAllocations } from './stoneReturnAllocationRules';
 import { loadStoneReturnCandidates } from './stoneReturnCandidates';
-import { allocateOriginalReturnAmounts } from './stoneReturnOriginalAmounts';
-import { apportionStoneReturnCredit } from './stoneReturnNegotiatedAmounts';
+import { allocateOriginalReturnAmounts, originalStoneReturnCredit } from './stoneReturnOriginalAmounts';
+
 import { readStoneReturnReceipt } from './stoneReturnReceipts';
 
 type FinalizedShare = {
@@ -51,6 +51,11 @@ function parseCommand(body: unknown) {
     || !id(requestId) || !id(periodId) || !id(postingRuleId)) {
     throw new StoneReturnAllocationError(400, 'نسخه پیش‌نویس، دوره، قاعده و تأیید ثبت قطعی را بررسی کنید.');
   }
+  if (rawRate == null && rawReason == null) {
+    return { expectedVersion, requestId, date: documentDate(date), periodId, postingRuleId,
+      agreedUnitRateRials: null, rateDifferenceReason: null };
+  }
+  // Parse historical commands solely for exact idempotent replay.
   const invalidRate = 'نرخ توافقی هر واحد باید مبلغ ریالی مثبت باشد.';
   if (typeof rawRate !== 'string' || rawRate.length > 100 || !/^\d+(?:\.\d+)?$/.test(rawRate)) {
     throw new StoneReturnAllocationError(400, invalidRate);
@@ -190,6 +195,9 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
       }
       return { data: prior, replayed: true };
     }
+    if (command.agreedUnitRateRials !== null) {
+      throw new StoneReturnAllocationError(400, 'نرخ هر سهم از فروش اصلی محاسبه می‌شود.');
+    }
     const [receipt, draft] = await Promise.all([
       readStoneReturnReceipt(tx, receiptId), readStoneReturnAllocationDraft(tx, receiptId),
     ]);
@@ -212,9 +220,8 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
     const invoiceGroups = invoiceIds.map(originalInvoiceId => ({
       originalInvoiceId, invoiceShares: originalShares.filter(({ candidate }) => candidate.originalInvoiceId === originalInvoiceId),
     }));
-    const negotiated = apportionStoneReturnCredit(command.agreedUnitRateRials, invoiceGroups.map(({ invoiceShares }) =>
-      formatExactQuantityAtoms(invoiceShares.reduce((total, row) => total + parseExactQuantityAtoms(row.quantity), 0n))));
-    if (negotiated.agreedRials <= 0n) {
+    const totalCredit = originalStoneReturnCredit(originalShares.map(share => share.amounts));
+    if (totalCredit <= 0n) {
       throw new StoneReturnAllocationError(400, 'مبلغ بستانکاری پس از گرد کردن باید دست‌کم یک ریال باشد.');
     }
     const options = await postingOptions(tx, bookId, command.date);
@@ -242,8 +249,8 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
     });
     const shipmentIds = new Map(shipmentReturns.map(item => [item.dispatchShareId, item.evidenceId]));
     const credits: FinalizedCredit[] = [];
-    for (const [index, { originalInvoiceId, invoiceShares }] of invoiceGroups.entries()) {
-      const customerCreditRials = negotiated.invoiceCredits[index];
+    for (const { originalInvoiceId, invoiceShares } of invoiceGroups) {
+      const customerCreditRials = originalStoneReturnCredit(invoiceShares.map(share => share.amounts));
       const lines: CustomerReturnRecognitionInput['lines'] = invoiceShares.map(({ id, quantity, candidate, amounts, taxRule }) => ({
         id, originalLineId: candidate.originalLineId, evidenceId: shipmentIds.get(id)!, productRowId: candidate.productRowId,
         quantity, ...amounts, taxRule,
@@ -255,8 +262,7 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
         evidenceIds: lines.map(line => line.evidenceId), lines, actor,
       }, {
         caseId: receiptId, agreedGrossRials: customerCreditRials,
-        lines: lines.map(line => ({ lineId: line.id, agreedUnitRateRials: command.agreedUnitRateRials,
-          rateDifferenceReason: command.rateDifferenceReason ?? undefined })),
+        lines: invoiceShares.map(({ id, candidate }) => ({ lineId: id, agreedUnitRateRials: candidate.originalNetRateRials })),
       }, {
         caseId: receiptId, finalizedAt, customerId: receipt.customerId, unit: receipt.unit, receiptEventId: stock.event.id,
         receiptEvidenceHash: stock.evidence.hash, draftId: draft.id, draftVersion: draft.version, draftHash, attributionReason: draft.attributionReason,
@@ -273,7 +279,7 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
       ]);
       const postedCreditRials = openItem?.originalRials.toFixed(0) ?? '0';
       if (postedCreditRials !== customerCreditRials.toString() || (customerCreditRials === 0n && openItem)) {
-        throw new StoneReturnAllocationError(409, 'بستانکاری ثبت‌شده با مبلغ توافقی مرجوعی سازگار نیست.');
+        throw new StoneReturnAllocationError(409, 'بستانکاری ثبت‌شده با مبلغ خالص مرجوعی سازگار نیست.');
       }
       const valuedShares: FinalizedShare[] = [];
       for (const [lineIndex, line] of lines.entries()) {
@@ -303,8 +309,8 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
       finalizedBy: actor.id, finalizedAt, documentDate: command.date, bookId, periodId: period.id, postingRuleId: rule.id,
       summary: {
         inventoryIdentityId: stock.identity.id, receiptEventId: stock.event.id, receiptEvidenceHash: stock.evidence.hash,
-        agreedUnitRateRials: command.agreedUnitRateRials, rateDifferenceReason: command.rateDifferenceReason,
-        customerCreditRials: negotiated.agreedRials.toString(), ...originalAmounts(originalShares), credits,
+        valuation: 'ORIGINAL_NET', agreedUnitRateRials: null, rateDifferenceReason: null,
+        customerCreditRials: totalCredit.toString(), ...originalAmounts(originalShares), credits,
       },
     } });
     return { data, replayed: false };

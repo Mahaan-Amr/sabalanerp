@@ -55,3 +55,37 @@ test('area-based work uses mother width and fractional charges reconcile on the 
     ['1', '0.4', '1'], ['0', '0.4', '0'],
   ]);
 });
+
+test('healthy lengths use each original net area price and only chosen services', () => {
+  const source = { financialRecordId: 'approved', financialLineId: 'one' };
+  const second = { ...source, financialLineId: 'two' };
+  const pricing = projectReturnPricing({
+    unit: 'meter', effectiveWidthMeters: '0.4', allocatedQuantity: '5', healthyCalculation: {},
+    candidates: [], complete: true, legacy: false, rate: null,
+    rows: [
+      { ...source, quantity: '2', netRateRials: '100', selectedServices: [{ name: 'ابزار', unit: 'meter', rate: '10' }], soldQuantity: '1' },
+      { ...second, quantity: '3', netRateRials: '150', selectedServices: [], soldQuantity: '2' },
+    ],
+  });
+  assert.equal(pricing.amount, '280');
+  assert.deepEqual(pricing.lines.map(line => [line.rate, line.amount]), [['100','80'],['150','180']]);
+});
+
+test('sealed discount applies only to eligible material before area conversion', async () => {
+  const { netMaterialRate } = await import('../projectReturnPricing');
+  assert.equal(netMaterialRate({ material: '800', mandatory: '100', sold: '10', width: '0.4',
+    discount: '300', eligibleBases: ['800', '400'], index: 0 }), '175');
+});
+
+test('only service indexes belonging to the selected sale can be saved', async () => {
+  const { selectReturnServices } = await import('../projectReturnPricing');
+  const services = [{ name: 'الف', unit: 'meter', rate: '10' }, { name: 'ب', unit: 'meter', rate: '12' }];
+  assert.deepEqual(selectReturnServices(services, [1]), [services[1]]);
+  assert.throws(() => selectReturnServices(services, [0,0]));
+  assert.throws(() => selectReturnServices(services, [2]));
+});
+
+test('legacy receipt credit uses the proven net portions without a negotiated rate', async () => {
+  const { originalStoneReturnCredit } = await import('../stoneReturnOriginalAmounts');
+  assert.equal(originalStoneReturnCredit([{ netRials: 18000000n }, { netRials: 42000000n }]), 60000000n);
+});

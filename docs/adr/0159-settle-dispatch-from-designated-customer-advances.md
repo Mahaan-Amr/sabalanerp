@@ -36,7 +36,7 @@ Record a third-party payer separately from the customer whose account receives t
 
 ## Customer account summary
 
-Show separate amounts with drill-down history for finalized contracts, goods awaiting exit, dispatch invoices, outstanding invoice debt, designated advances, free credit, uncollected cheques, overdue or bounced obligations, and net account balance. These measures overlap and must not be summed to calculate the net balance.
+Show separate amounts with drill-down history for finalized contracts, goods awaiting exit, dispatch invoices, outstanding invoice debt, designated advances, free credit, uncollected cheques, overdue or bounced obligations, net account balance, total receipts and active reservations. These measures overlap and must not be summed to calculate the net balance.
 
 ## Accountant workflow and authority
 
@@ -77,3 +77,13 @@ On partial dishonour reduce free credit first, then unreserved designated value,
 Return credit from settlement by an uncleared cheque remains allocatable. Refund cash only up to proven collection or confirmed cash replacement, without reusing backing.
 
 If all 10 healthy metres are for redelivery but only 8 have evidenced exits, credit all 10 and reopen 8. Hold the remaining 2 for reconciliation. Keep residual redelivery credit designated to the contract.
+
+## Operational acceptance for the eleven measures and mixed allocation
+
+At the reporting date count each economic receipt once through its effective components. Drill from total receipts to the receipt and components and from active reservations to their source, contract and invoice. Reservation, release, designation and consumption never increase receipts. The net comes from the ledger.
+
+Use the same allocation screen for partial or complete settlement of prior financial obligations, including cheque obligations. Show references, before and after balances, editable source shares and the link to the original instrument. Do not reopen an invoice settled with that instrument.
+
+Enter, display and confirm operational amounts in tomans with Persian digits and dates in the Jalali calendar. Keep API and ledger values in exact whole rials. A draft restored after an uncertain command must round-trip ۱۲۳٫۴ tomans as 1234 rials exactly once.
+
+With one receipt of 500 tomans, designate 200, apply 150 to an invoice and 100 to a prior obligation of 300 in one command. Replay must leave 50 free and 200 outstanding on the obligation. Reserve 80 of the designation and verify independent totals of 500 and 80. Consumption or release returns reservations to zero with receipts still at 500.

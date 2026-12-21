@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { customerFinanceFixture } from './customerFinanceFixture';
+import { tripInvoiceFixture } from './tripInvoiceFixture';
+import { prepareCustomerAllocationIntent } from '../accountingCustomerAllocationIntent';
+import { recordCustomerWorkspaceTreasury, readCustomerWorkspace } from '../accountingCustomerWorkspace';
+import { createSalesInvoiceService } from '../salesDispatchInvoice/service';
+
+const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
+test('exit consumes only the exact invoice reservations across two contracts', { skip: !url, timeout: 350000 }, async () => {
+  const f = await customerFinanceFixture(url!);
+  try {
+    const db = f.db;
+    const { actor, loading, customer, candidates } = await db.$transaction(tx => tripInvoiceFixture(tx, f.common.occurredAt), { timeout: 60000 });
+    const party = 'customer:' + customer.id;
+    const common = { ...f.common, actor: { ...f.actor, id: actor.id } };
+    await recordCustomerWorkspaceTreasury(db, party, { ...common, kind: 'RECEIPT',
+      parts: [
+        { key:'check', kind:'CHECK', amountRials:300n, financialAccountId:f.financial.id, ledgerAccountId:f.checks.id,
+          check: { serialNumber:'123456', bankName:'آزمون', dueAt:new Date('2026-12-29') } },
+        { key:'bank', kind:'BANK', amountRials:150n, financialAccountId:f.financial.id, ledgerAccountId:f.bank.id },
+      ], amountRials: 450n, allocations: [], idempotencyKey: randomUUID() });
+    const read = async () => readCustomerWorkspace(db, { id: party,
+      asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: actor.id });
+    const before = await read();
+    assert.equal(before.contracts.length, 3);
+    const command = { ...common, kind: 'ALLOCATION' as const, allocations: [], amountRials: 0n, idempotencyKey: randomUUID(),
+      sourceAllocations: [], designations: before.contracts.flatMap(row => before.receipts.map(receipt => ({ contractId: row.id,
+        version: row.advance!.version, receiptId: receipt.id, amountRials: receipt.checkInstrumentId ? 100n : 50n }))) };
+    await prepareCustomerAllocationIntent(db, party, command);
+    await recordCustomerWorkspaceTreasury(db, party, command);
+    const service = createSalesInvoiceService(db, async () => Buffer.from('synthetic pdf'));
+    const candidate = await db.accountingDispatchCandidate.findUniqueOrThrow({ where: { id: candidates[1] }, include: { allocationRevision: true } });
+    const ctx = { actorId: actor.id, workspace: 'accounting' as const, queueTurnId: candidate.allocationRevision.queueTurnId };
+    const issue = () => service.issue(ctx, loading.id, 'first-issue');
+    const { id } = await issue();
+    const manager = { id: actor.id, profile:'ACCOUNTING_MANAGER' as const };
+    const effectiveFrom = common.occurredAt;
+    await createAccountingTaxRulePrisma(db, { legalEntityId:f.book.legalEntityId, actor:manager, code:'dispatch',
+      version:1, effectiveFrom, exempt:true, exemptionReason:'synthetic', rateBasisPoints:0, citation:'synthetic',
+      invoiceType:'SALE', invoicePattern:'DISPATCH', allocationRule:'LINE', roundingRule:'HALF_UP_IRR' });
+    for (const { id:contractId } of before.contracts) {
+      await db.$transaction(tx=>provisionApprovedSalesContractCustomer(tx,{ contractId, approvedAt:effectiveFrom, actorId:actor.id }));
+      await createControlTransferPolicyPrisma(db, { actor:manager, contractId, effectiveFrom, version:1,
+        recognitionPoint:'GUARD_EXIT', carriage:'CUSTOMER_APPOINTED' });
+    }
+    const waybill = await db.accountingDispatchWaybill.findFirstOrThrow({ where:{ candidateId:candidate.id } });
+    const snapshot = { salesInvoiceId:id, waybillId:waybill.id, queueTurnId:ctx.queueTurnId, allocationRevisionId:candidate.allocationRevision.id };
+    const exit = await db.guardPhysicalExit.create({ data:{ waybillId:waybill.id, queueTurnId:ctx.queueTurnId, allocationRevisionId:candidate.allocationRevision.id, method:'MANAGER_RECORDED_PAST_EXIT',
+      recordedBy:actor.id, occurredAt:new Date(), snapshot, integrityHash:guardPhysicalExitIntegrityHash(snapshot) } });
+    const { reconcileDispatchExit, settleExitWithin } = await import('../salesDispatchInvoice/settlement');
+    await db.$transaction(tx=>settleExitWithin(tx,exit.id,id),{timeout:30000});
+    assert.equal((await read()).netBalanceRials,-250n);
+    const reconcile = () => reconcileDispatchExit(db,{ exitId:exit.id, invoiceId:id, actor:manager, reason:'تطبیق بارنامه و فاکتور' });
+    await assert.rejects(reconcileDispatchExit(db,{ exitId:exit.id, invoiceId:id, actor:f.actor, reason:'بدون اختیار مدیر' }),{status:403});
+    const result = await reconcile();
+    assert.equal(result.kind,'POSTED');
+    assert.deepEqual(await reconcile(),result);
+    const after = await read();
+    assert.equal(after.netBalanceRials,-250n);
+    assert.equal(after.debitOpenRials,0n);
+    assert.equal(after.advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
+    assert.equal(after.receipts.reduce((sum,row)=>sum+row.freeRials,0n),0n);
+    const { completeDispatchCost } = await import('../salesDispatchInvoice/dispatchCost');
+    const complete = () => completeDispatchCost(db,{invoiceId:result.postingIds[0],actor:manager});
+    await assert.rejects(complete(),{status:409});
+    const lines = await db.logisticsAllocationRevisionLine.findMany({where:{revisionId:snapshot.allocationRevisionId}});
+    for (const row of lines) {
+      const evidence = { id:randomUUID(),contractId:row.sourceContractId!,contractItemId:row.sourceContractItemId!,
+        productRowId:row.productRowId,quantity:exactQuantityText(row.quantity),unit:row.unit,kind:'PHYSICAL_EXIT' as const,
+        effectiveAt:exit.occurredAt.toISOString(),recordedAt:exit.recordedAt.toISOString(),sourceId:exit.id+':'+row.id,
+        sourceType:exit.method,sourceVersion:1,integrityHash:'',metadata:{physicalExitId:exit.id,allocationLineId:row.id} };
+      await db.shipmentQuantityEvidence.create({data:{...evidence,integrityHash:shipmentQuantityEvidenceIntegrityHash(evidence)}});
+      const valuation=await publishInventoryValuationEvidencePrisma(db,{shipmentQuantityEvidenceId:evidence.id,valuationVersion:1,
+        valuationMethod:'SPECIFIC_IDENTIFICATION',inventoryDocumentId:randomUUID(),unitCostRials:4n,actorId:actor.id});
+      await publishInventoryCostEvidencePrisma(db,{legalEntityId:f.book.legalEntityId,valuationEvidenceId:valuation.id});
+    }
+    const cost=await complete();
+    assert.equal(cost.costRials,'5');
+    assert.deepEqual(await complete(),cost);
+    assert.equal((await read()).netBalanceRials,-250n);
+    const first = await db.accountingDispatchCandidate.findUniqueOrThrow({where:{id:candidates[0]},include:{allocationRevision:true}});
+    const firstBill=await db.accountingDispatchWaybill.findFirstOrThrow({where:{candidateId:first.id}});
+    const pastScope={queueTurnId:first.allocationRevision.queueTurnId,allocationRevisionId:first.allocationRevision.id,waybillId:firstBill.id};
+    const past=await db.guardPhysicalExit.create({data:{...pastScope,method:'MANAGER_RECORDED_PAST_EXIT',recordedBy:actor.id,
+      occurredAt:new Date(),snapshot:pastScope,integrityHash:guardPhysicalExitIntegrityHash(pastScope)}});
+    await db.$transaction(tx=>settleExitWithin(tx,past.id,null));
+    const {dispatchReviews}=await import('../salesDispatchInvoice/settlement');
+    assert.equal((await dispatchReviews(db,manager)).find(row=>row.exitId===past.id)?.invoice,null);
+    const matched=await service.issue({...ctx,queueTurnId:past.queueTurnId},loading.id,'late-issue');
+    await assert.rejects(reconcileDispatchExit(db,{exitId:past.id,invoiceId:id,actor:manager,reason:'نوبت نامنطبق'}),{status:409});
+    await reconcileDispatchExit(db,{exitId:past.id,invoiceId:matched.id,actor:manager,reason:'تطبیق خروج قبلی'});
+    assert.equal((await read()).debitOpenRials,100n);
+    assert.equal((await read()).advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
+    const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
+    const accountId='partner:historical-account';
+    const partnerRead=(userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,asOf:new Date()});
+    await assert.rejects(partnerRead('historical-partner'),{status:403});
+    const internal=await partnerRead(seeded.actorId);
+    assert.deepEqual(internal.contracts.map(row=>row.id),[seeded.fixture.row.internalRecordId]);
+    const partnerCommon={...common,actor:{...common.actor,id:seeded.actorId}};
+    const receipt=await recordCustomerWorkspaceTreasury(db,accountId,{...partnerCommon,kind:'RECEIPT',
+      financialAccountId:f.financial.id,bankLedgerId:f.bank.id,amountRials:1234n,allocations:[],idempotencyKey:randomUUID()});
+    const workspace=await partnerRead(seeded.actorId);
+    const target=workspace.contracts[0];
+    const plan={...partnerCommon,kind:'ALLOCATION' as const,allocations:[],amountRials:0n,idempotencyKey:randomUUID(),sourceAllocations:[],
+      designations:[{contractId:target.id,version:target.advance!.version,receiptId:receipt.id,amountRials:1234n}]};
+    await prepareCustomerAllocationIntent(db,accountId,plan);
+    await recordCustomerWorkspaceTreasury(db,accountId,plan);
+    assert.equal((await partnerRead(seeded.actorId)).contracts[0].advance?.designatedRials,1234n);
+    await createControlTransferPolicyPrisma(db,{actor:manager,contractId:target.id,effectiveFrom,version:1,
+      recognitionPoint:'GUARD_EXIT',carriage:'CUSTOMER_APPOINTED'});
+    const {partnerExitFixture}=await import('./partnerExitFixture');
+    const trip=await db.$transaction(tx=>partnerExitFixture(tx,seeded.fixture,seeded.actorId));
+    await db.$transaction(tx=>settleExitWithin(tx,trip.exitId,trip.invoiceId),{timeout:30000});
+    const settled=await partnerRead(seeded.actorId);
+    assert.equal(settled.netBalanceRials,366n); // 1600 wholesale less 1234. Retail is 2000.
+    assert.equal(settled.openItems[0].contractId,target.id);
+    assert.equal(settled.contracts[0].advance?.designatedRials,0n);
+    assert.equal(settled.receipts[0].remainingRials,0n);
+  } finally { await f.close(); }
+});
+import { publishInventoryValuationEvidencePrisma,publishInventoryCostEvidencePrisma } from '../accountingCustomerTreasuryPrisma';
+import { shipmentQuantityEvidenceIntegrityHash } from '../shipmentQuantityProjectionStore';
+import { exactQuantityText } from '../exactQuantity';
+import { seedHistoricalAccountingRead } from './partnerAccountingHistoricalReadSeed';
+import { guardPhysicalExitIntegrityHash } from '../physicalGateExit';
+import { createAccountingTaxRulePrisma, createControlTransferPolicyPrisma, provisionApprovedSalesContractCustomer } from '../accountingCustomerTreasuryPrisma';

@@ -172,6 +172,9 @@ export async function approvePartnerFinancialSourceWithinTransaction(
     }
     return updated;
   }
+  if (await tx.accountingCommercialCustomerInvoice.findFirst({where:{
+    contractId:prepared.value.internalRecordId,dispatchInvoiceId:{not:null}},select:{id:true}}))
+    throw new Error('فروش خروج همکار قبلاً در دفتر ثبت شده است.');
   const receivable = {
     id: `partner-receivable:${(await canonicalHash(record.id)).slice(10)}`,
     invoiceRecordId: record.id, internalRecordId: prepared.value.internalRecordId,

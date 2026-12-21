@@ -1,4 +1,5 @@
 import { advanceBalance, designatedSourceRials } from './customerAdvanceBalance';
+import { partnerOwner } from './accountingPartnerWorkspace';
 import { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { customerRefundKinds, customerRefundTotal } from './accountingCustomerRefund';
 import { createHash, randomUUID } from 'node:crypto';
@@ -21,7 +22,7 @@ import {
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 import { guardPhysicalExitIntegrityHash } from './physicalGateExit';
-import { hasValidPersistedSalesShipmentEvidenceHash, mapPersistedEvidence } from './shipmentQuantityProjectionStore';
+import { hasValidPersistedSalesShipmentEvidenceHash, mapPersistedEvidence, shipmentQuantitySourceFields, shipmentQuantityEvidenceHashMatches } from './shipmentQuantityProjectionStore';
 import { exactQuantityText, formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
 import { excessShipmentReturnEvidenceFailure } from './shipmentQuantityProjection';
 import { allocateOriginalReturnAmounts, calculateStoneReturnTaxProvenance } from './stoneReturnOriginalAmounts';
@@ -220,18 +221,29 @@ export const publishInventoryValuationEvidencePrisma = async (database: PrismaCl
 }) => database.$transaction(async (tx) => {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`inventory-valuation:${input.shipmentQuantityEvidenceId}`}))`;
   const source = await tx.shipmentQuantityEvidence.findUnique({ where: { id: input.shipmentQuantityEvidenceId },
-    include: { contractItem: { include: { product: true } } } });
+    include: { contractItem: { include: { product: true } },partnerLineage:true } });
+  let partnerContractId:string|undefined;
+  if (source?.sourceKind==='PARTNER_CASE' && source.partnerLineage && source.partnerCaseId &&
+      source.partnerLineage.caseId===source.partnerCaseId && source.partnerLineage.productRowId===source.productRowId &&
+      source.partnerLineage.unit===source.unit && ['PHYSICAL_EXIT','MANUAL_OUTAGE_EXIT'].includes(source.kind)) {
+    const identity=shipmentQuantitySourceFields(source);
+    if ('sourceKind' in identity && shipmentQuantityEvidenceHashMatches({...identity,id:source.id,productRowId:source.productRowId,
+      unit:source.unit,kind:source.kind,quantity:exactQuantityText(source.quantity),effectiveAt:source.effectiveAt.toISOString(),
+      recordedAt:source.recordedAt.toISOString(),sourceType:source.sourceType,sourceId:source.sourceId,sourceVersion:source.sourceVersion,
+      integrityHash:source.integrityHash,metadata:source.metadata as Record<string,unknown>})) partnerContractId=source.partnerLineage.internalRecordId;
+  }
   const totalCost = source ? source.quantity.mul(input.unitCostRials.toString()) : null;
-  if (!source || !source.contractId || source.returnEvidenceId != null || !hasValidPersistedSalesShipmentEvidenceHash(source)
+  if (!source || source.returnEvidenceId != null || (!partnerContractId && (!source.contractId ||
+      !hasValidPersistedSalesShipmentEvidenceHash(source) || !source.contractItem?.product.stoneTypeCode))
     || !['PHYSICAL_EXIT', 'MANUAL_OUTAGE_EXIT', 'DISPATCH_CORRECTION_POSTED', 'LEGACY_DISPATCHED'].includes(source.kind)
-    || !source.contractItem?.product.stoneTypeCode || input.valuationMethod !== 'SPECIFIC_IDENTIFICATION'
+    || input.valuationMethod !== 'SPECIFIC_IDENTIFICATION'
     || !Number.isInteger(input.valuationVersion) || input.valuationVersion < 1 || input.inventoryDocumentId.trim().length < 3
     || input.unitCostRials < 0n || !totalCost?.isInteger()) {
     throw new AccountingCustomerTreasuryError('INVENTORY_VALUATION_SOURCE_INVALID', 'ارزش‌گذاری فقط برای خروج قطعی و سالم موجودی قابل انتشار است.', 409);
   }
   const evidence = { shipmentQuantityEvidenceId: source.id, valuationVersion: input.valuationVersion,
     valuationMethod: input.valuationMethod, inventoryDocumentId: input.inventoryDocumentId.trim(),
-    contractId: source.contractId!, productRowId: source.productRowId, quantity: source.quantity.toFixed(3),
+    contractId: partnerContractId ?? source.contractId!, productRowId: source.productRowId, quantity: source.quantity.toFixed(3),
     unitCostRials: input.unitCostRials, totalCostRials: BigInt(totalCost.toFixed(0)), effectiveAt: source.effectiveAt };
   const evidenceHash = hashCustomerTreasuryEvidence(evidence);
   const persisted = await tx.inventoryValuationEvidence.upsert({ where: {
@@ -314,6 +326,14 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
   if (command.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   const commandHash = hashCustomerTreasuryEvidence({ ...command, actor: undefined, idempotencyKey: undefined, correlationId: undefined });
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${command.contractId}:${command.evidence.id}:${command.evidence.version}`}))`;
+  if (await tx.accountingCommercialCustomerInvoice.findFirst({ where: { contractId: command.contractId, dispatchInvoiceId: { not: null },
+    referenceInvoiceId: null }, select: { id: true } }) || (command.evidence.type === 'GUARD_EXIT' &&
+    await tx.guardPhysicalExit.findFirst({ where: { id: command.evidence.id, OR: [
+      { snapshot: { path: ['salesInvoiceId'], not: Prisma.AnyNull } },
+      { method: 'MANAGER_RECORDED_PAST_EXIT' },
+    ] }, select: { id: true } }))) {
+    throw new AccountingCustomerTreasuryError('DISPATCH_SETTLEMENT_REQUIRED', 'فروش خروج از مسیر تطبیق فاکتور سفر ثبت می‌شود.', 409);
+  }
   const existing = await tx.accountingCommercialCustomerInvoice.findUnique({ where: { contractId_contractVersion_controlEvidenceId_controlEvidenceVersion: {
     contractId: command.contractId, contractVersion: command.contractVersion, controlEvidenceId: command.evidence.id,
     controlEvidenceVersion: command.evidence.version,
@@ -504,6 +524,43 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
       }
     }
   }
+  return postCustomerSaleWithin(tx, command, profile, postingRule, authoritativeEvidence, commandHash);
+}, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
+
+export async function issueCustomerTaxWithin(tx: Prisma.TransactionClient, input: {
+  taxInvoiceId: string; invoiceId: string; legalEntityId: string; voucherId: string; recognizedAt: Date;
+  netRials: bigint; taxRials: bigint; lines: CustomerSaleRecognitionCommand['lines'];
+}) {
+  const { taxInvoiceId, invoiceId, recognizedAt, netRials, taxRials } = input;
+  const now = new Date();
+  const taxChannel = await tx.accountingTaxSubmissionChannel.findFirst({ where: { legalEntityId: input.legalEntityId,
+    effectiveFrom: { lte: recognizedAt }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: recognizedAt } }],
+    healthStatus: 'ACTIVE' }, orderBy: { effectiveFrom: 'desc' } });
+  const taxInvoice = await tx.accountingTaxInvoice.create({ data: { id: taxInvoiceId, commercialInvoiceId: invoiceId,
+    ledgerVoucherId: input.voucherId, internalSerial: `tax-${randomUUID()}`, documentKind: 'ORIGINAL', protocolVersion: 'TAXPAYER-V1',
+    netRials: netRials.toString(), taxRials: taxRials.toString(), status: 'QUEUED', issuedAt: recognizedAt,
+    lines: { create: input.lines.map((line) => ({ sourceLineId: line.id, taxRuleId: line.taxRule.id, taxRuleVersion: line.taxRule.version,
+      productRowId: line.productRowId, quantity: line.quantity, costRials: line.costRials.toString(),
+      citation: line.taxRule.citation, rawBaseAmount: line.netRials.toString(),
+      rawTaxAmount: `${line.taxRials}.00000000`, roundedTaxRials: line.taxRials.toString(), exempt: line.taxRule.exempt,
+      allocationEvidence: json({ rateBasisPoints: line.taxRule.rateBasisPoints, quantity: line.quantity, rounding: 'HALF_UP_IRR',
+        ...(line.costEvidenceId && { costEvidenceId: line.costEvidenceId }) }) })) } },
+  });
+  const payloadHash = hashCustomerTreasuryEvidence({ taxInvoiceId, internalSerial: taxInvoice.internalSerial, netRials, taxRials, protocolVersion: 'TAXPAYER-V1' });
+  await tx.accountingTaxOutboxMessage.create({ data: { taxInvoiceId, channelId: taxChannel?.id, payloadHash,
+    protocolVersion: 'TAXPAYER-V1', requestIdentity: `tax-request-${taxInvoiceId}`,
+    status: taxChannel ? 'PENDING' : 'NEEDS_CHANNEL', availableAt: now } });
+  return taxInvoice;
+}
+
+// Evidence admission is owned separately by legacy manual sales and trip settlement.
+// Dispatch metadata is never read from a client command.
+export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, command: CustomerSaleRecognitionCommand,
+  profile: import('@prisma/client').AccountingCustomerProfile, postingRule: import('@prisma/client').AccountingCustomerPostingRule,
+  authoritativeEvidence: CustomerSaleRecognitionCommand['evidence'], commandHash: string,
+  dispatch?: { invoiceId: string; exitHash: string; recordedBy: string; reason: string; ruleId: string }) {
+  const recognizedAt = authoritativeEvidence.occurredAt;
+  const book = { legalEntityId: profile.legalEntityId };
   const netRials = command.lines.reduce((total, line) => total + line.netRials, 0n);
   const taxRials = command.lines.reduce((total, line) => total + line.taxRials, 0n);
   const costRials = command.lines.reduce((total, line) => total + line.costRials, 0n);
@@ -522,17 +579,19 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
     const expected = persistedRule.exempt ? 0n : (line.netRials * BigInt(persistedRate) + 5_000n) / 10_000n;
     if (expected !== line.taxRials) throw new AccountingCustomerTreasuryError('TAX_RULE_MISMATCH', 'مالیات ردیف با قاعده مؤثر سازگار نیست.', 400);
   }
-  const sourcePayload = { policy: command.policy, evidence: authoritativeEvidence, contractId: command.contractId,
+  const taxParty = dispatch && taxRials && (await tx.accountingLedgerAccount.findUniqueOrThrow({ where:{ id:postingRule.outputTaxAccountId } })).partyRequirement === 'REQUIRED';
+  const sourceId = dispatch ? 'trip:' + hashAccountingEvidence([authoritativeEvidence.id, command.contractId]) : authoritativeEvidence.id;
+  const sourcePayload = { ...(dispatch && { dispatch, assessedLines: command.lines.map(({ costRials, ...line }) => line) }), policy: command.policy, evidence: authoritativeEvidence, contractId: command.contractId,
     ...(command.financialRecordId && { financialRecordId: command.financialRecordId }),
     contractVersion: command.contractVersion, lineCostEvidenceIds: Object.fromEntries(command.lines
       .filter(line => line.costEvidenceId).map(line => [line.id, line.costEvidenceId])) };
-  const source = { type: 'CONTROL_TRANSFER', id: authoritativeEvidence.id, version: authoritativeEvidence.version,
+  const source = { type: 'CONTROL_TRANSFER', id: sourceId, version: authoritativeEvidence.version,
     payload: sourcePayload, hash: hashAccountingEvidence(sourcePayload) };
-  const evidence = lineEvidence('CONTROL_TRANSFER', authoritativeEvidence.id, authoritativeEvidence.version, sourcePayload);
+  const evidence = lineEvidence('CONTROL_TRANSFER', sourceId, authoritativeEvidence.version, sourcePayload);
   const lines = [
     ledgerLine({ accountId: postingRule.receivableAccountId, debitRials: netRials + taxRials, partyId: profile.accountingPartyId, evidence, description: 'مطالبات فروش مشتری' }),
     ledgerLine({ accountId: postingRule.revenueAccountId, creditRials: netRials, evidence, description: 'درآمد فروش انتقال‌یافته' }),
-    ...(taxRials > 0n ? [ledgerLine({ accountId: postingRule.outputTaxAccountId, creditRials: taxRials, evidence, description: 'مالیات و عوارض فروش' })] : []),
+    ...(taxRials > 0n ? [ledgerLine({ accountId: postingRule.outputTaxAccountId, creditRials: taxRials, ...(taxParty && { partyId: profile.accountingPartyId }), evidence, description: 'مالیات و عوارض فروش' })] : []),
     ...(costRials > 0n ? [ledgerLine({ accountId: postingRule.costAccountId, debitRials: costRials, evidence, description: 'بهای تمام‌شده فروش' }),
       ledgerLine({ accountId: postingRule.inventoryAccountId, creditRials: costRials, evidence, description: 'خروج موجودی انتقال‌یافته' })] : []),
   ];
@@ -544,33 +603,22 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
   const voucher = await app.postVoucher({ voucherId: draft.id, actor: command.actor, reason: 'ثبت انتقال کنترل و آثار فروش مشتری' });
   const invoiceId = `customer-invoice-${randomUUID()}`;
   const taxInvoiceId = `tax-invoice-${randomUUID()}`;
-  const taxChannel = await tx.accountingTaxSubmissionChannel.findFirst({ where: { legalEntityId: book.legalEntityId,
-    effectiveFrom: { lte: recognizedAt }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: recognizedAt } }],
-    healthStatus: 'ACTIVE' }, orderBy: { effectiveFrom: 'desc' } });
-  const taxInvoice = await tx.accountingTaxInvoice.create({ data: { id: taxInvoiceId, commercialInvoiceId: invoiceId,
-    ledgerVoucherId: voucher.id, internalSerial: `tax-${randomUUID()}`, documentKind: 'ORIGINAL', protocolVersion: 'TAXPAYER-V1',
-    netRials: netRials.toString(), taxRials: taxRials.toString(), status: 'QUEUED', issuedAt: recognizedAt,
-    lines: { create: command.lines.map((line) => ({ sourceLineId: line.id, taxRuleId: line.taxRule.id, taxRuleVersion: line.taxRule.version,
-      productRowId: line.productRowId, quantity: line.quantity, costRials: line.costRials.toString(),
-      citation: line.taxRule.citation, rawBaseAmount: line.netRials.toString(),
-      rawTaxAmount: `${line.taxRials}.00000000`, roundedTaxRials: line.taxRials.toString(), exempt: line.taxRule.exempt,
-      allocationEvidence: json({ rateBasisPoints: line.taxRule.rateBasisPoints, quantity: line.quantity, rounding: 'HALF_UP_IRR',
-        ...(line.costEvidenceId && { costEvidenceId: line.costEvidenceId }) }) })) } },
-  });
+  const taxInvoice = dispatch ? null : await issueCustomerTaxWithin(tx, { taxInvoiceId, invoiceId, legalEntityId: book.legalEntityId,
+    voucherId: voucher.id, recognizedAt, netRials, taxRials, lines: command.lines });
   const invoice = await tx.accountingCommercialCustomerInvoice.create({ data: { id: invoiceId, profileId: profile.id,
-    contractId: command.contractId, contractVersion: command.contractVersion, number: command.commercialInvoiceNumber,
+    contractId: command.contractId, contractVersion: command.contractVersion, dispatchInvoiceId: dispatch?.invoiceId, number: command.commercialInvoiceNumber,
     ledgerVoucherId: voucher.id, taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
     controlEvidenceType: authoritativeEvidence.type, controlEvidenceId: authoritativeEvidence.id,
     controlEvidenceVersion: authoritativeEvidence.version, controlEvidenceHash: authoritativeEvidence.hash!, commandHash, netRials: netRials.toString(),
     taxRials: taxRials.toString(), grossRials: (netRials + taxRials).toString(), issuedAt: recognizedAt, dueAt: command.dueAt } });
   const openItem = await tx.accountingCustomerOpenItem.create({ data: { profileId: profile.id, invoiceId: invoice.id,
     contractId: command.contractId, kind: 'RECEIVABLE', originalRials: (netRials + taxRials).toString(), dueAt: command.dueAt, postedAt: voucher.postedAt! } });
-  const payloadHash = hashCustomerTreasuryEvidence({ taxInvoiceId, internalSerial: taxInvoice.internalSerial, netRials, taxRials, protocolVersion: 'TAXPAYER-V1' });
-  await tx.accountingTaxOutboxMessage.create({ data: { taxInvoiceId, channelId: taxChannel?.id, payloadHash,
-    protocolVersion: 'TAXPAYER-V1', requestIdentity: `tax-request-${taxInvoiceId}`,
-    status: taxChannel ? 'PENDING' : 'NEEDS_CHANNEL', availableAt: now } });
+  if (dispatch) await tx.accountingExceptionCase.create({ data: {
+    code: 'DISPATCH_COST_PENDING', sourceType: 'COMMERCIAL_INVOICE', sourceVersion: 1, sourceId: invoice.id,
+    evidenceHash: commandHash, assignedProfile:'ACCOUNTING_MANAGER', messagePersian:'شاهد بهای موجودی و تکمیل صورتحساب مالیاتی خروج لازم است.',
+  } });
   return { kind: 'POSTED' as const, invoice, openItem, voucher, taxInvoice };
-}, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
+}
 
 export type CustomerReturnRecognitionInput = {
   originalInvoiceId: string; commercialCreditNumber: string; bookId: string; fiscalYearId: string; periodId: string;
@@ -883,6 +931,11 @@ type CustomerReceiptInput = {
 };
 export const recordCustomerReceiptPrisma = (database: Database, input: CustomerReceiptInput) =>
   customerTransaction(database, async tx => {
+    const profile=await tx.accountingCustomerProfile.findUnique({where:{id:input.profileId}});
+    if (profile?.partySourceKind==='PARTNER') {
+      await partnerOwner(tx,profile.partySourceId,{actorId:input.actor.id,write:true});
+      if (input.contractId) throw new AccountingCustomerTreasuryError('PARTNER_DESIGNATION_REQUIRED','تخصیص همکار فقط به رکورد فروش داخلی مجاز است.',409);
+    }
     return writeCustomerReceiptWithin(tx, input);
   });
 
@@ -1013,7 +1066,7 @@ export const allocateCustomerReceiptPrisma = async (database: Database, input: {
   parentCommandKey?: string;
   bookId: string; fiscalYearId: string; periodId: string; customerAdvanceLedgerId: string; receivableLedgerId: string;
   documentDate: Date; reason?: string; reference?: string; idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
-}) => customerTransaction(database, async (tx) => {
+}, allocationId?: string) => customerTransaction(database, async (tx) => {
   const lockedCustomer = await lockCustomerReceiptWithin(tx, input.treasuryTransactionId);
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.treasuryTransactionId }, include: {
     allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } }, profile: true,
@@ -1022,6 +1075,7 @@ export const allocateCustomerReceiptPrisma = async (database: Database, input: {
   if (!receipt || receipt.kind !== 'CUSTOMER_RECEIPT' || !receipt.profile || receipt.profile.partySourceId !== lockedCustomer) {
     throw new AccountingCustomerTreasuryError('RECEIPT_NOT_FOUND', 'دریافت مشتری پیدا نشد.', 404);
   }
+  if (receipt.profile.partySourceKind==='PARTNER' && !allocationId) await partnerOwner(tx,receipt.profile.partySourceId,{actorId:input.actor.id,write:true});
   await lockSettlementContracts(tx, input.allocations.map(item => item.openItemId));
   const payload = { treasuryTransactionId: receipt.id, ...(input.sourcePlanHash ? { sourcePlanHash: input.sourcePlanHash } : {}),
     allocations: [...input.allocations].map((item) => ({ openItemId: item.openItemId, amountRials: item.amountRials }))
@@ -1078,7 +1132,7 @@ export const allocateCustomerReceiptPrisma = async (database: Database, input: {
       ledgerLine({ accountId: input.receivableLedgerId, creditRials: requestedTotal, partyId: receipt.profile.accountingPartyId, evidence, description: 'تسویه مطالبات مشتری' }),
     ] });
   const voucher = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason?.trim() || 'ثبت قطعی تخصیص دریافت به مطالبات' });
-  return tx.accountingSettlementAllocation.create({ data: { treasuryTransactionId: receipt.id, idempotencyKey: input.idempotencyKey, ledgerVoucherId: voucher.id,
+  return tx.accountingSettlementAllocation.create({ data: { id: allocationId, treasuryTransactionId: receipt.id, idempotencyKey: input.idempotencyKey, ledgerVoucherId: voucher.id,
     parentCommandKey: input.parentCommandKey, sourcePlanHash: input.sourcePlanHash,
     reason: input.reason?.trim(), createdBy: input.actor.id, lines: { create: input.allocations.map((item) => ({ openItemId: item.openItemId, amountRials: item.amountRials.toString() })) } }, include: { lines: true } });
 });
@@ -1089,7 +1143,7 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
   parentCommandKey?: string;
   bookId: string; fiscalYearId: string; periodId: string; receivableLedgerId: string;
   documentDate: Date; reason: string; reference: string; idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
-}) => customerTransaction(database, async tx => {
+}, allocationId?: string) => customerTransaction(database, async tx => {
   assertCustomerFinanceTransaction(tx);
   // A deferred lineage constraint rejects orphan credit allocations at commit.
   // Never return a provisional success to a caller without the confirmed parent.
@@ -1147,7 +1201,7 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
     lines: [ledgerLine({ accountId: input.receivableLedgerId, debitRials: total, partyId: credit.profile.accountingPartyId, evidence, description: 'مصرف بستانکاری مستقل' }),
       ledgerLine({ accountId: input.receivableLedgerId, creditRials: total, partyId: credit.profile.accountingPartyId, evidence, description: 'تسویه بدهی مشتری' })] });
   const voucher = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason });
-  return tx.accountingSettlementAllocation.create({ data: { creditItemId: credit.id, idempotencyKey: input.idempotencyKey,
+  return tx.accountingSettlementAllocation.create({ data: { id: allocationId, creditItemId: credit.id, idempotencyKey: input.idempotencyKey,
     parentCommandKey: input.parentCommandKey, sourcePlanHash: input.sourcePlanHash,
     ledgerVoucherId: voucher.id, reason: input.reason, createdBy: input.actor.id,
     lines: { create: input.allocations.map(line => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) } }, include: { lines: true } });
@@ -1197,6 +1251,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   } });
   const profile = original?.transaction?.profile ?? original?.creditSource?.profile;
   if (!original || original.reversesId || !profile || profile.partySourceId !== lockedCustomer) throw new AccountingCustomerTreasuryError('ALLOCATION_NOT_FOUND', 'تخصیص پیدا نشد.', 404);
+  if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId:input.actor.id,write:true});
   const groupedCredit = original.creditItemId !== null && original.treasuryTransactionId === null;
   if (original.creditItemId !== null || original.treasuryTransactionId === null) {
     // Admission for a new allocation is independent of the right to correct
@@ -1427,14 +1482,14 @@ const customerProfileSearch = (search?: string): Prisma.AccountingCustomerProfil
 
 export const searchTreasuryCustomerProfilesPrisma = (database: Database, search?: string) =>
   database.accountingCustomerProfile.findMany({
-    where: customerProfileSearch(search), orderBy: [{ displayName: 'asc' }, { id: 'asc' }], take: 25,
+    where: { ...customerProfileSearch(search),partySourceKind:'CUSTOMER' }, orderBy: [{ displayName: 'asc' }, { id: 'asc' }], take: 25,
     select: { id: true, displayName: true },
   });
 
 export const listCustomerAccountsPrisma = (database: PrismaClient, input: { asOf: Date; search?: string }) =>
   database.$transaction(async tx => {
     const profiles = await tx.accountingCustomerProfile.findMany({
-      where: customerProfileSearch(input.search), orderBy: [{ displayName: 'asc' }, { id: 'asc' }], take: 200,
+      where: { ...customerProfileSearch(input.search),partySourceKind:'CUSTOMER' }, orderBy: [{ displayName: 'asc' }, { id: 'asc' }], take: 200,
       select: { id: true },
     });
     const projections = await projectCustomerAccountsPrisma(tx, { profileIds: profiles.map(row => row.id), asOf: input.asOf });
@@ -1465,7 +1520,7 @@ export const listTreasuryBankLinesPrisma = async (database: PrismaClient, bankLi
 
 export const listTreasurySummaryPrisma = async (database: PrismaClient, checkId?: string) => {
   const [transactions, bankMappings, bankFileImports, bankFileChoices, bankExceptions, checks, cashCounts, pettyCash] = await Promise.all([
-    database.accountingTreasuryTransaction.findMany({ where: { sourceResolution: null, legacyRefundId: null }, orderBy: { occurredAt: 'desc' }, take: 100,
+    database.accountingTreasuryTransaction.findMany({ where: { sourceResolution: null, legacyRefundId: null, NOT:{profile:{partySourceKind:'PARTNER'}} }, orderBy: { occurredAt: 'desc' }, take: 100,
       include: { profile: { select: { displayName: true } }, allocations: { include: { lines: true } } } }),
     database.accountingBankImportMapping.findMany({ orderBy: { createdAt: 'desc' },
       select: { id: true, financialAccountId: true, adapterType: true, version: true, effectiveFrom: true, effectiveTo: true } }),
@@ -1478,7 +1533,7 @@ export const listTreasurySummaryPrisma = async (database: PrismaClient, checkId?
       orderBy: { createdAt: 'desc' },
       select: { id: true, code: true, messagePersian: true, sourceId: true, sourceVersion: true,
         assignedProfile: true, assignedUserId: true, createdAt: true } }),
-    database.accountingCheckInstrument.findMany({ where: checkId ? { id: checkId } : undefined, orderBy: { dueAt: 'asc' }, take: 100,
+    database.accountingCheckInstrument.findMany({ where: {id:checkId, OR:[{profileId:null},{profileId:{notIn:(await database.accountingCustomerProfile.findMany({where:{partySourceKind:'PARTNER'},select:{id:true}})).map(row=>row.id)}}]}, orderBy: { dueAt: 'asc' }, take: 100,
       include: { events: { orderBy: { sequence: 'asc' } }, receipt: { select: { kind: true } } } }),
     database.accountingCashCount.findMany({ orderBy: { countedAt: 'desc' }, take: 50 }),
     database.accountingPettyCashAdvance.findMany({ orderBy: { settlementDueAt: 'asc' }, take: 100 }),
@@ -1560,10 +1615,10 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
   return invoice;
 };
 
-type StatementQuery = { profileId: string; asOf: Date; from?: Date; through?: Date };
+type StatementQuery = { actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
 
 export async function readCustomerStatement(database: Database, input: StatementQuery) {
-  const { profile } = await resolveCustomerWorkspace(database, input.profileId);
+  const { profile } = await resolveCustomerWorkspace(database, input.profileId,input.actorId ? {actorId:input.actorId} : undefined);
   if (!profile || profile.id !== input.profileId)
     throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
   const projection = await projectCustomerAccountPrisma(database, input);

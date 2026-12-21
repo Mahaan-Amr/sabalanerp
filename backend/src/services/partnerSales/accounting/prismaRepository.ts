@@ -175,6 +175,9 @@ export function createPrismaPartnerAccountingRepository(input: {
             return row ? receivable(row) ?? null : null;
           },
           insertReceivable: async value => {
+            if (await tx.accountingCommercialCustomerInvoice.findFirst({where:{
+              contractId:value.internalRecordId,dispatchInvoiceId:{not:null}},select:{id:true}}))
+              throw new RollbackResult({ok:false,error:partnerError('DEPENDENCY_BLOCKED')});
             await tx.accountingReceivable.create({ data: { id: value.id, invoiceRecordId: value.invoiceRecordId,
               originalAmount: value.originalAmount.amount, remainingAmount: value.originalAmount.amount,
               currency: value.originalAmount.currency, dueDate: new Date(`${value.dueDate}T00:00:00.000Z`),

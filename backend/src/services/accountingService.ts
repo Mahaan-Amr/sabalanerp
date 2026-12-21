@@ -3140,7 +3140,9 @@ const createReceivable = async (command: AccountingActionRequest, actor: Actor, 
       invoiceRecordId: currentSourceInvoice.id, status: { not: 'VOIDED' },
     }, select: { id: true } });
     const number = currentSourceInvoice.systemInvoiceNumber?.trim();
-    if (previous || (number && await tx.accountingCommercialCustomerInvoice.findUnique({
+    if (previous || await tx.accountingCommercialCustomerInvoice.findFirst({ where: {
+      contractId: contract.id, dispatchInvoiceId: { not: null },
+    }, select: { id: true } }) || (number && await tx.accountingCommercialCustomerInvoice.findUnique({
       where: { number }, select: { id: true },
     }))) throw accountingVoidInputError('این فاکتور قبلاً دریافتنی دارد. سابقه را در پرونده مشتری بررسی کنید.');
     const record = await tx.accountingFinancialRecord.create({

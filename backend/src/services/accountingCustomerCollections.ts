@@ -24,7 +24,7 @@ export async function recordCustomerCollection(database: PrismaClient, accountId
   }
 
   return database.$transaction(async tx => {
-    const { profile } = await resolveCustomerWorkspace(tx, accountId);
+    const { profile } = await resolveCustomerWorkspace(tx, accountId,{actorId:actor.id,write:true});
     if (!profile) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_REQUIRED', 'پیگیری وصول به پرونده مالی نیاز دارد.');
     // One active plan per account. Serialize changes before comparing the version the editor saw.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('customer-collection'), hashtext(${profile.id}))`;

@@ -142,6 +142,20 @@ router.patch('/customer-relationships/:id/cancel', ...managerAccess, run((req) =
   cancelledAt: validDate(req.body.cancelledAt, 'تاریخ لغو رابطه فروش'), actor: actorOf(req),
 })));
 
+import { reconcileDispatchExit, dispatchReviews } from '../services/salesDispatchInvoice/settlement';
+import { completeDispatchCost } from '../services/salesDispatchInvoice/dispatchCost';
+
+const dispatchManagerAccess = [...managerAccess,
+  requireFeatureAccess(FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE, FEATURE_PERMISSIONS.EDIT),
+  requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)];
+router.get('/customer-sales/dispatch-reviews', ...dispatchManagerAccess, preventPrivateReadCaching,
+  run(req=>dispatchReviews(prisma,actorOf(req))));
+router.post('/customer-sales/dispatch-reviews/:id/reconcile', ...dispatchManagerAccess,
+  run(req=>reconcileDispatchExit(prisma,{exitId:req.params.id,invoiceId:String(req.body.invoiceId||''),
+    reason:String(req.body.reason||''),actor:actorOf(req)})));
+router.post('/customer-sales/dispatch-postings/:id/cost', ...dispatchManagerAccess,
+  run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req)})));
+
 router.post('/customer-sales/recognize', ...customerPostingAccess, run((req) => {
   const evidence = { ...req.body.evidence, occurredAt: validDate(req.body.evidence?.occurredAt, 'زمان شاهد انتقال کنترل') };
   return recognizeCustomerSalePrisma(prisma, {
@@ -192,7 +206,7 @@ router.post('/evidence/vat-inputs', ...evidenceCommandAccess, run((req) => publi
   occurredAt: validDate(req.body.occurredAt, 'زمان شاهد ارزش افزوده'),
 })));
 
-router.get('/customer-accounts', ...viewAccess, run(req => listCustomerWorkspaceAccounts(prisma, {
+router.get('/customer-accounts', ...viewAccess, run(req => listCustomerWorkspaceAccounts(prisma, {actorId:req.user!.id,
   search: String(req.query.search || ''), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
   asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
 })));
@@ -217,7 +231,7 @@ router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCusto
   req.query.operation === undefined && req.query.supplierPartyId === undefined ? undefined : {
     operation: String(req.query.operation ?? ''),
     supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
-  })));
+  }, req.user!.id)));
 router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
 function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
   if (!value || Array.isArray(value) || typeof value !== 'object') {
@@ -318,6 +332,7 @@ router.post('/customer-accounts/:id/opening-attribution', ...customerPostingAcce
 })));
 
 router.get('/customer-profiles/:id/projection', ...viewAccess, run(async (req) => {
+  await resolveCustomerWorkspace(prisma,req.params.id,{actorId:req.user!.id});
   const exportCapability = await resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role,
     workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT,
     requiredPermission: FEATURE_PERMISSIONS.VIEW });
@@ -335,10 +350,10 @@ const statementDates = (req: WorkspaceRequest) => ({
 });
 
 router.get('/customer-profiles/:id/statement', ...treasuryReadAccess, run(async req => {
-  const resolved = await resolveCustomerWorkspace(prisma, req.params.id);
+  const resolved = await resolveCustomerWorkspace(prisma, req.params.id,{actorId:req.user!.id});
   if (!resolved.profile) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
   const profileId = resolved.profile.id;
-  return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
+  return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, actorId:req.user!.id, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
 }));
 router.get('/customer-profiles/:id/export.:format', ...exportAccess, async (req: WorkspaceRequest, res: Response) => {
   try {
@@ -379,6 +394,7 @@ router.get('/treasury/summary', ...treasuryReadAccess, run(async (req) => {
 router.get('/treasury/bank-lines', ...treasuryReadAccess, run(req => listTreasuryBankLinesPrisma(prisma, Number(req.query.page ?? 1))));
 router.get('/treasury/customer-profiles', ...treasuryReadAccess, run(req => searchTreasuryCustomerProfilesPrisma(prisma, String(req.query.search || ''))));
 router.get('/treasury/customer-profiles/:id/balance', ...treasuryReadAccess, run(async req => {
+  await resolveCustomerWorkspace(prisma,req.params.id,{actorId:req.user!.id});
   const asOf = validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش');
   const { receivableRials, unallocatedCreditRials, openItems } = await prisma.$transaction(
     tx => projectCustomerAccountPrisma(tx, { profileId: req.params.id, asOf }),

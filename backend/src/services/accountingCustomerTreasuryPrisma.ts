@@ -708,6 +708,8 @@ export const recognizeCustomerReturnWithin = async (
     throw new AccountingCustomerTreasuryError('NEGOTIATED_RETURN_CREDIT_INVALID', 'مبلغ توافقی و مشخصات نرخ برای همه ردیف‌های برگشت الزامی است.', 400);
   }
   const evidenceRows = await tx.shipmentQuantityEvidence.findMany({ where: { id: { in: input.evidenceIds } } });
+  if (await tx.shipmentQuantityEvidence.findFirst({where:{kind:'DISPATCH_CORRECTION_POSTED',returnEvidenceId:{in:input.evidenceIds}}}))
+    throw new AccountingCustomerTreasuryError('RETURN_EVIDENCE_ALREADY_CONSUMED', 'شاهد برگشت در اصلاح ارسال مصرف شده است.', 409);
   const consumed = await tx.accountingReturnEvidenceConsumption.count({ where: { evidenceId: { in: input.evidenceIds } } });
   if (consumed > 0) throw new AccountingCustomerTreasuryError('RETURN_EVIDENCE_ALREADY_CONSUMED', 'این شاهد برگشت پیش‌تر در اصلاح مالی دیگری مصرف شده است.', 409);
   const byId = new Map(evidenceRows.map((row) => [row.id, row]));
@@ -1261,6 +1263,8 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId:input.actor.id,write:true});
   if (await tx.accountingCustomerOpenItem.findFirst({ where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: 'TRANSFER_OUT' } }))
     throw new AccountingCustomerTreasuryError('TRANSFER_REVERSAL_FORBIDDEN', 'انتقال بین مشتریان با برگشت تخصیص قابل تغییر نیست.', 409);
+  if (original.creditSource?.sourceKind==='DISPATCH_CORRECTION')
+    throw new AccountingCustomerTreasuryError('CORRECTION_OFFSET', 'تهاتر سند اصلاحی تنها با اصلاح فاکتور قابل تغییر است.', 409);
   const groupedCredit = original.creditItemId !== null && original.treasuryTransactionId === null;
   if (original.creditItemId !== null || original.treasuryTransactionId === null) {
     // Admission for a new allocation is independent of the right to correct

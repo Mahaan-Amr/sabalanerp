@@ -112,6 +112,42 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     await reconcileDispatchExit(db,{exitId:past.id,invoiceId:matched.id,actor:manager,reason:'تطبیق خروج قبلی'});
     assert.equal((await read()).debitOpenRials,100n);
     assert.equal((await read()).advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
+    const extra=await recordCustomerWorkspaceTreasury(db,party,{...common,kind:'RECEIPT',
+      financialAccountId:f.financial.id,bankLedgerId:f.bank.id,amountRials:40n,allocations:[],idempotencyKey:randomUUID()});
+    const later={...common,occurredAt:new Date(),kind:'ALLOCATION' as const,amountRials:0n,allocations:[],idempotencyKey:randomUUID(),
+      sourceAllocations:[{receiptId:after.receipts.find(row=>row.checkInstrumentId)!.id,
+        allocations:[{openItemId:(await read()).openItems[0].id,amountRials:50n}]},{receiptId:extra.id,allocations:[{openItemId:(await read()).openItems[0].id,amountRials:40n}]}]};
+    await prepareCustomerAllocationIntent(db,party,later);
+    await recordCustomerWorkspaceTreasury(db,party,later);
+    const earlyCtx={...ctx,queueTurnId:past.queueTurnId};
+    await service.voidAfterExit(earlyCtx,loading.id,matched.id,'اصلاح مساحت واقعی سنگ',null);
+    const replaceArea=()=>service.issue(earlyCtx,loading.id,'corrected-area',undefined,
+      {invoiceId:matched.id,widthCm:'25',reason:'اندازه‌گیری مجدد عرض سنگ'});
+    const corrected=await replaceArea();
+    assert.deepEqual(await replaceArea(),corrected);
+    assert.equal((await reconcileDispatchExit(db,{exitId:past.id,invoiceId:corrected.id,actor:manager,reason:'بازخوانی اصلاحیه فاکتور خروج'})).kind,'POSTED');
+    assert.equal((await read()).netBalanceRials,-265n);
+    const {createDispatchCorrection,postDispatchCorrection,verifyGuardPhysicalReturn}=await import('../dispatchCorrectionOutage');
+    const changed=tripLines[1];
+    const authority={actorRole:'ADMIN',workspace:'accounting',workspacePermission:'admin'};
+    const movement=await db.securityVehicleMovement.create({data:{movementNumber:randomUUID(),direction:'INBOUND',
+      purpose:'SALES_RETURN',status:'INFO_COMPLETED',loadingId:loading.id,occurredAt:new Date(),completedAt:new Date(),createdBy:actor.id}});
+    const witnessed=await db.shipmentQuantityEvidence.findFirstOrThrow({where:{sourceId:exit.id+':'+changed.id}});
+    const returned=await verifyGuardPhysicalReturn(db,{movementId:movement.id,dispatchEvidenceId:witnessed.id,quantity:'1',actorId:actor.id,authority});
+    const correction=await createDispatchCorrection(db,{waybillId:waybill.id,reason:'اصلاح پس از ورود تأییدشده',effectiveAt:new Date(),
+      actorId:actor.id,authority,lines:[{contractItemId:changed.sourceContractItemId!,quantity:'-1',returnEvidenceId:returned.id}]});
+    const post=()=>postDispatchCorrection(db,{correctionId:correction.id,actorId:actor.id,authority,idempotencyKey:'dispatch-correction'});
+    const adjustment=await post();
+    assert.deepEqual(await post(),adjustment);
+    const reduced=await read();
+    assert.equal(reduced.netBalanceRials,-345n);
+    assert.equal(reduced.debitOpenRials,0n);
+    const restored=reduced.advanceMovements.filter(row=>row.kind==='RESTORE');
+    assert.equal(restored.length,2);
+    assert.ok(restored.every(row=>row.contractId===changed.sourceContractId && row.invoiceId===id && row.originId));
+    for (const receipt of before.receipts) {
+      assert.equal(restored.find(r=>r.receiptId===receipt.id)?.deltaRials,receipt.checkInstrumentId?50n:30n);
+    }
     const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
     const accountId='partner:historical-account';
     const partnerRead=async (userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,

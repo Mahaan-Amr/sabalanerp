@@ -125,6 +125,30 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
     }
     assert.equal(await prisma.accountingSettlementAllocation.count(), 4);
     assert.equal((await read()).debitOpenRials, 3n);
+    await prisma.workspacePermission.updateMany({ where: { userId: f.actor.id, workspace: 'accounting' }, data: { permissionLevel: 'edit' } });
+    const department = await prisma.department.create({ data: { name: randomUUID(), namePersian: 'آزمون تخصیص' } });
+    const contract = await prisma.salesContract.create({ data: { customerId: account.customerId, createdBy: f.actor.id,
+      responsibleSellerId: f.actor.id, departmentId: department.id, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون',
+      content: '', status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
+      customerAcceptanceRevision: 1, totalAmount: 300, currency: 'IRT' } });
+    const before = await read();
+    const mixed = { ...body, idempotencyKey: randomUUID(), allocationVersion: before.allocationVersion,
+      sourceAllocations: [{ creditItemId: credit.id, allocations: [{ openItemId: debt.id, amountRials: '1' }] }],
+      designations: [{ receiptId: receipt.id, amountRials: '2', contractId: contract.id, version: before.contracts[0].advance!.version }] };
+    assert.equal((await send('/allocation-intent', mixed)).status, 200);
+    const changed = { ...mixed, designations: [{ ...mixed.designations[0], amountRials: '1' }] };
+    assert.equal((await send('', changed)).status, 409);
+    const confirmation = await send('', mixed);
+    assert.equal(confirmation.status, 200, await confirmation.clone().text());
+    const confirmed = (await confirmation.json() as any).data;
+    assert.equal(confirmed.movementIds.length, 1);
+    assert.deepEqual((await (await send('', mixed)).json() as any).data, confirmed);
+    assert.deepEqual((await (await send('/allocation-intent/status', mixed)).json() as any).data, { status: 'COMMITTED', result: confirmed });
+    const designated = await read();
+    assert.equal(designated.debitOpenRials, 2n);
+    assert.equal(designated.receipts[0].freeRials, 0n);
+    assert.equal(designated.contracts[0].advance?.designatedRials, 2n);
+    assert.equal(designated.netBalanceRials, before.netBalanceRials);
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve())); }
     await prisma.$disconnect();

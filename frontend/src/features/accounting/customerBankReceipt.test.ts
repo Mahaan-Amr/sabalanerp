@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { newReceiptPart, receiptPartsPayload, bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
+import { openingLinesPayload, newOpeningLine, treasuryTomanPayload, newReceiptPart, receiptPartsPayload, bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
+import { editableTomans, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 test('bank receipt records exact rials with the configured active bank accounts only', () => {
@@ -22,10 +23,10 @@ test('bank receipt records exact rials with the configured active bank accounts 
   assert.deepEqual(options.financialAccounts.map(row => row.id), ['bank', 'historical-bank']);
   assert.deepEqual(bankReceiptOptions(context, '2026-01-16', 'rule').financialAccounts.map(row => row.id), ['bank']);
   assert.deepEqual(options.ledgerAccounts.map(row => row.id), ['bank-ledger']);
-  assert.deepEqual(bankReceiptPayload(options, '۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۳', 'bank', 'bank-ledger'),
+  assert.deepEqual(bankReceiptPayload(options, '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳', 'bank', 'bank-ledger'),
     { amountRials: '9007199254740993', financialAccountId: 'bank', bankLedgerId: 'bank-ledger' });
-  assert.deepEqual(bankReceiptPayload(options, '۱۰۰', historicalBank.id, 'bank-ledger'),
-    { amountRials: '100', financialAccountId: historicalBank.id, bankLedgerId: 'bank-ledger' });
+  assert.deepEqual(bankReceiptPayload(options, '۱۲۳٫۴', historicalBank.id, 'bank-ledger'),
+    { amountRials: '1234', financialAccountId: historicalBank.id, bankLedgerId: 'bank-ledger' });
   assert.throws(() => bankReceiptPayload(options, '۱۰۰', 'cashbox', 'bank-ledger'), /حساب بانکی/);
   assert.throws(() => bankReceiptPayload(options, '۰', 'bank', 'bank-ledger'), /بیشتر از صفر/);
   const requiresExtraDetail = { ...context, accounts: [{ ...account, dimensionRules: [{ id: 'required' }] }] };
@@ -41,5 +42,21 @@ test('ثبت ترکیبی، نام پرداخت‌کننده و کسر توما�
   assert.deepEqual(payload.map(row => [row.payerName, row.amountRials, row.feeRials]),
     [['علی', '9007199254740993', '1'], ['مریم', '10', '1']]);
   assert.throws(() => receiptPartsPayload([{ ...part, amount: '۱٫۲۵' }]), /تومان/);
-  assert.equal(receiptPartsPayload([{ ...part, amount: '۱', fee: '' }], true)[0].amountRials, '1');
+  assert.equal(receiptPartsPayload([{ ...part, amount: '۱', fee: '' }], true)[0].amountRials, '10');
+});
+
+test('ثبت مستقیم خزانه مبلغ تومانی را فقط در مرز ثبت به ریال تبدیل می‌کند', () => {
+  const draft = { profileId: 'customer', amountTomans: '۱۲۳٫۴' };
+  const expected = { profileId: 'customer', amountRials: '1234' };
+  assert.deepEqual(treasuryTomanPayload(draft), expected);
+  assert.deepEqual(treasuryTomanPayload(draft), expected);
+  assert.throws(() => treasuryTomanPayload({ amountTomans: '۱٫۲۵' }), /تومان/);
+});
+
+test('افتتاحیهٔ بستانکار از مدرک ریالی بازیابی می‌شود و خالص امضادار همان مبلغ است', () => {
+  const account = { openingSources: [{ id: 'existing', kind: 'CREDIT', amountRials: '1234' }] } as unknown as CustomerAccount;
+  const line = { ...newOpeningLine('part'), kind: 'CREDIT' as const, amount: editableTomans('1234'),
+    existingSourceIds: ['existing'], reference: 'صورت‌حساب' };
+  assert.equal(openingLinesPayload([line], account, '-۱۲۳٫۴')[0].amountRials, '1234');
+  assert.throws(() => openingLinesPayload([line], account, '-۱۲۳٫۳'), /جمع ریز/);
 });

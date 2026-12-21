@@ -14,11 +14,20 @@ export type ReceiptPartDraft = {
 export const newReceiptPart = (key: string): ReceiptPartDraft => ({ key, kind: 'BANK', amount: '', financialId: '', ledgerId: '', serial: '', bank: '', sayad: '', due: '', fee: '', feeLedgerId: '' });
 export type OpeningLineDraft = { key: string; kind: 'RECEIVABLE' | 'CREDIT'; amount: string; reference: string; existingSourceIds: string[]; financialRecordId: string; contractId: string };
 export const newOpeningLine = (key: string): OpeningLineDraft => ({ key, kind: 'RECEIVABLE', amount: '', reference: '', existingSourceIds: [], financialRecordId: '', contractId: '' });
-export const rialsInput = (value: string, signed = false) => {
+export function previewRials(value: string, signed = false) {
   const normalized = normalizeAccountAmount(value);
-  if (!(signed ? /^-?\d+$/ : /^\d+$/).test(normalized)) throw new Error('مبلغ را به ریال و بدون اعشار وارد کنید.');
-  return normalized;
-};
+  const negative = signed && normalized.startsWith('-');
+  const magnitude = negative ? normalized.slice(1) : normalized;
+  if (!magnitude) return null;
+  const amount = tomanRials(magnitude);
+  return amount !== null && negative ? -amount : amount;
+}
+
+export function rialsInput(value: string, signed = false) {
+  const amount = previewRials(value, signed);
+  if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+  return amount.toString();
+}
 export function bankReceiptOptions(context: CustomerFinanceContext | undefined, date: string, postingRuleId: string) {
   const operationAt = new Date(date).getTime();
   const effective = (from: string, to: string | null) =>
@@ -42,17 +51,11 @@ export function bankReceiptPayload(options: ReturnType<typeof bankReceiptOptions
 }
 
 export function receiptPartsPayload(parts: ReceiptPartDraft[], resolution = false) {
-  function amount(value: string) {
-    if (resolution) return rialsInput(value);
-    const rials = tomanRials(value);
-    if (rials === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
-    return rials.toString();
-  }
-  return parts.map(part => ({ key: part.key, kind: part.kind, payerName: resolution ? undefined : part.payerName?.trim() || undefined, amountRials: amount(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
+  return parts.map(part => ({ key: part.key, kind: part.kind, payerName: resolution ? undefined : part.payerName?.trim() || undefined, amountRials: rialsInput(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
     existingCheckId: part.existingCheckId || undefined,
     collectedLedgerAccountId: part.collectedLedgerId || undefined,
-    feeRials: amount(part.kind === 'CHECK' ? '0' : part.fee || '0'), feeLedgerAccountId: part.kind === 'CHECK' ? undefined : part.feeLedgerId || undefined,
-    check: part.kind === 'CHECK' ? { serialNumber: part.serial, bankName: part.bank, sayadId: part.sayad || undefined, dueAt: new Date(part.due).toISOString() } : undefined }));
+    feeRials: rialsInput(part.kind === 'CHECK' ? '0' : part.fee || '0'), feeLedgerAccountId: part.kind === 'CHECK' ? undefined : part.feeLedgerId || undefined,
+    check: part.kind === 'CHECK' ? { serialNumber: part.serial, bankName: part.bank, sayadId: normalizeAccountAmount(part.sayad) || undefined, dueAt: new Date(part.due).toISOString() } : undefined }));
 }
 export function openingLinesPayload(lines: OpeningLineDraft[], account: CustomerAccount, total: string) {
   const payload = lines.map(line => ({ key: line.key, kind: line.kind, amountRials: rialsInput(line.amount), reference: line.reference,
@@ -104,4 +107,16 @@ export function chequeReceiptAccountOptions(context: CustomerFinanceContext, at:
       && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT' && row.partyRequirement === 'REQUIRED'
       && row.financialAccountRequirement === 'FORBIDDEN' && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)),
   };
+}
+
+export function chequeOutcomePayload(collected: string, unpaid: string, fee: string, feeLedgerAccountId: string) {
+  return {
+    amountRials: rialsInput(collected),
+    unpaidRials: rialsInput(unpaid),
+    ...(fee.trim() ? { feeRials: rialsInput(fee), feeLedgerAccountId } : {}),
+  };
+}
+
+export function treasuryTomanPayload<T extends { amountTomans: string }>({ amountTomans, ...details }: T) {
+  return { ...details, amountRials: rialsInput(amountTomans) };
 }

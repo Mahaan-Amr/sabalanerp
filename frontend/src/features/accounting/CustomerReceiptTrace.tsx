@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpField, ErpSearchableSelect } from '@/components/erp';
-import { accountMoney, accountStatusLabels, receiptRemainingRials, type CustomerAccount } from './customerAccountModel';
+import { accountMoney, accountStatusLabels, freeReceiptRials, type CustomerAccount } from './customerAccountModel';
 import { recordForPostedItem } from './customerPostedLinks';
 import { dateFa } from './accountingUi';
 import styles from './customerAccountWorkspace.module.css';
@@ -20,9 +20,9 @@ export default function CustomerReceiptTrace({ account, onAllocate, onItem, onEv
       {receipt.adjustments?.some(row => row.kind === 'CANCEL_RECEIPT') && <ErpBadge tone="neutral">لغوشده</ErpBadge>}
       {receipt.payerName && <p>پرداخت‌کننده واقعی · {receipt.payerName}</p>}
       <strong className="block">{accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials)}</strong>
-      <p className="text-sm sds-text-secondary">آزاد: {accountMoney(receiptRemainingRials(receipt))}</p>
+      <p className="text-sm sds-text-secondary">آزاد: {accountMoney(freeReceiptRials(receipt))}</p>
       <ErpButton label="سند دریافت" tone="neutral" disabled={evidenceLoading} onClick={() => onEvidence(receipt.postedVoucherId)} />
-      {account.capabilities.canManageTreasury && BigInt(receiptRemainingRials(receipt)) > BigInt(0) && <ErpButton label="تخصیص اعتبار" onClick={() => onAllocate(receipt.id)} />}
+      {account.capabilities.canManageTreasury && BigInt(freeReceiptRials(receipt)) > BigInt(0) && <ErpButton label="تخصیص اعتبار" onClick={() => onAllocate(receipt.id)} />}
     </div>
     <div className="min-w-0 space-y-3"><div className="flex flex-wrap items-center gap-2"><strong>ارتباط با بدهی‌ها</strong><ErpBadge tone={shares.length ? 'success' : 'neutral'}>{shares.length.toLocaleString('fa-IR')} سهم فعال</ErpBadge></div>
       {!shares.length && <ErpEmptyState title="تخصیص فعالی ندارد" />}

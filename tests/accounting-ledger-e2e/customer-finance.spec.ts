@@ -3,6 +3,7 @@ import { assertNoSeriousAxeViolations } from '../design-system-e2e/support/desig
 import { installAccountingSessionFixture } from './support/accountingSessionFixture';
 
 const login = async (page: Page) => {
+  await page.clock.setFixedTime(new Date('2026-10-25T10:00:00Z'));
   await installAccountingSessionFixture(page);
 };
 const openSince = '2026-01-01';
@@ -53,7 +54,7 @@ async function installFixture(page: Page, overrides: Record<string, unknown> = {
         : { id: 'saved' };
       return route.fulfill({ json: { success: true, data } });
     }
-    const data = pathname.endsWith('/context') ? { ...context, receiptCancellation: overrides.receiptCancellation ?? fixture.receiptCancellation }
+    const data = pathname.endsWith('/context') ? { ...context, sourceShareWrites: overrides.sourceShareWrites ?? context.sourceShareWrites, receiptCancellation: overrides.receiptCancellation ?? fixture.receiptCancellation }
       : pathname.endsWith('/allocation-intent') ? { status: 'UNKNOWN' }
         : { ...fixture, ...overrides };
     return route.fulfill({ json: { success: true, data } });
@@ -74,8 +75,10 @@ test('opening uses the confirmed total and matched source; every changed field r
   await login(page); const commands = await installFixture(page);
   await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await page.getByRole('button', { name: 'مانده افتتاحیه', exact: true }).click();
-  await page.getByRole('textbox', { name: 'مانده کل تأییدشده (ریال)' }).fill('۱۰۰');
-  await page.getByRole('textbox', { name: 'مانده باز تأییدشده قلم (ریال)' }).fill('۱۰۰');
+  await page.getByRole('textbox', { name: 'مانده کل تأییدشده (تومان)' }).fill('۱۰');
+  const openingAmount = page.getByRole('textbox', { name: 'مانده باز تأییدشده قلم (تومان)' });
+  await expect(openingAmount).toHaveValue('۳');
+  await openingAmount.fill('۱۰');
   await page.getByRole('textbox', { name: 'مدرک تطبیق و شمول این قلم' }).fill('مانده باز تأییدشده در تاریخ مبنا');
   await choose(page, 'حساب مقابل', '401 · درآمد'); await commonEvidence(page);
   await page.getByRole('checkbox', { name: 'هویت مشتری با منبع افتتاحیه تطبیق دارد.' }).check();
@@ -115,7 +118,8 @@ test('replacement bank receipt posts one linked command and preserves confirmati
   await page.getByRole('button', { name: 'ثبت دریافت', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'ثبت دریافت' });
   await expect(dialog.getByRole('button', { name: 'افزودن ابزار دریافت' })).toHaveCount(0);
-  await dialog.getByRole('textbox', { name: 'مبلغ واریز (ریال)', exact: true }).fill('۳۰۰');
+  await dialog.getByRole('textbox', { name: 'مبلغ واریز (تومان)', exact: true }).fill('۱۲۳٫۴');
+  await expect(dialog.getByText('۱۲۳٫۴ تومان', { exact: true })).toBeVisible();
   await dialog.getByRole('combobox', { name: 'حساب بانکی دریافت', exact: true }).click();
   await expect(page.getByRole('option', { name: 'صندوق شرکت', exact: true })).toHaveCount(0);
   await page.getByRole('option', { name: 'حساب شرکت', exact: true }).click();
@@ -130,12 +134,12 @@ test('replacement bank receipt posts one linked command and preserves confirmati
   });
   await page.route('**/api/accounting/ledger/customer-accounts/profile', route =>
     route.fulfill({ status: 503, json: { success: false, error: 'Refresh failed' } }));
-  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('checkbox', { name: /اطلاعات و اثر مالی/ }).check();
   await dialog.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'در حال ثبت…', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape'); await expect(dialog).toBeVisible();
   await expect.poll(() => commands.length).toBe(1);
-  expect(commands[0]).toMatchObject({ kind: 'RECEIPT', amountRials: '300', financialAccountId: 'financial', bankLedgerId: 'bank', replacesCancellationVoucherId: 'offset-123' });
+  expect(commands[0]).toMatchObject({ kind: 'RECEIPT', amountRials: '1234', financialAccountId: 'financial', bankLedgerId: 'bank', replacesCancellationVoucherId: 'offset-123' });
   expect(commands[0]).not.toHaveProperty('parts');
   release();
   await expect(dialog).toHaveCount(0);
@@ -155,7 +159,7 @@ test('reviewing an allocated receipt sends the exact debt shares and never initi
   await login(page);
   const lines = [{ openItemId: debt.id, amountRials: '40' }];
   const commands = await installFixture(page, {
-    receiptCancellation: { status: 'AVAILABLE' }, netBalanceRials: '50', unallocatedCreditRials: '60',
+    capabilities: { ...fixture.capabilities, canReverseSettlement: true }, receiptCancellation: { status: 'AVAILABLE' }, netBalanceRials: '50', unallocatedCreditRials: '60',
     receipts: [{ ...fixture.receipts[0], allocatedRials: '40', remainingRials: '60',
       allocations: [{ id: 'a', createdAt: '2026-10-01', ledgerVoucherId: 'v-a', reversedAt: null, lines }] }],
   });
@@ -163,9 +167,9 @@ test('reviewing an allocated receipt sends the exact debt shares and never initi
   await page.getByRole('button', { name: 'لغو دریافت', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'لغو دریافت' });
   await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();
-  await page.getByRole('option', { name: /۱۰۰ ریال/ }).click();
-  await expect(dialog.getByText(/بازگشت بدهی.*بدهی آزمون.*۴۰ ریال/)).toBeVisible();
-  await expect(dialog.getByText(/بدهکار.*۱۵۰ ریال/)).toBeVisible();
+  await page.getByRole('option', { name: /۱۰ تومان/ }).click();
+  await expect(dialog.getByText(/بازگشت بدهی.*بدهی آزمون.*۴ تومان/)).toBeVisible();
+  await expect(dialog.getByText(/بدهکار.*۱۵ تومان/)).toBeVisible();
   await commonEvidence(page);
   const submit = dialog.getByRole('button', { name: 'ثبت قطعی', exact: true });
   await expect(submit).toBeDisabled();
@@ -196,7 +200,7 @@ test('cheque endorsement loads the selected supplier obligations and submits the
   await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();
   await page.getByRole('option', { name: /چک/ }).click();
   await choose(page, 'گیرنده چک', 'تأمین‌کننده آزمون');
-  await dialog.getByRole('textbox', { name: 'تخصیص به فاکتور S-1' }).fill('50');
+  await dialog.getByRole('textbox', { name: 'تخصیص به فاکتور S-1' }).fill('۵');
   expect(requests.at(-1)).toEqual({ operation: 'CHECK_ENDORSE', supplierPartyId: 'supplier' });
   await commonEvidence(page);
   await dialog.getByRole('checkbox').check();
@@ -249,11 +253,11 @@ test('money fields group digits while preserving exact signed rials through blur
   await login(page); const commands = await installFixture(page);
   await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
   await page.getByRole('button', { name: 'ثبت بستانکاری', exact: true }).click();
-  const money = page.getByRole('textbox', { name: 'مبلغ (ریال)', exact: true });
-  await money.fill('۹۰۰۷۱۹۹۲۵۴۷۴۰۹۹۳'); await money.press('Tab');
-  await expect(money).toHaveValue('9,007,199,254,740,993');
-  await money.fill('۳۰۰٬۰۰۰٬۰۰۰'); await money.press('Tab');
-  await expect(money).toHaveValue('300,000,000');
+  const money = page.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true });
+  await money.fill('۹۰۰۷۱۹۹۲۵۴۷۴۰۹۹٫۳'); await money.press('Tab');
+  await expect(money).toHaveValue('۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳');
+  await money.fill('۳۰٬۰۰۰٬۰۰۰'); await money.press('Tab');
+  await expect(money).toHaveValue('۳۰٬۰۰۰٬۰۰۰');
   await choose(page, 'حساب مقابل', '401 · درآمد'); await commonEvidence(page);
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
@@ -270,11 +274,11 @@ test('invoice and contract show exact linked opening, active receipt share and r
   await page.getByRole('button', { name: /رکوردها و دریافتنی‌ها/ }).click();
   const linked = page.getByRole('region', { name: 'اقلام قطعی فاکتور 987', exact: true });
   await expect(linked).toBeVisible();
-  await expect(linked.getByText('۷۰۰٬۰۰۰٬۰۰۰ ریال', { exact: true })).toBeVisible();
-  await expect(linked.getByText('۳۰۰٬۰۰۰٬۰۰۰ ریال', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('۹۳۰٬۸۸۴٬۷۰۰ ریال', { exact: true }).last()).toBeVisible();
+  await expect(linked.getByText('۷۰٬۰۰۰٬۰۰۰ تومان', { exact: true })).toBeVisible();
+  await expect(linked.getByText('۳۰٬۰۰۰٬۰۰۰ تومان', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('۹۳٬۰۸۸٬۴۷۰ تومان', { exact: true }).last()).toBeVisible();
   await linked.getByRole('button', { name: /منابع تخصیص فعال/ }).click();
-  await expect(linked.getByText(/سهم این بدهی: ۳۰۰٬۰۰۰٬۰۰۰ ریال/)).toBeVisible();
+  await expect(linked.getByText(/سهم این بدهی: ۳۰٬۰۰۰٬۰۰۰ تومان/)).toBeVisible();
   await page.getByRole('button', { name: /قراردادها/ }).filter({ hasText: 'قراردادها' }).click();
   await expect(page.getByRole('region', { name: 'اقلام قطعی قرارداد 100185', exact: true })).toBeVisible();
 });
@@ -282,11 +286,12 @@ test('invoice and contract show exact linked opening, active receipt share and r
 test('signed balance input preserves negative and empty text and invalidates confirmation on amount edit', async ({ page }) => {
   await login(page); const commands = await installFixture(page);
   await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click(); await page.getByRole('button', { name: 'تنظیم مانده', exact: true }).click();
-  const money = page.getByRole('textbox', { name: 'مانده مطلوب (ریال)', exact: true });
+  const money = page.getByRole('textbox', { name: 'مانده مطلوب (تومان)', exact: true });
+  await expect(money).toHaveValue('-۱۵');
   await money.fill(''); await money.press('Tab'); await expect(money).toHaveValue('');
-  await money.fill('-۳۰۰۰۰۰۰۰۰'); await money.press('Tab'); await expect(money).toHaveValue('-300,000,000');
+  await money.fill('-۳۰۰۰۰۰۰۰'); await money.press('Tab'); await expect(money).toHaveValue('-۳۰٬۰۰۰٬۰۰۰');
   await choose(page, 'حساب مقابل', '401 · درآمد'); await commonEvidence(page); await page.getByRole('checkbox').check();
-  await money.fill('-۲۰۰۰۰۰۰۰۰'); await money.press('Tab'); await expect(page.getByRole('checkbox')).not.toBeChecked();
+  await money.fill('-۲۰۰۰۰۰۰۰'); await money.press('Tab'); await expect(page.getByRole('checkbox')).not.toBeChecked();
   await page.getByRole('checkbox').check(); await page.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
   await expect.poll(() => commands.length).toBe(1); expect(commands[0].amountRials).toBe('-200000000');
 });
@@ -314,14 +319,14 @@ test('customer receipt attaches a Treasury cheque and allocates an uncleared rec
   const receiptDialog = page.getByRole('dialog', { name: 'ثبت دریافت', exact: true });
   await receiptDialog.getByRole('button', { name: 'چک', exact: true }).click();
   await receiptDialog.getByRole('button', { name: 'چک موجود خزانه' }).click();
-  await choose(page, 'چک دریافت‌شده در خزانه', '80021 · بانک خزانه · ۵۰۰ ریال');
+  await choose(page, 'چک دریافت‌شده در خزانه', '80021 · بانک خزانه · ۵۰ تومان');
   await expect(receiptDialog.getByText('سررسید چک', { exact: true })).toBeVisible();
   await expect(receiptDialog.getByText('تاریخ تحویل', { exact: true })).toBeVisible();
-  await expect(receiptDialog.getByRole('textbox', { name: 'مبلغ چک (ریال)' })).toHaveCount(0);
+  await expect(receiptDialog.getByRole('textbox', { name: 'مبلغ چک (تومان)' })).toHaveCount(0);
   await choose(page, 'حساب مالی نگهداری چک', 'صندوق شرکت');
   await choose(page, 'معین اسناد دریافتنی نزد صندوق', '112 · اسناد نزد صندوق');
   await commonEvidence(page);
-  await receiptDialog.getByRole('checkbox').check();
+  await receiptDialog.getByRole('checkbox', { name: /اطلاعات و اثر مالی/ }).check();
   await receiptDialog.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
   await expect(receiptDialog).toHaveCount(0);
   expect(commands[0]).toMatchObject({ kind: 'RECEIPT', amountRials: '0', occurredAt: candidate.receivedAt,
@@ -333,8 +338,8 @@ test('customer receipt attaches a Treasury cheque and allocates an uncleared rec
   await page.getByRole('button', { name: 'تخصیص دریافت چکی', exact: true }).click();
   const allocation = page.getByRole('dialog', { name: 'تخصیص دریافت چکی', exact: true });
   await allocation.getByRole('combobox', { name: 'منبع وجه' }).click();
-  await page.getByRole('option', { name: /^چک.*۲۰۰ ریال$/ }).click();
-  await allocation.getByRole('textbox', { name: 'بدهی آزمون' }).fill('۱');
+  await page.getByRole('option', { name: /^چک.*۲۰ تومان$/ }).click();
+  await allocation.getByRole('textbox', { name: 'بدهی آزمون' }).fill('۰٫۱');
   await commonEvidence(page);
   await allocation.getByRole('checkbox').check();
   await allocation.getByRole('button', { name: 'ثبت قطعی', exact: true }).click();
@@ -342,4 +347,43 @@ test('customer receipt attaches a Treasury cheque and allocates an uncleared rec
   expect(commands[1]).toMatchObject({ kind: 'ALLOCATION', receiptId: 'cheque',
     allocations: [{ openItemId: 'debt', amountRials: '1' }] });
   expect(commands[1]).not.toHaveProperty('sourceAllocations');
+});
+
+test('Persian cheque collection and partial dishonour retry preserve exact rials and the command key', async ({ page }) => {
+  await login(page);
+  await installFixture(page, {
+    sourceShareWrites: { status: 'AVAILABLE' },
+    treasuryChecks: [{ ...fixture.treasuryChecks[0], amountRials: '1235' }],
+    receipts: [{ ...fixture.receipts[1], amountRials: '1235', effectiveAmountRials: '1235', remainingRials: '1235' }],
+  });
+  const commands: Record<string, unknown>[] = [];
+  await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury', route => {
+    commands.push(route.request().postDataJSON());
+    if (commands.length === 1) return route.fulfill({ status: 503, json: { success: false } });
+    return route.fulfill({ json: { success: true, data: { id: 'saved' } } });
+  });
+  await page.getByRole('button', { name: 'سایر عملیات', exact: true }).click();
+  await page.getByRole('button', { name: 'وصول / عدم پرداخت چک', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'وصول / عدم پرداخت چک' });
+  await dialog.getByRole('combobox', { name: 'منبع وجه' }).click();
+  await page.getByRole('option', { name: /چک.*۱۲۳٫۵ تومان/ }).click();
+  await choose(page, 'حساب مالی', 'حساب شرکت');
+  const amount = dialog.getByRole('textbox', { name: 'مبلغ وصول‌شده (تومان)' });
+  await amount.fill('۱۲۳٫۴');
+  await dialog.getByRole('textbox', { name: 'مبلغ پرداخت‌نشده (تومان)' }).fill('۰٫۱');
+  await commonEvidence(page);
+  await expect(dialog).toContainText('۱۴۰۵/۰۸/۰۳');
+  await expect(dialog).toContainText('۱۲۳٫۴ تومان');
+  await expect(dialog).toContainText('۰٫۱ تومان');
+  await dialog.getByRole('checkbox', { name: /اطلاعات و اثر مالی/ }).check();
+  const submit = dialog.getByRole('button', { name: 'ثبت قطعی', exact: true });
+  await submit.click();
+  await expect.poll(() => commands.length).toBe(1);
+  await expect(amount).toHaveValue('۱۲۳٫۴');
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  expect(commands[0]).toMatchObject({ kind: 'CHECK_SETTLE', receiptId: 'cheque', amountRials: '1234',
+    unpaidRials: '1', occurredAt: '2026-10-25T00:00:00.000Z' });
+  expect(commands[0].idempotencyKey).toBeTruthy();
+  expect(commands[1]).toEqual(commands[0]);
 });

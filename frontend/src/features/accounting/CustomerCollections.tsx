@@ -1,8 +1,7 @@
 'use client';
 import React, { useState } from 'react';
-import FormattedNumberInput from '@/components/FormattedNumberInput';
 import { rialsInput } from './customerFinanceDraft';
-import { ErpField, ErpTextarea, ErpButton, ErpPersianDateField, ErpCheckbox, ErpBadge, ErpCard, ErpInlineState, ErpSection } from '@/components/erp';
+import { ErpInput, ErpField, ErpTextarea, ErpButton, ErpPersianDateField, ErpCheckbox, ErpBadge, ErpCard, ErpInlineState, ErpSection } from '@/components/erp';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 import { accountMoney, type CollectionPlan, type CustomerAccount } from './customerAccountModel';
 
@@ -92,12 +91,12 @@ function CollectionEditor({ account, today, save }: Props) {
     </ErpField>
     {active?.reminderDate && <ErpCheckbox label="پایان پیگیری و توقف یادآوری" checked={close} disabled={pending} onChange={event => setClose(event.target.checked)} />}
     {!close && <>
-      <ErpPersianDateField label="یادآوری در پرونده" valueFormat="iso-date" required value={reminder} onChange={setReminder} disabled={pending} />
+      <ErpPersianDateField persianDigits label="یادآوری در پرونده" valueFormat="iso-date" required value={reminder} onChange={setReminder} disabled={pending} />
       <ErpCheckbox label="وعده پرداخت" checked={promise} disabled={pending} onChange={event => setPromise(event.target.checked)} />
       {promise && <div className="grid gap-3 md:grid-cols-2">
-        <ErpPersianDateField label="تاریخ وعده" valueFormat="iso-date" value={promiseDate} onChange={setPromiseDate} disabled={pending} required />
-        <ErpField label="مبلغ وعده (ریال)" required>
-          <FormattedNumberInput decimalScale={null} value={amount} onTextChange={setAmount} disabled={pending} required />
+        <ErpPersianDateField persianDigits label="تاریخ وعده" valueFormat="iso-date" value={promiseDate} onChange={setPromiseDate} disabled={pending} required />
+        <ErpField label="مبلغ وعده (تومان)" required>
+          <ErpInput numberFormat="persian-money" value={amount} onChange={event => setAmount(event.target.value)} disabled={pending} required />
         </ErpField>
       </div>}
     </>}

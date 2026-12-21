@@ -123,7 +123,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     if (isCorrection) return !receiptIsCheck(row) && effective > BigInt(0);
     return BigInt(freeReceiptRials(row)) > BigInt(0);
   });
-  const creditSources = account.openItems.filter(row => row.kind === 'CREDIT' && (!transfer || ['CREDIT', 'SET_BALANCE', 'OPENING', 'TRANSFER_IN'].includes(row.sourceKind)) && BigInt(row.freeRials ?? row.remainingRials) > BigInt(0));
+  const creditSources = account.openItems.filter(row => row.kind === 'CREDIT' && (!transfer || ['CREDIT', 'SET_BALANCE', 'OPENING', 'TRANSFER_IN'].includes(row.sourceKind)) && BigInt(row.refundableRials ?? row.freeRials ?? row.remainingRials) > BigInt(0));
   const receipt = receiptSources.find(row => source === `receipt:${row.id}`);
   const transferCredit = creditSources.find(row => source === `credit:${row.id}`);
   const transferSummary = transfer && transferPreview(value, receipt ? refundableReceiptRials(receipt)
@@ -278,7 +278,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           </ErpField>}
           {(transfer || kind === 'REFUND' || isCorrection || isCheckBank || isResolution || isEndorsement || isChequeAllocation) && <ErpField label={transfer ? 'منبع اعتبار آزاد' : kind === 'REFUND' ? 'منبع قابل استرداد' : 'دریافت مرتبط'} required><ErpSearchableSelect value={source} onChange={event => { setSource(event.target.value); setDebtAmounts({}); setReversals({}); setShares({}); setRefundShares({}); }} required aria-label="منبع وجه">
             <option value="">انتخاب منبع</option>{receiptSources.map(row => <option key={row.id} value={`receipt:${row.id}`}>{accountStatusLabels[row.componentKind ?? 'BANK'] || 'دریافت'} {dateFa(row.occurredAt)} · {accountMoney(transfer || kind === 'REFUND' ? refundableReceiptRials(row) : isChequeAllocation ? freeReceiptRials(row) : row.effectiveAmountRials ?? row.amountRials)}</option>)}
-            {(transfer || kind === 'REFUND') && creditSources.map(row => <option key={row.id} value={`credit:${row.id}`}>{row.invoiceNumber} · {accountMoney(row.freeRials ?? row.remainingRials)}</option>)}
+            {(transfer || kind === 'REFUND') && creditSources.map(row => <option key={row.id} value={`credit:${row.id}`}>{row.invoiceNumber} · {accountMoney(row.refundableRials ?? row.freeRials ?? row.remainingRials)}</option>)}
           </ErpSearchableSelect></ErpField>}
           {transfer && <>
             <ErpInlineState kind="empty" title="فقط اعتبار آزاد و بدون محدودیت قابل انتقال است. مبلغ اختصاص‌یافته، رزرو یا مصرف‌شده و سهم وصول‌نشدهٔ چک در فهرست نیست." />
@@ -345,6 +345,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           { label: 'مانده مطلوب', value: accountMoney(entered.toString()) },
           { label: 'اثر سند اصلاحی', value: accountMoney((entered - BigInt(account.netBalanceRials)).toString()) },
         ]} />}
+        {kind === 'REFUND' && account.openItems.some(item => item.kind === 'CREDIT' && item.refundableRials !== undefined
+          && BigInt(item.refundableRials) < BigInt(item.freeRials ?? item.remainingRials)) &&
+          <ErpInlineState kind="stale" title="استرداد اعتبار برگشت از فروش فقط تا مبلغ وصول چک یا جایگزینی نقدی تأییدشده مجاز است." />}
         {kind === 'REFUND' && BigInt(account.receivableRials) > BigInt(0) && <ErpInlineState kind="stale" title={`این مشتری ${accountMoney(account.receivableRials)} مانده دریافتنی دارد؛ پیش از استرداد بررسی کنید.`} />}
         {(isCorrection || kind === 'CHECK_SETTLE') && receipt && <>
           <ErpSummaryGrid items={[{ label: 'مبلغ مؤثر', value: accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials) }, { label: 'تخصیص فعال', value: accountMoney(receipt.allocatedRials) }, { label: 'استرداد قبلی', value: accountMoney(receipt.refundedRials) }]} />

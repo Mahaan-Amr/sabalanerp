@@ -1,3 +1,4 @@
+import { returnCreditBacking } from './customerCheckDishonour';
 import { advanceBalance, designatedSourceRials } from './customerAdvanceBalance';
 import { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { customerRefundKinds, customerRefundTotal } from './accountingCustomerRefund';
@@ -1245,6 +1246,35 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
       evidence: { path: ['obligationId'], not: Prisma.AnyNull } }, select: { id: true },
   })) throw new AccountingCustomerTreasuryError('CHECK_OBLIGATION_LINKED',
     'تخصیص چک برگشتی به تعهد جداگانه پیوند دارد و با برگشت ساده قابل اصلاح نیست.', 409);
+  // A return refund can depend on a direct payment or a payment further
+  // along its cheque replacement chain. Reversing either would free it twice.
+  if (original.transaction) {
+    const paidReturns = await tx.accountingCustomerOpenItem.findMany({ where: {
+      profileId: profile.id, kind: 'CREDIT', invoice: { referenceInvoiceId: { not: null } },
+      allocationLines: { some: { allocation: { reversesId: null, reversedById: null, transaction: { kind: 'CUSTOMER_REFUND' } } } },
+    }, select: { invoice: { select: { referenceInvoiceId: true } } } });
+    if (paidReturns.length) {
+      const refundedInvoices = new Set(paidReturns.map(item => item.invoice!.referenceInvoiceId));
+      const account = await projectCustomerAccountPrisma(tx, { profileId: profile.id, asOf: new Date() });
+      const protectedItems = new Set<string>();
+      const seen = new Set<string>();
+      const chequeTargets = new Set(account.receipts.filter(row => row.checkInstrumentId)
+        .flatMap(row => row.allocations.filter(a => !a.reversedAt).flatMap(a => a.lines.map(line => line.openItemId))));
+      for (const item of account.activityItems) {
+        if (item.invoiceId && refundedInvoices.has(item.invoiceId) && chequeTargets.has(item.id)) protectedItems.add(item.id);
+      }
+      for (const itemId of protectedItems) {
+        for (const source of account.receipts) {
+          if (!source.checkInstrumentId || seen.has(source.id)) continue;
+          if (!source.allocations.some(a => !a.reversedAt && a.lines.some(line => line.openItemId === itemId))) continue;
+          seen.add(source.id);
+          for (const item of account.activityItems) if (item.checkInstrumentId === source.checkInstrumentId) protectedItems.add(item.id);
+        }
+      }
+      if (original.lines.some(line => protectedItems.has(line.openItemId)))
+        throw new AccountingCustomerTreasuryError('RETURN_REFUND_LINKED', 'ابتدا استرداد وابسته به تسویه را تعیین تکلیف کنید.', 409);
+    }
+  }
   await requireSettlementSource(tx, original.ledgerVoucherId, input.bookId, input.documentDate);
   await lockSettlementContracts(tx, original.lines.map(line => line.openItemId));
   const app = ledgerApp(tx, new Date());
@@ -1263,7 +1293,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   return reversal;
 });
 
-export const projectCustomerAccountsPrisma = async (database: Database, input: { profileIds: string[]; asOf: Date }) => {
+export const projectCustomerAccountsPrisma = async (database: Database, input: { profileIds: string[]; asOf: Date; backingDate?: Date }) => {
   if (!input.profileIds.length) return [];
   const advances = await database.accountingCustomerAdvanceMovement.findMany({
     where: { profileId: { in: input.profileIds }, occurredAt: { lte: input.asOf }, createdAt: { lte: input.asOf } },
@@ -1325,6 +1355,24 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     return evidence?.obligationId && event.ledgerVoucherId
       ? [[evidence.obligationId, { voucherId: event.ledgerVoucherId, checkInstrumentId: event.checkInstrumentId }] as const] : [];
   }) ?? []));
+  const backingDate = input.backingDate ?? input.asOf;
+  const returns = items.filter(item => item.kind === 'CREDIT' && item.invoice?.referenceInvoiceId)
+    .sort((a, b) => a.postedAt.getTime() - b.postedAt.getTime() || a.id.localeCompare(b.id));
+  const debts = new Map(items.filter(item => item.kind === 'RECEIVABLE').map(item => [item.id, item]));
+  const caps = returnCreditBacking(returns.map(item => ({ id: item.id, referenceInvoiceId: item.invoice!.referenceInvoiceId,
+    originalRials: toBigInt(item.originalRials) })), !returns.length ? [] : receipts.map(receipt => {
+    const cheque = receipt.componentKind === 'CHECK' || receipt.sourceType === 'CHECK_INSTRUMENT';
+    const collected = cheque ? receipt.checkInstrument ? collectedCustomerCheckRials(receipt.checkInstrument, backingDate) : 0n
+      : receipt.occurredAt <= backingDate ? effectiveCustomerReceiptRials(receipt, backingDate) : 0n;
+    const lines = receipt.allocations.filter(activeAt).flatMap(allocation => allocation.lines.map(line => ({
+      id: line.id, at: line.createdAt, openItemId: line.openItemId, amountRials: toBigInt(line.amountRials),
+      dated: accountingDate(allocation.ledgerVoucherId, allocation.createdAt) <= backingDate,
+    }))).sort((a,b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id));
+    return { checkId: cheque ? receipt.checkInstrumentId ?? receipt.id : null, collected, lines: lines.map(line => ({
+      invoiceId: debts.get(line.openItemId)?.invoiceId, amountRials: line.amountRials, dated: line.dated,
+      obligationCheckId: checkObligations.get(line.openItemId)?.checkInstrumentId,
+    })) };
+  }));
   const activityItems = items.map((item) => { const allocated = item.allocationLines.filter((line) => activeAt(line.allocation))
     .reduce((total, line) => total + toBigInt(line.amountRials), 0n)
     + item.sourceSettlements.filter(activeAt).flatMap(allocation => allocation.lines).reduce((total, line) => total + toBigInt(line.amountRials), 0n);
@@ -1333,12 +1381,15 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     const attribution = link ? attributions.find(row => row.openingReviewId === review!.id && row.lineKey === link.lineKey) : undefined;
     const reviewedLine = link ? (review?.evidence as { review?: { lines?: Array<{ key: string; financialRecordId?: string }> } } | undefined)?.review?.lines?.find(row => row.key === link.lineKey) : undefined;
     const obligation = checkObligations.get(item.id);
+    const balance = advanceBalance(advanceMovements.filter(row => row.creditItemId === item.id), toBigInt(item.originalRials) - allocated);
+    const backed = (caps.get(item.id) ?? toBigInt(item.originalRials)) - allocated;
+    const refundableRials = item.kind !== 'CREDIT' || backed <= 0n ? 0n : backed < balance.freeRials ? backed : balance.freeRials;
     return { id: item.id, kind: item.kind,
       checkInstrumentId: obligation && obligation.voucherId === item.ledgerVoucherId ? obligation.checkInstrumentId : null,
       sourceKind: item.sourceKind, description: item.description, openingLineKey: link?.lineKey,
       attribution, financialRecordId: attribution ? attribution.financialRecordId : reviewedLine?.financialRecordId ?? null,
       postedAt: item.postedAt, occurredAt: accountingDate(item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId, item.postedAt), invoiceId: item.invoiceId, invoiceNumber: item.invoice?.number ?? item.description ?? 'ثبت مستقل', contractId: attribution ? attribution.contractId : item.contractId, dueAt: item.dueAt,
-      ...advanceBalance(advanceMovements.filter(row => row.creditItemId === item.id), toBigInt(item.originalRials) - allocated),
+      ...balance, refundableRials,
       originalRials: toBigInt(item.originalRials), remainingRials: toBigInt(item.originalRials) - allocated,
       ledgerVoucherId: item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId, taxInvoiceId: item.invoice?.taxInvoiceId ?? null,
       controlEvidence: { type: item.invoice?.controlEvidenceType ?? item.sourceKind, id: item.invoice?.controlEvidenceId ?? item.id,
@@ -1399,8 +1450,8 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   });
 };
 
-export const projectCustomerAccountPrisma = async (database: Database, input: { profileId: string; asOf: Date }) => {
-  const [projection] = await projectCustomerAccountsPrisma(database, { profileIds: [input.profileId], asOf: input.asOf });
+export const projectCustomerAccountPrisma = async (database: Database, input: { profileId: string; asOf: Date; backingDate?: Date }) => {
+  const [projection] = await projectCustomerAccountsPrisma(database, { profileIds: [input.profileId], asOf: input.asOf, backingDate: input.backingDate });
   if (!projection) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'حساب مالی مشتری پیدا نشد.', 404);
   return projection;
 };

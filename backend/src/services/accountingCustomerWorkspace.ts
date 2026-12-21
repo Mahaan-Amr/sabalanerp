@@ -158,7 +158,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       ...customerOperations(resolved.book), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
-      refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.freeRials, 0n),
+      refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),
       advanceMovements: projection?.advanceMovements.map(row => ({ ...row, availableRials: available.get(row.id) ?? 0n })) ?? [], allocationVersion: version,
       contracts: contracts.map(contract => ({ ...contract, advance: advances?.get(contract.id) })),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
@@ -567,7 +567,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         return fail('TRANSFER_CUSTOMER_INVALID', 'هویت حساب مقصد معتبر نیست.');
       for (const profileId of [profile.id, recipient.id].sort()) await requireAllocationReservationWithin(tx, profileId);
     }
-    const projection = await projectCustomerAccountPrisma(tx, { profileId: profile.id, asOf: new Date() });
+    const projection = await projectCustomerAccountPrisma(tx, { profileId: profile.id, asOf: new Date(), backingDate: input.occurredAt });
     if (input.kind === 'REVERSE_REFUND') {
       const refund = projection.refunds.find(row => row.id === input.refundId);
       if (!refund || refund.reversalVoucherId || refund.legacyRefundId || refund.amountRials !== input.amountRials)
@@ -616,6 +616,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         if (transfer && (!credit || credit.freeRials < value || !['CREDIT', 'SET_BALANCE', 'OPENING', 'TRANSFER_IN'].includes(credit.sourceKind)))
           return fail('TRANSFER_INSUFFICIENT', 'اعتبار آزاد و بدون محدودیت برای انتقال کافی نیست.');
         if (!credit || credit.freeRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از بستانکاری قابل استرداد بیشتر است.');
+        if (credit.refundableRials < value) return fail('RETURN_CASH_UNPROVEN', 'استرداد اعتبار برگشت فقط تا مبلغ وصول یا جایگزینی نقدی مستند مجاز است.');
         await requireSettlementSource(tx, credit.ledgerVoucherId, resolved.book!.id, input.occurredAt);
       }
     }

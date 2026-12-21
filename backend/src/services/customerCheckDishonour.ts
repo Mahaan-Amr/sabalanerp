@@ -47,3 +47,51 @@ export function chequeDishonourPlan(rows: Movement[], remainingCredit: bigint, u
   if (required) invalid();
   return { unused, overdue: unpaid - unused, reductions };
 }
+
+type ReturnCredit = { id: string; referenceInvoiceId: string | null; originalRials: bigint };
+type CashSource = {
+  checkId: string | null; collected: bigint;
+  lines: Array<{ invoiceId?: string | null; obligationCheckId?: string | null; dated?: boolean; amountRials: bigint }>;
+};
+
+/** Allocate proved collections once, in settlement order. A replacement can itself
+ * be a cheque. Only its collected share flows to the prior instrument. */
+export function returnCreditBacking(credits: ReturnCredit[], sources: CashSource[]) {
+  const funded = new Map<string, bigint>();
+  const chequeInvoices = new Set<string>();
+  const byCheck = new Map<string, CashSource>();
+  const applied = new Map<CashSource, bigint>();
+  for (const source of sources) {
+    if (!source.checkId) continue;
+    byCheck.set(source.checkId, source);
+    for (const line of source.lines) if (line.invoiceId) chequeInvoices.add(line.invoiceId);
+  }
+  const queue = sources.map(source => ({ source, amount: source.collected }));
+  for (const { source, amount } of queue) {
+    let skip = applied.get(source) ?? 0n;
+    let available = amount;
+    for (const line of source.lines) {
+      if (available <= 0n) break;
+      if (skip >= line.amountRials) { skip -= line.amountRials; continue; }
+      const room = line.amountRials - skip;
+      const used = available < room ? available : room;
+      skip = 0n;
+      available -= used;
+      if (line.dated === false) continue;
+      if (line.invoiceId) funded.set(line.invoiceId, (funded.get(line.invoiceId) ?? 0n) + used);
+      const prior = line.obligationCheckId && byCheck.get(line.obligationCheckId);
+      if (prior) queue.push({ source: prior, amount: used });
+    }
+    applied.set(source, (applied.get(source) ?? 0n) + amount - available);
+  }
+  const caps = new Map<string, bigint>();
+  for (const credit of credits) {
+    const invoice = credit.referenceInvoiceId;
+    if (!invoice || !chequeInvoices.has(invoice)) continue;
+    const available = funded.get(invoice) ?? 0n;
+    const cap = available < credit.originalRials ? available : credit.originalRials;
+    caps.set(credit.id, cap);
+    funded.set(invoice, available - cap);
+  }
+  return caps;
+}

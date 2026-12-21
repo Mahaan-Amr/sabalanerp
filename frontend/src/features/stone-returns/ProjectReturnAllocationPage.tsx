@@ -395,10 +395,10 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
         </div>
       </ErpSection>
       {!previewBlocked && <ProjectReturnSettlementPreview preview={review.settlementPreview} />}
-      <ProjectReturnPosting review={review} disabled={pending || previewBlocked} reload={() => setReload(value => value + 1)} />
+      <ProjectReturnPosting key={review.draft?.id ?? review.receipt.version.id} review={review} disabled={pending || previewBlocked} reload={() => setReload(value => value + 1)} />
       {saved && <ErpInlineState kind="success" title="پیش‌نویس تخصیص ذخیره شد." />}
       {error && <ErpInlineState kind="error" title={error} action={{ label: 'بارگذاری دوباره', onClick: () => setReload(value => value + 1) }} />}
-      {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}
+      {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : review.postings?.length ? 'ذخیره نسخهٔ اصلاحی' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}
       {canReturn && <ErpButton type="button" label="ارجاع دوباره به لجستیک" tone="warning" variant="soft" disabled={pending}
         onClick={() => void returnCorrection()} />}
       {review.correctionBlocks.map(block => <ErpInlineState key={block.code} kind="stale" title={block.message} />)}

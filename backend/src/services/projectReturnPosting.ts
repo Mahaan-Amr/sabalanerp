@@ -120,5 +120,3 @@ export async function finalizeProjectReturn(db: PrismaClient, caseId: string, ac
   });
   return result ?? conflict();
 }
-
-

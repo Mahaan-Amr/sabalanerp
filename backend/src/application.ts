@@ -6,7 +6,8 @@ import 'dotenv/config';
 import path from 'path';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
-import { allowErpApiRequest, assertErpApiOwnership } from './services/erpApiAdmission';
+import { protect } from './middleware/auth';
+import { erpRecoveryEnvironment, allowErpApiRequest, assertErpApiOwnership } from './services/erpApiAdmission';
 import { prisma } from './lib/prisma';
 import { RuntimeWorkBoundary } from './services/runtimeWorkBoundary';
 import { assertPrivateRuntimeOwner } from './services/privateRuntimeOwner';
@@ -222,6 +223,11 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
   // The recovery router initializes upload storage when loaded. Never import
   // it in an API-only container, including during private qualification.
   if (runtimeRole === 'standalone') app.use("/api/system-recovery", require('./routes/system-recovery').default);
+  if (runtimeRole === 'erp-api') {
+    app.get('/api/system-recovery/environment', protect, (_req, res) => {
+      res.json(erpRecoveryEnvironment(RECOVERY_COORDINATION_DIR));
+    });
+  }
   app.use("/api/auth", authRoutes);
   app.use("/api/notifications", notificationRoutes);
   app.use("/api/support-tickets", supportTicketRoutes);

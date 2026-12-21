@@ -3,6 +3,11 @@ import { isIPv4 } from 'node:net';
 import fs from 'node:fs';
 import { applicationRuntimeDatabaseUrl } from './runtimeNativeAuthority';
 
+// Loading the admin router creates upload directories during module initialization.
+export function erpRecoveryEnvironment(directory: string) {
+  return {success:true, data:{sanitizedEnvironment:fs.existsSync(directory + '/sanitized-environment.json')}};
+}
+
 type Request = {
   socket: {remoteAddress?: string};
   headers: {'x-deployment-id'?: string | string[]} | NodeJS.Dict<string | string[]>;

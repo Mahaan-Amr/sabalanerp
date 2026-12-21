@@ -698,6 +698,25 @@ def refuse_production_interruption(raw):
     raise RuntimeError('RUNTIME_NATIVE_AUTHORITY_UNPROVEN')
 
 
+def verify_api_restart(previous, successor, quiet):
+    # PID 1 holds the same exclusive slot inode. Its previous PID namespace
+    # must be gone and its entire tagged database workload must have drained.
+    require(previous['role'] == successor['role'] == 'erp-api' and previous['phase'] == 'ACTIVE'
+            and previous['format'] == successor['format'] == 'sabalan-runtime-native/v1'
+            and previous['guardian']['pid'] == successor['guardian']['pid'] == 1
+            and previous['guardian']['bootId'] == successor['guardian']['bootId']
+            and previous['guardian']['pidNamespace'] != successor['guardian']['pidNamespace']
+            and re.fullmatch('[a-f0-9]{48}', previous['instanceId'])
+            and previous['namespace'] == 'sabalan-rt-' + previous['instanceId']
+            and previous['namespace'] != successor['namespace']
+            and quiet['sessions'] == quiet['prepared'] == 0
+            and quiet['system'] == previous['clusterIdentifier']
+            and quiet['sourceOid'] == successor['initialDatabase']['oid']
+            and all(previous[key] == successor[key] for key in (
+                'lock','clusterIdentifier','initialDatabase','workerSha256','commit','buildId',
+                'edgeAddress','connection','commandSha256')))
+
+
 def run():
     require(sys.platform == 'linux' and len(sys.argv) > 1)
     coordination = Path(os.environ.get('RECOVERY_COORDINATION_DIR', '/app/recovery-coordination'))
@@ -773,10 +792,13 @@ def run():
         previous, previous_raw = assert_closed(directory)
     except RuntimeError:
         # Control and online commands always require native completion.
-        require(loaded is None and role == 'standalone')
+        require(loaded is None and role in ('standalone', 'erp-api'))
         previous, previous_raw = read_state(directory / 'deployment-runtime-native.json')
         require(previous_raw is not None and previous.get('phase') == 'ACTIVE')
-        if os.environ.get('NODE_ENV') == 'production':
+        if api:
+            require(not rehearsal and previous.get('role') == 'erp-api'
+                    and re.fullmatch('sabalan-rt-[a-f0-9]{48}', previous['namespace']))
+        elif os.environ.get('NODE_ENV') == 'production':
             try:
                 production_guard(directory, previous)
             except Exception:
@@ -947,6 +969,10 @@ def run():
     if api:
         record.update(buildId=build, workerSha256=active_worker,
                       edgeAddress=os.environ['ERP_API_EDGE_IPV4'], commit=os.environ['APP_COMMIT'])
+        if previous and previous['phase'] == 'ACTIVE':
+            verify_api_restart(previous, record, observation(previous['namespace']))
+            require(worker_alive() and read_state(file)[1] == previous_raw
+                    and assert_control_lock(directory).st_ino == named.st_ino)
     if local_abandonment is not None:
         record['localAbandonmentSha256'] = hashlib.sha256(
             read_state(directory / receipt_name)[1]).hexdigest()

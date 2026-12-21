@@ -135,3 +135,14 @@ test('unpublished API accepts only local readiness and exact edge-selected produ
   assert.ok(!allowErpApiRequest({...request,socket:{remoteAddress:'172.18.0.8'}},env));
   assert.ok(!allowErpApiRequest(request,{}));
 });
+
+test('ERP API dashboard can read the sanitized marker without initializing recovery storage', async () => {
+  const { erpRecoveryEnvironment } = await import('../erpApiAdmission');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-dashboard-'));
+  try {
+    assert.deepEqual(erpRecoveryEnvironment(dir), {success:true,data:{sanitizedEnvironment:false}});
+    assert.deepEqual(await fs.readdir(dir), []);
+    await fs.writeFile(path.join(dir,'sanitized-environment.json'), '{}');
+    assert.deepEqual(erpRecoveryEnvironment(dir), {success:true,data:{sanitizedEnvironment:true}});
+  } finally { await fs.rm(dir, {recursive:true}); }
+});

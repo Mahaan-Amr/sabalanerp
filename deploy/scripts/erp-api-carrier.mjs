@@ -78,7 +78,7 @@ export function erpWorkerSha256(backend) {
   return sha(raw);
 }
 
-export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,qaPlanSha256}) {
+export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256}) {
   const {Config:config,HostConfig:host,State:state}=row;
   const labels=config.Labels, env=envOf(row);
   const commit=labels['io.sabalan.performance.source-commit'];
@@ -97,7 +97,7 @@ export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interr
     && host.RestartPolicy.Name==='unless-stopped' && state.Running && state.Pid>1
     && Object.keys(row.NetworkSettings.Networks).join()===network
     && row.NetworkSettings.Networks[network].Aliases.includes(service)
-    && (interrupted || rebinding || state.Health.Status==='healthy'),'ERP_API_CARRIER_CHANGED');
+    && (interrupted || rebinding || buildId===returnSource || state.Health.Status==='healthy'),'ERP_API_CARRIER_CHANGED');
   assert.deepEqual(config.Cmd,['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']);
   const grants=row.Mounts.filter(m=>m.Destination===grantMount);
   assert.ok(grants.length===1 && !grants[0].RW && grants[0].Type==='bind' && grants[0].Source===plan.grants);

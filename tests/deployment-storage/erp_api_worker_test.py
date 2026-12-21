@@ -8,6 +8,26 @@ sha = lambda raw: hashlib.sha256(raw).hexdigest()
 
 
 class WorkerFence(unittest.TestCase):
+    def test_api_restart_requires_same_slot_worker_and_drained_dead_namespace(self):
+        verify = runtime['verify_api_restart']
+        claim = dict(format='sabalan-runtime-native/v1', phase='ACTIVE', role='erp-api',
+                     workerSha256='f'*64, buildId='erp_build', commit='a'*40, edgeAddress='172.18.0.4',
+                     lock=dict(device='1',inode='2'), commandSha256='e'*64, connection={}, clusterIdentifier='1',
+                     initialDatabase=dict(name='sabalanerp',oid='2'), namespace='sabalan-rt-'+'a'*48,
+                     instanceId='a'*48, guardian=dict(pid=1,pidNamespace='pid:[11]',bootId='boot',startTicks='1'))
+        new = dict(claim,guardian=dict(claim['guardian'],pidNamespace='pid:[12]'),
+                   namespace='sabalan-rt-'+'b'*48,instanceId='b'*48)
+        quiet = dict(sessions=0,prepared=0,system='1',sourceOid='2')
+        verify(claim,new,quiet)
+        for key in ('lock','clusterIdentifier','initialDatabase','workerSha256','commit','buildId','role','instanceId','commandSha256'):
+            with self.assertRaises(RuntimeError):
+                verify(dict(claim,**{key:'changed'}),new,quiet)
+        for row in [dict(quiet,sessions=1),dict(quiet,prepared=1)]:
+            with self.assertRaises(RuntimeError):
+                verify(claim,new,row)
+        with self.assertRaises(RuntimeError):
+            verify(claim,dict(new,guardian=claim['guardian']),quiet)
+
     def test_only_exact_host_successor_grant_restarts_api(self):
         verify = runtime['verify_api_rebind']
         grant = dict(format='sabalan-api-rebind/v1', workerSha256='f'*64,

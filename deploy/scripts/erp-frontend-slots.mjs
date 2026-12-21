@@ -79,6 +79,14 @@ export function verifyErpFrontendFleet({head,history,services,decisions}) {
   return carriers;
 }
 
+export function erpReturnProbes(head, failed) {
+  if (failed===undefined) return head;
+  const {registry,rollbackBuildId}=head;
+  assert.ok(failed===rollbackBuildId && failed!==registry.current.erp
+    && registry.builds.some(build=>build.id===failed),'ERP_RETURN_SOURCE_CHANGED');
+  return {...head,registry:{...registry,builds:registry.builds.filter(build=>build.id!==failed)}};
+}
+
 export function verifyErpBrowserReadback({registry},get,now=Date.now()) {
   const assertPage = (page,id) => {
     const ids = [...page.matchAll(/[?&]dpl=([a-zA-Z0-9_-]+)/g)].map(match=>match[1]);

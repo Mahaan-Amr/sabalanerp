@@ -29,6 +29,9 @@ def successor_receipt(approved, observed, digest):
 def next_action(action, heads, initial, expected):
     """Only the reviewed transition and its direct return belong to this operation."""
     require(heads and heads[0] == initial and len(heads) <= 3)
+    if action == 'retire':
+        require(len(heads) == 2 and heads[-1] == expected)
+        return 'retire-slot'
     if action == 'observe':
         require(len(heads) >= 2 and heads[-1] == expected)
     elif action == 'return':
@@ -42,8 +45,14 @@ def next_action(action, heads, initial, expected):
     return 'observe-rollback' if len(heads) == 3 else 'observe'
 
 
-def successor_policy(prior, plan, mounted):
+def successor_policy(prior, plan, mounted, active=None):
     commit = plan['operations']
+    if prior['format'] == 'sabalan-erp-edge-recovery/v2':
+        require(mounted == prior['mounted'] and prior['mountedSha256'] == prior['observerSha256'] == plan['treeSha256'])
+        require(commit not in prior['qualifications'])
+        retained = {k:v for k,v in prior['qualifications'].items() if active is None or k in active}
+        require(len(retained) < 3)
+        return dict(prior, qualifications={**retained, commit:plan['qualification']})
     require(prior['format'] == 'sabalan-erp-edge-recovery/v1' and mounted in (prior['operations'], commit))
     return dict(prior, format='sabalan-erp-edge-recovery/v2', observer=commit, observerSha256=plan['treeSha256'],
                 mounted=mounted, mountedSha256=plan['treeSha256'] if mounted == commit else prior['observerTreeSha256'],
@@ -76,6 +85,12 @@ def exclusive(host, path, data):
         _write(path, data, 0o400)
     host.trusted(path)
     require(stat.S_IMODE(path.stat().st_mode) == 0o400 and path.read_bytes() == data)
+
+
+def active_commits(host, policy, prior):
+    images = {row['image'] for row in prior['fleet'].values()}
+    return {commit for commit, digest in policy.get('qualifications', {}).items()
+            if reviewed(host, EDGE / 'qualifications' / (commit + '.json'), digest)['greenImage'] in images}
 
 
 def install(host, prior, policy, stage, archive):
@@ -111,7 +126,13 @@ def install(host, prior, policy, stage, archive):
     return installed
 
 
-def observe(host, lock):
+def return_anchor(pin, history):
+    require(len(history)==2 and pin['release']['erpEdge']['head']==history[1])
+    release=pin['release']
+    return dict(pin,release=dict(release,erpEdge=dict(release['erpEdge'],head=history[0])))
+
+
+def observe(host, lock, returning=None):
     lock.check()
     host.units(True)
     peer = ROOT / 'deploy/runtime-peer'
@@ -120,7 +141,7 @@ def observe(host, lock):
     endpoint = (peer / 'owner.sock').lstat()
     require(stat.S_ISSOCK(endpoint.st_mode) and endpoint.st_uid == 0 and endpoint.st_nlink == 1
             and stat.S_IMODE(endpoint.st_mode) == 0o600)
-    pin, directory, pid = host.observe(False)
+    pin, directory, pid = host.observe(False, returning=returning)
     file = host.authority_file(STATE, pin)
     status = host.readiness(pin, host.owner.read_state(file)[0], os.listdir(directory))
     return pin, directory, pid, status
@@ -162,17 +183,32 @@ def preserve_holds(host, lock, prior, held_sha, mounted):
     host.publish(STATE / ('buyer-sms-hold-' + observed['operation'] + '.json'), successor)
 
 
+def transition_heads(rows, build):
+    start, initial, _ = rows[0]
+    require(initial != build and len(rows) <= 4)
+    history = [start]
+    for index, (digest, serving, retirement) in enumerate(rows[1:],1):
+        if retirement:
+            require(index == 2 and serving == build)
+            history[-1] = digest
+        else:
+            require(len(history) < 3 and serving == (build if len(history) == 1 else initial))
+            history.append(digest)
+    return history
+
+
 def heads(host, plan, build):
     records = sorted((EDGE / 'publications').glob('published-*.json'))
     hashes = [host.file_digest(path) for path in records]
     start = hashes.index(plan['head'])
-    initial = json.loads(records[start].read_bytes())['registry']['current']['erp']
-    require(initial != build and len(records) <= start + 3)
-    for index in range(start + 1, len(records)):
+    rows = []
+    for index in range(start,len(records)):
         row = json.loads(records[index].read_bytes())
-        require(row['previousPublicationSha256'] == hashes[index-1])
-        require(row['registry']['current']['erp'] == (build if index == start+1 else initial))
-    return hashes[start:]
+        if index > start:
+            require(row['previousPublicationSha256'] == hashes[index-1])
+        rows.append((hashes[index],row['registry']['current']['erp'],
+                     row['format']=='sabalan-browser-publication/erp-retirement-v1'))
+    return transition_heads(rows, build)
 
 
 def checked_source(commit, decision):
@@ -187,8 +223,16 @@ def checked_source(commit, decision):
         require(git(repo, 'rev-parse', commit + '^{tree}') == decision['candidateTree'])
     route = json.loads(subprocess.check_output(['/usr/bin/node', HERE / 'erp-blue-green-candidate.mjs',
                        ROOT, decision['servingCommit'], commit, decision['backendCommit']], env=ENV, timeout=40))
-    require(route['route'] == 'versioned-api-qualification')
+    if route['route'] != 'versioned-api-qualification':
+        script = "import {inspectPairedUiCandidate as inspect} from './erp-blue-green-candidate.mjs';" \
+                 "console.log(JSON.stringify(inspect(...process.argv.slice(1))))"
+        route = json.loads(subprocess.check_output(['/usr/bin/node','--input-type=module','-e',script,ROOT,
+                           decision['servingCommit'],commit], cwd=HERE, env=ENV, timeout=40))
+        if route['route'] != 'paired-ui-qualification':
+            print('DEFERRED_PROTECTED_MAINTENANCE_REQUIRED', flush=True)
+            raise ValueError('ERP_NATIVE_APPLICATION_MAINTENANCE_UNPROVEN')
     require(all(route[k] == decision['api'][k] for k in ('operationsTree', 'backendTree')))
+    return route['route']
 
 
 def run(lock, *command, **kwargs):
@@ -233,6 +277,11 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
     before = history[1] if operation == 'observe-rollback' else history[-1]
     result = publish(lock, operation, qualification, plan, before)
     current = heads(host, plan, build)
+    if operation == 'retire-slot':
+        require(len(current) == 2 and result == current[-1])
+        arm(host, lock, result)
+        print('ROTATION_READY', result, flush=True)
+        return
     if operation in ('promote', 'rollback'):
         require(len(current) > len(history))
         # Never replay a switch after response loss. Confirm its exact successor
@@ -273,17 +322,16 @@ def supervise(action, digest, expected):
     stage = BASE / commit / 'deploy/scripts'
     require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
     for name in ('same-release-host.py', 'native_postgres_transport.py', 'erp_native_release.py',
-                 'erp-native-recovery.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs'):
+                 'erp-native-recovery.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
+                 'erp-edge-refresh.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
+                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
         require(host.file_digest(stage / name) == host.file_digest(HERE / name))
     qualification = EDGE / 'qualifications' / (commit + '.json')
     decision = reviewed(host, qualification, plan['qualification'])
     artifact = reviewed(host, Path(str(qualification) + '.artifact'), plan['manifest'])
     require(decision['candidateCommit'] == artifact['commit'] == commit)
     require(decision['artifactManifestSha256'] == plan['manifest'] and decision['slotService'] in host.BROWSER_SERVICES)
-    for name in ('erp-edge-refresh.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
-                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
-        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
-    checked_source(commit, decision)
+    source_route = checked_source(commit, decision)
     run(lock, '/usr/bin/node', CHECKOUT / 'scripts/deployment-storage.mjs', '--engine-idle', ROOT,
         env=ENV, check=True)
     archive = BASE / ('operation-' + digest)
@@ -305,18 +353,23 @@ def supervise(action, digest, expected):
         require(status == 'ARMED' and host.pin_digest(prior) == plan['arm'])
         require(prior['release']['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256']))
         policy = host.edge_policy()
-        require(policy['format'] == 'sabalan-erp-edge-recovery/v1')
+        if host.rotating(policy):
+            require(source_route == 'paired-ui-qualification')
+            successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
+        else:
+            require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and source_route == 'versioned-api-qualification')
         archive.mkdir(mode=0o700, exist_ok=True)
         host.trusted(archive, True)
         host.sync(BASE)
         exclusive(host, archive / 'erp-edge.json', (RUNTIME / 'erp-edge.json').read_bytes())
         exclusive(host, anchor, host.owner.encode(prior))
-        print('PROTECTED_REFRESH', commit, flush=True)
-        result = run(lock, '/bin/sh', HERE / 'deploy.sh', '--refresh-erp-edge', '--review-sha256', review,
-                     '--maintenance-images', ENV_FILE, maintenance, plan['maintenancePlan'],
-                     env=dict(ENV, DEPLOYMENT_REPO_ROOT=str(ROOT)))
-        refresh_exit = result.returncode
-        print('REFRESH_EXIT', refresh_exit, flush=True)
+        if not host.rotating(policy):
+            print('PROTECTED_REFRESH', commit, flush=True)
+            result = run(lock, '/bin/sh', HERE / 'deploy.sh', '--refresh-erp-edge', '--review-sha256', review,
+                         '--maintenance-images', ENV_FILE, maintenance, plan['maintenancePlan'],
+                         env=dict(ENV, DEPLOYMENT_REPO_ROOT=str(ROOT)))
+            refresh_exit = result.returncode
+            print('REFRESH_EXIT', refresh_exit, flush=True)
     prior = reviewed(host, anchor, plan['arm'])
     original = reviewed(host, archive / 'erp-edge.json', prior['release']['host']['erp-edge.json'])
     history = heads(host, plan, artifact['browserId'])
@@ -330,8 +383,13 @@ def supervise(action, digest, expected):
     mount, = [m for m in row['Mounts'] if m['Destination'] == '/opt/sabalan-edge']
     mounted = Path(mount['Source']).parents[1].name
     require(mount['Source'] == str(BASE / mounted / 'deploy/scripts') and mount['RW'] is False)
-    policy = successor_policy(original, plan, mounted)
-    if mounted != commit:
+    followup = host.rotating(original)
+    if followup:
+        require(source_route == 'paired-ui-qualification')
+        stage = BASE / original['observer'] / 'deploy/scripts'
+        require(host.private_observer_tree(stage.parents[1]) == plan['treeSha256'])
+    policy = successor_policy(original, plan, mounted, active_commits(host, original, prior))
+    if not followup and mounted != commit:
         require(history == [plan['head']] and action in ('release', 'rearm'))
         # A failed refresh can restore the original mount. Keep the old bundle.
         require(host.edge_policy() == original)
@@ -341,9 +399,25 @@ def supervise(action, digest, expected):
         return
     if action in ('release', 'rearm'):
         host = install(host, prior, policy, stage, archive)
-        preserve_holds(host, lock, prior, request['heldSha256'], mounted)
+        if not followup:
+            preserve_holds(host, lock, prior, request['heldSha256'], mounted)
     require(host.edge_policy() == policy)
-    arm(host, lock, history[-1], verify_only=action == 'observe' or (action == 'return' and len(history) == 2))
+    if action == 'retire':
+        latest = max((EDGE/'publications').glob('published-*.json'))
+        require(host.file_digest(latest) == expected)
+        if json.loads(latest.read_bytes())['format'] != 'sabalan-browser-publication/erp-retirement-v1':
+            arm(host, lock, expected, verify_only=True)
+    elif action != 'return' or len(history) == 3:
+        arm(host, lock, history[-1], verify_only=action == 'observe')
+    else:
+        # A committed promotion may have failed before enrolling its new head.
+        # The protected publisher proves the exact source and destination again.
+        returning = dict(head=expected,build=artifact['browserId'])
+        pin, _, _, status = observe(host, lock, returning)
+        anchor_pin = return_anchor(pin, history)
+        if status != 'ARMED':
+            require(status == 'READY_UNARMED')
+            require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
     require(refresh_exit in (None, 0))
     if action != 'rearm':
         checked_source(commit, decision)
@@ -356,8 +430,8 @@ def main():
     os.umask(0o077)
     worker = sys.argv[1:2] == ['check']
     action, digest, *args = sys.argv[2 if worker else 1:]
-    require(re.fullmatch(HASH, digest) and action in ('release', 'observe', 'return', 'rearm'))
-    require(len(args) == (1 if action in ('return', 'observe') else 0))
+    require(re.fullmatch(HASH, digest) and action in ('release', 'observe', 'return', 'rearm', 'retire'))
+    require(len(args) == (1 if action in ('return', 'observe', 'retire') else 0))
     expected = args[0] if args else None
     require(not args or re.fullmatch(HASH, expected))
     unit = 'sabalan-erp-' + digest + '.service'

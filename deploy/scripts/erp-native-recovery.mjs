@@ -20,7 +20,7 @@ const docker=(...args)=>execFileSync('/usr/bin/docker',['--host=unix:///var/run/
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']});
 const read=file=>readPinnedContent(root+'/'+file,undefined,{privatePlan:true,maximum:16384});
 assert.equal(process.getuid(),0);
-const {bootstrap,promote,operation,ids,edge:mounted,qualifications={},workerSha256,interrupted,rebinding}=JSON.parse(process.argv[2]);
+const {bootstrap,promote,operation,ids,edge:mounted,qualifications={},deferred=[],returning,workerSha256,interrupted,rebinding}=JSON.parse(process.argv[2]);
 assert.match(bootstrap,/^[a-f0-9]{64}$/);
 assert.match(promote,/^[a-f0-9]{64}$/);
 const base='/var/lib/sabalan-blue-green/qualification-'+bootstrap+'/';
@@ -91,6 +91,18 @@ const rendered=template.toString().replaceAll('${DOMAIN}','sabalanerp.com').repl
 assert.equal(docker('exec',nginx.Id,'cat','/etc/nginx/conf.d/default.conf'),rendered);
 assert.ok(docker('exec',nginx.Id,'nginx','-T').includes(rendered));
 const builds=head.registry.builds;
+let returnSource;
+if (returning) {
+  assert.equal(head.publicationSha256,returning.head);
+  assert.equal(head.registry.current.erp,returning.build);
+  returnSource=returning.build;
+} else if (deferred.length) {
+  const prior='published-'+String(head.generation-1).padStart(8,'0')+'.json';
+  const expectedRollbackFrom=sha(fs.readFileSync(directory+'/'+prior));
+  assert.equal((await store.readPublication({expectedRollbackFrom})).publicationSha256,head.publicationSha256);
+  returnSource=head.rollbackBuildId;
+}
+const permitted=new Set();
 const apis=new Map();
 const [app]=JSON.parse(docker('network','inspect','sabalanerp_app_network'));
 assert.deepEqual(Object.keys(app.Containers).sort(),[...ids].sort());
@@ -117,7 +129,11 @@ for(const {role,decision,predecessor} of verifyErpFrontendFleet({head,history,se
     // A disconnected preview can leave only the unpublished browser.
     // Once published, the exact paired API must always be present.
     if (row) {
-      const observed=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted,rebinding});
+      if(spec.buildId===returnSource) {
+        permitted.add(plan.service);
+        permitted.add(role);
+      }
+      const observed=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted,rebinding,returnSource});
       assert.equal(observed.commit,spec.commit);
       assert.equal(row.Config.Labels['io.sabalan.performance.source-hash'],spec.sourceHash);
       apis.set(spec.buildId,plan);
@@ -126,6 +142,7 @@ for(const {role,decision,predecessor} of verifyErpFrontendFleet({head,history,se
   const birth=validatePreviewCarrier(services[role],owner,args=>docker(...args),file=>fs.readFileSync(file,'utf8'));
   assert.deepEqual(birth,JSON.parse(read('preview-carriers/'+owner.nonce+'.birth.json')));
 }
+assert.ok(deferred.every(role=>permitted.has(role)) && (!returning || permitted.size===2));
 assert.ok(builds.some(build=>build.id===head.registry.current.erp));
 if(head.generation===1)assert.equal(head.publicationSha256,adoption.publicationSha256);
 assert.deepEqual(Object.keys(services).filter(name=>name.startsWith('backend-api-')).sort(),

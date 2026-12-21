@@ -31,6 +31,20 @@ REQUIRED_GATES = {
 }
 
 
+def verify_rollback_report(row, report, commit):
+    require(report['format'] == 'sabalan-deployment-report' and report['version'] == 2
+            and report['mode'] == 'ROLLBACK' and report['applicationTopology'] == 'erp-only'
+            and report['deploymentId'] == row['id'] and report['releaseId'] == row['release']
+            and report['targetCommit'] == commit and re.fullmatch('[a-f0-9]{64}', row['checksum']))
+    required = REQUIRED_GATES - {'migration-history','contract-financial-evidence','shipment-statement-runtime-state'}
+    gates = report['gates']
+    require(len(gates) == len(required) and {g['name'] for g in gates} == required
+            and all(g['passed'] is True for g in gates))
+    checkpoint, = [g['details'] for g in gates if g['name'] == 'checkpoint-manifest']
+    require(checkpoint['checksum'] == row['checksum'] and checkpoint['releaseId'] == row['release']
+            and checkpoint['remoteReadBack'] is True)
+
+
 def verify_database(release, observed, interrupted):
     report = observed.get('report')
     require(isinstance(report, dict) and report.get('format') == 'sabalan-deployment-report'
@@ -106,7 +120,7 @@ def api_grants(pin):
     return grants
 
 
-def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False):
+def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False, deferred=None):
     result = {}
     for item in fleet:
         labels = item['Config']['Labels']
@@ -117,7 +131,11 @@ def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False):
                 and item['State']['Status'] == 'running')
         api = rotating(edge) and is_api(name)
         if not ((interrupted and name == 'backend') or (api and (interrupted or rebinding))):
-            require(item['State']['Health']['Status'] == 'healthy')
+            if item['State']['Health']['Status'] != 'healthy':
+                # Only the native publication witness may excuse a failed
+                # source. Every other role must pass its normal health check.
+                require(deferred is not None and rotating(edge) and (api or name in BROWSER_SERVICES))
+                deferred.add(name)
         if native:
             config, network = item['HostConfig'], item['NetworkSettings']
             compose = NATIVE_COMPOSE
@@ -214,6 +232,9 @@ SQL = """SELECT json_build_object(
  'system', (SELECT system_identifier::text FROM pg_control_system()),
  'oid', (SELECT oid::text FROM pg_database WHERE datname=current_database()),
  'operation', id, 'commit', "targetCommit", 'release', "releaseId",
+ 'rollbacks', (SELECT json_agg(json_build_object('id',r.id,'release',r."releaseId",
+   'checksum',r."checkpointJson"->>'checksum')) FROM public.deployment_operations r
+   WHERE r.phase='ROLLED_BACK' AND r."startedAt">current_deployment."completedAt"),
  'idle', phase='COMPLETED' AND "completedAt" IS NOT NULL AND NOT pg_is_in_recovery()
    AND current_setting('track_activities')='on'
    AND NOT EXISTS (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL)
@@ -269,15 +290,17 @@ SQL = """SELECT json_build_object(
    AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts
        WHERE "providerDeliveryState"='UNKNOWN' OR ("providerDeliveryState"='PENDING' AND "dispatchStartedAt" IS NOT NULL))
  ) FROM public.deployment_operations current_deployment
- -- Only a verified pre-mutation abort of this same build can follow the
- -- serving release. Never take the aborted operation's identity or report.
+ -- Never adopt a failed operation's identity. A same-build rollback also
+ -- requires the independent terminal gate report checked by the observer.
  WHERE phase='COMPLETED' AND NOT EXISTS (
    SELECT FROM public.deployment_operations later
    WHERE later.id<>current_deployment.id AND later."startedAt">=current_deployment."startedAt"
-   AND (later.phase='ABORTED' AND later."activeKey" IS NULL AND later."completedAt" IS NOT NULL
+   AND (later.phase IN ('ABORTED','ROLLED_BACK') AND later."activeKey" IS NULL AND later."completedAt" IS NOT NULL
         AND later."startedAt">current_deployment."completedAt"
         AND later."targetCommit"=current_deployment."targetCommit"
-        AND later."reportJson" IS NULL
+        AND ((later.phase='ABORTED' AND later."reportJson" IS NULL)
+             OR (later.phase='ROLLED_BACK' AND later.id='deploy-'||later."releaseId"
+                 AND later."checkpointJson"->>'checksum' ~ '^[0-9a-f]{64}$'))
         AND later."checkpointJson"->>'deploymentId'=later.id
         AND later."checkpointJson"->>'releaseId'=later."releaseId"
         AND later."checkpointJson"->>'targetCommit'=later."targetCommit"
@@ -489,7 +512,7 @@ def edge_policy():
     return value
 
 
-def edge_identity(policy, ids, operation, worker, interrupted, rebinding):
+def edge_identity(policy, ids, operation, worker, interrupted, rebinding, deferred, returning):
     directory = Path('/var/lib/sabalan-blue-green') / policy['operations']
     original = directory
     mounted = directory.parent / policy.get('mounted',policy['operations'])
@@ -502,7 +525,7 @@ def edge_identity(policy, ids, operation, worker, interrupted, rebinding):
         directory = mounted.parent / policy['observer']
         digest = policy['observerSha256']
         require(private_observer_tree(directory) == digest)
-        request.update(edge=mounted.name, qualifications=policy['qualifications'],
+        request.update(deferred=sorted(deferred), returning=returning, edge=mounted.name, qualifications=policy['qualifications'],
                        workerSha256=worker, interrupted=interrupted, rebinding=rebinding)
     result = subprocess.run(['/usr/bin/node', str(directory / 'deploy/scripts/erp-native-recovery.mjs'),
                              json.dumps(request)], check=True, capture_output=True, timeout=40,
@@ -549,7 +572,7 @@ def authority_file(state, pin, pending=False):
     return state / (prefix + pin['activeSha256'] + '.json')
 
 
-def collect(interrupted, *, listening, rebinding=False):
+def collect(interrupted, *, listening, rebinding=False, returning=None):
     root = Path('/opt/sabalanerp')
     state = root / '.deploy-state'
     trusted(root / 'reports/deploy', True)
@@ -568,7 +591,10 @@ def collect(interrupted, *, listening, rebinding=False):
     if policy:
         green, = [item for item in fleet if item['Config']['Labels']['com.docker.compose.service'] == 'frontend-green']
         fleet = [item for item in fleet if item is not green]
-    identity = identities(fleet, interrupted, native=native, edge=edge, rebinding=rebinding)
+    deferred = set()
+    if returning is not None:
+        require(native and rotating(edge) and not interrupted and not rebinding)
+    identity = identities(fleet, interrupted, native=native, edge=edge, rebinding=rebinding, deferred=deferred)
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
     if native:
         original = 'frontend' in services and not preview_carrier('frontend', services['frontend']['Config']['Labels'], edge)
@@ -620,12 +646,18 @@ def collect(interrupted, *, listening, rebinding=False):
         release['native'] = native_pin(release, enrollment, live, observed['identity'])
         require(backend['HostConfig']['GroupAdd'] == [str(observed['identity']['socketGid'])])
         database = observed['observation']
-        probe_ingress('runtime-recovery-closed.json' in names, interrupted)
+        probe_ingress('runtime-recovery-closed.json' in names, interrupted or returning is not None)
     else:
         database = json.loads(docker('exec', services['postgres']['Id'], 'sh', '-ec',
             'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
     release['operation'] = database['operation']
     verify_database(release, database, interrupted)
+    for row in database['rollbacks'] or []:
+        require(re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}',row['id']))
+        report = root / 'reports/deploy' / (row['id'] + '.rollback.json')
+        trusted(report)
+        require(report.stat().st_size <= 1024 * 1024)
+        verify_rollback_report(row,json.loads(report.read_bytes()),release['commit'])
     require(re.fullmatch(r'deploy-[a-zA-Z0-9._-]{1,120}', release['operation']))
     held = database['heldBuyerSms']
     review = buyer_sms_review(release, identity['backend']['image'], held) if held else None
@@ -647,7 +679,7 @@ def collect(interrupted, *, listening, rebinding=False):
         require(preview_policy(os.listdir(state)) == policy)
     if edge:
         release['erpEdge'] = edge_identity(edge, ids, release['operation'], hashlib.sha256(raw).hexdigest(),
-                                           interrupted, rebinding)
+                                           interrupted, rebinding, deferred, returning)
         require(edge_policy() == edge)
     release['host'] = installed()
     require(hashlib.sha256((container_root / 'app/scripts/backend-runtime-owner.py').read_bytes()).hexdigest()
@@ -663,8 +695,8 @@ def report_holds(review, repeated):
     print(owner.encode(review).decode(), end='')
 
 
-def observe(interrupted, *, listening=True, rebinding=False):
-    pin, directory, pid, review = collect(interrupted, listening=listening, rebinding=rebinding)
+def observe(interrupted, *, listening=True, rebinding=False, returning=None):
+    pin, directory, pid, review = collect(interrupted, listening=listening, rebinding=rebinding, returning=returning)
     operation = pin['release']['operation']
     receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + operation + '.json')
     _, raw = owner.read_state(receipt)

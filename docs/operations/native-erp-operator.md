@@ -52,8 +52,26 @@ Use the same script with the following arguments under the same authorization.
   selection, pinned assets and API readiness, without changing traffic or installing a new arm.
 * `return <digest> <promoted-head>` reverses traffic to the qualified predecessor while retaining
   current data, files and delivery history. The same request after a confirmed return only observes it.
+* `retire <digest> <current-head>` runs the protected retirement owner for an expired,
+  non-serving, non-rollback slot and enrolls the resulting fleet. Require the exact new head
+  before any further action. If interrupted after retirement publication, use the resulting head
+  with the same digest to reconcile the carrier receipts. Never remove a slot manually.
 * `rearm <digest>` reconciles healthy same-release recovery after an interrupted handoff. This command
   cannot change traffic, finish an active maintenance session or open a hold.
+
+For a later frontend-only change from a paired release, prepare new inputs 1–5 after any necessary
+retirement. Use a byte-identical stage, the existing reviewed maintenance plan and the current arm and
+head. The operator checks both deploy and backend trees, keeps the mounted observer and worker,
+and prepares a new paired API and browser without another edge refresh. Run `observe` after release.
+Native maintenance admission currently covers adoption and same-image refresh only. If either tree
+changes, defer the incompatible candidate pending a qualified native application maintenance path.
+
+A failed candidate may still be running under its exact guardian. A return checks the destination
+through its pinned route before switching and keeps every ownership and checkpoint check. If the
+promotion acknowledgement was lost, the exact prepublication arm must still match all fields except
+the head. Returned readback excludes only the failed source. Clients pinned to that build can still
+see errors. Treat a missing process, uncertain guardian, active recovery hold or changed fleet as an
+incident requiring reconciliation.
 
 After a disconnect, inspect the unit, private log, session, durable head, fleet and installed authority
 before retrying. The operator preserves the predecessor under `operation-<digest>`, the original

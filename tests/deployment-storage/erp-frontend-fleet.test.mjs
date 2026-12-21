@@ -102,3 +102,12 @@ test('an expired paired API requires its own original identity and quiet guardia
   assert.throws(()=>verifyRetiredApi(binding,'changed',row,claim),/RETIREMENT/);
   assert.throws(()=>verifyRetiredApi(binding,'original',row,{...claim,databaseQuiet:false}),/RETIREMENT/);
 });
+
+test('return probes skip only the known failed producer and require the healthy destination', async()=>{
+  const {erpReturnProbes} = await import('../../deploy/scripts/erp-frontend-slots.mjs');
+  const registry={current:{erp:'blue'},builds:[{id:'blue'},{id:'failed'},{id:'older'}]};
+  const head={registry,rollbackBuildId:'failed'};
+  assert.deepEqual(erpReturnProbes(head,'failed').registry.builds,[{id:'blue'},{id:'older'}]);
+  assert.deepEqual(erpReturnProbes(head).registry.builds,registry.builds);
+  for(const id of ['older','blue']) assert.throws(()=>erpReturnProbes(head,id));
+});

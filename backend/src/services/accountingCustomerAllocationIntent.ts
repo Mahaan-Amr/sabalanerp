@@ -14,7 +14,10 @@ export async function prepareCustomerAllocationIntent(database: PrismaClient, ac
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   const plan = input.sourceAllocations;
   if (input.kind !== 'ALLOCATION' || !input.confirmed || input.amountRials !== 0n || input.allocations.length !== 0
-    || input.receiptId || input.creditItemId || !plan?.length || plan.length > 100
+    || input.receiptId || input.creditItemId || !plan || (!plan.length && !input.designations?.length) || plan.length > 100
+    || (input.allocationVersion !== undefined && !/^[a-f0-9]{64}$/.test(input.allocationVersion))
+    || (input.designations && (!input.designations.length || input.designations.length > 500 || input.designations.some(row =>
+      Boolean(row.receiptId) === Boolean(row.creditItemId) || typeof (row.receiptId ?? row.creditItemId) !== 'string' || !row.contractId || !/^[a-f0-9]{64}$/.test(row.version) || row.amountRials <= 0n)))
     || !allocationKey.test(input.idempotencyKey)
     || !Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()
     || !input.periodId || !input.postingRuleId || input.reason.trim().length < 8 || !input.reference.trim()

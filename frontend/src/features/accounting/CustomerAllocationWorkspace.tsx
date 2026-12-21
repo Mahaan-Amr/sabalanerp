@@ -5,21 +5,26 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSearchableSelect, ErpSheet, ErpSummaryGrid, ErpTextarea } from '@/components/erp';
 import { accountingAPI, browserSessionContinuation } from '@/lib/api';
 import { useUnarchivedDraftGuard } from '@/lib/useUnarchivedDraftGuard';
-import { accountingFailureMessage } from './accountingUi';
+import { accountingFailureMessage, dateFa } from './accountingUi';
 import type { CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
-import { customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
+import { customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
 import styles from './customerAllocation.module.css';
 
 const todayTehran = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date());
 type AllocationCommand = {
+  allocationVersion?: string; designations?: ReturnType<typeof customerAllocationPlan>['designations'];
   kind: 'ALLOCATION'; amountRials: string; allocations: never[]; sourceAllocations: ReturnType<typeof customerAllocationPlan>['sourceAllocations'];
   occurredAt: string; periodId: string; postingRuleId: string; reason: string; reference: string; confirmed: boolean; idempotencyKey: string;
 };
-function verifyAllocationResult(result: { id?: unknown; allocationIds?: unknown } | undefined, command: AllocationCommand) {
+function verifyAllocationResult(result: { id?: unknown; allocationIds?: unknown; movementIds?: unknown } | undefined, command: AllocationCommand) {
   const ids = result?.allocationIds;
+  const movements = result?.movementIds;
+  if (command.designations && (!Array.isArray(movements) || movements.length !== command.designations.length
+    || new Set(movements).size !== movements.length || movements.some(id => typeof id !== 'string' || !id.trim())))
+    throw new Error('ALLOCATION_RESULT_UNVERIFIED');
   if (typeof result?.id !== 'string' || !result.id.trim() || !Array.isArray(ids)
     || ids.length !== command.sourceAllocations.length || new Set(ids).size !== ids.length
     || ids.some(id => typeof id !== 'string' || !id.trim())) throw new Error('ALLOCATION_RESULT_UNVERIFIED');
@@ -31,7 +36,7 @@ function matchesAllocationAccount(savedId: string, routeId: string, customerId: 
   return savedId === routeId || savedId === profileId || savedId === `customer:${customerId}`;
 }
 function allocationCommandTotal(command: AllocationCommand) {
-  return command.sourceAllocations.reduce((total, source) => total + source.allocations.reduce(
+  return (command.designations ?? []).reduce((total, row) => total + BigInt(row.amountRials), ZERO) + command.sourceAllocations.reduce((total, source) => total + source.allocations.reduce(
     (sum, line) => sum + BigInt(line.amountRials), ZERO), ZERO);
 }
 function accountingContextAt(context: CustomerFinanceContext | undefined, date: string) {
@@ -226,6 +231,8 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       // Persist the same JSON shape sent over HTTP; optional source IDs may be undefined in the view model.
       const sourceAllocations = JSON.parse(JSON.stringify(plan.sourceAllocations)) as AllocationCommand['sourceAllocations'];
       const payload = { kind: 'ALLOCATION' as const, amountRials: '0', allocations: [] as never[], sourceAllocations,
+        ...(account.allocationVersion ? { allocationVersion: account.allocationVersion } : {}),
+        ...(plan.designations.length ? { designations: JSON.parse(JSON.stringify(plan.designations)) as typeof plan.designations } : {}),
         occurredAt: new Date(`${date}T00:00:00.000Z`).toISOString(), periodId, postingRuleId: ruleId, reason: reason.trim(), reference: reference.trim(), confirmed: true };
       const fingerprint = JSON.stringify(payload);
       if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, command: { ...payload, idempotencyKey: crypto.randomUUID() } };
@@ -362,14 +369,14 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   }
 
   const sourceUse = (key: string) => plan.shares.filter(row => row.sourceKey === key).reduce((sum, row) => sum + row.amountRials, ZERO);
-  const footer = <div className={styles.footer}><span>{draft.selected.length.toLocaleString('fa-IR')} بدهی انتخاب‌شده · {tomanMoney(plan.total)}</span><div className="flex flex-wrap gap-2">
+  const footer = <div className={styles.footer}><span>{draft.selected.length.toLocaleString('fa-IR')} مقصد انتخاب‌شده · {tomanMoney(plan.total)}</span><div className="flex flex-wrap gap-2">
     <ErpButton label="تکمیل مانده انتخاب‌شده" tone="neutral" disabled={!canAllocate || locked || !draft.selected.length || plan.capacity === ZERO || Boolean(Object.keys(plan.sourceErrors).length)} onClick={() => changeDraft(fillCustomerAllocation(data, draft))} />
     <ErpButton label="بررسی تخصیص" variant="solid" disabled={!canAllocate || locked || !plan.valid} onClick={startReview} />
   </div></div>;
   return <section aria-label="تخصیص به بدهی‌های مشتری" className={styles.workspace}>
-    <h2 className={styles.heading}>تخصیص به بدهی‌های مشتری</h2>
+    <h2 className={styles.heading}>تخصیص به قرارداد، فاکتور و تعهدات مالی قبلی</h2>
     <ErpSummaryGrid columns={3} items={[
-      { label: 'بدهی باز', value: tomanMoney(data.debts.reduce((sum, row) => sum + row.remaining, ZERO)) },
+      { label: 'بدهی باز', value: tomanMoney(data.debts.filter(row => !row.advance).reduce((sum, row) => sum + row.remaining, ZERO)) },
       { label: 'منابع قابل تخصیص', value: tomanMoney(data.sources.filter(row => !row.unavailable).reduce((sum, row) => sum + row.remaining, ZERO)) },
       { label: 'تخصیص این‌بار', value: tomanMoney(plan.total) },
     ]} />
@@ -390,13 +397,20 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
           <p className={styles.hint}>{source.note}</p>
           {source.unavailable && <p className={styles.error}>{source.unavailable}</p>}
           {draft.enabled.includes(source.key) && <><ErpField label="سقف مصرف این منبع · تومان" error={plan.sourceErrors[source.key]}>
-            <ErpInput numberFormat="money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
+            <ErpInput numberFormat="persian-money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
               onChange={event => changeDraft({ ...draft, budgets: { ...draft.budgets, [source.key]: event.target.value } })} />
           </ErpField><p className={styles.hint}>مصرف این‌بار: {tomanMoney(sourceUse(source.key))} · پس از تخصیص: {tomanMoney(source.remaining - sourceUse(source.key))}</p></>}
         </div>)}
         <p className={styles.hint}>سهم‌ها به ترتیب نمایش منابع پیشنهاد می‌شوند؛ پیش از تأیید قابل بررسی‌اند. همه مبالغ به تومان است.</p>
       </div>
     </ErpDisclosure>
+    {Boolean(account.advanceMovements?.length) && <ErpDisclosure title="گردش پیش‌دریافت قراردادها">
+      {account.advanceMovements?.map(row => <div key={row.id} className={styles.source}>
+        <strong>قرارداد {account.contracts.find(contract => contract.id === row.contractId)?.contractNumber ?? row.contractId} · {dateFa(row.occurredAt)}</strong>
+        <span>{row.receiptId ? 'دریافت' : 'بستانکاری'} {row.receiptId ?? row.creditItemId} · تغییر اختصاص {tomanMoney(BigInt(row.deltaRials))} · تغییر رزرو {tomanMoney(BigInt(row.reservedDeltaRials))}</span>
+        <p className={styles.hint}>{row.reason} · ثبت‌کننده {row.actorId} · شناسه عملیات {row.commandKey}</p>
+      </div>)}
+    </ErpDisclosure>}
     <CustomerAllocationTable groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />
     {plan.error && <ErpInlineState kind="error" title={plan.error} action={unusableSelectedSource ? { label: 'حذف منابع بدون مانده', disabled: locked || !canAllocate,
       onClick: () => changeDraft({ ...draft, enabled: draft.enabled.filter(key => data.sources.some(row => row.key === key && !row.unavailable)) }) } : undefined} />}
@@ -424,19 +438,34 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         {retainedCommand ? <ErpSummaryGrid columns={3} items={[
           { label: 'جمع درخواست محفوظ', value: tomanMoney(allocationCommandTotal(retainedCommand)) },
           { label: 'مرجع مستندات', value: retainedCommand.reference },
-          { label: 'تاریخ عملیات', value: retainedCommand.occurredAt.slice(0, 10) },
+          { label: 'تاریخ عملیات', value: dateFa(retainedCommand.occurredAt) },
         ]} /> : <>
         {plan.error && <ErpInlineState kind="stale" title={plan.error} />}
-        <ErpSummaryGrid columns={3} items={[{ label: 'جمع تخصیص', value: tomanMoney(plan.total) }, { label: 'تعداد بدهی', value: plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).length.toLocaleString('fa-IR') },
+        <ErpSummaryGrid columns={3} items={[{ label: 'جمع تخصیص', value: tomanMoney(plan.total) }, { label: 'تعداد مقصد', value: plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).length.toLocaleString('fa-IR') },
           { label: 'مانده منابع منتخب پس از تخصیص', value: tomanMoney(plan.enabledSources.reduce((sum, row) => sum + row.remaining, ZERO) - plan.total) }]} />
-        <h3 className="font-bold">سهم منابع و مانده بدهی‌ها</h3>
+        <h3 className="font-bold">سهم منابع و مانده هر مقصد</h3>
         {plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).map(debt => <ErpCard key={debt.item.id} className="p-4">
           <strong>{data.groups.find(row => row.id === debt.groupId)?.label} / {debt.label}</strong>
-          <p className={styles.hint}>مانده قبل: {tomanMoney(debt.remaining)} · مانده بعد: {tomanMoney(debt.remaining - (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))}</p>
-          {plan.shares.filter(row => row.debtId === debt.item.id).map(share => <div key={share.sourceKey} className={styles.share}><span>{data.sources.find(row => row.key === share.sourceKey)?.label}</span><strong>{tomanMoney(share.amountRials)}</strong></div>)}
+          {debt.advance?.needsReview && <ErpBadge tone="warning">مانده خروج نیازمند تطبیق است</ErpBadge>}
+          {debt.advance ? <p className={styles.hint}>پیش‌دریافت قبل {tomanMoney(debt.original)} · بعد {tomanMoney(debt.original + (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))} · در انتظار خروج {tomanMoney(debt.remaining)}</p> :
+          <p className={styles.hint}>مانده قبل: {tomanMoney(debt.remaining)} · مانده بعد: {tomanMoney(debt.remaining - (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))}</p>}
+          {plan.excess[debt.item.id] && <ErpBadge tone="warning">مازاد بر کالای در انتظار خروج {tomanMoney(plan.excess[debt.item.id])}</ErpBadge>}
+          {plan.enabledSources.map(source => {
+            const key = shareKey(debt.item.id, source.key);
+            const share = plan.shares.find(row => row.debtId === debt.item.id && row.sourceKey === source.key)?.amountRials ?? ZERO;
+            return <div key={source.key} className={styles.share}>
+              <ErpField label={`سهم ${source.label} · تومان`}>
+                <ErpInput numberFormat="persian-money" aria-label={`سهم ${source.label} برای ${debt.label}`}
+                  disabled={locked || !canAllocate} value={draft.amounts[key] || tomanInput(share)}
+                  onChange={event => changeDraft({ ...draft, amounts: { ...draft.amounts, [key]: event.target.value } })} />
+              </ErpField>
+              {draft.amounts[key] && <ErpButton label="پیشنهاد خودکار" variant="ghost" disabled={locked || !canAllocate}
+                onClick={() => changeDraft({ ...draft, amounts: { ...draft.amounts, [key]: '' } })} />}
+            </div>;
+          })}
         </ErpCard>)}
         {contextError ? <ErpInlineState kind="error" title={contextError} action={{ label: 'بارگیری دوباره اطلاعات ثبت', onClick: () => void loadContext() }} /> : !context ? <ErpInlineState kind="empty" title="در حال بارگیری اطلاعات ثبت مالی…" /> : <fieldset disabled={locked} className="grid min-w-0 gap-4">
-          <ErpPersianDateField label="تاریخ عملیات" valueFormat="iso-date" value={date} onChange={setDate} required disableFutureDates />
+          <ErpPersianDateField persianDigits label="تاریخ عملیات" valueFormat="iso-date" value={date} onChange={setDate} required disableFutureDates />
           <ErpField label="دلیل / شرح عملیات" required hint="حداقل ۸ نویسه"><ErpTextarea value={reason} minLength={8} required onChange={event => setReason(event.target.value)} /></ErpField>
           <ErpField label="مرجع مستندات" required><ErpInput required value={reference} onChange={event => setReference(event.target.value)} /></ErpField>
           <ErpDisclosure title="دوره و حساب‌های ثبت" expanded={!validContext}>

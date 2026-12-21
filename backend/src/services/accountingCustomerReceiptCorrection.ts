@@ -1,3 +1,4 @@
+import { designatedSourceRials } from './customerAdvanceBalance';
 import { customerRefundTotal } from './accountingCustomerRefund';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { randomUUID } from 'node:crypto';
@@ -102,7 +103,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   }
   await reverseReceiptConsumptionWithin(tx, { ...input, reversals });
   const used = await tx.accountingSettlementAllocationLine.findMany({ where: { allocation: { treasuryTransactionId: input.receiptId, reversesId: null, reversedById: null } } });
-  const consumed = used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + refunded;
+  const consumed = used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + refunded + await designatedSourceRials(tx, { receiptId: input.receiptId });
   if (consumed > next || (input.kind === 'CORRECT_RECEIPT' && reversals.length && consumed !== next)) fail('CORRECTION_ALLOCATION_REQUIRED', 'پیش از اصلاح، تخصیص مازاد را برای برگشت انتخاب کنید.');
   const delta = next - current;
   const value = delta < 0n ? -delta : delta;

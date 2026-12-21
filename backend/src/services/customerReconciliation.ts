@@ -5,7 +5,7 @@ type Account = {
   activityItems: { id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
   receipts: (MoneySource & {
     componentKind: string; source: { type: string; id: string }; checkInstrumentId: string | null;
-    sourceParentId: string | null; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
+    sourceParentId: string | null; designatedRials?: bigint; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
     adjustments: { ledgerVoucherId: string; deltaRials: bigint }[]; allocations: Allocation[];
   })[];
   creditAllocations: (Allocation & { creditItemId: string })[];
@@ -88,7 +88,8 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
       compare('CHECK', receipt.id, receipt.amountRials, check.amountRials);
       compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials, receipt.effectiveAmountRials);
       const collectedFree = check.clearedRials - (spent.get(receipt.id) ?? 0n) - (refunds.get(receipt.id) ?? 0n);
-      compare('REFUNDABLE', receipt.id, collectedFree <= 0n || free <= 0n ? 0n : collectedFree < free ? collectedFree : free, receipt.refundableRials);
+      const spendable = free - (receipt.designatedRials ?? 0n);
+      compare('REFUNDABLE', receipt.id, collectedFree <= 0n || spendable <= 0n ? 0n : collectedFree < spendable ? collectedFree : spendable, receipt.refundableRials);
       compare('COLLECTION', check.id, check.clearedRials, check.settlementIds.reduce((sum, id) => sum + (byVoucher.get(id) ?? 0n), 0n));
     } else {
       // Historical splits inherit the parent's voucher and reclassify the financial account.

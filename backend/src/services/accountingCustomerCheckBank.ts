@@ -1,3 +1,5 @@
+import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
+import { designatedSourceRials } from './customerAdvanceBalance';
 import { postCustomerReceiptFee } from './accountingCustomerReceiptParts';
 import { customerRefundTotal } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
@@ -37,6 +39,7 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
     return prior;
   }
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${check.id}))`;
+  await requireAllocationReservationWithin(tx, input.profileId);
   const events = await tx.accountingCheckInstrumentEvent.findMany({ where: { checkInstrumentId: check.id }, orderBy: { sequence: 'desc' } });
   const last = events[0];
   if (!last || input.expectedSequence !== last.sequence || !Number.isInteger(input.expectedSequence)
@@ -92,7 +95,7 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
       customerRefundTotal(tx, receipt!.id),
     ]);
     const valid = effectiveCustomerReceiptRials(receipt!) - input.unpaidRials;
-    const consumed = uses.reduce((sum, row) => sum + BigInt(row.amountRials.toString()), 0n) + refunds;
+    const consumed = uses.reduce((sum, row) => sum + BigInt(row.amountRials.toString()), 0n) + refunds + await designatedSourceRials(tx, { receiptId: input.receiptId });
     if (consumed > valid || (input.reversals.length && consumed !== valid)) fail('CHECK_ALLOCATION_REVERSAL_REQUIRED', 'تخصیص یا استرداد مربوط به بخش پرداخت‌نشده را تعیین تکلیف کنید.');
     lines = [...(input.amountRials > 0n ? [line(input.bankLedgerId!, input.amountRials, true, input.financialAccountId)] : []),
       ...(input.unpaidRials > 0n ? [line(input.customerAdvanceLedgerId, input.unpaidRials, true)] : []),

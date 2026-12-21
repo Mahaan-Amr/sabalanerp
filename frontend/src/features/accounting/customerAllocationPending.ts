@@ -22,11 +22,20 @@ function validate(value: unknown): PendingAllocation {
   for (const id of [row.owner, row.bookId, row.customerId, row.accountId]) if (typeof id !== 'string' || !id || id.length > 256) throw fail();
   const command = row.command;
   if (!command || typeof command !== 'object' || Array.isArray(command)
-    || Object.keys(command).sort().join(',') !== 'allocations,amountRials,confirmed,idempotencyKey,kind,occurredAt,periodId,postingRuleId,reason,reference,sourceAllocations'
+    || Object.keys(command).filter(key => key !== 'designations' && key !== 'allocationVersion').sort().join(',') !== 'allocations,amountRials,confirmed,idempotencyKey,kind,occurredAt,periodId,postingRuleId,reason,reference,sourceAllocations'
     || command.kind !== 'ALLOCATION' || command.amountRials !== '0' || command.confirmed !== true
     || typeof command.idempotencyKey !== 'string' || !/^[a-f0-9-]{36}$/.test(command.idempotencyKey)
     || !Array.isArray(command.allocations) || command.allocations.length !== 0 || !Array.isArray(command.sourceAllocations)) throw fail();
   for (const field of ['occurredAt', 'periodId', 'postingRuleId', 'reason', 'reference']) if (typeof command[field] !== 'string' || !command[field] || (command[field] as string).length > 4096) throw fail();
+  if ('allocationVersion' in command && (typeof command.allocationVersion !== 'string' || !/^[a-f0-9]{64}$/.test(command.allocationVersion))) throw fail();
+  if ('designations' in command) {
+    if (!Array.isArray(command.designations) || !command.designations.length) throw fail();
+    for (const row of command.designations) {
+      if (!row || typeof row.contractId !== 'string' || !row.contractId || Boolean(row.receiptId) === Boolean(row.creditItemId)
+        || typeof (row.receiptId ?? row.creditItemId) !== 'string' || typeof row.amountRials !== 'string'
+        || !/^[1-9]\d{0,19}$/.test(row.amountRials) || typeof row.version !== 'string' || !/^[a-f0-9]{64}$/.test(row.version)) throw fail();
+    }
+  }
   for (const source of command.sourceAllocations) {
     if (!source || typeof source !== 'object' || !Array.isArray(source.allocations) || !source.allocations.length) throw fail();
     for (const line of source.allocations) {

@@ -80,6 +80,22 @@ export const formatNumericInputText = (
   return { canonicalText, displayText, caretPosition };
 };
 
+export const toPersianDigits = (text: string) => text.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
+
+// Keep invalid input visible so that submission can reject it without silently changing the amount.
+export function formatPersianMoneyInput(value: string, selectionStart = value.length): FormattedNumericInputText {
+  const normalized = normalizeDigits(value).replace(/−/g, '-');
+  const canonical = normalized.replace(/,/g, '');
+  const formatted = /^-?\d*(?:\.\d*)?$/.test(canonical)
+    ? formatNumericInputText(normalized, selectionStart)
+    : { canonicalText: normalized, displayText: normalized, caretPosition: selectionStart };
+  return {
+    ...formatted,
+    displayText: toPersianDigits(formatted.displayText)
+      .replace(/,/g, '٬').replace('.', '٫'),
+  };
+}
+
 export const parseFormattedNumber = (formattedValue: string): number => {
   if (!formattedValue) return 0;
 

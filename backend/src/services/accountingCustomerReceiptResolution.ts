@@ -1,3 +1,5 @@
+import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
+import { designatedSourceRials } from './customerAdvanceBalance';
 import { activeCustomerRefunds } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -25,10 +27,12 @@ export async function resolveCustomerReceiptWithin(tx: Prisma.TransactionClient,
   const prior = await tx.accountingCustomerReceiptResolution.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   if (prior) { if (prior.commandHash !== commandHash) fail('کلید تطبیق برای اطلاعات دیگری استفاده شده است.'); return { id: prior.id }; }
   await lockCustomerReceiptWithin(tx, input.receiptId);
+  await requireAllocationReservationWithin(tx, input.profileId);
   const original = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {
     profile: true, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } }, allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
   } });
   if (!original?.profile || original.profileId !== input.profileId || original.kind !== 'CUSTOMER_RECEIPT' || original.checkInstrumentId || original.sourceParentId || original.sourceResolution) fail('دریافت قدیمیِ فاقد تطبیق را انتخاب کنید.');
+  if (await designatedSourceRials(tx, { receiptId: input.receiptId })) fail('ابتدا پیش‌دریافت اختصاص‌یافته را تعیین تکلیف کنید.');
   const current = effectiveCustomerReceiptRials(original!);
   if (current !== input.expectedAmountRials || current <= 0n || !input.parts.length || input.parts.reduce((sum, row) => sum + row.amountRials, 0n) !== current
     || new Set(input.parts.map(row => row.key)).size !== input.parts.length || new Set(input.shares.map(row => row.partKey)).size !== input.shares.length

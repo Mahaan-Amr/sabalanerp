@@ -243,6 +243,11 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
   ...(req.body.replacesCancellationVoucherId === undefined ? {} : { replacesCancellationVoucherId: req.body.replacesCancellationVoucherId }),
   ...(req.body.cheque === undefined ? {} : { cheque: parseCustomerChequeReceipt(req.body.cheque) }),
   allocations: customerCommandArray(req.body.allocations || [], 'ریز تخصیص').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
+  ...(req.body.allocationVersion == null ? {} : { allocationVersion: String(req.body.allocationVersion) }),
+  ...(req.body.designations == null ? {} : { designations: customerCommandArray(req.body.designations, 'سهم قرارداد').map(row => ({
+    receiptId: row.receiptId, creditItemId: row.creditItemId, contractId: String(row.contractId || ''),
+    version: String(row.version || ''), amountRials: wholeRials(row.amountRials),
+  })) }),
   sourceAllocations: req.body.sourceAllocations == null ? undefined : customerCommandArray(req.body.sourceAllocations, 'سهم منابع').map(row => ({
     receiptId: row.receiptId, creditItemId: row.creditItemId,
     allocations: customerCommandArray(row.allocations, 'ریز سهم منبع').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),

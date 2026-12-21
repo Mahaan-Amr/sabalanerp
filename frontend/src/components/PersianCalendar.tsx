@@ -1,5 +1,6 @@
 'use client';
 
+import { toPersianDigits } from '@/lib/numberFormat';
 import { ErpAdaptiveSelect, ErpButton, ErpPressable, useErpOverlayPortalContainer, useErpPresentationScope } from '@/components/erp';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
@@ -38,6 +39,7 @@ export interface PersianCalendarProps {
   disableFutureDates?: boolean;
   clearable?: boolean;
   yearOnly?: boolean;
+  persianDigits?: boolean;
 }
 
 const splitDateTime = (raw?: string) => {
@@ -67,6 +69,7 @@ export default function PersianCalendarComponent({
   disableFutureDates = false,
   clearable = false,
   yearOnly = false,
+  persianDigits = false,
 }: PersianCalendarProps) {
   const overlayPortalContainer = useErpOverlayPortalContainer();
   const presentationScope = useErpPresentationScope();
@@ -323,7 +326,7 @@ export default function PersianCalendarComponent({
                 role="gridcell"
                 disabled={unavailable}
                 aria-selected={selected}
-                aria-label={PersianCalendar.formatForDisplay(date)}
+                aria-label={persianDigits ? toPersianDigits(PersianCalendar.formatForDisplay(date)) : PersianCalendar.formatForDisplay(date)}
                 onClick={() => chooseDate(date)}
                 onKeyDown={(event) => {
                   const moves: Record<string, number> = { ArrowRight: -1, ArrowLeft: 1, ArrowUp: -7, ArrowDown: 7 };
@@ -366,7 +369,7 @@ export default function PersianCalendarComponent({
   return (
     <div className={`relative ${className}`}>
       <ErpPressable id={id} ref={triggerRef} type="button" disabled={disabled} onClick={openCalendar} aria-haspopup="dialog" aria-expanded={open} aria-describedby={ariaDescribedBy} aria-invalid={ariaInvalid} className="sds-field flex min-h-12 w-full items-center justify-between gap-3 px-3 text-right">
-        <span className="flex min-w-0 items-center gap-2"><FaCalendarAlt className="h-4 w-4 flex-shrink-0 text-[var(--sds-accent)] " /><span className={`truncate ${draftDate ? 'font-semibold sds-text-primary ' : 'sds-text-muted'}`}>{draftDate ? displayValue : placeholder}</span></span>
+        <span className="flex min-w-0 items-center gap-2"><FaCalendarAlt className="h-4 w-4 flex-shrink-0 text-[var(--sds-accent)] " /><span className={`truncate ${draftDate ? 'font-semibold sds-text-primary ' : 'sds-text-muted'}`}>{draftDate ? (persianDigits ? toPersianDigits(displayValue) : displayValue) : placeholder}</span></span>
         <FaChevronLeft className={`h-3.5 w-3.5 flex-shrink-0 sds-text-muted motion-safe:transition-transform ${open ? '-rotate-90' : ''}`} />
       </ErpPressable>
       {typeof document !== 'undefined' && createPortal(<AnimatePresence>{open && panel}</AnimatePresence>, overlayPortalContainer?.current || document.body)}

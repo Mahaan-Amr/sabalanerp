@@ -18,6 +18,12 @@ type AllocationCommand = {
   kind: 'ALLOCATION'; amountRials: string; allocations: never[]; sourceAllocations: ReturnType<typeof customerAllocationPlan>['sourceAllocations'];
   occurredAt: string; periodId: string; postingRuleId: string; reason: string; reference: string; confirmed: boolean; idempotencyKey: string;
 };
+function verifyAllocationResult(result: { id?: unknown; allocationIds?: unknown } | undefined, command: AllocationCommand) {
+  const ids = result?.allocationIds;
+  if (typeof result?.id !== 'string' || !result.id.trim() || !Array.isArray(ids)
+    || ids.length !== command.sourceAllocations.length || new Set(ids).size !== ids.length
+    || ids.some(id => typeof id !== 'string' || !id.trim())) throw new Error('ALLOCATION_RESULT_UNVERIFIED');
+}
 function responseCode(error: unknown) {
   return (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
 }
@@ -242,7 +248,11 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       assertOwner();
       if (reservation.data?.data?.idempotencyKey !== command.idempotencyKey) throw new Error('ALLOCATION_INTENT_UNVERIFIED');
       const state = reservation.data?.data?.status;
-      if (state === 'PENDING') await accountingAPI.recordCustomerWorkspaceTreasury(accountId, command, lease);
+      if (state === 'PENDING') {
+        const response = await accountingAPI.recordCustomerWorkspaceTreasury(accountId, command, lease);
+        verifyAllocationResult(response.data?.data, command);
+        if (response.data.data.id !== command.idempotencyKey) throw new Error('ALLOCATION_RESULT_MISMATCH');
+      }
       else if (state !== 'COMMITTED') throw new Error('ALLOCATION_INTENT_UNAVAILABLE');
       assertOwner();
       if (!mounted.current) return;
@@ -259,8 +269,8 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       // Keep the exact durable request until an authoritative outcome is proven.
       setUncertain(true);
       setError(responseCode(failure) === 'CUSTOMER_SOURCE_SHARES_CLOSED'
-        ? 'نتیجه درخواست مشخص نیست و بررسی خودکار فعلاً در دسترس نیست؛ اطلاعات درخواست را حفظ کنید.'
-        : 'نتیجه ثبت مشخص نیست؛ با «تلاش دوباره همان درخواست» نتیجه را بررسی کنید. اطلاعات درخواست تا روشن‌شدن نتیجه حفظ می‌شود.');
+        ? 'ثبت جدید بسته است. وضعیت درخواست قبلی را بررسی کنید.'
+        : 'نتیجه ثبت مشخص نیست؛ «بررسی وضعیت درخواست» را بزنید. اطلاعات درخواست تا روشن‌شدن نتیجه حفظ می‌شود.');
     } finally {
       inFlight.current = false;
       if (mounted.current) setPending(false);
@@ -284,6 +294,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       try {
         const response = await accountingAPI.customerAllocationIntent(accountId, action, command, lease);
         status = response.data?.data?.status;
+        if (status === 'COMMITTED') verifyAllocationResult(response.data?.data?.result, command);
       } catch (failure) {
         if (action !== 'status' || (failure as { response?: { status?: number } })?.response?.status !== 404) throw failure;
         status = 'UNKNOWN';
@@ -292,6 +303,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         browserSessionContinuation.assertCurrent(lease);
         const legacy = await accountingAPI.getCustomerAllocationCommandStatus(accountId, command, lease);
         status = legacy.data?.data?.status;
+        if (status === 'COMMITTED') verifyAllocationResult(legacy.data?.data?.result, command);
       }
       if (!mounted.current) return;
       if (ownerRef.current !== owner || scopeRef.current.accountId !== accountId || scopeRef.current.bookId !== saved.bookId
@@ -400,10 +412,10 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     <ErpSheet appearance="form" open={review} onClose={() => setReview(false)} title="بررسی و تأیید تخصیص" presentation="modal" size="wide" pending={pending}
       footer={<div className="flex flex-wrap gap-2"><ErpButton label="بازگشت و ویرایش" tone="neutral" disabled={pending} onClick={() => setReview(false)} />
         {posted ? <ErpButton label="به‌روزرسانی مانده‌ها" variant="solid" disabled={pending} onClick={() => void refreshPosted()} />
-          : recovered ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus()} />
-          : <ErpButton label={pending ? 'در حال ثبت…' : uncertain ? 'تلاش دوباره همان درخواست' : 'ثبت قطعی تخصیص'} variant="solid" disabled={pending || !canAllocate || (!uncertain && (!plan.valid || !validEvidence || !confirmed))} onClick={() => void save()} />}
-        {uncertain && request.current && <ErpButton label="لغو درخواست تخصیص" tone="neutral" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus('cancel')} />}
-        {recovered && !remoteOnly && uncertain && request.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
+          : uncertain ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate || !durableRequest.current} onClick={() => void checkRecoveredStatus()} />
+          : <ErpButton label={pending ? 'در حال ثبت…' : 'ثبت قطعی تخصیص'} variant="solid" disabled={pending || !canAllocate || !plan.valid || !validEvidence || !confirmed} onClick={() => void save()} />}
+        {uncertain && durableRequest.current && <ErpButton label="لغو درخواست تخصیص" tone="neutral" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus('cancel')} />}
+        {!remoteOnly && uncertain && durableRequest.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
       </div>}>
       <div className={styles.review}>
         {error && <ErpInlineState kind="error" title={error} />}

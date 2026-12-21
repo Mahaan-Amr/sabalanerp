@@ -11,6 +11,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
 import { customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
+  requireCustomerReversalManager,
   hashCustomerTreasuryEvidence,
   type CustomerSaleRecognitionCommand,
   type CustomerTreasuryActor,
@@ -1174,6 +1175,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   customerAdvanceLedgerId: string; receivableLedgerId: string; documentDate: Date;
   idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
 }) => customerTransaction(database, async (tx) => {
+  requireCustomerReversalManager(input.actor);
   if (input.reason.trim().length < 8) throw new AccountingCustomerTreasuryError('REVERSAL_REASON_REQUIRED', 'دلیل برگشت تخصیص الزامی است.', 400);
   const source = await tx.accountingSettlementAllocation.findUnique({
     where: { id: input.allocationId },
@@ -1204,6 +1206,20 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (original.transaction && original.transaction.kind !== 'CUSTOMER_RECEIPT') throw new AccountingCustomerTreasuryError('REFUND_REVERSAL_REQUIRES_CORRECTION', 'اصلاح استرداد باید همراه با برگشت سند پرداخت انجام شود.', 409);
   const payload = { reversesAllocationId: original.id, reason: input.reason.trim(), ...(input.reference ? { reference: input.reference.trim() } : {}), originalLines: original.lines.map((line) => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) };
   const evidence = lineEvidence('SETTLEMENT_ALLOCATION_REVERSAL', original.id, 1, payload);
+  // A direct treasury command supplies account IDs. Only the exact opposite
+  // entries of the posted settlement may reopen this customer's debts.
+  const total = original.lines.reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
+  const sourceAccountId = groupedCredit ? input.receivableLedgerId : input.customerAdvanceLedgerId;
+  const originalVoucher = original.ledgerVoucherId ? await tx.accountingLedgerVoucher.findUnique({
+    where: { id: original.ledgerVoucherId },
+    select: { lines: { select: { accountId: true, partyId: true, debitRials: true, creditRials: true } } },
+  }) : null;
+  if (!originalVoucher || originalVoucher.lines.length !== 2 || total <= 0n
+    || !originalVoucher.lines.every(line => line.partyId === profile.accountingPartyId)
+    || !originalVoucher.lines.some(line => line.accountId === sourceAccountId && toBigInt(line.debitRials) === total)
+    || !originalVoucher.lines.some(line => line.accountId === input.receivableLedgerId && toBigInt(line.creditRials) === total)) {
+    throw new AccountingCustomerTreasuryError('ALLOCATION_REVERSAL_ACCOUNTS_CHANGED', 'حساب‌ها یا مبلغ برگشت با سند تخصیص منطبق نیست.', 409);
+  }
   const groupedReceipt = original.treasuryTransactionId !== null
     && (original.parentCommandKey !== null || original.sourcePlanHash !== null);
   if (original.reversedBy && (groupedCredit || groupedReceipt)) {
@@ -1221,14 +1237,13 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   await requireAllocationReservationWithin(tx, profile.id);
   await requireSettlementSource(tx, original.ledgerVoucherId, input.bookId, input.documentDate);
   await lockSettlementContracts(tx, original.lines.map(line => line.openItemId));
-  const total = original.lines.reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
   const app = ledgerApp(tx, new Date());
   const draft = await app.createManualDraft({ bookId: input.bookId, fiscalYearId: input.fiscalYearId, periodId: input.periodId,
     idempotencyKey: input.idempotencyKey, correlationId: input.correlationId, description: 'برگشت تخصیص دریافت مشتری',
     documentDate: input.documentDate, occurredAt: input.documentDate,
     source: { type: evidence.type, id: evidence.id, version: evidence.version, payload, hash: evidence.hash }, actor: input.actor, lines: [
       ledgerLine({ accountId: input.receivableLedgerId, debitRials: total, partyId: profile.accountingPartyId, evidence, description: 'بازگشایی مطالبات مشتری' }),
-      ledgerLine({ accountId: original.creditItemId ? input.receivableLedgerId : input.customerAdvanceLedgerId, creditRials: total, partyId: profile.accountingPartyId, evidence, description: 'بازگرداندن بستانکاری تخصیص‌نیافته' }),
+      ledgerLine({ accountId: sourceAccountId, creditRials: total, partyId: profile.accountingPartyId, evidence, description: 'بازگرداندن بستانکاری تخصیص‌نیافته' }),
     ] });
   const voucher = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason.trim() });
   const reversal = await tx.accountingSettlementAllocation.create({ data: { treasuryTransactionId: original.treasuryTransactionId, creditItemId: original.creditItemId,

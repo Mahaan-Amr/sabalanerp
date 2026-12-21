@@ -3,7 +3,7 @@ import { customerRefundTotal } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
-import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
+import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
 import { reverseReceiptConsumptionWithin, type CustomerReceiptAllocationReversal } from './accountingCustomerReceiptCorrection';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
@@ -22,6 +22,7 @@ export type CustomerCheckBankCommand = {
 const fail = (code: string, message: string): never => { throw new AccountingCustomerTreasuryError(code, message, 409); };
 export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient, input: CustomerCheckBankCommand) {
   assertCustomerFinanceTransaction(tx);
+  if (input.reversals.length) requireCustomerReversalManager(input.actor);
   const hash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCheckInstrumentEvent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {

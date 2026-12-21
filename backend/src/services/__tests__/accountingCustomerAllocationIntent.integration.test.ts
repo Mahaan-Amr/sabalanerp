@@ -21,7 +21,7 @@ test('ordinary receipt allocation and reversal preserve the exact debt balance',
     });
     assert.equal((await read()).openItems.find(row => row.id === debt.id)?.remainingRials, 99n);
     await recordCustomerWorkspaceTreasury(f.db, customer, {
-      ...f.common, kind: 'REVERSE_ALLOCATION', amountRials: 0n, allocationId: allocation.id, allocations: [], idempotencyKey: randomUUID(),
+      ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION', amountRials: 0n, allocationId: allocation.id, allocations: [], idempotencyKey: randomUUID(),
     });
     assert.equal((await read()).openItems.find(row => row.id === debt.id)?.remainingRials, 100n);
   } finally { await f.close(); }

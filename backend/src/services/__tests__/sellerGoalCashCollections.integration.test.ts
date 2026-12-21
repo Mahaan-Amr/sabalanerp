@@ -172,7 +172,7 @@ test('a refund reduces previously attributed cash on the payout date and a recor
     await reverseCustomerAllocationPrisma(tx, {allocationId: allocation.id, bookId: f.book.id, fiscalYearId: f.year.id,
       periodId: f.common.periodId, customerAdvanceLedgerId: f.advance.id, receivableLedgerId: f.receivable.id,
       documentDate: firstClearance, reason: 'آزادسازی سهم برای استرداد', reference: 'R-150',
-      actor: f.actor, idempotencyKey: randomUUID(), correlationId: randomUUID()});
+      actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, idempotencyKey: randomUUID(), correlationId: randomUUID()});
     await allocate(bank.id, 25000000000n, firstClearance);
     await recordCustomerAccountOperation(db, 'customer:' + contract.customerId, {...f.common, kind: 'REFUND', receiptId: bank.id,
       financialAccountId: f.financial.id, bankLedgerId: f.bank.id, amountRials: 5000000000n, occurredAt: secondClearance,
@@ -245,7 +245,7 @@ test('share ownership must be provable on each partial clearance and payout date
         allocations: [{openItemId: item.id, amountRials: first}, {openItemId: second.id, amountRials: rest}],
         correlationId: randomUUID(), idempotencyKey: randomUUID()});
     const reverse = (allocationId: string, documentDate = handover) =>
-      reverseCustomerAllocationPrisma(tx, {...settlement, allocationId, documentDate,
+      reverseCustomerAllocationPrisma(tx, {...settlement, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, allocationId, documentDate,
         correlationId: randomUUID(), idempotencyKey: randomUUID()});
     await reverse(allocation.id);
     await allocate(cheque.id, 35000000000n, 35000000000n);

@@ -119,7 +119,9 @@ test('receipt remains an advance until immutable allocations settle several open
   assert.equal(projection.unallocatedCreditRials, 200_000n);
   assert.equal(projection.openItems.length, 0);
 
-  await service.reverseAllocation({ allocationId: allocation.id, reason: 'تخصیص به فاکتور نادرست انجام شده بود', actor });
+  const reversal = { allocationId: allocation.id, reason: 'تخصیص به فاکتور نادرست انجام شده بود', actor };
+  await assert.rejects(service.reverseAllocation(reversal), { code: 'ACCOUNTING_MANAGER_REQUIRED' });
+  await service.reverseAllocation({ ...reversal, actor: { id: 'manager', profile: 'ACCOUNTING_MANAGER' } });
   projection = await service.projectCustomerAccount({ profileId: profile.id, asOf });
   assert.equal(projection.receivableRials, 1_500_000n);
   assert.equal(projection.unallocatedCreditRials, 1_700_000n);

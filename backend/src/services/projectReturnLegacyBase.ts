@@ -135,7 +135,7 @@ export async function readLegacyProjectReturnBase(tx: Tx, receiptId: string) {
   const sourceChanged = credits.some(credit => credit.voucherStatus !== 'POSTED');
   const projectAttributionKnown = projects.every(project => project !== null);
   return {
-    receipt, finalizationId: finalization.id, finalizedAt: finalization.finalizedAt,
+    receipt, inventoryIdentityId: stock.identity.id, finalizationId: finalization.id, finalizedAt: finalization.finalizedAt,
     deliveredBefore: guardMovement?.occurredAt ?? receipt.createdAt,
     agreedUnitRateRials: typeof summary.agreedUnitRateRials === 'string' ? summary.agreedUnitRateRials : null, creditRials: summary.customerCreditRials,
     rows: draft.rows.map((row, index) => ({
@@ -153,7 +153,10 @@ export function requireCurrentLegacyProjectReturnBase(base: Base) {
   if (base.sourceChanged) throw new ProjectReturnReceiptError(409, 'در مسیر قبلی مرجوعی اصلاح ثبت شده یا سند مرجع تغییر کرده است.');
 }
 
-export function includePriorProjectReturnCapacity(candidates: StoneReturnCandidate[], base: Base) {
+export function includePriorProjectReturnCapacity(candidates: StoneReturnCandidate[], base: {
+  sourceChanged: boolean; rows: Array<Pick<Base['rows'][number], 'originalInvoiceId' | 'originalLineId' | 'dispatchEvidenceId'
+    | 'originalTaxLineId' | 'originalTaxInvoiceId' | 'contractId' | 'contractItemId' | 'productRowId' | 'projectId' | 'quantity'>>;
+}) {
   if (base.sourceChanged) return candidates;
   const rows = new Map(base.rows.map(row => [stoneReturnSourceKey(row), row]));
   return candidates.map(candidate => {

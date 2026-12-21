@@ -105,7 +105,8 @@ async function returnedQuantities(tx: Tx, contractIds: string[], customerId: str
   const contractsByReference = new Map(commercial.map(row => [row.id, row.contractId]));
   if (!contractsByReference.size) return new Map<string, bigint>();
   const previous = await tx.accountingReturnEvidenceConsumption.groupBy({
-    where: { originalInvoiceId: { in: [...contractsByReference.keys()] } },
+    where: { originalInvoiceId: { in: [...contractsByReference.keys()] },
+      creditInvoiceId: { notIn: (await tx.projectReturnCreditReversal.findMany()).map(row => row.creditInvoiceId) } },
     by: ['originalInvoiceId', 'productRowId'], _sum: { quantity: true },
   });
   const quantities = new Map<string, bigint>();

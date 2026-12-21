@@ -69,7 +69,7 @@ function parseCommand(body: unknown) {
   return { expectedVersion, requestId, date: documentDate(date), periodId, postingRuleId, agreedUnitRateRials, rateDifferenceReason };
 }
 
-async function postingOptions(tx: Tx, bookId: string, date: Date) {
+export async function postingOptions(tx: Tx, bookId: string, date: Date) {
   const book = await tx.accountingBook.findUnique({ where: { id: bookId } });
   if (!book || book.baseCurrency !== 'IRR') throw new StoneReturnAllocationError(409, 'دفتر ریالی صورتحساب مرجع در دسترس نیست.');
   const [periods, rules, accounts] = await Promise.all([

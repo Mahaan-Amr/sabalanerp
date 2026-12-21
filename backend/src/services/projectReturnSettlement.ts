@@ -141,14 +141,14 @@ export async function settleProjectReturnWithin(tx: Tx, group: ReturnGroup, cred
   });
 }
 
-export async function applyProjectReturnWithin(tx: Tx, plan: ReturnGroup[], credits: { creditItemId: string }[], context: Context) {
+export async function applyProjectReturnWithin(tx: Tx, plan: ReturnGroup[], credits: { creditItemId: string; delivery?: Awaited<ReturnType<typeof deliverReturnWithin>> }[], context: Context) {
   if (!plan.length || plan.length !== credits.length || new Set(credits.map(row => row.creditItemId)).size !== plan.length) return conflict();
   const effects: Array<{ creditItemId: string; draftId: string;
     command: Awaited<ReturnType<typeof settleProjectReturnWithin>>; delivery: Awaited<ReturnType<typeof deliverReturnWithin>> }> = [];
   for (const [index, group] of plan.entries()) {
     const { creditItemId } = credits[index];
     const command = await settleProjectReturnWithin(tx, group, creditItemId, context);
-    const delivery = await deliverReturnWithin(tx, group, context.actor.id);
+    const delivery = credits[index].delivery ?? await deliverReturnWithin(tx, group, context.actor.id);
     effects.push({ creditItemId, draftId: group.draftId, command, delivery });
   }
   return effects;

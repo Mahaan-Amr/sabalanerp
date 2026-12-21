@@ -1,0 +1,16 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ProjectReturnPosting } from './ProjectReturnPosting';
+import type { ProjectReturnAllocationReview } from './projectReturnAllocationApi';
+
+test('views voucher, tax reference, Persian date and exact toman credit without write controls', () => {
+  const review = { items: [], postings: [{ kind: 'POST', draftId: 'draft', id: 'posting',
+    createdAt: '2026-10-01', amountRials: '1234', reason: '', documents: [{ voucherId: 'voucher-512',
+      number: 512, status: 'POSTED', tax: { serial: 'return-note', reference: 'sale-tax', status: 'QUEUED', externalId: null } }] }],
+  } as unknown as ProjectReturnAllocationReview;
+  const html = renderToStaticMarkup(<ProjectReturnPosting review={review} disabled={false} reload={() => {}} />);
+  for (const text of ['۱۲۳٫۴ تومان', '۱۴۰۵', '۵۱۲', 'voucher-512', 'return-note', 'sale-tax', 'QUEUED']) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /لغو کامل|ریال/);
+});

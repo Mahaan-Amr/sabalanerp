@@ -76,6 +76,28 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     where: { versionId: receipt.version.id }, select: { id: true, contractSources: true },
   });
   const sourcesByItem = new Map(snapshots.map(item => [item.id, readCapturedContractSources(item.contractSources)]));
+  // Only the latest successful command consumes a financial-only source. A correction
+  // may reuse its own previous capacity while that posting still protects it from other cases.
+  const posted = await tx.$queryRaw<Array<{ plan: Prisma.JsonValue }>>`
+    SELECT current_post.plan FROM (
+      SELECT DISTINCT ON (p."caseId") p.plan, p.kind
+      FROM project_return_postings p JOIN project_return_cases c ON c.id = p."caseId"
+      WHERE c."customerId" = ${receipt.customerId} AND c.id <> ${receipt.id}
+      ORDER BY p."caseId", p.number DESC
+    ) current_post WHERE current_post.kind <> 'CANCEL'`;
+  const used = new Map<string, bigint>();
+  const rowKey = (row: { contractId: string; productRowId: string }) => JSON.stringify([row.contractId, row.productRowId]);
+  for (const entry of posted) {
+    for (const group of entry.plan as unknown as Array<{ rows: Draft['items'][number]['rows'] }>) {
+      for (const row of group.rows) {
+        if ('financialRecordId' in row) used.set(rowKey(row), (used.get(rowKey(row)) ?? 0n) + parseExactQuantityAtoms(row.quantity));
+      }
+    }
+  }
+  const latest = await tx.projectReturnPosting.findFirst({ where: { caseId: receipt.id }, orderBy: { number: 'desc' } });
+  const ownRows = (latest?.plan as unknown as Array<{ rows: Draft['items'][number]['rows'] }> | undefined)
+    ?.flatMap(group => group.rows).filter(row => 'originalInvoiceId' in row);
+  const own = ownRows ? { rows: ownRows.map(row => ({ ...row, projectId: row.projectId ?? null })), sourceChanged: false } : base;
   const reviewedAt = new Date();
   return Promise.all(receipt.version.items.map(async item => {
     const contractSources = sourcesByItem.get(item.id);
@@ -91,7 +113,13 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
         projectIds, before: reviewedAt, contractSources, effectiveWidthMeters: item.effectiveWidthMeters,
       })
       : [];
-    const physical = base ? includePriorProjectReturnCapacity(sources.candidates, base) : sources.candidates;
+    for (const row of financial) {
+      const previous = used.get(rowKey(row));
+      if (!previous) continue;
+      const left = parseExactQuantityAtoms(row.lineRemainingQuantity) - previous;
+      row.lineRemainingQuantity = row.remainingQuantity = formatExactQuantityAtoms(left > 0n ? left : 0n);
+    }
+    const physical = own ? includePriorProjectReturnCapacity(sources.candidates, own) : sources.candidates;
     const key = (row: { contractId: string; productRowId: string }) => JSON.stringify([row.contractId, row.productRowId]);
     const physicalKeys = new Set(physical.map(key));
     const financialByRow = new Map(financial.map(row => [key(row), row]));
@@ -177,7 +205,7 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
             ? { code: 'SERVICE_RATE_REQUIRED', message: 'نرخ یا مبنای محاسبهٔ ابزار و پرداخت در مرجع فروش تأییدشده کامل نیست.' }
           : items.some(item => item.rows.length && item.unit === 'meter' && item.draftAmountRials === null)
             ? { code: 'WIDTH_REQUIRED', message: 'برای محاسبهٔ مبلغ سنگ طولی، عرض مؤثر باید در رسید ثبت شود.' }
-            : { code: 'FINANCE_CONNECTION_UNAVAILABLE', message: 'تخصیص کامل است. اتصال ثبت مالی مرجوعی پروژه هنوز فعال نیست.' };
+            : null;
   const correctionBlocks: Array<{ code: string; message: string }> = [];
   if (base?.sourceChanged) correctionBlocks.push({ code: 'LEGACY_SOURCE_CHANGED', message: 'در مسیر قبلی مرجوعی اصلاح ثبت شده یا سند مرجع تغییر کرده است.' });
   if (status === 'CORRECTION_WITH_LOGISTICS') correctionBlocks.push({ code: 'CORRECTION_WITH_LOGISTICS', message: 'نسخهٔ اصلاحی برای تکمیل نزد لجستیک است.' });
@@ -188,10 +216,9 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
   if (base?.credits.some(credit => credit.usedRials !== '0')) correctionBlocks.push({ code: 'CREDIT_SETTLED', message: 'بخشی از بستانکاری قبلی مصرف یا تسویه شده است.' });
   if (base?.reservations.length) correctionBlocks.push({ code: 'STOCK_RESERVED', message: 'موجودی مرجوعی اصلی رزرو فعال دارد.' });
   if (base?.inventoryEvents.length) correctionBlocks.push({ code: 'STOCK_MOVED', message: 'پس از دریافت اصلی روی موجودی گردش ثبت شده است.' });
-  if (base) correctionBlocks.push({ code: 'FINANCE_CONNECTION_UNAVAILABLE', message: 'اتصال ثبت مالی اصلاح مرجوعی پروژه هنوز فعال نیست.' });
   return {
     receipt, items, prior: base, correctionBlocks, draft: draft ? { id: draft.id, number: draft.number, createdAt: draft.createdAt } : null,
-    allocationStatus: status, postingBlock: correctionBlocks[0] ?? allocationBlock,
+    allocationStatus: status, postingBlock: correctionBlocks.length ? correctionBlocks[0] : allocationBlock,
   };
 }
 
@@ -283,6 +310,8 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
   const result = await withProjectReturnCaseTransaction(db, async tx => {
     await lockProjectReturnCase(tx, caseId);
     const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
+    const posted = await tx.projectReturnPosting.findFirst({ where: { caseId }, orderBy: { number: 'desc' } });
+    if (posted && (posted.kind === 'CANCEL' || asRecord(body).previousId !== posted.id)) throw new StoneReturnAllocationError(409, 'برای تغییر ثبت قطعی، نسخهٔ اصلاحی باز کنید.');
     const prior = await readLatestProjectReturnAllocationDraft(tx, receipt.version.id);
     if (receipt.version.id !== command.expectedVersionId || (prior?.number ?? 0) !== command.expectedDraftNumber) {
       throw new StoneReturnAllocationError(409, 'نسخهٔ پرونده یا پیش‌نویس تغییر کرده است. پرونده را دوباره باز کنید.');

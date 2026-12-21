@@ -109,3 +109,32 @@ export async function undoDeliveryWithin(tx: Tx, ids: string[], draftId: string,
       reversesReturnId: id }, 'reverse-return:' + id);
   }
 }
+
+// A legacy finalization predates project draft metadata. Its receipt, draft rows,
+// dispatch evidence and valuation layers must all match the verified historical base.
+export async function reverseLegacyDeliveryWithin(tx: Tx,
+  base: Awaited<ReturnType<typeof import('./projectReturnLegacyBase').readLegacyProjectReturnBase>>,
+  postingId: string, actorId: string) {
+  const layers = await tx.accountingInventoryValuationLayer.findMany({
+    where: { identityId: base.inventoryIdentityId }, include: { consumptions: true },
+  });
+  if (layers.length !== base.rows.length) return conflict();
+  for (const row of base.rows) {
+    const layer = layers.find(item => item.sourceType === EXCESS_SHIPMENT_RETURN_SOURCE && item.sourceId === row.id);
+    const prior = await tx.shipmentQuantityEvidence.findFirst({ where: {
+      sourceId: row.id, kind: 'EXCESS_RETURN_FINALIZED', sourceType: EXCESS_SHIPMENT_RETURN_SOURCE,
+      dispatchEvidenceId: row.dispatchEvidenceId,
+    }, include: { dispatchEvidence: true } });
+    if (!layer || layer.consumptions.length || !layer.quantity.eq(row.quantity) || !prior?.dispatchEvidence ||
+        !prior.quantity.eq(row.quantity) || (prior.metadata as Prisma.JsonObject).returnCaseId !== base.receipt.id) return conflict();
+    await lock(tx, prior.dispatchEvidence);
+    await append(tx, prior.dispatchEvidence, exactQuantityText(prior.quantity), {
+      returnCaseId: base.receipt.id, actorId, legacyDraftRowId: row.id, legacyFinalizationId: base.finalizationId,
+      reversesReturnId: prior.id,
+    }, 'reverse-return:' + prior.id);
+    await tx.accountingInventoryLayerConsumption.create({ data: {
+      id: randomUUID(), identityId: layer.identityId, layerId: layer.id, unit: layer.unit,
+      quantity: layer.quantity, valueRials: layer.valueRials, purpose: 'PROJECT_RETURN_REVERSAL', sourceId: postingId,
+    } });
+  }
+}

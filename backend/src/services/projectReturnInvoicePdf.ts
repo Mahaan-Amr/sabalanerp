@@ -23,7 +23,7 @@ export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: str
     const existing = await tx.projectReturnInvoicePdf.findUnique({ where: { draftId } });
     if (existing) return { existing } as const;
     if (!pricedItems.length || pricedItems.some(item => item.allocationError || item.draftAmountRials === null)) {
-      throw new StoneReturnAllocationError(409, review.postingBlock.message);
+      throw new StoneReturnAllocationError(409, review.postingBlock?.message ?? 'مبلغ پیش‌نویس کامل نیست.');
     }
     const pricing = JSON.stringify(pricedItems.map(item => item.priceLines));
     const totalRials = pricedItems.reduce((sum, item) => sum + BigInt(item.draftAmountRials!), 0n).toString();

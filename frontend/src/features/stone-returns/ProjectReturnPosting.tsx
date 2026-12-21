@@ -1,0 +1,84 @@
+import React, { useState } from 'react';
+import { ErpButton, ErpField, ErpInlineState, ErpSection, ErpSelect, ErpSheet, ErpTextarea } from '@/components/erp';
+import { userFacingError } from '@/features/dispatch/userFacingError';
+import { displayReturnToman } from './stoneReturnApi';
+import { projectReturnAllocationApi, type ProjectReturnAllocationReview } from './projectReturnAllocationApi';
+
+const labels = { POST: 'ثبت قطعی', CORRECT: 'اصلاح ثبت قطعی', CANCEL: 'لغو کامل ثبت مشتری اشتباه' };
+
+export function ProjectReturnPosting({ review, disabled, reload }: {
+  review: ProjectReturnAllocationReview; disabled: boolean; reload: () => void;
+}) {
+  const [periodId, period] = useState('');
+  const [postingRuleId, rule] = useState('');
+  const [reason, explain] = useState('');
+  const [confirm, ask] = useState<keyof typeof labels | null>(null);
+  const [pending, busy] = useState(false);
+  const [error, fail] = useState('');
+  const latest = review.postings?.[0];
+  const previousId = latest?.id ?? review.prior?.finalizationId ?? null;
+  const previous = latest?.amountRials ?? review.prior?.creditRials;
+  const next = review.items.reduce((sum, item) => sum + BigInt(item.draftAmountRials ?? '0'), BigInt(0)).toString();
+  const options = review.options ?? [];
+  const selected = options.find(option => option.periods.some(p => p.id === periodId));
+  const ready = !disabled && postingRuleId && periodId && (!previousId || reason.trim().length >= 8);
+  const canPost = !review.postingBlock && review.draft?.id && latest?.draftId !== review.draft.id;
+  async function submit() {
+    if (!confirm || !ready || pending) return;
+    busy(true);
+    fail('');
+    try {
+      await projectReturnAllocationApi.finalize(review.receipt.id, { confirmed: true, requestId: crypto.randomUUID(),
+        cancel: confirm === 'CANCEL', periodId, postingRuleId, previousId, reason,
+        expectedVersionId: review.receipt.version.id, expectedDraftId: review.draft?.id });
+      reload();
+    } catch (failure) {
+      fail(userFacingError(failure, 'نتیجهٔ ثبت روشن نیست. پرونده را بازخوانی کنید.'));
+    } finally {
+      ask(null);
+      busy(false);
+    }
+  }
+  if (!latest && !review.prior && (!canPost || !review.canFinalize)) return null;
+  return <ErpSection title="اسناد مالی مرجوعی">
+    {review.postings?.map(entry => <div key={entry.id} className="space-y-1 text-sm">
+      <strong>{labels[entry.kind]} · {displayReturnToman(entry.amountRials)} · {new Date(entry.createdAt).toLocaleDateString('fa-IR')}</strong>
+      {entry.reason && <p>{entry.reason}</p>}
+      {entry.documents.map(doc => <div key={doc.voucherId}>
+        <p>سند {doc.number?.toLocaleString('fa-IR')} · {doc.voucherId} · {doc.status === 'POSTED' ? 'قطعی' : doc.status}</p>
+        {doc.tax && <p>مالیات {doc.tax.serial} · مرجع {doc.tax.reference} · {doc.tax.externalId} · {doc.tax.status}</p>}
+        {doc.pending && <p>مرجع مالیاتی و بهای تمام‌شده نیازمند بررسی است.</p>}
+      </div>)}
+    </div>)}
+    {review.canFinalize && latest?.kind !== 'CANCEL' && <div className="space-y-3">
+      {previousId && <ErpField label="دلیل اصلاح یا لغو با تأیید مدیر حسابداری (حداقل ۸ نویسه)">
+        <ErpTextarea value={reason} onChange={event => explain(event.target.value)} maxLength={2000} />
+      </ErpField>}
+      <ErpField label="دفتر و دورهٔ باز">
+        <ErpSelect value={periodId} onChange={event => { period(event.target.value); rule(''); }}>
+          <option value="">انتخاب دوره</option>
+          {options.flatMap(option => option.periods.map(p => <option key={p.id} value={p.id}>{option.book.namePersian} · {p.titlePersian}</option>))}
+        </ErpSelect>
+      </ErpField>
+      <ErpField label="قاعدهٔ ثبت مشتری">
+        <ErpSelect value={postingRuleId} onChange={event => rule(event.target.value)}>
+          <option value="">انتخاب قاعده</option>
+          {selected?.rules.map(r => <option key={r.id} value={r.id}>{r.code} · نسخه {r.version.toLocaleString('fa-IR')}</option>)}
+        </ErpSelect>
+      </ErpField>
+      {canPost && <ErpButton type="button" disabled={!ready} tone="primary" label={previousId ? labels.CORRECT : labels.POST}
+        onClick={() => ask(previousId ? 'CORRECT' : 'POST')} />}
+      {previousId && <ErpButton type="button" disabled={!ready} tone="danger" label={labels.CANCEL} onClick={() => ask('CANCEL')} />}
+      {error && <ErpInlineState kind="error" title={error} action={{ label: 'بازخوانی پرونده', onClick: reload }} />}
+      <ErpSheet open={!!confirm} onClose={() => ask(null)} presentation="modal" pending={pending}
+        title={confirm ? labels[confirm] : ''} footer={<ErpButton type="button" disabled={pending || !ready}
+          tone={previousId ? 'danger' : 'primary'} label="تأیید نهایی" onClick={() => void submit()} />}>
+        <p>{review.receipt.customerName}</p>
+        {previous && <p>مبلغ قبلی {displayReturnToman(previous)}</p>}
+        <p>مبلغ نهایی {displayReturnToman(confirm === 'CANCEL' ? '0' : next)}</p>
+        {reason && <p>{reason}</p>}
+      </ErpSheet>
+    </div>}
+  </ErpSection>;
+}
+

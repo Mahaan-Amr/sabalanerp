@@ -92,7 +92,14 @@ export type ProjectReturnAllocationReview = {
   correctionBlocks: Array<{ code: string; message: string }>;
   draft: { id?: string; number: number; createdAt: string } | null;
   allocationStatus: ProjectReturnAllocationStatus;
-  postingBlock: { code: string; message: string };
+  postingBlock: { code: string; message: string } | null;
+  canFinalize?: boolean;
+  options?: Array<{ book: { namePersian: string }; periods: Array<{ id: string; titlePersian: string }>;
+    rules: Array<{ id: string; code: string; version: number }> }>;
+  postings?: Array<{ id: string; draftId: string | null; kind: 'POST' | 'CORRECT' | 'CANCEL';
+    createdAt: string; amountRials: string; reason: string;
+    documents: Array<{ voucherId: string; number: number | null; status: string; pending?: boolean;
+      tax: null | { serial: string; reference: string; externalId: string | null; status: string } }> }>;
   canAllocate: boolean;
   operational?: ProjectReturnOperationalState | null;
 };
@@ -136,6 +143,7 @@ export const projectReturnAllocationApi = {
     (await api.post<Envelope<{ id: string }>>(`${path}/${encodeURIComponent(id)}/correction/return`, input)).data.data,
   returnToLogistics: async (id: string, expectedVersionId: string) =>
     (await api.post<Envelope<ProjectReturnAllocationReview>>(`${path}/${encodeURIComponent(id)}/return-to-logistics`, { expectedVersionId })).data.data,
-  save: async (id: string, input: { expectedVersionId: string; expectedDraftNumber: number; items: ProjectAllocationInput[] }) =>
+  finalize: (id: string, input: object) => api.post(`${path}/${encodeURIComponent(id)}/finalize`, input),
+  save: async (id: string, input: { previousId?: string; expectedVersionId: string; expectedDraftNumber: number; items: ProjectAllocationInput[] }) =>
     (await api.put<Envelope<ProjectReturnAllocationReview>>(`${path}/${encodeURIComponent(id)}/allocations`, input)).data.data,
 };

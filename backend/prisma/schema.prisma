@@ -13991,3 +13991,31 @@ model AccountingCustomerAdvanceMovement {
   @@index([commandKey])
   @@map("accounting_customer_advance_movements")
 }
+
+model ProjectReturnPosting {
+  id          String   @id
+  caseId      String
+  versionId   String
+  draftId     String?  @unique
+  number      Int
+  kind        String
+  previousId  String?  @unique
+  requestId   String   @unique
+  commandHash String
+  actorId     String
+  reason      String
+  amountRials Decimal  @db.Decimal(20, 0)
+  plan        Json
+  effects     Json
+  documents   Json
+  createdAt   DateTime @default(now())
+
+  @@unique([caseId, number])
+  @@map("project_return_postings")
+}
+
+model ProjectReturnCreditReversal {
+  creditInvoiceId String @id
+  voucherId       String @unique
+  @@map("project_return_credit_reversals")
+}

@@ -23,6 +23,24 @@ export function previewRials(value: string, signed = false) {
   return amount !== null && negative ? -amount : amount;
 }
 
+export function replacementPlan(check: { status: string; amountRials: string; replacedRials?: string; clearedRials?: string; unpaidRials?: string },
+  drafts: Record<string, string>) {
+  const replacements: { receiptId: string; amountRials: string }[] = [];
+  let total = BigInt(0);
+  for (const [receiptId, value] of Object.entries(drafts)) {
+    if (!value.trim()) continue;
+    const amount = previewRials(value);
+    if (!amount || amount < BigInt(0)) return;
+    total += amount;
+    replacements.push({ receiptId, amountRials: amount.toString() });
+  }
+  const remaining = BigInt(check.amountRials) - BigInt(check.replacedRials ?? '0') - BigInt(check.clearedRials ?? '0')
+    - BigInt(check.unpaidRials ?? '0') - total;
+  if (!total || remaining < BigInt(0)) return;
+  return { replacements, amountRials: total.toString(), remainingRials: remaining.toString(),
+    disposition: check.status === 'ENDORSED' ? 'SUPPLIER_PENDING' : remaining ? 'HELD' : 'RETURNED' };
+}
+
 export function rialsInput(value: string, signed = false) {
   const amount = previewRials(value, signed);
   if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');

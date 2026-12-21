@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
 import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
-import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
+import { effectiveCustomerReceiptRials, replacedCustomerCheckRials } from './accountingCustomerReceiptBalance';
 import { type CustomerReceiptAllocationReversal } from './accountingCustomerReceiptCorrection';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
@@ -73,6 +73,7 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
   let lines: ReturnType<typeof line>[];
   let status: string;
   const cleared = BigInt(check.clearedRials.toString());
+  const replaced = replacedCustomerCheckRials(events);
   const unpaid = BigInt(check.unpaidRials.toString());
   if (input.kind === 'CHECK_DEPOSIT') {
     if (check.status !== 'RECEIVED' || input.amountRials !== 0n || input.unpaidRials !== 0n || financial!.kind !== 'BANK'
@@ -81,14 +82,14 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
     if (!collection || collection.bookId !== input.bookId || collection.retiredAt || collection.level !== 'MOIN' || collection.statementRole !== 'ASSET'
       || collection.partyRequirement !== 'REQUIRED' || collection.financialAccountRequirement !== 'FORBIDDEN'
       || [sourceAsset, input.receivableLedgerId, input.customerAdvanceLedgerId].includes(collection.id)) fail('CHECK_POSTING_INVALID', 'حساب اسناد در جریان وصول معتبر و مستقل باشد.');
-    const value = BigInt(check.amountRials.toString()) - cleared - unpaid;
+    const value = BigInt(check.amountRials.toString()) - cleared - replaced - unpaid;
     lines = [line(collection!.id, value, true), line(sourceAsset!, value, false)];
     status = 'DEPOSITED';
   } else {
     await requireCustomerConsumptionDate(tx, { receiptId: input.receiptId }, input.occurredAt);
     if (financial!.kind !== 'BANK') fail('FINANCIAL_ACCOUNT_INVALID', 'وصول چک به حساب بانکی معتبر نیاز دارد.');
     if (!['DEPOSITED', 'RECEIVED'].includes(check.status) || input.amountRials < 0n || input.unpaidRials < 0n
-      || input.amountRials + input.unpaidRials <= 0n || cleared + unpaid + input.amountRials + input.unpaidRials > BigInt(check.amountRials.toString())) fail('CHECK_OUTCOME_INVALID', 'مبالغ وصول و عدم پرداخت با وضعیت و مبلغ چک منطبق نیست.');
+      || input.amountRials + input.unpaidRials <= 0n || cleared + replaced + unpaid + input.amountRials + input.unpaidRials > BigInt(check.amountRials.toString())) fail('CHECK_OUTCOME_INVALID', 'مبالغ وصول و عدم پرداخت با وضعیت و مبلغ چک منطبق نیست.');
     const bank = input.bankLedgerId ? await tx.accountingLedgerAccount.findUnique({ where: { id: input.bankLedgerId } }) : null;
     if (input.amountRials > 0n && (!bank || bank.bookId !== input.bookId || bank.statementRole !== 'ASSET' || bank.financialAccountRequirement === 'FORBIDDEN')) fail('FINANCIAL_ACCOUNT_INVALID', 'حساب دفترکل وصول معتبر نیست.');
 
@@ -122,7 +123,7 @@ export async function recordCustomerCheckBankWithin(tx: Prisma.TransactionClient
       ...(unused > 0n ? [line(input.customerAdvanceLedgerId, unused, true)] : []),
       ...(overdue > 0n ? [line(input.receivableLedgerId, overdue, true)] : []),
       line(sourceAsset!, input.amountRials + input.unpaidRials, false)];
-    const remaining = BigInt(check.amountRials.toString()) - cleared - unpaid - input.amountRials - input.unpaidRials;
+    const remaining = BigInt(check.amountRials.toString()) - cleared - replaced - unpaid - input.amountRials - input.unpaidRials;
     status = remaining > 0n ? check.status : unpaid + input.unpaidRials === 0n ? 'CLEARED' : cleared + input.amountRials === 0n ? 'BOUNCED' : 'PARTIAL_SETTLED';
   }
   evidence.hash = hashAccountingEvidence(evidence.payload);

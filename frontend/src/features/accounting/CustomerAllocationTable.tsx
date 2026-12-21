@@ -33,7 +33,9 @@ export default function CustomerAllocationTable({ groups, draft, plan, search, o
           const errorId = `allocation-debt-${debt.item.id}`;
           return <tr key={debt.item.id} className={selected ? styles.selected : undefined}>
             <td><label className="inline-flex min-h-11 min-w-11 items-center justify-center"><ErpCheckboxControl aria-label={`انتخاب ${debt.label}`} checked={selected} disabled={disabled} onChange={event => toggle(debt.item.id, event.target.checked)} /></label></td>
-            <td><strong>{debt.label}</strong>{debt.advance?.needsReview && <ErpBadge tone="warning">مانده خروج نیازمند تطبیق است</ErpBadge>}</td>
+            <td><strong>{debt.label}</strong>{debt.item.checkInstrumentId &&
+              <ErpButton label="چک مرجع" tone="neutral" href={`/dashboard/accounting/treasury?checkId=${encodeURIComponent(debt.item.checkInstrumentId)}`} />}
+              {debt.advance?.needsReview && <ErpBadge tone="warning">مانده خروج نیازمند تطبیق است</ErpBadge>}</td>
             <td data-label="سررسید:">{debt.advance ? '—' : dateFa(debt.item.dueAt)} {debt.item.agingDays > 0 && <ErpBadge tone="warning">معوق</ErpBadge>}</td>
             <td data-label="اصل بدهی:" className={styles.money}>{debt.advance ? '—' : tomanNumber(debt.original)}</td>
             <td data-label="تخصیص قبلی:" className={styles.money}>{tomanNumber(debt.advance ? debt.original : debt.original - debt.remaining)}</td>

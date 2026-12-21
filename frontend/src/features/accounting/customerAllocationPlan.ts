@@ -21,7 +21,7 @@ export function tomanNumber(rials: bigint): string {
 export const tomanMoney = (rials: bigint) => `${tomanNumber(rials)} تومان`;
 export const allocationSearch = (value: string) => normalizeAccountAmount(value).trim().toLocaleLowerCase('fa-IR');
 
-export type AllocationDebt = { item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
+export type AllocationDebt = { item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays' | 'checkInstrumentId'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
 export type AllocationGroup = { id: string; label: string; debts: AllocationDebt[] };
 export type AllocationSource = { key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
 export type AllocationDraft = { selected: string[]; enabled: string[]; amounts: Record<string, string>; budgets: Record<string, string> };

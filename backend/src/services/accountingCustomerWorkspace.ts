@@ -1,6 +1,8 @@
+import { customerPosition } from './customerPosition';
+import { customerMeasures } from './customerMeasures';
 import { replaceCheckWithin, type Replacement } from './customerCheckReplacement';
 import { advanceShares } from './customerAdvanceRelease';
-import { internalContracts, partnerOwner } from './accountingPartnerWorkspace';
+import { partnerOwner } from './accountingPartnerWorkspace';
 import { customerName, resolveCustomerWorkspace } from './accountingCustomerIdentity';
 export { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { randomUUID } from 'node:crypto';
@@ -8,10 +10,10 @@ import { readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
-import { allocationVersion, previewAdvances, designateOpeningWithin, designateWithin, type Designation } from './customerAdvance';
+import { designateOpeningWithin, designateWithin, type Designation } from './customerAdvance';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { reverseCustomerRefund } from './accountingCustomerRefundReversal';
-import { collectedCustomerCheckRials, customerCheckAt } from './accountingCustomerReceiptBalance';
+import { collectedCustomerCheckRials } from './accountingCustomerReceiptBalance';
 import { resolveCustomerReceiptWithin, type CustomerResolvedReceiptShare } from './accountingCustomerReceiptResolution';
 import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSource';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
@@ -135,26 +137,13 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const projection = resolved.profile ? await projectCustomerAccountPrisma(tx, { profileId: resolved.profile.id, asOf: input.asOf }) : null;
     const available = new Map(advanceShares(projection?.advanceMovements ?? []).map(share =>
       [share.origin.id, share.remaining - share.reserved]));
-    const version = projection ? allocationVersion(projection) : undefined;
+    const {version, contracts, checks, checkBalances} = await customerPosition(tx,resolved,projection,input);
     const creditAllocations = projection?.creditAllocations ?? [];
     const creditReversals = resolved.profile
       ? await committedCreditAllocationIds(tx, resolved.profile.id, creditAllocations.filter(row => !row.reversedAt).map(row => row.id))
       : new Set<string>();
-    const contracts = resolved.sourceKind==='PARTNER' ? await internalContracts(tx,resolved.customerId,input.asOf)
-      : await tx.salesContract.findMany({ where: { customerId: resolved.customerId, partnerKind: null, partnerCaseId: null, partnerCaseLink: null, createdAt: { lte: input.asOf } },
-      select: { id: true, contractNumber: true, titlePersian: true, totalAmount: true, currency: true, status: true, isInactive: true,
-        createdAt: true, commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true, customerAcceptanceRevision: true,
-        customerCreditAmountRials: true, customerCreditPromisedDate: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] });
-    const advances = projection && version ? await previewAdvances(tx, contracts, projection, version, input.asOf) : undefined;
     const contractIds = contracts.map(row => row.id);
-    const chequeSelect = {
-      id: true, serialNumber: true, sayadId: true, bankName: true, amountRials: true, clearedRials: true,
-      unpaidRials: true, receipt: { select: { id: true } }, dueAt: true, status: true, direction: true,
-      _count: { select: { events: true } },
-      events: { select: { sequence: true, eventType: true, occurredAt: true, evidence: true, ledgerVoucherId: true } },
-    } satisfies Prisma.AccountingCheckInstrumentSelect;
-    type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
-    const [financialRecords, receivables, payments, treasuryChecks, chequeReceiptCandidates] = await Promise.all([
+    const [financialRecords, receivables, payments, chequeReceiptCandidates] = await Promise.all([
       tx.accountingFinancialRecord.findMany({ where: scope.financial({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, customerId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
           systemInvoiceDate: true, sepidarAmount: true, createdAt: true, financiallyApprovedAt: true }, orderBy: { createdAt: 'desc' } }),
@@ -162,31 +151,13 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
         select: { id: true, contractId: true, invoiceRecordId: true, customerId: true, originalAmount: true, remainingAmount: true, paidAmount: true, currency: true, dueDate: true, status: true }, orderBy: { dueDate: 'asc' } }),
       tx.accountingPaymentStatus.findMany({ where: scope.payment({ OR: [{ contractId: { in: contractIds } }, { receivable: { customerId: resolved.customerId } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, method: true, amount: true, currency: true, status: true, checkStatus: true, checkNumber: true, checkDueDate: true, occurredAt: true }, orderBy: { createdAt: 'desc' } }),
-      resolved.profile ? tx.accountingCheckInstrument.findMany({
-        where: { profileId: resolved.profile.id, OR: [
-          { sepidarOpening: null, createdAt: { lte: input.asOf } },
-          { sepidarOpening: { openingEvent: { occurredAt: { lte: input.asOf } } } },
-        ] },
-        select: { ...chequeSelect,
-          events: { ...chequeSelect.events, where: { occurredAt: { lte: input.asOf } } },
-        }, orderBy: { dueAt: 'asc' },
-      }) : Promise.resolve<WorkspaceCheque[]>([]),
       resolved.profile ? listCustomerChequeReceiptCandidates(tx, resolved.profile.id, resolved.profile.legalEntityId, input.asOf) : [],
     ]);
-    const checks = treasuryChecks.flatMap(({ events, _count, ...check }: WorkspaceCheque) => {
-      // Legacy instruments may predate the event log. Never fall back to a
-      // present-day status when a later event exists beyond the report cutoff.
-      const snapshot = _count.events ? customerCheckAt({ amountRials: check.amountRials, events }, input.asOf)
-        : { status: check.status, clearedRials: amount(check.clearedRials), unpaidRials: amount(check.unpaidRials), replacedRials: 0n, sequence: null };
-      if (!snapshot) return [];
-      const settlementIds = events.flatMap(event => event.ledgerVoucherId &&
-        (event.eventType === 'CLEARED' || (event.evidence as { kind?: string } | null)?.kind === 'CHECK_SETTLE')
-        ? [event.ledgerVoucherId] : []);
-      return [{ check, snapshot, settlementIds }];
-    });
-    const reconciliation = await readCustomerReconciliation(tx, projection,
-      checks.map(({ check, snapshot, settlementIds }) => ({ id: check.id, amountRials: amount(check.amountRials), ...snapshot, settlementIds })),
+    const audit = await readCustomerReconciliation(tx, projection,
+      checkBalances,
       resolved.customerId, resolved.book?.id, input.asOf, financialRecords, receivables);
+    const {ledgerRows,...report} = audit ?? {ledgerRows:null};
+    const reconciliation = audit ? report as Omit<typeof audit,"ledgerRows"> : null;
     const receivableRials = projection?.receivableRials ?? 0n;
     const unallocatedCreditRials = projection?.unallocatedCreditRials ?? 0n;
     const credit = resolved.customer && !resolved.customer.cardDeletedAt ? await customerCreditBalance(tx, resolved.customerId) : null;
@@ -200,7 +171,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),
       advanceMovements: projection?.advanceMovements.map(row => ({ ...row, availableRials: available.get(row.id) ?? 0n })) ?? [], allocationVersion: version,
-      contracts: contracts.map(contract => ({ ...contract, advance: advances?.get(contract.id) })),
+      contracts, measures:customerMeasures(projection,contracts,checkBalances,ledgerRows,input.asOf),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,
       treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status, replacedRials: snapshot.replacedRials,

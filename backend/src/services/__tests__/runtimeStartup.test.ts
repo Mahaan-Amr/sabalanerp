@@ -101,3 +101,37 @@ test('private HTTP and jobs require sandbox providers even before native ownersh
     }
   } finally { process.env = saved; }
 });
+
+test('native ERP API requires independent ownership and starts no recovery or deliveries', async () => {
+  const { resolveRuntimeRole } = await import('../runtimeStartup');
+  const role = resolveRuntimeRole('erp-api');
+  const effects: string[] = [];
+  let owned = true;
+  const launch = () => startRuntime(role, {
+    assertApiOwnership: () => { if (!owned) throw Error('API_OWNER_LOST'); },
+    assertControlOwnership: () => assert.fail('control'),
+    initializeRecovery: async () => assert.fail('recovery'),
+    verifyCutover: async () => { effects.push('cutover'); },
+    startWorkers: () => assert.fail('workers'),
+    listen: () => { effects.push('listen'); },
+  });
+  await launch();
+  owned = false;
+  await assert.rejects(launch(), /API_OWNER_LOST/);
+  assert.deepEqual(effects,['cutover','listen']);
+});
+
+test('unpublished API accepts only local readiness and exact edge-selected producer traffic', async () => {
+  const { allowErpApiRequest } = await import('../erpApiAdmission');
+  const env = { ERP_API_BUILD_ID:'erp_green_v2', ERP_API_EDGE_IPV4:'172.18.0.6' };
+  const request = { method:'POST', url:'/api/auth/login', headers:{'x-deployment-id':'erp_green_v2'},
+    socket:{remoteAddress:'::ffff:172.18.0.6'} };
+  assert.ok(allowErpApiRequest(request,env));
+  assert.ok(!allowErpApiRequest({...request, headers:{}},env));
+  assert.ok(!allowErpApiRequest({...request, headers:{'x-deployment-id':'erp_blue_v1'}},env));
+  const local = {...request, socket:{remoteAddress:'127.0.0.1'}};
+  assert.ok(!allowErpApiRequest(local,env));
+  assert.ok(allowErpApiRequest({...local,method:'GET',url:'/api/ready'},env));
+  assert.ok(!allowErpApiRequest({...request,socket:{remoteAddress:'172.18.0.8'}},env));
+  assert.ok(!allowErpApiRequest(request,{}));
+});

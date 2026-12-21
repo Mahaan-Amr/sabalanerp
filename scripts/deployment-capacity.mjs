@@ -74,7 +74,7 @@ export function deploymentCapacityRequirements({
       allocation(phase, contentRoot, 'candidateContent', installArchiveBytes);
       allocation(phase, imageRoot, 'candidateUnpackedLayers', uncompressedBytes);
     }
-    allocation('install', dockerTempRoot, 'dockerLoadWorkspace', installArchiveBytes);
+    allocation('install', dockerTempRoot, 'dockerLoadWorkspace', Math.max(installArchiveBytes,transfer.loadWorkspaceBytes ?? 0));
   } else if (buildBytes) {
     allocation('build', dockerRoot, 'imageBuildWorkspace', buildBytes);
     for (const phase of ['capture', 'validate-extract', 'validate', 'rollback']) {
@@ -139,7 +139,12 @@ export async function readTransferCapacityPlan(file, repository) {
     const raw = Buffer.alloc(stat.size);
     if (fsSync.readSync(source, raw, 0, raw.length, 0) !== raw.length) throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
     const result = JSON.parse(raw);
-    if (Object.keys(result).sort().join(',') !== 'archiveBytes,directory,format,installArchiveBytes,uncompressedBytes'
+    const native = fromDescriptor && result.format === 'sabalan-storage-transfer/v2'
+      && process.env.DEPLOYMENT_STORAGE_STAGE === 'private-erp-transfer';
+    if (native) {
+      if (Object.keys(result).sort().join(',') !== 'archiveBytes,directory,format,installArchiveBytes,loadWorkspaceBytes,uncompressedBytes'
+        || checkedBytes(result.loadWorkspaceBytes)<result.installArchiveBytes) throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
+    } else if (Object.keys(result).sort().join(',') !== 'archiveBytes,directory,format,installArchiveBytes,uncompressedBytes'
       || result.format !== 'sabalan-storage-transfer/v1') throw new Error('STORAGE_TRANSFER_PLAN_INVALID');
     const state = path.join(repository, '.deploy-state');
     const directory = result.directory;

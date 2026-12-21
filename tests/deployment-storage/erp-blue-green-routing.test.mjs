@@ -58,3 +58,20 @@ test('ERP-only publication refuses a mixed graph, ambiguous serving builds and d
     assert.throws(() => apiRoutingSnapshot(p));
   }
 });
+
+test('versioned application routes survive return without rebinding retained browser traffic', async () => {
+  const {createHash} = await import('node:crypto');
+  const {erpApiService} = await import('../../deploy/scripts/browser-release-routing.mjs');
+  const digest = createHash('sha256').update('erp_green_v2').digest('hex');
+  for (const published of [release('erp_green_v2','erp_blue_v1',2), release('erp_blue_v1','erp_green_v2',3)]) {
+    const green = published.apiBindings.find(row => row.buildId === 'erp_green_v2');
+    green.slotId = 'backend_api_' + digest;
+    green.image = image('5');
+    const { browser, api } = apiRoutingSnapshot(published);
+    const registry = compileApiRoutingRegistry(browser,api);
+    assert.equal(erpApiService(selectApiRelease(registry,'erp_green_v2')), 'backend-api-'+digest.slice(0,48));
+    assert.equal(erpApiService(selectApiRelease(registry,'erp_blue_v1')), 'backend');
+    green.slotId = 'backend_api_' + '0'.repeat(64);
+    assert.throws(() => apiRoutingSnapshot(published), /BROWSER_ERP_BACKEND_CHANGED/);
+  }
+});

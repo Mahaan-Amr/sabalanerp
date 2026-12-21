@@ -4,6 +4,7 @@ import { startOrdinaryApplicationWorkers } from './services/applicationWorkers';
 import { readFile } from 'fs/promises';
 import { performance } from 'node:perf_hooks';
 import { createApplication } from './application';
+import { assertErpApiOwnership } from './services/erpApiAdmission';
 import { resolveRuntimeRole, startRuntime } from './services/runtimeStartup';
 import { assertRuntimeControlAdmission } from './services/runtimeControlOwnership';
 import { runtimeHttpRequests } from './services/httpRequestLifecycle';
@@ -39,6 +40,7 @@ let stopCapacityObservation: ReturnType<typeof startRuntimeCapacityObservation> 
 
 // Start only after interrupted recovery has been finalized or safely rolled back.
 startRuntime(runtimeRole, {
+  assertApiOwnership: assertErpApiOwnership,
   assertControlOwnership: assertRuntimeControlAdmission,
   initializeRecovery: () => initializeSystemRecovery(prisma),
   verifyCutover: async () => {

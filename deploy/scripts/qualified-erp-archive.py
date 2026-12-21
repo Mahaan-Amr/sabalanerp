@@ -100,6 +100,10 @@ def qualify(archive, image, role, browser_id, layer_sizes=None):
               'uncompressedBytes': graph.pop('uncompressedBytes')}
     with tarfile.open(archive, 'r:') as outer:
         manifest = archive_json(outer, blob(graph['platform']))
+        if layer_sizes is not None:
+            for row, layer in zip(layer_sizes, manifest['layers'], strict=True):
+                assert outer.getmember(blob(layer['digest'])).size == layer['size']
+                row.update(digest=layer['digest'], compressed=layer['size'])
         [descriptor] = archive_json(outer, 'index.json')['manifests']
         assert descriptor == named_index(descriptor['digest'], descriptor['size'], role, browser_id)
         assert descriptor['digest'] == image

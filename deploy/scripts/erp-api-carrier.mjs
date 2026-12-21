@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {isIPv4} from 'node:net';
+import fs from 'node:fs';
+import {erpApiSlot,erpApiService} from './browser-release-routing.mjs';
+
+const network = 'sabalanerp_app_network';
+const sha = value => createHash('sha256').update(value).digest('hex');
+const digest = /^[a-f0-9]{64}$/;
+const grantMount = '/run/sabalan-api-grants';
+const coordination = '/app/recovery-coordination';
+
+export function erpApiCarrierPlan({buildId,image,commit,workerSha256,edgeAddress}) {
+  assert.match(image,/^sha256:[a-f0-9]{64}$/);
+  assert.match(commit,/^[a-f0-9]{40}$/);
+  assert.match(workerSha256,digest);
+  assert.ok(isIPv4(edgeAddress) && /^(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(edgeAddress));
+  const binding = {slotId:erpApiSlot(buildId),image,manifestSha256:sha(image+':'+commit)};
+  const service = erpApiService({...binding,buildId});
+  return {service,buildId,image,commit,workerSha256,edgeAddress,binding,
+    grants:'/var/lib/sabalan-blue-green/api-grants/'+sha(buildId)};
+}
+
+export function verifyErpApiClaim({claim,plan,interrupted=false,rebinding=false}) {
+  assert.ok(claim.format==='sabalan-runtime-native/v1' && claim.role==='erp-api'
+    && claim.buildId===plan.buildId && claim.commit===plan.commit && claim.edgeAddress===plan.edgeAddress
+    && digest.test(claim.workerSha256),'ERP_API_NATIVE_IDENTITY_CHANGED');
+  if (interrupted || (rebinding && claim.phase==='QUIESCENT')) {
+    assert.ok(claim.phase==='QUIESCENT' && claim.nativeReaped===true && claim.databaseQuiet===true
+      && claim.nativeStatus===0,'ERP_API_DRAIN_UNPROVEN');
+  } else {
+    assert.ok(claim.phase==='ACTIVE' && claim.workerSha256===plan.workerSha256,'ERP_API_WORKER_CHANGED');
+  }
+}
+
+function readClaim(file) {
+  const stat=fs.lstatSync(file);
+  assert.ok(stat.isFile() && stat.nlink===1 && stat.uid===0 && !(stat.mode & 0o077)
+    && stat.size<=16384 && fs.realpathSync(file)===file,'ERP_API_NATIVE_CUSTODY');
+  return fs.readFileSync(file);
+}
+
+function envOf(row) {
+  const env = Object.fromEntries(row.Config.Env.map(line=>[line.slice(0,line.indexOf('=')),line.slice(line.indexOf('=')+1)]));
+  assert.equal(Object.keys(env).length,row.Config.Env.length);
+  return env;
+}
+
+function volumeFor(row,writable=true) {
+  const matches=row.Mounts.filter(m=>m.Destination===coordination);
+  assert.ok(matches.length===1 && matches[0].Type==='volume' && matches[0].RW===writable
+    && matches[0].Name==='sabalanerp_recovery_coordination','ERP_API_COORDINATION_REQUIRED');
+  return matches[0].Source;
+}
+
+function verifyGuardian(row,claim,directory) {
+  const proc='/proc/'+row.State.Pid;
+  assert.ok(fs.readFileSync(proc+'/cgroup','utf8').includes(row.Id)
+    && claim.guardian.pidNamespace===fs.readlinkSync(proc+'/ns/pid') && claim.guardian.pid===1
+    && claim.guardian.bootId===fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim()
+    && claim.guardian.startTicks===fs.readFileSync(proc+'/stat','utf8').split(') ').at(-1).split(' ')[19]);
+  const named=fs.lstatSync(directory+'/deployment-runtime-control.lock',{bigint:true});
+  const fd=fs.statSync(proc+'/fd/9',{bigint:true});
+  assert.ok(named.isFile() && named.nlink===1n && named.dev===fd.dev && named.ino===fd.ino
+    && claim.lock.inode===String(fd.ino) && claim.lock.device===String(fd.dev)
+    && fs.readFileSync(proc+'/fdinfo/9','utf8').split('\n').some(line=>/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+/.test(line)
+      && line.trim().endsWith(':'+fd.ino+' 0 EOF')),'ERP_API_NATIVE_LOCK_CHANGED');
+}
+
+export function erpWorkerSha256(backend) {
+  const raw=readClaim(volumeFor(backend)+'/deployment-runtime-native.json');
+  const claim=JSON.parse(raw);
+  assert.ok(claim.format==='sabalan-runtime-native/v1' && claim.role==='standalone' && claim.phase==='ACTIVE'
+    && backend.State.Health.Status==='healthy' && backend.State.Running
+    && backend.Config.Labels['com.docker.compose.service']==='backend'
+    && claim.commandSha256===sha('["sh","scripts/start-backend.sh"]\n'));
+  verifyGuardian(backend,claim,volumeFor(backend));
+  return sha(raw);
+}
+
+export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,qaPlanSha256}) {
+  const {Config:config,HostConfig:host,State:state}=row;
+  const labels=config.Labels, env=envOf(row);
+  const commit=labels['io.sabalan.performance.source-commit'];
+  const buildId=binding.buildId;
+  const plan=erpApiCarrierPlan({buildId,image:binding.image,commit,
+    workerSha256:workerSha256 ?? (interrupted ? env.ERP_API_WORKER_SHA256 : undefined),edgeAddress});
+  const {image,service}=plan;
+  assert.ok(binding.slotId===plan.binding.slotId && binding.manifestSha256===plan.binding.manifestSha256
+    && digest.test(row.Id) && row.Image===image && row.Name==='/sabalanerp-'+service+'-1'
+    && labels['com.docker.compose.project']==='sabalanerp' && labels['com.docker.compose.service']===service
+    && labels['com.docker.compose.oneoff']==='False' && labels['io.sabalan.browser.build-id']===buildId
+    && env.BACKEND_RUNTIME_ROLE==='erp-api' && env.ERP_API_IMAGE===image && env.APP_COMMIT===commit
+    && env.ERP_API_BUILD_ID===buildId && env.ERP_API_EDGE_IPV4===edgeAddress && digest.test(env.ERP_API_WORKER_SHA256)
+    && !host.Privileged && !host.PidMode && !host.PublishAllPorts && !host.Init
+    && !Object.keys(host.PortBindings??{}).length && !Object.values(row.NetworkSettings.Ports??{}).some(Boolean)
+    && host.RestartPolicy.Name==='unless-stopped' && state.Running && state.Pid>1
+    && Object.keys(row.NetworkSettings.Networks).join()===network
+    && row.NetworkSettings.Networks[network].Aliases.includes(service)
+    && (interrupted || rebinding || state.Health.Status==='healthy'),'ERP_API_CARRIER_CHANGED');
+  assert.deepEqual(config.Cmd,['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']);
+  const grants=row.Mounts.filter(m=>m.Destination===grantMount);
+  assert.ok(grants.length===1 && !grants[0].RW && grants[0].Type==='bind' && grants[0].Source===plan.grants);
+  if (qaPlanSha256!=null) {
+    assert.match(qaPlanSha256,digest);
+    assert.ok(env.ERP_API_QA_SHA256===qaPlanSha256 && !env.SABALAN_DATABASE_TRANSPORT);
+  } else {
+    assert.ok(env.ERP_API_QA_SHA256===undefined && env.SABALAN_DATABASE_TRANSPORT==='native-postgres-v1'
+      && row.Mounts.some(m=>m.Destination==='/run/sabalan-postgres' && m.Source===m.Destination && !m.RW));
+  }
+  const slot = volumeFor(row,false)+'/erp-api/'+sha(buildId);
+  assert.ok(row.Mounts.some(m=>m.Destination===coordination+'/erp-api/'+sha(buildId)
+    && m.Type==='bind' && m.Source===slot && m.RW),'ERP_API_PRIVATE_SLOT_REQUIRED');
+  const claim=JSON.parse(readClaim(slot+'/deployment-runtime-native.json'));
+  verifyErpApiClaim({claim,plan,interrupted,rebinding});
+  verifyGuardian(row,claim,slot);
+  if (claim.phase==='ACTIVE' && env.ERP_API_WORKER_SHA256!==claim.workerSha256) {
+    assert.deepEqual(JSON.parse(readClaim(plan.grants+'/'+claim.workerSha256+'.json')),
+      {format:'sabalan-api-rebind/v1',workerSha256:claim.workerSha256,service,container:row.Id,image});
+  }
+  return {service,commit,slotId:binding.slotId,buildId,image};
+}
+
+export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {
+  assert.deepEqual(plan,erpApiCarrierPlan(plan));
+  assert.ok(Object.keys(environment).every(key=>/^(?:PERFORMANCE_(?:RELEASE|RUNTIME)_[A-Z_]+|DEPLOYMENT_(?:BACKEND_IMAGE|FRONTEND_IMAGE|RELEASE_ID)|APP_VERSION)$/.test(key))
+    && environment.PERFORMANCE_RELEASE_COMMIT===plan.commit && environment.DEPLOYMENT_BACKEND_IMAGE===plan.image,
+    'ERP_API_RELEASE_IDENTITY_REQUIRED');
+  const source=envOf(backend);
+  assert.ok(!source.DEPLOYMENT_LEASE_TOKEN && !Object.keys(source).some(key=>/^(?:BACKEND_(?:ONLINE|NATIVE|CONTROL)|ERP_API_|LOCAL_NATIVE_)/.test(key)));
+  const env={...source,...environment,APP_COMMIT:plan.commit,ERP_API_IMAGE:plan.image,
+    ERP_API_BUILD_ID:plan.buildId,ERP_API_EDGE_IPV4:plan.edgeAddress,ERP_API_WORKER_SHA256:plan.workerSha256,
+    BACKEND_RUNTIME_ROLE:'erp-api',...(qaPlanSha256?{ERP_API_QA_SHA256:qaPlanSha256}:{})};
+  const volumes={}, mounts=[];
+  for (const mount of backend.Mounts) {
+    const target=mount.Destination;
+    if (target==='/run/sabalan-runtime' || target==='/app/storage/recovery') continue;
+    if (mount.Type==='volume') {
+      assert.ok(/^sabalanerp_(?:backend_(?:uploads|storage_[a-z_]+)|recovery_coordination)$/.test(mount.Name)
+        && /^\/app\/(?:storage\/[a-z-]+|uploads|recovery-coordination)$/.test(target));
+      volumes[mount.Name]={external:true,name:mount.Name};
+      mounts.push({type:'volume',source:mount.Name,target,read_only:target===coordination || !mount.RW,volume:{nocopy:true}});
+    } else {
+      assert.ok(mount.Type==='bind' && !mount.RW && (target==='/run/sabalan-postgres'
+        || /^\/run\/deployment-secrets\/(?:system-recovery-owner-public.pem|partner-release-trust-public.der)$/.test(target)));
+      mounts.push({type:'bind',source:mount.Source,target,read_only:true,bind:{create_host_path:false}});
+    }
+  }
+  const directory='/erp-api/'+sha(plan.buildId);
+  mounts.push({type:'bind',source:volumeFor(backend)+directory,target:coordination+directory,
+    read_only:false,bind:{create_host_path:false}});
+  mounts.push({type:'bind',source:plan.grants,target:grantMount,read_only:true,bind:{create_host_path:false}});
+  return {name:'sabalanerp',networks:{app_network:{external:true,name:network}},volumes,services:{
+    [plan.service]:{image:plan.image,pull_policy:'never',restart:'unless-stopped',stop_grace_period:'5m',
+      group_add:backend.HostConfig.GroupAdd??[],networks:['app_network'],volumes:mounts,
+      labels:{'io.sabalan.browser.build-id':plan.buildId},
+      environment:Object.fromEntries(Object.entries(env).map(([k,v])=>[k,v.replaceAll('$',()=>'$$')])),
+      healthcheck:{test:['CMD','node','-e',"fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(2000)}).then(async r=>process.exit(r.ok&&(await r.json()).runtimeRole==='erp-api'?0:1))"],
+        interval:'3s',timeout:'3s',retries:10}
+    }
+  }};
+}
+
+// No CLI. The protected caller retains release admission and performs its
+// storage, lease, checkpoint, compatibility and publication checks separately.
+export async function launchErpApiCarrier({plan,backend,docker,environment,assertOwnership,repository,envFile}) {
+  await assertOwnership();
+  assert.ok(process.platform==='linux' && process.getuid()===0);
+  const {verifyProtectedErpTarget,protectedQaSelectorEnvironment}=await import('./protected-erp-target.mjs');
+  const {qaPlanSha256}=verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
+  if (qaPlanSha256) {
+    const {observeQaErpRuntime}=await import('./erp-edge-qa-runtime.mjs');
+    assert.equal(observeQaErpRuntime(repository,envFile,{syntheticFixture:true}).backend.Id,backend.Id);
+  } else {
+    assert.ok(repository==='/opt/sabalanerp' && envFile===repository+'/deploy/.env.prod'
+      && envOf(backend).SABALAN_DATABASE_TRANSPORT==='native-postgres-v1');
+  }
+  assert.equal(erpWorkerSha256(backend),plan.workerSha256);
+  const compose = erpApiCompose({plan,backend,environment,qaPlanSha256});
+  const [image] = JSON.parse(docker(['image','inspect',plan.image]));
+  assert.equal(image.Id,plan.image);
+  assert.equal(image.Config.Labels['io.sabalan.performance.source-commit'],plan.commit);
+  assert.equal(image.Config.Labels['io.sabalan.performance.source-hash'],environment.PERFORMANCE_RELEASE_SOURCE_HASH);
+  await assertOwnership();
+  const slot=volumeFor(backend)+'/erp-api/'+sha(plan.buildId);
+  for (const directory of [plan.grants,slot]) {
+    fs.mkdirSync(directory,{recursive:true,mode:0o700});
+    const stat=fs.lstatSync(directory);
+    assert.ok(stat.isDirectory() && stat.uid===0 && !(stat.mode & 0o077)
+      && fs.realpathSync(directory)===directory);
+  }
+  const args=['compose','--project-directory',repository,'--env-file','/dev/null','-p','sabalanerp','-f','-'];
+  docker([...args,'up','--detach','--no-deps','--no-build','--no-recreate','--pull','never','--wait',
+    '--wait-timeout','35',plan.service],JSON.stringify(compose));
+  await assertOwnership();
+  const [row]=JSON.parse(docker(['inspect','--type=container','sabalanerp-'+plan.service+'-1']));
+  const observed=envOf(row);
+  assert.ok(Object.entries(compose.services[plan.service].environment).every(([key,value])=>
+    observed[key]===value.replaceAll('$$',()=>'$')),'ERP_API_ENVIRONMENT_CHANGED');
+  verifyErpApiCarrier({row,binding:{...plan.binding,buildId:plan.buildId},workerSha256:erpWorkerSha256(backend),
+    edgeAddress:plan.edgeAddress,qaPlanSha256:qaPlanSha256??undefined});
+  return row;
+}

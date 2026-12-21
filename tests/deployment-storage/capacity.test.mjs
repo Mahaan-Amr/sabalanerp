@@ -54,3 +54,10 @@ test('live capacity groups same-device paths and reports the phase with the larg
     assert.equal(capacity[0].shortfallBytes, capacity[0].requiredBytes - capacity[0].availableBytes);
   } finally { await fs.rm(root, { force: true, recursive: true }); }
 });
+
+test('pinned containerd content saves persistent space while full temporary workspace remains reserved',()=>{
+  const {local}=deploymentCapacityRequirements({sourceBytes:1,postgresBytes:1,recoveryRoot:'/r',postgresRoot:'/p',dockerRoot:'/d',
+    transfer:{directory:'/a',archiveBytes:100,installArchiveBytes:20,uncompressedBytes:40,loadWorkspaceBytes:100}});
+  assert.equal(local.find(item=>item.purpose==='dockerLoadWorkspace').bytes,100);
+  assert.equal(local.find(item=>item.purpose==='candidateContent').bytes,20);
+});

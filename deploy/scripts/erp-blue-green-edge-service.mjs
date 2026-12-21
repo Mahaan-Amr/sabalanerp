@@ -7,7 +7,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {apiRoutingSnapshot} from './api-release-routing.mjs';
 import {BrowserOperationJournal} from './browser-operation-journal.mjs';
-import {ERP_ROUTING_FORMAT} from './browser-release-routing.mjs';
+import {ERP_ROUTING_FORMAT,erpApiService} from './browser-release-routing.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {createCommonReleaseEdge} from './common-release-edge.mjs';
 import {createReleaseEndpointCatalog} from './release-endpoint-catalog.mjs';
@@ -47,8 +47,7 @@ export async function readDurableErpEdge({routingDirectory, journalDirectory, do
     const physical = head.registry.builds.map(build=>erpFrontendService(build.slotId,build.id));
     assert.equal(new Set(physical).size,physical.length,'ERP_EDGE_UI_SLOT_REUSED');
     const backend = head.registry.apiBindings.map(binding => {
-      assert.equal(binding.slotId, 'backend_single', 'ERP_EDGE_BACKEND_SLOT_UNPROVEN');
-      return {slotId:binding.slotId, host:'backend', port:5000, image:binding.image, manifestSha256:binding.manifestSha256};
+      return {slotId:binding.slotId, host:erpApiService(binding), port:5000, image:binding.image, manifestSha256:binding.manifestSha256};
     });
     catalog.append({backend});
     return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256};

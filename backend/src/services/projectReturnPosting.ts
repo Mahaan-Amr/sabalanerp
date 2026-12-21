@@ -1,3 +1,4 @@
+import { redeliveryHistory } from './projectReturnRedelivery';
 import { randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
@@ -25,6 +26,7 @@ export async function projectReturnPostingDetails(tx: Tx, review: ProjectReturnR
   const postings = await Promise.all(history.map(async entry => ({
     id: entry.id, kind: entry.kind, versionId: entry.versionId, draftId: entry.draftId, previousId: entry.previousId,
     reason: entry.reason, actorId: entry.actorId, createdAt: entry.createdAt, amountRials: entry.amountRials.toFixed(),
+    redeliveries: entry.draftId ? await redeliveryHistory(tx, entry.draftId) : [],
     documents: await Promise.all((entry.documents as unknown as ReturnDocument[]).map(async document => {
       const voucher = await tx.accountingLedgerVoucher.findUniqueOrThrow({ where: { id: document.voucherId } });
       const tax = document.taxInvoiceId ? await tx.accountingTaxInvoice.findUniqueOrThrow({ where: { id: document.taxInvoiceId } }) : null;

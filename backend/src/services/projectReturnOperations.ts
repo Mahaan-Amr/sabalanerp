@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { publishPurchaseReservationRelease } from './accountingOperationalEvidence';
+import { publishPurchaseReservationRelease, readProjectExchange } from './accountingOperationalEvidence';
 import { releaseInventoryReservationWithin } from './accountingSupplyChain';
 import { createAccountingSupplyChainPrismaRepository } from './accountingSupplyChainPrismaRepository';
 import { lockInventoryIdentities } from './inventoryIdentityLock';
@@ -40,7 +40,7 @@ export async function dependencies(tx: Tx, receipt: Receipt) {
 }
 
 export async function readProjectReturnOperationalState(tx: Tx, receipt: Receipt) {
-  if (!receipt.visit || await tx.projectReturnPosting.findFirst({ where: { caseId: receipt.id } }) || receipt.operationStatus === 'CANCELLED') return null;
+  if (!receipt.visit || await readProjectExchange(tx, receipt.id) || await tx.projectReturnPosting.findFirst({ where: { caseId: receipt.id } }) || receipt.operationStatus === 'CANCELLED') return null;
   const current = await dependencies(tx, receipt);
   const { hasAllocations, reservations, stockBlock } = current;
   const hasDependencies = hasAllocations || reservations.length > 0;
@@ -76,6 +76,7 @@ export async function changeProjectReturnOperation(db: PrismaClient, caseId: str
   const result = await withProjectReturnCaseTransaction(db, async tx => {
     await lockProjectReturnCase(tx, caseId);
     const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
+    if (await readProjectExchange(tx, caseId)) throw conflict('تعویض قبلاً ثبت شده است.');
     if (await tx.projectReturnPosting.findFirst({ where: { caseId } })) throw conflict('تغییر پس از ثبت قطعی فقط با نسخهٔ اصلاحی مجاز است.');
     if (!receipt.visit) throw conflict('این پرونده از مسیر اصلاح پیش از ثبت قطعی قابل تغییر نیست.');
     if (receipt.version.id !== expectedVersionId) throw conflict('نسخهٔ پرونده تغییر کرده است. پرونده را دوباره باز کنید.');

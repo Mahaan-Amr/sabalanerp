@@ -1,3 +1,4 @@
+import { EXCHANGE, readProjectExchange } from './accountingOperationalEvidence';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { parseCanonicalDecimal } from '@sabalanerp/contract-product-graph';
 import { ExactQuantityDecimal, formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
@@ -43,10 +44,13 @@ export async function listProjectReturnAllocationReviews(tx: Tx, after?: string)
     select: { id: true, allocationDrafts: { orderBy: { number: 'desc' }, take: 1,
       include: { sepidarRevisions: { orderBy: { number: 'desc' }, take: 1, select: { invoices: true } } } } },
   });
+  const exchanged = new Set((await tx.accountingOperationalEvidenceReceipt.findMany({
+    where: { sourceType: EXCHANGE, sourceId: { in: page.items.map(row => row.id) } }, select: { sourceId: true },
+  })).map(entry => entry.sourceId));
   const latestDrafts = new Map(versionDrafts.map(({ id, allocationDrafts: [draft] }) => [id, draft]));
   return { ...page, items: page.items.map(receipt => {
     const draft = latestDrafts.get(receipt.version.id);
-    const status = allocationStatus(receipt, draft ? presentDraft(draft) : null);
+    const status = exchanged.has(receipt.id) ? 'EXCHANGED' as const : allocationStatus(receipt, draft ? presentDraft(draft) : null);
     const invoices = draft?.sepidarRevisions[0]?.invoices;
     const completeDraftId = draft && status === 'ALLOCATION_COMPLETE' && receipt.version.submittedAt ? draft.id : null;
     return { ...receipt, allocationStatus: status, invoicePdfDraftId: completeDraftId,
@@ -242,7 +246,9 @@ export async function readProjectReturnAllocationReview(tx: Tx, caseId: string) 
       ? priced.reduce((sum, item) => sum + BigInt(item.draftAmountRials!), 0n).toString() : null;
     if (total !== reference.totalRial) review = presentReview(receipt, sources, draft, base, true);
   }
-  return { ...review, settlementPreview: await previewProjectReturnWithin(tx, review), issuedTotalRials: issued?.totalRials ?? null, referencedTotalRials: reference?.totalRial ?? null };
+  const exchange = await readProjectExchange(tx, caseId);
+  if (exchange) review.postingBlock = { code: 'EXCHANGED', message: 'تعویض هم‌ارزش در همین مراجعه ثبت شده است.' };
+  return { ...review, exchange: exchange?.result, settlementPreview: exchange ? null : await previewProjectReturnWithin(tx, review), issuedTotalRials: issued?.totalRials ?? null, referencedTotalRials: reference?.totalRial ?? null };
 }
 
 function asRecord(value: unknown) {
@@ -274,9 +280,19 @@ function parseCommand(body: unknown) {
         throw new StoneReturnAllocationError(400, 'ردیف‌های تخصیص محصول را بررسی کنید.');
       }
       seen.add(itemId);
-      const rows: Array<AllocationSource & { quantity: string; redeliveryQuantity: string; serviceIndexes: number[] }> = item.rows.map(rawRow => {
+      const rows: Array<AllocationSource & { quantity: string; redeliveryQuantity: string; serviceIndexes: number[];
+        redeliveryAgreement?: import('./projectReturnRedelivery').Agreement }> = item.rows.map(rawRow => {
         const row = asRecord(rawRow);
         const redeliveryQuantity = parseUnsignedDecimal(row.redeliveryQuantity ?? '0', 'مقدار ارسال مجدد معتبر نیست.');
+        let agreement = {};
+        if (row.redeliveryAgreement !== undefined) {
+          const { reference, rateRials } = asRecord(row.redeliveryAgreement);
+          if (!parseExactQuantityAtoms(redeliveryQuantity) || typeof reference !== 'string' ||
+              reference.trim().length < 4 || reference.length > 200 ||
+              typeof rateRials !== 'string' || !/^[1-9][0-9]{0,19}$/.test(rateRials))
+            throw new StoneReturnAllocationError(400, 'مرجع توافق و نرخ جدید ارسال مجدد را بررسی کنید.');
+          agreement = { redeliveryAgreement: { reference: reference.trim(), rateRials } };
+        }
         const serviceIndexes = row.serviceIndexes === undefined ? [] : row.serviceIndexes;
         if (!Array.isArray(serviceIndexes)) throw new StoneReturnAllocationError(400, 'فهرست خدمات معتبر نیست.');
         const quantity = parseUnsignedDecimal(row.quantity, 'مقدار تخصیص معتبر نیست.');
@@ -285,12 +301,12 @@ function parseCommand(body: unknown) {
             throw new StoneReturnAllocationError(400, 'برای هر سهم یک مرجع فروش انتخاب کنید.');
           }
           return { financialRecordId: projectReturnId(row.financialRecordId, 'رکورد مالی'),
-            financialLineId: projectReturnId(row.financialLineId, 'ردیف مالی'), quantity, redeliveryQuantity, serviceIndexes };
+            financialLineId: projectReturnId(row.financialLineId, 'ردیف مالی'), quantity, redeliveryQuantity, serviceIndexes, ...agreement };
         }
         return {
           originalInvoiceId: projectReturnId(row.originalInvoiceId, 'صورتحساب'),
           originalLineId: projectReturnId(row.originalLineId, 'ردیف فروش'),
-          dispatchEvidenceId: projectReturnId(row.dispatchEvidenceId, 'ارسال'), quantity, redeliveryQuantity, serviceIndexes,
+          dispatchEvidenceId: projectReturnId(row.dispatchEvidenceId, 'ارسال'), quantity, redeliveryQuantity, serviceIndexes, ...agreement,
         };
       });
       if (item.agreedUnitRateRials != null) throw new StoneReturnAllocationError(400, 'نرخ هر سهم از فروش اصلی محاسبه می‌شود.');
@@ -310,6 +326,7 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
   const result = await withProjectReturnCaseTransaction(db, async tx => {
     await lockProjectReturnCase(tx, caseId);
     const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
+    if (await readProjectExchange(tx, caseId)) throw new StoneReturnAllocationError(409, 'تعویض قبلاً ثبت شده است.');
     const posted = await tx.projectReturnPosting.findFirst({ where: { caseId }, orderBy: { number: 'desc' } });
     if (posted && (posted.kind === 'CANCEL' || asRecord(body).previousId !== posted.id)) throw new StoneReturnAllocationError(409, 'برای تغییر ثبت قطعی، نسخهٔ اصلاحی باز کنید.');
     const prior = await readLatestProjectReturnAllocationDraft(tx, receipt.version.id);
@@ -339,13 +356,14 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
       return {
         itemId, sellerConsultation, agreedUnitRateRials: null, agreedRateBasis: null,
         rows: validated.rows.map(({ candidate, quantity }, index) => {
-          const { serviceIndexes, redeliveryQuantity } = rows[index];
+          const { serviceIndexes, redeliveryQuantity, redeliveryAgreement } = rows[index];
           const again = parseExactQuantityAtoms(redeliveryQuantity);
           if (again > parseExactQuantityAtoms(quantity) || (item.unit === 'count' && !formatExactQuantityAtoms(again).endsWith('.000'))) {
             throw new StoneReturnAllocationError(400, 'مقدار ارسال مجدد را در محدودهٔ تخصیص و با واحد همان ردیف وارد کنید.');
           }
           const selectedServices = selectReturnServices(candidate.serviceRates ?? [], serviceIndexes);
           const common = {
+            ...(redeliveryAgreement && { redeliveryAgreement }),
             redeliveryQuantity: formatExactQuantityAtoms(again), serviceIndexes, selectedServices, netRateRials: candidate.netAreaRate, soldQuantity: candidate.soldQuantity,
             originalInvoiceNumber: candidate.originalInvoiceNumber, contractId: candidate.contractId,
             contractNumber: candidate.contractNumber, productRowId: candidate.productRowId, projectId: candidate.projectId!, quantity,

@@ -5,6 +5,8 @@ import {
   ErpButton, ErpCheckbox, ErpCard, ErpField, ErpFieldView, ErpInlineState, ErpInput,
   ErpPage, ErpSection, ErpSheet, ErpSkeleton, ErpStatus,
 } from '@/components/erp';
+import { tomanInput, tomanRials } from '@/features/accounting/customerAllocationPlan';
+import { ExchangeHistory, RedeliveryAgreement } from './ProjectReturnExchange';
 import { toPersianDigits } from '@/lib/numberFormat';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import {
@@ -21,7 +23,7 @@ import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 import { ProjectReturnPriorPosting } from './ProjectReturnPriorPosting';
 
 
-type DraftFields = { sellerConsultation: string; redelivery: Record<string,string>; services: Record<string, number[]>; quantities: Record<string, string> };
+type DraftFields = { agreements: Record<string,{reference:string; rate:string}>; sellerConsultation: string; redelivery: Record<string,string>; services: Record<string, number[]>; quantities: Record<string, string> };
 type FieldErrors = { quantities: Record<string, string> };
 type ReviewItem = ProjectReturnAllocationReview['items'][number];
 
@@ -33,11 +35,13 @@ const dateText = (iso: string) => new Date(iso).toLocaleString('fa-IR', { dateSt
 const contractDateText = (value: string) => /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)
   ? new Date(value).toLocaleDateString('fa-IR', { dateStyle: 'short', timeZone: 'Asia/Tehran' })
   : value;
-const blankFields: DraftFields = { sellerConsultation: '', redelivery: {}, services: {}, quantities: {} };
+const blankFields: DraftFields = { agreements: {}, sellerConsultation: '', redelivery: {}, services: {}, quantities: {} };
 const agreedRateBasis = (unit: string): ProjectReturnRateBasis => unit === 'meter' ? 'HEALTHY_SQUARE_METER' : 'RECEIPT_UNIT';
 function fieldsFromReview(review: ProjectReturnAllocationReview) {
   return Object.fromEntries(review.items.map(item => [
     item.id, {
+      agreements: Object.fromEntries(item.rows.flatMap(row => row.redeliveryAgreement
+        ? [[sourceKey(row), { reference: row.redeliveryAgreement.reference, rate: tomanInput(BigInt(row.redeliveryAgreement.rateRials)) }]] : [])),
       sellerConsultation: item.sellerConsultation ?? '',
       redelivery: Object.fromEntries(item.rows.map(row => [sourceKey(row), normalizeStoneReturnQuantity(row.redeliveryQuantity ?? '0')])),
       services: Object.fromEntries(item.rows.map(row => [sourceKey(row), row.serviceIndexes ?? []])),
@@ -197,6 +201,10 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
                 <ErpInput inputMode="decimal" maxLength={100} disabled={pending} value={toPersianDigits(fields.redelivery[key] ?? '').replace('.', '٫')}
                   onChange={event => onChange({ ...fields, redelivery: { ...fields.redelivery, [key]: event.target.value } })} />
               </ErpField> : savedRows.has(key) && <ErpFieldView label="ارسال مجدد" value={quantity(fields.redelivery[key] || '0')} />}
+              {Boolean(stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.redelivery[key] || '0'), item.unit)) &&
+                <RedeliveryAgreement value={fields.agreements[key]} unit={stoneReturnUnitLabels[item.unit] ?? item.unit}
+                  disabled={pending} editable={editable} change={value => onChange({ ...fields,
+                    agreements: { ...fields.agreements, [key]: value } })} />}
             </li>;
           })}
         </ul>}
@@ -245,7 +253,7 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
     return () => { current = false; };
   }, [caseId, reload]);
 
-  const editable = review?.canAllocate === true && review.postings?.[0]?.kind !== 'CANCEL' && !review.prior?.sourceChanged
+  const editable = !review?.exchange && review?.canAllocate === true && review.postings?.[0]?.kind !== 'CANCEL' && !review.prior?.sourceChanged
     && isProjectReturnAllocationEditable(review.allocationStatus);
   const canReturn = review?.canAllocate && review.prior && !review.prior.sourceChanged && review.receipt.version.submittedAt;
   const projects = new Map(review?.receipt.version.projects.map(project => [project.projectId, project.projectName]));
@@ -277,11 +285,19 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
           continue;
         }
         if (atoms === BigInt(0)) continue;
+        const changed = input.agreements[key];
+        const rate = tomanRials(changed?.rate ?? '');
+        const reference = changed?.reference.trim();
+        if (again && (changed?.rate || reference) && (!rate || rate <= BigInt(0) || !reference || reference.length < 4)) {
+          errors.quantities[key] = 'نرخ جدید به تومان و مرجع توافق را کامل کنید.';
+          continue;
+        }
+        const redeliveryAgreement = again && rate && reference ? { rateRials: rate.toString(), reference } : undefined;
         if ('financialRecordId' in candidate) {
-          rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, redeliveryQuantity, serviceIndexes: input.services[key] ?? [], quantity });
+          rows.push({ financialRecordId: candidate.financialRecordId, financialLineId: candidate.financialLineId, redeliveryQuantity, redeliveryAgreement, serviceIndexes: input.services[key] ?? [], quantity });
         } else {
           const { originalInvoiceId, originalLineId, dispatchEvidenceId } = candidate;
-          rows.push({ originalInvoiceId, originalLineId, dispatchEvidenceId, redeliveryQuantity, serviceIndexes: input.services[key] ?? [], quantity });
+          rows.push({ originalInvoiceId, originalLineId, dispatchEvidenceId, redeliveryQuantity, redeliveryAgreement, serviceIndexes: input.services[key] ?? [], quantity });
         }
       }
       if (Object.keys(errors.quantities).length) invalidFields[item.id] = errors;
@@ -385,7 +401,7 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
             if (!errors) return current;
             const quantities = { ...errors.quantities };
             for (const key of Object.keys(quantities)) {
-              if (previous.quantities[key] !== next.quantities[key] || previous.redelivery[key] !== next.redelivery[key]) delete quantities[key];
+              if (previous.quantities[key] !== next.quantities[key] || previous.redelivery[key] !== next.redelivery[key] || previous.agreements[key] !== next.agreements[key]) delete quantities[key];
             }
             return { ...current, [item.id]: { quantities } };
           });
@@ -395,14 +411,14 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
         </div>
       </ErpSection>
       {!previewBlocked && <ProjectReturnSettlementPreview preview={review.settlementPreview} />}
-      <ProjectReturnPosting key={review.draft?.id ?? review.receipt.version.id} review={review} disabled={pending || previewBlocked} reload={() => setReload(value => value + 1)} />
+      {review.exchange ? <ExchangeHistory exchange={review.exchange} /> : <ProjectReturnPosting key={review.draft?.id ?? review.receipt.version.id} review={review} disabled={pending || previewBlocked} reload={() => setReload(value => value + 1)} />}
       {saved && <ErpInlineState kind="success" title="پیش‌نویس تخصیص ذخیره شد." />}
       {error && <ErpInlineState kind="error" title={error} action={{ label: 'بارگذاری دوباره', onClick: () => setReload(value => value + 1) }} />}
       {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : review.postings?.length ? 'ذخیره نسخهٔ اصلاحی' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}
       {canReturn && <ErpButton type="button" label="ارجاع دوباره به لجستیک" tone="warning" variant="soft" disabled={pending}
         onClick={() => void returnCorrection()} />}
       {review.correctionBlocks.map(block => <ErpInlineState key={block.code} kind="stale" title={block.message} />)}
-      {review.postingBlock && review.postingBlock.code !== 'ALLOCATION_INCOMPLETE'
+      {!review.exchange && review.postingBlock && review.postingBlock.code !== 'ALLOCATION_INCOMPLETE'
         && !review.correctionBlocks.some(block => block.code === review.postingBlock?.code)
         && <ErpInlineState kind="stale" title={review.postingBlock.message} />}
       <ErpSheet open={confirmReturn} onClose={() => setConfirmReturn(false)} presentation="modal" pending={pending}

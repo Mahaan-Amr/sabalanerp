@@ -19,6 +19,7 @@ type PricingCandidate = AllocationSource & {
 const round = (quantity: string) => BigInt(roundContractPayableTotal(quantity, 'IRR').roundedAmount);
 
 export type ReturnSharePrice = {
+  redeliveryAgreement?: import('./projectReturnRedelivery').Agreement;
   netRateRials?: string | null;
   soldQuantity?: string;
   selectedServices?: ProjectReturnServiceRate[];

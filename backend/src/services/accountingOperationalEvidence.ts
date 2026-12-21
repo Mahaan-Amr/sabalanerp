@@ -76,6 +76,34 @@ export const publishProjectReturnAcceptanceEvidence = (
   ownerWorkspace: 'logistics', sourceType: PROJECT_RETURN_ACCEPTANCE_EVIDENCE, sourceVersion: 1, ...input,
 });
 
+export const REDELIVERY = 'LOGISTICS_PROJECT_REDELIVERY';
+export const publishRedelivery = (
+  prisma: EvidenceDatabase, input: { sourceId: string; sourcePayload: unknown; occurredAt: Date },
+) => publishAccountingOperationalEvidence(prisma, {
+  ownerWorkspace: 'logistics', sourceType: REDELIVERY, sourceVersion: 1, ...input,
+});
+
+export const EXCHANGE = 'LOGISTICS_PROJECT_RETURN_EXCHANGE';
+export const publishProjectExchange = (
+  prisma: EvidenceDatabase, input: { sourceId: string; sourcePayload: unknown; occurredAt: Date },
+) => publishAccountingOperationalEvidence(prisma, {
+  ownerWorkspace: 'logistics', sourceType: EXCHANGE, sourceVersion: 1, ...input,
+});
+
+export async function readProjectExchange(tx: EvidenceDatabase, caseId: string) {
+  const entry = await tx.accountingOperationalEvidenceReceipt.findUnique({ where: {
+    sourceType_sourceId_sourceVersion: { sourceType: EXCHANGE, sourceId: caseId, sourceVersion: 1 },
+  } });
+  if (!entry) return null;
+  if (entry.ownerWorkspace !== 'logistics' || hashSupplyChainEvidence(entry.sourcePayload) !== entry.sourceHash)
+    throw new SupplyChainAccountingError('INVALID_OPERATIONAL_EVIDENCE', 'شاهد تعویض معتبر نیست.');
+  return entry.sourcePayload as unknown as { commandHash: string; result: {
+    visitId: string; actorId: string; occurredAt: string; movements: {
+      itemId: string; identityId: string; incomingEventId: string; outgoingEventId: string; quantity: string; unit: string;
+    }[];
+  } };
+}
+
 export const publishProjectReturnStockReversal = (
   prisma: EvidenceDatabase,
   input: { sourceId: string; sourcePayload: unknown; occurredAt: Date },

@@ -2,9 +2,10 @@ import api from '@/lib/api';
 import type { ProjectReturnProduct, ProjectReturnItem, ProjectReturnOperationalState, ProjectReturnReceipt } from './projectReturnReceiptApi';
 import type { StoneReturnAllocationInput, StoneReturnCandidate } from './stoneReturnApi';
 
-export type ProjectReturnAllocationStatus = 'RECEIVED' | 'DRAFT' | 'ALLOCATION_COMPLETE' | 'DAMAGED_ONLY' | 'CORRECTION_WITH_LOGISTICS'
+export type ProjectReturnAllocationStatus = 'EXCHANGED' | 'RECEIVED' | 'DRAFT' | 'ALLOCATION_COMPLETE' | 'DAMAGED_ONLY' | 'CORRECTION_WITH_LOGISTICS'
   | 'REWORK_REQUESTED' | 'RETURNED_TO_LOGISTICS' | 'CANCELLED';
 export const projectReturnAllocationStatuses = {
+  EXCHANGED: { label: 'تعویض هم‌ارزش', tone: 'success' },
   RECEIVED: { label: 'در انتظار رسیدگی', tone: 'info' },
   DRAFT: { label: 'پیش‌نویس تخصیص', tone: 'warning' },
   ALLOCATION_COMPLETE: { label: 'تخصیص کامل', tone: 'success' },
@@ -20,7 +21,7 @@ export function isProjectReturnAllocationEditable(status: ProjectReturnAllocatio
 }
 
 export type ProjectFinancialAllocationSource = { financialRecordId: string; financialLineId: string };
-type ProjectAllocationRow = (StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string }) & { redeliveryQuantity?: string; serviceIndexes?: number[] };
+type ProjectAllocationRow = (StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string }) & { redeliveryQuantity?: string; redeliveryAgreement?: { reference: string; rateRials: string }; serviceIndexes?: number[] };
 type FinancialCandidate = ProjectFinancialAllocationSource & {
   dispatchEvidenceId: null;
   originalInvoiceNumber: string;
@@ -68,6 +69,7 @@ export type ProjectReturnPriorPosting = {
 };
 
 export type ProjectReturnAllocationReview = {
+  exchange?: import('./projectReturnReceiptApi').ExchangeResult;
   settlementPreview?: { message?: string; groups: Array<{
     contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
     rows: Array<{ unit: string; finalQuantity: string; reopenedQuantity: string; pendingRedeliveryQuantity: string;
@@ -98,6 +100,8 @@ export type ProjectReturnAllocationReview = {
     rules: Array<{ id: string; code: string; version: number }> }>;
   postings?: Array<{ id: string; draftId: string | null; kind: 'POST' | 'CORRECT' | 'CANCEL';
     createdAt: string; amountRials: string; reason: string;
+    redeliveries?: Array<{ revisionLineId: string; evidenceId: string; quantity: string; unit: string; loadingNumber: string;
+      invoiceNumber: string | null; released: boolean; occurredAt: string; agreement: { rateRials: string; reference: string } | null }>;
     documents: Array<{ voucherId: string; number: number | null; status: string; pending?: boolean;
       tax: null | { serial: string; reference: string; externalId: string | null; status: string } }> }>;
   canAllocate: boolean;

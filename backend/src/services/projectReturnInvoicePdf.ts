@@ -9,7 +9,7 @@ const unavailable = () => new StoneReturnAllocationError(409, 'برای دریا
 
 async function readInvoiceReview(tx: Tx, caseId: string, draftId: string) {
   const review = await readProjectReturnAllocationReview(tx, caseId);
-  if (review.draft?.id !== draftId || review.allocationStatus !== 'ALLOCATION_COMPLETE' || !review.receipt.version.submittedAt) {
+  if (review.exchange || review.draft?.id !== draftId || review.allocationStatus !== 'ALLOCATION_COMPLETE' || !review.receipt.version.submittedAt) {
     throw unavailable();
   }
   return { review, receipt: review.receipt, pricedItems: review.items.filter(item => item.rows.length > 0) };

@@ -192,7 +192,7 @@ const partnerFailure = (code: Parameters<typeof partnerError>[0]): Result<never>
 /** Apply Case visibility before SQL pagination/counts. Ordinary shipment
  * population and its existing workspace/feature policy remain unchanged. */
 export const withLogisticsLoadingReadScope = <T>(prisma: Database, input: PartnerLoadingActor,
-  read: (scope: { database: Tx; where: (where?: Prisma.LogisticsLoadingWhereInput) => Prisma.LogisticsLoadingWhereInput }) => Promise<T>) =>
+  read: (scope: { database: Tx; loadingAccessSql: Prisma.Sql; where: (where?: Prisma.LogisticsLoadingWhereInput) => Prisma.LogisticsLoadingWhereInput }) => Promise<T>) =>
   readPartnerSnapshot(prisma, async tx => {
     if (!validLoadingActor(input)) throw new DispatchAllocationValidationError('Invalid loading read context.');
     const cases = await tx.partnerSaleCase.findMany({ where: { loadings: { some: {} } }, select: { id: true }, orderBy: { id: 'asc' } });
@@ -200,7 +200,11 @@ export const withLogisticsLoadingReadScope = <T>(prisma: Database, input: Partne
     for (const row of cases) if ((await authorizePartnerLoading(tx, input, row.id, 'READ')).ok) allowed.push(row.id);
     const access: Prisma.LogisticsLoadingWhereInput = { OR: [{ sourceKind: 'SALES_CONTRACT' },
       { sourceKind: 'PARTNER_CASE', partnerCaseId: { in: allowed } }] };
-    return read({ database: tx, where: (where = {}) => ({ AND: [access, where] }) });
+    // The register's counts and page IDs must use the same authorized cases as its rows.
+    const loadingAccessSql = Prisma.sql`l."sourceKind" = 'SALES_CONTRACT' ${allowed.length
+      ? Prisma.sql`OR (l."sourceKind" = 'PARTNER_CASE' AND l."partnerCaseId" IN (${Prisma.join(allowed)}))`
+      : Prisma.empty}`;
+    return read({ database: tx, loadingAccessSql, where: (where = {}) => ({ AND: [access, where] }) });
   });
 
 export const findLoadablePartnerDeliveries = (db: Database, input: PartnerLoadingActor & { customerIds: string[] }) =>

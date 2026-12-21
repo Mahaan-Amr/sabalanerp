@@ -48,3 +48,20 @@ test('redirecting an advance accepts Persian tenths and excludes the reserved sh
   assert.equal(redirectPlan(account, { ...draft, amount: '۱۲۳٫۵' }), undefined);
   assert.equal(redirectPlan(account, { ...draft, destination: '' })?.designation.release, true);
 });
+
+test('later receipt settles selected trips independently in Persian tomans down to one rial', () => {
+  const data = customerAllocationData({
+    contracts: [{ id: 'c', contractNumber: '۱' }],
+    receipts: [{ id: 'later', componentKind: 'BANK', occurredAt: '2026-12-01', freeRials: '125' }],
+    treasuryChecks: [],
+    openItems: ['first','second','other'].map(id => ({ id, kind: 'RECEIVABLE', sourceKind: 'SALE',
+      contractId: 'c', invoiceNumber: id, originalRials: '100', remainingRials: '100' })),
+  } as unknown as CustomerAccount);
+  const plan = customerAllocationPlan(data, { selected: ['first','second'], enabled: ['receipt:later'],
+    amounts: { first: '۲٫۴', second: '۱۰' }, budgets: {} });
+  assert.equal(plan.valid, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(plan.sourceAllocations)), [{ receiptId: 'later', allocations: [
+    { openItemId: 'first', amountRials: '24' }, { openItemId: 'second', amountRials: '100' },
+  ] }]);
+  assert.equal(plan.capacity - plan.total, BigInt(1));
+});

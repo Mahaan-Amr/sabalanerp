@@ -1,3 +1,4 @@
+import { correctPostedTrip } from './financialCorrection';
 import { reservationState, tripExited, type ReservationChange } from './reservations';
 import { sourceHash } from './source';
 import { hasManagerialLoadingAuthority } from '../managerialLoadingAuthority';
@@ -48,7 +49,7 @@ const InvoiceDecimal = Prisma.Decimal.clone({ precision: 100 });
 
 export function correctInvoiceArea(source: InvoiceSource, correction: NonNullable<InvoiceSource['areaCorrection']>): InvoiceSource {
   const line = source.lines[0];
-  if (source.lines.length !== 1 || line.unit !== 'squareMeter' || invoiceSourceHash(source) !== correction.basisHash) {
+  if (source.lines.length !== 1 || !['squareMeter','m2'].includes(line.unit) || invoiceSourceHash(source) !== correction.basisHash) {
     throw new SalesInvoiceError('مبنای مصوب این فاکتور با اصلاحیه مطابقت ندارد.', 409);
   }
   const length = new InvoiceDecimal(line.quantity);
@@ -208,6 +209,8 @@ function allDriversExited(revisions: readonly {
   return latest.size > 0 && [...latest.values()].every(revision =>
     revision.sealedAt && (revision.physicalExit || revision.manualOutageExit?.status === 'REGISTERED'));
 }
+
+export { readInvoiceSource as readCurrentTripSource };
 
 const unchangedAfterExit = 'پیش از صدور جایگزین، مبنای مالی فاکتور پس از خروج را اصلاح کنید.';
 async function wasAdministrativelyVoidedAfterExit(
@@ -419,7 +422,7 @@ export function createSalesInvoiceService(
           replacementNeedsCorrection,
           areaReplacement: replacementNeedsCorrection && ctx.workspace === 'accounting' &&
             (role === 'ADMIN' || role === 'MANAGER') && allDriversExited(revisions) &&
-            source?.lines.length === 1 && source.lines[0].unit === 'squareMeter' && !source.areaCorrection
+            source?.lines.length === 1 && ['squareMeter','m2'].includes(source.lines[0].unit) && !source.areaCorrection
             ? { invoiceId: rows[0].id, number: rows[0].number.toString(), length: source.lines[0].quantity }
             : null,
           canVoidAfterExit: ctx.workspace === 'accounting' &&
@@ -656,6 +659,8 @@ export function createSalesInvoiceService(
             splitFromId: split ? predecessor.id : undefined,
           },
         });
+        if (predecessor && !split) await correctPostedTrip(tx,{actorId:ctx.actorId,source,correctionId:id,
+          reason:replacement?.reason.trim() ?? predecessor.voidReason ?? 'جایگزینی فاکتور خروج'});
         await issuePartnerCustomerDispatchInvoice(tx, id, snapshot, renderPartnerCustomerPdf);
         await auditSalesInvoice(
           tx,

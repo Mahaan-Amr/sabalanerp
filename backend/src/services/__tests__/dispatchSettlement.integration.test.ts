@@ -112,6 +112,107 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     await reconcileDispatchExit(db,{exitId:past.id,invoiceId:matched.id,actor:manager,reason:'تطبیق خروج قبلی'});
     assert.equal((await read()).debitOpenRials,100n);
     assert.equal((await read()).advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
+    const extra=await recordCustomerWorkspaceTreasury(db,party,{...common,kind:'RECEIPT',
+      financialAccountId:f.financial.id,bankLedgerId:f.bank.id,amountRials:40n,allocations:[],idempotencyKey:randomUUID()});
+    const later={...common,occurredAt:new Date(),kind:'ALLOCATION' as const,amountRials:0n,allocations:[],idempotencyKey:randomUUID(),
+      sourceAllocations:[{receiptId:after.receipts.find(row=>row.checkInstrumentId)!.id,
+        allocations:[{openItemId:(await read()).openItems[0].id,amountRials:50n}]},{receiptId:extra.id,allocations:[{openItemId:(await read()).openItems[0].id,amountRials:40n}]}]};
+    await prepareCustomerAllocationIntent(db,party,later);
+    await recordCustomerWorkspaceTreasury(db,party,later);
+    const earlyCtx={...ctx,queueTurnId:past.queueTurnId};
+    await service.voidAfterExit(earlyCtx,loading.id,matched.id,'اصلاح مساحت واقعی سنگ',null);
+    const replaceArea=()=>service.issue(earlyCtx,loading.id,'corrected-area',undefined,
+      {invoiceId:matched.id,widthCm:'25',reason:'اندازه‌گیری مجدد عرض سنگ'});
+    const denied=await db.featurePermission.create({data:{userId:actor.id,workspace:'accounting',
+      feature:'accounting_treasury_manage',permissionLevel:'none'}});
+    await assert.rejects(replaceArea(),{status:403});
+    assert.equal((await read()).netBalanceRials,-190n);
+    await db.featurePermission.delete({where:{id:denied.id}});
+    const corrected=await replaceArea();
+    assert.deepEqual(await replaceArea(),corrected);
+    assert.equal((await reconcileDispatchExit(db,{exitId:past.id,invoiceId:corrected.id,actor:manager,reason:'بازخوانی اصلاحیه فاکتور خروج'})).kind,'POSTED');
+    assert.equal((await read()).netBalanceRials,-265n);
+    const {createDispatchCorrection,postDispatchCorrection,verifyGuardPhysicalReturn}=await import('../dispatchCorrectionOutage');
+    const changed=tripLines[1];
+    const authority={actorRole:'ADMIN',workspace:'accounting',workspacePermission:'admin'};
+    const movement=await db.securityVehicleMovement.create({data:{movementNumber:randomUUID(),direction:'INBOUND',
+      purpose:'SALES_RETURN',status:'INFO_COMPLETED',loadingId:loading.id,occurredAt:new Date(),completedAt:new Date(),createdBy:actor.id}});
+    const witnessed=await db.shipmentQuantityEvidence.findFirstOrThrow({where:{sourceId:exit.id+':'+changed.id}});
+    const returned=await verifyGuardPhysicalReturn(db,{movementId:movement.id,dispatchEvidenceId:witnessed.id,quantity:'1',actorId:actor.id,authority});
+    const correction=await createDispatchCorrection(db,{waybillId:waybill.id,reason:'اصلاح پس از ورود تأییدشده',effectiveAt:new Date(),
+      actorId:actor.id,authority,lines:[{contractItemId:changed.sourceContractItemId!,quantity:'-1',returnEvidenceId:returned.id}]});
+    const post=()=>postDispatchCorrection(db,{correctionId:correction.id,actorId:actor.id,authority,idempotencyKey:'dispatch-correction'});
+    const adjustment=await post();
+    assert.deepEqual(await post(),adjustment);
+    const reduced=await read();
+    assert.equal(reduced.netBalanceRials,-345n);
+    assert.equal(reduced.debitOpenRials,0n);
+    const restored=reduced.advanceMovements.filter(row=>row.kind==='RESTORE');
+    assert.equal(restored.length,2);
+    assert.ok(restored.every(row=>row.contractId===changed.sourceContractId && row.invoiceId===id && row.originId));
+    for (const receipt of before.receipts) {
+      assert.equal(restored.find(r=>r.receiptId===receipt.id)?.deltaRials,receipt.checkInstrumentId?50n:30n);
+    }
+    const increased=await createDispatchCorrection(db,{waybillId:waybill.id,reason:'برگشت اصلاح با حفظ اصل خروج',effectiveAt:new Date(),
+      actorId:actor.id,authority,reversalOfId:correction.id,lines:[{contractItemId:changed.sourceContractItemId!,quantity:'1'}]});
+    await postDispatchCorrection(db,{correctionId:increased.id,actorId:actor.id,authority,idempotencyKey:'opposite-correction'});
+    const increasedAccount=await read();
+    assert.equal(increasedAccount.debitOpenRials,80n);
+    assert.equal(increasedAccount.netBalanceRials,-265n);
+    assert.equal(increasedAccount.openItems.find(row=>row.kind==='RECEIVABLE')?.correctionInvoiceId,
+      invoices.find(row=>row.contractId===changed.sourceContractId)!.id);
+    // A later receipt can target exact amounts across two trips. The third
+    // portion belongs to the same customer but must stay open.
+    const other=await db.$transaction(tx=>tripInvoiceFixture(tx,f.common.occurredAt),{timeout:60000});
+    const otherParty='customer:'+other.customer.id;
+    const otherRead=async()=>readCustomerWorkspace(db,{id:otherParty,userId:other.actor.id,
+      asOf:(await db.$queryRaw<{at:Date}[]>`SELECT clock_timestamp() AS at`)[0].at});
+    const targets:string[]=[];
+    const documents:Array<{id:string;queueTurnId:string}>=[];
+    for (const candidateId of other.candidates) {
+      const row=await db.accountingDispatchCandidate.findUniqueOrThrow({where:{id:candidateId},include:{allocationRevision:true}});
+      const bill=await db.accountingDispatchWaybill.findFirstOrThrow({where:{candidateId}});
+      const scope={queueTurnId:row.allocationRevision.queueTurnId,allocationRevisionId:row.allocationRevision.id,waybillId:bill.id};
+      const current=await service.issue({...ctx,actorId:other.actor.id,queueTurnId:scope.queueTurnId},other.loading.id,randomUUID());
+      documents.push({id:current.id,queueTurnId:scope.queueTurnId});
+      const guard=await db.guardPhysicalExit.create({data:{...scope,method:'MANAGER_RECORDED_PAST_EXIT',recordedBy:other.actor.id,
+        occurredAt:new Date(),snapshot:scope,integrityHash:guardPhysicalExitIntegrityHash(scope)}});
+      const result=await reconcileDispatchExit(db,{exitId:guard.id,invoiceId:current.id,actor:{...manager,id:other.actor.id},reason:'تطبیق دو سفر مستقل'});
+      targets.push((await otherRead()).openItems.find(r=>r.invoiceId===result.postingIds[0])!.id);
+    }
+    const otherAt={...common,actor:{...f.actor,id:other.actor.id},occurredAt:new Date(),allocations:[]};
+    const incoming=await recordCustomerWorkspaceTreasury(db,otherParty,{...otherAt,kind:'RECEIPT',financialAccountId:f.financial.id,
+      bankLedgerId:f.bank.id,amountRials:125n,idempotencyKey:randomUUID()});
+    const selected={...otherAt,kind:'ALLOCATION' as const,idempotencyKey:randomUUID(),amountRials:0n,
+      sourceAllocations:[{receiptId:incoming.id,allocations:[{openItemId:targets[0],amountRials:24n},{openItemId:targets[1],amountRials:100n}]}]};
+    await prepareCustomerAllocationIntent(db,otherParty,selected);
+    const apply=()=>recordCustomerWorkspaceTreasury(db,otherParty,selected);
+    assert.deepEqual(await apply(),await apply());
+    const allocated=await otherRead();
+    assert.equal(allocated.receipts[0].freeRials,1n);
+    assert.equal(allocated.debitOpenRials,176n);
+    assert.deepEqual(targets.map(id=>allocated.activityItems.find(r=>r.id===id)?.remainingRials),[76n,0n]);
+    const follow={...otherAt,occurredAt:new Date()};
+    await recordCustomerWorkspaceTreasury(db,otherParty,{...follow,kind:'RECEIPT',amountRials:152n,idempotencyKey:randomUUID(),
+      parts:[{key:'old',kind:'CHECK',amountRials:76n,financialAccountId:f.financial.id,ledgerAccountId:f.checks.id,
+        check:{serialNumber:'original-76',bankName:'بانک',dueAt:new Date('2026-12-30')}},
+        {key:'new',kind:'CASH',amountRials:76n,financialAccountId:f.financial.id,ledgerAccountId:f.bank.id}]});
+    const components=(await otherRead()).receipts;
+    const instrument=components.find(row=>row.componentKind==='CHECK')!;
+    const substitute=components.find(row=>row.componentKind==='CASH')!;
+    await recordCustomerWorkspaceTreasury(db,otherParty,{...follow,kind:'ALLOCATION',receiptId:instrument.id,amountRials:0n,
+      allocations:[{openItemId:targets[0],amountRials:76n}],idempotencyKey:randomUUID()});
+    await recordCustomerWorkspaceTreasury(db,otherParty,{...follow,kind:'CHECK_REPLACE',receiptId:instrument.id,expectedSequence:1,
+      disposition:'RETURNED',replacements:[{receiptId:substitute.id,amountRials:76n}],amountRials:76n,idempotencyKey:randomUUID()});
+    const previous=await otherRead();
+    const correctedContext={...ctx,actorId:other.actor.id,queueTurnId:documents[0].queueTurnId};
+    await service.voidAfterExit(correctedContext,other.loading.id,documents[0].id,'اصلاح مساحت واقعی سنگ',null);
+    await assert.rejects(service.issue(correctedContext,other.loading.id,'blocked',undefined,
+      {invoiceId:documents[0].id,widthCm:'10',reason:'بازنگری مساحت ثبت شده'}),/تعهد جداگانه/);
+    const unchanged=await otherRead();
+    assert.equal(unchanged.netBalanceRials,previous.netBalanceRials);
+    assert.equal(unchanged.receipts.find(row=>row.id===substitute.id)?.freeRials,0n);
+    assert.equal(unchanged.receipts.find(row=>row.id===instrument.id)?.freeRials,0n);
     const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
     const accountId='partner:historical-account';
     const partnerRead=async (userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,

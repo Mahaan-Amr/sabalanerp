@@ -126,7 +126,16 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   const posted = await tx.accountingCommercialCustomerInvoice.findMany({where:{referenceInvoiceId:null,
     OR:[{controlEvidenceId:exit.id},{dispatchInvoiceId:invoice.id}]},orderBy:{contractId:'asc'}});
   if (posted.length) {
-    if (posted.length!==portions.length || posted.some(row=>row.controlEvidenceId!==exit.id || row.dispatchInvoiceId!==invoiceId ||
+    // A replacement changes the amount through a linked difference voucher.
+    // Recognition remains anchored to the original immutable trip.
+    let anchor=invoice;
+    while (anchor.id!==posted[0].dispatchInvoiceId && anchor.replacesId) {
+      const prior=await tx.salesDispatchInvoice.findUniqueOrThrow({where:{id:anchor.replacesId}});
+      if (!prior.voidedAt || prior.loadingId!==invoice.loadingId || prior.queueTurnId!==invoice.queueTurnId ||
+          prior.number>=anchor.number) return conflict('زنجیره اصلاح فاکتور معتبر نیست.');
+      anchor=prior;
+    }
+    if (posted.length!==portions.length || posted.some(row=>row.controlEvidenceId!==exit.id || row.dispatchInvoiceId!==anchor.id ||
         row.status!=='POSTED' || !portions.some(p=>p.contractId===row.contractId)) ||
         await tx.accountingLedgerVoucher.count({where:{id:{in:posted.map(row=>row.ledgerVoucherId)},status:'POSTED'}})!==posted.length)
       return conflict('سند قبلی این خروج نیاز به تطبیق دارد.');

@@ -1,3 +1,4 @@
+import { releaseContractAdvanceWithin } from '../../customerAdvanceRelease';
 import { partnerReactivationAt } from './reactivationPricing';
 import { enqueueContractCancellationNotice } from '../../contractCancellationNotice';
 import { cancelPartnerCaseInquiries } from '../inquiries/caseCancellation';
@@ -476,6 +477,7 @@ Promise<ExecutionResult> {
         owner, correctionId, commitmentEventId: row.commitmentEventId, adjustmentEventIds: [adjustmentId], dependencyEvidenceIds: [permission.id], reason: command.reason });
       await tx.partnerSaleCase.update({ where: { id: caseId }, data: { state: 'VOIDED', stateRevision: { increment: 1 } } });
       await tx.salesContract.update({ where: { id: row.customerContractId }, data: { status: 'CANCELLED', lostAt: new Date(at.instant) } });
+      if (row.internalRecordId) await releaseContractAdvanceWithin(tx, { contractId: row.internalRecordId, actorId: dependencies.actorId, kind: 'CANCELLATION' });
       await enqueueContractCancellationNotice(tx, { contractId: row.customerContractId, eventKey: `partner-cancel:${eventId}`, at: new Date(at.instant) });
       await tx.partnerCaseEvent.create({ data: { id: eventId, caseId, caseRevision: owner.revision, integrityHash: owner.integrityHash,
         sequence: sequence + 1, stateRevision: row.stateRevision + 1, type: voided.type, fromState: row.state, toState: 'VOIDED',
@@ -501,6 +503,7 @@ Promise<ExecutionResult> {
     if (updated.count !== 1) throw new RollbackLifecycleResult({ ok: false, error: partnerError('ROW_STALE') });
     if (row.customerContractId) await tx.salesContract.update({ where: { id: row.customerContractId },
       data: { status: 'CANCELLED', lostAt: new Date(at.instant) } });
+    if (row.internalRecordId) await releaseContractAdvanceWithin(tx, { contractId: row.internalRecordId, actorId: dependencies.actorId, kind: 'CANCELLATION' });
     if (row.customerContractId) await enqueueContractCancellationNotice(tx, {
       contractId: row.customerContractId, eventKey: `partner-cancel:${eventId}`, at: new Date(at.instant),
     });

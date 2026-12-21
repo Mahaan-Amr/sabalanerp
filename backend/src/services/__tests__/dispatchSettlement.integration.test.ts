@@ -153,6 +153,14 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     for (const receipt of before.receipts) {
       assert.equal(restored.find(r=>r.receiptId===receipt.id)?.deltaRials,receipt.checkInstrumentId?50n:30n);
     }
+    const increased=await createDispatchCorrection(db,{waybillId:waybill.id,reason:'برگشت اصلاح با حفظ اصل خروج',effectiveAt:new Date(),
+      actorId:actor.id,authority,reversalOfId:correction.id,lines:[{contractItemId:changed.sourceContractItemId!,quantity:'1'}]});
+    await postDispatchCorrection(db,{correctionId:increased.id,actorId:actor.id,authority,idempotencyKey:'opposite-correction'});
+    const increasedAccount=await read();
+    assert.equal(increasedAccount.debitOpenRials,80n);
+    assert.equal(increasedAccount.netBalanceRials,-265n);
+    assert.equal(increasedAccount.openItems.find(row=>row.kind==='RECEIVABLE')?.correctionInvoiceId,
+      invoices.find(row=>row.contractId===changed.sourceContractId)!.id);
     // A later receipt can target exact amounts across two trips. The third
     // portion belongs to the same customer but must stay open.
     const other=await db.$transaction(tx=>tripInvoiceFixture(tx,f.common.occurredAt),{timeout:60000});

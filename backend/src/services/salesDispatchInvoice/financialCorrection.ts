@@ -10,7 +10,7 @@ import { partnerOwner } from '../accountingPartnerWorkspace';
 import { auditSalesInvoice } from './lifecycle';
 import { invoicePortions } from './reservations';
 import { restoreConsumption } from './restoreConsumption';
-import { bytesHash, invoiceSourceHash, SalesInvoiceError, type InvoiceSource } from './source';
+import { bytesHash, invoiceSourceHash, sourceHash, SalesInvoiceError, type InvoiceSource } from './source';
 import type { IssuedInvoiceSnapshot } from './render';
 
 type Tx = Prisma.TransactionClient;
@@ -60,6 +60,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
     const {number,issuedAt,replacesNumber,pdfLayoutVersion,documentStatus,...basis}=original.snapshot as unknown as IssuedInvoiceSnapshot;
     if (bytesHash(original.pdf)!==original.pdfSha256 || invoiceSourceHash(basis)!==original.sourceHash ||
         basis.evidence[0].allocationHash!==evidence.allocationHash || basis.evidence[0].waybillId!==evidence.waybillId ||
+        sourceHash(basis.evidence[0].pricing)!==sourceHash(evidence.pricing) ||
         basis.currency!==source.currency || basis.lines.length!==source.lines.length ||
         basis.lines.some(l=>!source.lines.some(v=>v.key===l.key && v.productRowId===l.productRowId))) return invalid();
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'customer-account:'+profile.partySourceId}))`;

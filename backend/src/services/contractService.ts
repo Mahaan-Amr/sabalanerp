@@ -1,3 +1,4 @@
+import { releaseOnReduction, releaseContractAdvanceWithin } from './customerAdvanceRelease';
 import { validateContractAccess } from './salesContractAccess';
 export { validateContractAccess } from './salesContractAccess';
 import { prisma } from '../lib/prisma';
@@ -1492,6 +1493,15 @@ export async function updateContract(
       await tx.accountingAuditLog.create({ data: { contractId, actorId: userId, action: 'DISPATCH_AUTHORITY_SUPERSEDED',
         entityType: 'ContractDispatchAuthority', entityId: authority.id, beforeState: toJsonValue(authority), afterState: { status: 'SUPERSEDED' } } });
     }
+    if (transactionContract.customerId !== persistedContract.customerId) {
+      // The ownership trigger requires releases against the original customer.
+      const balance = await tx.accountingCustomerAdvanceMovement.aggregate({
+        where: { ordinaryContractId: contractId }, _sum: { deltaRials: true },
+      });
+      if (balance._sum.deltaRials?.gt(0)) throw new Error('ابتدا پیش‌دریافت مشتری قبلی را آزاد کنید.');
+    } else if (!data.cancelContract) {
+      await releaseOnReduction(tx, contractId, userId, transactionContract, persistedContract);
+    }
     await synchronizeSellerCredit(tx, persistedContract, userId);
     await validateSpecialCustomerCreditPlan(tx, persistedContract);
     if (data.cancelContract === true) {
@@ -1714,6 +1724,7 @@ export async function rejectContract(
         }
       }
     });
+    await releaseContractAdvanceWithin(tx, { contractId, actorId: userId, kind: 'CANCELLATION' });
     await enqueueContractCancellationNotice(tx, { contractId, eventKey: `ordinary-reject:${randomUUID()}`, at: cancellationAt });
     return updatedContract;
   });

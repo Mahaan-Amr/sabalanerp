@@ -1,3 +1,5 @@
+import { ContractConfirmationService } from '../contractConfirmationService';
+import { releaseOnReduction } from '../customerAdvanceRelease';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -14,10 +16,11 @@ test('designating across receipt and credit preserves liabilities and fences dir
     await db.user.create({ data: { id: f.actor.id, username: f.actor.id, email: 'advance@example.invalid',
       password: 'no-login', firstName: 'Test', lastName: 'Accountant', role: 'ADMIN' } });
     const department = await db.department.create({ data: { name: randomUUID(), namePersian: 'آزمون' } });
-    const contract = await db.salesContract.create({ data: { customerId: customer.slice(9), createdBy: f.actor.id,
+    const makeContract = () => db.salesContract.create({ data: { customerId: customer.slice(9), createdBy: f.actor.id,
       responsibleSellerId: f.actor.id, departmentId: department.id, contractNumber: randomUUID(), title: 'Test', titlePersian: 'آزمون',
       content: '', status: 'SIGNED', commercialFlowVersion: 1, commercialRevision: 1, salesApprovalRevision: 1,
       customerAcceptanceRevision: 1, createdAt: f.common.occurredAt, totalAmount: 300 } });
+    const contract = await makeContract();
     const bank = { financialAccountId: f.financial.id, bankLedgerId: f.bank.id };
     const receipt = await recordCustomerWorkspaceTreasury(db, customer, { ...f.common, ...bank, kind: 'RECEIPT',
       amountRials: 3000n, allocations: [], idempotencyKey: randomUUID() });
@@ -69,9 +72,42 @@ test('designating across receipt and credit preserves liabilities and fences dir
     assert.equal(final.advanceMovements.length, 3);
     assert.equal(final.contracts[0].advance!.designatedRials, 5001n);
     assert.equal(final.debitOpenRials, 99n);
+    const origin = final.advanceMovements.find(row => row.receiptId === receipt.id)!;
+    const destination = await makeContract();
+    const targetAdvance = (await read()).contracts.find(row => row.id === destination.id)!.advance!;
+    const transfer = { ...base, idempotencyKey: randomUUID(), sourceAllocations: [], allocationVersion: final.allocationVersion,
+      designations: [{ originId: origin.id, receiptId: receipt.id, amountRials: 1234n,
+        contractId: destination.id, version: targetAdvance.version }] };
+    await prepareCustomerAllocationIntent(db, customer, transfer);
+    const moved = await recordCustomerWorkspaceTreasury(db, customer, transfer);
+    assert.deepEqual(await recordCustomerWorkspaceTreasury(db, customer, transfer), moved);
+    const transferred = await read();
+    assert.equal(transferred.contracts.find(row => row.id === destination.id)!.advance!.designatedRials, 1234n);
+    const incoming = transferred.advanceMovements.find(row => row.kind === 'TRANSFER_IN')!;
+    assert.equal(incoming.receiptId, receipt.id);
+    assert.equal(incoming.actorId, f.actor.id);
+    const release = { ...base, sourceAllocations: [], idempotencyKey: randomUUID(), allocationVersion: transferred.allocationVersion,
+      designations: [{ originId: incoming.id, receiptId: receipt.id, amountRials: 1n, release: true,
+        contractId: destination.id, version: transferred.allocationVersion! }] };
+    await prepareCustomerAllocationIntent(db, customer, release);
+    await recordCustomerWorkspaceTreasury(db, customer, release);
+    const released = await read();
+    assert.equal(released.receipts.find(row => row.id === receipt.id)!.freeRials, 1n);
+    assert.equal(released.netBalanceRials, final.netBalanceRials);
+    await db.$transaction(tx => releaseOnReduction(tx, destination.id, f.actor.id, destination, { totalAmount: '100', currency: 'تومان' }));
+    const reduced = await read();
+    assert.equal(reduced.contracts.find(row => row.id === destination.id)!.advance!.designatedRials, 1000n);
+    const cancel = () => db.$transaction(transaction => new ContractConfirmationService().cancelContract({
+      contractId: destination.id, requestedBy: f.actor.id, canCancelApproved: true, transaction,
+    }));
+    assert.equal((await cancel()).success, true);
+    assert.equal((await cancel()).success, true);
+    const canceled = await read();
+    assert.equal(canceled.receipts.find(row => row.id === receipt.id)!.freeRials, 1234n);
+    assert.equal(canceled.netBalanceRials, final.netBalanceRials);
     const stale = { ...only, idempotencyKey: randomUUID() };
     await prepareCustomerAllocationIntent(db, customer, stale);
     await assert.rejects(recordCustomerWorkspaceTreasury(db, customer, stale), { code: 'ADVANCE_CHANGED' });
-    assert.equal((await read()).advanceMovements.length, 3);
+    assert.equal((await read()).advanceMovements.length, 8);
   } finally { await f.close(); }
 });

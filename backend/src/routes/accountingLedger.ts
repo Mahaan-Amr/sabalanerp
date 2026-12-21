@@ -246,6 +246,8 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
   ...(req.body.allocationVersion == null ? {} : { allocationVersion: String(req.body.allocationVersion) }),
   ...(req.body.designations == null ? {} : { designations: customerCommandArray(req.body.designations, 'سهم قرارداد').map(row => ({
     receiptId: row.receiptId, creditItemId: row.creditItemId, contractId: String(row.contractId || ''),
+    ...(row.originId == null ? {} : { originId: String(row.originId) }),
+    ...(row.release == null ? {} : { release: row.release }),
     version: String(row.version || ''), amountRials: wholeRials(row.amountRials),
   })) }),
   sourceAllocations: req.body.sourceAllocations == null ? undefined : customerCommandArray(req.body.sourceAllocations, 'سهم منابع').map(row => ({

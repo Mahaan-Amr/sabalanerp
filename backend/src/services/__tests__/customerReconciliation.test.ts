@@ -59,3 +59,11 @@ test('equal drift in debt and credit cannot hide behind an unchanged net', () =>
   const result = reconcileCustomer({ ...account, debitOpenRials: 61n, unallocatedCreditRials: 11n }, ledger, []);
   assert.deepEqual(result.issues.map(row => row.code), ['DEBT_TOTAL', 'FREE_TOTAL']);
 });
+
+test('designating receipt and independent credit reduces allocatable funds without changing ledger balance', () => {
+  const result = reconcileCustomer({ ...account, standaloneCreditRials: 5n,
+    activityItems: [...account.activityItems, { id: 'credit', kind: 'CREDIT', originalRials: 5n, remainingRials: 5n, designatedRials: 4n }],
+    receipts: [{ ...account.receipts[0], designatedRials: 8n, refundableRials: 2n }] }, { ...ledger, netRials: 45n }, []);
+  assert.deepEqual(result.issues, []);
+  assert.equal(result.allocatableRials, 3n);
+});

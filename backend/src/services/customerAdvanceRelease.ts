@@ -1,3 +1,4 @@
+import { amountInToman } from './sellerCommitments/money';
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
@@ -30,8 +31,10 @@ export function advanceReleasePlan<T extends Movement>(rows: T[], retain: bigint
     const available = remaining - reserved;
     if (available < 0n || reserved < 0n) throw new Error('INVALID_ADVANCE_BALANCE');
     const amount = available < excess ? available : excess;
-    if (amount > 0n) releases.push({ origin, amount });
-    if (amount > 0n) excess -= amount;
+    if (amount > 0n) {
+      releases.push({ origin, amount });
+      excess -= amount;
+    }
   }
   if (excess > 0n) throw new AccountingCustomerTreasuryError('ADVANCE_RESERVED',
     'ابتدا رزرو فاکتور خروج را تعدیل یا لغو کنید.', 409);
@@ -61,4 +64,14 @@ export async function releaseContractAdvanceWithin(tx: Prisma.TransactionClient,
       } });
     }
   }
+}
+
+type Value = { totalAmount: Prisma.Decimal | string | null; currency: string };
+export async function releaseOnReduction(tx: Prisma.TransactionClient, contractId: string, actorId: string,
+  previous: Value, next: Value) {
+  const prior = amountInToman(previous.totalAmount ?? '0', previous.currency);
+  const updated = amountInToman(next.totalAmount ?? '0', next.currency);
+  if (!prior || !updated || !updated.lt(prior)) return;
+  await releaseContractAdvanceWithin(tx, { contractId, actorId, kind: 'REDUCTION',
+    retainRials: BigInt(updated.mul(10).toFixed(0)) });
 }

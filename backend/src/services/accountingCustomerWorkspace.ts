@@ -1,3 +1,4 @@
+import { advanceShares } from './customerAdvanceRelease';
 import { customerName, resolveCustomerWorkspace } from './accountingCustomerIdentity';
 export { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { randomUUID } from 'node:crypto';
@@ -93,6 +94,8 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const tx = scope.database;
     const resolved = await resolveCustomerWorkspace(tx, input.id);
     const projection = resolved.profile ? await projectCustomerAccountPrisma(tx, { profileId: resolved.profile.id, asOf: input.asOf }) : null;
+    const available = new Map(advanceShares(projection?.advanceMovements ?? []).map(share =>
+      [share.origin.id, share.remaining - share.reserved]));
     const version = projection ? allocationVersion(projection) : undefined;
     const creditAllocations = projection?.creditAllocations ?? [];
     const creditReversals = resolved.profile
@@ -156,7 +159,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.freeRials, 0n),
-      advanceMovements: projection?.advanceMovements ?? [], allocationVersion: version,
+      advanceMovements: projection?.advanceMovements.map(row => ({ ...row, availableRials: available.get(row.id) ?? 0n })) ?? [], allocationVersion: version,
       contracts: contracts.map(contract => ({ ...contract, advance: advances?.get(contract.id) })),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,

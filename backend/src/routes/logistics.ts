@@ -1,3 +1,4 @@
+import { projectAccountingDispatchCandidateSummary } from '../services/accountingDispatchCandidatePresentation';
 import { hasManagerialLoadingAuthority } from '../services/managerialLoadingAuthority';
 import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
 import { selectLoadingTransport, retirePersonalLoadingDraft } from '../services/personalLoadingPickup';
@@ -7,7 +8,8 @@ import { prisma } from '../lib/prisma';
 import { createSalesInvoiceRouter } from '../services/salesDispatchInvoice/routes';
 import express, { Response } from 'express';
 import { body, validationResult } from 'express-validator';
-import { GuardDriverQueueTurnStatus, Prisma, PrismaClient, SecurityDriverQueueTurnStatus } from '@prisma/client';
+import { loadingPage } from '../services/logisticsLoadingPage';
+import { LogisticsLoadingStatus, GuardDriverQueueTurnStatus, Prisma, PrismaClient, SecurityDriverQueueTurnStatus } from '@prisma/client';
 import { protect } from '../middleware/auth';
 import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
 import { requireFeatureAccess, requireNarrowFeatureAccess, FEATURE_PERMISSIONS, FEATURES } from '../middleware/feature';
@@ -49,9 +51,39 @@ const EDITABLE_STATUS = 'DRAFT';
 const FINALIZED_STATUS = 'FINALIZED';
 const CANCELLED_STATUS = 'CANCELLED';
 
+function dashboardDrivers(loading: {
+  canonicalAllocationRevisions: { queueTurn: { admissionSnapshot: Prisma.JsonValue } }[];
+  guardQueueTurns: { admissionSnapshot: Prisma.JsonValue }[];
+  driverAssignments: { driverSnapshot: Prisma.JsonValue }[];
+  driverSnapshot: Prisma.JsonValue;
+}) {
+  const turns = loading.canonicalAllocationRevisions.length
+    ? loading.canonicalAllocationRevisions.map(revision => revision.queueTurn)
+    : loading.guardQueueTurns;
+  if (turns.length) return turns.map(queueTurn => {
+    const { driverName, plate } = projectAccountingDispatchCandidateSummary({ queueTurn });
+    return { driverName, plate };
+  });
+
+  const snapshots = loading.driverAssignments.length
+    ? loading.driverAssignments.map(assignment => assignment.driverSnapshot)
+    : loading.driverSnapshot ? [loading.driverSnapshot] : [];
+  return snapshots.map(snapshot => {
+    const driver = (snapshot ?? {}) as { firstName?: string; lastName?: string; vehiclePlate?: string };
+    return {
+      driverName: [driver.firstName, driver.lastName].filter(Boolean).join(' ').trim() || null,
+      plate: typeof driver.vehiclePlate === 'string' ? driver.vehiclePlate.trim() || null : null,
+    };
+  });
+}
+
 function loadingListDriver(turn: { admissionSnapshot: Prisma.JsonValue }) {
   const { driver } = (turn.admissionSnapshot ?? {}) as { driver?: { firstName?: string; lastName?: string } };
-  return { admissionSnapshot: { driver: { firstName: driver?.firstName, lastName: driver?.lastName } } };
+  const { plate } = projectAccountingDispatchCandidateSummary({ queueTurn: turn });
+  return { admissionSnapshot: {
+    driver: { firstName: driver?.firstName, lastName: driver?.lastName },
+    plate: { plate },
+  } };
 }
 
 function finalizationPrerequisite(
@@ -910,7 +942,17 @@ router.get('/dashboard', canView, canViewDashboard, async (req: any, res: Respon
       where: scope.where(),
       take: 8,
       orderBy: { updatedAt: 'desc' },
-      include: { customer: true, project: true, lines: true, _count: { select: { canonicalAllocationDrafts: true } } }
+      include: {
+        customer: true, project: true, lines: true,
+        driverAssignments: { select: { driverSnapshot: true }, orderBy: { createdAt: 'asc' } },
+        guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
+        canonicalAllocationRevisions: {
+          distinct: ['queueTurnId'],
+          select: { queueTurnId: true, queueTurn: { select: { admissionSnapshot: true } } },
+          orderBy: { finalizedAt: 'asc' },
+        },
+        _count: { select: { canonicalAllocationDrafts: true } },
+      }
     });
     return { drafts, finalized, cancelled, drivers, recent };
     });
@@ -920,6 +962,7 @@ router.get('/dashboard', canView, canViewDashboard, async (req: any, res: Respon
       data: {
         metrics: { drafts, finalized, cancelled, drivers },
         recent: recent.map((loading) => ({
+          drivers: dashboardDrivers(loading),
           id: loading.id,
           loadingNumber: loading.loadingNumber,
           status: loading.status,
@@ -1175,32 +1218,38 @@ router.post('/projects/:projectId/draft', canEdit, canCreateLoadings, async (req
 router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response) => {
   try {
     const status = req.query.status ? String(req.query.status) : undefined;
+    const page = Number(req.query.page ?? 1);
+    if (!Number.isSafeInteger(page) || page < 1 ||
+        (status && !Object.values(LogisticsLoadingStatus).includes(status as LogisticsLoadingStatus))) {
+      return res.status(400).json({ success: false, error: 'Invalid loading page or status' });
+    }
     const projectId = req.query.projectId ? String(req.query.projectId) : undefined;
-    const loadings = await withLogisticsLoadingReadScope(prisma, { actorId: req.user.id, correlationId: randomUUID() },
-      scope => scope.database.logisticsLoading.findMany({
-      where: scope.where({
-        ...(status ? { status: status as any } : {}),
-        ...(projectId ? { projectId } : {})
-      }),
-      include: {
-        customer: true,
-        project: true,
-        lines: true,
-        corrections: true,
-        driverAssignments: { include: { vehiclePair: true, queueTurn: true } },
-        guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
-        canonicalAllocationRevisions: {
-          select: { queueTurnId: true, revisionNumber: true, queueTurn: { select: { admissionSnapshot: true } } },
-          orderBy: { finalizedAt: 'asc' },
-        },
-        _count: { select: { canonicalAllocationDrafts: true } }
-      },
-      orderBy: { updatedAt: 'desc' },
-      take: 100
-    }));
+    const search = String(req.query.search ?? '').trim();
+    const { loadings, pagination } = await withLogisticsLoadingReadScope(prisma,
+      { actorId: req.user.id, correlationId: randomUUID() }, async scope => {
+        const { ids, pagination } = await loadingPage(scope.database, scope.loadingAccessSql,
+          { page, status: status as LogisticsLoadingStatus | undefined, projectId, search });
+        const loadings = await scope.database.logisticsLoading.findMany({
+          where: scope.where({ id: { in: ids } }),
+          include: {
+            customer: true,
+            project: true,
+            driverAssignments: { include: { vehiclePair: true, queueTurn: true } },
+            guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
+            canonicalAllocationRevisions: {
+              select: { queueTurnId: true, revisionNumber: true, queueTurn: { select: { admissionSnapshot: true } } },
+              orderBy: { finalizedAt: 'asc' },
+            },
+            _count: { select: { canonicalAllocationDrafts: true, lines: true, corrections: true } }
+          },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        });
+        return { loadings, pagination };
+      });
 
     res.json({
       success: true,
+      pagination,
       data: loadings.map((loading) => ({
         id: loading.id,
         sourceKind: loading.sourceKind,
@@ -1213,8 +1262,8 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         customerName: `${loading.customer.firstName} ${loading.customer.lastName}`.trim(),
         projectName: loading.project?.projectName || loading.project?.address,
         projectId: loading.projectId,
-        lineCount: loading.lines.length,
-        correctionCount: loading.corrections.length,
+        lineCount: loading._count.lines,
+        correctionCount: loading._count.corrections,
         driverSnapshot: loading.driverSnapshot,
         guardQueueTurns: loading.guardQueueTurns.map(loadingListDriver),
         canonicalAllocationRevisions: loading.canonicalAllocationRevisions.map(revision => ({

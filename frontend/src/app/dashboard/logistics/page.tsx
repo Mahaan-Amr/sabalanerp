@@ -8,7 +8,7 @@ import { hrDutyApi, type DestinationDuty } from '@/features/hr-duties/hrDutyApi'
 import { destinationDutyHref } from '@/features/cross-workspace-duties/dutyDestination';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { dispatchCaseReference } from '@/features/dispatch-case/dispatchCasePresentation';
-import { StatusBadge, dateFa } from './logistics-ui';
+import { DriverPlateList, StatusBadge, dateFa } from './logistics-ui';
 import { logisticsReportsAPI } from '@/features/logistics/logisticsReportsApi';
 
 export default function LogisticsDashboardPage() {
@@ -87,6 +87,7 @@ export default function LogisticsDashboardPage() {
             <p className="font-bold">{row.customerName || 'مشتری ثبت نشده'}</p>
             <p className="text-sm sds-text-secondary">{row.projectName || 'پروژه ثبت نشده'}</p>
           </> },
+          { id: 'drivers', header: 'راننده / شماره پلاک', cell: row => <DriverPlateList drivers={row.drivers} /> },
           { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: row => <>
             <StatusBadge status={row.status} />
             {loadingFinalizationPrerequisite(row) === 'CANONICAL_ALLOCATION_REQUIRED' &&

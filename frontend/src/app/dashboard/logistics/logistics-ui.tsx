@@ -48,6 +48,28 @@ export const driverName = (snapshot: any) => {
   return `${snapshot.firstName || ''} ${snapshot.lastName || ''}`.trim() || 'بدون راننده';
 };
 
+type DriverPlate = { driverName: string | null; plate: string | null };
+
+export function DriverPlateList({ drivers }: { drivers?: DriverPlate[] }) {
+  if (!drivers?.length) return <>بدون راننده</>;
+  return <div className="space-y-2">
+    {drivers.map(({ driverName, plate }, index) => (
+      <div key={index}>
+        <p className="font-semibold">{driverName || 'بدون راننده'}</p>
+        <p className="whitespace-nowrap text-sm sds-text-secondary"><bdi dir="ltr">{plate || '—'}</bdi></p>
+      </div>
+    ))}
+  </div>;
+}
+
+export function LoadingDriverPlates({ loading }: { loading: unknown }) {
+  const drivers = loadingDriverSnapshots(loading).map(snapshot => ({
+    driverName: driverName(snapshot),
+    plate: snapshot?.vehiclePlate,
+  }));
+  return <DriverPlateList drivers={drivers} />;
+}
+
 export const loadingDriversName = (loading: any) => {
   const drivers = loadingDriverSnapshots(loading);
   if (drivers.length) {

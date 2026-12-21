@@ -26,15 +26,18 @@ import {
   ErpCard,
   ErpEmptyState,
   ErpInlineState,
-  ErpLoading,
   ErpPagination,
 
 } from "@/components/erp";
 import { dashboardAPI, logisticsAPI } from "@/lib/api";
-import { normalizeDigits } from "@/lib/numberFormat";
-import { StatusBadge, dateFa, loadingDriversName, statusLabels } from "../logistics-ui";
+import { LoadingDriverPlates, StatusBadge, dateFa, statusLabels } from "../logistics-ui";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
 import { userFacingError } from "@/features/dispatch/userFacingError";
+
+const emptyPagination = {
+  page: 1, totalPages: 1, pageSize: 40, total: 0,
+  counts: { ALL: 0, DRAFT: 0, FINALIZED: 0, CANCELLED: 0 },
+};
 
 const loadingHref = (row: { id: string; sourceKind?: string; status?: string }, edit = false) =>
   edit || (row.sourceKind === "PARTNER_CASE" && row.status === "DRAFT")
@@ -53,16 +56,22 @@ export default function LogisticsLoadingsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [rows, setRows] = useState<any[]>([]);
-  const [status, setStatus] = useState("ALL");
-  useEffect(() => {
-    const requested = searchParams.get("status");
-    setStatus(requested && ["DRAFT", "FINALIZED", "CANCELLED"].includes(requested) ? requested : "ALL");
-  }, [searchParams]);
+  const requestedStatus = searchParams.get("status") || "ALL";
+  const [status, setStatus] = useState(Object.keys(statusLabels).includes(requestedStatus) ? requestedStatus : "ALL");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState(emptyPagination);
+  const [refresh, setRefresh] = useState(0);
+  const load = () => setRefresh(value => value + 1);
+  useEffect(() => {
+    setStatus(Object.keys(statusLabels).includes(requestedStatus) ? requestedStatus : "ALL");
+    setPage(1);
+  }, [requestedStatus]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [acting, setActing] = useState(false);
   const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [actionRequest, setActionRequest] = useState<null | {
     action: "finalize" | "delete" | "cancel";
@@ -79,72 +88,50 @@ export default function LogisticsLoadingsPage() {
     may("CANCEL_LOADING") && row.status !== "CANCELLED";
   const canEdit = (row: any) => may("EDIT_LOADING") && row.status === "DRAFT";
 
-  const load = async () => {
-    setError("");
-    try {
-      setIsLoading(true);
-      const [response, availability] = await Promise.all([
-        logisticsAPI.getLoadings(),
-        dashboardAPI.getActionAvailability("logistics"),
-      ]);
-      if (response.data.success) {
-        setRows(response.data.data);
-      }
-      setActionAvailability(availability.data.data || {});
-    } catch (err: any) {
-      setActionAvailability({});
-      if ([401, 403].includes(err?.response?.status)) { setRows([]); setSelectedIds([]); }
-      setError(userFacingError(err, "دریافت بارگیری‌ها ناموفق بود."));
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
+  const lastSearch = useRef("");
   useEffect(() => {
-    void load();
-  }, []);
-
-  const counts = useMemo(
-    () => ({
-      ALL: rows.length,
-      DRAFT: rows.filter((row) => row.status === "DRAFT").length,
-      FINALIZED: rows.filter((row) => row.status === "FINALIZED").length,
-      CANCELLED: rows.filter((row) => row.status === "CANCELLED").length,
-    }),
-    [rows],
-  );
-
-  const filteredRows = useMemo(() => {
-    const normalized = normalizeDigits(search.trim()).toLowerCase();
-    return rows.filter((row) => {
-      if (status !== "ALL" && row.status !== status) return false;
-      if (!normalized) return true;
-      return [
-        row.loadingNumber,
-        row.customerName,
-        row.projectName,
-        loadingDriversName(row),
-        row.status,
-      ].some((value) =>
-        normalizeDigits(String(value || ""))
-          .toLowerCase()
-          .includes(normalized),
-      );
-    });
-  }, [rows, search, status]);
+    let current = true;
+    const controller = new AbortController();
+    setIsLoading(true);
+    setLoadError("");
+    setSelectedIds([]);
+    const timer = window.setTimeout(async () => {
+      lastSearch.current = search;
+      try {
+        const [response, availability] = await Promise.all([
+          logisticsAPI.getLoadings({ page, search: search.trim() || undefined,
+            status: status === "ALL" ? undefined : status }, controller.signal),
+          dashboardAPI.getActionAvailability("logistics"),
+        ]);
+        if (!current) return;
+        if (!response.data.success) throw new Error("دریافت بارگیری‌ها ناموفق بود.");
+        setRows(response.data.data);
+        setPagination(response.data.pagination);
+        if (response.data.pagination.page !== page) setPage(response.data.pagination.page);
+        setActionAvailability(availability.data.data || {});
+      } catch (err) {
+        if (!current) return;
+        setRows([]);
+        setPagination(emptyPagination);
+        setActionAvailability({});
+        setLoadError(userFacingError(err, "دریافت بارگیری‌ها ناموفق بود."));
+      } finally {
+        if (current) setIsLoading(false);
+      }
+    }, search !== lastSearch.current && search.trim() ? 300 : 0);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [page, search, status, refresh]);
 
   const selectedRows = useMemo(
     () => rows.filter((row) => selectedIds.includes(row.id)),
     [rows, selectedIds],
   );
   const selectedWithoutAllocation = selectedRows.filter(needsAllocation).length;
-  const selectedVisibleRows = useMemo(
-    () => filteredRows.filter((row) => selectedIds.includes(row.id)),
-    [filteredRows, selectedIds],
-  );
-  const allVisibleSelected =
-    filteredRows.length > 0 &&
-    selectedVisibleRows.length === filteredRows.length;
+  const allVisibleSelected = rows.length > 0 && selectedRows.length === rows.length;
 
   const toggleSelected = (id: string) => {
     setSelectedIds((current) =>
@@ -154,34 +141,7 @@ export default function LogisticsLoadingsPage() {
     );
   };
 
-  const toggleVisible = () => {
-    const visibleIds = filteredRows.map((row) => row.id);
-    setSelectedIds((current) => {
-      if (allVisibleSelected)
-        return current.filter((id) => !visibleIds.includes(id));
-      return Array.from(new Set([...current, ...visibleIds]));
-    });
-  };
-
-  const selectByStatus = (nextStatus: string) => {
-    setStatus(nextStatus);
-    setSelectedIds(
-      rows.filter((row) => row.status === nextStatus).map((row) => row.id),
-    );
-  };
-
-  const removeMissingSelections = (nextRows: any[]) => {
-    const nextIds = new Set(nextRows.map((row) => row.id));
-    setSelectedIds((current) => current.filter((id) => nextIds.has(id)));
-  };
-
-  const reloadAfterAction = async () => {
-    const response = await logisticsAPI.getLoadings();
-    if (response.data.success) {
-      setRows(response.data.data);
-      removeMissingSelections(response.data.data);
-    }
-  };
+  const toggleVisible = () => setSelectedIds(allVisibleSelected ? [] : rows.map(row => row.id));
 
   const runSingle = async (
     row: any,
@@ -285,7 +245,7 @@ export default function LogisticsLoadingsPage() {
       setActionRequest(null);
       setActionReason("");
       setSelectedIds([]);
-      await reloadAfterAction();
+      load();
       if (failures.length) {
         setError(`برخی عملیات‌ها ناموفق بود: ${failures.join(" | ")}`);
       } else {
@@ -304,7 +264,6 @@ export default function LogisticsLoadingsPage() {
     }
   };
 
-  if (isLoading && !rows.length) return <ErpLoading />;
 
   return (
     <LogisticsPage
@@ -328,13 +287,14 @@ export default function LogisticsLoadingsPage() {
       ]}
     >
       {message && <ErpInlineState kind="success" title={message} />}
+      {loadError && <ErpInlineState kind="error" title={loadError} action={{ label: "به‌روزرسانی فهرست", onClick: load }} />}
       {error && <ErpInlineState kind="error" title={error} action={{ label: "به‌روزرسانی فهرست", onClick: load }} />}
 
       <ErpFilters layout="compact" showLabels filters={[
-        { id: 'search', type: 'search', label: 'جستجوی بارگیری', value: search, onChange: setSearch,
-          placeholder: 'شماره، مشتری، پروژه، راننده یا وضعیت' },
-        { id: 'status', type: 'select', label: 'وضعیت بارگیری', value: status, onChange: setStatus,
-          options: Object.entries(counts).map(([value, count]) => ({ value, count, label: statusLabels[value] || 'همه' })) },
+        { id: 'search', type: 'search', label: 'جستجوی بارگیری', value: search, onChange: value => { setSearch(value); setPage(1); },
+          placeholder: 'شماره بارگیری، مشتری، پروژه، راننده، پلاک یا وضعیت' },
+        { id: 'status', type: 'select', label: 'وضعیت بارگیری', value: status, onChange: value => { setStatus(value); setPage(1); },
+          options: Object.entries(pagination.counts).map(([value, count]) => ({ value, count, label: statusLabels[value] || 'همه' })) },
       ]} />
 
       {selectedRows.length > 0 && (
@@ -356,11 +316,11 @@ export default function LogisticsLoadingsPage() {
                 onClick={toggleVisible}
                 tone="neutral"
                 variant="soft"
-                disabled={!filteredRows.length || acting}
+                disabled={!rows.length || acting}
               />
               <ErpButton
-                label="انتخاب پیش‌نویس‌ها"
-                onClick={() => selectByStatus("DRAFT")}
+                label="انتخاب پیش‌نویس‌های این صفحه"
+                onClick={() => setSelectedIds(rows.filter(row => row.status === "DRAFT").map(row => row.id))}
                 tone="warning"
                 variant="soft"
                 disabled={acting}
@@ -410,7 +370,7 @@ export default function LogisticsLoadingsPage() {
         </ErpCard>
       )}
 
-      <ErpListContent density="compact" rows={filteredRows} rowKey={row => row.id}
+      <ErpListContent isLoading={isLoading} density="compact" rows={rows} rowKey={row => row.id}
         columns={[
           { id: 'selection', mobilePlacement: 'header',
             header: <ErpCheckbox label="انتخاب همه بارگیری‌های نمایش‌داده‌شده" checked={allVisibleSelected} onChange={toggleVisible} />,
@@ -428,7 +388,7 @@ export default function LogisticsLoadingsPage() {
           { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: row => <>
             <StatusBadge status={row.status} />
             {needsAllocation(row) && <p className="text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}</> },
-          { id: 'drivers', header: 'رانندگان', cell: loadingDriversName },
+          { id: 'drivers', header: 'راننده / شماره پلاک', cell: row => <LoadingDriverPlates loading={row} /> },
           { id: 'date', header: 'تاریخ', cell: row => dateFa(row.loadingDate) },
         ]}
         rowActionMode="menu"
@@ -442,15 +402,15 @@ export default function LogisticsLoadingsPage() {
           ...(canDelete(row) ? [{ label: 'حذف پیش‌نویس', icon: FaTrash, tone: 'danger' as const,
             disabled: acting, onClick: () => void runSingle(row, 'delete') }] : []),
         ]}
-        emptyState={!error && <ErpEmptyState icon={FaTruck} title="بارگیری‌ای برای نمایش وجود ندارد" />}
+        emptyState={!error && !loadError && <ErpEmptyState icon={FaTruck} title="بارگیری‌ای برای نمایش وجود ندارد" />}
       />
 
       <ErpPagination
-        currentPage={1}
-        totalPages={1}
-        onPageChange={() => undefined}
-        totalItems={filteredRows.length}
-        itemsPerPage={filteredRows.length || 1}
+        currentPage={pagination.page}
+        totalPages={pagination.totalPages}
+        onPageChange={setPage}
+        totalItems={pagination.total}
+        itemsPerPage={pagination.pageSize}
         itemLabel="بارگیری"
       />
       <ErpSheet
@@ -498,7 +458,8 @@ export default function LogisticsLoadingsPage() {
                 : "پیش از اجرا، تعداد و نوع عملیات را بازبینی کنید."
             }
           />
-          {error && <ErpInlineState kind="error" title={error} />}
+          {loadError && <ErpInlineState kind="error" title={loadError} action={{ label: "به‌روزرسانی فهرست", onClick: load }} />}
+      {error && <ErpInlineState kind="error" title={error} />}
           {actionRequest?.action === "cancel" && actionRequest.targets.some(row => row.status === "FINALIZED") && (
             <ErpInlineState kind="stale" title="برای لغو پیش از خروج، ابتدا فاکتور و بارنامه‌های صادرشده را در حسابداری ابطال کنید." />
           )}

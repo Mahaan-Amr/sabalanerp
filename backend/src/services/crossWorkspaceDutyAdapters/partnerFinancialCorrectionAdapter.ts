@@ -1,3 +1,4 @@
+import { releaseContractAdvanceWithin, releaseOnReduction } from '../customerAdvanceRelease';
 import { randomUUID } from 'node:crypto';
 import { enqueueContractCancellationNotice } from '../contractCancellationNotice';
 import { readRetailCorrectionState } from '../partnerSales/corrections/persistedRetailState';
@@ -407,6 +408,8 @@ async function activateShared(tx: Transaction, input: {
   if (updated.count !== 1) return { ok: false, error: partnerError('ROW_STALE') };
   await tx.sabalanToPartnerSaleRecord.update({ where: { id: current.internalRecordId },
     data: { expectedRevision: successor.revision, integrityHash: successor.integrityHash } });
+  await releaseOnReduction(tx, current.internalRecordId, input.command.idempotency.actorId,
+    { totalAmount: previousMoney.net, currency: previousMoney.currency }, { totalAmount: nextMoney.net, currency: nextMoney.currency });
   const customerProjection = successor.customerProjection;
   const retail = moneyEnvelope(successor.retailEnvelope);
   if (!retail) return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
@@ -534,6 +537,8 @@ async function finalizeVoid(tx: Transaction, input: {
     stateRevision: current.stateRevision, commitmentEventId: current.commitmentEventId },
     data: { state: 'VOIDED', stateRevision: { increment: 1 } } });
   if (updated.count !== 1 || !current.customerContractId) return { ok: false, error: partnerError('ROW_STALE') };
+  if (current.internalRecordId) await releaseContractAdvanceWithin(tx, { contractId: current.internalRecordId,
+    actorId: input.command.idempotency.actorId, kind: 'CANCELLATION' });
   await tx.salesContract.update({ where: { id: current.customerContractId }, data: { status: 'CANCELLED',
     isInactive: true, inactiveAt: new Date(instant), inactiveBy: input.command.idempotency.actorId,
     inactiveReason: input.command.reason } });

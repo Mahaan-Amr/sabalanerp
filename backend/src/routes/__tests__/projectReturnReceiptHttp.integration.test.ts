@@ -578,9 +578,11 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal(candidate.dispatchEvidenceId, null);
     assert.equal(candidate.remainingQuantity, '8.000');
     assert.deepEqual(candidate.mandatory, [{ percent: '20', increaseRials: '6000000', rateRials: '6000000', unit: 'squareMeter' }]);
-    const profile = await db.accountingCustomerProfile.create({ data: { id: 'return-515-ordinary-profile',
-      legalEntityId: 'return-515-sabalan', accountingPartyId: 'return-515-customer-party', partySourceKind: 'CUSTOMER',
-      partySourceId: customer.id, displayName: 'مشتری آزمون', activeFrom: approvedAt, createdBy: actor.id } });
+    const finance = await (await import('../../services/__tests__/customerFinanceFixture')).customerFinanceData(db);
+    const profile = await (await import('../../services/accountingCustomerTreasuryPrisma')).provisionCustomerAccountingProfileWithin(db, {
+      legalEntityId: finance.book.legalEntityId, relationshipId: financialContract.id, relationshipVersion: 1,
+      partySourceId: customer.id, displayName: 'مشتری آزمون', approvedAt, actor: finance.actor, evidence: { contract: financialContract.id },
+    });
     const priorCommercial = await db.accountingCommercialCustomerInvoice.create({ data: {
       profileId: profile.id, contractId: financialContract.id, contractVersion: 1,
       number: 'RETURN-515-OLD-COMMERCIAL', ledgerVoucherId: 'return-515-old-voucher',
@@ -615,13 +617,19 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal(withPrevious.data.items[0].candidates[0].remainingQuantity, '5.000');
     const draft = (quantity: string, financialLineId = candidate.financialLineId) => ({
       expectedVersionId: financialCase.data.version.id, expectedDraftNumber: 0,
-      items: [{ itemId: financialItem.id, agreedUnitRateRials: '6000000',
+      items: [{ itemId: financialItem.id, agreedUnitRateRials: null,
         rows: [{ financialRecordId: candidate.financialRecordId, financialLineId, quantity }] }],
     });
     assert.equal((await call(`${financialPath}/allocations`, draft('7'), 'PUT')).status, 409);
     assert.equal((await call(`${financialPath}/allocations`, draft('1', 'unrelated-accounting-row'), 'PUT')).status, 409);
+    const denied = await fetch(origin + financialPath + '/allocations', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft('4')),
+    });
+    assert.equal(denied.status, 401);
     assert.equal((await call(`${financialPath}/allocations`, draft('4'), 'PUT')).status, 200);
+    assert.equal((await call(`${financialPath}/allocations`, draft('4'), 'PUT')).status, 409);
     const savedReview = await call(financialPath);
+    assert.equal(savedReview.data.draft.number, 1);
     assert.equal(savedReview.data.items[0].candidates[0].draftRemainingQuantity, '1.000');
     assert.equal(savedReview.data.items[0].rows[0].financialRecordId, financialRecord.id);
     assert.equal(savedReview.data.items[0].rows[0].quantity, '4.000');
@@ -629,6 +637,58 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal(overSale.status, 200);
     assert.equal(overSale.data.allocationStatus, 'ALLOCATION_COMPLETE');
     assert.equal(overSale.data.items[0].candidates[0].draftRemainingQuantity, '0.000');
+
+    const exchangeVisit = await call(guard, { source: 'PERSONAL_PICKUP', plate: '64 ب 345 ایران 67', purpose: 'PROJECT_RETURN' });
+    const intake = async (visitId: string) => call(receipts, { ...command, visitId,
+      items: [{ ...command.items[0], configurationKey: option.configurationKey, healthyQuantity: '2', damagedQuantity: '0' }] });
+    const incoming = await intake(exchangeVisit.data.id);
+    assert.equal(incoming.status, 201, JSON.stringify(incoming));
+    const outgoingVisit = await call(guard, { source: 'PERSONAL_PICKUP', plate: '65 ب 345 ایران 67', purpose: 'PROJECT_RETURN' });
+    const outgoing = await intake(outgoingVisit.data.id);
+    const exchangePath = receipts + '/' + incoming.data.id;
+    const reviewPath = '/api/accounting/project-returns/' + incoming.data.id;
+    const allocation = draft('2');
+    allocation.expectedVersionId = incoming.data.version.id;
+    allocation.items[0].itemId = incoming.data.version.items[0].id;
+    const exchangeDraft = await call(reviewPath + '/allocations', { ...allocation,
+      items: [{ ...allocation.items[0], sellerConsultation: 'تأیید فروشنده برای تعویض' }] }, 'PUT');
+    assert.equal(exchangeDraft.status, 200, JSON.stringify(exchangeDraft));
+    const exchange = { requestId: 'exchange-564', expectedDraftId: exchangeDraft.data.draft.id,
+      expectedVersionId: incoming.data.version.id, visitId: exchangeVisit.data.id, confirmed: true,
+      lots: [{ itemId: allocation.items[0].itemId, identityId: outgoing.data.version.items[0].inventoryIdentityId }] };
+    const issuePath = exchangePath + '/exchange';
+    const unauthenticated = await fetch(origin + issuePath, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(exchange) });
+    assert.equal(unauthenticated.status, 401);
+    assert.equal((await call(issuePath, { ...exchange, visitId: outgoingVisit.data.id })).status, 409);
+    assert.equal((await call(issuePath, { ...exchange, lots: [{ ...exchange.lots[0],
+      identityId: incoming.data.version.items[0].inventoryIdentityId }] })).status, 409);
+    const reservedVisit = await call(guard, { source: 'PERSONAL_PICKUP', plate: '66 ب 345 ایران 67', purpose: 'PROJECT_RETURN' });
+    const blockedStock = await intake(reservedVisit.data.id);
+    const blockedLot = blockedStock.data.version.items[0].inventoryIdentityId;
+    assert.equal((await reserve('reserved-564', blockedLot)).status, 201);
+    assert.equal((await call(issuePath, { ...exchange, lots: [{ ...exchange.lots[0], identityId: blockedLot }] })).status, 409);
+    const choices = (await call(issuePath)).data.proposal.rows[0].choices;
+    assert.ok(choices.some((lot: { identityId: string }) => lot.identityId === exchange.lots[0].identityId));
+    assert.ok(!choices.some((lot: { identityId: string }) => lot.identityId === blockedLot));
+    const financialCounts = () => Promise.all([db.accountingLedgerVoucher.count(), db.accountingCustomerOpenItem.count(),
+      db.accountingCustomerAdvanceMovement.count(), db.projectReturnPosting.count()]);
+    const counts = await financialCounts();
+    const [paired, exchangeReplay] = await Promise.all([call(issuePath, exchange), call(issuePath, exchange)]);
+    assert.deepEqual(paired.data, exchangeReplay.data);
+    assert.equal(exchangeReplay.status, 200, JSON.stringify(exchangeReplay));
+    assert.equal(paired.status, 200, JSON.stringify(paired));
+    assert.equal(paired.data.movements.length, 1);
+    assert.notEqual(paired.data.movements[0].incomingEventId, paired.data.movements[0].outgoingEventId);
+    assert.equal((await call(guard + '/' + exchangeVisit.data.id + '/project-return-exit', {})).status, 200);
+    assert.deepEqual((await call(issuePath, exchange)).data, paired.data);
+    assert.deepEqual(await financialCounts(), counts);
+    assert.equal((await call(exchangePath + '/request-rework', { expectedVersionId: exchange.expectedVersionId })).status, 409);
+    assert.equal((await call(reviewPath + '/finalize', { requestId: 'blocked-564', expectedVersionId: exchange.expectedVersionId,
+      expectedDraftId: exchange.expectedDraftId, previousId: null, confirmed: true, periodId: finance.common.periodId,
+      postingRuleId: finance.rule.id })).status, 409);
+    assert.equal((await call(exchangePath + '/exchange', { ...exchange, requestId: 'other' })).status, 409);
+    assert.equal((await call(reviewPath)).data.postingBlock.code, 'EXCHANGED');
 
     const linearContract = await db.salesContract.findUniqueOrThrow({
       where: { contractNumber: 'SECRET-RETURN-507' }, include: { items: { where: { productRowId: 'length' } } },
@@ -672,12 +732,12 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const rowPayload = {
       ...versionIdentity, versionId: 'return-515-jowkar-seal', contractItemId: linearStone.id, productRowId: 'length',
       ordinal: 1, contractedQuantity: '125.000', unit: 'meter', canonicalAllInTotal: '48000000.000000000000',
-      discountEligible: false, componentEvidence: {},
+      discountEligible: true, componentEvidence: { material: '48000000', discountBasis: '48000000' },
     };
     const rowHash = approvedPricingRowIntegrityHash(rowPayload);
     const versionPayload = {
       ...versionIdentity, id: rowPayload.versionId, approvedAt, approvedBy: actor.id, schemaVersion: 1, currency: 'ریال',
-      grossAmount: '48000000.000000000000', netAmount: '48000000.000000000000', discountAmount: '0.000000000000',
+      grossAmount: '48000000.000000000000', netAmount: '47500000.000000000000', discountAmount: '500000.000000000000',
       sourceEvidence: { financialApproval: { mode: 'FROM_CONTRACT_TOTAL' },
         customer: { id: customer.id }, destination: { projectId: extraProject.id } },
     };
@@ -704,14 +764,14 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     'A zero invoice quantity for optimizer-derived stone must use the verified approved quantity');
     const optimizerDraft = await call(`${capturePath}/allocations`, {
       expectedVersionId: captureCase.data.version.id, expectedDraftNumber: 0,
-      items: [{ itemId: captureCase.data.version.items[0].id, agreedUnitRateRials: '32500000',
+      items: [{ itemId: captureCase.data.version.items[0].id, agreedUnitRateRials: null,
         agreedRateBasis: 'HEALTHY_SQUARE_METER',
         rows: [{ financialRecordId: linearRecord.id, financialLineId: 'return-515-sealed-row', quantity: '116.4' }] }],
     }, 'PUT');
     assert.equal(optimizerDraft.status, 200, JSON.stringify(optimizerDraft));
     assert.equal(optimizerDraft.data.allocationStatus, 'ALLOCATION_COMPLETE');
     assert.equal(optimizerDraft.data.items[0].candidates[0].draftRemainingQuantity, '8.600');
-    assert.equal(optimizerDraft.data.items[0].draftAmountRials, '1513200000');
+    assert.equal(optimizerDraft.data.items[0].draftAmountRials, '44232000');
     // Exercise the same approved quantity with an ordinary invoice snapshot and a positive raw quantity.
     await db.accountingFinancialRecord.update({ where: { id: linearRecord.id }, data: {
       sourceSnapshot: { id: linearContract.id, customerId: customer.id, contractData: linearSnapshot },
@@ -760,25 +820,26 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const writePrice = (item: object) => call(`${pricingPath}/allocations`, {
       expectedVersionId: pricingVersion.id, expectedDraftNumber: 1, items: [item],
     }, 'PUT');
-    assert.equal((await writePrice(price)).status, 400, 'A new linear rate requires an explicit square-meter basis');
-    const newPrice = await writePrice({ ...price, agreedRateBasis: 'HEALTHY_SQUARE_METER' });
+    assert.equal((await writePrice(price)).status, 400, 'A shared negotiated rate cannot override source rates');
+    const newPrice = await writePrice({ ...price, agreedUnitRateRials: null });
     assert.equal(newPrice.status, 200, JSON.stringify(newPrice));
     const rereadPrice = (await call(pricingPath)).data.items[0];
-    assert.equal(rereadPrice.agreedUnitRateRials, '24000000');
-    assert.equal(rereadPrice.agreedRateBasis, 'HEALTHY_SQUARE_METER');
+    assert.equal(rereadPrice.agreedUnitRateRials, null);
+    assert.equal(rereadPrice.agreedRateBasis, null);
     assert.equal(rereadPrice.legacyRateNeedsReview, false);
     assert.equal(rereadPrice.draftAmountRials, null, 'A rate alone is not an allocated amount');
     assert.equal(rereadPrice.candidates.length, 2, JSON.stringify(rereadPrice));
-    const shares = rereadPrice.candidates.map((row: { financialRecordId: string; financialLineId: string }, index: number) => ({
+    const shares: Array<{ financialRecordId: string; financialLineId: string; quantity: string; serviceIndexes?: number[] }> = rereadPrice.candidates.map((row: { financialRecordId: string; financialLineId: string }, index: number) => ({
       financialRecordId: row.financialRecordId, financialLineId: row.financialLineId, quantity: index === 0 ? '5' : '8.5',
     }));
     const writeShares = (expectedDraftNumber: number, rows: typeof shares) => call(`${pricingPath}/allocations`, {
       expectedVersionId: pricingVersion.id, expectedDraftNumber,
-      items: [{ ...price, agreedRateBasis: 'HEALTHY_SQUARE_METER', rows }],
+      items: [{ ...price, agreedUnitRateRials: null, rows, sellerConsultation: 'توافق با فروشنده' }],
     }, 'PUT');
+    assert.equal((await writeShares(2, [{ ...shares[0], serviceIndexes: [0] }])).status, 400);
     const partialPrice = await writeShares(2, [shares[0], { ...shares[1], quantity: '7.5' }]);
     assert.equal(partialPrice.status, 200, JSON.stringify(partialPrice));
-    assert.equal(partialPrice.data.items[0].draftAmountRials, '120000000');
+    assert.equal(partialPrice.data.items[0].draftAmountRials, '1250');
     const listPath = '/api/accounting/project-returns';
     const rowFromList = async () => {
       const result = await call(listPath);
@@ -795,15 +856,15 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const allocatedPrice = await writeShares(3, shares);
     assert.equal(allocatedPrice.status, 200, JSON.stringify(allocatedPrice));
     assert.equal(allocatedPrice.data.allocationStatus, 'ALLOCATION_COMPLETE');
-    assert.equal(allocatedPrice.data.postingBlock.code, 'FINANCE_CONNECTION_UNAVAILABLE');
-    assert.equal(allocatedPrice.data.items[0].draftAmountRials, '129600000');
+    assert.equal(allocatedPrice.data.postingBlock, null);
+    assert.equal(allocatedPrice.data.items[0].draftAmountRials, '1350');
     const savedPrice = (await call(pricingPath)).data.items[0];
     assert.equal(savedPrice.healthyAreaSquareMeters, '5.4');
     assert.equal(savedPrice.damagedAreaSquareMeters, '0.8');
-    assert.equal(savedPrice.draftAmountRials, '129600000');
+    assert.equal(savedPrice.draftAmountRials, '1350');
     const { draftId } = (await rowFromList()).sepidarReference;
     const referencePath = `${pricingPath}/allocations/${draftId}/sepidar-reference`;
-    assert.deepEqual((await call(referencePath)).data, { expectedVersion: null, invoices: [], totalRial: '129600000' });
+    assert.deepEqual((await call(referencePath)).data, { expectedVersion: null, invoices: [], totalRial: '1350' });
     assert.equal((await rowFromList()).invoicePdfDraftId, draftId);
     const pdfResponse = await requestInvoicePdf(draftId);
     assert.equal(pdfResponse.status, 200);
@@ -816,11 +877,11 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
     assert.equal(await db.projectReturnInvoicePdf.count({ where: { draftId } }), 1);
 
-    const invoices = [{ number: '۵۱۳', amountRial: '129600000' }];
+    const invoices = [{ number: '۵۱۳', amountRial: '1350' }];
     assert.equal((await call(referencePath, { invoices: [{ ...invoices[0], amountRial: '1' }] })).status, 409);
     const registration = await call(referencePath, { invoices });
     assert.equal(registration.status, 200, JSON.stringify(registration));
-    assert.deepEqual((await call(referencePath)).data.invoices, [{ number: '513', amountRial: '129600000' }]);
+    assert.deepEqual((await call(referencePath)).data.invoices, [{ number: '513', amountRial: '1350' }]);
     assert.equal((await rowFromList()).sepidarReference.registered, true);
     const reopenedPdf = await requestInvoicePdf(draftId);
     assert.equal(reopenedPdf.status, 200);
@@ -829,11 +890,87 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const correction = { invoices: [{ ...invoices[0], number: '514' }], expectedVersion: registration.data.auditEntry.id };
     assert.equal((await call(referencePath, correction)).status, 400);
     assert.equal((await call(referencePath, { ...correction, reason: 'اصلاح شماره در آزمون' })).status, 200);
-    assert.equal((await call(`${pricingPath}/finalize`, {})).status, 409);
+    assert.equal((await call(`${pricingPath}/finalize`, {})).status, 400);
     assert.equal((await writeShares(4, shares)).status, 200);
     assert.equal((await call(referencePath)).code, 'SEPIDAR_REFERENCE_STALE');
     assert.equal((await requestInvoicePdf(draftId)).status, 409);
     assert.equal((await rowFromList()).sepidarReference.registered, false);
+    // The first pricing row carries conflicting historical dispatch evidence. Keep it blocked.
+    const inconsistent = (await call(pricingPath)).data;
+    assert.equal((await call(`${pricingPath}/finalize`, { requestId: 'stale-512', expectedVersionId: pricingVersion.id,
+      expectedDraftId: inconsistent.draft.id, previousId: null, confirmed: true, periodId: finance.common.periodId,
+      postingRuleId: finance.rule.id })).status, 409);
+    const postVisit = await call(guard, { source: 'PERSONAL_PICKUP', plate: '53 ب 345 ایران 67', purpose: 'PROJECT_RETURN' });
+    const postReceipt = await call(receipts, { ...command, visitId: postVisit.data.id, projectIds: [extraProject.id],
+      items: [{ productId: lengthProduct.id, unit: 'meter', healthyQuantity: '4', damagedQuantity: '0' }] });
+    const postingPath = `/api/accounting/project-returns/${postReceipt.data.id}`;
+    const postingReview = (await call(postingPath)).data;
+    const postingItem = postingReview.items[0];
+    const postingSource = postingItem.candidates.find((row: { productRowId: string }) => row.productRowId === 'length-2');
+    const postingRows = [{ financialRecordId: pricingInvoice.id, financialLineId: postingSource.financialLineId, quantity: '4' }];
+    const proposalBody = { expectedVersionId: postingReview.receipt.version.id, expectedDraftNumber: 0,
+      items: [{ itemId: postingItem.id, agreedUnitRateRials: null, rows: postingRows, sellerConsultation: 'توافق فروشنده' }] };
+    const newRate = (rateRials: string, reference: string) => call(postingPath + '/allocations', { ...proposalBody,
+      items: [{ ...proposalBody.items[0], rows: [{ ...postingRows[0], redeliveryQuantity: '2', redeliveryAgreement: { reference, rateRials } }] }] }, 'PUT');
+    assert.equal((await newRate('1234', '')).status, 400);
+    assert.equal((await newRate('123.4', 'توافق فروشنده')).status, 400);
+    const savedPosting = await call(`${postingPath}/allocations`, proposalBody, 'PUT');
+    assert.equal(savedPosting.status, 200, JSON.stringify(savedPosting));
+    const current = (await call(postingPath)).data;
+    const post = { requestId: 'post-512', expectedVersionId: postingReview.receipt.version.id, expectedDraftId: current.draft.id,
+      previousId: null, confirmed: true, periodId: finance.common.periodId, postingRuleId: finance.rule.id };
+    const finalize = (body: object) => call(`${postingPath}/finalize`, body);
+    const race = await Promise.all([finalize(post), finalize(post)]);
+    assert.deepEqual(race.map(r => r.status).sort(), [200, 201], JSON.stringify(race));
+    assert.equal(race[0].data.id, race[1].data.id);
+    const posted = (await call(postingPath)).data.postings;
+    assert.equal(posted.length, 1);
+    assert.ok(posted[0].documents.every((document: { status: string }) => document.status === 'POSTED'));
+    assert.equal(posted[0].amountRials, '400');
+    assert.equal((await call(`${postingPath}/allocations`, { ...proposalBody, expectedDraftNumber: 1 }, 'PUT')).status, 409);
+    const proposal = await call(`${postingPath}/allocations`, {
+      previousId: posted[0].id, expectedVersionId: postingReview.receipt.version.id, expectedDraftNumber: 1,
+      items: [{ ...proposalBody.items[0], sellerConsultation: 'تأیید مجدد فروشنده', rows: [{ ...postingRows[0],
+        redeliveryQuantity: '2', redeliveryAgreement: { reference: 'توافق فروشنده', rateRials: '1234' } }] }],
+    }, 'PUT');
+    assert.equal(proposal.status, 200, JSON.stringify(proposal));
+    assert.equal((await call(postingPath)).data.items[0].rows[0].redeliveryAgreement.rateRials, '1234');
+    const replacement = { ...post, requestId: 'replace-512', expectedDraftId: proposal.data.draft.id,
+      previousId: posted[0].id, reason: 'اصلاح با نظر مدیر حسابداری' };
+    assert.equal((await finalize({ ...replacement, periodId: 'unknown' })).status, 409);
+    assert.equal((await call(postingPath)).data.postings[0].id, posted[0].id);
+    const replaced = await finalize(replacement);
+    assert.equal(replaced.status, 201, JSON.stringify(replaced));
+    const cancellation = { ...replacement, requestId: 'cancel-512', previousId: replaced.data.id, cancel: true };
+    const cancelledPost = await finalize(cancellation);
+    assert.equal(cancelledPost.status, 201, JSON.stringify(cancelledPost));
+    assert.equal((await finalize(cancellation)).status, 200);
+    assert.deepEqual((await call(postingPath)).data.postings.map((row: { kind: string }) => row.kind), ['CANCEL', 'CORRECT', 'POST']);
+    // Exercise the tax owner with a local unsent return, then with the same message claimed.
+    const { reverseReturnTax } = await import('../../services/accountingProjectReturnTax');
+    const note = { voucherId: posted[0].documents[0].voucherId, invoiceId: 'return-test-credit',
+      creditItemId: null, taxInvoiceId: 'return-test-tax' };
+    const reversalVoucher = (await call(postingPath)).data.postings[1].documents[0].voucherId;
+    const context = { id: 'tax-review', rule: finance.rule, actor: { id: actor.id, profile: 'ACCOUNTING_MANAGER' as const },
+      reason: replacement.reason, bookId: finance.book.id, periodId: finance.common.periodId, fiscalYearId: finance.year.id,
+      documentDate: new Date(), receivableLedgerId: finance.rule.receivableAccountId,
+      customerAdvanceLedgerId: finance.rule.customerAdvanceAccountId };
+    await db.accountingCommercialCustomerInvoice.create({ data: { ...priorCredit, id: note.invoiceId, controlEvidenceId: 'return-test-512',
+      ledgerVoucherId: note.voucherId, taxInvoiceId: note.taxInvoiceId, number: 'return-test-note' } });
+    await db.accountingTaxInvoice.create({ data: {
+      id: note.taxInvoiceId, commercialInvoiceId: note.invoiceId, ledgerVoucherId: note.voucherId, documentKind: 'RETURN',
+      referenceTaxInvoiceId: 'original-test', status: 'QUEUED', protocolVersion: 'TAXPAYER-V1', internalSerial: 'return-512',
+      netRials: priorCredit.netRials, taxRials: '0', issuedAt: new Date(),
+      outboxMessages: { create: { payloadHash: 'test', protocolVersion: 'TAXPAYER-V1', requestIdentity: 'test-512',
+        status: 'PROCESSING', availableAt: new Date(), claimedAt: new Date() } },
+    } });
+    const reverseTax = () => db.$transaction(tx => reverseReturnTax(tx, note, reversalVoucher, context));
+    await assert.rejects(reverseTax(), /مالیاتی/);
+    await db.accountingTaxOutboxMessage.update({ where: { requestIdentity: 'test-512' },
+      data: { status: 'NEEDS_CHANNEL', claimedAt: null } });
+    assert.equal(await reverseTax(), note.taxInvoiceId);
+    assert.equal((await db.accountingTaxInvoice.findUniqueOrThrow({ where: { id: note.taxInvoiceId } })).status, 'CANCELLED');
+    await assert.rejects(reverseTax(), /مالیاتی/);
     const physicalVariants = [
       { finishingName: 'پرداخت تیشه‌ای', originalWidth: '40' },
       { finishingName: 'پرداخت صیقلی', originalWidth: '50' },
@@ -841,7 +978,7 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const variantContractData = {
       projectId: extraProject.id, products: pricingContract.items.map((row, index) => ({
         rowId: row.productRowId, productId: lengthProduct.id, unit: 'meter', width: '30', widthUnit: 'cm',
-        tools: [{ name: 'ابزار گرد', pricePerMeter: 3000000 }],
+        pricePerSquareMeter: '15600000', tools: [{ name: 'ابزار گرد', pricePerMeter: 3000000 }],
         finishingCost: 0, finishingUnitPrice: 1000000, finishingCalculationBase: 'squareMeters',
         ...physicalVariants[index],
       })),
@@ -882,9 +1019,9 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const savedVariants = await call(`${variantPath}/allocations`, {
       expectedVersionId: variantCase.data.version.id, expectedDraftNumber: 0,
       items: variantReview.data.items.map((item: any) => ({
-        itemId: item.id, agreedUnitRateRials: '15600000', agreedRateBasis: 'HEALTHY_SQUARE_METER',
+        itemId: item.id, agreedUnitRateRials: null, agreedRateBasis: 'HEALTHY_SQUARE_METER',
         rows: [{ financialRecordId: pricingInvoice.id, financialLineId: item.candidates[0].financialLineId,
-          quantity: item.healthyQuantity }],
+          quantity: item.healthyQuantity, serviceIndexes: [0, 1] }],
       })),
     }, 'PUT');
     assert.equal(savedVariants.status, 200, JSON.stringify(savedVariants));

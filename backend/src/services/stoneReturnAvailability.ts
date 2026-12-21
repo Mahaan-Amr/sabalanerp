@@ -37,7 +37,7 @@ export async function loadAcceptedStoneReturnStock(tx: Tx, receipt: {
 const increasesStock = new Set(['RECEIPT', 'OPENING', 'TRANSFORMATION_OUTPUT']);
 const decreasesStock = new Set(['SALE_RELIEF', 'RETURN', 'TRANSFORMATION_INPUT']);
 
-async function readPhysicalStoneReturnQuantities(tx: Tx, identityIds: string[]) {
+export async function readPhysicalStoneReturnQuantities(tx: Tx, identityIds: string[]) {
   const eventTotals = await tx.accountingInventoryEvent.groupBy({
     by: ['identityId', 'eventType'], where: { identityId: { in: identityIds } }, _sum: { quantity: true },
   });

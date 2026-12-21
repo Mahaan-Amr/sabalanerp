@@ -1,13 +1,13 @@
-# Whole-loading sales invoices
+# Dispatch invoices by trip
 
-This module implements ADR-0138. It creates an independently numbered, immutable PDF for a whole finalized loading. It does not create financial records, receivables, charges, exit authorizations, or changes to the commercial contract lifecycle.
+Under ADR-0159 the queue turn identifies a trip, even when the same vehicle returns. Each trip can contain several contracts for one counterparty. Issuance creates an independently numbered, immutable PDF. It does not create financial records, receivables, charges, exit authorizations, or changes to the commercial contract lifecycle.
 
 ## Owning sources
 
 | Printed value / rule | Authoritative source |
 | --- | --- |
-| Included rows and drivers | Latest `LogisticsAllocationRevision` for **every** queue turn of the loading, its frozen lines and admission snapshot |
-| Readiness | All current revisions sealed, all candidates accepted, all current waybills issued or already exited; no unfinished correction |
+| Included rows and drivers | Latest `LogisticsAllocationRevision` for the selected queue turn, its frozen lines and admission snapshot |
+| Readiness | Current trip revision sealed, candidate accepted, waybill issued or already exited, no unfinished correction |
 | Ordinary quantities, gross, discount and net | `readBoundPricedAllocation`, which verifies priced-event hashes, row attribution and the global row ledger sequence |
 | Ordinary price validity | `assessBoundAllocationPricingFreshness`, verified approved pricing version/row hashes, and its source financial record's current approval/status |
 | Ordinary descriptions, dimensions and operations | The approved financial record's frozen contract snapshot, checked against the approval's source snapshot hash; saved longitudinal dimensions use the existing print normalization |
@@ -27,9 +27,19 @@ When the optional statement-artifact flow is inactive, the existing authorized c
 
 Accounting dispatch managers issue and void. Authorized Accounting dispatch viewers and Logistics loading viewers read/download. Partner-profile users cannot inherit access to price-bearing internal documents through residual workspace permissions. Partner Case authorization remains an additional boundary. Routes are mounted under their workspace's existing authentication and feature middleware, and mutation authority is evaluated again in the committing transaction.
 
-The database enforces one unvoided invoice per loading, globally unique never-reused numbers, immutable source/file evidence, and complete void metadata. Request replay returns the same invoice; repeated downloads do not allocate numbers. Voiding and downloads append lifecycle audit events. Files are not published under a public static URL.
+The database enforces one unvoided invoice per queue turn, globally unique never-reused numbers, immutable source/file evidence, and complete void metadata. Request replay returns the same invoice; repeated downloads do not allocate numbers. Voiding and downloads append lifecycle audit events. Files are not published under a public static URL.
 
-Physical Guard exit and retrospective outage registration require the current whole-loading invoice **in addition to** all existing driver, vehicle, waybill and authorization checks. Retrospective registration also verifies that invoice issuance preceded the actual departure time. A voided or stale invoice cannot release any remaining driver.
+Physical Guard exit and retrospective outage registration require the current trip invoice **in addition to** all existing driver, vehicle, waybill and authorization checks. Retrospective registration also verifies that invoice issuance preceded the actual departure time. A voided or stale invoice cannot release the corresponding trip. Sepidar references remain on the loading.
+
+A null queue turn preserves the original whole-loading scope and evidence. An active legacy invoice excludes new invoices on that loading. After void, each trip replacing a legacy multi-trip invoice links to it through `splitFromId`. Ordinary replacements continue to use `replacesId`. The original number and historical prints remain available.
+
+## Reservation before departure
+
+An issued trip holds designated sources without posting or settling a debt. The Accounting reservation action uses the same management and Partner Case authorization as issuance. It shows current and proposed amounts per contract, and prints source history separately from the immutable invoice PDF. Edit the cap in tomans, move a source up, or set a contract to zero to cancel its reservation. An exact retry returns the saved result. A changed preview requires a fresh read.
+
+The immutable allocation line key resolves each contract, or the internal sale record for a Partner. Cumulative rounding preserves the printed whole-rial total. Positive and negative reserved deltas reference both the original advance and the invoice. Their sum is a subset of unused designated funds. Void or posted correction releases only the outstanding reservation. A post-exit replacement never reserves released money automatically.
+
+Run `node --import tsx --test src/services/__tests__/reservationPlan.test.ts` from the backend. The isolated `tripReservation.integration.test.ts` requires the existing local Compose service and `ACCOUNTING_LEDGER_TEST_DATABASE_URL`. It covers a returning vehicle, two contracts, bank and cheque shares, concurrent edits, retries and cancellation.
 
 ## Verification
 

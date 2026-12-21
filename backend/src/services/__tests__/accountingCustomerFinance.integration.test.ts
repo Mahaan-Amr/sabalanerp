@@ -145,6 +145,23 @@ test('endorsement and recipient return preserve customer allocation and allow an
     await recordCustomerWorkspaceTreasury(f.db, id, { ...endorse, expectedSequence: 3, idempotencyKey: randomUUID() });
     assert.equal(await f.db.accountingPayableCheck.count(), 1);
     assert.equal(await f.db.accountingSupplierSettlementTransaction.count(), 3);
+    const cash = await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'RECEIPT', amountRials: 200n,
+      financialAccountId: f.financial.id, bankLedgerId: f.bank.id, allocations: [], idempotencyKey: randomUUID() });
+    await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'CHECK_REPLACE', receiptId, expectedSequence: 4,
+      amountRials: 200n, replacements: [{ receiptId: cash.id, amountRials: 200n }], disposition: 'SUPPLIER_PENDING',
+      allocations: [], idempotencyKey: randomUUID() });
+    current = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(current.treasuryChecks[0].status, 'ENDORSED');
+    assert.equal(current.treasuryChecks[0].replacedRials, 200n);
+    assert.deepEqual(current.reconciliation?.issues, []);
+    const returned = { ...f.common, kind: 'CHECK_RECIPIENT_RETURN' as const, receiptId, expectedSequence: 5,
+      amountRials: 0n, allocations: [], idempotencyKey: randomUUID() };
+    const saved = await recordCustomerWorkspaceTreasury(f.db, id, returned);
+    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, returned), saved);
+    current = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(current.treasuryChecks[0].status, 'REPLACED');
+    assert.equal(current.netBalanceRials, -100n);
+    assert.deepEqual(current.reconciliation?.issues, []);
   } finally { await f.close(); }
 });
 test('legacy receipt resolution keeps its economic balance and explicitly restores consumed cash and cheque shares', { skip: !url, timeout: 240_000 }, async () => {
@@ -161,7 +178,7 @@ test('legacy receipt resolution keeps its economic balance and explicitly restor
       targetFiscalYearId: f.year.id, targetPeriodId: f.common.periodId, documentDate: f.common.occurredAt }), /پرونده مالی مشتری/);
     const initial = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', amountRials: 0n, receiptId: initial.receipts[0].id, allocations: [{ openItemId: initial.openItems[0].id, amountRials: 150n }], idempotencyKey: randomUUID() });
-    const command = { ...f.common, kind: 'RESOLVE_RECEIPT' as const, receiptId: initial.receipts[0].id, expectedAmountRials: 300n, amountRials: 300n, allocations: [], idempotencyKey: randomUUID(),
+    const command = { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'RESOLVE_RECEIPT' as const, receiptId: initial.receipts[0].id, expectedAmountRials: 300n, amountRials: 300n, allocations: [], idempotencyKey: randomUUID(),
       parts: [{ key: 'cash', kind: 'BANK' as const, amountRials: 100n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
         { key: 'cheque', kind: 'CHECK' as const, amountRials: 200n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id, check: { serialNumber: 'legacy-split', bankName: 'آزمون', dueAt: f.common.occurredAt } }],
       resolvedShares: [{ partKey: 'cash', allocations: [{ openItemId: initial.openItems[0].id, amountRials: 100n }], refunds: [] }, { partKey: 'cheque', allocations: [{ openItemId: initial.openItems[0].id, amountRials: 50n }], refunds: [] }],
@@ -225,7 +242,14 @@ test('reviewed opening prevents historical sale recognition even for an unattrib
     const approved = { ...futureCommand, commercialInvoiceNumber: newNumber, financialRecordId: newRecord.id };
     assert.equal((await recognizeCustomerSalePrisma(f.db, approved)).kind, 'POSTED');
     assert.equal((await recognizeCustomerSalePrisma(f.db, approved)).kind, 'POSTED');
-    assert.equal((await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id })).netBalanceRials, 500n);
+    const reconciled = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(reconciled.netBalanceRials, 500n);
+    assert.equal(reconciled.reconciliation?.recognition.find(row => row.invoiceNumber === newNumber)?.status, 'EXACT');
+    await assert.rejects(recognizeCustomerSalePrisma(f.db, { ...approved, actor: { ...f.actor, profile: 'VIEWER' } }),
+      { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
+    await assert.rejects(recognizeCustomerSalePrisma(f.db, { ...approved, partySourceId: 'other' }), { code: 'SOURCE_COMMAND_CONFLICT' });
+    await assert.rejects(recognizeCustomerSalePrisma(f.db, { ...approved, evidence: { ...approved.evidence, id: 'alternate' },
+      idempotencyKey: randomUUID() }), { code: 'SALE_ALREADY_RECOGNIZED' });
   } finally { await f.close(); }
 });
 test('legacy cheque receipts with unknown component lineage cannot be newly allocated by guessing a source share', { skip: !url, timeout: 240_000 }, async () => {
@@ -260,7 +284,7 @@ test('refunding before a later consumption reversal cannot spend historical cons
       const allocation = await recordCustomerWorkspaceTreasury(f.db, id, allocationPlan);
       assert.ok('allocationIds' in allocation && Array.isArray(allocation.allocationIds));
       assert.equal(allocation.allocationIds.length, 1);
-      await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', occurredAt: new Date('2026-10-04'), amountRials: 0n, allocations: [], allocationId: allocation.allocationIds[0], idempotencyKey: randomUUID() });
+      await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION', occurredAt: new Date('2026-10-04'), amountRials: 0n, allocations: [], allocationId: allocation.allocationIds[0], idempotencyKey: randomUUID() });
       const refund = { ...f.common, ...source, kind: 'REFUND' as const, occurredAt: new Date('2026-10-03'), amountRials: 100n, financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID() };
       await assert.rejects(recordCustomerAccountOperation(f.db, id, refund), /مصرف یا برگشت مصرف/);
       await recordCustomerAccountOperation(f.db, id, { ...refund, occurredAt: new Date('2026-10-04'), idempotencyKey: randomUUID() });
@@ -318,7 +342,7 @@ test('competing allocation and refund cannot consume the same credit; cancellati
     await recordCustomerWorkspaceTreasury(f.db, other, { ...f.common, kind: 'ALLOCATION', amountRials: 0n, receiptId: receipt.id, allocations: [{ openItemId: ownDebt.id, amountRials: 60n }], idempotencyKey: randomUUID() });
     const reviewedReceipt = (await readCustomerWorkspace(f.db, { id: other, asOf: new Date(), userId: f.actor.id })).receipts[0];
     const reversals = reviewedReceipt.allocations.filter(row => !row.reversedAt).map(row => ({ allocationId: row.id, lines: row.lines }));
-    const cancel = { ...f.common, reversals, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 100n, receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
+    const cancel = { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, reversals, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 100n, receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
     await recordCustomerWorkspaceTreasury(f.db, other, cancel);
     const cancelled = await readCustomerWorkspace(f.db, { id: other, asOf: new Date(), userId: f.actor.id, openingBasisAt: f.common.occurredAt });
     assert.equal(cancelled.debitOpenRials, 60n); assert.equal(cancelled.receipts[0].effectiveAmountRials, 0n);
@@ -470,7 +494,7 @@ test('bank fee is a company expense and does not reduce or duplicate the custome
   } finally { await f.close(); }
 });
 
-test('partial cheque nonpayment reopens only invalid consumption and preserves the cash component', { skip: !url, timeout: 240_000 }, async () => {
+test('partial cheque nonpayment retains settlement, creates an independent obligation and preserves the cash component', { skip: !url, timeout: 240_000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const id = await f.customer();
@@ -486,21 +510,23 @@ test('partial cheque nonpayment reopens only invalid consumption and preserves t
     const check = before.receipts.find(row => row.componentKind === 'CHECK')!;
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', receiptId: cash.id, amountRials: 0n,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 100n }] });
-    const allocation = await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', receiptId: check.id, amountRials: 0n,
+    await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'ALLOCATION', receiptId: check.id, amountRials: 0n,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 150n }] });
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'CHECK_DEPOSIT', receiptId: check.id, amountRials: 0n,
       expectedSequence: 1, financialAccountId: f.financial.id, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID(), allocations: [] } as any);
-    const settlement = { ...f.common, kind: 'CHECK_SETTLE', receiptId: check.id, amountRials: 60n, unpaidRials: 140n,
+    const settlement = { ...f.common, kind: 'CHECK_SETTLE' as const, receiptId: check.id, amountRials: 60n, unpaidRials: 140n,
       expectedSequence: 2, financialAccountId: f.financial.id, bankLedgerId: f.bank.id, idempotencyKey: randomUUID(), allocations: [],
-      reversals: [{ allocationId: (allocation as { id: string }).id, lines: [{ openItemId: debt.id, amountRials: 90n }] }] };
-    const saved = await recordCustomerWorkspaceTreasury(f.db, id, settlement as any);
-    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, settlement as any), saved);
+      reversals: [] };
+    const saved = await recordCustomerWorkspaceTreasury(f.db, id, settlement);
+    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, settlement), saved);
     const after = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(after.receipts.find(row => row.id === cash.id)?.allocatedRials, 100n);
-    assert.equal(after.receipts.find(row => row.id === check.id)?.effectiveAmountRials, 60n);
-    assert.equal(after.receipts.find(row => row.id === check.id)?.allocatedRials, 60n);
+    assert.equal(after.receipts.find(row => row.id === check.id)?.effectiveAmountRials, 150n);
+    assert.equal(after.receipts.find(row => row.id === check.id)?.allocatedRials, 150n);
     assert.equal(after.unallocatedCreditRials, 0n);
-    assert.equal(after.openItems[0].remainingRials, 90n);
+    assert.equal(after.activityItems.find(item => item.id === debt.id)?.remainingRials, 0n);
+    assert.deepEqual(after.reconciliation?.issues, []);
+    assert.deepEqual(after.openItems.filter(item => item.sourceKind === 'BOUNCED_CHECK').map(item => item.remainingRials), [90n]);
     assert.equal(after.netBalanceRials, 90n);
     assert.equal(after.movements.at(-1)?.balance, '90');
   } finally { await f.close(); }
@@ -528,7 +554,7 @@ test('receipt correction preserves valid allocations and requires selected rever
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, id, { ...correction, amountRials: 50n, expectedAmountRials: 80n,
       idempotencyKey: randomUUID() } as any), /تخصیص/);
     await recordCustomerWorkspaceTreasury(f.db, id, { ...correction, amountRials: 50n, expectedAmountRials: 80n, idempotencyKey: randomUUID(),
-      reversals: [{ allocationId: (allocation as { id: string }).id, lines: [{ openItemId: debt.id, amountRials: 10n }] }] } as any);
+      actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, reversals: [{ allocationId: (allocation as { id: string }).id, lines: [{ openItemId: debt.id, amountRials: 10n }] }] } as any);
     const reduced = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     assert.equal(reduced.receipts[0].allocatedRials, 50n);
     assert.equal(reduced.unallocatedCreditRials, 0n);

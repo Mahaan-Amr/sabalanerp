@@ -30,10 +30,13 @@ export const validDate = (value: unknown, label: string) => {
 };
 
 export const parseCustomerAccountOperation = (body: any, actor: CustomerAccountOperation['actor']): CustomerAccountOperation => ({
+  destinationId: typeof body.destinationId === 'string' ? body.destinationId.trim() : undefined,
+  customerRequest: typeof body.customerRequest === 'string' ? body.customerRequest.trim() : undefined,
+  managerApproved: body.managerApproved === true,
   kind: body.kind, refundId: typeof body.refundId === 'string' ? body.refundId : undefined, amountRials: signedRials(body.amountRials), expectedBalanceRials: body.expectedBalanceRials == null ? undefined : signedRials(body.expectedBalanceRials),
   periodId: String(body.periodId || ''), postingRuleId: String(body.postingRuleId || ''), counterAccountId: body.counterAccountId,
   financialAccountId: body.financialAccountId, bankLedgerId: body.bankLedgerId, receiptId: body.receiptId, creditItemId: body.creditItemId,
-  occurredAt: validDate(body.occurredAt, 'تاریخ عملیات'), reason: String(body.reason || ''), reference: String(body.reference || ''),
+  occurredAt: validDate(body.occurredAt, 'تاریخ عملیات'), reason: String(body.reason || ''), reference: body.kind === 'TRANSFER' && typeof body.reference !== 'string' ? '' : String(body.reference || ''),
   confirmed: body.confirmed === true, idempotencyKey: String(body.idempotencyKey || ''), actor,
   openingReview: body.openingReview == null ? undefined : {
     expectedSnapshotHash: String(body.openingReview.expectedSnapshotHash || ''), identityConfirmed: body.openingReview.identityConfirmed === true,
@@ -45,6 +48,8 @@ export const parseCustomerAccountOperation = (body: any, actor: CustomerAccountO
     totalConfirmed: body.openingReview.totalConfirmed === true, lines: customerCommandArray(body.openingReview.lines, 'ریز افتتاحیه').map(line => ({
       key: String(line.key || ''), kind: line.kind, amountRials: wholeRials(line.amountRials), reference: String(line.reference || ''),
       financialRecordId: line.financialRecordId, contractId: line.contractId,
+      ...(line.designate === true ? { designate: true } : {}),
+      ...(line.usageConfirmed === true ? { usageConfirmed: true } : {}),
       existingSourceIds: customerCommandArray(line.existingSourceIds, 'منشأ موجود').map(id => String(id)),
     })),
   },

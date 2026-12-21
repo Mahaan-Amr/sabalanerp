@@ -104,7 +104,20 @@ export async function findProjectReturnProduct(
   return rows.find(row => row.productId === product.productId && row.unit === product.unit && (!product.configurationKey || row.configurationKey === product.configurationKey));
 }
 
+export type ExchangeResult = { occurredAt: string; movements: Array<{
+  productName?: string; incomingQuantity?: string; incomingUnit?: string;
+  itemId: string; incomingEventId: string; outgoingEventId: string; quantity: string; unit: string;
+}> };
+export type ExchangeProposal = {
+  visitId: string; expectedDraftId: string; expectedVersionId: string;
+  rows: Array<{ itemId: string; quantity: string; unit: string; choices: Array<{ productName: string; postingId: string | null; quantity: string; unit: string; identityId: string; available: string; locationId: string }> }>;
+};
 export const projectReturnReceiptApi = {
+  exchangeOptions: async (id: string) =>
+    (await api.get<Envelope<{ proposal?: ExchangeProposal; exchange?: ExchangeResult }>>(`${path}/${encodeURIComponent(id)}/exchange`)).data.data,
+  exchange: async (id: string, input: Omit<ExchangeProposal, 'rows'> & {
+    lots: { itemId: string; identityId: string }[]; confirmed: true; requestId: string;
+  }) => (await api.post<Envelope<ExchangeResult>>(`${path}/${encodeURIComponent(id)}/exchange`, input)).data.data,
   customers: async (search: string) =>
     (await api.get<Envelope<StoneReturnOption[]>>(`${path}/customers`, { params: { search } })).data.data,
   projects: async (customerId: string) =>

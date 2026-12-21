@@ -36,4 +36,11 @@ test('finalized detail retains the immutable allocation source and reason for hi
     assert.ok(html.includes(reference), reference);
   }
   assert.doesNotMatch(html, /<button|<input/);
+  assert.match(html, /نرخ توافقی/);
+  const current = renderToStaticMarkup(<StoneReturnPostingResult finalization={{
+    ...finalization, summary: { ...finalization.summary, agreedUnitRateRials: null, rateDifferenceReason: null, customerCreditRials: '1234' },
+  }} draft={draft} unit="squareMeter" />);
+  assert.match(current, /بستانکاری خالص/);
+  assert.match(current, /۱۲۳٫۴ تومان/);
+  assert.doesNotMatch(current, /توافقی/);
 });

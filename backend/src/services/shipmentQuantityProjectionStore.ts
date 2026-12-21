@@ -164,7 +164,7 @@ const evidenceMetadataWriteOrder: Record<string, readonly string[]> = {
   CONTRACT_QUANTITY_VERSION_CAPTURE_CONFLICT: ['financialRecordId', 'financiallyApprovedAt', 'reason'],
 };
 
-export const shipmentQuantityEvidenceHashMatches = (item: ShipmentQuantityEvidence) => {
+export const shipmentQuantityEvidenceHashMatches = (item: ShipmentQuantityEvidence | PartnerPersistedShipmentEvidence) => {
   if (item.integrityHash === shipmentQuantityEvidenceIntegrityHash(item)) return true;
   const order = evidenceMetadataWriteOrder[item.sourceType];
   const stored = item.metadata || {};
@@ -305,7 +305,7 @@ export const readPhysicalDispatchReturnHolding = async (tx: Prisma.TransactionCl
     }
     // A verified Guard inbound movement reserves physical capacity. Posting its
     // associated correction does not consume that physical quantity a second time.
-    remaining -= returned;
+    remaining -= item.metadata?.reversesReturnId ? -returned : returned;
   }
   if (remaining < 0n) throw new ShipmentReturnConflictError('مرجوعی‌های ثبت‌شده از مقدار سند ارسال بیشتر هستند.');
   return { dispatch, remainingQuantity: formatShipmentQuantity(remaining) };

@@ -11,10 +11,10 @@ export type ProjectReturnDraftRow = PhysicalDraftRow | Pick<FinancialProjectRetu
   | 'contractItemId' | 'productRowId' | 'projectId' | 'partnerCaseId' | 'dispatchEvidenceId'> & { quantity: string };
 export type ProjectReturnRateBasis = 'RECEIPT_UNIT' | 'HEALTHY_SQUARE_METER';
 type DraftItem = {
-  itemId: string;
+  itemId: string; sellerConsultation?: string;
   agreedUnitRateRials: string | null;
   agreedRateBasis?: ProjectReturnRateBasis | null;
-  rows: ProjectReturnDraftRow[];
+  rows: (ProjectReturnDraftRow & { redeliveryQuantity?: string } & import('./projectReturnPricing').ReturnSharePrice)[];
 };
 type Draft = Omit<ProjectReturnAllocationDraft, 'items'> & { items: DraftItem[] };
 

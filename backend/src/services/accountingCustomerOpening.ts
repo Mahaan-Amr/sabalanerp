@@ -1,3 +1,4 @@
+import { customerCheckAt } from './accountingCustomerReceiptBalance';
 import { customerRefundKinds } from './accountingCustomerRefund';
 import { Prisma, type PrismaClient, type AccountingCustomerPostingRule, type AccountingLedgerAccount, type AccountingLedgerAccountDimensionRule } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -7,6 +8,7 @@ import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 type Database = PrismaClient | Prisma.TransactionClient;
 export type CustomerOpeningLine = {
   key: string; kind: 'RECEIVABLE' | 'CREDIT'; amountRials: bigint; reference: string;
+  usageConfirmed?: boolean; designate?: boolean;
   existingSourceIds: string[]; financialRecordId?: string; contractId?: string;
 };
 export type SepidarCustomerOpeningEvidence = {
@@ -64,19 +66,43 @@ export async function customerOpeningSnapshot(database: Database, input: {
   const inBasis = (id: string | null | undefined) => Boolean(id && vouchers.some(v => v.id === id && v.bookId === input.bookId && v.status === 'POSTED' && v.documentDate <= input.basisAt));
   const active = (allocation: { reversesId: string | null; ledgerVoucherId: string | null; reversedBy: { ledgerVoucherId: string | null } | null }) =>
     allocation.reversesId == null && inBasis(allocation.ledgerVoucherId) && !inBasis(allocation.reversedBy?.ledgerVoucherId);
+  const advances = input.profileId ? await database.accountingCustomerAdvanceMovement.findMany({
+    where: { profileId: input.profileId }, orderBy: { id: 'asc' }, select: { id: true, deltaRials: true, receiptId: true, creditItemId: true },
+  }) : [];
+  const designated = new Map<string, bigint>();
+  for (const movement of advances) {
+    const source = movement.receiptId ? 'receipt:' + movement.receiptId : 'item:' + movement.creditItemId;
+    designated.set(source, (designated.get(source) ?? 0n) + rials(movement.deltaRials));
+  }
+  const instruments = input.profileId ? await database.accountingCheckInstrument.findMany({
+    where: { profileId: input.profileId }, orderBy: { id: 'asc' }, select: { id: true, amountRials: true, serialNumber: true,
+      events: { orderBy: { sequence: 'asc' }, select: { eventType: true, sequence: true, occurredAt: true, ledgerVoucherId: true, evidence: true, evidenceHash: true } } },
+  }) : [];
+  const chequeHistory = instruments.flatMap(check => {
+    const basis = customerCheckAt(check, input.basisAt);
+    if (!basis) return [];
+    return [{ id: check.id, serialNumber: check.serialNumber, amountRials: rials(check.amountRials), basis,
+      events: check.events.map(({ evidence, ...event }) => event) }];
+  });
   const sources = items.filter(item => inBasis(item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId)).map(item => ({
     id: `item:${item.id}`, kind: item.kind as 'RECEIVABLE' | 'CREDIT', description: item.description,
     amountRials: rials(item.originalRials) - item.allocationLines.filter(line => active(line.allocation)).reduce((sum, line) => sum + rials(line.amountRials), 0n)
       - item.sourceSettlements.filter(active).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + rials(line.amountRials), 0n),
+    designatedRials: designated.get('item:' + item.id) ?? 0n,
+    priorSettlementRials: item.sourceSettlements.filter(active).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + rials(line.amountRials), 0n)
+      + item.allocationLines.filter(line => active(line.allocation)).reduce((sum, line) => sum + rials(line.amountRials), 0n),
     contractId: item.contractId, voucherId: item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId,
   })).concat(eligibleReceipts.filter(row => inBasis(row.postedVoucherId)).map(row => ({
     id: `receipt:${row.id}`, kind: 'CREDIT' as const, description: 'دریافت تخصیص‌نیافته',
     amountRials: rials(row.amountRials) + row.adjustments.filter(adjustment => inBasis(adjustment.ledgerVoucherId)).reduce((sum, adjustment) => sum + rials(adjustment.deltaRials), 0n)
       - row.allocations.filter(active).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + rials(line.amountRials), 0n)
       - eligibleRefunds.filter(refund => refund.refundOfId === row.id && inBasis(refund.postedVoucherId)).reduce((sum, refund) => sum + (refund.kind === 'CUSTOMER_REFUND' ? 1n : -1n) * rials(refund.amountRials), 0n),
+    designatedRials: designated.get('receipt:' + row.id) ?? 0n,
+    priorSettlementRials: row.allocations.filter(active).flatMap(allocation => allocation.lines).reduce((sum, line) => sum + rials(line.amountRials), 0n),
     contractId: row.contractId, voucherId: row.postedVoucherId,
   }))).filter(source => source.amountRials > 0n);
-  const evidence = { customerId: input.customerId, bookId: input.bookId, basisAt: input.basisAt, contracts, records, items, receipts, refunds, vouchers, resolved };
+  const evidence = { customerId: input.customerId, bookId: input.bookId, basisAt: input.basisAt, contracts, records, items, receipts, refunds, vouchers, resolved,
+    ...(advances.length ? { advances } : {}), ...(chequeHistory.length ? { chequeHistory } : {}) };
   const snapshotHash = hashAccountingEvidence(evidence);
   // Exclude only the reviewed later pending contract with no financial record.
   // Rehash the remaining evidence so an edit to that contract cannot hide any other change.
@@ -87,17 +113,18 @@ export async function customerOpeningSnapshot(database: Database, input: {
       const approvedContracts = contracts.filter(contract => contract.id !== later.id);
       if (dates?.createdAt.toISOString() === '2026-11-29T05:29:09.491Z' && dates.createdAt > input.basisAt
         && hashAccountingEvidence({ ...evidence, contracts: approvedContracts }) === input.approvedSepidarSnapshotHash) {
-        return { snapshotHash: input.approvedSepidarSnapshotHash, sources, contracts: approvedContracts, financialRecords: records,
+        return { snapshotHash: input.approvedSepidarSnapshotHash, sources, chequeHistory, contracts: approvedContracts, financialRecords: records,
           basisAt: input.basisAt, excludedPostApprovalContract: { id: later.id, createdAt: dates.createdAt, observedSnapshotHash: snapshotHash } };
       }
     }
   }
-  return { snapshotHash, sources, contracts, financialRecords: records, basisAt: input.basisAt };
+  return { snapshotHash, sources, chequeHistory, contracts, financialRecords: records, basisAt: input.basisAt };
 }
 
 export function reconcileCustomerOpening(snapshot: Awaited<ReturnType<typeof customerOpeningSnapshot>>, totalRials: bigint, review: CustomerOpeningReview) {
   if (!review.identityConfirmed || !review.totalConfirmed || review.expectedSnapshotHash !== snapshot.snapshotHash) invalid('هویت، مانده کل یا نسخه بررسی افتتاحیه معتبر نیست؛ اطلاعات را دوباره تطبیق دهید.');
   if (!review.lines.length || new Set(review.lines.map(line => line.key)).size !== review.lines.length) invalid('ریز افتتاحیه با شناسه‌های مستقل لازم است.');
+  const uniqueInvoices = new Set<string>();
   const used = new Set<string>();
   let total = 0n;
   const transfers = review.lines.map(line => {
@@ -105,14 +132,21 @@ export function reconcileCustomerOpening(snapshot: Awaited<ReturnType<typeof cus
     if (line.contractId && !snapshot.contracts.some(contract => contract.id === line.contractId)) invalid('قرارداد ریز افتتاحیه متعلق به مشتری نیست.');
     if (line.financialRecordId && !snapshot.financialRecords.some(record => record.id === line.financialRecordId && (!line.contractId || record.contractId === line.contractId))) invalid('فاکتور ریز افتتاحیه با مشتری و قرارداد منطبق نیست.');
     const record = snapshot.financialRecords.find(record => record.id === line.financialRecordId);
+    if (record && uniqueInvoices.has(record.id)) invalid('یک فاکتور مبدأ نمی‌تواند چند بار در ریز افتتاحیه منظور شود.');
+    if (record) uniqueInvoices.add(record.id);
     if (record?.systemInvoiceDate && record.systemInvoiceDate > snapshot.basisAt) invalid('فاکتور پس از تاریخ مبنا در افتتاحیه منظور نمی‌شود.');
     total += line.kind === 'CREDIT' ? -line.amountRials : line.amountRials;
+    if (line.designate && (line.kind !== 'CREDIT' || !line.contractId || !line.usageConfirmed || !line.amountRials))
+      invalid('اختصاص پیش‌دریافت فقط برای مانده مصرف‌نشده مستند و قرارداد قطعی مجاز است.');
     const existing = line.existingSourceIds.reduce((sum, id) => {
       const source = snapshot.sources.find(source => source.id === id);
       if (!source || source.kind !== line.kind || used.has(id)) invalid('منشأ قطعی موجود نامعتبر یا دوباره منظور شده است.');
+      if (source!.designatedRials > 0n && !line.usageConfirmed) invalid('این منبع پیش‌دریافت فعال دارد؛ ابتدا مصرف و رزروهای آن را تطبیق دهید.');
       used.add(id);
       return sum + source!.amountRials;
     }, 0n);
+    if (line.designate && existing && existing !== line.amountRials)
+      invalid('برای پیش‌دریافت ثبت‌شده فقط مانده قطعی قابل اختصاص است؛ مانده جدید به مدرک مستقل نیاز دارد.');
     if (existing > line.amountRials) invalid('سهم قطعی موجود از مبلغ ریز افتتاحیه بیشتر است؛ اختلاف را تعیین تکلیف کنید.');
     return { ...line, transferRials: line.amountRials - existing };
   });

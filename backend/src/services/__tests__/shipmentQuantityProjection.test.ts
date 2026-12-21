@@ -361,3 +361,31 @@ test('ordinary replacements share the physical dispatch cap with finalized exces
   assert.equal(exceeded?.canAuthorizeLoading, false);
   assert.deepEqual(exceeded?.quantities, valid?.quantities);
 });
+test('project redelivery reopens only evidenced quantity without retiring the obligation', () => {
+  const row = projectShipmentQuantities([...excessReturnShipment, excessReturnEvidence('return', '8', {
+    metadata: { returnCaseId: 'case', actorId: 'accountant', projectReturnDraftId: 'draft', disposition: 'REDELIVERY' }
+  })]).rows[0];
+  assert.equal(row.quantities?.availableToLoad, '18.000');
+});
+
+test('linked project correction restores original dispatch once and preserves historical availability', () => {
+  const metadata = { returnCaseId: 'case', actorId: 'accountant', projectReturnDraftId: 'draft', disposition: 'REDELIVERY' };
+  const undo = excessReturnEvidence('undo','8', { effectiveAt: '2026-08-03T08:00:00.000Z',
+    metadata: { ...metadata, reversesReturnId:'return' } });
+  const events = [...excessReturnShipment, excessReturnEvidence('return','8',{metadata}), undo];
+  assert.equal(projectShipmentQuantities(events).rows[0].quantities?.availableToLoad, '10.000');
+  assert.equal(projectShipmentQuantities(events,{cutoff:'2026-08-02T18:00:00.000Z'}).rows[0].quantities?.availableToLoad, '18.000');
+  assert.equal(projectShipmentQuantities([...events, { ...undo, id:'again' }]).rows[0].health,'EVIDENCE_CONFLICT');
+});
+
+test('legacy return reversal must identify the verified receipt and prior draft row', () => {
+  const prior = excessReturnEvidence('legacy','8');
+  const metadata = { returnCaseId: 'case', actorId: 'accountant', legacyFinalizationId: 'saved',
+    legacyDraftRowId: prior.sourceId, reversesReturnId: prior.id };
+  const undo = excessReturnEvidence('undo','8', { sourceId: 'reverse-return:' + prior.id,
+    effectiveAt: '2026-08-03T08:00:00.000Z', metadata });
+  const events = [...excessReturnShipment, prior];
+  assert.equal(projectShipmentQuantities([...events, undo]).rows[0].health, 'CURRENT');
+  assert.equal(projectShipmentQuantities([...events, { ...undo, metadata: { ...metadata, legacyDraftRowId: 'other' } }])
+    .rows[0].health, 'EVIDENCE_CONFLICT');
+});

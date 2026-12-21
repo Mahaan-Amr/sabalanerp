@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { TripReservation } from './TripReservation';
 import api from "@/lib/api";
 import { FaBan, FaDownload, FaEye, FaFileInvoice, FaPrint, FaSync } from "react-icons/fa";
 import {
@@ -19,6 +20,7 @@ import { normalizeDigits } from "@/lib/numberFormat";
 import { buyerConfirmationPresentation } from "./buyerConfirmationPresentation";
 
 type Invoice = {
+  queueTurnId?: string | null;
   id: string;
   number: string;
   status: "ISSUED" | "VOIDED" | "INVALIDATED";
@@ -46,6 +48,7 @@ type ReadModel = {
 type RecoveryRequest = { waybillId: string; invoiceId: string; reason: string };
 export default function SalesDispatchInvoices({
   loadingId,
+  queueTurnId,
   workspace,
   canManage = false,
   refreshKey,
@@ -59,6 +62,7 @@ export default function SalesDispatchInvoices({
   onCloseVoid,
 }: {
   loadingId: string;
+  queueTurnId?: string;
   workspace: "accounting" | "logistics";
   canManage?: boolean;
   refreshKey?: unknown;
@@ -85,15 +89,16 @@ export default function SalesDispatchInvoices({
   const base = `/${workspace}/loadings/${encodeURIComponent(loadingId)}/sales-invoices`;
   const load = useCallback(async () => {
     try {
-      const response = await api.get(base);
+      const response = await api.get(base, { params: { queueTurnId } });
       setData(response.data.data);
-      onActiveInvoiceChange?.(response.data.data.invoices.find((invoice: Invoice) => invoice.status === "ISSUED")?.id || null);
+      const issued = response.data.data.invoices.filter((invoice: Invoice) => invoice.status === "ISSUED");
+      onActiveInvoiceChange?.(issued.length === 1 ? issued[0].id : null);
       setError("");
     } catch (e) {
       onActiveInvoiceChange?.(null);
       setError(userFacingError(e, "فاکتورهای فروش دریافت نشد."));
     }
-  }, [base, onActiveInvoiceChange]);
+  }, [base, queueTurnId, onActiveInvoiceChange]);
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
@@ -164,7 +169,7 @@ export default function SalesDispatchInvoices({
             </ErpField>
           )}
           {target && <>
-            <p>فاکتور فروش شماره <bdi>{target.number}</bdi> · کل بارگیری</p>
+            <p>فاکتور فروش شماره <bdi>{target.number}</bdi> · {target.queueTurnId ? "سفر انتخاب‌شده" : "کل بارگیری"}</p>
             {afterExit && <ErpInlineState
               kind="stale"
               title={target.customerInvoiceNumber
@@ -198,7 +203,7 @@ export default function SalesDispatchInvoices({
   return (
     <ErpCard className="mt-4 space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>فاکتور فروش کل بارگیری</strong>
+        <strong>{queueTurnId ? "فاکتور فروش سفر" : "فاکتورهای فروش بارگیری"}</strong>
         <div className="flex flex-wrap gap-2">
           <ErpButton
             label="به‌روزرسانی فاکتورها" icon={FaSync}
@@ -218,7 +223,7 @@ export default function SalesDispatchInvoices({
             <ErpButton
               icon={FaFileInvoice}
               label={canIssueReplacement ? "صدور فاکتور جایگزین" :
-                onIssueAll ? (data?.invoices.some(i => i.status === "ISSUED") ? "تکمیل صدور بارنامه‌ها" : "صدور بارنامه‌ها و فاکتور فروش") : "صدور فاکتور فروش"}
+                onIssueAll ? (data?.invoices.some(i => i.status === "ISSUED") ? "تکمیل صدور بارنامه‌ها" : "صدور بارنامه و فاکتور سفر") : "صدور فاکتور فروش"}
               disabled={
                 pending ||
                 issueBlocked ||
@@ -232,14 +237,14 @@ export default function SalesDispatchInvoices({
                 void run(async () => {
                   if (onIssueAll) { await onIssueAll(); return; }
                   requestKey.current ||= crypto.randomUUID();
-                  await api.post(base, { idempotencyKey: requestKey.current });
+                  await api.post(base, { queueTurnId, idempotencyKey: requestKey.current });
                   requestKey.current = null;
                 }, !onIssueAll)
               }
             />
           )}
           {onPrintAll && data?.invoices.some(invoice => invoice.status === "ISSUED") && (
-            <ErpButton label="چاپ فاکتور و بارنامه‌ها" icon={FaPrint} variant="soft" disabled={pending || Boolean(documentBlockReason)}
+            <ErpButton label="چاپ فاکتور و بارنامه سفر" icon={FaPrint} variant="soft" disabled={pending || Boolean(documentBlockReason)}
               onClick={() => void run(onPrintAll)} />
           )}
         </div>
@@ -270,7 +275,7 @@ export default function SalesDispatchInvoices({
               onClick={() => void run(async () => {
                 areaRequestKey.current ||= crypto.randomUUID();
                 await api.post(`${base}/${encodeURIComponent(areaReplacement.invoiceId)}/area-replacement`, {
-                  ...areaDraft, reason: areaDraft.reason.trim(), idempotencyKey: areaRequestKey.current,
+                  ...areaDraft, queueTurnId, reason: areaDraft.reason.trim(), idempotencyKey: areaRequestKey.current,
                 });
                 areaRequestKey.current = null;
                 setAreaDraft(null);
@@ -345,6 +350,8 @@ export default function SalesDispatchInvoices({
               disabled={pending}
               onClick={() => void file(invoice, true)}
             />
+            {canManage && workspace === "accounting" && invoice.queueTurnId &&
+              <TripReservation url={`${base}/${invoice.id}/reservation`} number={invoice.number} />}
             {canManage && workspace === "accounting" && invoice.status === "ISSUED" && invoice.buyerConfirmation &&
               !invoice.buyerConfirmation.decidedAt && !invoice.buyerConfirmation.linkRetired && Date.parse(invoice.buyerConfirmation.linkExpiresAt) > Date.now() && (
                 <ErpButton label="ارسال دوبارهٔ کد خریدار" variant="outline" disabled={pending}

@@ -2,17 +2,17 @@ type MoneySource = { id: string; amountRials: bigint; financialAccountId: string
 type Allocation = { reversedAt: Date | null; lines: { openItemId: string; amountRials: bigint }[] };
 type Account = {
   debitOpenRials: bigint; standaloneCreditRials: bigint; unallocatedCreditRials: bigint;
-  activityItems: { id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
+  activityItems: { checkInstrumentId?: string | null; sourceKind?: string; freeRials?: bigint; designatedRials?: bigint; id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
   receipts: (MoneySource & {
     componentKind: string; source: { type: string; id: string }; checkInstrumentId: string | null;
-    sourceParentId: string | null; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
+    sourceParentId: string | null; freeRials?: bigint; designatedRials?: bigint; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
     adjustments: { ledgerVoucherId: string; deltaRials: bigint }[]; allocations: Allocation[];
   })[];
   creditAllocations: (Allocation & { creditItemId: string })[];
   refunds: (MoneySource & { refundOfId: string | null; reversalVoucherId?: string | null })[];
 };
 type Ledger = { netRials: bigint | null; flows: { voucherId: string; financialAccountId: string; amountRials: bigint }[] };
-type Check = { id: string; status: string; amountRials: bigint; clearedRials: bigint; unpaidRials: bigint; settlementIds: string[] };
+type Check = { id: string; status: string; amountRials: bigint; clearedRials: bigint; unpaidRials: bigint; replacedRials?: bigint; settlementIds: string[] };
 type Issue = { code: string; recordId: string | null; expectedRials: bigint; actualRials: bigint | null };
 
 export function reconcileCustomer(account: Account, ledger: Ledger, checks: Check[]) {
@@ -20,7 +20,10 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
   const compare = (code: string, recordId: string | null, expectedRials: bigint, actualRials: bigint | null) => {
     if (expectedRials !== actualRials) issues.push({ code, recordId, expectedRials, actualRials });
   };
-  const allocatableRials = account.standaloneCreditRials + account.unallocatedCreditRials;
+  const unusedRials = account.standaloneCreditRials + account.unallocatedCreditRials;
+  const unavailable = [...account.receipts, ...account.activityItems.filter(row => row.kind === 'CREDIT')]
+    .reduce((sum, row) => sum + (row.freeRials == null ? row.designatedRials ?? 0n : row.remainingRials - row.freeRials), 0n);
+  const allocatableRials = unusedRials - unavailable;
   const targets = new Map<string, bigint>();
   const spent = new Map<string, bigint>();
   const refunds = new Map<string | null, bigint>();
@@ -86,9 +89,12 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
         continue;
       }
       compare('CHECK', receipt.id, receipt.amountRials, check.amountRials);
-      compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials, receipt.effectiveAmountRials);
+      const overdue = account.activityItems.filter(item => ['BOUNCED_CHECK', 'CHECK_OBLIGATION'].includes(item.sourceKind ?? '') && item.checkInstrumentId === check.id)
+        .reduce((sum, item) => sum + item.originalRials, 0n);
+      compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials - (check.replacedRials ?? 0n) + overdue, receipt.effectiveAmountRials);
       const collectedFree = check.clearedRials - (spent.get(receipt.id) ?? 0n) - (refunds.get(receipt.id) ?? 0n);
-      compare('REFUNDABLE', receipt.id, collectedFree <= 0n || free <= 0n ? 0n : collectedFree < free ? collectedFree : free, receipt.refundableRials);
+      const spendable = receipt.freeRials ?? free - (receipt.designatedRials ?? 0n);
+      compare('REFUNDABLE', receipt.id, collectedFree <= 0n || spendable <= 0n ? 0n : collectedFree < spendable ? collectedFree : spendable, receipt.refundableRials);
       compare('COLLECTION', check.id, check.clearedRials, check.settlementIds.reduce((sum, id) => sum + (byVoucher.get(id) ?? 0n), 0n));
     } else {
       // Historical splits inherit the parent's voucher and reclassify the financial account.
@@ -107,16 +113,43 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
     for (const row of account.receipts) for (const allocation of row.allocations) checkTarget(row.id, allocation);
   }
   compare('DEBT_TOTAL', null, debt, account.debitOpenRials);
-  compare('FREE_TOTAL', null, freeTotal, allocatableRials);
-  compare('LEDGER', null, account.debitOpenRials - allocatableRials, ledger.netRials);
+  compare('FREE_TOTAL', null, freeTotal, unusedRials);
+  compare('LEDGER', null, account.debitOpenRials - unusedRials, ledger.netRials);
   return { ledgerRials: ledger.netRials, appliedRials, refundedRials, allocatableRials, issues };
 }
 
+type FinancialRecord = Pick<import('@prisma/client').AccountingFinancialRecord,
+  'id' | 'contractId' | 'customerId' | 'kind' | 'amount' | 'currency' | 'systemInvoiceNumber' | 'systemInvoiceDate' | 'status'>;
+type CommercialDebt = Pick<import('@prisma/client').AccountingReceivable,
+  'id' | 'contractId' | 'customerId' | 'invoiceRecordId' | 'originalAmount' | 'remainingAmount' | 'paidAmount' | 'currency' | 'status'>;
+
+function exactRials(amount: FinancialRecord['amount'], currency: string) {
+  const factor = ['ریال', 'IRR'].includes(currency) ? 1 : ['تومان', 'TOMAN'].includes(currency) ? 10 : 0;
+  const rials = amount.mul(factor);
+  return factor && rials.isInteger() ? BigInt(rials.toFixed(0)) : null;
+}
+
+type Recognition = {
+  status: 'CONFLICT' | 'UNPROVEN' | 'EXACT'; itemId: string; invoiceNumber: string | null; voucherId: string | null;
+  ledgerRials: bigint | null; originalRials: bigint | null; remainingRials: bigint | null;
+};
+
+type AccountProjection = Awaited<ReturnType<typeof import('./accountingCustomerTreasuryPrisma').projectCustomerAccountPrisma>>;
+
 export async function readCustomerReconciliation(
-  tx: import('@prisma/client').Prisma.TransactionClient, account: Account, checks: Check[],
-  profile: { legalEntityId: string; accountingPartyId: string }, bookId: string | undefined, asOf: Date,
+  tx: import('@prisma/client').Prisma.TransactionClient,
+  account: AccountProjection | null, checks: Check[],
+  customerId: string, bookId: string | undefined, asOf: Date,
+  records: FinancialRecord[], receivables: CommercialDebt[],
 ) {
-  if (!bookId) return null;
+  const invoices = new Map(records.filter(row => row.kind === 'INVOICE_CANDIDATE'
+    && (!row.customerId || row.customerId === customerId)).map(row => [row.id, row]));
+  if (!bookId || !account) {
+    const recognition = matchCommercialDebts(customerId, invoices, receivables, [], []);
+    return recognition.length ? { recognition, ledgerRows:null, ledgerRials: null, appliedRials: 0n, refundedRials: 0n,
+      allocatableRials: 0n, issues: [] } : null;
+  }
+  const profile = account.profile;
   const rules = await tx.accountingCustomerPostingRule.findMany({
     where: { legalEntityId: profile.legalEntityId, effectiveFrom: { lte: asOf } },
     select: { receivableAccountId: true, customerAdvanceAccountId: true },
@@ -131,18 +164,77 @@ export async function readCustomerReconciliation(
     bookId, status: { in: ['POSTED', 'REVERSED'] }, postedAt: { lte: asOf }, documentDate: { lte: asOf },
   };
   const [control, lines] = await Promise.all([
-    tx.accountingLedgerLine.aggregate({
+    tx.accountingLedgerLine.findMany({
       where: { partyId: profile.accountingPartyId, accountId: { in: controlIds }, voucher: posted },
-      _sum: { debitRials: true, creditRials: true },
+      select: { id:true, voucherId:true, debitRials:true, creditRials:true, voucher:{select:{documentDate:true,referenceNumber:true}} },
     }),
     tx.accountingLedgerLine.findMany({
       where: { voucherId: { in: [...vouchers] }, voucher: posted, financialAccountId: { not: null } },
       select: { voucherId: true, financialAccountId: true, debitRials: true, creditRials: true },
     }),
   ]);
-  const balance = (row: typeof control._sum) => BigInt(row.debitRials?.toString() ?? '0') - BigInt(row.creditRials?.toString() ?? '0');
-  return reconcileCustomer(account, {
-    netRials: controlIds.length ? balance(control._sum) : null,
+  const balance = (row: Pick<typeof control[number],'debitRials'|'creditRials'>) => BigInt(row.debitRials?.toString() ?? '0') - BigInt(row.creditRials?.toString() ?? '0');
+  const items = account.activityItems.filter(item => item.sourceKind === 'OPENING' || (item.invoiceId && item.kind === 'RECEIVABLE'));
+  const vouchersById = new Map((await tx.accountingLedgerVoucher.findMany({
+    where: { ...posted, id: { in: items.flatMap(item => item.ledgerVoucherId ? [item.ledgerVoucherId] : []) } },
+    select: { id: true, sourceId: true, sourceVersion: true, sourceType: true, status: true, documentDate: true,
+      lines: { where: { partyId: profile.accountingPartyId, accountId: { in: rules.map(rule => rule.receivableAccountId) } },
+        select: { debitRials: true, creditRials: true } } },
+  })).map(row => [row.id, row]));
+  const byVoucher = new Map<string, bigint>();
+  for (const item of items) if (item.ledgerVoucherId) {
+    byVoucher.set(item.ledgerVoucherId, (byVoucher.get(item.ledgerVoucherId) ?? 0n)
+      + (item.kind === 'CREDIT' ? -item.originalRials : item.originalRials));
+  }
+  const recognition: Recognition[] = items.map(item => {
+    const voucher = vouchersById.get(item.ledgerVoucherId ?? '');
+    const postedTotal = voucher?.lines.length ? voucher.lines.reduce((sum, line) => sum + balance(line), 0n) : null;
+    const ledgerRials = voucher && postedTotal === byVoucher.get(voucher.id) ? item.originalRials : null;
+    const opening = item.sourceKind === 'OPENING';
+    const record = item.financialRecordId ? invoices.get(item.financialRecordId) : undefined;
+    const conflict = (item.financialRecordId && (!record || record.status === 'VOIDED'
+      || (item.contractId && item.contractId !== record.contractId)
+      || (record.systemInvoiceDate && voucher && record.systemInvoiceDate > voucher.documentDate)))
+      || voucher?.status !== 'POSTED' || ledgerRials !== item.originalRials
+      || (opening ? voucher.sourceType !== 'CUSTOMER_ACCOUNT_OPERATION' || !item.openingLineKey
+        : voucher.sourceType !== 'CONTROL_TRANSFER' || voucher.sourceId !== item.controlEvidence.id
+          || voucher.sourceVersion !== item.controlEvidence.version);
+    return { status: conflict ? 'CONFLICT' : opening ? 'UNPROVEN' : 'EXACT', itemId: item.id,
+      invoiceNumber: opening ? record?.systemInvoiceNumber ?? null : item.invoiceNumber, voucherId: item.ledgerVoucherId,
+      originalRials: item.originalRials, remainingRials: item.remainingRials, ledgerRials };
+  });
+  const ledgerRows = controlIds.length ? control.map(row=>({ id:row.id, voucherId:row.voucherId, at:row.voucher.documentDate,
+    label:row.voucher.referenceNumber ?? row.voucherId, amountRials:balance(row) })) : null;
+  return { ledgerRows, recognition: matchCommercialDebts(customerId, invoices, receivables, items, recognition), ...reconcileCustomer(account, {
+    netRials: ledgerRows?.reduce((sum,row)=>sum+row.amountRials,0n) ?? null,
     flows: lines.map(line => ({ voucherId: line.voucherId, financialAccountId: line.financialAccountId!, amountRials: balance(line) })),
-  }, checks);
+  }, checks) };
+}
+
+function matchCommercialDebts(customerId: string, invoices: Map<string, FinancialRecord>, receivables: CommercialDebt[],
+  items: AccountProjection['activityItems'], recognition: Recognition[]) {
+  const active = receivables.filter(row => row.status !== 'VOIDED');
+  for (const debt of active) {
+    const invoice = debt.invoiceRecordId ? invoices.get(debt.invoiceRecordId) : undefined;
+    const originalRials = exactRials(debt.originalAmount, debt.currency);
+    const remainingRials = exactRials(debt.remainingAmount, debt.currency);
+    const paidRials = exactRials(debt.paidAmount, debt.currency);
+    const candidates = invoice ? items.filter(item => item.financialRecordId === invoice.id
+      || (item.invoiceId && item.invoiceNumber === invoice.systemInvoiceNumber && item.contractId === invoice.contractId)) : [];
+    const linked = candidates.length === 1 ? recognition.find(row => row.itemId === candidates[0].id) : undefined;
+    const conflict = (debt.customerId && debt.customerId !== customerId)
+      || originalRials == null || remainingRials == null || paidRials == null || paidRials < 0n || remainingRials < 0n
+      || paidRials + remainingRials !== originalRials || candidates.length > 1
+      || (invoice && (invoice.status === 'VOIDED' || invoice.contractId !== debt.contractId
+        || exactRials(invoice.amount, invoice.currency) !== originalRials
+        || active.some(other => other.id !== debt.id && other.invoiceRecordId === invoice.id)))
+      || (linked && candidates[0].sourceKind !== 'OPENING' && linked.remainingRials !== remainingRials)
+      || (linked && (linked.status === 'CONFLICT' || linked.originalRials !==
+        (candidates[0].sourceKind === 'OPENING' ? remainingRials : originalRials)));
+    const status = conflict ? 'CONFLICT' : linked && invoice?.systemInvoiceDate ? 'EXACT' : 'UNPROVEN';
+    if (linked) linked.status = status;
+    recognition.push({ status, itemId: debt.id, voucherId: linked?.voucherId ?? null,
+      invoiceNumber: invoice?.systemInvoiceNumber ?? null, originalRials, remainingRials, ledgerRials: linked?.ledgerRials ?? null });
+  }
+  return recognition;
 }

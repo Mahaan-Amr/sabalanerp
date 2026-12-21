@@ -1,8 +1,11 @@
+import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
+import { requireVerifiedOpeningSource } from './customerOpeningUsage';
+import { designatedSourceRials } from './customerAdvanceBalance';
 import { activeCustomerRefunds } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
-import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
+import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { lockCustomerReceiptWithin, createReceivableCheckPrisma, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate, requireSettlementSource } from './accountingCustomerTreasuryPrisma';
 import { effectiveCustomerReceiptRials, collectedCustomerCheckRials } from './accountingCustomerReceiptBalance';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
@@ -19,15 +22,19 @@ export async function resolveCustomerReceiptWithin(tx: Prisma.TransactionClient,
   customerAdvanceLedgerId: string; receivableLedgerId: string; reason: string; reference: string; idempotencyKey: string; actor: CustomerTreasuryActor;
 }) {
   assertCustomerFinanceTransaction(tx);
+  if (input.shares.some(share => share.allocations.length)) requireCustomerReversalManager(input.actor);
   const fail = (message: string): never => { throw new AccountingCustomerTreasuryError('RECEIPT_RESOLUTION_INVALID', message, 409); };
   const commandHash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCustomerReceiptResolution.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   if (prior) { if (prior.commandHash !== commandHash) fail('کلید تطبیق برای اطلاعات دیگری استفاده شده است.'); return { id: prior.id }; }
   await lockCustomerReceiptWithin(tx, input.receiptId);
+  await requireAllocationReservationWithin(tx, input.profileId);
   const original = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {
     profile: true, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } }, allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
   } });
   if (!original?.profile || original.profileId !== input.profileId || original.kind !== 'CUSTOMER_RECEIPT' || original.checkInstrumentId || original.sourceParentId || original.sourceResolution) fail('دریافت قدیمیِ فاقد تطبیق را انتخاب کنید.');
+  await requireVerifiedOpeningSource(tx, input.profileId, 'receipt:' + input.receiptId);
+  if (await designatedSourceRials(tx, { receiptId: input.receiptId })) fail('ابتدا پیش‌دریافت اختصاص‌یافته را تعیین تکلیف کنید.');
   const current = effectiveCustomerReceiptRials(original!);
   if (current !== input.expectedAmountRials || current <= 0n || !input.parts.length || input.parts.reduce((sum, row) => sum + row.amountRials, 0n) !== current
     || new Set(input.parts.map(row => row.key)).size !== input.parts.length || new Set(input.shares.map(row => row.partKey)).size !== input.shares.length

@@ -7,7 +7,8 @@ type Movement = {
   voucherId: string | null; contractId: string | null; receiptVoucherId: string | null;
 };
 
-export function customerStatement(name: string, movements: Movement[], range: { from?: Date; asOf: Date }) {
+export function customerStatement(name: string, movements: Movement[], range: { from?: Date; asOf: Date },
+  snapshot?: { at:string; measures:ReturnType<typeof import('./customerMeasures').customerMeasures>; ledgerClosing:string|null }) {
   const from = range.from?.toISOString();
   const asOf = range.asOf.toISOString();
   if (from && from > asOf) throw new AccountingCustomerTreasuryError('INVALID_STATEMENT_RANGE', 'بازه صورتحساب معتبر نیست.', 400);
@@ -23,7 +24,7 @@ export function customerStatement(name: string, movements: Movement[], range: { 
     credit += BigInt(movement.credit);
     rows.push({ ...movement, balance: String(opening + debit - credit) });
   }
-  return { name, from, asOf, opening: String(opening), debit: String(debit), credit: String(credit),
+  return { name, from, asOf, snapshot, opening: String(opening), debit: String(debit), credit: String(credit),
     closing: String(opening + debit - credit), rows };
 }
 
@@ -37,6 +38,8 @@ const summary = (report: Report) => ({
   مشتری: report.name, از: report.from ? date(report.from) : 'ابتدای حساب', تا: date(report.asOf), واحد: 'ریال',
   'مانده اول دوره': report.opening, 'جمع بدهکار': report.debit, 'جمع بستانکار': report.credit,
   'مانده پایان دوره': report.closing, وضعیت: side(report.closing),
+  ...(report.snapshot ? { 'مانده دفتر پایان دوره':report.snapshot.ledgerClosing ?? 'نامشخص',
+    'تطبیق دفتر': report.snapshot.ledgerClosing===report.closing ? 'منطبق' : 'نیازمند بررسی' } : {}),
 });
 
 export function statementWorkbook(report: Report) {
@@ -49,6 +52,14 @@ export function statementWorkbook(report: Report) {
   }
   append('صورتحساب مشتری', [columns, ...report.rows.map(values)]);
   append('خلاصه ریالی', [Object.keys(summary(report)), Object.values(summary(report))]);
+  if (report.snapshot) {
+    const {at,measures}=report.snapshot;
+    append('شاخص‌ها',[['تاریخ گزارش','شاخص','ریال'],...measures.map(row=>[date(at),row.label,row.amountRials ?? 'نیازمند بررسی'])]);
+    append('گردش شاخص‌ها',[['شاخص','تاریخ','شرح','ریال','شناسه','گروه رسید','جزء رسید','اعتبار','منشأ','قرارداد','فاکتور','چک','سند'],
+      ...measures.flatMap(metric=>metric.rows.map(row=>[metric.label,date(row.at),row.label,row.amountRials,row.id,
+        row.groupId ?? '',row.receiptId ?? '',row.creditItemId ?? '',row.originId ?? '',row.contractId ?? '',
+        row.invoiceId ?? '',row.checkInstrumentId ?? '',row.voucherId ?? '']))]);
+  }
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 
@@ -56,7 +67,9 @@ export function statementHtml(report: Report) {
   const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const money = (text: string) => BigInt(text).toLocaleString('fa-IR');
   const totals = Object.entries(summary(report)).map(([key, text]) =>
-    '<span>' + key + ' <b>' + escape(/^(مانده|جمع)/.test(key) ? money(text) : text) + '</b></span>').join('');
+    '<span>' + key + ' <b>' + escape(/^(مانده|جمع)/.test(key) && /^-?\d+$/.test(text) ? money(text) : text) + '</b></span>').join('');
+  const measures = report.snapshot?.measures.map(row=>'<span>'+escape(row.label)+' <b>'+
+    (row.amountRials===null?'نیازمند بررسی':money(row.amountRials))+'</b></span>').join('');
   const headings = ['تاریخ', 'شرح و مستندات', 'بدهکار', 'بستانکار', 'مانده', 'وضعیت'];
   const lines = report.rows.map(row => {
     const details = Object.entries({ پروژه: row.project, قرارداد: row.contract, رسید: row.receipt, چک: row.cheque, سند: row.voucher })
@@ -76,6 +89,7 @@ export function statementHtml(report: Report) {
     th,section{background:#edf2f5}tr{break-inside:avoid}h1{font-size:20px}section{padding:10px;margin-bottom:16px}
     span{display:inline-block;max-width:95%;overflow-wrap:anywhere;margin:5px 10px;font-size:13px}span b{unicode-bidi:isolate}p{font-size:11px}
     </style><h1>صورتحساب مشتری</h1><section>${totals}</section>
+    ${report.snapshot ? '<h2>شاخص‌ها در '+date(report.snapshot.at)+' (ریال)</h2><section>'+measures+'</section>' : ''}
     <table><thead><tr>${headings.map(text => '<th>' + text + '</th>').join('')}</tr></thead><tbody>${lines}</tbody></table>
     <p>تخصیص و برگشت تخصیص، خالص مانده را تغییر نمی‌دهند.</p></html>`;
 }

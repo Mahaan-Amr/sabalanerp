@@ -1,8 +1,8 @@
 import { ErpButton, ErpCard, ErpSection, ErpSummaryGrid } from '@/components/erp';
 import { projectReturnAccountingHref, type ProjectReturnPriorPosting as PriorPosting } from './projectReturnAllocationApi';
-import { displayExactDecimal, displayStoneReturnQuantity } from './stoneReturnApi';
+import { displayReturnToman, displayStoneReturnQuantity } from './stoneReturnApi';
 
-const money = (value: string) => `${displayExactDecimal(value)} ریال`;
+
 
 export function ProjectReturnPriorPosting({ prior }: { prior: PriorPosting }) {
   const { receipt } = prior;
@@ -12,8 +12,8 @@ export function ProjectReturnPriorPosting({ prior }: { prior: PriorPosting }) {
         { label: 'تاریخ ثبت قطعی', value: new Date(prior.finalizedAt).toLocaleString('fa-IR') },
         { label: 'مقدار سالم', value: displayStoneReturnQuantity(receipt.acceptedQuantity, receipt.unit) },
         { label: 'مقدار آسیب‌دیده', value: displayStoneReturnQuantity(receipt.rejectedQuantity, receipt.unit) },
-        { label: 'نرخ توافقی قبلی', value: money(prior.agreedUnitRateRials) },
-        { label: 'بستانکاری ثبت‌شده', value: money(prior.creditRials) },
+        ...(prior.agreedUnitRateRials ? [{ label: 'نرخ توافقی قبلی', value: displayReturnToman(prior.agreedUnitRateRials) }] : []),
+        { label: 'بستانکاری ثبت‌شده', value: displayReturnToman(prior.creditRials) },
       ]} />
       {prior.rows.map(row => <ErpCard key={row.id}>
         <ErpSummaryGrid items={[
@@ -28,9 +28,9 @@ export function ProjectReturnPriorPosting({ prior }: { prior: PriorPosting }) {
           { label: 'صورتحساب بستانکاری', value: credit.creditNumber },
           { label: 'سند حسابداری', value: credit.voucherNumber ?? credit.voucherId },
           { label: 'سند مالیاتی', value: credit.taxDocument.serial },
-          { label: 'بستانکاری این سند', value: money(credit.customerCreditRials) },
-          { label: 'تسویه یا مصرف‌شده', value: money(credit.usedRials) },
-          { label: 'ماندهٔ بستانکاری', value: money(credit.availableRials) },
+          { label: 'بستانکاری این سند', value: displayReturnToman(credit.customerCreditRials) },
+          { label: 'تسویه یا مصرف‌شده', value: displayReturnToman(credit.usedRials) },
+          { label: 'ماندهٔ بستانکاری', value: displayReturnToman(credit.availableRials) },
         ]} />
       </ErpCard>)}
       <ErpButton label="مشاهده پروندهٔ اصلی" href={`${projectReturnAccountingHref}/${encodeURIComponent(receipt.id)}`} variant="soft" />

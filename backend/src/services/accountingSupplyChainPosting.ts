@@ -9,9 +9,9 @@ import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrisma
 import { SupplyChainAccountingError, type PostingCommand } from './accountingSupplyChain';
 import { currentSupplyChainDatabase } from './accountingSupplyChainPrismaRepository';
 
-const findPostingAccount = async (
+export const findPostingAccount = async (
   database: PrismaClient | Prisma.TransactionClient,
-  command: PostingCommand,
+  command: Pick<PostingCommand, 'bookId' | 'documentDate'>,
   accountRole: string,
 ) => {
   const rule = await database.accountingSupplyChainPostingRule.findFirst({

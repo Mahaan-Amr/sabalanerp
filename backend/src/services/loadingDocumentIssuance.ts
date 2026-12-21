@@ -46,11 +46,8 @@ export async function issueLoadingDocuments<Receipt>(input: {
   if (!input.parts.length) throw new LoadingDocumentIssuanceError('تخصیص نهایی رانندگان برای این بارگیری پیدا نشد.');
   const blocked = input.parts.find(part => part.state === 'BLOCKED');
   if (blocked) throw new LoadingDocumentIssuanceError(blocked.reason || 'اسناد بارگیری آماده صدور نیستند؛ وضعیت هر راننده را بررسی کنید.');
-  if (new Set(input.parts.map(part => part.candidateId)).size !== input.parts.length ||
-      new Set(input.parts.map(part => part.revisionId)).size !== input.parts.length) {
-    throw new LoadingDocumentIssuanceError('تخصیص تکراری در بارگیری وجود دارد.');
-  }
-  const parts = [...input.parts].sort((a, b) => a.revisionId.localeCompare(b.revisionId));
+  if (input.parts.length !== 1) throw new LoadingDocumentIssuanceError('برای صدور فاکتور یک سفر را انتخاب کنید.');
+  const parts = input.parts;
   for (const part of parts) {
     if (part.state === 'PENDING') await input.issueWaybill(part.candidateId, `loading-document:${part.revisionId}`);
     if (part.legacy && (part.state === 'PENDING' || part.state === 'RECONSTRUCT')) {

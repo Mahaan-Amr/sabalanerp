@@ -359,7 +359,7 @@ export class DispatchConfirmationService {
       if (input.sellerDelegation) {
         if (!await authorizeSellerDispatch(tx, input.actorId, loadingId, { lock: true }))
           throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
-        await assertLoadingSalesInvoice(tx, loadingId);
+        await assertLoadingSalesInvoice(tx, loadingId, waybill.candidate.allocationRevision.queueTurnId);
       }
       const currentWaybill = await tx.accountingDispatchWaybill.findUnique({
         where: { id: waybill.id }, select: { status: true, integrityHash: true },
@@ -471,7 +471,7 @@ export class DispatchConfirmationService {
     if (sellerDelegation) {
       if (!revision || !await authorizeSellerDispatch(tx, actorId, revision.loadingId, { lock: true }))
         throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
-      await assertLoadingSalesInvoice(tx, revision.loadingId);
+      await assertLoadingSalesInvoice(tx, revision.loadingId, revision.queueTurnId);
     }
     if (revision && !await assertDispatchCommercialPricingCurrent(tx, revision.id, DispatchConfirmationConflictError)) {
       const sourceLines = await tx.logisticsAllocationRevisionLine.findMany({
@@ -496,7 +496,7 @@ export class DispatchConfirmationService {
           session.driverId !== revision.queueTurn.id || revision.queueTurn.status !== 'LOADING_FINALIZED' ||
           revision.queueTurn.loadingId !== revision.loadingId)
         throw new DispatchConfirmationConflictError('بارگیری شخصی برای صدور مجوز خروج معتبر نیست.');
-      try { await assertLoadingSalesInvoice(tx, revision.loadingId); }
+      try { await assertLoadingSalesInvoice(tx, revision.loadingId, revision.queueTurnId); }
       catch (error) { if (error instanceof SalesInvoiceError) throw new DispatchConfirmationConflictError(error.message); throw error; }
     } else {
       const subject = await this.sessionSubject(session, tx);

@@ -1,3 +1,6 @@
+import { correctPostedTrip } from './financialCorrection';
+import { reservationState, tripExited, type ReservationChange } from './reservations';
+import { sourceHash } from './source';
 import { hasManagerialLoadingAuthority } from '../managerialLoadingAuthority';
 import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { Prisma, type PrismaClient } from "@prisma/client";
@@ -33,6 +36,7 @@ import { readBuyerDeliveryPrintStatus } from "../dispatchDocuments/buyerDelivery
 export type InvoiceContext = {
   actorId: string;
   workspace: "accounting" | "logistics";
+  queueTurnId?: string;
   sellerDelegation?: boolean;
   requireDispatchDocumentGate?: boolean;
   expectedRevisionIds?: readonly string[];
@@ -45,7 +49,7 @@ const InvoiceDecimal = Prisma.Decimal.clone({ precision: 100 });
 
 export function correctInvoiceArea(source: InvoiceSource, correction: NonNullable<InvoiceSource['areaCorrection']>): InvoiceSource {
   const line = source.lines[0];
-  if (source.lines.length !== 1 || line.unit !== 'squareMeter' || invoiceSourceHash(source) !== correction.basisHash) {
+  if (source.lines.length !== 1 || !['squareMeter','m2'].includes(line.unit) || invoiceSourceHash(source) !== correction.basisHash) {
     throw new SalesInvoiceError('مبنای مصوب این فاکتور با اصلاحیه مطابقت ندارد.', 409);
   }
   const length = new InvoiceDecimal(line.quantity);
@@ -63,10 +67,13 @@ export function correctInvoiceArea(source: InvoiceSource, correction: NonNullabl
       details: [...line.details, `مساحت از طول ${length.toFixed()} متر و عرض ${correction.widthCm} سانتی‌متر محاسبه شد`] }] };
 }
 
-async function readInvoiceSource(tx: Prisma.TransactionClient, loadingId: string, includePrint = false) {
-  const source = await readFrozenInvoiceSource(tx, loadingId, includePrint);
+const tripScope = (queueTurnId?: string): Prisma.SalesDispatchInvoiceWhereInput =>
+  queueTurnId ? { OR: [{ queueTurnId }, { queueTurnId: null }] } : {};
+
+async function readInvoiceSource(tx: Prisma.TransactionClient, loadingId: string, queueTurnId: string | null, includePrint = false) {
+  const source = await readFrozenInvoiceSource(tx, loadingId, includePrint, queueTurnId ?? undefined);
   const last = await tx.salesDispatchInvoice.findFirst({
-    where: { loadingId }, orderBy: { number: 'desc' }, select: { snapshot: true, sourceHash: true },
+    where: { loadingId, ...tripScope(queueTurnId ?? undefined) }, orderBy: { number: 'desc' }, select: { snapshot: true, sourceHash: true },
   });
   const snapshot = last?.snapshot as unknown as IssuedInvoiceSnapshot | undefined;
   if (!snapshot?.areaCorrection) return source;
@@ -203,17 +210,20 @@ function allDriversExited(revisions: readonly {
     revision.sealedAt && (revision.physicalExit || revision.manualOutageExit?.status === 'REGISTERED'));
 }
 
+export { readInvoiceSource as readCurrentTripSource };
+
 const unchangedAfterExit = 'پیش از صدور جایگزین، مبنای مالی فاکتور پس از خروج را اصلاح کنید.';
 async function wasAdministrativelyVoidedAfterExit(
   tx: Prisma.TransactionClient, invoice: { id: string; sourceHash: string; voidedAt: Date | null } | undefined | null,
-  currentHash: string | null,
+  currentHash: string | null | (() => Promise<string>),
 ) {
-  if (!invoice?.voidedAt || invoice.sourceHash !== currentHash) return false;
+  if (!invoice?.voidedAt) return false;
   const audit = await tx.dispatchLifecycleAudit.findFirst({
     where: { aggregateType: 'SALES_DISPATCH_INVOICE', aggregateId: invoice.id, eventType: 'VOIDED' },
     select: { payload: true },
   });
-  return Boolean((audit?.payload as { afterExit?: unknown } | undefined)?.afterExit);
+  if (!(audit?.payload as { afterExit?: unknown } | undefined)?.afterExit) return false;
+  return invoice.sourceHash === (typeof currentHash === 'function' ? await currentHash() : currentHash);
 }
 
 export async function voidSalesInvoiceInTransaction(
@@ -229,7 +239,7 @@ export async function voidSalesInvoiceInTransaction(
   if (!requireCurrent || id !== null) await authorize(tx, ctx, loadingId, true);
   await lock(tx, loadingId);
   const invoice = await tx.salesDispatchInvoice.findFirst({
-    where: requireCurrent ? { loadingId, voidedAt: null } : { id: id ?? undefined, loadingId },
+    where: requireCurrent ? { loadingId, ...tripScope(ctx.queueTurnId), voidedAt: null } : { id: id ?? undefined, loadingId },
   });
   if (requireCurrent && (invoice?.id ?? null) !== id)
     throw new SalesInvoiceError("وضعیت فاکتور تغییر کرده است. جدول را به‌روزرسانی کنید و دوباره تأیید کنید.", 409);
@@ -238,7 +248,7 @@ export async function voidSalesInvoiceInTransaction(
   if (invoice.voidedAt) return { id: invoice.id };
   const exited = await tx.logisticsAllocationRevision.findFirst({
     where: {
-      loadingId,
+      loadingId, queueTurnId: invoice.queueTurnId ?? undefined,
       OR: [
         { physicalExit: { isNot: null } },
         { manualOutageExit: { status: "REGISTERED" } },
@@ -248,7 +258,7 @@ export async function voidSalesInvoiceInTransaction(
   if (exited || onlyIfInvalidated) {
     let currentHash: string | null = null;
     try {
-      currentHash = invoiceSourceHash(await readInvoiceSource(tx, loadingId));
+      currentHash = invoiceSourceHash(await readInvoiceSource(tx, loadingId, invoice.queueTurnId));
     } catch (error) {
       if (exited || !(error instanceof SalesInvoiceError)) throw error;
     }
@@ -282,7 +292,7 @@ const transaction = async <T>(
       const invoiceRace =
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === "P2002" &&
-        ((Array.isArray(target) && target.includes("loadingId")) ||
+        ((Array.isArray(target) && (target.includes("loadingId") || target.includes("queueTurnId"))) ||
           (typeof target === "string" &&
             target.startsWith("sales_dispatch_invoices_")));
       const receiptRace = retryLoadingIssueReceiptRace &&
@@ -304,6 +314,40 @@ export function createSalesInvoiceService(
   renderPartnerCustomerPdf?: (html: string) => Promise<Buffer>,
 ) {
   return {
+    reservation: async (ctx: InvoiceContext, loadingId: string, id: string, change?: ReservationChange) =>
+      transaction(db, async tx => {
+        if (ctx.workspace !== 'accounting' || ctx.sellerDelegation)
+          throw new SalesInvoiceError('دسترسی رزرو مجاز نیست.', 403);
+        await authorize(tx, ctx, loadingId, true);
+        await lock(tx, loadingId);
+        const invoice = await tx.salesDispatchInvoice.findFirst({ where: { id, loadingId } });
+        if (!invoice?.queueTurnId) throw new SalesInvoiceError('فاکتور سفر پیدا نشد.', 404);
+        if (change !== undefined && (!change || typeof change.idempotencyKey !== 'string'
+          || !/^[a-zA-Z0-9_-]{8,100}$/.test(change.idempotencyKey) || typeof change.reason !== 'string'
+          || change.reason.trim().length < 3 || change.reason.length > 2000))
+          throw new SalesInvoiceError('شناسه درخواست و دلیل تغییر رزرو الزامی است.', 400);
+        const state = await reservationState(tx, id, invoice.snapshot as unknown as InvoiceSource, invoice.sourceHash);
+        const previous = change && state.history.find(event =>
+          (event.payload as any).idempotencyKey === change.idempotencyKey);
+        if (previous) {
+          if (previous.actorId !== ctx.actorId || (previous.payload as any).fingerprint !== sourceHash(change))
+            throw new SalesInvoiceError('شناسه درخواست متعلق به تغییر دیگری است.');
+          return previous.payload;
+        }
+        let editable = !invoice.voidedAt && !await tripExited(tx, loadingId, invoice.queueTurnId);
+        if (editable) {
+          try { await assertLoadingSalesInvoice(tx, loadingId, invoice.queueTurnId); }
+          catch (error) {
+            if (!(error instanceof SalesInvoiceError)) throw error;
+            editable = false;
+          }
+        }
+        if (!change) return { ...state.preview, history: state.history, editable };
+        if (!editable) throw new SalesInvoiceError('تغییر رزرو فقط پیش از خروج و با فاکتور معتبر مجاز است.');
+        const result = await state.apply(ctx.actorId, change);
+        await auditSalesInvoice(tx, id, 'RESERVATION', result, ctx.actorId);
+        return result;
+      }),
     loadingIssueReceipt: async (ctx: InvoiceContext, loadingId: string, id: string, fingerprint?: string) =>
       transaction(db, async (tx) => {
         await authorize(tx, ctx, loadingId, true);
@@ -317,9 +361,10 @@ export function createSalesInvoiceService(
       transaction(db, async (tx) => {
         const role = await authorize(tx, ctx, loadingId);
         const rows = await tx.salesDispatchInvoice.findMany({
-          where: { loadingId },
+          where: { loadingId, ...tripScope(ctx.queueTurnId) },
           orderBy: { number: "desc" },
           select: {
+            queueTurnId: true,
             id: true,
             number: true,
             sourceHash: true,
@@ -327,6 +372,7 @@ export function createSalesInvoiceService(
             voidedAt: true,
             voidReason: true,
             replacesId: true,
+            splitFromId: true,
             partnerCustomerInvoice: { select: { number: true } },
             buyerConfirmation: { select: {
               decidedAt: true, discrepancy: true, linkExpiresAt: true,
@@ -334,21 +380,26 @@ export function createSalesInvoiceService(
             } },
           },
         });
-        let source: InvoiceSource | undefined, hash: string | null = null,
-          reason: string | null = null;
-        try {
-          source = await readInvoiceSource(tx, loadingId);
-          hash = invoiceSourceHash(source);
-        } catch (error) {
-          if (!(error instanceof SalesInvoiceError)) throw error;
-          reason = error.message;
-        }
+        const check = async (turn: string | null) => {
+          try {
+            const source = await readInvoiceSource(tx, loadingId, turn);
+            return { source, hash: invoiceSourceHash(source), reason: null };
+          } catch (error) {
+            if (!(error instanceof SalesInvoiceError)) throw error;
+            return { source: undefined, hash: null, reason: error.message };
+          }
+        };
+        const scope = rows[0]?.queueTurnId === null ? null : ctx.queueTurnId ?? rows[0]?.queueTurnId ?? null;
+        const checks = new Map<string | null, Awaited<ReturnType<typeof check>>>();
+        for (const turn of new Set([scope, ...rows.map(row => row.queueTurnId)])) checks.set(turn, await check(turn));
+        const { source, hash } = checks.get(scope)!;
+        let { reason } = checks.get(scope)!;
         const replacementNeedsCorrection = await wasAdministrativelyVoidedAfterExit(tx, rows[0], hash);
         if (replacementNeedsCorrection) {
           reason = unchangedAfterExit;
         }
         const [revisions, cutover] = await Promise.all([
-          tx.logisticsAllocationRevision.findMany({ where: { loadingId },
+          tx.logisticsAllocationRevision.findMany({ where: { loadingId, queueTurnId: scope ?? undefined },
             orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
             include: { physicalExit: { select: { id: true } }, manualOutageExit: { select: { status: true } },
               candidate: { include: { waybills: { include: {
@@ -371,7 +422,7 @@ export function createSalesInvoiceService(
           replacementNeedsCorrection,
           areaReplacement: replacementNeedsCorrection && ctx.workspace === 'accounting' &&
             (role === 'ADMIN' || role === 'MANAGER') && allDriversExited(revisions) &&
-            source?.lines.length === 1 && source.lines[0].unit === 'squareMeter' && !source.areaCorrection
+            source?.lines.length === 1 && ['squareMeter','m2'].includes(source.lines[0].unit) && !source.areaCorrection
             ? { invoiceId: rows[0].id, number: rows[0].number.toString(), length: source.lines[0].quantity }
             : null,
           canVoidAfterExit: ctx.workspace === 'accounting' &&
@@ -397,13 +448,13 @@ export function createSalesInvoiceService(
             number: row.number.toString(),
             status: row.voidedAt
               ? "VOIDED"
-              : row.sourceHash === hash
+              : row.sourceHash === checks.get(row.queueTurnId)?.hash
                 ? "ISSUED"
                 : "INVALIDATED",
             invalidReason:
-              row.sourceHash === hash
+              row.sourceHash === checks.get(row.queueTurnId)?.hash
                 ? null
-                : reason || "اقلام یا شواهد بارگیری تغییر کرده است.",
+                : checks.get(row.queueTurnId)?.reason || "اقلام یا شواهد بارگیری تغییر کرده است.",
           })),
         };
       }),
@@ -432,6 +483,9 @@ export function createSalesInvoiceService(
         if (command) {
           const previous = await findLoadingIssueReceipt(tx, ctx, loadingId, command.id);
           if (previous) {
+            if (ctx.queueTurnId && !await tx.salesDispatchInvoice.findFirst({
+              where: { id: previous.invoice.id, loadingId, ...tripScope(ctx.queueTurnId) }, select: { id: true },
+            })) throw new SalesInvoiceError('فرمان مربوط به سفر دیگری است.', 409);
             if (previous.fingerprint !== command.fingerprint) {
               throw new SalesInvoiceError('شناسه فرمان با درخواست قبلی مطابقت ندارد.', 409);
             }
@@ -454,10 +508,22 @@ export function createSalesInvoiceService(
           }
           return invoice;
         };
+        if (!ctx.queueTurnId && !replacement && !ctx.requireDispatchDocumentGate) {
+          const historical = await tx.salesDispatchInvoice.findUnique({
+            where: { loadingId_requestKey: { loadingId, requestKey } },
+            select: { id: true, number: true, queueTurnId: true },
+          });
+          if (historical?.queueTurnId === null) return { id: historical.id, number: historical.number.toString() };
+        }
+        const trips = await tx.logisticsAllocationRevision.findMany({
+          where: { loadingId, queueTurnId: ctx.queueTurnId }, distinct: ['queueTurnId'], select: { queueTurnId: true },
+        });
+        if (trips.length !== 1) throw new SalesInvoiceError('برای صدور فاکتور یک سفر معتبر را انتخاب کنید.', 409);
+        const queueTurnId = trips[0].queueTurnId;
         if (ctx.requireDispatchDocumentGate) {
           const gate = await loadShipmentStatementRuntimeStateUnderLock(tx);
           if (!gate) throw new SalesInvoiceError('وضعیت گذار اسناد قابل بررسی نیست.');
-          const revisions = await tx.logisticsAllocationRevision.findMany({ where: { loadingId },
+          const revisions = await tx.logisticsAllocationRevision.findMany({ where: { loadingId, queueTurnId: ctx.queueTurnId },
             orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
             select: { id: true, queueTurnId: true, sourceKind: true, finalizedAt: true, sealedAt: true,
               candidate: { select: { status: true, waybills: { where: { status: { in: ['ISSUED', 'EXIT_RECORDED'] } },
@@ -523,6 +589,7 @@ export function createSalesInvoiceService(
           where: { loadingId_requestKey: { loadingId, requestKey } },
         });
         if (replay) {
+          if (replay.queueTurnId && replay.queueTurnId !== queueTurnId) throw new SalesInvoiceError("شناسه صدور به سفر دیگری تعلق دارد.", 409);
           if (replacement) {
             const correction = (replay.snapshot as unknown as IssuedInvoiceSnapshot).areaCorrection;
             if (replay.replacesId !== replacement.invoiceId || correction?.widthCm !== replacement.widthCm ||
@@ -531,11 +598,11 @@ export function createSalesInvoiceService(
           }
           return finish({ id: replay.id, number: replay.number.toString() });
         }
-        let source = await readInvoiceSource(tx, loadingId, true);
-        let hash = invoiceSourceHash(source);
         const active = await tx.salesDispatchInvoice.findFirst({
-          where: { loadingId, voidedAt: null },
+          where: { loadingId, ...tripScope(queueTurnId), voidedAt: null },
         });
+        let source = await readInvoiceSource(tx, loadingId, active ? active.queueTurnId : queueTurnId, true);
+        let hash = invoiceSourceHash(source);
         if (active) {
           if (replacement) throw new SalesInvoiceError('برای این بارگیری فاکتور فعال وجود دارد.', 409);
           if (active.sourceHash !== hash)
@@ -549,12 +616,15 @@ export function createSalesInvoiceService(
           return finish({ id: active.id, number: active.number.toString() });
         }
         const predecessor = await tx.salesDispatchInvoice.findFirst({
-          where: { loadingId },
+          where: { loadingId, ...tripScope(queueTurnId) },
           orderBy: { number: "desc" },
         });
-        const needsCorrection = await wasAdministrativelyVoidedAfterExit(tx, predecessor, hash);
+        const split = predecessor?.queueTurnId === null &&
+          (predecessor.snapshot as unknown as InvoiceSource).drivers.length > 1;
+        const previousBasis = split ? async () => invoiceSourceHash(await readInvoiceSource(tx, loadingId, null)) : hash;
+        const needsCorrection = await wasAdministrativelyVoidedAfterExit(tx, predecessor, previousBasis);
         if (replacement) {
-          if (!needsCorrection || predecessor?.id !== replacement.invoiceId || source.areaCorrection)
+          if (split || !needsCorrection || predecessor?.id !== replacement.invoiceId || source.areaCorrection)
             throw new SalesInvoiceError('فاکتور قبلی برای این اصلاح آماده نیست. صفحه را تازه کنید.', 409);
           source = correctInvoiceArea(source, { basisHash: hash, widthCm: replacement.widthCm, reason: replacement.reason.trim() });
           hash = invoiceSourceHash(source);
@@ -577,7 +647,7 @@ export function createSalesInvoiceService(
           data: {
             id,
             number,
-            loadingId,
+            loadingId, queueTurnId,
             requestKey,
             sourceHash: hash,
             snapshot: snapshot as unknown as Prisma.InputJsonValue,
@@ -585,9 +655,12 @@ export function createSalesInvoiceService(
             pdfSha256: bytesHash(pdf),
             issuedAt: new Date(snapshot.issuedAt),
             issuedBy: ctx.actorId,
-            replacesId: predecessor?.id,
+            replacesId: split ? undefined : predecessor?.id,
+            splitFromId: split ? predecessor.id : undefined,
           },
         });
+        if (predecessor && !split) await correctPostedTrip(tx,{actorId:ctx.actorId,source,correctionId:id,
+          reason:replacement?.reason.trim() ?? predecessor.voidReason ?? 'جایگزینی فاکتور خروج'});
         await issuePartnerCustomerDispatchInvoice(tx, id, snapshot, renderPartnerCustomerPdf);
         await auditSalesInvoice(
           tx,
@@ -598,10 +671,15 @@ export function createSalesInvoiceService(
             number: number.toString(),
             sourceHash: hash,
             pdfSha256: bytesHash(pdf),
-            replacesId: predecessor?.id ?? null,
+            replacesId: predecessor?.id ?? null, queueTurnId, split,
           },
           ctx.actorId,
         );
+        if (queueTurnId && !await tripExited(tx, loadingId, queueTurnId)) {
+          const state = await reservationState(tx, id, snapshot, hash);
+          if (state.preview.sources.length)
+            await auditSalesInvoice(tx, id, 'RESERVATION', await state.apply(ctx.actorId), ctx.actorId);
+        }
         return finish({ id, number: number.toString() });
       }, Boolean(command)),
     void: async (
@@ -635,13 +713,14 @@ export function createSalesInvoiceService(
         }
         if (invoice.voidedAt) return { id: invoice.id };
         const revisions = await tx.logisticsAllocationRevision.findMany({
-          where: { loadingId },
+          where: { loadingId, queueTurnId: invoice.queueTurnId ?? undefined },
           orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
           select: { queueTurnId: true, sealedAt: true,
             physicalExit: { select: { id: true } }, manualOutageExit: { select: { status: true } } },
         });
         if (!allDriversExited(revisions)) {
-          throw new SalesInvoiceError('برای ابطال مدیریتی پس از خروج، خروج همه راننده‌های بارگیری باید ثبت شده باشد.', 409);
+          throw new SalesInvoiceError(invoice.queueTurnId ? 'خروج این سفر هنوز ثبت نشده است.'
+            : 'برای ابطال مدیریتی پس از خروج، خروج همه راننده‌های بارگیری باید ثبت شده باشد.', 409);
         }
         await persistInvoiceVoid(tx, invoice, {
           actorId: ctx.actorId, reason: reason.trim(), afterExit: { customerInvoiceNumber },
@@ -663,7 +742,7 @@ export function createSalesInvoiceService(
         if (!reason)
           try {
             if (
-              invoiceSourceHash(await readInvoiceSource(tx, loadingId)) !==
+              invoiceSourceHash(await readInvoiceSource(tx, loadingId, invoice.queueTurnId)) !==
               invoice.sourceHash
             )
               reason = "شواهد بارگیری تغییر کرده است.";
@@ -699,31 +778,34 @@ export function createSalesInvoiceService(
   };
 }
 
-/** Run inside the exit transaction. A whole-loading invoice supplements, never replaces, exit authority. */
+/** Run inside the exit transaction. The trip invoice supplements, never replaces, exit authority. */
 export async function assertLoadingSalesInvoice(
   tx: Prisma.TransactionClient,
   loadingId: string,
+  queueTurnId: string,
   occurredAt?: Date,
 ) {
   await lock(tx, loadingId);
-  const invoice = await tx.salesDispatchInvoice.findFirst({
-    where: { loadingId, voidedAt: null },
+  const matches = await tx.salesDispatchInvoice.findMany({
+    where: { loadingId, ...tripScope(queueTurnId), voidedAt: null }, take: 2,
   });
+  const invoice = matches.length === 1 ? matches[0] : null;
   if (!invoice)
     throw new SalesInvoiceError(
-      "خروج مجاز نیست؛ فاکتور فروش کل بارگیری هنوز صادر نشده است.",
+      "خروج مجاز نیست؛ فاکتور فروش سفر هنوز صادر نشده است.",
     );
   if (occurredAt && invoice.issuedAt > occurredAt)
     throw new SalesInvoiceError(
       "فاکتور فروش باید پیش از زمان واقعی خروج صادر شده باشد.",
     );
-  const source = await readInvoiceSource(tx, loadingId);
+  const source = await readInvoiceSource(tx, loadingId, invoice.queueTurnId);
   if (
+    !source.drivers.some(driver => driver.id === queueTurnId) ||
     invoiceSourceHash(source) !== invoice.sourceHash ||
     bytesHash(invoice.pdf) !== invoice.pdfSha256
   )
     throw new SalesInvoiceError(
-      "خروج مجاز نیست؛ فاکتور کل بارگیری معتبر نیست و به اصلاح حسابداری نیاز دارد.",
+      "خروج مجاز نیست؛ فاکتور سفر معتبر نیست و به اصلاح حسابداری نیاز دارد.",
     );
   return invoice.id;
 }

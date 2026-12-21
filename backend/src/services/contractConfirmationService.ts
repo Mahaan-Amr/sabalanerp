@@ -1,3 +1,4 @@
+import { releaseContractAdvanceWithin } from './customerAdvanceRelease';
 import { confirmationResendCooldownError } from './contractConfirmationPolicy';
 import { enqueueContractCancellationNotice } from './contractCancellationNotice';
 import { prisma } from '../lib/prisma';
@@ -1063,6 +1064,7 @@ export class ContractConfirmationService {
           cancelledAt: new Date()
         }
       });
+      await releaseContractAdvanceWithin(tx, { contractId: contract.id, actorId: params.requestedBy, kind: 'CANCELLATION' });
       await enqueueContractCancellationNotice(tx, { contractId: contract.id,
         eventKey: `ordinary-cancel:${crypto.randomUUID()}`, at: cancellationAt });
     };

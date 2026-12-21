@@ -5,19 +5,30 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSearchableSelect, ErpSheet, ErpSummaryGrid, ErpTextarea } from '@/components/erp';
 import { accountingAPI, browserSessionContinuation } from '@/lib/api';
 import { useUnarchivedDraftGuard } from '@/lib/useUnarchivedDraftGuard';
-import { accountingFailureMessage } from './accountingUi';
+import { accountingFailureMessage, dateFa } from './accountingUi';
 import type { CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
-import { customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
+import { redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
 import styles from './customerAllocation.module.css';
 
 const todayTehran = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date());
 type AllocationCommand = {
+  allocationVersion?: string; designations?: Array<ReturnType<typeof customerAllocationPlan>['designations'][number] & { originId?: string; release?: boolean }>;
   kind: 'ALLOCATION'; amountRials: string; allocations: never[]; sourceAllocations: ReturnType<typeof customerAllocationPlan>['sourceAllocations'];
   occurredAt: string; periodId: string; postingRuleId: string; reason: string; reference: string; confirmed: boolean; idempotencyKey: string;
 };
+function verifyAllocationResult(result: { id?: unknown; allocationIds?: unknown; movementIds?: unknown } | undefined, command: AllocationCommand) {
+  const ids = result?.allocationIds;
+  const movements = result?.movementIds;
+  if (command.designations && (!Array.isArray(movements) || movements.length !== command.designations.reduce((n, row) => n + (row.originId && !row.release ? 2 : 1), 0)
+    || new Set(movements).size !== movements.length || movements.some(id => typeof id !== 'string' || !id.trim())))
+    throw new Error('ALLOCATION_RESULT_UNVERIFIED');
+  if (typeof result?.id !== 'string' || !result.id.trim() || !Array.isArray(ids)
+    || ids.length !== command.sourceAllocations.length || new Set(ids).size !== ids.length
+    || ids.some(id => typeof id !== 'string' || !id.trim())) throw new Error('ALLOCATION_RESULT_UNVERIFIED');
+}
 function responseCode(error: unknown) {
   return (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
 }
@@ -25,7 +36,7 @@ function matchesAllocationAccount(savedId: string, routeId: string, customerId: 
   return savedId === routeId || savedId === profileId || savedId === `customer:${customerId}`;
 }
 function allocationCommandTotal(command: AllocationCommand) {
-  return command.sourceAllocations.reduce((total, source) => total + source.allocations.reduce(
+  return (command.designations ?? []).reduce((total, row) => total + BigInt(row.amountRials), ZERO) + command.sourceAllocations.reduce((total, source) => total + source.allocations.reduce(
     (sum, line) => sum + BigInt(line.amountRials), ZERO), ZERO);
 }
 function accountingContextAt(context: CustomerFinanceContext | undefined, date: string) {
@@ -40,7 +51,7 @@ function preferredContextId(current: string, choices: { id: string }[]) {
 }
 
 export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, sourceSelection }: {
-  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { key: string; revision: number };
+  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { keys: string[]; exclusive?: boolean; revision: number };
 }) {
   const { user } = useAuth();
   const ownerRef = useRef(user?.id);
@@ -77,8 +88,12 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const contextSequence = useRef(0);
   const consumedSelection = useRef<number>();
   const plan = useMemo(() => customerAllocationPlan(data, draft), [data, draft]);
+  const [redirect, setRedirect] = useState<RedirectDraft>();
+  const move = redirect && redirectPlan(account, redirect);
+  const origin = account.advanceMovements?.find(row => row.id === redirect?.originId);
+  const validPlan = redirect ? Boolean(move) : plan.valid;
   const retainedCommand = uncertain ? request.current?.command : undefined;
-  const remoteOnly = recovered && draft.selected.length === 0;
+  const remoteOnly = recovered && draft.selected.length === 0 && !retainedCommand?.designations?.[0]?.originId;
   const locked = pending || uncertain || posted || storageState !== 'ready';
   useUnarchivedDraftGuard('customer-allocation', review || locked || draft.selected.length > 0 || draft.enabled.length > 0 || Object.keys(draft.amounts).length > 0 || Object.keys(draft.budgets).length > 0 || Boolean(reason || reference || periodId || ruleId) || date !== todayTehran());
   const canAllocate = account.capabilities.canManageTreasury;
@@ -152,8 +167,10 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     if (!sourceSelection || !canAllocate || consumedSelection.current === sourceSelection.revision) return;
     if (locked) return;
     consumedSelection.current = sourceSelection.revision;
-    // Reopening from a receipt carries that source into an existing draft.
-    setDraft(current => ({ ...current, enabled: Array.from(new Set([...current.enabled, sourceSelection.key])) }));
+    setDraft(current => ({
+      ...current,
+      enabled: sourceSelection.exclusive ? sourceSelection.keys : Array.from(new Set([...current.enabled, ...sourceSelection.keys])),
+    }));
     setNotice(undefined);
   }, [sourceSelection, canAllocate, locked]);
   useEffect(() => {
@@ -186,7 +203,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   }
   function startReview() {
     if (!canAllocate || !plan.valid || locked) return;
-    setReview(true); setError(undefined); void loadContext();
+    setRedirect(undefined); setConfirmed(false); setReview(true); setError(undefined); void loadContext();
   }
   async function refreshPosted() {
     if (inFlight.current) return;
@@ -201,7 +218,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         || scopeRef.current.bookId !== durableRequest.current?.bookId || scopeRef.current.customerId !== durableRequest.current?.customerId) throw new Error('ALLOCATION_OWNER_CHANGED'); browserSessionContinuation.assertCurrent(lease); };
       await retirePendingAllocation(durableRequest.current, assertOwner);
       durableRequest.current = undefined;
-      setDraft(emptyAllocationDraft()); setPosted(false); setUncertain(false); setReview(false); setConfirmed(false);
+      setRedirect(undefined); setDraft(emptyAllocationDraft()); setPosted(false); setUncertain(false); setReview(false); setConfirmed(false);
       setRecovered(false);
       setReason(''); setReference(''); setContext(undefined); setPeriodId(''); setRuleId(''); setDate(todayTehran()); setError(undefined); request.current = undefined;
     } catch (failure) {
@@ -214,11 +231,16 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   async function save() {
     if (inFlight.current || !canAllocate || posted || remoteOnly || storageState !== 'ready') return;
     if (!uncertain) {
-      if (!plan.valid || !validEvidence || !confirmed) return;
+      if (!validPlan || !validEvidence || !confirmed) return;
       // Persist the same JSON shape sent over HTTP; optional source IDs may be undefined in the view model.
-      const sourceAllocations = JSON.parse(JSON.stringify(plan.sourceAllocations)) as AllocationCommand['sourceAllocations'];
+      const sourceAllocations = JSON.parse(JSON.stringify(move ? [] : plan.sourceAllocations)) as AllocationCommand['sourceAllocations'];
+      const designations = move ? [move.designation] : plan.designations;
       const payload = { kind: 'ALLOCATION' as const, amountRials: '0', allocations: [] as never[], sourceAllocations,
-        occurredAt: new Date(`${date}T00:00:00.000Z`).toISOString(), periodId, postingRuleId: ruleId, reason: reason.trim(), reference: reference.trim(), confirmed: true };
+        ...(account.allocationVersion ? { allocationVersion: account.allocationVersion } : {}),
+        ...(designations.length ? { designations: JSON.parse(JSON.stringify(designations)) as AllocationCommand['designations'] } : {}),
+        // An invoice reservation may have been adjusted earlier today.
+        occurredAt: move && date === todayTehran() ? new Date().toISOString() : new Date(`${date}T00:00:00.000Z`).toISOString(),
+        periodId, postingRuleId: ruleId, reason: reason.trim(), reference: reference.trim(), confirmed: true };
       const fingerprint = JSON.stringify(payload);
       if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, command: { ...payload, idempotencyKey: crypto.randomUUID() } };
     }
@@ -242,7 +264,11 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       assertOwner();
       if (reservation.data?.data?.idempotencyKey !== command.idempotencyKey) throw new Error('ALLOCATION_INTENT_UNVERIFIED');
       const state = reservation.data?.data?.status;
-      if (state === 'PENDING') await accountingAPI.recordCustomerWorkspaceTreasury(accountId, command, lease);
+      if (state === 'PENDING') {
+        const response = await accountingAPI.recordCustomerWorkspaceTreasury(accountId, command, lease);
+        verifyAllocationResult(response.data?.data, command);
+        if (response.data.data.id !== command.idempotencyKey) throw new Error('ALLOCATION_RESULT_MISMATCH');
+      }
       else if (state !== 'COMMITTED') throw new Error('ALLOCATION_INTENT_UNAVAILABLE');
       assertOwner();
       if (!mounted.current) return;
@@ -259,8 +285,8 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       // Keep the exact durable request until an authoritative outcome is proven.
       setUncertain(true);
       setError(responseCode(failure) === 'CUSTOMER_SOURCE_SHARES_CLOSED'
-        ? 'نتیجه درخواست مشخص نیست و بررسی خودکار فعلاً در دسترس نیست؛ اطلاعات درخواست را حفظ کنید.'
-        : 'نتیجه ثبت مشخص نیست؛ با «تلاش دوباره همان درخواست» نتیجه را بررسی کنید. اطلاعات درخواست تا روشن‌شدن نتیجه حفظ می‌شود.');
+        ? 'ثبت جدید بسته است. وضعیت درخواست قبلی را بررسی کنید.'
+        : 'نتیجه ثبت مشخص نیست؛ «بررسی وضعیت درخواست» را بزنید. اطلاعات درخواست تا روشن‌شدن نتیجه حفظ می‌شود.');
     } finally {
       inFlight.current = false;
       if (mounted.current) setPending(false);
@@ -284,6 +310,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       try {
         const response = await accountingAPI.customerAllocationIntent(accountId, action, command, lease);
         status = response.data?.data?.status;
+        if (status === 'COMMITTED') verifyAllocationResult(response.data?.data?.result, command);
       } catch (failure) {
         if (action !== 'status' || (failure as { response?: { status?: number } })?.response?.status !== 404) throw failure;
         status = 'UNKNOWN';
@@ -292,6 +319,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         browserSessionContinuation.assertCurrent(lease);
         const legacy = await accountingAPI.getCustomerAllocationCommandStatus(accountId, command, lease);
         status = legacy.data?.data?.status;
+        if (status === 'COMMITTED') verifyAllocationResult(legacy.data?.data?.result, command);
       }
       if (!mounted.current) return;
       if (ownerRef.current !== owner || scopeRef.current.accountId !== accountId || scopeRef.current.bookId !== saved.bookId
@@ -348,14 +376,14 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   }
 
   const sourceUse = (key: string) => plan.shares.filter(row => row.sourceKey === key).reduce((sum, row) => sum + row.amountRials, ZERO);
-  const footer = <div className={styles.footer}><span>{draft.selected.length.toLocaleString('fa-IR')} بدهی انتخاب‌شده · {tomanMoney(plan.total)}</span><div className="flex flex-wrap gap-2">
+  const footer = <div className={styles.footer}><span>{draft.selected.length.toLocaleString('fa-IR')} مقصد انتخاب‌شده · {tomanMoney(plan.total)}</span><div className="flex flex-wrap gap-2">
     <ErpButton label="تکمیل مانده انتخاب‌شده" tone="neutral" disabled={!canAllocate || locked || !draft.selected.length || plan.capacity === ZERO || Boolean(Object.keys(plan.sourceErrors).length)} onClick={() => changeDraft(fillCustomerAllocation(data, draft))} />
     <ErpButton label="بررسی تخصیص" variant="solid" disabled={!canAllocate || locked || !plan.valid} onClick={startReview} />
   </div></div>;
   return <section aria-label="تخصیص به بدهی‌های مشتری" className={styles.workspace}>
-    <h2 className={styles.heading}>تخصیص به بدهی‌های مشتری</h2>
+    <h2 className={styles.heading}>تخصیص به قرارداد، فاکتور و تعهدات مالی قبلی</h2>
     <ErpSummaryGrid columns={3} items={[
-      { label: 'بدهی باز', value: tomanMoney(data.debts.reduce((sum, row) => sum + row.remaining, ZERO)) },
+      { label: 'بدهی باز', value: tomanMoney(data.debts.filter(row => !row.advance).reduce((sum, row) => sum + row.remaining, ZERO)) },
       { label: 'منابع قابل تخصیص', value: tomanMoney(data.sources.filter(row => !row.unavailable).reduce((sum, row) => sum + row.remaining, ZERO)) },
       { label: 'تخصیص این‌بار', value: tomanMoney(plan.total) },
     ]} />
@@ -376,13 +404,26 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
           <p className={styles.hint}>{source.note}</p>
           {source.unavailable && <p className={styles.error}>{source.unavailable}</p>}
           {draft.enabled.includes(source.key) && <><ErpField label="سقف مصرف این منبع · تومان" error={plan.sourceErrors[source.key]}>
-            <ErpInput numberFormat="money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
+            <ErpInput numberFormat="persian-money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
               onChange={event => changeDraft({ ...draft, budgets: { ...draft.budgets, [source.key]: event.target.value } })} />
           </ErpField><p className={styles.hint}>مصرف این‌بار: {tomanMoney(sourceUse(source.key))} · پس از تخصیص: {tomanMoney(source.remaining - sourceUse(source.key))}</p></>}
         </div>)}
         <p className={styles.hint}>سهم‌ها به ترتیب نمایش منابع پیشنهاد می‌شوند؛ پیش از تأیید قابل بررسی‌اند. همه مبالغ به تومان است.</p>
       </div>
     </ErpDisclosure>
+    {Boolean(account.advanceMovements?.length) && <ErpDisclosure title="گردش پیش‌دریافت قراردادها">
+      {account.advanceMovements?.map(row => <div key={row.id} className={styles.source}>
+        <strong>قرارداد {account.contracts.find(contract => contract.id === row.contractId)?.contractNumber ?? row.contractId} · {dateFa(row.occurredAt)}</strong>
+        <span>{row.receiptId ? 'دریافت' : 'بستانکاری'} {row.receiptId ?? row.creditItemId} · تغییر اختصاص {tomanMoney(BigInt(row.deltaRials))} · تغییر رزرو {tomanMoney(BigInt(row.reservedDeltaRials))}</span>
+        <p className={styles.hint}>شناسه گردش {row.id}{row.originId && ` · گردش مبنا ${row.originId}`}</p>
+        <p className={styles.hint}>{row.reason} · ثبت‌کننده {row.actorId} · شناسه عملیات {row.commandKey}</p>
+        {BigInt(row.availableRials ?? '0') > ZERO && <ErpButton disabled={!canAllocate || locked || draft.selected.length > 0}
+          label={`انتقال یا آزادسازی · قابل استفاده ${tomanMoney(BigInt(row.availableRials!))}`} onClick={() => {
+            setRedirect({ originId: row.id, amount: '', destination: '' }); setConfirmed(false);
+            setReview(true); setError(undefined); void loadContext();
+          }} />}
+      </div>)}
+    </ErpDisclosure>}
     <CustomerAllocationTable groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />
     {plan.error && <ErpInlineState kind="error" title={plan.error} action={unusableSelectedSource ? { label: 'حذف منابع بدون مانده', disabled: locked || !canAllocate,
       onClick: () => changeDraft({ ...draft, enabled: draft.enabled.filter(key => data.sources.some(row => row.key === key && !row.unavailable)) }) } : undefined} />}
@@ -397,32 +438,67 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
           onChange={event => setReconciliationReason(event.target.value)} />
       </ErpField>
     </ErpSheet>
-    <ErpSheet appearance="form" open={review} onClose={() => setReview(false)} title="بررسی و تأیید تخصیص" presentation="modal" size="wide" pending={pending}
+    <ErpSheet appearance="form" open={review} onClose={() => setReview(false)} title={redirect ? "انتقال یا آزادسازی پیش‌دریافت" : "بررسی و تأیید تخصیص"} presentation="modal" size="wide" pending={pending}
       footer={<div className="flex flex-wrap gap-2"><ErpButton label="بازگشت و ویرایش" tone="neutral" disabled={pending} onClick={() => setReview(false)} />
         {posted ? <ErpButton label="به‌روزرسانی مانده‌ها" variant="solid" disabled={pending} onClick={() => void refreshPosted()} />
-          : recovered ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus()} />
-          : <ErpButton label={pending ? 'در حال ثبت…' : uncertain ? 'تلاش دوباره همان درخواست' : 'ثبت قطعی تخصیص'} variant="solid" disabled={pending || !canAllocate || (!uncertain && (!plan.valid || !validEvidence || !confirmed))} onClick={() => void save()} />}
-        {uncertain && request.current && <ErpButton label="لغو درخواست تخصیص" tone="neutral" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus('cancel')} />}
-        {recovered && !remoteOnly && uncertain && request.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
+          : uncertain ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate || !durableRequest.current} onClick={() => void checkRecoveredStatus()} />
+          : <ErpButton label={pending ? 'در حال ثبت…' : 'ثبت قطعی تخصیص'} variant="solid" disabled={pending || !canAllocate || !validPlan || !validEvidence || !confirmed} onClick={() => void save()} />}
+        {uncertain && durableRequest.current && <ErpButton label="لغو درخواست تخصیص" tone="neutral" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus('cancel')} />}
+        {!remoteOnly && uncertain && durableRequest.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
       </div>}>
       <div className={styles.review}>
         {error && <ErpInlineState kind="error" title={error} />}
+        {retainedCommand?.designations?.[0]?.originId && <strong>
+          {retainedCommand.designations[0].release ? 'آزادسازی از قرارداد' : 'انتقال به قرارداد'} {account.contracts.find(row => row.id === retainedCommand.designations?.[0]?.contractId)?.contractNumber}
+        </strong>}
         {retainedCommand ? <ErpSummaryGrid columns={3} items={[
           { label: 'جمع درخواست محفوظ', value: tomanMoney(allocationCommandTotal(retainedCommand)) },
           { label: 'مرجع مستندات', value: retainedCommand.reference },
-          { label: 'تاریخ عملیات', value: retainedCommand.occurredAt.slice(0, 10) },
+          { label: 'تاریخ عملیات', value: dateFa(retainedCommand.occurredAt) },
         ]} /> : <>
-        {plan.error && <ErpInlineState kind="stale" title={plan.error} />}
-        <ErpSummaryGrid columns={3} items={[{ label: 'جمع تخصیص', value: tomanMoney(plan.total) }, { label: 'تعداد بدهی', value: plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).length.toLocaleString('fa-IR') },
+        {redirect ? <ErpCard className="grid gap-3 p-4">
+          <strong>پیش‌دریافت قرارداد {account.contracts.find(row => row.id === origin?.contractId)?.contractNumber} · قابل استفاده {tomanMoney(BigInt(origin?.availableRials ?? '0'))}</strong>
+          <ErpField label="مقصد پیش‌دریافت"><ErpSearchableSelect aria-label="مقصد پیش‌دریافت" value={redirect.destination}
+            onChange={event => { setRedirect({ ...redirect, destination: event.target.value }); setConfirmed(false); }}>
+            <option value="">آزادسازی در حساب مشتری</option>
+            {account.contracts.filter(row => row.advance && row.id !== origin?.contractId).map(row =>
+              <option key={row.id} value={row.id}>انتقال به قرارداد {row.contractNumber} · {row.titlePersian}</option>)}
+          </ErpSearchableSelect></ErpField>
+          <ErpField label="مبلغ جابه‌جایی · تومان" error={redirect.amount && !move ? 'مبلغ مثبت و در محدوده قابل استفاده وارد کنید.' : undefined}>
+            <ErpInput numberFormat="persian-money" value={redirect.amount} onChange={event => {
+              setRedirect({ ...redirect, amount: event.target.value }); setConfirmed(false);
+            }} />
+          </ErpField>
+          {move && <p>{redirect.destination ? 'انتقال' : 'آزادسازی'} {tomanMoney(move.amount)} · مانده قابل استفاده این سهم {tomanMoney(BigInt(origin!.availableRials!) - move.amount)}</p>}
+          {move && move.excess > ZERO && <ErpBadge tone="warning">مازاد بر کالای در انتظار خروج {tomanMoney(move.excess)}</ErpBadge>}
+        </ErpCard> : <>
+        {plan.error && <ErpInlineState kind="stale"  title={plan.error} />}
+        <ErpSummaryGrid columns={3} items={[{ label: 'جمع تخصیص', value: tomanMoney(plan.total) }, { label: 'تعداد مقصد', value: plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).length.toLocaleString('fa-IR') },
           { label: 'مانده منابع منتخب پس از تخصیص', value: tomanMoney(plan.enabledSources.reduce((sum, row) => sum + row.remaining, ZERO) - plan.total) }]} />
-        <h3 className="font-bold">سهم منابع و مانده بدهی‌ها</h3>
+        <h3 className="font-bold">سهم منابع و مانده هر مقصد</h3>
         {plan.selectedDebts.filter(row => (tomanRials(draft.amounts[row.item.id] || '') ?? ZERO) > ZERO).map(debt => <ErpCard key={debt.item.id} className="p-4">
           <strong>{data.groups.find(row => row.id === debt.groupId)?.label} / {debt.label}</strong>
-          <p className={styles.hint}>مانده قبل: {tomanMoney(debt.remaining)} · مانده بعد: {tomanMoney(debt.remaining - (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))}</p>
-          {plan.shares.filter(row => row.debtId === debt.item.id).map(share => <div key={share.sourceKey} className={styles.share}><span>{data.sources.find(row => row.key === share.sourceKey)?.label}</span><strong>{tomanMoney(share.amountRials)}</strong></div>)}
+          {debt.advance?.needsReview && <ErpBadge tone="warning">مانده خروج نیازمند تطبیق است</ErpBadge>}
+          {debt.advance ? <p className={styles.hint}>پیش‌دریافت قبل {tomanMoney(debt.original)} · بعد {tomanMoney(debt.original + (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))} · در انتظار خروج {tomanMoney(debt.remaining)}</p> :
+          <p className={styles.hint}>مانده قبل: {tomanMoney(debt.remaining)} · مانده بعد: {tomanMoney(debt.remaining - (tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO))}</p>}
+          {plan.excess[debt.item.id] && <ErpBadge tone="warning">مازاد بر کالای در انتظار خروج {tomanMoney(plan.excess[debt.item.id])}</ErpBadge>}
+          {plan.enabledSources.map(source => {
+            const key = shareKey(debt.item.id, source.key);
+            const share = plan.shares.find(row => row.debtId === debt.item.id && row.sourceKey === source.key)?.amountRials ?? ZERO;
+            return <div key={source.key} className={styles.share}>
+              <ErpField label={`سهم ${source.label} · تومان`}>
+                <ErpInput numberFormat="persian-money" aria-label={`سهم ${source.label} برای ${debt.label}`}
+                  disabled={locked || !canAllocate} value={draft.amounts[key] || tomanInput(share)}
+                  onChange={event => changeDraft({ ...draft, amounts: { ...draft.amounts, [key]: event.target.value } })} />
+              </ErpField>
+              {draft.amounts[key] && <ErpButton label="پیشنهاد خودکار" variant="ghost" disabled={locked || !canAllocate}
+                onClick={() => changeDraft({ ...draft, amounts: { ...draft.amounts, [key]: '' } })} />}
+            </div>;
+          })}
         </ErpCard>)}
+        </>}
         {contextError ? <ErpInlineState kind="error" title={contextError} action={{ label: 'بارگیری دوباره اطلاعات ثبت', onClick: () => void loadContext() }} /> : !context ? <ErpInlineState kind="empty" title="در حال بارگیری اطلاعات ثبت مالی…" /> : <fieldset disabled={locked} className="grid min-w-0 gap-4">
-          <ErpPersianDateField label="تاریخ عملیات" valueFormat="iso-date" value={date} onChange={setDate} required disableFutureDates />
+          <ErpPersianDateField persianDigits label="تاریخ عملیات" valueFormat="iso-date" value={date} onChange={setDate} required disableFutureDates />
           <ErpField label="دلیل / شرح عملیات" required hint="حداقل ۸ نویسه"><ErpTextarea value={reason} minLength={8} required onChange={event => setReason(event.target.value)} /></ErpField>
           <ErpField label="مرجع مستندات" required><ErpInput required value={reference} onChange={event => setReference(event.target.value)} /></ErpField>
           <ErpDisclosure title="دوره و حساب‌های ثبت" expanded={!validContext}>

@@ -18,6 +18,7 @@ import { readCurrentPartnerCaseViews, readPartnerRevisionProjections } from './p
 import { partnerContractWasDeleted } from './partnerSales/cases/operationalDeletion';
 import { stoneReturnEvidenceRecord as record, type ProjectReturnContractSource } from './projectReturnDispatch';
 import type { StoneReturnCandidate } from './stoneReturnCandidates';
+import { netMaterialRate } from './projectReturnPricing';
 import { stoneReturnLineKey, type FinancialAllocationSource } from './stoneReturnAllocationRules';
 
 type Tx = Prisma.TransactionClient;
@@ -39,7 +40,7 @@ export type FinancialProjectReturnCandidate = FinancialAllocationSource & Pick<S
 export type ProjectReturnMandatory = { percent: string; increaseRials: string | null; rateRials: string | null; unit: string };
 type Scope = {
   customerId: string; productId: string; unit: string; projectIds: string[];
-  before: Date; contractSources?: CapturedProjectReturnSource[];
+  effectiveWidthMeters?: string | null; before: Date; contractSources?: CapturedProjectReturnSource[];
 };
 
 const issued = (row: AccountingFinancialRecord, before: Date) =>
@@ -104,7 +105,8 @@ async function returnedQuantities(tx: Tx, contractIds: string[], customerId: str
   const contractsByReference = new Map(commercial.map(row => [row.id, row.contractId]));
   if (!contractsByReference.size) return new Map<string, bigint>();
   const previous = await tx.accountingReturnEvidenceConsumption.groupBy({
-    where: { originalInvoiceId: { in: [...contractsByReference.keys()] } },
+    where: { originalInvoiceId: { in: [...contractsByReference.keys()] },
+      creditInvoiceId: { notIn: (await tx.projectReturnCreditReversal.findMany()).map(row => row.creditInvoiceId) } },
     by: ['originalInvoiceId', 'productRowId'], _sum: { quantity: true },
   });
   const quantities = new Map<string, bigint>();
@@ -133,7 +135,7 @@ async function directCandidates(tx: Tx, scope: Scope) {
     const projectId = record(item.contract.contractData).projectId;
     return item.productRowId
       && (scope.contractSources === undefined || scope.contractSources.some(source =>
-        'contractItemId' in source && !source.dispatchEvidenceId && source.contractItemId === item.id
+        'contractItemId' in source && source.contractItemId === item.id
         && source.contractId === item.contractId && source.projectId === projectId && source.productRowId === item.productRowId));
   });
   if (!eligible.length) return [];
@@ -216,7 +218,31 @@ async function directCandidates(tx: Tx, scope: Scope) {
       const quantity = 'contractedQuantity' in proof ? proof.contractedQuantity : proof.quantity;
       const limits = capacity(quantity, returned.get(saleRowKey({ contractId: contract.id, productRowId })) ?? 0n, scope.unit);
       if (!limits) continue;
-      const rate = exactApprovalLine && moneyRials(exactApprovalLine.unitPrice.toFixed(), invoice.currency);
+      const details = directProjectReturnDetails(frozenRow, scope.unit);
+      const width = scope.unit === 'meter' ? details.motherWidthMeters ?? scope.effectiveWidthMeters : '1';
+      const components = record(approvedQuantityRow?.componentEvidence);
+      const eligible = seal?.rows.filter(row => row.discountEligible).sort((a, b) => a.ordinal - b.ordinal || a.id.localeCompare(b.id)) ?? [];
+      const material = sourceDecimal(components.base ?? components.material ?? components['base-material:base-material']
+        ?? components['slab-material:slab-material']);
+      const mandatory = sourceDecimal(components.mandatory ?? components['mandatory:mandatory']
+        ?? components['legacy-mandatory:legacy-mandatory']) ?? new ExactQuantityDecimal(0);
+      const services = await directProjectReturnServiceRates(tx, frozenRow,
+        typeof snapshot.currency === 'string' ? snapshot.currency : typeof frozenRow.currency === 'string' ? frozenRow.currency : seal?.currency ?? invoice.currency);
+      const bases = eligible.map(row => sourceDecimal(record(row.componentEvidence).discountBasis));
+      const sealedRate = approvedQuantityRow && seal && width && material && bases.every(base => base?.gt(0))
+        ? netMaterialRate({ material: material.toFixed(), mandatory: mandatory.toFixed(), sold: quantity.toFixed(), width,
+          discount: seal.discountAmount.toFixed(), eligibleBases: bases.map(base => base!.toFixed()),
+          index: eligible.findIndex(row => row.id === approvedQuantityRow.id) }) : null;
+      // Before component seals, the audited line is usable only if it represents stone alone.
+      const squareRate = sourceDecimal(frozenRow.pricePerSquareMeter);
+      const rate = seal ? sealedRate && moneyRials(sealedRate, seal.currency)
+        : invoice.approvedPricingVersions.length || record(frozen.discount).enabled === true ? null
+        : exactApprovalLine && scope.unit === 'meter' && squareRate
+          ? moneyRials(squareRate.toFixed(),
+              typeof snapshot.currency === 'string' ? snapshot.currency : invoice.currency)
+        : exactApprovalLine && width && !services.length
+          ? moneyRials(exactApprovalLine.unitPrice.toFixed(), invoice.currency)?.div(width)
+          : null;
       const seller = contract.realizedSeller ?? contract.responsibleSeller;
       // Preserve existing drafts' allocation key even when the approved quantity comes from another record.
       const financialLineId = exactApprovalLine?.quantity.gt(0) ? exactApprovalLine.id : proof.id;
@@ -225,10 +251,8 @@ async function directCandidates(tx: Tx, scope: Scope) {
         financialParty: { kind: 'CUSTOMER', id: scope.customerId }, originalInvoiceNumber: invoice.systemInvoiceNumber!,
         contractId: contract.id, contractItemId, contractNumber: contract.contractNumber, productRowId, projectId,
         partnerCaseId: null, dispatchEvidenceId: null, unit: scope.unit, ...limits,
-        originalNetRateRials: rate?.gte(0) ? rate.toFixed() : null,
-        productDetails: directProjectReturnDetails(frozenRow, scope.unit),
-        serviceRates: await directProjectReturnServiceRates(tx, frozenRow,
-          typeof snapshot.currency === 'string' ? snapshot.currency : typeof frozenRow.currency === 'string' ? frozenRow.currency : seal?.currency ?? invoice.currency),
+        originalNetRateRials: rate && rate.gte(0) ? rate.toFixed() : null,
+        productDetails: details, serviceRates: services,
         mandatory: directMandatory(frozenRow, approvedQuantityRow?.componentEvidence,
           typeof snapshot.currency === 'string' ? snapshot.currency : typeof frozenRow.currency === 'string' ? frozenRow.currency : seal?.currency ?? null,
           scope.unit),
@@ -346,13 +370,19 @@ async function partnerCandidates(tx: Tx, scope: Scope) {
       })) continue;
       const limits = capacity(row.quantity, 0n, unit);
       if (!limits) continue;
+      const details = partnerProjectReturnDetails(row.productRowId, approvalRevision.graph, unit);
+      const width = unit === 'meter' ? details.motherWidthMeters ?? scope.effectiveWidthMeters : '1';
+      const material = row.wholesalePricing
+        ? row.wholesalePricing.mandatoryCharges.filter(charge => charge.subjectId === row.productRowId)
+          .reduce((sum, charge) => sum.plus(charge.amount), new ExactQuantityDecimal(row.wholesalePricing.materialAmount)).div(row.quantity)
+        : new ExactQuantityDecimal(row.wholesaleUnitPrice);
       candidates.push({
         financialRecordId: invoice.id, financialLineId: row.productRowId, financialParty: { kind: 'PARTNER', id: preparation.debtor.commercialAccountId },
-        originalInvoiceNumber: invoice.systemInvoiceNumber!, originalNetRateRials: moneyRials(row.wholesaleUnitPrice, invoice.currency)?.toFixed() ?? null,
+        originalInvoiceNumber: invoice.systemInvoiceNumber!, originalNetRateRials: width ? moneyRials(material.div(width).toFixed(), invoice.currency)?.toFixed() ?? null : null,
         contractId, contractItemId: null, contractNumber, projectId, productRowId: row.productRowId, partnerCaseId: caseId,
         dispatchEvidenceId: null, unit, ...limits, linePriorReturnedQuantity: null, contractCreatedAt: source.createdAt.toISOString(),
         sellerName: [source.profile.user.firstName, source.profile.user.lastName].filter(Boolean).join(' ').trim() || null,
-        productDetails: partnerProjectReturnDetails(row.productRowId, approvalRevision.graph, unit),
+        productDetails: details,
         serviceRates: partnerProjectReturnServiceRates(approvalRevision.graph, row.productRowId, row.quantity, row.wholesalePricing)
           .map(service => ({ ...service, rate: service.rate === null ? null : moneyRials(service.rate, invoice.currency)?.toFixed() ?? null })),
         mandatory: row.wholesalePricing?.mandatoryCharges.map(charge => ({

@@ -44,7 +44,7 @@ import { clearOtherActorLoadingIssues, forgetLoadingIssue, rememberLoadingIssue,
   type LoadingIssueRequest } from "@/features/accounting/pendingLoadingIssue";
 
 type DispatchNotice = { kind: "success" | "error"; text: string };
-type LoadingIssueScope = { actorId: string; loadingId: string; key: string; registryScope: number };
+type LoadingIssueScope = { queueTurnId?: string; storageId: string; actorId: string; loadingId: string; key: string; registryScope: number };
 type LoadingIssueConclusion =
   | { status: "rejected"; text: string }
   | { status: "confirmed"; invoice: { id: string; number: string } };
@@ -106,6 +106,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   const [statusFilter, setStatusFilter] = useState("");
   const [invoiceFilter, setInvoiceFilter] = useState("");
   const [caseRefresh, setCaseRefresh] = useState(0);
+  const [voidTurnId, setVoidTurnId] = useState<string>();
   const [voidInvoiceLoadingId, setVoidInvoiceLoadingId] = useState<string | null>(null);
   const [detailCandidateId, setDetailCandidateId] = useState<string | null>(null);
   const [referenceLoadingId, setReferenceLoadingId] = useState<string | null>(null);
@@ -483,8 +484,10 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   if (previousGroup.rows.length !== group.length || group.some((candidate, index) => candidate !== previousGroup.rows[index])) {
     groupSnapshot.current = { rows: group, version: previousGroup.version + 1 };
   }
+  const queueTurnId = selectedCandidate?.queueTurnId;
+  const storageId = queueTurnId ? JSON.stringify([loadingId, queueTurnId]) : loadingId;
   const issueScope: LoadingIssueScope | null = loadingId
-    ? { actorId, loadingId, key: loadingIssueKey(actorId, loadingId), registryScope: registry.currentScope() }
+    ? { actorId, loadingId, queueTurnId, storageId, key: loadingIssueKey(actorId, storageId), registryScope: registry.currentScope() }
     : null;
   const issue = issueScope ? loadingIssues[issueScope.key] : undefined;
   const isCurrentIssue = (scope: LoadingIssueScope) =>
@@ -570,7 +573,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       throw new Error("Invalid dispatch issue receipt");
     }
     if (isCurrentIssue(scope)) {
-      forgetLoadingIssue(scope.actorId, scope.loadingId, command.id);
+      forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
       void readIssueGroup(scope, { status: "confirmed", invoice: { id: result.invoice.id, number: result.invoice.number } });
     }
   };
@@ -592,12 +595,12 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   const handleIssue = async (scope: LoadingIssueScope, command: LoadingIssueRequest, receiptOnly = false) => {
     if (dispatchPendingRef.current || !isCurrentIssue(scope)) return;
     if (!receiptOnly) {
-      const previous = storedLoadingIssue(scope.actorId, scope.loadingId);
+      const previous = storedLoadingIssue(scope.actorId, scope.storageId);
       if (previous && previous.id !== command.id) {
         setIssue(scope, { status: "unknown", command: previous, receiptMissing: false });
         return;
       }
-      rememberLoadingIssue(scope.actorId, scope.loadingId, command);
+      rememberLoadingIssue(scope.actorId, scope.storageId, command);
     }
     dispatchPendingRef.current = true;
     setDispatchPending(true);
@@ -608,20 +611,20 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         return;
       }
       try {
-        const response = await accountingAPI.issueLoadingDocuments(scope.loadingId, command.id, command.recovery);
+        const response = await accountingAPI.issueLoadingDocuments(scope.loadingId, command.id, command.recovery, scope.queueTurnId);
         confirmIssueReceipt(scope, command, response.data.data);
       } catch (error) {
         const status = errorStatus(error);
         if (dispatchAccessDenied(error)) {
           if (lostDispatchIdentity(error)) discardIdentity();
           else {
-            if (isCurrentIssue(scope)) forgetLoadingIssue(scope.actorId, scope.loadingId, command.id);
+            if (isCurrentIssue(scope)) forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
             clearIssueGroup(scope);
           }
           setDispatchNotice(dispatchDeniedNotice);
         } else if (status && status >= 400 && status < 500 && status !== 408) {
           if (!isCurrentIssue(scope)) return;
-          forgetLoadingIssue(scope.actorId, scope.loadingId, command.id);
+          forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
           const conclusion = { status: "rejected", text: userFacingError(error, "صدور اسناد بارگیری کامل نشد.") } as const;
           if (status === 409) void readIssueGroup(scope, conclusion);
           else setIssue(scope, conclusion);
@@ -641,9 +644,10 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     setDetailCandidateId(id);
     const selected = dispatchCandidates.find(candidate => candidate.id === id);
     if (selected?.loadingId) {
-      const command = storedLoadingIssue(actorId, selected.loadingId);
+      const selectedStorage = selected.queueTurnId ? JSON.stringify([selected.loadingId, selected.queueTurnId]) : selected.loadingId;
+      const command = storedLoadingIssue(actorId, selectedStorage);
       if (command) {
-        const key = loadingIssueKey(actorId, selected.loadingId);
+        const key = loadingIssueKey(actorId, selectedStorage);
         setLoadingIssues(current => current[key] ? current : {
           ...current, [key]: { status: "unknown", command, receiptMissing: false },
         });
@@ -702,9 +706,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   for (const { owner } of filteredCandidateRows) {
     const candidate: any = owner;
     if (!candidate.loadingId || !candidate.currentSalesInvoice) continue;
-    const previous = invoiceOnlyRows.get(candidate.loadingId);
+    const previous = invoiceOnlyRows.get(candidate.currentSalesInvoice?.id);
     if (!previous || activeWaybillFor(candidate)?.status === "ISSUED") {
-      invoiceOnlyRows.set(candidate.loadingId, candidate);
+      invoiceOnlyRows.set(candidate.currentSalesInvoice.id, candidate);
     }
   }
   const openReason = (type: ReasonAction["type"], id: string, loadingId?: string) => {
@@ -782,10 +786,10 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       }
     }
     const isInvoiceActionRow = candidatePage?.invoiceActionIds.has(candidate.id)
-      ?? invoiceOnlyRows.get(candidate.loadingId)?.id === candidate.id;
+      ?? invoiceOnlyRows.get(candidate.currentSalesInvoice?.id)?.id === candidate.id;
     if (waybill?.status !== "ISSUED" && candidate.currentSalesInvoice && isInvoiceActionRow && canManageLoadingInvoices(candidate.loadingId)) {
       actions.push({ label: "ابطال فاکتور فروش", icon: FaBan, tone: "danger",
-        onClick: () => setVoidInvoiceLoadingId(candidate.loadingId) });
+        onClick: () => { setVoidTurnId(candidate.queueTurnId); setVoidInvoiceLoadingId(candidate.loadingId); } });
     }
     return actions;
   };
@@ -1113,7 +1117,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           {detail === null && <ErpInlineState kind="stale" title="جزئیات قیمت این پرونده در دسترس نیست؛ پیش از تصمیم اطلاعات حسابداری را بررسی کنید."
             action={{ label: "تلاش دوباره", onClick: () => retryDetail(attempt => attempt + 1) }} />}
           {issue?.status === "confirmed" && <ErpInlineState kind="success"
-            title={<span>بارنامه‌ها و فاکتور فروش صادر شدند. <bdi>{issue.invoice.number}</bdi></span>} />}
+            title={<span>بارنامه و فاکتور سفر صادر شدند. <bdi>{issue.invoice.number}</bdi></span>} />}
           {issueScope && (issue?.status === "confirmed" || issue?.status === "rejected") && issue.read === "failed" &&
             <ErpInlineState kind="stale" title="وضعیت بارگیری به‌روز نشد."
               action={{ label: "تلاش دوباره برای خواندن وضعیت بارگیری", onClick: () => void readIssueGroup(issueScope, issue) }} />}
@@ -1123,10 +1127,10 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
               label: "ادامهٔ همان فرمان صدور", onClick: () => void handleIssue(issueScope, issue.command),
             }] : []} />}
           {issue?.status === "rejected" && <ErpInlineState kind="error" title={issue.text} />}
-          {loadingId && <SalesDispatchInvoices key={loadingId} workspace="accounting" loadingId={loadingId}
+          {loadingId && <SalesDispatchInvoices key={storageId} workspace="accounting" loadingId={loadingId} queueTurnId={queueTurnId}
             canManage={canManageLoadingInvoices(loadingId)}
             onVoided={loadDispatch}
-            documentBlockReason={group.some(candidate => candidate.status === 'ACCEPTED' &&
+            documentBlockReason={group.some(candidate => candidate.queueTurnId === queueTurnId && candidate.status === 'ACCEPTED' &&
               !candidate.waybills?.some((waybill: any) =>
                 ['ISSUED', 'EXIT_RECORDED'].includes(waybill.status) && (waybill.legacyReconstruction || waybill.hasWaybillArtifact)))
               ? 'فایل بارنامه موجود نیست؛ برای بارنامه قدیمی، صدور اسناد نسخه بازسازی‌شده را ایجاد می‌کند.' : undefined}
@@ -1140,7 +1144,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
               const preview = window.open('', '_blank');
               if (!preview) throw new Error('مرورگر پنجره چاپ را مسدود کرد.');
               try {
-                const response = await api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/print-documents`, {}, { responseType: 'blob' });
+                const response = await api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/print-documents`, { queueTurnId }, { responseType: 'blob' });
                 const url = URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
                 preview.location.href = url;
                 window.setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -1154,7 +1158,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         api={accountingAPI} blocked={actionsBlocked} onClose={() => setReferenceLoadingId(null)} onSaved={saveReference}
         onError={handleSepidarError} />}
       {voidInvoiceLoadingId && <SalesDispatchInvoices key={voidInvoiceLoadingId}
-        loadingId={voidInvoiceLoadingId} workspace="accounting"
+        loadingId={voidInvoiceLoadingId} queueTurnId={voidTurnId} workspace="accounting"
         canManage={canManageLoadingInvoices(voidInvoiceLoadingId)}
         onCloseVoid={() => setVoidInvoiceLoadingId(null)}
         onVoided={async () => {
@@ -1232,9 +1236,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
             <>
               <p className="text-sm">
                 بارنامهٔ شماره <bdi>{reasonAction.waybillNumber}</bdi>
-                {reasonAction.invoice && <> و فاکتور فروش شماره <bdi>{reasonAction.invoice.number}</bdi> (فاکتور کل بارگیری)</>}
+                {reasonAction.invoice && <> و فاکتور فروش شماره <bdi>{reasonAction.invoice.number}</bdi></>}
               </p>
-              {reasonAction.invoice && <ErpInlineState kind="stale" title="پس از ابطال فاکتور، خروج راننده‌های این بارگیری تا صدور فاکتور معتبر ممکن نیست." />}
+              {reasonAction.invoice && <ErpInlineState kind="stale" title="پس از ابطال فاکتور، خروج سفر مرتبط تا صدور فاکتور معتبر ممکن نیست." />}
             </>
           )}
           {reasonAction?.type === 'reconstruct' && <ErpInlineState kind="stale"

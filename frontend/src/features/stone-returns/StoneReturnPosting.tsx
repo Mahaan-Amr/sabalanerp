@@ -2,20 +2,19 @@
 
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  ErpButton, ErpCard, ErpField, ErpFieldView, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection,
+  ErpButton, ErpCard, ErpField, ErpFieldView, ErpInlineState, ErpPersianDateField, ErpSection,
   ErpSelect, ErpSkeleton, ErpSummaryGrid,
 } from '@/components/erp';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import {
-  displayExactDecimal, displayStoneReturnQuantity, stoneReturnApi, stoneReturnUnitLabels,
+  displayReturnToman, displayStoneReturnQuantity, stoneReturnApi, stoneReturnUnitLabels,
   type StoneReturnFinalization, type StoneReturnReview, type StoneReturnPostingContext,
 } from './stoneReturnApi';
-import { describeStoneReturnRate } from './stoneReturnRate';
 
-const displayRials = (amount: string) => `${displayExactDecimal(amount)} ریال`;
-export const rateLabel = (unit: string) => `نرخ توافقی هر ${stoneReturnUnitLabels[unit] ?? unit} (ریال)`;
 
-export function StoneReturnPosting({ receiptId, draft, acceptedQuantity, unit, posting, onPostingChange, onPosted }: {
+export const rateLabel = (unit: string) => `نرخ توافقی هر ${stoneReturnUnitLabels[unit] ?? unit}`;
+
+export function StoneReturnPosting({ receiptId, draft, posting, onPostingChange, onPosted }: {
   receiptId: string;
   draft: { id: string; version: number };
   acceptedQuantity: string;
@@ -29,7 +28,6 @@ export function StoneReturnPosting({ receiptId, draft, acceptedQuantity, unit, p
   const [periodId, setPeriodId] = useState('');
   const [postingRuleId, setPostingRuleId] = useState('');
   const [loading, setLoading] = useState(true);
-  const [rateInput, setRateInput] = useState('');
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const busy = useRef(false);
@@ -60,23 +58,18 @@ export function StoneReturnPosting({ receiptId, draft, acceptedQuantity, unit, p
     return () => { active = false; };
   }, [date, receiptId, draft.version, reload]);
 
-  const preview = context && describeStoneReturnRate(rateInput, acceptedQuantity);
-  const canPost = preview && preview.customerCreditRials !== '0'
+  const canPost = context && context.originalAmounts.originalNetRials !== '0'
     && periodId && postingRuleId && date;
-  const rateError = rateInput && !preview
-    ? 'نرخ توافقی هر واحد باید مبلغ ریالی مثبت باشد.'
-    : preview?.customerCreditRials === '0' ? 'مبلغ بستانکاری پس از گرد کردن باید دست‌کم یک ریال باشد.' : undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy.current || !canPost || !preview) return;
+    if (busy.current || !canPost) return;
     busy.current = true;
     onPostingChange(true);
     setError('');
     try {
       const result = await stoneReturnApi.finalize(receiptId, {
         expectedVersion: draft.version, requestId: draft.id, date, periodId, postingRuleId, confirmed: true,
-        agreedUnitRateRials: preview.agreedUnitRateRials,
       });
       onPosted(result.data);
     } catch (error) {
@@ -96,14 +89,10 @@ export function StoneReturnPosting({ receiptId, draft, acceptedQuantity, unit, p
         label: 'تلاش دوباره', onClick: () => setReload(value => value + 1),
       } : undefined} />}
       {context && <>
-        <ErpField label={rateLabel(unit)} error={rateError} required>
-          <ErpInput inputMode="decimal" maxLength={100} value={rateInput} disabled={posting} required
-            onChange={event => setRateInput(event.target.value)} />
-        </ErpField>
         <ErpSummaryGrid columns={3} items={[
-          { label: 'مبلغ خالص فروش اولیه', value: displayRials(context.originalAmounts.originalNetRials) },
-          { label: 'مالیات مرجع', value: displayRials(context.originalAmounts.originalTaxRials) },
-          { label: 'بستانکاری توافقی', value: preview ? displayRials(preview.customerCreditRials) : '—', tone: 'info' },
+          { label: 'مبلغ خالص فروش اولیه', value: displayReturnToman(context.originalAmounts.originalNetRials) },
+          { label: 'مالیات مرجع', value: displayReturnToman(context.originalAmounts.originalTaxRials) },
+          { label: 'بستانکاری خالص', value: displayReturnToman(context.originalAmounts.originalNetRials), tone: 'info' },
         ]} />
         {(!context.periods.length || !context.rules.length) &&
           <ErpInlineState kind="stale" title="برای این تاریخ، دوره باز و قاعده مؤثر ثبت مشتری در دفتر مرجع پیدا نشد." />}
@@ -137,17 +126,17 @@ export function StoneReturnPostingResult({ finalization, draft, unit }: {
     <ErpSummaryGrid columns={3} items={[
       { label: 'تاریخ سند', value: new Date(finalization.documentDate).toLocaleDateString('fa-IR', { timeZone: 'UTC' }) },
       { label: 'نسخه تخصیص', value: finalization.draftVersion.toLocaleString('fa-IR') },
-      { label: rateLabel(unit), value: displayExactDecimal(summary.agreedUnitRateRials) },
-      { label: 'مبلغ خالص فروش اولیه', value: displayRials(summary.originalNetRials) },
-      { label: 'مالیات مرجع', value: displayRials(summary.originalTaxRials) },
-      { label: 'بستانکاری توافقی', value: displayRials(summary.customerCreditRials), tone: 'success' },
+      ...(summary.agreedUnitRateRials ? [{ label: rateLabel(unit), value: displayReturnToman(summary.agreedUnitRateRials) }] : []),
+      { label: 'مبلغ خالص فروش اولیه', value: displayReturnToman(summary.originalNetRials) },
+      { label: 'مالیات مرجع', value: displayReturnToman(summary.originalTaxRials) },
+      { label: summary.agreedUnitRateRials ? 'بستانکاری توافقی' : 'بستانکاری خالص', value: displayReturnToman(summary.customerCreditRials), tone: 'success' },
     ]} />
     {draft?.attributionReason && <ErpFieldView label="دلیل انتخاب ردیف‌های فروش" value={draft.attributionReason} />}
     {summary.rateDifferenceReason && <ErpFieldView label="دلیل تفاوت نرخ با فروش اولیه" value={summary.rateDifferenceReason} />}
     {summary.credits.map(credit => <ErpCard key={credit.creditInvoiceId}>
       <h3 className="mb-3 font-semibold break-words">صورتحساب مرجع {credit.originalInvoiceNumber}</h3>
       <ErpSummaryGrid items={[
-        { label: 'بستانکاری مشتری', value: displayRials(credit.customerCreditRials), tone: 'success' },
+        { label: 'بستانکاری مشتری', value: displayReturnToman(credit.customerCreditRials), tone: 'success' },
         { label: 'شماره سند حسابداری', value: credit.voucherNumber?.toLocaleString('fa-IR') ?? <bdi className="break-all">{credit.voucherId}</bdi> },
       ]} />
       {credit.shares.map(share => {

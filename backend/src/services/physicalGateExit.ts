@@ -1,3 +1,4 @@
+import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
 import { assertDispatchCommercialPricingCurrent } from './dispatchCommercialPricing';
@@ -199,6 +200,7 @@ export class PhysicalGateExitService {
       const exitId = randomUUID();
       const historicalInvoice = await tx.salesDispatchInvoice.findFirst({
         where: { loadingId: loading.id, issuedAt: { lte: input.occurredAt },
+          AND: { OR: [{ queueTurnId: turn.id }, { queueTurnId: null }] },
           OR: [{ voidedAt: null }, { voidedAt: { gt: input.occurredAt } }] },
         select: { id: true, snapshot: true }, orderBy: { issuedAt: 'desc' },
       });
@@ -293,6 +295,7 @@ export class PhysicalGateExitService {
             data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
         }
       }
+      await settleExitWithin(tx,exit.id,invoiceId);
       return exit;
     });
   }
@@ -357,7 +360,7 @@ export class PhysicalGateExitService {
       const waybill = authorization.waybill;
       const revision = waybill.candidate.allocationRevision;
       let salesInvoiceId: string;
-      try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId); }
+      try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, revision.queueTurnId); }
       catch (error) { if (error instanceof SalesInvoiceError) throw new PhysicalGateExitConflictError(error.message); throw error; }
       if (!await assertDispatchCommercialPricingCurrent(tx, revision.id, PhysicalGateExitConflictError)) {
         await assertOrdinaryContractsDispatchEligible(tx, revision.lines.map(line => line.sourceContractId), PhysicalGateExitConflictError);
@@ -444,7 +447,8 @@ export class PhysicalGateExitService {
           authorizationIntegrityHash: authorization.integrityHash, correlationId: exitId }, actorId, at });
       await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
-        return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: exitDeliverySelect });
+      await settleExitWithin(tx,physicalExit.id,salesInvoiceId);
+      return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: exitDeliverySelect });
       });
       if ('expired' in result) throw new PhysicalGateExitConflictError('The exit authorization expired before physical exit.');
       return result;

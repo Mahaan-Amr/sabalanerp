@@ -56,7 +56,7 @@ import {
 
 const router = express.Router();
 const administration = createAccountingLedgerAdministration(prisma);
-const ledger = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(prisma), {
+const ledger = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(prisma, false, 'manual'), {
   now: () => new Date(),
   nextReference: () => `عطف-${randomUUID()}`,
 });
@@ -142,6 +142,20 @@ router.patch('/customer-relationships/:id/cancel', ...managerAccess, run((req) =
   cancelledAt: validDate(req.body.cancelledAt, 'تاریخ لغو رابطه فروش'), actor: actorOf(req),
 })));
 
+import { reconcileDispatchExit, dispatchReviews } from '../services/salesDispatchInvoice/settlement';
+import { completeDispatchCost } from '../services/salesDispatchInvoice/dispatchCost';
+
+const dispatchManagerAccess = [...managerAccess,
+  requireFeatureAccess(FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE, FEATURE_PERMISSIONS.EDIT),
+  requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)];
+router.get('/customer-sales/dispatch-reviews', ...dispatchManagerAccess, preventPrivateReadCaching,
+  run(req=>dispatchReviews(prisma,actorOf(req))));
+router.post('/customer-sales/dispatch-reviews/:id/reconcile', ...dispatchManagerAccess,
+  run(req=>reconcileDispatchExit(prisma,{exitId:req.params.id,invoiceId:String(req.body.invoiceId||''),
+    reason:String(req.body.reason||''),actor:actorOf(req)})));
+router.post('/customer-sales/dispatch-postings/:id/cost', ...dispatchManagerAccess,
+  run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req)})));
+
 router.post('/customer-sales/recognize', ...customerPostingAccess, run((req) => {
   const evidence = { ...req.body.evidence, occurredAt: validDate(req.body.evidence?.occurredAt, 'زمان شاهد انتقال کنترل') };
   return recognizeCustomerSalePrisma(prisma, {
@@ -192,10 +206,16 @@ router.post('/evidence/vat-inputs', ...evidenceCommandAccess, run((req) => publi
   occurredAt: validDate(req.body.occurredAt, 'زمان شاهد ارزش افزوده'),
 })));
 
-router.get('/customer-accounts', ...viewAccess, run(req => listCustomerWorkspaceAccounts(prisma, {
+router.get('/customer-accounts', ...viewAccess, preventPrivateReadCaching, run(async req => {
+  const canReviewDispatch=profileOf(req)==='ACCOUNTING_MANAGER' && (await Promise.all(
+    [FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE].map(feature=>
+      resolveNarrowFeatureAccess(prisma,{userId:req.user!.id,role:req.user!.role,workspace:WORKSPACES.ACCOUNTING,
+        feature,requiredPermission:FEATURE_PERMISSIONS.EDIT})))).every(access=>access.allowed);
+  return {canReviewDispatch,...await listCustomerWorkspaceAccounts(prisma, {actorId:req.user!.id,
   search: String(req.query.search || ''), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
   asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
-})));
+})};
+}));
 router.post('/customer-accounts/:id/collections', ...customerPostingAccess, preventPrivateReadCaching, run(req =>
   recordCustomerCollection(prisma, req.params.id, actorOf(req), req.body)));
 router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, run(async req => {
@@ -207,17 +227,18 @@ router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, r
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_TREASURY_MANAGE, requiredPermission: FEATURE_PERMISSIONS.EDIT }),
     resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role, workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE, requiredPermission: FEATURE_PERMISSIONS.EDIT }),
   ]);
-  const editable = ['edit', 'admin'].includes(req.workspacePermission || '');
+  const editable = data.partyWritable && ['edit', 'admin'].includes(req.workspacePermission || '');
   const collections = data.profile ? await customerCollectionHistory(prisma, data.profile.id, asOf) : [];
   return { ...data, collections, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
+    canReverseSettlement: editable && profileOf(req) === 'ACCOUNTING_MANAGER' && treasuryCapability.allowed,
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,
   req.query.operation === undefined && req.query.supplierPartyId === undefined ? undefined : {
     operation: String(req.query.operation ?? ''),
     supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
-  })));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, actorOf(req)))));
+  }, req.user!.id)));
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND', 'TRANSFER'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, req.body.kind === 'TRANSFER' ? { ...actorOf(req), profile: profileOf(req) } : actorOf(req)))));
 function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
   if (!value || Array.isArray(value) || typeof value !== 'object') {
     throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
@@ -242,6 +263,13 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
   ...(req.body.replacesCancellationVoucherId === undefined ? {} : { replacesCancellationVoucherId: req.body.replacesCancellationVoucherId }),
   ...(req.body.cheque === undefined ? {} : { cheque: parseCustomerChequeReceipt(req.body.cheque) }),
   allocations: customerCommandArray(req.body.allocations || [], 'ریز تخصیص').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
+  ...(req.body.allocationVersion == null ? {} : { allocationVersion: String(req.body.allocationVersion) }),
+  ...(req.body.designations == null ? {} : { designations: customerCommandArray(req.body.designations, 'سهم قرارداد').map(row => ({
+    receiptId: row.receiptId, creditItemId: row.creditItemId, contractId: String(row.contractId || ''),
+    ...(row.originId == null ? {} : { originId: String(row.originId) }),
+    ...(row.release == null ? {} : { release: row.release }),
+    version: String(row.version || ''), amountRials: wholeRials(row.amountRials),
+  })) }),
   sourceAllocations: req.body.sourceAllocations == null ? undefined : customerCommandArray(req.body.sourceAllocations, 'سهم منابع').map(row => ({
     receiptId: row.receiptId, creditItemId: row.creditItemId,
     allocations: customerCommandArray(row.allocations, 'ریز سهم منبع').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
@@ -251,25 +279,31 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
     refunds: customerCommandArray(row.refunds || [], 'استرداد قبلی ابزار').map(line => ({ refundId: String(line.refundId || ''), amountRials: wholeRials(line.amountRials) })),
   })),
   reason: String(req.body.reason || ''), reference: String(req.body.reference || ''), confirmed: req.body.confirmed === true,
-  idempotencyKey: String(req.body.idempotencyKey || ''), actor: actorOf(req),
+  idempotencyKey: String(req.body.idempotencyKey || ''), actor: { ...actorOf(req), profile: profileOf(req) },
   expectedAmountRials: req.body.expectedAmountRials == null ? undefined : wholeRials(req.body.expectedAmountRials),
   expectedSequence: req.body.expectedSequence == null ? undefined : Number(req.body.expectedSequence),
   ...(req.body.feeRials != null ? { feeRials: wholeRials(req.body.feeRials), feeLedgerAccountId: req.body.feeLedgerAccountId } : {}),
+  ...(req.body.kind === 'CHECK_REPLACE' ? { disposition: req.body.disposition,
+    replacements: customerCommandArray(req.body.replacements, 'دریافت‌های جایگزین').map(row => ({
+      receiptId: String(row.receiptId || ''), amountRials: wholeRials(row.amountRials),
+    })) } : {}),
   collectionLedgerId: req.body.collectionLedgerId, unpaidRials: req.body.unpaidRials == null ? undefined : wholeRials(req.body.unpaidRials),
   reversals: req.body.reversals == null ? undefined : customerCommandArray(req.body.reversals, 'برگشت مصرف').map(row => ({
     allocationId: String(row.allocationId || ''), lines: customerCommandArray(row.lines, 'ریز برگشت').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
   })),
   parts: req.body.parts == null ? undefined : customerCommandArray(req.body.parts, 'اجزای دریافت').map(part => ({
+    ...(part.payerName == null ? {} : { payerName: typeof part.payerName === 'string' ? part.payerName.trim() : '' }),
     key: String(part.key || ''), kind: part.kind, amountRials: wholeRials(part.amountRials), financialAccountId: String(part.financialAccountId || ''),
     ledgerAccountId: String(part.ledgerAccountId || ''), existingCheckId: part.existingCheckId || undefined, collectedLedgerAccountId: part.collectedLedgerAccountId || undefined, feeRials: part.feeRials == null ? undefined : wholeRials(part.feeRials), feeLedgerAccountId: part.feeLedgerAccountId,
     check: part.check == null ? undefined : { serialNumber: String(part.check.serialNumber || ''), bankName: String(part.check.bankName || ''), sayadId: part.check.sayadId,
       dueAt: validDate(part.check.dueAt, 'سررسید چک') },
   })),
 });
-const customerChequeAccess = requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
+const customerReceiptAccess = requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
 const customerTreasuryAccess = requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
 router.post('/customer-accounts/:id/treasury', ...editAccess, (req, res, next) => {
-  const authorize = req.body?.cheque === undefined ? customerTreasuryAccess : customerChequeAccess;
+  const authorize = req.body?.cheque !== undefined || (req.body?.kind === 'RECEIPT' && req.body.parts != null)
+    ? customerReceiptAccess : customerTreasuryAccess;
   return authorize(req, res, next);
 }, run(req => recordCustomerWorkspaceTreasury(prisma, req.params.id, customerTreasuryInput(req))));
 const readCustomerAllocationStatus = run(req => readCustomerAllocationCommandStatus(prisma, req.params.id, customerTreasuryInput(req)));
@@ -301,6 +335,7 @@ router.post(`${allocationIntentPath}/reconcile`, ...managerAccess,
     })));
 
 router.post('/customer-accounts/:id/opening-attribution', ...customerPostingAccess, run(req => attributeCustomerOpening(prisma, req.params.id, {
+  ...(req.body.usageConfirmed === true ? { usageConfirmed: true } : {}),
   lineKey: String(req.body.lineKey || ''), expectedSequence: Number(req.body.expectedSequence), expectedSnapshotHash: String(req.body.expectedSnapshotHash || ''),
   contractId: req.body.contractId || undefined, financialRecordId: req.body.financialRecordId || undefined,
   reason: String(req.body.reason || ''), reference: String(req.body.reference || ''), confirmed: req.body.confirmed === true,
@@ -308,6 +343,7 @@ router.post('/customer-accounts/:id/opening-attribution', ...customerPostingAcce
 })));
 
 router.get('/customer-profiles/:id/projection', ...viewAccess, run(async (req) => {
+  await resolveCustomerWorkspace(prisma,req.params.id,{actorId:req.user!.id});
   const exportCapability = await resolveNarrowFeatureAccess(prisma, { userId: req.user!.id, role: req.user!.role,
     workspace: WORKSPACES.ACCOUNTING, feature: FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT,
     requiredPermission: FEATURE_PERMISSIONS.VIEW });
@@ -325,10 +361,10 @@ const statementDates = (req: WorkspaceRequest) => ({
 });
 
 router.get('/customer-profiles/:id/statement', ...treasuryReadAccess, run(async req => {
-  const resolved = await resolveCustomerWorkspace(prisma, req.params.id);
+  const resolved = await resolveCustomerWorkspace(prisma, req.params.id,{actorId:req.user!.id});
   if (!resolved.profile) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
   const profileId = resolved.profile.id;
-  return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
+  return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, actorId:req.user!.id, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
 }));
 router.get('/customer-profiles/:id/export.:format', ...exportAccess, async (req: WorkspaceRequest, res: Response) => {
   try {
@@ -369,6 +405,7 @@ router.get('/treasury/summary', ...treasuryReadAccess, run(async (req) => {
 router.get('/treasury/bank-lines', ...treasuryReadAccess, run(req => listTreasuryBankLinesPrisma(prisma, Number(req.query.page ?? 1))));
 router.get('/treasury/customer-profiles', ...treasuryReadAccess, run(req => searchTreasuryCustomerProfilesPrisma(prisma, String(req.query.search || ''))));
 router.get('/treasury/customer-profiles/:id/balance', ...treasuryReadAccess, run(async req => {
+  await resolveCustomerWorkspace(prisma,req.params.id,{actorId:req.user!.id});
   const asOf = validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش');
   const { receivableRials, unallocatedCreditRials, openItems } = await prisma.$transaction(
     tx => projectCustomerAccountPrisma(tx, { profileId: req.params.id, asOf }),
@@ -404,7 +441,8 @@ router.post('/treasury/allocations', ...treasuryCommandAccess, run((req) => allo
   correlationId: String(req.body.correlationId || req.get('X-Correlation-ID') || randomUUID()), actor: actorOf(req),
 })));
 
-router.post('/treasury/allocations/:id/reverse', ...treasuryCommandAccess, run((req) => reverseCustomerAllocationPrisma(prisma, {
+router.post('/treasury/allocations/:id/reverse', ...managerAccess,
+  requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT), run((req) => reverseCustomerAllocationPrisma(prisma, {
   ...req.body, allocationId: req.params.id, documentDate: validDate(req.body.documentDate, 'تاریخ برگشت تخصیص'),
   correlationId: String(req.body.correlationId || req.get('X-Correlation-ID') || randomUUID()), actor: actorOf(req),
 })));

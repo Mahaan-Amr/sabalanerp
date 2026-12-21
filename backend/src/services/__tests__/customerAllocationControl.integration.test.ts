@@ -202,7 +202,7 @@ test('dedicated PostgreSQL logins enforce allocation authority on real connectio
         ...command, idempotencyKey: randomUUID(),
       }), { code: recoveryBackend ? 'CUSTOMER_SOURCE_SHARES_CLOSED' : 'ALLOCATION_INTENT_REQUIRED' });
       const creditShare = await admin.accountingSettlementAllocation.findFirstOrThrow({ where: { creditItemId: credit.id } });
-      const reversal = { ...f.common, kind: 'REVERSE_ALLOCATION' as const, allocationId: creditShare.id,
+      const reversal = { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION' as const, allocationId: creditShare.id,
         amountRials: 0n, allocations: [], idempotencyKey: randomUUID() };
       const reversed = await recoveryWorkspace.recordCustomerWorkspaceTreasury(recoveryClient, customer, reversal);
       assert.deepEqual(await recoveryWorkspace.recordCustomerWorkspaceTreasury(recoveryClient, customer, reversal), reversed);

@@ -10,7 +10,7 @@ const stale = () => new StoneReturnAllocationError(409,
 
 async function readReference(tx: Tx, caseId: string, draftId: string) {
   const review = await readProjectReturnAllocationReview(tx, caseId);
-  if (review.draft?.id !== draftId) throw stale();
+  if (review.exchange || review.draft?.id !== draftId) throw stale();
   if (!review.receipt.version.submittedAt || review.allocationStatus !== 'ALLOCATION_COMPLETE') {
     throw new StoneReturnAllocationError(409, 'ابتدا تخصیص کامل مرجوعی را ذخیره کنید.');
   }
@@ -22,7 +22,7 @@ async function readReference(tx: Tx, caseId: string, draftId: string) {
   const invoices = prior ? parseSepidarInvoices(prior.invoices) : [];
   if (!invoices) throw new StoneReturnAllocationError(409, 'ارجاع ثبت‌شدهٔ سپیدار معتبر نیست.');
   return { prior, invoices, totalRial, expectedVersion: prior?.id ?? null,
-    unavailableReason: totalRial === null ? review.postingBlock.message : undefined };
+    unavailableReason: totalRial === null ? review.postingBlock?.message ?? 'مبلغ پیش‌نویس کامل نیست.' : undefined };
 }
 
 export async function getProjectReturnSepidarInvoices(db: PrismaClient, caseId: string, draftId: string) {

@@ -1,6 +1,7 @@
 import { accountStatusLabels, normalizeAccountAmount, receiptIsCheck, receiptRemainingRials, type AccountItem, type CustomerAccount } from './customerAccountModel';
 import { dateFa } from './accountingUi';
 
+export const shareKey = (destination: string, source: string) => `share:${destination}:${source}`;
 export const ZERO = BigInt(0);
 const TEN = BigInt(10);
 export function tomanRials(text: string): bigint | null {
@@ -20,7 +21,7 @@ export function tomanNumber(rials: bigint): string {
 export const tomanMoney = (rials: bigint) => `${tomanNumber(rials)} تومان`;
 export const allocationSearch = (value: string) => normalizeAccountAmount(value).trim().toLocaleLowerCase('fa-IR');
 
-export type AllocationDebt = { item: AccountItem; groupId: string; label: string; remaining: bigint; original: bigint };
+export type AllocationDebt = { partnerCheck?: CustomerAccount['treasuryChecks'][number]; item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays' | 'checkInstrumentId'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
 export type AllocationGroup = { id: string; label: string; debts: AllocationDebt[] };
 export type AllocationSource = { key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
 export type AllocationDraft = { selected: string[]; enabled: string[]; amounts: Record<string, string>; budgets: Record<string, string> };
@@ -31,25 +32,39 @@ export function customerAllocationData(account: CustomerAccount) {
   const debts: AllocationDebt[] = [];
   for (const item of account.openItems) {
     if (item.kind !== 'RECEIVABLE' || BigInt(item.remainingRials) <= ZERO) continue;
-    const debt = { item, groupId: item.contractId || 'standalone', label: item.invoiceNumber || item.description || 'قلم قطعی', remaining: BigInt(item.remainingRials), original: BigInt(item.originalRials) };
+    const debt = { item,
+      partnerCheck: account.sourceKind === 'PARTNER' && item.checkInstrumentId
+        ? account.treasuryChecks.find(row => row.id === item.checkInstrumentId) : undefined,
+      groupId: ['OPENING', 'CHECK_OBLIGATION', 'BOUNCED_CHECK'].includes(item.sourceKind)
+      ? 'standalone' : item.contractId || (['SALE', 'DISPATCH_INVOICE'].includes(item.sourceKind) ? 'invoices' : 'standalone'),
+      label: item.invoiceNumber || item.description || item.ledgerVoucherId || item.id, remaining: BigInt(item.remainingRials), original: BigInt(item.originalRials) };
     debts.push(debt);
     let group = groups.find(row => row.id === debt.groupId);
     if (!group) {
-      group = { id: debt.groupId, label: item.contractId ? 'قرارداد تاریخی' : 'بدهی‌های مستقل و افتتاحیه', debts: [] };
+      group = { id: debt.groupId, label: debt.groupId === 'standalone' ? 'تعهدات مالی قبلی' : debt.groupId === 'invoices' ? 'فاکتورهای بدهکار' : 'قرارداد تاریخی', debts: [] };
       groups.push(group);
     }
     group.debts.push(debt);
   }
-  const sources: AllocationSource[] = account.receipts.filter(row => BigInt(receiptRemainingRials(row)) > ZERO).map(row => {
+  for (const contract of account.contracts) {
+    if (!contract.advance) continue;
+    const advance = contract.advance;
+    const debt = { item: { id: 'advance:' + contract.id, dueAt: '', agingDays: 0 }, groupId: contract.id,
+      advance, label: 'پیش‌دریافت قرارداد ' + contract.contractNumber,
+      remaining: BigInt(advance.awaitingExitRials), original: BigInt(advance.designatedRials) };
+    debts.push(debt);
+    groups.find(group => group.id === contract.id)!.debts.push(debt);
+  }
+  const sources: AllocationSource[] = account.receipts.filter(row => BigInt(row.freeRials ?? receiptRemainingRials(row)) > ZERO).map(row => {
     const isCheck = receiptIsCheck(row);
     const check = account.treasuryChecks.find(check => check.id === (row.checkInstrumentId || row.source?.id));
     const unavailable = isCheck && !row.checkInstrumentId ? 'ابزار دریافت قدیمی باید تطبیق داده شود.'
       : isCheck && (!check || ['BOUNCED', 'RETURNED', 'CANCELLED', 'REPLACED'].includes(check.status)) ? 'اعتبار این چک برای تخصیص معتبر نیست.' : undefined;
-    return { key: `receipt:${row.id}`, receiptId: row.id, remaining: BigInt(receiptRemainingRials(row)), unavailable,
+    return { key: `receipt:${row.id}`, receiptId: row.id, remaining: BigInt(row.freeRials ?? receiptRemainingRials(row)), unavailable,
       label: `${accountStatusLabels[row.componentKind || (isCheck ? 'CHECK' : 'BANK')] || 'دریافت'}${check ? ` ${check.serialNumber}` : ''} · ${dateFa(row.occurredAt)}`,
       note: check ? `${check.bankName} · ${accountStatusLabels[check.status] || 'وضعیت نیازمند بررسی'} · سررسید ${dateFa(check.dueAt)}` : 'مانده دریافت ثبت‌شده' };
   });
-  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.remainingRials) > ZERO).map(row => ({ key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.remainingRials), label: `بستانکاری · ${row.invoiceNumber}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
+  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.freeRials ?? row.remainingRials), label: `بستانکاری · ${row.invoiceNumber}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
   const labels = new Map<string, number>();
   for (const source of sources) labels.set(source.label, (labels.get(source.label) || 0) + 1);
   for (const source of sources) if ((labels.get(source.label) || 0) > 1) source.label += ` · مرجع ${source.receiptId || source.creditItemId}`;
@@ -78,7 +93,7 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
   for (const debt of selectedDebts) {
     const amount = tomanRials(draft.amounts[debt.item.id] || '');
     if (amount === null) debtErrors[debt.item.id] = 'مبلغ تومان باید نامنفی و حداکثر یک رقم اعشار داشته باشد.';
-    else if (amount > debt.remaining) debtErrors[debt.item.id] = 'مبلغ از مانده بدهی بیشتر است.';
+    else if (!debt.advance && amount > debt.remaining) debtErrors[debt.item.id] = 'مبلغ از مانده بدهی بیشتر است.';
     if (amount !== null) total += amount;
   }
   let capacity = ZERO;
@@ -93,22 +108,57 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
     remainingBySource.set(source.key, usable);
   }
   const shares: Array<{ sourceKey: string; debtId: string; amountRials: bigint }> = [];
+  // Reserve edited shares first so an earlier automatic suggestion cannot take them.
+  const unmet = new Map<string, bigint>();
   for (const debt of selectedDebts) {
-    let needed = debtErrors[debt.item.id] ? ZERO : tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO;
+    const id = debt.item.id;
+    let needed = tomanRials(draft.amounts[id] || '') ?? ZERO;
     for (const source of enabledSources) {
-      const free = remainingBySource.get(source.key) || ZERO;
-      const share = needed < free ? needed : free;
-      if (share > ZERO) shares.push({ sourceKey: source.key, debtId: debt.item.id, amountRials: share });
+      const value = draft.amounts[shareKey(id, source.key)];
+      if (!value) continue;
+      const share = tomanRials(value);
+      const free = remainingBySource.get(source.key) ?? ZERO;
+      if (share === null || share > free || share > needed) {
+        debtErrors[id] = 'سهم واردشده با مبلغ مقصد یا مانده منبع سازگار نیست.';
+        continue;
+      }
+      if (share > ZERO) shares.push({ sourceKey: source.key, debtId: id, amountRials: share });
       remainingBySource.set(source.key, free - share);
       needed -= share;
     }
+    unmet.set(id, needed);
+  }
+  for (const debt of selectedDebts) {
+    const id = debt.item.id;
+    let needed = unmet.get(id)!;
+    for (const source of enabledSources) {
+      if (draft.amounts[shareKey(id, source.key)]) continue;
+      const free = remainingBySource.get(source.key) ?? ZERO;
+      const share = needed < free ? needed : free;
+      if (share > ZERO) shares.push({ sourceKey: source.key, debtId: id, amountRials: share });
+      remainingBySource.set(source.key, free - share);
+      needed -= share;
+    }
+    if (needed && total <= capacity && !debtErrors[id]) debtErrors[id] = 'جمع سهم منابع باید با مبلغ مقصد برابر باشد.';
   }
   const error = Object.values(debtErrors)[0] || Object.values(sourceErrors)[0] || (total > capacity ? 'جمع تخصیص از سقف منابع منتخب بیشتر است.' : undefined);
+  const excess: Record<string, bigint> = {};
+  const designations = selectedDebts.flatMap(debt => {
+    const advance = debt.advance;
+    if (!advance) return [];
+    const amount = tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO;
+    if (amount > ZERO && debt.original + amount > debt.remaining) excess[debt.item.id] = debt.original + amount - debt.remaining;
+    return shares.filter(row => row.debtId === debt.item.id).map(row => {
+      const source = enabledSources.find(s => s.key === row.sourceKey)!;
+      return { receiptId: source.receiptId, creditItemId: source.creditItemId, contractId: debt.groupId,
+        version: advance.version, amountRials: row.amountRials.toString() };
+    });
+  });
   const sourceAllocations = enabledSources.flatMap(source => {
-    const allocations = shares.filter(row => row.sourceKey === source.key).map(row => ({ openItemId: row.debtId, amountRials: row.amountRials.toString() }));
+    const allocations = shares.filter(row => row.sourceKey === source.key && !selectedDebts.some(d => d.advance && d.item.id === row.debtId)).map(row => ({ openItemId: row.debtId, amountRials: row.amountRials.toString() }));
     return allocations.length ? [{ receiptId: source.receiptId, creditItemId: source.creditItemId, allocations }] : [];
   });
-  return { total, capacity, selectedDebts, enabledSources, debtErrors, sourceErrors, shares, sourceAllocations, error, valid: total > ZERO && !error };
+  return { designations, excess, total, capacity, selectedDebts, enabledSources, debtErrors, sourceErrors, shares, sourceAllocations, error, valid: total > ZERO && !error };
 }
 
 export function fillCustomerAllocation(data: ReturnType<typeof customerAllocationData>, draft: AllocationDraft): AllocationDraft {
@@ -117,9 +167,26 @@ export function fillCustomerAllocation(data: ReturnType<typeof customerAllocatio
   let remaining = plan.capacity;
   const amounts = { ...draft.amounts };
   for (const debt of plan.selectedDebts) {
-    const amount = debt.remaining < remaining ? debt.remaining : remaining;
+    const suggested = debt.advance ? (debt.remaining > debt.original ? debt.remaining - debt.original : ZERO) : debt.remaining;
+    const amount = suggested < remaining ? suggested : remaining;
     amounts[debt.item.id] = tomanInput(amount);
     remaining -= amount;
   }
   return { ...draft, amounts };
+}
+
+export type RedirectDraft = { originId: string; destination: string; amount: string };
+export function redirectPlan(account: CustomerAccount, draft: RedirectDraft) {
+  const origin = account.advanceMovements?.find(row => row.id === draft.originId);
+  const target = account.contracts.find(row => row.id === draft.destination)?.advance;
+  const amount = tomanRials(draft.amount);
+  if (!origin || !amount || amount > BigInt(origin.availableRials ?? '0') || !account.allocationVersion
+    || (draft.destination && (!target || draft.destination === origin.contractId))) return;
+  const after = target ? BigInt(target.designatedRials) + amount : amount;
+  const excess = target ? after - BigInt(target.awaitingExitRials) : ZERO;
+  return { amount, after, excess, designation: {
+    originId: origin.id, receiptId: origin.receiptId ?? undefined, creditItemId: origin.creditItemId ?? undefined,
+    contractId: draft.destination || origin.contractId, version: target?.version ?? account.allocationVersion,
+    release: draft.destination ? undefined : true, amountRials: amount.toString(),
+  } };
 }

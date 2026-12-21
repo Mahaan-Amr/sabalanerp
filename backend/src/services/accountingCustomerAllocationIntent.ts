@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
-import { resolveCustomerWorkspace, type recordCustomerWorkspaceTreasury } from './accountingCustomerWorkspace';
+import { readCustomerAllocationCommandStatus, resolveCustomerWorkspace, type recordCustomerWorkspaceTreasury } from './accountingCustomerWorkspace';
 import { serializeCustomerAllocationWithin } from './accountingCustomerAllocationFence';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
 
@@ -14,7 +14,13 @@ export async function prepareCustomerAllocationIntent(database: PrismaClient, ac
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   const plan = input.sourceAllocations;
   if (input.kind !== 'ALLOCATION' || !input.confirmed || input.amountRials !== 0n || input.allocations.length !== 0
-    || input.receiptId || input.creditItemId || !plan?.length || plan.length > 100
+    || input.receiptId || input.creditItemId || !plan || (!plan.length && !input.designations?.length) || plan.length > 100
+    || (input.allocationVersion !== undefined && !/^[a-f0-9]{64}$/.test(input.allocationVersion))
+    || (input.designations && (!input.designations.length || input.designations.length > 500 || input.designations.some(row =>
+      Boolean(row.receiptId) === Boolean(row.creditItemId) || typeof (row.receiptId ?? row.creditItemId) !== 'string' || !row.contractId || !/^[a-f0-9]{64}$/.test(row.version) || row.amountRials <= 0n)))
+    || (input.designations?.some(row => row.originId !== undefined || row.release !== undefined)
+      && (input.designations.length !== 1 || plan.length || !input.allocationVersion || !input.designations[0].originId
+        || ![true, undefined].includes(input.designations[0].release)))
     || !allocationKey.test(input.idempotencyKey)
     || !Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()
     || !input.periodId || !input.postingRuleId || input.reason.trim().length < 8 || !input.reference.trim()
@@ -33,9 +39,9 @@ export async function prepareCustomerAllocationIntent(database: PrismaClient, ac
   const command = JSON.parse(serialized) as Prisma.InputJsonValue;
   const commandHash = hashAccountingEvidence(payload);
   return database.$transaction(async tx => {
-    const initial = await resolveCustomerWorkspace(tx, accountId);
+    const initial = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
-    const resolved = await resolveCustomerWorkspace(tx, accountId);
+    const resolved = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     if (resolved.customerId !== initial.customerId || !resolved.profile) return fail('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
     const prior = await tx.accountingCustomerAllocationIntent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
     if (prior) {
@@ -64,9 +70,9 @@ export async function cancelCustomerAllocationIntent(database: PrismaClient, acc
   if (Buffer.byteLength(serialized, 'utf8') > 1_000_000) return unknown();
   const commandHash = hashAccountingEvidence(payload);
   return database.$transaction(async tx => {
-    const initial = await resolveCustomerWorkspace(tx, accountId);
+    const initial = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
-    const resolved = await resolveCustomerWorkspace(tx, accountId);
+    const resolved = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     if (resolved.customerId !== initial.customerId || !resolved.profile) return unknown();
     const identity = {
       idempotencyKey: input.idempotencyKey, profileId: resolved.profile.id, ownerId: input.actor.id, commandHash,
@@ -113,7 +119,7 @@ export async function cancelCustomerAllocationIntent(database: PrismaClient, acc
  * only learn that this account is blocked, never the command or owner. */
 export async function readCustomerAllocationIntent(database: PrismaClient, accountId: string, actor: AllocationInput['actor']) {
   if (actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
-  const resolved = await resolveCustomerWorkspace(database, accountId);
+  const resolved = await resolveCustomerWorkspace(database, accountId,{actorId:actor.id,write:true});
   if (!resolved.profile) return unknown();
   const pending = await database.accountingCustomerAllocationIntent.findFirst({ where: { profileId: resolved.profile.id, state: 'PENDING' } });
   if (!pending) return unknown();
@@ -132,9 +138,9 @@ export async function reconcileCustomerAllocationIntent(database: PrismaClient, 
     return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'شناسه درخواست و دلیل مستند لغو لازم است.', 400);
   }
   return database.$transaction(async tx => {
-    const initial = await resolveCustomerWorkspace(tx, accountId);
+    const initial = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${initial.customerId}`}))`;
-    const resolved = await resolveCustomerWorkspace(tx, accountId);
+    const resolved = await resolveCustomerWorkspace(tx, accountId,{actorId:input.actor.id,write:true});
     if (resolved.customerId !== initial.customerId || !resolved.profile) return unknown();
     const intent = await tx.accountingCustomerAllocationIntent.findFirst({
       where: { id: input.intentId, profileId: resolved.profile.id },
@@ -158,14 +164,15 @@ export async function reconcileCustomerAllocationIntent(database: PrismaClient, 
 
 /** Reconcile a known exact command, including terminal results. Missing or
  * mismatched evidence is never proof that a financial command did not run.
- * This is not an activation or cancellation authority and is not exposed. */
+ * Older grouped commands may have a durable parent without an intent. */
 export async function readCustomerAllocationIntentByCommand(database: PrismaClient, accountId: string, input: AllocationInput) {
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (input.kind !== 'ALLOCATION' || !input.sourceAllocations || input.idempotencyKey.length < 8) return unknown();
-  const resolved = await resolveCustomerWorkspace(database, accountId);
+  const resolved = await resolveCustomerWorkspace(database, accountId,{actorId:input.actor.id,write:true});
   if (!resolved.profile) return unknown();
   const intent = await database.accountingCustomerAllocationIntent.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
-  if (!intent || intent.profileId !== resolved.profile.id || intent.ownerId !== input.actor.id
+  if (!intent) return readCustomerAllocationCommandStatus(database, accountId, input);
+  if (intent.profileId !== resolved.profile.id || intent.ownerId !== input.actor.id
     || intent.commandHash !== hashAccountingEvidence({ ...input, actor: undefined })) return unknown();
   if (intent.state === 'PENDING') return { status: 'PENDING' as const };
   if (intent.state === 'CANCELED') return { status: 'CANCELED' as const };

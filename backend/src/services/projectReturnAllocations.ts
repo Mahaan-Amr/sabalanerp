@@ -1,18 +1,20 @@
+import { EXCHANGE, readProjectExchange } from './accountingOperationalEvidence';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { parseCanonicalDecimal } from '@sabalanerp/contract-product-graph';
-import { formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
+import { ExactQuantityDecimal, formatExactQuantityAtoms, parseExactQuantityAtoms } from './exactQuantity';
 import { listProjectReturnReceipts, projectReturnId, readProjectReturnReceipt } from './projectReturnReceipts';
 import { includePriorProjectReturnCapacity, readCurrentProjectReturnLegacyBase, requireCurrentLegacyProjectReturnBase } from './projectReturnLegacyBase';
 import { stoneReturnEvidenceRecord } from './projectReturnDispatch';
 import { loadProjectReturnFinancialCandidates, type CapturedProjectReturnSource } from './projectReturnFinancialCandidates';
-import { projectReturnPricing } from './projectReturnPricing';
+import { previewProjectReturnWithin } from './projectReturnSettlement';
+import { projectReturnPricing, selectReturnServices } from './projectReturnPricing';
 import { loadStoneReturnCandidates } from './stoneReturnCandidates';
 import {
   StoneReturnAllocationError, stoneReturnDraftBalances, validateStoneReturnAllocations, type AllocationSource,
 } from './stoneReturnAllocationRules';
 
 import {
-  lockProjectReturnCase, presentDraft, readLatestProjectReturnAllocationDraft, withProjectReturnCaseTransaction, type ProjectReturnDraftRow,
+  lockProjectReturnCase, presentDraft, readLatestProjectReturnAllocationDraft, withProjectReturnCaseTransaction,
   type ProjectReturnRateBasis,
 } from './projectReturnDraftState';
 export { lockProjectReturnCase, readLatestProjectReturnAllocationDraft, projectReturnDraftHasAllocations } from './projectReturnDraftState';
@@ -42,10 +44,13 @@ export async function listProjectReturnAllocationReviews(tx: Tx, after?: string)
     select: { id: true, allocationDrafts: { orderBy: { number: 'desc' }, take: 1,
       include: { sepidarRevisions: { orderBy: { number: 'desc' }, take: 1, select: { invoices: true } } } } },
   });
+  const exchanged = new Set((await tx.accountingOperationalEvidenceReceipt.findMany({
+    where: { sourceType: EXCHANGE, sourceId: { in: page.items.map(row => row.id) } }, select: { sourceId: true },
+  })).map(entry => entry.sourceId));
   const latestDrafts = new Map(versionDrafts.map(({ id, allocationDrafts: [draft] }) => [id, draft]));
   return { ...page, items: page.items.map(receipt => {
     const draft = latestDrafts.get(receipt.version.id);
-    const status = allocationStatus(receipt, draft ? presentDraft(draft) : null);
+    const status = exchanged.has(receipt.id) ? 'EXCHANGED' as const : allocationStatus(receipt, draft ? presentDraft(draft) : null);
     const invoices = draft?.sepidarRevisions[0]?.invoices;
     const completeDraftId = draft && status === 'ALLOCATION_COMPLETE' && receipt.version.submittedAt ? draft.id : null;
     return { ...receipt, allocationStatus: status, invoicePdfDraftId: completeDraftId,
@@ -75,6 +80,28 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     where: { versionId: receipt.version.id }, select: { id: true, contractSources: true },
   });
   const sourcesByItem = new Map(snapshots.map(item => [item.id, readCapturedContractSources(item.contractSources)]));
+  // Only the latest successful command consumes a financial-only source. A correction
+  // may reuse its own previous capacity while that posting still protects it from other cases.
+  const posted = await tx.$queryRaw<Array<{ plan: Prisma.JsonValue }>>`
+    SELECT current_post.plan FROM (
+      SELECT DISTINCT ON (p."caseId") p.plan, p.kind
+      FROM project_return_postings p JOIN project_return_cases c ON c.id = p."caseId"
+      WHERE c."customerId" = ${receipt.customerId} AND c.id <> ${receipt.id}
+      ORDER BY p."caseId", p.number DESC
+    ) current_post WHERE current_post.kind <> 'CANCEL'`;
+  const used = new Map<string, bigint>();
+  const rowKey = (row: { contractId: string; productRowId: string }) => JSON.stringify([row.contractId, row.productRowId]);
+  for (const entry of posted) {
+    for (const group of entry.plan as unknown as Array<{ rows: Draft['items'][number]['rows'] }>) {
+      for (const row of group.rows) {
+        if ('financialRecordId' in row) used.set(rowKey(row), (used.get(rowKey(row)) ?? 0n) + parseExactQuantityAtoms(row.quantity));
+      }
+    }
+  }
+  const latest = await tx.projectReturnPosting.findFirst({ where: { caseId: receipt.id }, orderBy: { number: 'desc' } });
+  const ownRows = (latest?.plan as unknown as Array<{ rows: Draft['items'][number]['rows'] }> | undefined)
+    ?.flatMap(group => group.rows).filter(row => 'originalInvoiceId' in row);
+  const own = ownRows ? { rows: ownRows.map(row => ({ ...row, projectId: row.projectId ?? null })), sourceChanged: false } : base;
   const reviewedAt = new Date();
   return Promise.all(receipt.version.items.map(async item => {
     const contractSources = sourcesByItem.get(item.id);
@@ -87,18 +114,30 @@ async function sourcesForReceipt(tx: Tx, receipt: Receipt, base: LegacyBase | nu
     const financial = parseExactQuantityAtoms(item.healthyQuantity) > 0n
       ? await loadProjectReturnFinancialCandidates(tx, {
         customerId: receipt.customerId, productId: item.productId, unit: item.unit,
-        projectIds, before: reviewedAt, contractSources,
+        projectIds, before: reviewedAt, contractSources, effectiveWidthMeters: item.effectiveWidthMeters,
       })
       : [];
-    const physical = base ? includePriorProjectReturnCapacity(sources.candidates, base) : sources.candidates;
+    for (const row of financial) {
+      const previous = used.get(rowKey(row));
+      if (!previous) continue;
+      const left = parseExactQuantityAtoms(row.lineRemainingQuantity) - previous;
+      row.lineRemainingQuantity = row.remainingQuantity = formatExactQuantityAtoms(left > 0n ? left : 0n);
+    }
+    const physical = own ? includePriorProjectReturnCapacity(sources.candidates, own) : sources.candidates;
     const key = (row: { contractId: string; productRowId: string }) => JSON.stringify([row.contractId, row.productRowId]);
     const physicalKeys = new Set(physical.map(key));
     const financialByRow = new Map(financial.map(row => [key(row), row]));
     const evidencedPhysical = physical.map(candidate => {
       const match = financialByRow.get(key(candidate));
-      return { ...candidate, productDetails: match?.productDetails, mandatory: match?.mandatory, serviceRates: match?.serviceRates };
+      const width = item.unit === 'meter' ? item.effectiveWidthMeters : '1';
+      const fallback = width ? new ExactQuantityDecimal(candidate.originalNetRateRials).div(width).toFixed() : null;
+      return { ...candidate, netAreaRate: match ? match.originalNetRateRials : fallback,
+        soldQuantity: match?.originalInvoicedQuantity ?? candidate.originalInvoicedQuantity, productDetails: match?.productDetails, mandatory: match?.mandatory, serviceRates: match?.serviceRates };
     });
-    return { ...item, ...sources, candidates: [...evidencedPhysical, ...financial.filter(row => !physicalKeys.has(key(row)))] };
+    return { ...item, ...sources, candidates: [...evidencedPhysical, ...financial.filter(row => !physicalKeys.has(key(row)) &&
+      (!contractSources || contractSources.some(source => !('dispatchEvidenceId' in source && source.dispatchEvidenceId)
+        && source.contractId === row.contractId && source.productRowId === row.productRowId)))
+      .map(row => ({ ...row, netAreaRate: row.originalNetRateRials, soldQuantity: row.originalInvoicedQuantity }))] };
   }));
 }
 
@@ -125,7 +164,7 @@ function priceDraftAllocation(
   const details = stoneReturnEvidenceRecord(item.productDetails);
   const receivedServices = [details.tools, details.finishings].flatMap(value =>
     Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : []);
-  const pricing = agreedUnitRateRials !== null && width && allocated > 0n && !allocationError && entry
+  const pricing = (agreedUnitRateRials !== null || entry?.rows.every(row => row.selectedServices)) && width && allocated > 0n && !allocationError && entry
     ? projectReturnPricing({ ...item, rate: agreedUnitRateRials, rows: entry.rows,
       allocatedQuantity: formatExactQuantityAtoms(allocated),
       complete: allocated === parseExactQuantityAtoms(item.healthyQuantity), legacy,
@@ -151,7 +190,7 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
       allocationError = error.message;
     }
     return {
-      ...details, candidates: stoneReturnDraftBalances(candidates, rows), hasUnlinkedOriginals, rows, ...priceDraftAllocation(item, entry, allocated, allocationError, legacyPricing), allocationError,
+      ...details, sellerConsultation: entry?.sellerConsultation ?? '', candidates: stoneReturnDraftBalances(candidates, rows), hasUnlinkedOriginals, rows, ...priceDraftAllocation(item, entry, allocated, allocationError, legacyPricing), allocationError,
       allocatedQuantity: formatExactQuantityAtoms(allocated), unallocatedQuantity: formatExactQuantityAtoms(unallocated),
     };
   });
@@ -164,13 +203,13 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
       ? { code: 'ALLOCATION_STALE', message: 'مانده فروش تغییر کرده است. تخصیص‌های پرونده را دوباره بررسی کنید.' }
       : items.some(item => parseExactQuantityAtoms(item.unallocatedQuantity) !== 0n)
         ? { code: 'ALLOCATION_INCOMPLETE', message: 'برای ثبت قطعی باید تمام مقدار سالم به ردیف‌های معتبر فروش تخصیص یابد.' }
-        : items.some(item => item.rows.length && item.agreedUnitRateRials === null)
-          ? { code: 'RATE_REQUIRED', message: 'نرخ توافقی هر محصول تخصیص‌یافته را وارد کنید.' }
+        : items.some(item => item.rows.some(row => !row.netRateRials) && item.agreedUnitRateRials === null)
+          ? { code: 'RATE_REQUIRED', message: 'نرخ خالص مرجع فروش تأیید نشده است.' }
           : items.some(item => item.missingServiceRates.length)
             ? { code: 'SERVICE_RATE_REQUIRED', message: 'نرخ یا مبنای محاسبهٔ ابزار و پرداخت در مرجع فروش تأییدشده کامل نیست.' }
           : items.some(item => item.rows.length && item.unit === 'meter' && item.draftAmountRials === null)
             ? { code: 'WIDTH_REQUIRED', message: 'برای محاسبهٔ مبلغ سنگ طولی، عرض مؤثر باید در رسید ثبت شود.' }
-            : { code: 'FINANCE_CONNECTION_UNAVAILABLE', message: 'تخصیص کامل است. اتصال ثبت مالی مرجوعی پروژه هنوز فعال نیست.' };
+            : null;
   const correctionBlocks: Array<{ code: string; message: string }> = [];
   if (base?.sourceChanged) correctionBlocks.push({ code: 'LEGACY_SOURCE_CHANGED', message: 'در مسیر قبلی مرجوعی اصلاح ثبت شده یا سند مرجع تغییر کرده است.' });
   if (status === 'CORRECTION_WITH_LOGISTICS') correctionBlocks.push({ code: 'CORRECTION_WITH_LOGISTICS', message: 'نسخهٔ اصلاحی برای تکمیل نزد لجستیک است.' });
@@ -181,12 +220,13 @@ function presentReview(receipt: Receipt, sources: ItemsWithSources, draft: Draft
   if (base?.credits.some(credit => credit.usedRials !== '0')) correctionBlocks.push({ code: 'CREDIT_SETTLED', message: 'بخشی از بستانکاری قبلی مصرف یا تسویه شده است.' });
   if (base?.reservations.length) correctionBlocks.push({ code: 'STOCK_RESERVED', message: 'موجودی مرجوعی اصلی رزرو فعال دارد.' });
   if (base?.inventoryEvents.length) correctionBlocks.push({ code: 'STOCK_MOVED', message: 'پس از دریافت اصلی روی موجودی گردش ثبت شده است.' });
-  if (base) correctionBlocks.push({ code: 'FINANCE_CONNECTION_UNAVAILABLE', message: 'اتصال ثبت مالی اصلاح مرجوعی پروژه هنوز فعال نیست.' });
   return {
     receipt, items, prior: base, correctionBlocks, draft: draft ? { id: draft.id, number: draft.number, createdAt: draft.createdAt } : null,
-    allocationStatus: status, postingBlock: correctionBlocks[0] ?? allocationBlock,
+    allocationStatus: status, postingBlock: correctionBlocks.length ? correctionBlocks[0] : allocationBlock,
   };
 }
+
+export type ProjectReturnReview = ReturnType<typeof presentReview>;
 
 export async function readProjectReturnAllocationReview(tx: Tx, caseId: string) {
   const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
@@ -206,7 +246,9 @@ export async function readProjectReturnAllocationReview(tx: Tx, caseId: string) 
       ? priced.reduce((sum, item) => sum + BigInt(item.draftAmountRials!), 0n).toString() : null;
     if (total !== reference.totalRial) review = presentReview(receipt, sources, draft, base, true);
   }
-  return { ...review, issuedTotalRials: issued?.totalRials ?? null, referencedTotalRials: reference?.totalRial ?? null };
+  const exchange = await readProjectExchange(tx, caseId);
+  if (exchange) review.postingBlock = { code: 'EXCHANGED', message: 'تعویض هم‌ارزش در همین مراجعه ثبت شده است.' };
+  return { ...review, exchange: exchange?.result, settlementPreview: exchange ? null : await previewProjectReturnWithin(tx, review), issuedTotalRials: issued?.totalRials ?? null, referencedTotalRials: reference?.totalRial ?? null };
 }
 
 function asRecord(value: unknown) {
@@ -219,19 +261,6 @@ function parseUnsignedDecimal(value: unknown, message: string) {
     throw new StoneReturnAllocationError(400, message);
   }
   return parseCanonicalDecimal(value);
-}
-
-function parseRate(rate: unknown) {
-  if (rate === null) return null;
-  const message = 'نرخ توافقی هر واحد باید مبلغ ریالی مثبت باشد.';
-  const canonical = parseUnsignedDecimal(rate, message);
-  if (canonical === '0') throw new StoneReturnAllocationError(400, message);
-  return canonical;
-}
-
-function parseRateBasis(basis: unknown): ProjectReturnRateBasis | undefined {
-  if (basis === undefined || basis === 'RECEIPT_UNIT' || basis === 'HEALTHY_SQUARE_METER') return basis;
-  throw new StoneReturnAllocationError(400, 'واحد نرخ توافقی را بررسی کنید.');
 }
 
 function parseCommand(body: unknown) {
@@ -251,23 +280,39 @@ function parseCommand(body: unknown) {
         throw new StoneReturnAllocationError(400, 'ردیف‌های تخصیص محصول را بررسی کنید.');
       }
       seen.add(itemId);
-      const rows: Array<AllocationSource & { quantity: string }> = item.rows.map(rawRow => {
+      const rows: Array<AllocationSource & { quantity: string; redeliveryQuantity: string; serviceIndexes: number[];
+        redeliveryAgreement?: import('./projectReturnRedelivery').Agreement }> = item.rows.map(rawRow => {
         const row = asRecord(rawRow);
+        const redeliveryQuantity = parseUnsignedDecimal(row.redeliveryQuantity ?? '0', 'مقدار ارسال مجدد معتبر نیست.');
+        let agreement = {};
+        if (row.redeliveryAgreement !== undefined) {
+          const { reference, rateRials } = asRecord(row.redeliveryAgreement);
+          if (!parseExactQuantityAtoms(redeliveryQuantity) || typeof reference !== 'string' ||
+              reference.trim().length < 4 || reference.length > 200 ||
+              typeof rateRials !== 'string' || !/^[1-9][0-9]{0,19}$/.test(rateRials))
+            throw new StoneReturnAllocationError(400, 'مرجع توافق و نرخ جدید ارسال مجدد را بررسی کنید.');
+          agreement = { redeliveryAgreement: { reference: reference.trim(), rateRials } };
+        }
+        const serviceIndexes = row.serviceIndexes === undefined ? [] : row.serviceIndexes;
+        if (!Array.isArray(serviceIndexes)) throw new StoneReturnAllocationError(400, 'فهرست خدمات معتبر نیست.');
         const quantity = parseUnsignedDecimal(row.quantity, 'مقدار تخصیص معتبر نیست.');
         if (row.financialRecordId !== undefined || row.financialLineId !== undefined) {
           if (row.originalInvoiceId != null || row.originalLineId != null || row.dispatchEvidenceId != null) {
             throw new StoneReturnAllocationError(400, 'برای هر سهم یک مرجع فروش انتخاب کنید.');
           }
           return { financialRecordId: projectReturnId(row.financialRecordId, 'رکورد مالی'),
-            financialLineId: projectReturnId(row.financialLineId, 'ردیف مالی'), quantity };
+            financialLineId: projectReturnId(row.financialLineId, 'ردیف مالی'), quantity, redeliveryQuantity, serviceIndexes, ...agreement };
         }
         return {
           originalInvoiceId: projectReturnId(row.originalInvoiceId, 'صورتحساب'),
           originalLineId: projectReturnId(row.originalLineId, 'ردیف فروش'),
-          dispatchEvidenceId: projectReturnId(row.dispatchEvidenceId, 'ارسال'), quantity,
+          dispatchEvidenceId: projectReturnId(row.dispatchEvidenceId, 'ارسال'), quantity, redeliveryQuantity, serviceIndexes, ...agreement,
         };
       });
-      return { itemId, agreedUnitRateRials: parseRate(item.agreedUnitRateRials), agreedRateBasis: parseRateBasis(item.agreedRateBasis), rows };
+      if (item.agreedUnitRateRials != null) throw new StoneReturnAllocationError(400, 'نرخ هر سهم از فروش اصلی محاسبه می‌شود.');
+      const sellerConsultation = typeof item.sellerConsultation === 'string' ? item.sellerConsultation.trim() : '';
+      if (sellerConsultation.length > 500) throw new StoneReturnAllocationError(400, 'شرح هماهنگی با فروشنده بیش از حد طولانی است.');
+      return { itemId, sellerConsultation, rows };
     }),
   };
 }
@@ -281,6 +326,9 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
   const result = await withProjectReturnCaseTransaction(db, async tx => {
     await lockProjectReturnCase(tx, caseId);
     const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
+    if (await readProjectExchange(tx, caseId)) throw new StoneReturnAllocationError(409, 'تعویض قبلاً ثبت شده است.');
+    const posted = await tx.projectReturnPosting.findFirst({ where: { caseId }, orderBy: { number: 'desc' } });
+    if (posted && (posted.kind === 'CANCEL' || asRecord(body).previousId !== posted.id)) throw new StoneReturnAllocationError(409, 'برای تغییر ثبت قطعی، نسخهٔ اصلاحی باز کنید.');
     const prior = await readLatestProjectReturnAllocationDraft(tx, receipt.version.id);
     if (receipt.version.id !== command.expectedVersionId || (prior?.number ?? 0) !== command.expectedDraftNumber) {
       throw new StoneReturnAllocationError(409, 'نسخهٔ پرونده یا پیش‌نویس تغییر کرده است. پرونده را دوباره باز کنید.');
@@ -299,22 +347,24 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
     // Drafts do not consume invoice or dispatch balances. Revalidate against posted evidence on each save.
     const sources = await sourcesForReceipt(tx, receipt, base);
     const byItemId = new Map(sources.map(item => [item.id, item]));
-    const items = command.items.map(({ itemId, agreedUnitRateRials, agreedRateBasis, rows }) => {
+    const items = command.items.map(({ itemId, rows, sellerConsultation }) => {
       const item = byItemId.get(itemId);
       if (!item || parseExactQuantityAtoms(item.healthyQuantity) === 0n) {
         throw new StoneReturnAllocationError(409, 'یکی از ردیف‌ها مقدار سالم قابل تخصیص در این نسخه ندارد.');
       }
-      const expected = expectedRateBasis(item.unit);
-      if (agreedUnitRateRials !== null && (agreedRateBasis ?? 'RECEIPT_UNIT') !== expected) {
-        throw new StoneReturnAllocationError(400, item.unit === 'meter'
-          ? 'نرخ سنگ طولی را به ریال بر مترمربع سالم وارد کنید.'
-          : 'نرخ توافقی را به ریال بر واحد محصول وارد کنید.');
-      }
       const validated = validateStoneReturnAllocations({ acceptedQuantity: item.healthyQuantity, unit: item.unit }, item, rows, null, false, 'receipt');
       return {
-        itemId, agreedUnitRateRials, agreedRateBasis: agreedUnitRateRials === null ? null : expected,
-        rows: validated.rows.map(({ candidate, quantity }): ProjectReturnDraftRow => {
+        itemId, sellerConsultation, agreedUnitRateRials: null, agreedRateBasis: null,
+        rows: validated.rows.map(({ candidate, quantity }, index) => {
+          const { serviceIndexes, redeliveryQuantity, redeliveryAgreement } = rows[index];
+          const again = parseExactQuantityAtoms(redeliveryQuantity);
+          if (again > parseExactQuantityAtoms(quantity) || (item.unit === 'count' && !formatExactQuantityAtoms(again).endsWith('.000'))) {
+            throw new StoneReturnAllocationError(400, 'مقدار ارسال مجدد را در محدودهٔ تخصیص و با واحد همان ردیف وارد کنید.');
+          }
+          const selectedServices = selectReturnServices(candidate.serviceRates ?? [], serviceIndexes);
           const common = {
+            ...(redeliveryAgreement && { redeliveryAgreement }),
+            redeliveryQuantity: formatExactQuantityAtoms(again), serviceIndexes, selectedServices, netRateRials: candidate.netAreaRate, soldQuantity: candidate.soldQuantity,
             originalInvoiceNumber: candidate.originalInvoiceNumber, contractId: candidate.contractId,
             contractNumber: candidate.contractNumber, productRowId: candidate.productRowId, projectId: candidate.projectId!, quantity,
           };
@@ -332,7 +382,8 @@ export async function saveProjectReturnAllocationDraft(db: PrismaClient, caseId:
     const saved = await tx.projectReturnAllocationDraft.create({
       data: { versionId: receipt.version.id, number: command.expectedDraftNumber + 1, items, createdBy: actorId },
     });
-    return presentReview(receipt, sources, presentDraft(saved), base);
+    const review = presentReview(receipt, sources, presentDraft(saved), base);
+    return { ...review, settlementPreview: await previewProjectReturnWithin(tx, review) };
   }, isolationLevel);
   if (!result) throw new StoneReturnAllocationError(409, 'وضعیت پرونده تغییر کرده است. پرونده را دوباره باز کنید.');
   return result;

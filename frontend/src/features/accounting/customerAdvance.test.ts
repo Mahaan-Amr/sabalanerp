@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { redirectPlan, customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
+import type { CustomerAccount } from './customerAccountModel';
+
+test('500 toman across two free sources against 300 awaiting exit warns without capping', () => {
+  const data = customerAllocationData({
+    contracts: [{ id: 'c', contractNumber: '1', advance: { awaitingExitRials: '3000', designatedRials: '0', version: 'v' } }],
+    receipts: [], treasuryChecks: [],
+    openItems: ['a','b'].map(id => ({ id, kind: 'CREDIT', remainingRials: '4000', freeRials: '3000' })),
+  } as unknown as CustomerAccount);
+  const plan = customerAllocationPlan(data, { selected: ['advance:c'], enabled: ['credit:a','credit:b'],
+    amounts: { 'advance:c': '500' }, budgets: { 'credit:a': '200.1' } });
+  assert.equal(plan.valid, true);
+  assert.deepEqual(plan.designations.map(row => row.amountRials), ['2001','2999']);
+  assert.equal(plan.excess['advance:c'], BigInt(2000));
+  assert.deepEqual(plan.sourceAllocations, []);
+});
+
+test('one 500 toman plan covers advance, invoice and prior obligation with editable source shares', () => {
+  const data = customerAllocationData({
+    contracts: [{ id: 'c', contractNumber: '1', advance: { awaitingExitRials: '3000', designatedRials: '0', version: 'v' } }],
+    receipts: [], treasuryChecks: [],
+    openItems: [
+      { id: 'a', kind: 'CREDIT', remainingRials: '3000' }, { id: 'b', kind: 'CREDIT', remainingRials: '2000' },
+      { id: 'i', kind: 'RECEIVABLE', sourceKind: 'SALE', contractId: 'c', invoiceNumber: '123', originalRials: '1500', remainingRials: '1500' },
+      { id: 'o', kind: 'RECEIVABLE', sourceKind: 'OPENING', description: 'تعهد قبلی', originalRials: '3000', remainingRials: '3000' },
+    ],
+  } as unknown as CustomerAccount);
+  assert.equal(data.groups.find(group => group.id === 'standalone')?.label, 'تعهدات مالی قبلی');
+  const plan = customerAllocationPlan(data, { selected: ['advance:c','i','o'], enabled: ['credit:a','credit:b'],
+    amounts: { 'advance:c': '۲۰۰', i: '۱۵۰', o: '۱۰۰', 'share:i:credit:a': '۱۲۳٫۴' }, budgets: {} });
+  assert.equal(plan.valid, true);
+  assert.equal(plan.capacity - plan.total, BigInt(500));
+  assert.equal(plan.sourceAllocations[0].allocations[0].amountRials, '1234');
+  assert.equal(plan.sourceAllocations[1].allocations[0].amountRials, '266');
+  assert.equal(plan.selectedDebts.find(row => row.item.id === 'o')!.remaining, BigInt(3000));
+});
+
+test('redirecting an advance accepts Persian tenths and excludes the reserved share', () => {
+  const account = { allocationVersion: 'snapshot', advanceMovements: [
+    { id: 'm', contractId: 'old', receiptId: 'r', availableRials: '1234' },
+  ], contracts: [{ id: 'new', advance: { version: 'v', designatedRials: '50', awaitingExitRials: '1000' } }] } as unknown as CustomerAccount;
+  const draft = { originId: 'm', destination: 'new', amount: '۱۲۳٫۴' };
+  const transfer = redirectPlan(account, draft)!;
+  assert.equal(transfer.designation.amountRials, '1234');
+  assert.equal(transfer.excess, BigInt(284));
+  assert.equal(redirectPlan(account, { ...draft, amount: '۱۲۳٫۵' }), undefined);
+  assert.equal(redirectPlan(account, { ...draft, destination: '' })?.designation.release, true);
+});
+
+test('later receipt settles selected trips independently in Persian tomans down to one rial', () => {
+  const data = customerAllocationData({
+    contracts: [{ id: 'c', contractNumber: '۱' }],
+    receipts: [{ id: 'later', componentKind: 'BANK', occurredAt: '2026-12-01', freeRials: '125' }],
+    treasuryChecks: [],
+    openItems: ['first','second','other'].map(id => ({ id, kind: 'RECEIVABLE', sourceKind: 'SALE',
+      contractId: 'c', invoiceNumber: id, originalRials: '100', remainingRials: '100' })),
+  } as unknown as CustomerAccount);
+  const plan = customerAllocationPlan(data, { selected: ['first','second'], enabled: ['receipt:later'],
+    amounts: { first: '۲٫۴', second: '۱۰' }, budgets: {} });
+  assert.equal(plan.valid, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(plan.sourceAllocations)), [{ receiptId: 'later', allocations: [
+    { openItemId: 'first', amountRials: '24' }, { openItemId: 'second', amountRials: '100' },
+  ] }]);
+  assert.equal(plan.capacity - plan.total, BigInt(1));
+});

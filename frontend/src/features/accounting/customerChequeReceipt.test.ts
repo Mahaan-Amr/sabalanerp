@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chequeReceiptAccountOptions, chequeReceiptPayload, emptyChequeReceipt } from './customerFinanceDraft';
+import { chequeOutcomePayload, chequeReceiptAccountOptions, chequeReceiptPayload, emptyChequeReceipt } from './customerFinanceDraft';
 
 test('a selected Treasury cheque sends only its identity, using the original receipt date', () => {
   const candidate = {
@@ -21,4 +21,17 @@ test('a custody account is available for a historical handover during its active
     financialAccounts: [], chequeFinancialAccounts: [historical] };
   assert.deepEqual(chequeReceiptAccountOptions(context, '2026-10-25T13:14:15.265Z', '').financialAccounts, [historical]);
   assert.deepEqual(chequeReceiptAccountOptions(context, '2026-11-01', '').financialAccounts, []);
+});
+
+test('وصول، عدم پرداخت کامل و جزئی و کارمزد هر بار دقیقاً به ریال می‌رسند', () => {
+  const draft = { ...emptyChequeReceipt, assetLedgerId: 'ledger', serialNumber: '123', bankName: 'بانک', dueAt: '2026-03-21' };
+  const saved = chequeReceiptPayload(draft, [], '2026-03-20', '۱۲۳٫۴');
+  assert.equal(saved.amountRials, '1234');
+  assert.equal(saved.cheque.dueAt, '2026-03-21T00:00:00.000Z');
+  assert.deepEqual(chequeOutcomePayload('۱۲۳٫۴', '۰', '', ''), { amountRials: '1234', unpaidRials: '0' });
+  assert.deepEqual(chequeOutcomePayload('۰', '۱۲۳٫۴', '', ''), { amountRials: '0', unpaidRials: '1234' });
+  for (let attempt = 0; attempt < 2; attempt++)
+    assert.deepEqual(chequeOutcomePayload('۱۲۳٫۳', '۰٫۱', '۰٫۱', 'fees'),
+      { amountRials: '1233', unpaidRials: '1', feeRials: '1', feeLedgerAccountId: 'fees' });
+  assert.throws(() => chequeOutcomePayload('۱۲۳', '۰٫۰۱', '', ''), /تومان/);
 });

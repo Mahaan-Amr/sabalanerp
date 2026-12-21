@@ -28,6 +28,7 @@ export const accountingNavigationGroups: readonly AccountingNavigationGroup[] = 
     id: 'money', label: 'دریافت و پرداخت', description: 'حساب مشتری، بانک، صندوق، چک و تنخواه',
     links: [
       { label: 'دریافتنی‌ها', href: '/dashboard/accounting/receivables' },
+      { label: 'ثبت دریافت مشتری', href: '/dashboard/accounting/customer-receipts' },
       { label: 'حساب‌های مالی مشتریان', href: '/dashboard/accounting/customer-accounts' },
       { label: 'دریافت‌ها و چک‌ها', href: '/dashboard/accounting/payments' },
       { label: 'بانک، صندوق و تنخواه', href: '/dashboard/accounting/treasury' },

@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { customerFinanceData } from './customerFinanceFixture';
 import { prisma } from '../../lib/prisma';
-import { hashAccountingEvidence } from '../accountingLedgerFoundation';
+import { hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from '../accountingLedgerFoundation';
 import { readCustomerWorkspace, recordCustomerAccountOperation } from '../accountingCustomerWorkspace';
 import { createAuthoritativeSession } from '../identitySessionService';
 
@@ -53,6 +53,37 @@ test('status HTTP boundary requires treasury authority and the exact original no
     const send = (path: string, token?: string, data: unknown = body) => fetch(`${base}${path}`, { method: 'POST', headers: {
       'content-type': 'application/json', ...(token ? { cookie: `sabalan_session=${token}` } : {}),
     }, body: JSON.stringify(data) });
+    const dispatchAccess = (path:string, token:string, post=false) => fetch(new URL(path,base),{
+      headers:{cookie:`sabalan_session=${token}`,'content-type':'application/json'},
+      ...(post && {method:'POST',body:'{}'}),
+    });
+    const reviews='/customer-sales/dispatch-reviews';
+    for (const token of [viewer.token,denied.token]) {
+      const listing=await dispatchAccess('/customer-accounts',token);
+      assert.equal(listing.status,200);
+      assert.equal((await listing.json() as any).data.canReviewDispatch,false);
+      assert.equal((await dispatchAccess(reviews,token)).status,403);
+      assert.equal((await dispatchAccess(reviews+'/example/reconcile',token,true)).status,403);
+      assert.equal((await dispatchAccess('/customer-sales/dispatch-postings/example/cost',token,true)).status,403);
+    }
+    const managerListing=await dispatchAccess('/customer-accounts',supervisor.token);
+    assert.equal((await managerListing.json() as any).data.canReviewDispatch,true);
+    assert.equal((await dispatchAccess(reviews,supervisor.token)).status,200);
+    assert.equal((await dispatchAccess(reviews+'/example/reconcile',supervisor.token,true)).status,409);
+    const payload = { customerId: account.customerId };
+    const source = { type: 'MANUAL', id: randomUUID(), version: 1, payload, hash: hashAccountingEvidence(payload) };
+    const line = { dimensions: [], description: 'تکرار بدهی مشتری', originalAmount: '100', originalCurrency: 'IRR',
+      rawAmountBeforeRounding: '100', roundingRuleVersion: IRR_ROUNDING_RULE_V1, evidence: source };
+    const duplicate = (token: string) => fetch(new URL('/vouchers', base), { method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `sabalan_session=${token}` },
+      body: JSON.stringify({ bookId: f.book.id, fiscalYearId: f.year.id, periodId: f.common.periodId,
+        documentDate: f.common.occurredAt, description: line.description, idempotencyKey: randomUUID(), source,
+        lines: [{ ...line, accountId: f.receivable.id, partyId: account.profile!.accountingPartyId, debitRials: '100' },
+          { ...line, accountId: f.counter.id, creditRials: '100' }] }) });
+    assert.equal((await duplicate(viewer.token)).status, 403);
+    const refused = await duplicate(owner.token);
+    assert.equal(refused.status, 409);
+    assert.match(await refused.text(), /CUSTOMER_OPERATION_REQUIRED/);
     const readTreasury = (path: string, token?: string) =>
       fetch(new URL(`/treasury${path}`, base), { headers: token ? { cookie: `sabalan_session=${token}` } : {} });
     const balancePath = `/customer-profiles/${account.profile!.id}/balance`;
@@ -69,6 +100,12 @@ test('status HTTP boundary requires treasury authority and the exact original no
     const before = await Promise.all([f.db.accountingCustomerCommand.count(), f.db.accountingLedgerVoucher.count(), f.db.accountingSettlementAllocation.count()]);
     const response = await send('/status', owner.token); assert.equal(response.status, 200); assert.match(response.headers.get('cache-control') || '', /no-store/);
     assert.deepEqual((await response.json() as any).data, { status: 'COMMITTED', result });
+    // The compatible predecessor may have committed before intents existed.
+    const recovered = await send('/allocation-intent/status', owner.token);
+    assert.match(recovered.headers.get('cache-control') || '', /no-store/);
+    assert.deepEqual((await recovered.json() as any).data, { status: 'COMMITTED', result });
+    assert.deepEqual((await (await send('/allocation-intent/status', another.token)).json() as any).data, { status: 'UNKNOWN' });
+    assert.deepEqual((await (await send('/allocation-intent/status', owner.token, { ...body, reference: 'altered evidence' })).json() as any).data, { status: 'UNKNOWN' });
     assert.deepEqual((await (await send('/status', another.token)).json() as any).data, { status: 'UNKNOWN' });
     assert.deepEqual((await (await send('/status', owner.token, { ...body, reference: 'altered evidence' })).json() as any).data, { status: 'UNKNOWN' });
     const otherCustomer = await f.customer();

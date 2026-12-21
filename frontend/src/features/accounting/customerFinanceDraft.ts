@@ -1,22 +1,51 @@
+import { tomanRials } from './customerAllocationPlan';
 import { normalizeAccountAmount, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 export type ReceiptPartDraft = {
   key: string; kind: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; amount: string; financialId: string; ledgerId: string;
   serial: string; bank: string; sayad: string; due: string; fee: string; feeLedgerId: string;
+  payerName?: string;
   existingCheckId?: string;
   existingCheckStatus?: string;
   existingClearedRials?: string;
   collectedLedgerId?: string;
 };
 export const newReceiptPart = (key: string): ReceiptPartDraft => ({ key, kind: 'BANK', amount: '', financialId: '', ledgerId: '', serial: '', bank: '', sayad: '', due: '', fee: '', feeLedgerId: '' });
-export type OpeningLineDraft = { key: string; kind: 'RECEIVABLE' | 'CREDIT'; amount: string; reference: string; existingSourceIds: string[]; financialRecordId: string; contractId: string };
+export type OpeningLineDraft = { usageConfirmed?: boolean; designate?: boolean; key: string; kind: 'RECEIVABLE' | 'CREDIT'; amount: string; reference: string; existingSourceIds: string[]; financialRecordId: string; contractId: string };
 export const newOpeningLine = (key: string): OpeningLineDraft => ({ key, kind: 'RECEIVABLE', amount: '', reference: '', existingSourceIds: [], financialRecordId: '', contractId: '' });
-export const rialsInput = (value: string, signed = false) => {
+export function previewRials(value: string, signed = false) {
   const normalized = normalizeAccountAmount(value);
-  if (!(signed ? /^-?\d+$/ : /^\d+$/).test(normalized)) throw new Error('مبلغ را به ریال و بدون اعشار وارد کنید.');
-  return normalized;
-};
+  const negative = signed && normalized.startsWith('-');
+  const magnitude = negative ? normalized.slice(1) : normalized;
+  if (!magnitude) return null;
+  const amount = tomanRials(magnitude);
+  return amount !== null && negative ? -amount : amount;
+}
+
+export function replacementPlan(check: { status: string; amountRials: string; replacedRials?: string; clearedRials?: string; unpaidRials?: string },
+  drafts: Record<string, string>) {
+  const replacements: { receiptId: string; amountRials: string }[] = [];
+  let total = BigInt(0);
+  for (const [receiptId, value] of Object.entries(drafts)) {
+    if (!value.trim()) continue;
+    const amount = previewRials(value);
+    if (!amount || amount < BigInt(0)) return;
+    total += amount;
+    replacements.push({ receiptId, amountRials: amount.toString() });
+  }
+  const remaining = BigInt(check.amountRials) - BigInt(check.replacedRials ?? '0') - BigInt(check.clearedRials ?? '0')
+    - BigInt(check.unpaidRials ?? '0') - total;
+  if (!total || remaining < BigInt(0)) return;
+  return { replacements, amountRials: total.toString(), remainingRials: remaining.toString(),
+    disposition: check.status === 'ENDORSED' ? 'SUPPLIER_PENDING' : remaining ? 'HELD' : 'RETURNED' };
+}
+
+export function rialsInput(value: string, signed = false) {
+  const amount = previewRials(value, signed);
+  if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+  return amount.toString();
+}
 export function bankReceiptOptions(context: CustomerFinanceContext | undefined, date: string, postingRuleId: string) {
   const operationAt = new Date(date).getTime();
   const effective = (from: string, to: string | null) =>
@@ -39,20 +68,22 @@ export function bankReceiptPayload(options: ReturnType<typeof bankReceiptOptions
   return { amountRials, financialAccountId, bankLedgerId };
 }
 
-export function receiptPartsPayload(parts: ReceiptPartDraft[]) {
-  return parts.map(part => ({ key: part.key, kind: part.kind, amountRials: rialsInput(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
+export function receiptPartsPayload(parts: ReceiptPartDraft[], resolution = false) {
+  return parts.map(part => ({ key: part.key, kind: part.kind, payerName: resolution ? undefined : part.payerName?.trim() || undefined, amountRials: rialsInput(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
     existingCheckId: part.existingCheckId || undefined,
     collectedLedgerAccountId: part.collectedLedgerId || undefined,
     feeRials: rialsInput(part.kind === 'CHECK' ? '0' : part.fee || '0'), feeLedgerAccountId: part.kind === 'CHECK' ? undefined : part.feeLedgerId || undefined,
-    check: part.kind === 'CHECK' ? { serialNumber: part.serial, bankName: part.bank, sayadId: part.sayad || undefined, dueAt: new Date(part.due).toISOString() } : undefined }));
+    check: part.kind === 'CHECK' ? { serialNumber: part.serial, bankName: part.bank, sayadId: normalizeAccountAmount(part.sayad) || undefined, dueAt: new Date(part.due).toISOString() } : undefined }));
 }
 export function openingLinesPayload(lines: OpeningLineDraft[], account: CustomerAccount, total: string) {
   const payload = lines.map(line => ({ key: line.key, kind: line.kind, amountRials: rialsInput(line.amount), reference: line.reference,
+    usageConfirmed: line.kind === 'CREDIT' && line.usageConfirmed === true, designate: line.designate === true,
     existingSourceIds: line.existingSourceIds, financialRecordId: line.financialRecordId || undefined, contractId: line.contractId || undefined }));
   const used = payload.flatMap(row => row.existingSourceIds);
   if (!payload.length || new Set(used).size !== used.length || (account.openingSources ?? []).some(row => !used.includes(row.id))) throw new Error('تمام اقلام قطعی موجود را یک بار در ریز افتتاحیه تطبیق دهید.');
   if (payload.reduce((sum, row) => sum + (row.kind === 'CREDIT' ? -BigInt(row.amountRials) : BigInt(row.amountRials)), BigInt(0)) !== BigInt(rialsInput(total, true))) throw new Error('جمع ریز با مانده کل تأییدشده برابر نیست.');
   for (const row of payload) {
+    if (row.designate && (!row.usageConfirmed || !row.contractId)) throw new Error('مصرف قبلی را تأیید و قرارداد قطعی را انتخاب کنید.');
     const existing = (account.openingSources ?? []).filter(source => row.existingSourceIds.includes(source.id));
     if (!row.reference.trim() || existing.some(source => source.kind !== row.kind) || existing.reduce((sum, source) => sum + BigInt(source.amountRials), BigInt(0)) > BigInt(row.amountRials)) throw new Error('مدرک، جهت یا سهم موجود هر قلم افتتاحیه را بررسی کنید.');
   }
@@ -96,4 +127,16 @@ export function chequeReceiptAccountOptions(context: CustomerFinanceContext, at:
       && row.statementRole === 'ASSET' && row.normalSide === 'DEBIT' && row.partyRequirement === 'REQUIRED'
       && row.financialAccountRequirement === 'FORBIDDEN' && row.dimensionRules?.length === 0 && effective(row.effectiveFrom, row.effectiveTo)),
   };
+}
+
+export function chequeOutcomePayload(collected: string, unpaid: string, fee: string, feeLedgerAccountId: string) {
+  return {
+    amountRials: rialsInput(collected),
+    unpaidRials: rialsInput(unpaid),
+    ...(fee.trim() ? { feeRials: rialsInput(fee), feeLedgerAccountId } : {}),
+  };
+}
+
+export function treasuryTomanPayload<T extends { amountTomans: string }>({ amountTomans, ...details }: T) {
+  return { ...details, amountRials: rialsInput(amountTomans) };
 }

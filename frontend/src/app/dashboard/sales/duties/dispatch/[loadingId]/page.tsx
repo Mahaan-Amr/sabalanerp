@@ -17,7 +17,7 @@ type DispatchTask = {
   context: { title: string; customerName: string | null; projectName: string | null; projectAddress: string | null; contractNumbers: string[] };
   invoice: { id: string; number: string; buyer?: { status: 'PENDING' | 'CONFIRMED' | 'DISCREPANCY' | 'EXPIRED' | 'RETIRED'; smsStatus: string;
     resendAvailableAt: string | null } | null } | null;
-  parts: Array<{ id: string; source: string; pickupVerified: boolean;
+  parts: Array<{ id: string; queueTurnId?: string; invoice?: DispatchTask['invoice']; source: string; pickupVerified: boolean;
     driverName: string | null; plate: string | null; vehicleType: string | null;
     lines: Array<{ id: string; productName: string | null; contractNumber: string | null; quantity: string; unit: string }>;
     waybills: Array<{ id: string; number: string; closed: boolean }> }>;
@@ -72,7 +72,9 @@ export default function SellerDispatchTaskPage() {
       value={codes[id] || ''} onChange={event => setCodes(current => ({ ...current,
         [id]: normalizeDigits(event.target.value).replace(/\D/g, '').slice(0, 6) }))} />
   </ErpField>;
-  const invoice = task?.invoice;
+  const [selectedTrip, selectTrip] = useState<string>();
+  const trip = task?.parts.find(part => part.id === selectedTrip) ?? task?.parts[0];
+  const invoice = trip?.invoice ?? task?.invoice;
   const invoiceUrl = invoice && `${url}/invoices/${encodeURIComponent(invoice.id)}`;
   const resendAvailableAt = invoice?.buyer?.resendAvailableAt;
   const resendTime = resendAvailableAt ? Date.parse(resendAvailableAt) : null;
@@ -123,6 +125,11 @@ export default function SellerDispatchTaskPage() {
     {error && <ErpInlineState kind="error" title={error} />}
     {success && <ErpInlineState kind="success" title={success} />}
     {!loading && !task && !success && !error && <ErpInlineState kind="empty" title="وظیفهٔ فعال برای این بارگیری در دسترس نیست." />}
+    {task && task.parts.length > 1 && <div className="flex flex-wrap gap-2">
+      {task.parts.map((part, index) => <ErpButton key={part.id} disabled={busy || trip?.id === part.id}
+        label={`سفر ${digitsFa(String(index + 1))} · ${part.driverName || part.plate || 'راننده شخصی'}`}
+        onClick={() => selectTrip(part.id)} />)}
+    </div>}
     {invoice && invoiceUrl && (
       <ErpSection title={`فاکتور فروش ${digitsFa(invoice.number)}`}
         description={invoice.buyer ? 'وضعیت تأیید خریدار' : task?.buyerLinksRetired ? undefined : 'لینک تأیید خریدار پس از ثبت خروج آماده می‌شود.'}>
@@ -150,7 +157,7 @@ export default function SellerDispatchTaskPage() {
         )}
       </ErpSection>
     )}
-    {task?.parts.map((part, index) => <ErpSection key={part.id} title="راننده و بارگیری">
+    {task?.parts.map((part, index) => part.id === trip?.id && <ErpSection key={part.id} title="راننده و بارگیری">
       <div className="space-y-4">
       <ErpSummaryGrid columns={3} items={[
         { label: 'راننده', value: part.source === 'PERSONAL_PICKUP' ? 'راننده شخصی' : part.driverName || `راننده ${digitsFa(String(index + 1))}` },
@@ -174,7 +181,7 @@ export default function SellerDispatchTaskPage() {
             onClick={() => void run(async () => { await api.post(`${url}/candidates/${part.id}/pickup/verify`, { code: codes[part.id] }); }, 'کد راننده تأیید شد.')} />
         </div>
       </>}
-      {task.invoice && part.waybills.map(waybill => <div key={waybill.id} className="space-y-2">
+      {invoice && part.waybills.map(waybill => <div key={waybill.id} className="space-y-2">
         <p>بارنامه {waybill.number}</p>
         {waybill.closed ? <ErpInlineState kind="success" title="مجوز خروج صادر شده است." /> :
           !task.canAct || (part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified) ? null : sessions[waybill.id] ? <>
@@ -198,9 +205,9 @@ export default function SellerDispatchTaskPage() {
       </div>)}
       </div>
     </ErpSection>)}
-    {task?.canAct && !task.invoice && <ErpButton label="تأیید بارگیری و صدور فاکتور" disabled={busy}
+    {task?.canAct && trip && !invoice && <ErpButton label="تأیید بارگیری و صدور فاکتور" disabled={busy}
       onClick={() => void run(async () => {
-        await api.post(`${url}/issue-dispatch-documents`, { commandId: crypto.randomUUID() });
+        await api.post(`${url}/issue-dispatch-documents`, { commandId: crypto.randomUUID(), queueTurnId: trip.queueTurnId });
       }, 'فاکتور فروش صادر شد.')} />}
   </ErpPage>;
 }

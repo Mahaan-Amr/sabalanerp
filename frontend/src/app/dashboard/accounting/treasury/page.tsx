@@ -1,4 +1,6 @@
 "use client";
+import { accountMoney, normalizeAccountAmount } from "@/features/accounting/customerAccountModel";
+import { previewRials, treasuryTomanPayload } from "@/features/accounting/customerFinanceDraft";
 import { ErpPersianDateField } from "@/components/erp";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -30,6 +32,11 @@ import {
   dateFa,
   money,
 } from "@/features/accounting/accountingUi";
+
+function customerAmountHint(text: string) {
+  const rials = previewRials(text);
+  return !text ? undefined : rials === null ? 'حداکثر یک رقم اعشار وارد کنید.' : accountMoney(rials.toString());
+}
 
 const treasuryKindFa: Record<string, string> = {
   CUSTOMER_RECEIPT: "دریافت مشتری",
@@ -112,7 +119,7 @@ export default function TreasuryControlPage() {
     bookId: "",
     fiscalYearId: "",
     periodId: "",
-    amountRials: "",
+    amountTomans: "",
     occurredAt: "",
     financialAccountId: "",
     bankAccountLedgerId: "",
@@ -124,7 +131,7 @@ export default function TreasuryControlPage() {
   const [allocation, setAllocation] = useState({
     treasuryTransactionId: "",
     openItemId: "",
-    amountRials: "",
+    amountTomans: "",
     bookId: "",
     fiscalYearId: "",
     periodId: "",
@@ -151,7 +158,7 @@ export default function TreasuryControlPage() {
     sayadId: "",
     serialNumber: "",
     bankName: "",
-    amountRials: "",
+    amountTomans: "",
     dueAt: "",
     custodianId: "",
   });
@@ -242,7 +249,7 @@ export default function TreasuryControlPage() {
       {customer.error && <ErpInlineState kind="error" title={customer.error}
         action={{ label: "تلاش دوباره برای مانده حساب", onClick: customer.retry }} />}
       {!customer.pending && !customer.error && customer.data && (
-        <p className="text-sm">مانده خالص {money(customer.data.netBalanceRials, "IRR")} · تاریخ مبنا {dateFa(customer.data.asOf)}</p>
+        <p className="text-sm">مانده خالص {accountMoney(customer.data.netBalanceRials)} · تاریخ مبنا {dateFa(customer.data.asOf)}</p>
       )}
     </div>
   );
@@ -310,6 +317,9 @@ export default function TreasuryControlPage() {
             {data.capabilities?.canManage && (
               <ErpCard className={receiptTab === "receipt" ? "mb-4 p-4" : "hidden"}>
                 <strong>ثبت دریافت مشتری</strong>
+                <ErpButton label="دریافت ترکیبی مشتری" href={receipt.profileId
+                  ? '/dashboard/accounting/customer-accounts/' + encodeURIComponent(receipt.profileId) + '?receipt=new'
+                  : '/dashboard/accounting/customer-receipts'} />
                 <div className="mt-3 grid gap-3 md:grid-cols-3">
                   {workspaceTab === "receipts" && receiptTab === "receipt" && <>
                     <TreasuryCustomerPicker selected={receiptCustomer} onChange={selectReceiptCustomer} onDenied={denyLookup} />
@@ -455,20 +465,19 @@ export default function TreasuryControlPage() {
                         ))}
                     </ErpSearchableSelect>
                   </ErpField>
-                  <ErpField label="مبلغ ریال" required>
-                    <ErpInput numberFormat="money"
-                      inputMode="numeric"
-                      value={receipt.amountRials}
+                  <ErpField label="مبلغ (تومان)" required hint={customerAmountHint(receipt.amountTomans)}>
+                    <ErpInput numberFormat="persian-money"
+                      value={receipt.amountTomans}
                       onChange={(event) =>
                         setReceipt({
                           ...receipt,
-                          amountRials: event.target.value,
+                          amountTomans: event.target.value,
                         })
                       }
                     />
                   </ErpField>
                   <ErpField label="زمان دریافت" required>
-                    <ErpPersianDateField
+                    <ErpPersianDateField persianDigits
                       valueFormat="local-datetime"
                       value={receipt.occurredAt}
                       onChange={(value) =>
@@ -510,7 +519,7 @@ export default function TreasuryControlPage() {
                       "bookId",
                       "fiscalYearId",
                       "periodId",
-                      "amountRials",
+                      "amountTomans",
                       "occurredAt",
                       "financialAccountId",
                       "bankAccountLedgerId",
@@ -519,9 +528,10 @@ export default function TreasuryControlPage() {
                     ].some((key) => !receipt[key as keyof typeof receipt]))}
                     onClick={() =>
                       void run(
-                        () =>
-                          accountingAPI.recordCustomerReceipt({
-                            ...receipt,
+                        () => {
+                          const payload = treasuryTomanPayload(receipt);
+                          return accountingAPI.recordCustomerReceipt({
+                            ...payload,
                             contractId: receipt.contractId || undefined,
                             occurredAt: new Date(
                               receipt.occurredAt,
@@ -532,12 +542,13 @@ export default function TreasuryControlPage() {
                               version: Number(receipt.sourceVersion),
                               payload: {
                                 sourceId: receipt.sourceId,
-                                amountRials: receipt.amountRials,
+                                amountRials: payload.amountRials,
                               },
                             },
                             idempotencyKey: crypto.randomUUID(),
                             correlationId: crypto.randomUUID(),
-                          }),
+                          });
+                        },
                         "دریافت مشتری با بستانکاری تخصیص‌نیافته ثبت شد.", "treasury-1"
                       )
                     }
@@ -563,7 +574,7 @@ export default function TreasuryControlPage() {
                         .map((item: any) => (
                           <option key={item.id} value={item.id}>
                             {item.profile?.displayName} ·{" "}
-                            {money(item.amountRials, "IRR")}
+                            {accountMoney(item.amountRials)}
                           </option>
                         ))}
                     </ErpSearchableSelect>
@@ -585,19 +596,18 @@ export default function TreasuryControlPage() {
                         .map((item) => (
                           <option key={item.id} value={item.id}>
                             {item.invoiceNumber} ·{" "}
-                            {money(item.remainingRials, "IRR")}
+                            {accountMoney(item.remainingRials)}
                           </option>
                         ))}
                     </ErpSearchableSelect>
                   </ErpField>
-                  <ErpField label="مبلغ تخصیص" required>
-                    <ErpInput numberFormat="money"
-                      inputMode="numeric"
-                      value={allocation.amountRials}
+                  <ErpField label="مبلغ تخصیص (تومان)" required hint={customerAmountHint(allocation.amountTomans)}>
+                    <ErpInput numberFormat="persian-money"
+                      value={allocation.amountTomans}
                       onChange={(event) =>
                         setAllocation({
                           ...allocation,
-                          amountRials: event.target.value,
+                          amountTomans: event.target.value,
                         })
                       }
                     />
@@ -717,7 +727,7 @@ export default function TreasuryControlPage() {
                     </ErpSearchableSelect>
                   </ErpField>
                   <ErpField label="تاریخ سند" required>
-                    <ErpPersianDateField
+                    <ErpPersianDateField persianDigits
                       valueFormat="local-datetime"
                       value={allocation.documentDate}
                       onChange={(value) =>
@@ -750,7 +760,7 @@ export default function TreasuryControlPage() {
                       !openItems.some(item => item.id === allocation.openItemId) || ([
                       "treasuryTransactionId",
                       "openItemId",
-                      "amountRials",
+                      "amountTomans",
                       "bookId",
                       "fiscalYearId",
                       "periodId",
@@ -762,13 +772,14 @@ export default function TreasuryControlPage() {
                     ))}
                     onClick={() =>
                       void run(
-                        () =>
-                          accountingAPI.allocateCustomerReceipt({
-                            ...allocation,
+                        () => {
+                          const payload = treasuryTomanPayload(allocation);
+                          return accountingAPI.allocateCustomerReceipt({
+                            ...payload,
                             allocations: [
                               {
                                 openItemId: allocation.openItemId,
-                                amountRials: allocation.amountRials,
+                                amountRials: payload.amountRials,
                               },
                             ],
                             documentDate: new Date(
@@ -776,7 +787,8 @@ export default function TreasuryControlPage() {
                             ).toISOString(),
                             idempotencyKey: crypto.randomUUID(),
                             correlationId: crypto.randomUUID(),
-                          }),
+                          });
+                        },
                         "تخصیص دریافت قطعی شد.", "treasury-2"
                       )
                     }
@@ -1001,7 +1013,7 @@ export default function TreasuryControlPage() {
                           {row.sourceId}
                         </span>
                       </div>
-                      <strong>{money(row.amountRials, "IRR")}</strong>
+                      <strong>{row.kind === "CUSTOMER_RECEIPT" ? accountMoney(row.amountRials) : money(row.amountRials, "IRR")}</strong>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-3 text-sm text-[var(--sds-text-secondary)]">
                       <span>{dateFa(row.occurredAt)}</span>
@@ -1667,17 +1679,16 @@ export default function TreasuryControlPage() {
                       }
                     />
                   </ErpField>
-                  <ErpField label="مبلغ ریال" required>
-                    <ErpInput numberFormat="money"
-                      inputMode="numeric"
-                      value={check.amountRials}
+                  <ErpField label="مبلغ (تومان)" required hint={customerAmountHint(check.amountTomans)}>
+                    <ErpInput numberFormat="persian-money"
+                      value={check.amountTomans}
                       onChange={(event) =>
-                        setCheck({ ...check, amountRials: event.target.value })
+                        setCheck({ ...check, amountTomans: event.target.value })
                       }
                     />
                   </ErpField>
                   <ErpField label="سررسید" required>
-                    <ErpPersianDateField
+                    <ErpPersianDateField persianDigits
                       valueFormat="local-datetime"
                       value={check.dueAt}
                       onChange={(value) =>
@@ -1701,23 +1712,25 @@ export default function TreasuryControlPage() {
                       ledgerActionsDisabled || (!check.profileId ||
                       !check.serialNumber ||
                       !check.bankName ||
-                      !check.amountRials ||
+                      !check.amountTomans ||
                       !check.dueAt)
                     }
                     onClick={() =>
                       void run(
-                        () =>
-                          accountingAPI.createReceivableCheck({
-                            ...check,
+                        () => {
+                          const payload = treasuryTomanPayload(check);
+                          return accountingAPI.createReceivableCheck({
+                            ...payload,
                             legalEntityId: data.ledger?.id,
                             dueAt: new Date(check.dueAt).toISOString(),
-                            sayadId: check.sayadId || undefined,
+                            sayadId: normalizeAccountAmount(check.sayadId) || undefined,
                             custodianId: check.custodianId || undefined,
                             evidence: {
                               serialNumber: check.serialNumber,
-                              sayadId: check.sayadId || null,
+                              sayadId: normalizeAccountAmount(check.sayadId) || null,
                             },
-                          }),
+                          });
+                        },
                         "چک دریافتنی ثبت شد.", "treasury-9"
                       )
                     }
@@ -1751,7 +1764,7 @@ export default function TreasuryControlPage() {
                     </ErpSearchableSelect>
                   </ErpField>
                   <ErpField label="زمان رویداد" required>
-                    <ErpPersianDateField
+                    <ErpPersianDateField persianDigits
                       valueFormat="local-datetime"
                       value={checkEvent.occurredAt}
                       onChange={(value) =>
@@ -1808,7 +1821,7 @@ export default function TreasuryControlPage() {
                         {row.bankName} · {row.serialNumber}
                       </strong>
                       <span className="mt-1 block text-sm text-[var(--sds-text-secondary)]">
-                        {money(row.amountRials, "IRR")} · سررسید{" "}
+                        {accountMoney(row.amountRials)} · سررسید{" "}
                         {dateFa(row.dueAt)}
                       </span>
                     </div>

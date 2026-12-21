@@ -32,6 +32,9 @@ const fixture = {
   receipts: [receipt('cash', '500000000', 'CASH'), receipt('cheque', '300000000', 'CHECK')],
   treasuryChecks: [{ id: 'check', serialNumber: '۱۲۳', bankName: 'بانک آزمون', amountRials: '300000000', dueAt: '2026-12-01', status: 'RECEIVED', direction: 'RECEIVABLE' }],
 };
+function groupedResult(command: { idempotencyKey: string; sourceAllocations: unknown[] }) {
+  return { id: command.idempotencyKey, allocationIds: command.sourceAllocations.map((_, i) => String(i)) };
+}
 async function openWorkspace(page: Page, transform = (data: typeof fixture) => data, discovery?: Record<string, unknown> | 'CLOSED', accountId = 'profile') {
   await installAccountingSessionFixture(page);
   const commands: any[] = [];
@@ -53,7 +56,7 @@ async function openWorkspace(page: Page, transform = (data: typeof fixture) => d
     }
     if (route.request().method() !== 'GET') {
       commands.push(route.request().postDataJSON());
-      return route.fulfill({ json: { success: true, data: { id: 'allocation' } } });
+      return route.fulfill({ json: { success: true, data: groupedResult(route.request().postDataJSON()) } });
     }
     return route.fulfill({ json: { success: true, data: new URL(route.request().url()).pathname.endsWith('/context') ? context : transform(fixture) } });
   });
@@ -248,7 +251,7 @@ test('one rial precision, pending protection and an unknown result retry keep ex
   await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury', async route => {
     commands.push(route.request().postDataJSON());
     if (commands.length === 1) { await held; return route.fulfill({ status: 503, json: { success: false, message: 'ارتباط قطع شد.' } }); }
-    return route.fulfill({ json: { success: true, data: { id: 'saved' } } });
+    return route.fulfill({ json: { success: true, data: groupedResult(route.request().postDataJSON()) } });
   });
   await workspace.getByRole('button', { name: 'بررسی تخصیص', exact: true }).click();
   const review = await confirmReview(page);
@@ -313,6 +316,25 @@ test('a closed compatibility guard does not discard a previously uncertain comma
   expect(commands[1]).toEqual(commands[0]);
 });
 
+test('a malformed success response cannot release an unresolved allocation', async ({ page }) => {
+  const { workspace } = await openWorkspace(page);
+  await workspace.getByRole('checkbox', { name: /^نقدی/ }).check();
+  await workspace.getByRole('checkbox', { name: 'انتخاب هزینه حمل مستقل', exact: true }).check();
+  await workspace.getByRole('button', { name: 'تکمیل مانده انتخاب‌شده', exact: true }).click();
+  await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury', route =>
+    route.fulfill({ json: { success: true, data: {} } }));
+  await workspace.getByRole('button', { name: 'بررسی تخصیص', exact: true }).click();
+  const review = await confirmReview(page);
+  await review.getByRole('button', { name: 'ثبت قطعی تخصیص', exact: true }).click();
+  const status = review.getByRole('button', { name: 'بررسی وضعیت درخواست', exact: true });
+  await expect(status).toBeEnabled();
+  await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury/allocation-intent/status', route =>
+    route.fulfill({ json: { success: true, data: { status: 'COMMITTED' } } }));
+  await status.click();
+  await expect(review.getByText('بررسی وضعیت فعلاً در دسترس نیست؛ درخواست قبلی محفوظ است.')).toBeVisible();
+  await expect(status).toBeEnabled();
+});
+
 test('a lost response survives reload and only a proven committed status releases the same request', async ({ page }) => {
   const { workspace, commands } = await openWorkspace(page);
   await workspace.getByRole('checkbox', { name: /^نقدی/ }).check();
@@ -326,13 +348,17 @@ test('a lost response survives reload and only a proven committed status release
   const statusCommands: any[] = [];
   await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury/status', route => {
     statusCommands.push(route.request().postDataJSON());
-    return statusAvailable ? route.fulfill({ json: { success: true, data: { status: 'COMMITTED', result: { id: 'saved' } } } })
+    return statusAvailable ? route.fulfill({ json: { success: true, data: { status: 'COMMITTED', result: groupedResult(route.request().postDataJSON()) } } })
       : route.fulfill({ status: 404, json: { success: false } });
   });
   await workspace.getByRole('button', { name: 'بررسی تخصیص', exact: true }).click();
   const review = await confirmReview(page);
   await review.getByRole('button', { name: 'ثبت قطعی تخصیص', exact: true }).click();
   await expect(review.getByRole('button', { name: 'تلاش دوباره همان درخواست', exact: true })).toBeEnabled();
+  await review.getByRole('button', { name: 'بررسی وضعیت درخواست', exact: true }).click();
+  await expect.poll(() => statusCommands.length).toBe(1);
+  expect(statusCommands[0]).toEqual(commands[0]);
+  expect(commands).toHaveLength(1);
   await page.reload();
   await page.getByRole('button', { name: 'تخصیص', exact: true }).click();
   const restored = page.getByRole('region', { name: 'تخصیص به بدهی‌های مشتری', exact: true });
@@ -346,7 +372,7 @@ test('a lost response survives reload and only a proven committed status release
   await restoredReview.getByRole('button', { name: 'بررسی وضعیت درخواست', exact: true }).click();
   await expect(restoredReview).toHaveCount(0);
   expect(commands).toHaveLength(1);
-  expect(statusCommands[1]).toEqual(commands[0]);
+  expect(statusCommands).toEqual([commands[0], commands[0], commands[0]]);
 });
 
 test('unavailable browser storage refuses a new allocation before any command is sent', async ({ page }) => {
@@ -442,7 +468,7 @@ test('a failed refresh after a successful allocation retries only the read, neve
   });
   await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury', route => {
     refreshing = true; commands.push(route.request().postDataJSON());
-    return route.fulfill({ json: { success: true, data: { id: 'saved' } } });
+    return route.fulfill({ json: { success: true, data: groupedResult(route.request().postDataJSON()) } });
   });
   await workspace.getByRole('button', { name: 'بررسی تخصیص', exact: true }).click();
   const review = await confirmReview(page);

@@ -27,7 +27,7 @@ export async function readGuardLoadingInvoiceNumbers(database: PrismaClient, act
         { sepidarInvoices: { some: {} } },
       ] },
       select: { id: true, sourceKind: true, partnerCaseId: true,
-        salesDispatchInvoices: { where: { voidedAt: null }, select: { number: true } },
+        salesDispatchInvoices: { where: { voidedAt: null }, select: { number: true, queueTurnId: true } },
         sepidarInvoices: { select: { number: true }, orderBy: { number: 'asc' } } },
       orderBy: [{ partnerCaseId: 'asc' }, { id: 'asc' }],
     });
@@ -41,7 +41,12 @@ export async function readGuardLoadingInvoiceNumbers(database: PrismaClient, act
         }
         if (!caseAccess.get(caseId)) continue;
       }
-      const salesInvoice = loading.salesDispatchInvoices[0];
+      const salesInvoice = loading.salesDispatchInvoices.find(invoice => !invoice.queueTurnId);
+      for (const invoice of loading.salesDispatchInvoices) {
+        if (invoice.queueTurnId) visible.set(JSON.stringify([loading.id, invoice.queueTurnId]), {
+          salesInvoiceNumber: invoice.number.toString(),
+        });
+      }
       visible.set(loading.id, {
         ...(salesInvoice && { salesInvoiceNumber: salesInvoice.number.toString() }),
         ...(loading.sepidarInvoices.length && { sepidarInvoiceNumbers: loading.sepidarInvoices.map(invoice => invoice.number) }),

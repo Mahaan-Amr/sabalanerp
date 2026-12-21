@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { formatNumericInputText, normalizeIdentifierDigits, normalizeNumericText } from '../numberFormat';
+import { formatPersianMoneyInput, formatNumericInputText, normalizeIdentifierDigits, normalizeNumericText } from '../numberFormat';
 
 assert.deepEqual(formatNumericInputText('12'), {
   canonicalText: '12',
@@ -53,3 +53,11 @@ assert.equal(normalizeNumericText('۱۲٬۳۴۵٫۶۷', 2), '12345.67');
 assert.equal(normalizeNumericText('۰۹1٢.۳', 2), '0912.3');
 
 console.log('numeric input formatting tests passed');
+
+assert.deepEqual(formatPersianMoneyInput('−۱۲۳۴۵٫۶'), {
+  canonicalText: '-12345.6', displayText: '-۱۲٬۳۴۵٫۶', caretPosition: 9,
+});
+assert.equal(formatPersianMoneyInput('١٢٣.٤').displayText, '۱۲۳٫۴');
+assert.equal(formatPersianMoneyInput('12.').displayText, '۱۲٫');
+assert.equal(formatPersianMoneyInput('12.34').displayText, '۱۲٫۳۴');
+assert.equal(formatPersianMoneyInput('1e3').canonicalText, '1e3');

@@ -9,7 +9,7 @@ const unavailable = () => new StoneReturnAllocationError(409, 'برای دریا
 
 async function readInvoiceReview(tx: Tx, caseId: string, draftId: string) {
   const review = await readProjectReturnAllocationReview(tx, caseId);
-  if (review.draft?.id !== draftId || review.allocationStatus !== 'ALLOCATION_COMPLETE' || !review.receipt.version.submittedAt) {
+  if (review.exchange || review.draft?.id !== draftId || review.allocationStatus !== 'ALLOCATION_COMPLETE' || !review.receipt.version.submittedAt) {
     throw unavailable();
   }
   return { review, receipt: review.receipt, pricedItems: review.items.filter(item => item.rows.length > 0) };
@@ -23,7 +23,7 @@ export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: str
     const existing = await tx.projectReturnInvoicePdf.findUnique({ where: { draftId } });
     if (existing) return { existing } as const;
     if (!pricedItems.length || pricedItems.some(item => item.allocationError || item.draftAmountRials === null)) {
-      throw new StoneReturnAllocationError(409, review.postingBlock.message);
+      throw new StoneReturnAllocationError(409, review.postingBlock?.message ?? 'مبلغ پیش‌نویس کامل نیست.');
     }
     const pricing = JSON.stringify(pricedItems.map(item => item.priceLines));
     const totalRials = pricedItems.reduce((sum, item) => sum + BigInt(item.draftAmountRials!), 0n).toString();
@@ -53,9 +53,9 @@ export async function issueProjectReturnInvoicePdf(db: PrismaClient, caseId: str
       });
       return item.priceLines.map((line, index) => ({
         ...line, name: item.productName, code: item.productCode,
-        references: index === 0 ? [...new Set(references)] : [],
+        references: line.sourceIndex !== undefined ? [references[line.sourceIndex]] : index === 0 ? [...new Set(references)] : [],
         thickness: thicknessById.get(item.productId), width: item.effectiveWidthMeters,
-        rate: item.agreedUnitRateRials!,
+        rate: line.rate ?? item.agreedUnitRateRials!,
       }));
     });
     const [reserved] = await tx.$queryRaw<Array<{ serial: bigint }>>

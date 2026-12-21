@@ -1,14 +1,17 @@
+import { correctPostedTrip } from './salesDispatchInvoice/financialCorrection';
+import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { lockPartnerOperationsControl } from './partnerSales/authorization/technicalRollout';
 import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { MANAGER_RECORDED_PAST_EXIT_SOURCE } from './shipmentQuantityProjection';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
 import { exactQuantityText } from './exactQuantity';
-import { assertLoadingSalesInvoice } from './salesDispatchInvoice/service';
+import { assertLoadingSalesInvoice, readCurrentTripSource } from './salesDispatchInvoice/service';
 import { createDispatchDeliveryReceipt, dispatchDeliveryReceiptsEffectiveAt, enqueueDispatchDeliveryCode,
   isDispatchDeliveryReceiptEligible, isDispatchDeliveryReceiptExempt } from './dispatchDeliveryReceipts';
 import { registerBuyerConfirmationAtExit } from './salesDispatchInvoice/buyerConfirmation';
 import { SalesInvoiceError } from './salesDispatchInvoice/source';
+import { releaseInvoiceReservations } from './salesDispatchInvoice/reservations';
 import { freezeSalesInvoiceCorrection } from './salesDispatchInvoice/correction';
 import { createHash, randomUUID } from 'node:crypto';
 import { AccountingDispatchWaybillStatus, GuardDriverQueueTurnStatus, Prisma, PrismaClient } from '@prisma/client';
@@ -247,7 +250,7 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
     await lock(tx, [`DISPATCH_CORRECTION:${input.correctionId}`]);
     const scope = await tx.dispatchCorrection.findUnique({ where: { id: input.correctionId }, select: {
       waybillId: true, waybill: { select: { candidate: { select: { allocationRevision: { select: {
-        sourceKind: true,
+        sourceKind: true, loadingId: true, queueTurnId: true,
         lines: { select: { sourceKind: true, sourceContractId: true, sourceContractItemId: true,
           productId: true, productRowId: true, unit: true } },
         pricingReferences: { select: { pricingVersionId: true, pricingVersion: { select: { rows: { select: {
@@ -334,6 +337,8 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
           || line.quantity.negated().gt(returnEvidence!.quantity)) {
           throw new DispatchRecoveryConflictError(failure || 'Correction exceeds or misattributes the verified physical return.');
         }
+        if (await tx.accountingReturnEvidenceConsumption.findFirst({where:{evidenceId:line.returnEvidenceId}}))
+          throw new DispatchRecoveryConflictError('شاهد برگشت قبلاً در اصلاح مالی مصرف شده است.');
         const consumed = await tx.shipmentQuantityEvidence.findFirst({ where: { kind: 'DISPATCH_CORRECTION_POSTED', returnEvidenceId: line.returnEvidenceId } });
         if (consumed) throw new DispatchRecoveryConflictError('Verified Guard return evidence was already consumed by a posted correction.');
       }
@@ -366,7 +371,25 @@ export const postDispatchCorrection = (prisma: PrismaClient, input: { correction
     let salesInvoiceCorrection: Awaited<ReturnType<typeof freezeSalesInvoiceCorrection>> = null;
     try { salesInvoiceCorrection = adjustment ? null : await freezeSalesInvoiceCorrection(tx, correction.id, input.actorId); }
     catch (error) { if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message); throw error; }
+    // A posted correction supersedes the invoice basis even when the optional
+    // statement workflow owns the correction. Only unconsumed shares can lapse.
+    const { loadingId, queueTurnId } = scope.waybill.candidate.allocationRevision;
+    const invoice = await tx.salesDispatchInvoice.findFirst({
+      where: { loadingId, queueTurnId, voidedAt: null }, select: { id: true },
+    });
+    if (invoice) await releaseInvoiceReservations(tx, invoice.id, input.actorId, correction.reason, 'correction:' + correction.id);
     await refreshProjectionContracts(tx, correction.lines.map((line) => line.contractId));
+    const exit=await tx.guardPhysicalExit.findUnique({where:{waybillId:correction.waybillId}}) ??
+      await tx.manualOutageExit.findFirst({where:{waybillId:correction.waybillId,status:'REGISTERED'}});
+    if (exit && await tx.accountingCommercialCustomerInvoice.findFirst({where:{controlEvidenceId:exit.id,dispatchInvoiceId:{not:null}}})) {
+      try {
+        const source=await readCurrentTripSource(tx,loadingId,queueTurnId);
+        await correctPostedTrip(tx,{source,actorId:input.actorId,correctionId:correction.id,reason:correction.reason});
+      } catch (error) {
+        if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message);
+        throw error;
+      }
+    }
     await appendAudit(tx, { aggregateType: 'DISPATCH_CORRECTION', aggregateId: correction.id, eventType: 'CORRECTION_POSTED',
       payload: { waybillId: correction.waybillId, beforeStatus: 'DRAFT', afterStatus: 'POSTED', integrityHash,
         effectiveAt: correction.effectiveAt, recordedAt: at, reason: correction.reason, correlationId, idempotencyKey,
@@ -622,13 +645,13 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
     }
     if (waybill.status !== 'ISSUED' || revision.queueTurn.status !== 'LOADING_FINALIZED') throw new DispatchRecoveryConflictError('Waybill or queue state conflicts with the paper record.');
     let salesInvoiceId: string;
-    try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, record.actualOccurredAt); }
+    try { salesInvoiceId = await assertLoadingSalesInvoice(tx, revision.loadingId, revision.queueTurnId, record.actualOccurredAt); }
     catch (error) { if (error instanceof SalesInvoiceError) throw new DispatchRecoveryConflictError(error.message); throw error; }
     const revisionSnapshot = revision.snapshot as Record<string, any>;
     const admission = revision.queueTurn.admissionSnapshot as Record<string, any>;
     const phoneNumber = String(revisionSnapshot?.notification?.confirmationPhone || '').trim() || null;
     const vehiclePlate = String(admission?.plate?.plate || admission?.vehicle?.plate || '').trim();
-    const snapshot = { schemaVersion: 1, method: 'MANUAL_OUTAGE_EXIT', paperNumber: record.paperNumber,
+    const snapshot = { schemaVersion: 1, salesInvoiceId, method: 'MANUAL_OUTAGE_EXIT', paperNumber: record.paperNumber,
       outageId: record.outageId, waybillId: waybill.id, waybillIntegrityHash: waybill.integrityHash,
       allocationRevisionId: revision.id, allocationIntegrityHash: revision.integrityHash, queueTurnId: revision.queueTurnId,
       actualOccurredAt: record.actualOccurredAt, recordedAt: at, accountingApprovedBy: record.accountingApprovedBy,
@@ -660,6 +683,7 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
       actorId: input.actorId, payload: { manualOutageExitId: record.id, paperNumber: record.paperNumber, waybillId: waybill.id } });
     const registered = await tx.manualOutageExit.update({ where: { id: record.id }, data: { status: 'REGISTERED',
       recordedAt: at, recordedBy: input.actorId, snapshot: json(snapshot), integrityHash } });
+    await settleExitWithin(tx,record.id,salesInvoiceId);
     if (eligible) {
       await createDispatchDeliveryReceipt(tx, { manualOutageExitId: record.id, confirmationPhone: phoneNumber,
         now: at, sendCode: input.notifyBuyer === true });

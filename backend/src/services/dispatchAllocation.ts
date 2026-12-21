@@ -1,3 +1,4 @@
+import { bindRedeliveries, RedeliveryError } from './projectReturnRedelivery';
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
 import { synchronizePartnerContractedQuantities } from './partnerSales/fulfillment/quantityStore';
 import { authorizeSellerDispatch, closeSellerDispatchDuties, synchronizeSellerDispatchDuty } from './sellerDispatchWork';
@@ -549,6 +550,12 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
         allocationRevisionId: revision.id, allocationIntegrityHash: revision.integrityHash,
         pricingVersionId: event.pricingVersionId, pricingRowId: event.pricingRowId,
         pricedEventIntegrityHash: event.integrityHash } });
+  }
+  try {
+    await bindRedeliveries(tx, revision.id, shipmentEvidence, input.actorId, input.finalizedAt);
+  } catch (error) {
+    if (error instanceof RedeliveryError) throw new DispatchAllocationConflictError(error.message);
+    throw error;
   }
   await tx.logisticsAllocationRevision.update({ where: { id: revision.id }, data: { sealedAt: input.finalizedAt } });
   const candidate = await tx.accountingDispatchCandidate.create({ data: {
@@ -1895,10 +1902,10 @@ export const voidAccountingDispatchWaybill = async (prisma: Database, input: {
   const reason = required(input.reason, 'reason');
   if (input.expectedInvoiceId !== undefined) {
     const candidate = await tx.accountingDispatchCandidate.findUniqueOrThrow({
-      where: { id: waybill.candidateId }, select: { allocationRevision: { select: { loadingId: true } } },
+      where: { id: waybill.candidateId }, select: { allocationRevision: { select: { queueTurnId: true, loadingId: true } } },
     });
     const { voidSalesInvoiceInTransaction } = await import('./salesDispatchInvoice/service');
-    await voidSalesInvoiceInTransaction(tx, { actorId: input.actorId, workspace: 'accounting' },
+    await voidSalesInvoiceInTransaction(tx, { actorId: input.actorId, workspace: 'accounting', queueTurnId: candidate.allocationRevision.queueTurnId },
       candidate.allocationRevision.loadingId, input.expectedInvoiceId, reason, true);
   }
   const now = new Date();

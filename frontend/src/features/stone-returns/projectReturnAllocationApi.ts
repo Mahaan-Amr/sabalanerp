@@ -2,9 +2,10 @@ import api from '@/lib/api';
 import type { ProjectReturnProduct, ProjectReturnItem, ProjectReturnOperationalState, ProjectReturnReceipt } from './projectReturnReceiptApi';
 import type { StoneReturnAllocationInput, StoneReturnCandidate } from './stoneReturnApi';
 
-export type ProjectReturnAllocationStatus = 'RECEIVED' | 'DRAFT' | 'ALLOCATION_COMPLETE' | 'DAMAGED_ONLY' | 'CORRECTION_WITH_LOGISTICS'
+export type ProjectReturnAllocationStatus = 'EXCHANGED' | 'RECEIVED' | 'DRAFT' | 'ALLOCATION_COMPLETE' | 'DAMAGED_ONLY' | 'CORRECTION_WITH_LOGISTICS'
   | 'REWORK_REQUESTED' | 'RETURNED_TO_LOGISTICS' | 'CANCELLED';
 export const projectReturnAllocationStatuses = {
+  EXCHANGED: { label: 'تعویض هم‌ارزش', tone: 'success' },
   RECEIVED: { label: 'در انتظار رسیدگی', tone: 'info' },
   DRAFT: { label: 'پیش‌نویس تخصیص', tone: 'warning' },
   ALLOCATION_COMPLETE: { label: 'تخصیص کامل', tone: 'success' },
@@ -20,7 +21,7 @@ export function isProjectReturnAllocationEditable(status: ProjectReturnAllocatio
 }
 
 export type ProjectFinancialAllocationSource = { financialRecordId: string; financialLineId: string };
-type ProjectAllocationRow = StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string };
+type ProjectAllocationRow = (StoneReturnAllocationInput | ProjectFinancialAllocationSource & { quantity: string }) & { redeliveryQuantity?: string; redeliveryAgreement?: { reference: string; rateRials: string }; serviceIndexes?: number[] };
 type FinancialCandidate = ProjectFinancialAllocationSource & {
   dispatchEvidenceId: null;
   originalInvoiceNumber: string;
@@ -37,6 +38,7 @@ export type ProjectAllocationCandidate = (StoneReturnCandidate | FinancialCandid
   contractCreatedAt?: string;
   sellerName?: string | null;
   productDetails?: ProjectReturnProduct['productDetails'];
+  netAreaRate: string | null;
   serviceRates?: Array<{ name: string; unit: string; rate: string | null }>;
   mandatory?: Array<{ percent: string; increaseRials: string | null; rateRials: string | null; unit: string }>;
   replacementCapacity?: { ownQuantity: string; lineRemainingQuantity: string; dispatchRemainingQuantity: string };
@@ -44,7 +46,7 @@ export type ProjectAllocationCandidate = (StoneReturnCandidate | FinancialCandid
 export type ProjectReturnRateBasis = 'RECEIPT_UNIT' | 'HEALTHY_SQUARE_METER';
 
 export type ProjectAllocationInput = {
-  itemId: string;
+  itemId: string; sellerConsultation?: string;
   agreedUnitRateRials: string | null;
   agreedRateBasis: ProjectReturnRateBasis;
   rows: ProjectAllocationRow[];
@@ -53,7 +55,7 @@ export type ProjectAllocationInput = {
 export type ProjectReturnPriorPosting = {
   finalizationId: string;
   finalizedAt: string;
-  agreedUnitRateRials: string;
+  agreedUnitRateRials: string | null;
   creditRials: string;
   projectAttributionKnown: boolean;
   sourceChanged: boolean;
@@ -67,6 +69,12 @@ export type ProjectReturnPriorPosting = {
 };
 
 export type ProjectReturnAllocationReview = {
+  exchange?: import('./projectReturnReceiptApi').ExchangeResult;
+  settlementPreview?: { message?: string; groups: Array<{
+    contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
+    rows: Array<{ unit: string; finalQuantity: string; reopenedQuantity: string; pendingRedeliveryQuantity: string;
+      redeliveryRials: string; finalRials: string; product: string }>;
+  }> };
   receipt: ProjectReturnReceipt;
   items: Array<ProjectReturnItem & {
     candidates: ProjectAllocationCandidate[];
@@ -75,7 +83,7 @@ export type ProjectReturnAllocationReview = {
     agreedUnitRateRials: string | null;
     agreedRateBasis: ProjectReturnRateBasis | null;
     legacyRateNeedsReview: boolean;
-    draftAmountRials: string | null;
+    draftAmountRials: string | null; sellerConsultation?: string;
     missingServiceRates?: string[];
     rows: Array<ProjectAllocationRow & { originalInvoiceNumber: string; contractNumber: string }>;
     allocationError: string | null;
@@ -86,7 +94,16 @@ export type ProjectReturnAllocationReview = {
   correctionBlocks: Array<{ code: string; message: string }>;
   draft: { id?: string; number: number; createdAt: string } | null;
   allocationStatus: ProjectReturnAllocationStatus;
-  postingBlock: { code: string; message: string };
+  postingBlock: { code: string; message: string } | null;
+  canFinalize?: boolean;
+  options?: Array<{ book: { namePersian: string }; periods: Array<{ id: string; titlePersian: string }>;
+    rules: Array<{ id: string; code: string; version: number }> }>;
+  postings?: Array<{ id: string; draftId: string | null; kind: 'POST' | 'CORRECT' | 'CANCEL';
+    createdAt: string; amountRials: string; reason: string;
+    redeliveries?: Array<{ revisionLineId: string; evidenceId: string; quantity: string; unit: string; loadingNumber: string;
+      invoiceNumber: string | null; released: boolean; occurredAt: string; agreement: { rateRials: string; reference: string } | null }>;
+    documents: Array<{ voucherId: string; number: number | null; status: string; pending?: boolean;
+      tax: null | { serial: string; reference: string; externalId: string | null; status: string } }> }>;
   canAllocate: boolean;
   operational?: ProjectReturnOperationalState | null;
 };
@@ -130,6 +147,7 @@ export const projectReturnAllocationApi = {
     (await api.post<Envelope<{ id: string }>>(`${path}/${encodeURIComponent(id)}/correction/return`, input)).data.data,
   returnToLogistics: async (id: string, expectedVersionId: string) =>
     (await api.post<Envelope<ProjectReturnAllocationReview>>(`${path}/${encodeURIComponent(id)}/return-to-logistics`, { expectedVersionId })).data.data,
-  save: async (id: string, input: { expectedVersionId: string; expectedDraftNumber: number; items: ProjectAllocationInput[] }) =>
+  finalize: (id: string, input: object) => api.post(`${path}/${encodeURIComponent(id)}/finalize`, input),
+  save: async (id: string, input: { previousId?: string; expectedVersionId: string; expectedDraftNumber: number; items: ProjectAllocationInput[] }) =>
     (await api.put<Envelope<ProjectReturnAllocationReview>>(`${path}/${encodeURIComponent(id)}/allocations`, input)).data.data,
 };

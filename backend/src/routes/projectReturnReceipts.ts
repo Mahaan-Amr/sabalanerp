@@ -1,3 +1,5 @@
+import { exchangeProjectReturn, projectExchangeOptions } from '../services/projectReturnExchange';
+import { StoneReturnAllocationError } from '../services/stoneReturnAllocationRules';
 import express, { type Request, type Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
@@ -30,7 +32,7 @@ router.use(protect, (_req, res, next) => {
 });
 
 function fail(res: Response, error: unknown) {
-  if (error instanceof ProjectReturnReceiptError || error instanceof SupplyChainAccountingError) return res.status(error.status).json({ success: false, error: error.message });
+  if (error instanceof StoneReturnAllocationError || error instanceof ProjectReturnReceiptError || error instanceof SupplyChainAccountingError) return res.status(error.status).json({ success: false, error: error.message });
   if (error instanceof GuardQueueValidationError) return res.status(400).json({ success: false, error: error.message });
   if (error instanceof GuardQueueConflictError) return res.status(409).json({ success: false, error: error.message });
   console.error('Logistics project return receipt command failed:', error);
@@ -70,6 +72,10 @@ router.get('/:id', ...view, read(async (req: Request & FeatureRequest & Workspac
   return { ...receipt, canManage: canEdit && !!receipt.visit,
     canSubmitCorrection: canEdit && !!receipt.legacyFinalizationId && !!receipt.version.assignedAt };
 }));
+router.get('/:id/exchange', ...edit, read(req => prisma.$transaction(tx =>
+  projectExchangeOptions(tx, req.params.id), { isolationLevel: 'RepeatableRead', timeout: 30_000 })));
+router.post('/:id/exchange', ...edit, read((req: WorkspaceRequest) =>
+  exchangeProjectReturn(prisma, req.params.id, req.user!.id, req.body ?? {})));
 router.post('/:id/correction/submit', ...edit, read(req =>
   submitProjectReturnCorrection(prisma, req.params.id, (req as WorkspaceRequest).user!.id, req.body ?? {})));
 router.get('/:id/versions/:versionId', ...view, read(async req => {

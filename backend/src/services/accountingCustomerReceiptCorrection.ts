@@ -1,9 +1,10 @@
+import { designatedSourceRials } from './customerAdvanceBalance';
 import { customerRefundTotal } from './accountingCustomerRefund';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
-import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
+import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { requireNoConfirmedBankMatch, lockCustomerReceiptWithin, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
 import { effectiveCustomerReceiptRials } from './accountingCustomerReceiptBalance';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
@@ -48,6 +49,7 @@ export async function reverseReceiptConsumptionWithin(tx: Prisma.TransactionClie
 
 export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient, input: CustomerReceiptCorrection) {
   assertCustomerFinanceTransaction(tx);
+  if (input.kind === 'CANCEL_RECEIPT' || input.reversals.length) requireCustomerReversalManager(input.actor);
   if (input.idempotencyKey.length < 8) fail('ACCOUNTING_EVIDENCE_REQUIRED', 'کلید مستقل فرمان اصلاح لازم است.');
   const commandHash = hashAccountingEvidence({ ...input, actor: undefined });
   const prior = await tx.accountingCustomerReceiptAdjustment.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
@@ -58,7 +60,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   await lockCustomerReceiptWithin(tx, input.receiptId);
   await requireAllocationReservationWithin(tx, input.profileId);
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {
-    profile: true, checkInstrument: true, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } },
+    profile: true, checkInstrument: { include: { events: { where: { eventType: 'PARTIAL_REPLACEMENT' } } } }, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } },
     allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
   } });
   if (!receipt || receipt.profileId !== input.profileId || receipt.kind !== 'CUSTOMER_RECEIPT' || !receipt.profile || !receipt.postedVoucherId) fail('RECEIPT_NOT_FOUND', 'دریافت متعلق به این مشتری و قطعی باشد.');
@@ -72,7 +74,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   if (current <= 0n || (input.kind === 'CORRECT_RECEIPT' && next <= 0n) || next === current) fail('INVALID_CORRECTION_AMOUNT', 'مبلغ اصلاحی معتبر و متفاوت باشد.');
   const cheque = receipt!.componentKind === 'CHECK' || receipt!.sourceType === 'CHECK_INSTRUMENT';
   if (cheque && (input.kind !== 'CANCEL_RECEIPT' || receipt!.checkInstrument?.status !== 'RECEIVED'
-    || BigInt(receipt!.checkInstrument.clearedRials.toString()) > 0n || BigInt(receipt!.checkInstrument.unpaidRials.toString()) > 0n)) fail('CHECK_CORRECTION_REQUIRES_REPLACEMENT', 'برای اصلاح چک از لغو دریافت نزد صندوق و دریافت ابزار جایگزین استفاده کنید؛ ابزار بانکی مسیر جدا دارد.');
+    || receipt!.checkInstrument.events.length || BigInt(receipt!.checkInstrument.clearedRials.toString()) > 0n || BigInt(receipt!.checkInstrument.unpaidRials.toString()) > 0n)) fail('CHECK_CORRECTION_REQUIRES_REPLACEMENT', 'برای اصلاح چک از لغو دریافت نزد صندوق و دریافت ابزار جایگزین استفاده کنید؛ ابزار بانکی مسیر جدا دارد.');
   const originalVoucher = await tx.accountingLedgerVoucher.findUnique({ where: { id: receipt!.postedVoucherId! }, include: { lines: { include: { account: true } } } });
   if (!originalVoucher || originalVoucher.status !== 'POSTED' || originalVoucher.bookId !== input.bookId || originalVoucher.documentDate > input.occurredAt
     || receipt!.adjustments.some(row => row.occurredAt > input.occurredAt)) fail('CORRECTION_DATE_INVALID', 'سند دریافت و تاریخ اصلاح منطبق نیستند.');
@@ -101,7 +103,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   }
   await reverseReceiptConsumptionWithin(tx, { ...input, reversals });
   const used = await tx.accountingSettlementAllocationLine.findMany({ where: { allocation: { treasuryTransactionId: input.receiptId, reversesId: null, reversedById: null } } });
-  const consumed = used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + refunded;
+  const consumed = used.reduce((sum, line) => sum + BigInt(line.amountRials.toString()), 0n) + refunded + await designatedSourceRials(tx, { receiptId: input.receiptId });
   if (consumed > next || (input.kind === 'CORRECT_RECEIPT' && reversals.length && consumed !== next)) fail('CORRECTION_ALLOCATION_REQUIRED', 'پیش از اصلاح، تخصیص مازاد را برای برگشت انتخاب کنید.');
   const delta = next - current;
   const value = delta < 0n ? -delta : delta;

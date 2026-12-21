@@ -2,7 +2,7 @@ type MoneySource = { id: string; amountRials: bigint; financialAccountId: string
 type Allocation = { reversedAt: Date | null; lines: { openItemId: string; amountRials: bigint }[] };
 type Account = {
   debitOpenRials: bigint; standaloneCreditRials: bigint; unallocatedCreditRials: bigint;
-  activityItems: { designatedRials?: bigint; id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
+  activityItems: { checkInstrumentId?: string | null; sourceKind?: string; designatedRials?: bigint; id: string; kind: string; originalRials: bigint; remainingRials: bigint }[];
   receipts: (MoneySource & {
     componentKind: string; source: { type: string; id: string }; checkInstrumentId: string | null;
     sourceParentId: string | null; designatedRials?: bigint; refundableRials: bigint; effectiveAmountRials: bigint; remainingRials: bigint;
@@ -89,7 +89,9 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
         continue;
       }
       compare('CHECK', receipt.id, receipt.amountRials, check.amountRials);
-      compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials, receipt.effectiveAmountRials);
+      const overdue = account.activityItems.filter(item => item.sourceKind === 'BOUNCED_CHECK' && item.checkInstrumentId === check.id)
+        .reduce((sum, item) => sum + item.originalRials, 0n);
+      compare('CHECK_EFFECTIVE', check.id, check.status === 'CANCELLED' ? 0n : check.amountRials - check.unpaidRials + overdue, receipt.effectiveAmountRials);
       const collectedFree = check.clearedRials - (spent.get(receipt.id) ?? 0n) - (refunds.get(receipt.id) ?? 0n);
       const spendable = free - (receipt.designatedRials ?? 0n);
       compare('REFUNDABLE', receipt.id, collectedFree <= 0n || spendable <= 0n ? 0n : collectedFree < spendable ? collectedFree : spendable, receipt.refundableRials);

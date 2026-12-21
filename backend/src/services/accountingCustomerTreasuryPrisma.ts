@@ -1546,7 +1546,7 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
   const transferVouchers = new Set(account.activityItems.filter(item => item.sourceKind === 'TRANSFER_OUT').map(item => item.ledgerVoucherId));
-  const labels: Record<string, string> = { CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const labels: Record<string, string> = { DISPATCH_CORRECTION:'اصلاح فروش خروج', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
     ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),

@@ -9,6 +9,8 @@ export type CustomerAccount = {
   collections?: CollectionEvent[];
   reconciliation?: {
     ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
+    recognition?: Array<{ status: 'EXACT' | 'CONFLICT' | 'UNPROVEN'; itemId: string; voucherId: string | null;
+      invoiceNumber: string | null; originalRials: string | null; ledgerRials: string | null; remainingRials: string | null }>;
     issues: { code: string; recordId: string | null; expectedRials: string; actualRials: string | null }[];
   } | null;
   sourceShareWrites?: OperationAvailability;
@@ -26,7 +28,7 @@ export type CustomerAccount = {
   openingSources?: Array<{ id: string; kind: 'RECEIVABLE' | 'CREDIT'; description: string | null; amountRials: string; contractId: string | null; voucherId: string | null }>;
   creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
-  capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canManageAccount: boolean; canRefund: boolean };
+  capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canReverseSettlement?: boolean; canManageAccount: boolean; canRefund: boolean };
   contracts: Array<{ id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
     status: string; isInactive: boolean; createdAt: string; commercialFlowVersion: number; customerCreditAmountRials: string; customerCreditPromisedDate: string | null }>;
   financialRecords: Array<{ id: string; contractId: string | null; kind: string; status: string; amount: string; currency: string; systemInvoiceNumber: string | null;

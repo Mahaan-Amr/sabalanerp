@@ -110,10 +110,10 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
     const [financialRecords, receivables, payments, treasuryChecks, chequeReceiptCandidates] = await Promise.all([
       tx.accountingFinancialRecord.findMany({ where: scope.financial({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
-        select: { id: true, contractId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
+        select: { id: true, contractId: true, customerId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
           systemInvoiceDate: true, sepidarAmount: true, createdAt: true, financiallyApprovedAt: true }, orderBy: { createdAt: 'desc' } }),
       tx.accountingReceivable.findMany({ where: scope.receivable({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
-        select: { id: true, contractId: true, originalAmount: true, remainingAmount: true, paidAmount: true, currency: true, dueDate: true, status: true }, orderBy: { dueDate: 'asc' } }),
+        select: { id: true, contractId: true, invoiceRecordId: true, customerId: true, originalAmount: true, remainingAmount: true, paidAmount: true, currency: true, dueDate: true, status: true }, orderBy: { dueDate: 'asc' } }),
       tx.accountingPaymentStatus.findMany({ where: scope.payment({ OR: [{ contractId: { in: contractIds } }, { receivable: { customerId: resolved.customerId } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, method: true, amount: true, currency: true, status: true, checkStatus: true, checkNumber: true, checkDueDate: true, occurredAt: true }, orderBy: { createdAt: 'desc' } }),
       resolved.profile ? tx.accountingCheckInstrument.findMany({
@@ -138,9 +138,9 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
         ? [event.ledgerVoucherId] : []);
       return [{ check, snapshot, settlementIds }];
     });
-    const reconciliation = projection ? await readCustomerReconciliation(tx, projection,
+    const reconciliation = await readCustomerReconciliation(tx, projection,
       checks.map(({ check, snapshot, settlementIds }) => ({ id: check.id, amountRials: amount(check.amountRials), ...snapshot, settlementIds })),
-      projection.profile, resolved.book?.id, input.asOf) : null;
+      resolved.customerId, resolved.book?.id, input.asOf, financialRecords, receivables);
     const receivableRials = projection?.receivableRials ?? 0n;
     const unallocatedCreditRials = projection?.unallocatedCreditRials ?? 0n;
     const credit = resolved.customer && !resolved.customer.cardDeletedAt ? await customerCreditBalance(tx, resolved.customerId) : null;

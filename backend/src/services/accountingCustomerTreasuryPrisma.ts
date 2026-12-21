@@ -11,6 +11,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
 import { customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
+  requireCustomerReversalManager,
   hashCustomerTreasuryEvidence,
   type CustomerSaleRecognitionCommand,
   type CustomerTreasuryActor,
@@ -307,6 +308,7 @@ export const createCustomerPostingRulePrisma = async (database: PrismaClient, in
 export const recognizeCustomerSalePrisma = async (database: PrismaClient, command: CustomerSaleRecognitionCommand & {
   postingRule: { id: string; version: number };
 }) => database.$transaction(async (tx) => {
+  if (command.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   const commandHash = hashCustomerTreasuryEvidence({ ...command, actor: undefined, idempotencyKey: undefined, correlationId: undefined });
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${command.contractId}:${command.evidence.id}:${command.evidence.version}`}))`;
   const existing = await tx.accountingCommercialCustomerInvoice.findUnique({ where: { contractId_contractVersion_controlEvidenceId_controlEvidenceVersion: {
@@ -314,14 +316,22 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
     controlEvidenceVersion: command.evidence.version,
   } }, include: { openItems: true } });
   if (existing) {
-    if (existing.commandHash && existing.commandHash !== commandHash) {
+    if (!existing.commandHash || existing.commandHash !== commandHash) {
       throw new AccountingCustomerTreasuryError('SOURCE_COMMAND_CONFLICT', 'شاهد انتقال کنترل قبلاً با فرمان اقتصادی متفاوت ثبت شده است.', 409);
     }
     const [voucher, taxInvoice] = await Promise.all([
       tx.accountingLedgerVoucher.findUniqueOrThrow({ where: { id: existing.ledgerVoucherId } }),
       existing.taxInvoiceId ? tx.accountingTaxInvoice.findUniqueOrThrow({ where: { id: existing.taxInvoiceId } }) : null,
     ]);
+    if (voucher.bookId !== command.bookId || voucher.status !== 'POSTED' || existing.status !== 'POSTED'
+      || existing.openItems.length !== 1 || existing.openItems[0].profileId !== existing.profileId
+      || !existing.openItems[0].originalRials.equals(existing.grossRials)) {
+      throw new AccountingCustomerTreasuryError('SOURCE_COMMAND_CONFLICT', 'سند و قلم قطعی فروش نیازمند تطبیق است.', 409);
+    }
     return { kind: 'POSTED' as const, invoice: existing, openItem: existing.openItems[0], voucher, taxInvoice };
+  }
+  if (!command.commercialInvoiceNumber?.trim() || command.commercialInvoiceNumber !== command.commercialInvoiceNumber.trim()) {
+    throw new AccountingCustomerTreasuryError('INVALID_INVOICE_NUMBER', 'شماره فاکتور را بدون فاصله اضافی وارد کنید.', 400);
   }
   const book = await tx.accountingBook.findUnique({ where: { id: command.bookId }, select: { legalEntityId: true } });
   if (!book) throw new AccountingCustomerTreasuryError('BOOK_NOT_FOUND', 'دفتر حسابداری پیدا نشد.', 404);
@@ -329,6 +339,11 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
     legalEntityId: book.legalEntityId, partySourceKind: 'CUSTOMER', partySourceId: command.partySourceId,
   } } });
   if (!profile) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_REQUIRED', 'حساب مالی مشتری برای رابطه فروش فعال نشده است.', 409);
+  if (await tx.accountingCommercialCustomerInvoice.findUnique({ where: { number: command.commercialInvoiceNumber.trim() }, select: { id: true } })
+    || await tx.accountingLedgerVoucher.findFirst({ where: { bookId: command.bookId, sourceType: 'CONTROL_TRANSFER',
+      sourceId: command.evidence.id, status: { in: ['POSTED', 'REVERSED'] } }, select: { id: true } })) {
+    throw new AccountingCustomerTreasuryError('SALE_ALREADY_RECOGNIZED', 'فاکتور یا شاهد فروش قبلاً در دفتر ثبت شده است.', 409);
+  }
   const relationship = await tx.accountingCustomerRelationship.findFirst({ where: { profileId: profile.id,
     sourceType: 'SALES_CONTRACT', sourceId: command.contractId, sourceVersion: command.contractVersion, cancelledAt: null } });
   if (!relationship) throw new AccountingCustomerTreasuryError('ACTIVE_CUSTOMER_RELATIONSHIP_REQUIRED', 'رابطه فروش تأییدشده و فعال برای این حساب مشتری پیدا نشد.', 409);
@@ -505,6 +520,7 @@ export const recognizeCustomerSalePrisma = async (database: PrismaClient, comman
     if (expected !== line.taxRials) throw new AccountingCustomerTreasuryError('TAX_RULE_MISMATCH', 'مالیات ردیف با قاعده مؤثر سازگار نیست.', 400);
   }
   const sourcePayload = { policy: command.policy, evidence: authoritativeEvidence, contractId: command.contractId,
+    ...(command.financialRecordId && { financialRecordId: command.financialRecordId }),
     contractVersion: command.contractVersion, lineCostEvidenceIds: Object.fromEntries(command.lines
       .filter(line => line.costEvidenceId).map(line => [line.id, line.costEvidenceId])) };
   const source = { type: 'CONTROL_TRANSFER', id: authoritativeEvidence.id, version: authoritativeEvidence.version,
@@ -1159,6 +1175,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   customerAdvanceLedgerId: string; receivableLedgerId: string; documentDate: Date;
   idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
 }) => customerTransaction(database, async (tx) => {
+  requireCustomerReversalManager(input.actor);
   if (input.reason.trim().length < 8) throw new AccountingCustomerTreasuryError('REVERSAL_REASON_REQUIRED', 'دلیل برگشت تخصیص الزامی است.', 400);
   const source = await tx.accountingSettlementAllocation.findUnique({
     where: { id: input.allocationId },
@@ -1189,6 +1206,20 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (original.transaction && original.transaction.kind !== 'CUSTOMER_RECEIPT') throw new AccountingCustomerTreasuryError('REFUND_REVERSAL_REQUIRES_CORRECTION', 'اصلاح استرداد باید همراه با برگشت سند پرداخت انجام شود.', 409);
   const payload = { reversesAllocationId: original.id, reason: input.reason.trim(), ...(input.reference ? { reference: input.reference.trim() } : {}), originalLines: original.lines.map((line) => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) };
   const evidence = lineEvidence('SETTLEMENT_ALLOCATION_REVERSAL', original.id, 1, payload);
+  // A direct treasury command supplies account IDs. Only the exact opposite
+  // entries of the posted settlement may reopen this customer's debts.
+  const total = original.lines.reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
+  const sourceAccountId = groupedCredit ? input.receivableLedgerId : input.customerAdvanceLedgerId;
+  const originalVoucher = original.ledgerVoucherId ? await tx.accountingLedgerVoucher.findUnique({
+    where: { id: original.ledgerVoucherId },
+    select: { lines: { select: { accountId: true, partyId: true, debitRials: true, creditRials: true } } },
+  }) : null;
+  if (!originalVoucher || originalVoucher.lines.length !== 2 || total <= 0n
+    || !originalVoucher.lines.every(line => line.partyId === profile.accountingPartyId)
+    || !originalVoucher.lines.some(line => line.accountId === sourceAccountId && toBigInt(line.debitRials) === total)
+    || !originalVoucher.lines.some(line => line.accountId === input.receivableLedgerId && toBigInt(line.creditRials) === total)) {
+    throw new AccountingCustomerTreasuryError('ALLOCATION_REVERSAL_ACCOUNTS_CHANGED', 'حساب‌ها یا مبلغ برگشت با سند تخصیص منطبق نیست.', 409);
+  }
   const groupedReceipt = original.treasuryTransactionId !== null
     && (original.parentCommandKey !== null || original.sourcePlanHash !== null);
   if (original.reversedBy && (groupedCredit || groupedReceipt)) {
@@ -1206,14 +1237,13 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   await requireAllocationReservationWithin(tx, profile.id);
   await requireSettlementSource(tx, original.ledgerVoucherId, input.bookId, input.documentDate);
   await lockSettlementContracts(tx, original.lines.map(line => line.openItemId));
-  const total = original.lines.reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
   const app = ledgerApp(tx, new Date());
   const draft = await app.createManualDraft({ bookId: input.bookId, fiscalYearId: input.fiscalYearId, periodId: input.periodId,
     idempotencyKey: input.idempotencyKey, correlationId: input.correlationId, description: 'برگشت تخصیص دریافت مشتری',
     documentDate: input.documentDate, occurredAt: input.documentDate,
     source: { type: evidence.type, id: evidence.id, version: evidence.version, payload, hash: evidence.hash }, actor: input.actor, lines: [
       ledgerLine({ accountId: input.receivableLedgerId, debitRials: total, partyId: profile.accountingPartyId, evidence, description: 'بازگشایی مطالبات مشتری' }),
-      ledgerLine({ accountId: original.creditItemId ? input.receivableLedgerId : input.customerAdvanceLedgerId, creditRials: total, partyId: profile.accountingPartyId, evidence, description: 'بازگرداندن بستانکاری تخصیص‌نیافته' }),
+      ledgerLine({ accountId: sourceAccountId, creditRials: total, partyId: profile.accountingPartyId, evidence, description: 'بازگرداندن بستانکاری تخصیص‌نیافته' }),
     ] });
   const voucher = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason.trim() });
   const reversal = await tx.accountingSettlementAllocation.create({ data: { treasuryTransactionId: original.treasuryTransactionId, creditItemId: original.creditItemId,

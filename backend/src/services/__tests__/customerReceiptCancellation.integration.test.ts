@@ -10,7 +10,7 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
   await withReceiptExercise(url!, async ({ f, id, workspace, read, receive, receipt, send, post, headers, base }) => {
     const before = await read();
     assert.equal(before.netBalanceRials, -499720000n);
-    const cancel = { ...f.common, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 500000000n,
+    const cancel = { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'CANCEL_RECEIPT' as const, amountRials: 0n, expectedAmountRials: 500000000n,
       receiptId: receipt.id, allocations: [], idempotencyKey: randomUUID() };
     const availability = async () => {
       for (const suffix of ['', '/context']) {
@@ -38,6 +38,13 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     await assert.rejects(post({ ...cancel, actor: { ...f.actor, profile: 'VIEWER' } }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
     assert.equal((await read()).netBalanceRials, before.netBalanceRials);
     assert.equal((await send({ ...cancel, confirmed: false })).status, 400);
+    await assert.rejects(post({ ...cancel, actor: f.actor }), { code: 'ACCOUNTING_MANAGER_REQUIRED' });
+    const setPermission = (permissionLevel: 'edit' | 'admin') => f.db.workspacePermission.updateMany({
+      where: { userId: f.actor.id, workspace: 'accounting' }, data: { permissionLevel },
+    });
+    await setPermission('edit');
+    assert.equal((await send(cancel)).status, 403);
+    await setPermission('admin');
     const accepted = await send(cancel);
     const result = await accepted.json() as { data: { id: string } };
     assert.equal(accepted.status, 200, JSON.stringify(result));
@@ -96,6 +103,21 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     const stale = { ...cancel, receiptId: second.id, idempotencyKey: randomUUID() };
     await assert.rejects(post(stale), { code: 'RECEIPT_CHANGED' });
     assert.equal((await read()).debitOpenRials, 80000n);
+    const reverseAllocation = { ...f.common, kind: 'REVERSE_ALLOCATION', allocationId: allocation.id, amountRials: 0n,
+      allocations: [], idempotencyKey: randomUUID() };
+    await setPermission('edit');
+    assert.equal((await send(reverseAllocation)).status, 403);
+    const direct = await fetch(origin + '/treasury/allocations/' + allocation.id + '/reverse', {
+      method: 'POST', headers, body: JSON.stringify({ documentDate: f.common.occurredAt, reason: f.common.reason,
+        actor: cancel.actor, idempotencyKey: randomUUID() }),
+    });
+    assert.equal(direct.status, 403);
+    const consumed = [{ allocationId: allocation.id, lines: shares }];
+    assert.equal((await send({ ...stale, kind: 'CORRECT_RECEIPT', amountRials: '1', reversals: consumed })).status, 403);
+    await setPermission('admin');
+    assert.equal((await send({ ...stale, reversals: [{ allocationId: allocation.id,
+      lines: [{ openItemId: 'other', amountRials: '200000' }] }] })).status, 409);
+    assert.equal((await read()).debitOpenRials, 80000n);
     await post({ ...stale, reversals: [{ allocationId: allocation.id, lines: shares }] });
     assert.equal((await read()).netBalanceRials, 280000n);
     const third = await receive();
@@ -125,12 +147,13 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     const openItemId = initial.openItems[0].id;
     const applied = await issue({ ...check, kind: 'ALLOCATION', idempotencyKey: randomUUID(), allocations: [{ openItemId, amountRials: 500000000n }] });
     await issue({ ...check, kind: 'CHECK_DEPOSIT', expectedSequence: 1, collectionLedgerId: f.collection.id, idempotencyKey: randomUUID() });
-    const settle = { ...check, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
+    const settle = { ...check, actor: cancel.actor, kind: 'CHECK_SETTLE' as const, amountRials: 300000000n, unpaidRials: 200000000n, expectedSequence: 2,
       bankLedgerId: f.bank.id, feeRials: 15000n, feeLedgerAccountId: f.cost.id, idempotencyKey: randomUUID(), reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000000n }] }] };
     await assert.rejects(issue({ ...settle, idempotencyKey: randomUUID(),
       reversals: [{ allocationId: applied.id, lines: [{ openItemId, amountRials: 200000001n }] }] }),
     { code: 'CHECK_ALLOCATION_REVERSAL_REQUIRED' });
     assert.equal((await snapshot()).debitOpenRials, 0n);
+    await assert.rejects(issue({ ...settle, actor: f.actor }), { code: 'ACCOUNTING_MANAGER_REQUIRED' });
     const settled = await issue(settle);
     assert.deepEqual(await issue(settle), settled);
     const fee = await f.db.accountingLedgerVoucher.findUniqueOrThrow({ where: { idempotencyKey: settle.idempotencyKey + ':fee' }, include: { lines: true } });

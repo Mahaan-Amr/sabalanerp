@@ -56,7 +56,7 @@ import {
 
 const router = express.Router();
 const administration = createAccountingLedgerAdministration(prisma);
-const ledger = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(prisma), {
+const ledger = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(prisma, false, 'manual'), {
   now: () => new Date(),
   nextReference: () => `عطف-${randomUUID()}`,
 });
@@ -210,6 +210,7 @@ router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, r
   const editable = ['edit', 'admin'].includes(req.workspacePermission || '');
   const collections = data.profile ? await customerCollectionHistory(prisma, data.profile.id, asOf) : [];
   return { ...data, collections, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
+    canReverseSettlement: profileOf(req) === 'ACCOUNTING_MANAGER' && treasuryCapability.allowed,
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,
@@ -251,7 +252,7 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
     refunds: customerCommandArray(row.refunds || [], 'استرداد قبلی ابزار').map(line => ({ refundId: String(line.refundId || ''), amountRials: wholeRials(line.amountRials) })),
   })),
   reason: String(req.body.reason || ''), reference: String(req.body.reference || ''), confirmed: req.body.confirmed === true,
-  idempotencyKey: String(req.body.idempotencyKey || ''), actor: actorOf(req),
+  idempotencyKey: String(req.body.idempotencyKey || ''), actor: { ...actorOf(req), profile: profileOf(req) },
   expectedAmountRials: req.body.expectedAmountRials == null ? undefined : wholeRials(req.body.expectedAmountRials),
   expectedSequence: req.body.expectedSequence == null ? undefined : Number(req.body.expectedSequence),
   ...(req.body.feeRials != null ? { feeRials: wholeRials(req.body.feeRials), feeLedgerAccountId: req.body.feeLedgerAccountId } : {}),
@@ -406,7 +407,8 @@ router.post('/treasury/allocations', ...treasuryCommandAccess, run((req) => allo
   correlationId: String(req.body.correlationId || req.get('X-Correlation-ID') || randomUUID()), actor: actorOf(req),
 })));
 
-router.post('/treasury/allocations/:id/reverse', ...treasuryCommandAccess, run((req) => reverseCustomerAllocationPrisma(prisma, {
+router.post('/treasury/allocations/:id/reverse', ...managerAccess,
+  requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT), run((req) => reverseCustomerAllocationPrisma(prisma, {
   ...req.body, allocationId: req.params.id, documentDate: validDate(req.body.documentDate, 'تاریخ برگشت تخصیص'),
   correlationId: String(req.body.correlationId || req.get('X-Correlation-ID') || randomUUID()), actor: actorOf(req),
 })));

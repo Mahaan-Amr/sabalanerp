@@ -93,7 +93,7 @@ test('admitted grouped posting commits exact shares once and reverses independen
     /GROUPED_ALLOCATION_CHILD_UNPROVEN/);
     assert.equal(await f.db.accountingSettlementAllocation.count(), 2);
     await recordCustomerWorkspaceTreasury(f.db, customer, {
-      ...f.common, kind: 'REVERSE_ALLOCATION', allocationId: creditShare.id, amountRials: 0n, allocations: [], idempotencyKey: randomUUID(),
+      ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION', allocationId: creditShare.id, amountRials: 0n, allocations: [], idempotencyKey: randomUUID(),
     });
     const after = await read();
     assert.equal(after.debitOpenRials, 1n);
@@ -141,7 +141,7 @@ test('admitted grouped posting commits exact shares once and reverses independen
       assert.equal(settled.receipts.length, 0);
       assert.ok('allocationIds' in allocation && Array.isArray(allocation.allocationIds));
       assert.equal(allocation.allocationIds.length, 1);
-      await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'REVERSE_ALLOCATION', amountRials: 0n,
+      await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, kind: 'REVERSE_ALLOCATION', amountRials: 0n,
         allocationId: allocation.allocationIds[0], idempotencyKey: randomUUID(), allocations: [] });
       const reversed = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
       assert.equal(reversed.openItems.find(item => item.kind === 'CREDIT')?.remainingRials, 150n);

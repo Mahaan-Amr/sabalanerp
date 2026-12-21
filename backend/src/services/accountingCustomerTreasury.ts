@@ -69,6 +69,11 @@ export const createInMemoryCustomerTreasuryRepository = (): CustomerTreasuryRepo
   return repository;
 };
 
+export const requireCustomerReversalManager = (actor: CustomerTreasuryActor) => {
+  if (actor.profile !== 'ACCOUNTING_MANAGER') throw new AccountingCustomerTreasuryError(
+    'ACCOUNTING_MANAGER_REQUIRED', 'برگشت تخصیص مصرف‌شده یا لغو دریافت قطعی به مجوز مدیر حسابداری نیاز دارد.', 403);
+};
+
 const assertWriteAccess = (actor: CustomerTreasuryActor) => {
   if (actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات حسابداری برای این کاربر فعال نیست.', 403);
 };
@@ -247,6 +252,7 @@ export const createAccountingCustomerTreasury = (repository: CustomerTreasuryRep
 
   reverseAllocation: async (command: { allocationId: string; reason: string; actor: CustomerTreasuryActor }) => repository.transaction(async (tx) => {
     assertWriteAccess(command.actor);
+    requireCustomerReversalManager(command.actor);
     if (command.reason.trim().length < 8) throw new AccountingCustomerTreasuryError('REVERSAL_REASON_REQUIRED', 'دلیل برگشت تخصیص الزامی است.', 400);
     const original = tx.state.allocations.get(command.allocationId);
     if (!original || original.reversesId) throw new AccountingCustomerTreasuryError('ALLOCATION_NOT_FOUND', 'تخصیص پیدا نشد.', 404);

@@ -81,6 +81,9 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
     const creditShare = await prisma.accountingSettlementAllocation.findFirstOrThrow({ where: { creditItemId: credit.id } });
     const { sourceAllocations: _sources, ...reversalBase } = body;
     const reversal = { ...reversalBase, kind: 'REVERSE_ALLOCATION', allocationId: creditShare.id, idempotencyKey: randomUUID() };
+    assert.equal((await send('', reversal)).status, 403);
+    assert.equal((await read()).debitOpenRials, 0n);
+    await prisma.workspacePermission.updateMany({ where: { userId: f.actor.id, workspace: 'accounting' }, data: { permissionLevel: 'admin' } });
     const reversed = await send('', reversal);
     assert.equal(reversed.status, 200, await reversed.clone().text());
     const reversedResult = (await reversed.json() as any).data;
@@ -100,6 +103,14 @@ test('authenticated grouped allocation reserves, posts and recovers the same res
       where: { id: { in: result.allocationIds }, treasuryTransactionId: { not: null } },
     });
     const receiptReversal = { ...reversalBase, kind: 'REVERSE_ALLOCATION', allocationId: receiptShare.id, idempotencyKey: randomUUID() };
+    const mismatched = await fetch(new URL('/treasury/allocations/' + receiptShare.id + '/reverse', base), {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: `sabalan_session=${session.token}` },
+      body: JSON.stringify({ ...receiptReversal, documentDate: body.occurredAt, bookId: f.book.id,
+        fiscalYearId: f.year.id, customerAdvanceLedgerId: f.receivable.id, receivableLedgerId: f.receivable.id }),
+    });
+    assert.equal(mismatched.status, 409);
+    assert.equal((await mismatched.json() as any).code, 'ALLOCATION_REVERSAL_ACCOUNTS_CHANGED');
+    assert.equal((await read()).debitOpenRials, 1n);
     const receiptResponse = await send('', receiptReversal);
     assert.equal(receiptResponse.status, 200, await receiptResponse.clone().text());
     const receiptResult = (await receiptResponse.json() as any).data;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker, relatedReceiptDocuments } from './customerReceiptCancellation';
+import { reversalPermissionBlocker, requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker, relatedReceiptDocuments } from './customerReceiptCancellation';
 
 const receipt = { id: 'r', postedVoucherId: 'original', occurredAt: '2026-10-01', amountRials: '500000000',
   refundedRials: '0', allocatedRials: '0', allocations: [] };
@@ -11,6 +11,14 @@ test('cancellation never inherits grouped or other write availability', () => {
   assert.equal(operationBlocker('RECEIPT', {}), undefined);
   assert.ok(operationBlocker('REVERSE_REFUND', {}));
   assert.equal(operationBlocker('REVERSE_REFUND', { sourceShareWrites: { status: 'AVAILABLE' } }), undefined);
+});
+test('only managers cancel receipts or reverse consumed amounts, including a one-rial correction', () => {
+  for (const kind of ['CANCEL_RECEIPT', 'REVERSE_ALLOCATION', 'CORRECT_RECEIPT', 'RESOLVE_RECEIPT', 'CHECK_SETTLE'] as const) {
+    assert.match(reversalPermissionBlocker(kind, false, '1') ?? '', /مدیر حسابداری/);
+    assert.equal(reversalPermissionBlocker(kind, true, '1'), undefined);
+  }
+  assert.equal(reversalPermissionBlocker('CORRECT_RECEIPT', false, '0'), undefined);
+  assert.equal(reversalPermissionBlocker('CHECK_SETTLE', false, '0'), undefined);
 });
 test('preview removes only this credit and includes just the active debts', () => {
   assert.deepEqual(cancellationPreview(receipt, '-499720000'), { netAfter: '280000', reversals: [] });

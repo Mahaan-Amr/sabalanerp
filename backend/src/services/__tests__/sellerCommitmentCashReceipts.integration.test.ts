@@ -92,7 +92,7 @@ test('a late bank allocation updates the original locked month and only exposes 
     assert.deepEqual(details.evidence.map(row => [row.amountToman, row.occurredAt.toISOString()]), [['4000000000', received.toISOString()]]);
     assert.ok(!JSON.stringify(details).includes(contracts[0].contractNumber));
     assert.deepEqual(details.history.map(row => row.targetToman), ['10000000000']);
-    await reverseCustomerAllocationPrisma(tx, {...allocation, allocationId: late.id, documentDate: new Date('2026-11-03'),
+    await reverseCustomerAllocationPrisma(tx, {...allocation, actor: { ...f.actor, profile: 'ACCOUNTING_MANAGER' as const }, allocationId: late.id, documentDate: new Date('2026-11-03'),
       reason: 'برگشت تخصیص برای آزمون', idempotencyKey: randomUUID()});
     await tx.accountingAuditLog.create({data: {action: 'REGISTER_RECEIPT', entityType: 'AccountingPaymentStatus', entityId: payment.id,
       contractId: payment.contractId, actorId: f.actor.id, afterState: JSON.parse(JSON.stringify(payment))}});

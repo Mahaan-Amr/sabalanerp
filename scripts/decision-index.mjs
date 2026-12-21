@@ -13,7 +13,10 @@ for (const name of decisions) {
   if (!/^\d{4}-[a-z0-9-]+\.md$/.test(name)) throw new Error('Invalid ADR filename: ' + name);
   const number = name.slice(0, 4);
   const count = (counts.get(number) ?? 0) + 1;
-  const limit = number === '0146' ? 3 : shared.has(number) ? 2 : 1;
+  // Both accounting records predate ADR-0159. Only this historical pair may share 0147.
+  const existingAccountingPair = name === '0147-review-customer-receipt-cancellation.md'
+    && decisions.includes('0147-allocate-project-returns-by-healthy-receipt-quantity.md');
+  const limit = number === '0146' ? 3 : shared.has(number) || existingAccountingPair ? 2 : 1;
   if (count > limit) throw new Error('Duplicate ADR number: ' + number);
   counts.set(number, count);
   const body = readFileSync(new URL(name, directory), 'utf8');

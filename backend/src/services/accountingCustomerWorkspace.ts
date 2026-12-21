@@ -1,3 +1,4 @@
+import { replaceCheckWithin, type Replacement } from './customerCheckReplacement';
 import { advanceShares } from './customerAdvanceRelease';
 import { internalContracts, partnerOwner } from './accountingPartnerWorkspace';
 import { customerName, resolveCustomerWorkspace } from './accountingCustomerIdentity';
@@ -176,7 +177,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       // Legacy instruments may predate the event log. Never fall back to a
       // present-day status when a later event exists beyond the report cutoff.
       const snapshot = _count.events ? customerCheckAt({ amountRials: check.amountRials, events }, input.asOf)
-        : { status: check.status, clearedRials: amount(check.clearedRials), unpaidRials: amount(check.unpaidRials), sequence: null };
+        : { status: check.status, clearedRials: amount(check.clearedRials), unpaidRials: amount(check.unpaidRials), replacedRials: 0n, sequence: null };
       if (!snapshot) return [];
       const settlementIds = events.flatMap(event => event.ledgerVoucherId &&
         (event.eventType === 'CLEARED' || (event.evidence as { kind?: string } | null)?.kind === 'CHECK_SETTLE')
@@ -202,7 +203,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       contracts: contracts.map(contract => ({ ...contract, advance: advances?.get(contract.id) })),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,
-      treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status,
+      treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status, replacedRials: snapshot.replacedRials,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
         unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: snapshot.sequence === null ? [] : [{ sequence: snapshot.sequence }] })),
       openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: !projection?.activityItems.some(item=>item.id===row.creditItemId && item.sourceKind==='DISPATCH_CORRECTION') && creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && item.sourceKind === 'TRANSFER_OUT')) })),
@@ -269,11 +270,12 @@ export async function readCustomerAllocationCommandStatus(database: PrismaClient
 }
 
 export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id: string, input: {
-  kind: 'RECEIPT' | 'ALLOCATION' | 'REVERSE_ALLOCATION' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN'; amountRials: bigint; occurredAt: Date;
+  kind: 'RECEIPT' | 'ALLOCATION' | 'REVERSE_ALLOCATION' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_REPLACE' | 'CHECK_SETTLE' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN'; amountRials: bigint; occurredAt: Date;
   periodId: string; postingRuleId: string; financialAccountId?: string; bankLedgerId?: string; receiptId?: string; creditItemId?: string;
   allocationId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }>;
   parts?: Array<CustomerReceiptPart & { existingCheckId?: string }>;
   cheque?: CustomerChequeReceipt;
+  disposition?: string; replacements?: Replacement[];
   replacesCancellationVoucherId?: string;
   resolvedShares?: CustomerResolvedReceiptShare[];
   supplierPartyId?: string;
@@ -283,7 +285,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   expectedSequence?: number; collectionLedgerId?: string; unpaidRials?: bigint; feeRials?: bigint; feeLedgerAccountId?: string;
   reason: string; reference: string; confirmed: boolean; idempotencyKey: string; actor: CustomerTreasuryActor;
 }) {
-  if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات خزانه معتبر نیست.', 400);
+  if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات خزانه معتبر نیست.', 400);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim()) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date() || input.idempotencyKey.length < 8) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات و کلید مستقل فرمان معتبر باشند.', 400);
@@ -298,7 +300,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     || input.receiptId !== undefined || input.creditItemId !== undefined || input.bankLedgerId !== undefined || input.allocations.length)) {
     return fail('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
   }
-  const chequeLifecycle = ['CHECK_DEPOSIT', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind);
+  const chequeLifecycle = ['CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind);
   const record = () => database.$transaction(async tx => {
     const resolved = await resolveCustomerWorkspace(tx, id,{ actorId:input.actor.id,write:true });
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-account:${resolved.customerId}`}))`;
@@ -315,6 +317,14 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
       || rule.effectiveFrom > occurredAt || (rule.effectiveTo && rule.effectiveTo < occurredAt)) return fail('INVALID_ACCOUNTING_CONTEXT', 'دوره یا قاعده حسابداری مشتری معتبر نیست.');
     const context = { bookId: resolved.book!.id, fiscalYearId: period.fiscalYearId, periodId: period.id,
       idempotencyKey: input.idempotencyKey, correlationId: input.idempotencyKey, actor: input.actor };
+    if (input.kind === 'CHECK_REPLACE') {
+      if (!input.receiptId || !input.expectedSequence || !input.replacements?.length || !input.disposition || input.allocations.length)
+        return fail('INVALID_CHECK_REPLACEMENT', 'چک، وضعیت اصل و دریافت‌های جایگزین را مشخص کنید.');
+      return replaceCheckWithin(tx, { ...context, kind: input.kind, receiptId: input.receiptId, profileId: profile.id,
+        replacements: input.replacements, amountRials: input.amountRials, expectedSequence: input.expectedSequence,
+        disposition: input.disposition, receivableLedgerId: rule.receivableAccountId, customerAdvanceLedgerId: rule.customerAdvanceAccountId,
+        occurredAt, reason: input.reason.trim(), reference: input.reference.trim() });
+    }
     if (input.kind === 'CHECK_ENDORSE' || input.kind === 'CHECK_RECIPIENT_RETURN') {
       if (!input.receiptId || input.expectedSequence == null || input.amountRials !== 0n) return fail('CHECK_ENDORSEMENT_EVIDENCE_REQUIRED', 'دریافت و نسخه گردش ابزار را انتخاب کنید.');
       return recordCustomerCheckEndorsementWithin(tx, { ...context, kind: input.kind, profileId: profile.id, receiptId: input.receiptId,

@@ -9,7 +9,8 @@ export async function issuedInvoices(context: CommitmentEvidenceContext): Promis
   const deliveries = await sellerDispatchLoadings(context);
   const invoices = await db.salesDispatchInvoice.findMany({
     where: {issuedAt: {gte: context.month.start, lt: context.month.end}, loading: deliveries},
-    select: {...document, issuedAt: true, voidedAt: true, replaces: {select: document}, replacement: {select: document}},
+    select: {...document, issuedAt: true, voidedAt: true, replaces: {select: document}, replacement: {select: document},
+      splitFrom: {select: document}, splitInvoices: {select: document}},
   });
   const result: CommitmentEvidence[] = [];
   for (const invoice of invoices) {
@@ -17,9 +18,11 @@ export async function issuedInvoices(context: CommitmentEvidenceContext): Promis
     if (!lines.length) continue;
     const history: string[] = [];
     if (invoice.voidedAt) history.push('باطل شده', invoice.voidReason ?? '');
-    const {replacement, replaces} = invoice;
-    if (replacement && (await readSellerInvoiceLines(context, replacement)).length)
-      history.push('فاکتور جایگزین ' + replacement.number);
+    const replaces = invoice.replaces ?? invoice.splitFrom;
+    for (const replacement of invoice.replacement ? [invoice.replacement] : invoice.splitInvoices) {
+      if ((await readSellerInvoiceLines(context, replacement)).length)
+        history.push('فاکتور جایگزین ' + replacement.number);
+    }
     if (replaces && (await readSellerInvoiceLines(context, replaces)).length)
       history.push('جایگزین فاکتور ' + replaces.number, replaces.voidReason ?? '');
     for (const {line, amountToman, contractId, partnerCaseNumber} of lines) {

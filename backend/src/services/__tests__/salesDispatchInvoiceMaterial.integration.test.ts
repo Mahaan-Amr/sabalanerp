@@ -1,3 +1,4 @@
+import { createDispatchInvoiceProduct } from './dispatchInvoiceProduct';
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -57,11 +58,7 @@ async function run() {
           },
         });
         const customer = await tx.crmCustomer.create({ data: { firstName: "مشتری", lastName: "آزمون فاکتور" } });
-        const template = await tx.salesContract.findFirstOrThrow({
-          include: { items: { take: 1 } },
-        });
-        const product =
-          template.items[0] || (await tx.contractItem.findFirstOrThrow());
+        const { department, product } = await createDispatchInvoiceProduct(tx);
         const project = await tx.projectAddress.create({
           data: {
             customerId: customer.id,
@@ -86,7 +83,7 @@ async function run() {
           },
         });
         const financeIds: string[] = [];
-        const candidates: string[] = [];
+        const turns: string[] = [];
         for (let index = 0; index < 2; index++) {
           const rowId = randomUUID(),
             contractId = randomUUID(),
@@ -165,7 +162,7 @@ async function run() {
               titlePersian: "آزمون",
               content: "آزمون",
               customerId: customer.id,
-              departmentId: template.departmentId,
+              departmentId: department.id,
               createdBy: actor.id,
               responsibleSellerId: actor.id,
               currency: "TOMAN",
@@ -177,7 +174,7 @@ async function run() {
             data: {
               id: itemId,
               contractId,
-              productId: product.productId,
+              productId: product.id,
               productRowId: rowId,
               quantity: 3,
               unitPrice: 10,
@@ -334,7 +331,7 @@ async function run() {
               revisionId: revision.id,
               sourceContractId: contractId,
               sourceContractItemId: itemId,
-              productId: product.productId,
+              productId: product.id,
               productRowId: rowId,
               quantity: `${loaded}.000`,
               unit: "count",
@@ -361,7 +358,7 @@ async function run() {
             } });
             const previousLine = await tx.logisticsAllocationRevisionLine.create({ data: {
               revisionId: previousRevision.id, sourceContractId: contractId, sourceContractItemId: itemId,
-              productId: product.productId, productRowId: rowId, quantity: previouslyLoaded, unit: "count",
+              productId: product.id, productRowId: rowId, quantity: previouslyLoaded, unit: "count",
               snapshot: json({}), integrityHash: randomUUID(),
             } });
             await tx.logisticsAllocationRevisionPricing.create({ data: {
@@ -403,7 +400,7 @@ async function run() {
           const candidate = await tx.accountingDispatchCandidate.create({
             data: { allocationRevisionId: revision.id, status: "ACCEPTED" },
           });
-          candidates.push(candidate.id);
+          turns.push(turn.id);
           await tx.accountingDispatchWaybill.create({
             data: {
               number: BigInt(
@@ -445,9 +442,12 @@ async function run() {
             Buffer.from(renderSalesInvoice(snapshot, reason)),
         );
         const ctx = { actorId: actor.id, workspace: "accounting" as const };
-        const issued = await service.issue(ctx, loading.id, "material-100413");
+        const issued = await service.issue({ ...ctx, queueTurnId: turns[0] }, loading.id, "material-100413");
+        const other = await service.issue({ ...ctx, queueTurnId: turns[1] }, loading.id, "material-100414");
         const download = await service.download(ctx, loading.id, issued.id);
-        const html = Buffer.from(download.bytes).toString();
+        const firstPrint = Buffer.from(download.bytes).toString();
+        const secondPrint = Buffer.from((await service.download(ctx, loading.id, other.id)).bytes).toString();
+        const html = firstPrint + secondPrint;
         const sourceRows = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(match => match[1]).filter(row => row.includes('سنگ مصرفی'));
         if (!['legacy-cut', 'slab-rates'].includes(scenario)) assert.equal(sourceRows.length, 2);
         if (scenario === 'legacy-cut' || scenario === 'slab-rates') {
@@ -514,11 +514,11 @@ async function run() {
         });
         const historicalService = createSalesInvoiceService(historicalClient,
           async (snapshot, reason) => Buffer.from(renderSalesInvoice(snapshot, reason)));
-        assert.equal(Buffer.from((await historicalService.download(ctx, loading.id, issued.id)).bytes).toString(), html,
+        assert.equal(Buffer.from((await historicalService.download(ctx, loading.id, issued.id)).bytes).toString(), firstPrint,
           'ordinary download regenerates stale material/services from the same frozen evidence');
         assert.equal(bytesHash((await historicalService.download(ctx, loading.id, issued.id, false, true)).bytes), bytesHash(originalArtifact));
         assert.equal(download.number, issued.number);
-        assert.match(html, /۲۰۰/); // Original approved net: 20 toman, displayed in rials.
+        for (const print of [firstPrint, secondPrint]) assert.match(print, /۱۰۰/); // 10 toman per trip.
         throw rollback;
       }, { timeout: 60000 });
   } catch (error) { if (error !== rollback) throw error; }

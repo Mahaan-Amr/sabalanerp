@@ -56,3 +56,7 @@ export function calculateStoneReturnTaxProvenance(original: OriginalTaxEconomics
     },
   };
 }
+
+export function originalStoneReturnCredit(portions: ReadonlyArray<{ netRials: bigint }>) {
+  return portions.reduce((credit, portion) => credit + portion.netRials, 0n);
+}

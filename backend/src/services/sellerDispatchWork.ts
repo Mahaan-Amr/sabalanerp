@@ -83,7 +83,7 @@ export function sellerDispatchLoadingParts(loading: NonNullable<Awaited<ReturnTy
         contract.id === (revision.lines[index].sourceContractId ?? loading.contractId))?.contractNumber ?? null,
     }));
     return [{
-      id: revision.candidate.id, source: revision.queueTurn.driverSource, driverName, plate, vehicleType, lines,
+      id: revision.candidate.id, queueTurnId: revision.queueTurnId, source: revision.queueTurn.driverSource, driverName, plate, vehicleType, lines,
       pickupVerified: Boolean(revision.candidate.pickupVerification?.verifiedAt),
       waybills: revision.candidate.waybills.map(waybill => ({ id: waybill.id, number: waybill.number.toString(),
         closed: waybill.status === 'EXIT_RECORDED' || waybill.exitAuthorizations.length > 0 })),

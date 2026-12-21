@@ -432,10 +432,10 @@ for (const width of [1280, 390]) {
       expect(Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2)).toBeLessThan(3);
     }).toPass({ timeout: 5000 });
     await expect(
-      page.getByText("فاکتور فروش کل بارگیری", { exact: true }),
+      page.getByText("فاکتورهای فروش بارگیری", { exact: true }),
     ).toHaveCount(1);
     const issue = page.getByRole("button", {
-      name: "صدور بارنامه‌ها و فاکتور فروش",
+      name: "صدور بارنامه و فاکتور سفر",
       exact: true,
     });
     const blockedIssuance = page.waitForResponse((response) =>
@@ -456,7 +456,7 @@ for (const width of [1280, 390]) {
     await expectInvoicePreview(page, "accounting", loadingId);
     await expect(issue).toHaveCount(0);
     await expect(page.getByRole("button", { name: "تکمیل صدور بارنامه‌ها" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "چاپ فاکتور و بارنامه‌ها" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "چاپ فاکتور و بارنامه سفر" })).toBeDisabled();
     await expect(details.getByRole("button", { name: "ابطال فاکتور فروش", exact: true })).toHaveCount(0);
     await details.getByRole("button", { name: "بستن", exact: true }).click();
     await expect(details).toBeHidden();
@@ -621,7 +621,7 @@ for (const width of [390, 1280]) {
     const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
     const code = details.getByRole("textbox", { name: "کد پیامکی راننده متفرقه" });
     const verify = details.getByRole("button", { name: "تأیید کد", exact: true });
-    const issue = details.getByRole("button", { name: "صدور بارنامه‌ها و فاکتور فروش" });
+    const issue = details.getByRole("button", { name: "صدور بارنامه و فاکتور سفر" });
     await expect(code).toHaveValue("");
     await expect(issue).toBeEnabled();
     await issue.click();

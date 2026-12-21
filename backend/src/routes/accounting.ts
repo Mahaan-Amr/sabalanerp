@@ -446,7 +446,9 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
   try {
     const loadingId = req.params.loadingId;
     const invoices = createSalesInvoiceService(prisma, undefined, dispatchDocuments.documentStorage);
-    const context = { actorId: req.user!.id, workspace: 'accounting' as const, sellerDelegation };
+    const queueTurnId = req.body?.queueTurnId;
+    if (queueTurnId !== undefined && (typeof queueTurnId !== 'string' || !queueTurnId.trim())) return res.sendStatus(400);
+    const context = { actorId: req.user!.id, workspace: 'accounting' as const, sellerDelegation, queueTurnId };
     if (!sellerDelegation && await hasOpenSellerDispatchDuty(prisma, loadingId))
       return res.status(409).json({ success: false, error: 'ابتدا بارگیری را از صف فروشنده به حسابداری برگردانید.' });
     const { commandId, recovery } = req.body ?? {};
@@ -461,7 +463,8 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
       return res.status(400).json({ success: false, error: 'اسناد باطل‌شده و دلیل صدور مجدد را مشخص کنید.' });
     }
     const command = commandId ? { id: commandId, fingerprint: createHash('sha256').update(JSON.stringify(
-      recovery ? [recovery.waybillId, recovery.invoiceId, recovery.reason.trim()] : null,
+      queueTurnId ? [queueTurnId, recovery?.waybillId, recovery?.invoiceId, recovery?.reason.trim()]
+        : recovery ? [recovery.waybillId, recovery.invoiceId, recovery.reason.trim()] : null,
     )).digest('hex') } : undefined;
     if (command) {
       const invoice = await invoices.loadingIssueReceipt(context, loadingId, command.id, command.fingerprint);
@@ -480,7 +483,7 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
     }
     const [loading, cutover, control] = await Promise.all([
       prisma.logisticsLoading.findUnique({ where: { id: loadingId }, select: { status: true,
-        canonicalAllocationRevisions: { orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
+        canonicalAllocationRevisions: { where: { queueTurnId }, orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
           include: { candidate: { include: { waybills: { include: { documentArtifacts: { select: { kind: true } },
             legacyReconstruction: { select: { id: true } } } } } } } } } }),
       prisma.shipmentStatementCutover.findUnique({ where: { id: 'customer-shipment-statements' }, select: { enabled: true, cutoverAt: true } }),
@@ -539,23 +542,26 @@ router.get('/seller-loadings/:loadingId', protect, async (req: AuthRequest, res:
       const duty = await readSellerDispatchDuty(tx, actorId, req.params.loadingId);
       if (!duty) return null;
       const { loading: allowed, canAct } = duty;
-      const invoice = await tx.salesDispatchInvoice.findFirst({ where: { loadingId: allowed.id, voidedAt: null },
-        select: { id: true, number: true, partnerCustomerInvoice: { select: { number: true } },
+      const invoices = await tx.salesDispatchInvoice.findMany({ where: { loadingId: allowed.id, voidedAt: null },
+        select: { queueTurnId: true, id: true, number: true, partnerCustomerInvoice: { select: { number: true } },
           buyerConfirmation: { select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, codeGeneration: true, lastRequestedAt: true,
             initialSmsIntent: { select: { status: true } } } } } });
-      const confirmation = invoice?.buyerConfirmation;
       const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
-      return { buyerLinksRetired, loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
-        invoice: invoice && (!allowed.partnerCaseId || invoice.partnerCustomerInvoice)
+      const parts = sellerDispatchLoadingParts(allowed).map(part => {
+        const invoice = invoices.find(row => !row.queueTurnId || row.queueTurnId === part.queueTurnId);
+        const confirmation = invoice?.buyerConfirmation;
+        return { ...part, invoice: invoice && (!allowed.partnerCaseId || invoice.partnerCustomerInvoice)
           ? { id: invoice.id, number: (invoice.partnerCustomerInvoice?.number ?? invoice.number).toString(),
             buyer: confirmation ? {
               status: confirmation.decidedAt ? (confirmation.discrepancy ? 'DISCREPANCY' : 'CONFIRMED')
                 : buyerLinksRetired ? 'RETIRED' : confirmation.linkExpiresAt <= new Date() ? 'EXPIRED' : 'PENDING',
               smsStatus: confirmation.initialSmsIntent.status,
               resendAvailableAt: buyerLinksRetired ? null : buyerInvoiceResendAvailableAt(confirmation)?.toISOString() ?? null,
-            } : null } : null,
-        context: sellerDispatchLoadingContext(allowed),
-        parts: sellerDispatchLoadingParts(allowed),
+            } : null } : null };
+      });
+      return { buyerLinksRetired, loadingNumber: allowed.loadingNumber, contractId: allowed.contractId, canAct,
+        invoice: parts.length === 1 ? parts[0].invoice : null,
+        context: sellerDispatchLoadingContext(allowed), parts,
       };
     });
     return data ? res.json({ data }) : res.sendStatus(404);
@@ -626,12 +632,14 @@ router.post('/loadings/:loadingId/print-documents', accountingDispatchView, asyn
   const legacyHandoffs: Array<{ waybillId: string; reconstructionId: string; pdfSha256: string }> = [];
   try {
     const loadingId = req.params.loadingId;
-    const context = { actorId: req.user!.id, workspace: 'accounting' as const };
+    const queueTurnId = req.body?.queueTurnId;
+    if (queueTurnId !== undefined && (typeof queueTurnId !== 'string' || !queueTurnId.trim())) return res.sendStatus(400);
+    const context = { actorId: req.user!.id, workspace: 'accounting' as const, queueTurnId };
     const invoices = createSalesInvoiceService(prisma);
     const state = await invoices.list(context, loadingId);
     const issued = state.invoices.filter(invoice => invoice.status === 'ISSUED');
     if (issued.length !== 1) throw new SalesInvoiceError('برای چاپ همه اسناد، ابتدا فاکتور فروش معتبر صادر کنید.');
-    const revisions = await prisma.logisticsAllocationRevision.findMany({ where: { loadingId },
+    const revisions = await prisma.logisticsAllocationRevision.findMany({ where: { loadingId, queueTurnId: issued[0].queueTurnId ?? undefined },
       orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
       select: { queueTurnId: true, candidate: { select: { status: true, waybills: {
         where: { status: { in: ['ISSUED', 'EXIT_RECORDED'] } }, select: { id: true,
@@ -894,19 +902,19 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
       } });
       const currentInvoices = await tx.salesDispatchInvoice.findMany({
         where: { loadingId: { in: [...new Set(candidates.map(candidate => candidate.allocationRevision.loadingId))] }, voidedAt: null },
-        select: { loadingId: true, id: true, number: true, buyerConfirmation: {
+        select: { loadingId: true, queueTurnId: true, id: true, number: true, buyerConfirmation: {
           select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, initialSmsIntent: { select: { status: true } } },
         } },
       });
       const exitedLoadingIds = new Set<string>();
       const pendingExitLoadingIds = new Set<string>();
       for (const { allocationRevision, waybills } of candidates) {
-        if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId);
-        if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId);
+        if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId).add(allocationRevision.queueTurnId);
+        if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId).add(allocationRevision.queueTurnId);
       }
       const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
-      const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, buyerConfirmation }) => [
-        loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
+      const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, queueTurnId, buyerConfirmation }) => [
+        queueTurnId ?? loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
           buyerConfirmation: buyerConfirmation ? {
             decidedAt: buyerConfirmation.decidedAt,
             hasDiscrepancy: Boolean(buyerConfirmation.discrepancy),
@@ -914,7 +922,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
             linkExpiresAt: buyerConfirmation.linkExpiresAt,
             smsStatus: buyerConfirmation.initialSmsIntent.status,
           } : null,
-          buyerLinkMissingAfterExit: !buyerLinksRetired && !buyerConfirmation && exitedLoadingIds.has(loadingId) && !pendingExitLoadingIds.has(loadingId),
+          buyerLinkMissingAfterExit: !buyerLinksRetired && !buyerConfirmation && exitedLoadingIds.has(queueTurnId ?? loadingId) && !pendingExitLoadingIds.has(queueTurnId ?? loadingId),
         }) },
       ]));
       const invoiceActivity = await tx.salesDispatchInvoice.groupBy({
@@ -970,7 +978,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         const sepidarInvoices = presentSepidarInvoices(sepidarByLoading.get(allocationRevision.loadingId) ?? []);
         const partnerCase = owner?.partnerCaseId ? partnerCaseById.get(owner.partnerCaseId) : undefined;
         const partnerContractNumber = !partnerProfile ? partnerCase?.customerContract?.contractNumber : undefined;
-        return { ...candidateData, lastActivityAt, currentSalesInvoice: currentInvoiceByLoading.get(allocationRevision.loadingId) ?? null, loadingId: allocationRevision.loadingId,
+        return { ...candidateData, lastActivityAt, currentSalesInvoice: currentInvoiceByLoading.get(allocationRevision.queueTurnId) ?? currentInvoiceByLoading.get(allocationRevision.loadingId) ?? null, loadingId: allocationRevision.loadingId,
           queueTurnId: allocationRevision.queueTurnId, revisionNumber: allocationRevision.revisionNumber,
           contractNumbers: partnerContractNumber ? [partnerContractNumber] : [],
           sepidarInvoices,
@@ -1049,8 +1057,8 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
       for (const row of matches) {
         if (!loadingIds.has(row.loadingId) || !row.currentSalesInvoice) continue;
         const activeWaybill = row.waybills.find(waybill => waybill.status === 'ISSUED' || waybill.status === 'EXIT_RECORDED');
-        if (!invoiceCandidatesByLoading.has(row.loadingId) || activeWaybill?.status === 'ISSUED') {
-          invoiceCandidatesByLoading.set(row.loadingId, row.id);
+        if (!invoiceCandidatesByLoading.has(row.currentSalesInvoice.id) || activeWaybill?.status === 'ISSUED') {
+          invoiceCandidatesByLoading.set(row.currentSalesInvoice.id, row.id);
         }
       }
       return {

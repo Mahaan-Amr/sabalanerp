@@ -81,7 +81,7 @@ export type StoneReturnFinalization = {
   finalizedAt: string;
   documentDate: string;
   summary: StoneReturnOriginalAmounts & {
-    agreedUnitRateRials: string;
+    agreedUnitRateRials: string | null;
     rateDifferenceReason: string | null;
     customerCreditRials: string;
     inventoryIdentityId: string;
@@ -142,7 +142,6 @@ export const stoneReturnApi = {
     (await api.get<Envelope<StoneReturnPostingContext>>(`${reviewUrl(id)}/posting-context`, { params: { date } })).data.data,
   finalize: async (id: string, command: {
     expectedVersion: number; requestId: string; date: string; periodId: string; postingRuleId: string; confirmed: true;
-    agreedUnitRateRials: string;
   }) => (await api.post<Envelope<{ data: StoneReturnFinalization; replayed: boolean }>>(`${reviewUrl(id)}/finalize`, command)).data.data,
   customers: async (search: string) =>
     (await api.get<Envelope<StoneReturnOption[]>>(`${logistics}/customers`, { params: { search } })).data.data,
@@ -172,4 +171,10 @@ export function displayExactDecimal(quantity: string) {
 
 export function displayStoneReturnQuantity(quantity: string, unit: string) {
   return `${displayExactDecimal(quantity)} ${stoneReturnUnitLabels[unit] ?? unit}`;
+}
+
+export function displayReturnToman(rials: string) {
+  const [whole, fraction = ''] = rials.split('.');
+  const amount = (whole.slice(0, -1) || '0') + '.' + whole.slice(-1) + fraction;
+  return displayExactDecimal(amount) + ' تومان';
 }

@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import type { CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { customerCompoundCommandWithin } from './accountingCustomerCommand';
-import { allocateCustomerCreditPrisma, projectCustomerAccountPrisma, reverseCustomerAllocationPrisma } from './accountingCustomerTreasuryPrisma';
+import { requireSettlementSource, allocateCustomerCreditPrisma, projectCustomerAccountPrisma, reverseCustomerAllocationPrisma } from './accountingCustomerTreasuryPrisma';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
 import { StoneReturnAllocationError } from './stoneReturnAllocationRules';
 import type { ProjectReturnReview } from './projectReturnAllocations';
@@ -102,6 +102,9 @@ export async function planProjectReturnWithin(tx: Tx, review: Review, preview = 
 export async function settleProjectReturnWithin(tx: Tx, group: ReturnGroup, creditItemId: string, context: Context) {
   const { actor, documentDate } = context;
   const { profileId, contractId, draftId } = group;
+  const offset = group.allocations.reduce((sum, line) => sum + BigInt(line.amountRials), 0n);
+  if (offset !== BigInt(group.offsetRials) || BigInt(group.designatedRials) < 0n || BigInt(group.freeRials) < 0n ||
+      offset + BigInt(group.designatedRials) + BigInt(group.freeRials) !== BigInt(group.amountRials)) return conflict();
   const credit = await tx.accountingCustomerOpenItem.findUnique({ where: { id: creditItemId }, include: {
     invoice: true, sourceSettlements: true, allocationLines: true, advanceMovements: true,
   } });
@@ -110,6 +113,7 @@ export async function settleProjectReturnWithin(tx: Tx, group: ReturnGroup, cred
       credit.originalRials.toFixed() !== group.amountRials || credit.sourceSettlements.length ||
       credit.advanceMovements.length || credit.allocationLines.length || actor.profile === 'VIEWER') return conflict();
   await requireAllocationReservationWithin(tx, profileId);
+  await requireSettlementSource(tx, credit.invoice?.ledgerVoucherId ?? credit.ledgerVoucherId, context.bookId, documentDate);
   const key = 'project-return-offset:' + draftId + ':' + creditItemId;
   const reason = 'تهاتر مرجوعی پروژه و اختصاص مانده برای ارسال مجدد';
   const designations = group.designatedRials === '0' ? [] : [{ creditItemId, contractId, amountRials: group.designatedRials }];
@@ -161,6 +165,8 @@ export async function reverseProjectReturnWithin(tx: Tx, effects: Awaited<Return
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'customer-account:' + credit.profile.partySourceId}))`;
     await requireAllocationReservationWithin(tx, credit.profileId);
     if (credit.sourceKind !== 'PROJECT_RETURN' || credit.allocationLines.length ||
+        command.id !== 'project-return-offset:' + draftId + ':' + creditItemId ||
+        credit.sourceSettlements.length !== command.allocationIds.length || credit.advanceMovements.length !== command.movementIds.length ||
         credit.sourceSettlements.some(row => !command.allocationIds.includes(row.id) || row.reversedById) ||
         credit.advanceMovements.some(row => !command.movementIds.includes(row.id) || row.commandKey !== command.id)) return conflict();
     for (const row of credit.advanceMovements) {
@@ -175,6 +181,12 @@ export async function reverseProjectReturnWithin(tx: Tx, effects: Awaited<Return
         projectReturnDraftId: draftId, idempotencyKey: 'reverse-project-return:' + allocationId, correlationId: command.id });
       reversals.push(result.id);
     }
+    await tx.accountingCustomerCommand.create({ data: {
+      kind: 'RETURN_CORRECTION', profileId: credit.profileId, createdBy: context.actor.id,
+      idempotencyKey: 'return-correction:' + creditItemId,
+      commandHash: hashAccountingEvidence({ draftId, reason, creditItemId, command, delivery }),
+      result: { creditItemId, draftId, reason },
+    } });
     await undoDeliveryWithin(tx, delivery.flatMap(row => row.evidenceIds), draftId, context.actor.id);
   }
   return reversals;

@@ -1,3 +1,4 @@
+import { advanceBalance, designatedSourceRials } from './customerAdvanceBalance';
 import { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { customerRefundKinds, customerRefundTotal } from './accountingCustomerRefund';
 import { createHash, randomUUID } from 'node:crypto';
@@ -43,6 +44,8 @@ export const requireSettlementSource = async (tx: Prisma.TransactionClient, vouc
     throw new AccountingCustomerTreasuryError('SETTLEMENT_SOURCE_INVALID', 'منشأ قطعی با دفتر و تاریخ تخصیص منطبق نیست.', 409);
 };
 export const requireCustomerConsumptionDate = async (tx: Prisma.TransactionClient, source: { receiptId?: string; creditItemId?: string }, at: Date) => {
+  if (await tx.accountingCustomerAdvanceMovement.findFirst({ where: { ...source, occurredAt: { gt: at } }, select: { id: true } }))
+    throw new AccountingCustomerTreasuryError('SOURCE_CONSUMPTION_DATE_INVALID', 'تاریخ فرمان نباید پیش از گردش پیش‌دریافت باشد.', 409);
   const allocations = await tx.accountingSettlementAllocation.findMany({ where: source.receiptId
     ? { treasuryTransactionId: source.receiptId }
     : { OR: [{ creditItemId: source.creditItemId }, { lines: { some: { openItemId: source.creditItemId } } }] }, select: { ledgerVoucherId: true } });
@@ -1051,7 +1054,7 @@ export const allocateCustomerReceiptPrisma = async (database: Database, input: {
   if (receipt.sourceType === 'CHECK_INSTRUMENT' && !receipt.checkInstrumentId) throw new AccountingCustomerTreasuryError('CHECK_SOURCE_REVIEW_REQUIRED', 'منشأ و سهم دریافت چکی قدیمی باید پیش از تخصیص تطبیق شوند؛ از حدس سهم ابزار استفاده نمی‌شود.', 409);
   if (receipt.sourceResolution) throw new AccountingCustomerTreasuryError('RECEIPT_SOURCE_RESOLVED', 'این دریافت تطبیق شده است؛ یکی از ابزارهای تأییدشده آن را انتخاب کنید.', 409);
   if (receipt.componentKind === 'CHECK' && (!receipt.checkInstrument || ['BOUNCED', 'RETURNED', 'CANCELLED', 'REPLACED'].includes(receipt.checkInstrument.status))) throw new AccountingCustomerTreasuryError('CHECK_CREDIT_UNAVAILABLE', 'اعتبار ابزار چکی برای تخصیص معتبر نیست.', 409);
-  if (requestedTotal <= 0n || used + requestedTotal + refunded > effectiveCustomerReceiptRials(receipt)) throw new AccountingCustomerTreasuryError('RECEIPT_OVER_ALLOCATED', 'جمع تخصیص‌ها از مانده دریافت بیشتر است.', 409);
+  if (requestedTotal <= 0n || used + requestedTotal + refunded + await designatedSourceRials(tx, { receiptId: receipt.id }) > effectiveCustomerReceiptRials(receipt)) throw new AccountingCustomerTreasuryError('RECEIPT_OVER_ALLOCATED', 'جمع تخصیص‌ها از مانده دریافت بیشتر است.', 409);
   const items = await tx.accountingCustomerOpenItem.findMany({ where: { id: { in: input.allocations.map((item) => item.openItemId) } }, include: {
     invoice: true,
     allocationLines: { where: { allocation: { reversesId: null, reversedById: null } } },
@@ -1123,7 +1126,7 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
   await requireSettlementSource(tx, credit.invoice?.ledgerVoucherId ?? credit.ledgerVoucherId, input.bookId, input.documentDate);
   const used = credit.sourceSettlements.flatMap(allocation => allocation.lines).reduce((sum, line) => sum + toBigInt(line.amountRials), 0n)
     + credit.allocationLines.reduce((sum, line) => sum + toBigInt(line.amountRials), 0n);
-  if (total <= 0n || total + used > toBigInt(credit.originalRials)) throw new AccountingCustomerTreasuryError('CREDIT_OVER_ALLOCATED', 'تخصیص از مانده بستانکاری بیشتر است.', 409);
+  if (total <= 0n || total + used + await designatedSourceRials(tx, { creditItemId: credit.id }) > toBigInt(credit.originalRials)) throw new AccountingCustomerTreasuryError('CREDIT_OVER_ALLOCATED', 'تخصیص از مانده بستانکاری بیشتر است.', 409);
   if (new Set(input.allocations.map(line => line.openItemId)).size !== input.allocations.length) throw new AccountingCustomerTreasuryError('DUPLICATE_ALLOCATION_ITEM', 'هر بدهی فقط یک بار انتخاب شود.', 400);
   const items = await tx.accountingCustomerOpenItem.findMany({ where: { id: { in: input.allocations.map(line => line.openItemId) } }, include: {
     invoice: true,
@@ -1255,6 +1258,10 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
 
 export const projectCustomerAccountsPrisma = async (database: Database, input: { profileIds: string[]; asOf: Date }) => {
   if (!input.profileIds.length) return [];
+  const advances = await database.accountingCustomerAdvanceMovement.findMany({
+    where: { profileId: { in: input.profileIds }, occurredAt: { lte: input.asOf }, createdAt: { lte: input.asOf } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
   const sourceResolutions = await database.accountingCustomerReceiptResolution.findMany({ where: { receipt: { profileId: { in: input.profileIds } }, createdAt: { lte: input.asOf }, occurredAt: { lte: input.asOf } } });
   const resolvedIds = new Set(sourceResolutions.map(row => row.receiptId));
   const reviews = await database.accountingCustomerOpeningReview.findMany({ where: { profileId: { in: input.profileIds }, createdAt: { lte: input.asOf } } });
@@ -1298,6 +1305,9 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       ? { reversedAt: accountingDate(row.ledgerVoucherId, row.createdAt), reversalVoucherId: row.ledgerVoucherId }
       : { reversedAt: null, reversalVoucherId: null };
   return profiles.map(profile => {
+  const advanceMovements = advances.filter(row => row.profileId === profile.id).map(row => ({
+    ...row, deltaRials: toBigInt(row.deltaRials), reservedDeltaRials: toBigInt(row.reservedDeltaRials),
+  }));
   const items = allItems.filter(row => row.profileId === profile.id);
   const receipts = allReceipts.filter(row => row.profileId === profile.id && !resolvedIds.has(row.id) && (!row.sourceParentId || resolvedIds.has(row.sourceParentId)));
   const offsets = new Map(allRefunds.filter(row => row.profileId === profile.id && row.kind === 'CUSTOMER_REFUND_REVERSAL').map(row => [row.sourceId, row]));
@@ -1313,6 +1323,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     return { id: item.id, kind: item.kind, sourceKind: item.sourceKind, description: item.description, openingLineKey: link?.lineKey,
       attribution, financialRecordId: attribution ? attribution.financialRecordId : reviewedLine?.financialRecordId ?? null,
       postedAt: item.postedAt, occurredAt: accountingDate(item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId, item.postedAt), invoiceId: item.invoiceId, invoiceNumber: item.invoice?.number ?? item.description ?? 'ثبت مستقل', contractId: attribution ? attribution.contractId : item.contractId, dueAt: item.dueAt,
+      ...advanceBalance(advanceMovements.filter(row => row.creditItemId === item.id), toBigInt(item.originalRials) - allocated),
       originalRials: toBigInt(item.originalRials), remainingRials: toBigInt(item.originalRials) - allocated,
       ledgerVoucherId: item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId, taxInvoiceId: item.invoice?.taxInvoiceId ?? null,
       controlEvidence: { type: item.invoice?.controlEvidenceType ?? item.sourceKind, id: item.invoice?.controlEvidenceId ?? item.id,
@@ -1329,7 +1340,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     receivableRials: openItems.reduce((total, item) => total + (item.kind === 'CREDIT' ? -item.remainingRials : item.remainingRials), 0n),
     debitOpenRials: openItems.filter(item => item.kind === 'RECEIVABLE').reduce((sum, item) => sum + item.remainingRials, 0n),
     standaloneCreditRials: openItems.filter(item => item.kind === 'CREDIT').reduce((sum, item) => sum + item.remainingRials, 0n),
-    unallocatedCreditRials, openItems, activityItems,
+    unallocatedCreditRials, openItems, activityItems, advanceMovements,
     receiptHistory: allReceipts.filter(receipt => receipt.profileId === profile.id && resolvedIds.has(receipt.id)).map(receipt => ({
       id: receipt.id, sourceParentId: null, contractId: receipt.contractId, amountRials: toBigInt(receipt.amountRials), effectiveAmountRials: effectiveCustomerReceiptRials(receipt, input.asOf),
       occurredAt: accountingDate(receipt.postedVoucherId, receipt.occurredAt), postedVoucherId: receipt.postedVoucherId,
@@ -1351,14 +1362,15 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       const isCheck = receipt.componentKind === 'CHECK' || receipt.sourceType === 'CHECK_INSTRUMENT';
       const cleared = cheque ? collectedCustomerCheckRials(cheque, input.asOf) : 0n;
       const cashFree = isCheck ? cleared - allocatedRials - refundedReceipt(receipt.id) : remainingRials;
-      const refundableRials = cashFree <= 0n || remainingRials <= 0n ? 0n : cashFree < remainingRials ? cashFree : remainingRials;
+      const balance = advanceBalance(advanceMovements.filter(row => row.receiptId === receipt.id), remainingRials);
+      const refundableRials = cashFree <= 0n || balance.freeRials <= 0n ? 0n : cashFree < balance.freeRials ? cashFree : balance.freeRials;
       return { id: receipt.id, contractId: receipt.contractId, financialAccountId: receipt.financialAccountId,
       payerName: payers.get(receipt.postedVoucherId ?? ''),
       componentKind: receipt.componentKind, receiptGroupId: receipt.receiptGroupId, checkInstrumentId: receipt.checkInstrumentId, sourceParentId: receipt.sourceParentId,
       sourceAssetLedgerId: receipt.sourceAssetLedgerId,
       resolutionOccurredAt: receipt.sourceParentId ? sourceResolutions.find(row => row.receiptId === receipt.sourceParentId)?.occurredAt : undefined,
       amountRials: toBigInt(receipt.amountRials), occurredAt: accountingDate(receipt.postedVoucherId, receipt.occurredAt), postedVoucherId: receipt.postedVoucherId,
-      effectiveAmountRials, remainingRials, refundableRials,
+      effectiveAmountRials, remainingRials, refundableRials, ...balance,
       adjustments: receipt.adjustments.filter(row => row.ledgerVoucher.status === 'POSTED').map(row => ({ id: row.id, kind: row.kind,
         deltaRials: toBigInt(row.deltaRials), occurredAt: row.occurredAt, ledgerVoucherId: row.ledgerVoucherId, reason: row.reason, reference: row.reference })),
       refundedRials: refundedReceipt(receipt.id),

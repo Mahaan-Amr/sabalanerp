@@ -6,6 +6,9 @@ export type OperationAvailability = { status: 'CLOSED'; message: string } | { st
 export type CollectionPlan = { note: string; reminderDate: string | null; promiseDate: string | null; amountRials: string | null };
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type CustomerAccount = {
+  allocationVersion?: string;
+  advanceMovements?: Array<{ id: string; receiptId: string | null; creditItemId: string | null; contractId: string;
+    actorId: string; occurredAt: string; deltaRials: string; reservedDeltaRials: string; reason: string; commandKey: string }>;
   collections?: CollectionEvent[];
   reconciliation?: {
     ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
@@ -29,7 +32,7 @@ export type CustomerAccount = {
   creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
   capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canReverseSettlement?: boolean; canManageAccount: boolean; canRefund: boolean };
-  contracts: Array<{ id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
+  contracts: Array<{ advance?: { needsReview?: boolean; awaitingExitRials: string; designatedRials: string; version: string }; id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
     status: string; isInactive: boolean; createdAt: string; commercialFlowVersion: number; customerCreditAmountRials: string; customerCreditPromisedDate: string | null }>;
   financialRecords: Array<{ id: string; contractId: string | null; kind: string; status: string; amount: string; currency: string; systemInvoiceNumber: string | null;
     systemInvoiceDate?: string | null; sepidarAmount?: string | null; createdAt: string; financiallyApprovedAt: string | null }>;
@@ -39,7 +42,7 @@ export type CustomerAccount = {
   treasuryChecks: Array<{ id: string; serialNumber: string; sayadId?: string | null; receipt?: { id: string } | null; bankName: string; amountRials: string; clearedRials?: string; unpaidRials?: string;
     dueAt: string; status: string; direction: string; events?: Array<{ sequence: number }> }>;
   openItems: AccountItem[]; activityItems: AccountItem[];
-  receipts: Array<{ id: string; amountRials: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
+  receipts: Array<{ id: string; amountRials: string; freeRials?: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
     componentKind?: string; payerName?: string; receiptGroupId?: string | null; checkInstrumentId?: string | null; sourceParentId?: string | null; sourceAssetLedgerId?: string | null; source?: { type: string; id: string };
     allocatedRials: string; refundedRials: string; occurredAt: string; postedVoucherId: string;
     adjustments?: Array<{ id: string; kind: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string; reason: string; reference: string }>;
@@ -48,7 +51,7 @@ export type CustomerAccount = {
   receiptHistory?: Array<{ id: string; amountRials: string; effectiveAmountRials: string; occurredAt: string; postedVoucherId: string; resolutionOccurredAt: string;
     adjustments: Array<{ id: string; reason: string; reference: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string }> }>;
 };
-export type AccountItem = { id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
+export type AccountItem = { freeRials?: string; id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
   contractId: string | null; financialRecordId?: string | null; originalRials: string; remainingRials: string; dueAt: string; postedAt: string; ledgerVoucherId: string; agingDays: number };
 export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
 export const accountOperationLabels: Record<AccountOperationKind, string> = { RECEIPT: 'ثبت دریافت', ALLOCATION: 'تخصیص اعتبار', ALLOCATE_CHEQUE: 'تخصیص دریافت چکی', REVERSE_ALLOCATION: 'برگشت تخصیص',
@@ -80,7 +83,7 @@ export function allocatableChequeReceipts(account: CustomerAccount) {
     .filter(row => ['RECEIVED', 'DEPOSITED', 'CLEARED', 'PARTIAL_SETTLED', 'ENDORSED', 'ASSIGNED'].includes(row.status))
     .map(row => row.id));
   return account.receipts.filter(row => row.checkInstrumentId && available.has(row.checkInstrumentId)
-    && row.postedVoucherId && BigInt(receiptRemainingRials(row)) > BigInt(0));
+    && row.postedVoucherId && BigInt(row.freeRials ?? receiptRemainingRials(row)) > BigInt(0));
 }
 export const accountBalanceLabel = (value: string) => BigInt(value) > BigInt(0) ? 'بدهکار' : BigInt(value) < BigInt(0) ? 'بستانکار' : 'تراز';
 export const normalizeAccountAmount = (value: string) => value.replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))

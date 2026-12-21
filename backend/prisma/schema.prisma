@@ -2004,6 +2004,7 @@ model RoleFeaturePermission {
 }
 
 model SalesContract {
+  advanceMovements AccountingCustomerAdvanceMovement[]
   customerOpeningAttributions AccountingCustomerOpeningAttribution[]
   customerCreditCustomerId           String?
   customerCreditCustomer             CrmCustomer? @relation("CustomerCreditContracts", fields: [customerCreditCustomerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -6537,6 +6538,7 @@ model AccountingReplacementAuditEntry {
 }
 
 model AccountingCustomerProfile {
+  advanceMovements AccountingCustomerAdvanceMovement[]
   id                   String                                @id @default(cuid())
   legalEntityId        String
   accountingPartyId    String
@@ -6823,6 +6825,7 @@ model AccountingCommercialCustomerInvoice {
 }
 
 model AccountingCustomerOpenItem {
+  advanceMovements AccountingCustomerAdvanceMovement[]
   id              String                               @id @default(cuid())
   profileId       String
   invoiceId       String?
@@ -6847,6 +6850,7 @@ model AccountingCustomerOpenItem {
 }
 
 model AccountingTreasuryTransaction {
+  advanceMovements AccountingCustomerAdvanceMovement[]
   id                 String                              @id @default(cuid())
   profileId          String?
   contractId         String?
@@ -12939,6 +12943,7 @@ model PartnerSaleCase {
 }
 
 model SabalanToPartnerSaleRecord {
+  advanceMovements AccountingCustomerAdvanceMovement[]
   id                  String                             @id
   recordNumber        String                             @unique
   caseId              String                             @unique
@@ -13937,4 +13942,38 @@ model StoneReturnFinalization {
   projectCorrection ProjectReturnCase?
 
   @@map("stone_return_finalizations")
+}
+
+model AccountingCustomerAdvanceMovement {
+  id                 String   @id @default(cuid())
+  profileId          String
+  contractId         String
+  receiptId          String?
+  creditItemId       String?
+  originId           String?
+  kind               String
+  commandKey         String
+  actorId            String
+  reason             String
+  deltaRials         Decimal  @db.Decimal(20, 0)
+  reservedDeltaRials Decimal  @default(0) @db.Decimal(20, 0)
+  occurredAt         DateTime
+  createdAt          DateTime @default(now())
+  profile            AccountingCustomerProfile @relation(fields: [profileId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ordinaryContractId String?
+  partnerRecordId    String?
+  contract           SalesContract? @relation(fields: [ordinaryContractId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  partnerRecord      SabalanToPartnerSaleRecord? @relation(fields: [partnerRecordId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  receipt            AccountingTreasuryTransaction? @relation(fields: [receiptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  creditItem         AccountingCustomerOpenItem? @relation(fields: [creditItemId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  origin             AccountingCustomerAdvanceMovement? @relation("advanceOrigin", fields: [originId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  movements          AccountingCustomerAdvanceMovement[] @relation("advanceOrigin")
+
+  @@index([profileId, occurredAt])
+  @@index([receiptId])
+  @@index([creditItemId])
+  @@index([contractId])
+  @@index([originId])
+  @@index([commandKey])
+  @@map("accounting_customer_advance_movements")
 }

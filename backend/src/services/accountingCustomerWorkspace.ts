@@ -5,6 +5,7 @@ import { readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
+import { allocationVersion, previewAdvances, designateWithin, type Designation } from './customerAdvance';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 import { reverseCustomerRefund } from './accountingCustomerRefundReversal';
 import { collectedCustomerCheckRials, customerCheckAt } from './accountingCustomerReceiptBalance';
@@ -92,14 +93,16 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const tx = scope.database;
     const resolved = await resolveCustomerWorkspace(tx, input.id);
     const projection = resolved.profile ? await projectCustomerAccountPrisma(tx, { profileId: resolved.profile.id, asOf: input.asOf }) : null;
+    const version = projection ? allocationVersion(projection) : undefined;
     const creditAllocations = projection?.creditAllocations ?? [];
     const creditReversals = resolved.profile
       ? await committedCreditAllocationIds(tx, resolved.profile.id, creditAllocations.filter(row => !row.reversedAt).map(row => row.id))
       : new Set<string>();
-    const contracts = await tx.salesContract.findMany({ where: { customerId: resolved.customerId, partnerKind: null, partnerCaseId: null, createdAt: { lte: input.asOf } },
+    const contracts = await tx.salesContract.findMany({ where: { customerId: resolved.customerId, partnerKind: null, partnerCaseId: null, partnerCaseLink: null, createdAt: { lte: input.asOf } },
       select: { id: true, contractNumber: true, titlePersian: true, totalAmount: true, currency: true, status: true, isInactive: true,
         createdAt: true, commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true, customerAcceptanceRevision: true,
         customerCreditAmountRials: true, customerCreditPromisedDate: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] });
+    const advances = projection && version ? await previewAdvances(tx, contracts, projection, version, input.asOf) : undefined;
     const contractIds = contracts.map(row => row.id);
     const chequeSelect = {
       id: true, serialNumber: true, sayadId: true, bankName: true, amountRials: true, clearedRials: true,
@@ -152,8 +155,10 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       ...customerOperations(resolved.book), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
-      refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.standaloneCreditRials ?? 0n),
-      netBalanceRials: receivableRials - unallocatedCreditRials, contracts, financialRecords, receivables, payments, chequeReceiptCandidates,
+      refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.freeRials, 0n),
+      advanceMovements: projection?.advanceMovements ?? [], allocationVersion: version,
+      contracts: contracts.map(contract => ({ ...contract, advance: advances?.get(contract.id) })),
+      netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,
       treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
@@ -228,6 +233,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   replacesCancellationVoucherId?: string;
   resolvedShares?: CustomerResolvedReceiptShare[];
   supplierPartyId?: string;
+  designations?: Designation[]; allocationVersion?: string;
   sourceAllocations?: Array<{ receiptId?: string; creditItemId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }> }>;
   expectedAmountRials?: bigint; reversals?: CustomerReceiptAllocationReversal[];
   expectedSequence?: number; collectionLedgerId?: string; unpaidRials?: bigint; feeRials?: bigint; feeLedgerAccountId?: string;
@@ -237,6 +243,8 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim()) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date() || input.idempotencyKey.length < 8) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات و کلید مستقل فرمان معتبر باشند.', 400);
+  if (input.designations && (input.kind !== 'ALLOCATION' || !input.sourceAllocations))
+    return fail('INVALID_OPERATION', 'پیش‌دریافت فقط در درخواست تخصیص قابل ثبت است.', 400);
   const replacementId = input.replacesCancellationVoucherId;
   if (replacementId !== undefined && (typeof replacementId !== 'string' || !replacementId.trim() || input.kind !== 'RECEIPT'
     || input.cheque || input.parts || input.sourceAllocations || input.allocations.length || input.receiptId || input.creditItemId))
@@ -341,9 +349,15 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
         return customerCompoundCommandWithin(tx, { profileId: profile.id, kind: input.kind, idempotencyKey: input.idempotencyKey,
           actor: input.actor, payload: { ...input, actor: undefined } }, async () => {
         const plan = input.sourceAllocations!;
-        if (!plan.length || input.receiptId || input.creditItemId || input.allocations.length
+        if ((!plan.length && !input.designations?.length) || input.receiptId || input.creditItemId || input.allocations.length
           || plan.some(row => Boolean(row.receiptId) === Boolean(row.creditItemId))
           || new Set(plan.map(row => row.receiptId ?? row.creditItemId)).size !== plan.length) return fail('ALLOCATION_SOURCE_REQUIRED', 'سهم منابع باید مستقل و بدون تکرار باشد.');
+        if (input.designations && (period.status !== 'OPEN' || occurredAt < period.startsAt || occurredAt > period.endsAt))
+          return fail('PERIOD_NOT_OPEN', 'دوره مالی برای تاریخ تخصیص باز نیست.');
+        const movementIds = input.designations || input.allocationVersion ? await designateWithin(tx, {
+          ...context, sourcePlanHash, profileId: profile.id, customerId: resolved.customerId, reason: input.reason,
+          occurredAt, designations: input.designations ?? [], allocationVersion: input.allocationVersion,
+        }) : [];
         // Every child carries the entire confirmed plan: a retry cannot append another source.
         const results: Array<Awaited<ReturnType<typeof allocateCustomerCreditPrisma>>> = [];
         for (const row of plan) {
@@ -361,7 +375,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
             results.push(await allocateCustomerReceiptPrisma(tx, { ...command, treasuryTransactionId: row.receiptId!, customerAdvanceLedgerId: rule.customerAdvanceAccountId }));
           }
         }
-        return { id: input.idempotencyKey, allocationIds: results.map(result => result.id) };
+        return { id: input.idempotencyKey, allocationIds: results.map(result => result.id), ...(movementIds.length ? { movementIds } : {}) };
         });
       }
       if (Boolean(input.receiptId) === Boolean(input.creditItemId)) return fail('ALLOCATION_SOURCE_REQUIRED', 'یک دریافت یا بستانکاری مستقل انتخاب کنید.');
@@ -569,11 +583,11 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
           const cleared = check ? collectedCustomerCheckRials(check, input.occurredAt) : 0n;
           if (!check || cleared - receipt.allocatedRials - receipt.refundedRials < value) return fail('CHECK_NOT_REFUNDABLE', 'استرداد نقدی از این منبع فقط تا بخش وصول‌شده و مصرف‌نشده چک مجاز است.');
         }
-        if (!receipt || receipt.effectiveAmountRials - receipt.allocatedRials - receipt.refundedRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از وجه قابل استرداد بیشتر است.');
+        if (!receipt || receipt.freeRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از وجه قابل استرداد بیشتر است.');
         customerAccount = rule.customerAdvanceAccountId;
       } else {
         const credit = projection.openItems.find(row => row.id === input.creditItemId && row.kind === 'CREDIT');
-        if (!credit || credit.remainingRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از بستانکاری قابل استرداد بیشتر است.');
+        if (!credit || credit.freeRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از بستانکاری قابل استرداد بیشتر است.');
         await requireSettlementSource(tx, credit.ledgerVoucherId, resolved.book!.id, input.occurredAt);
       }
       const financial = input.financialAccountId ? await tx.accountingFinancialAccount.findUnique({ where: { id: input.financialAccountId } }) : null;

@@ -36,3 +36,16 @@ test('one 500 toman plan covers advance, invoice and prior obligation with edita
   assert.equal(plan.sourceAllocations[1].allocations[0].amountRials, '266');
   assert.equal(plan.selectedDebts.find(row => row.item.id === 'o')!.remaining, BigInt(3000));
 });
+
+import { redirectPlan } from './customerAllocationPlan';
+test('redirecting an advance accepts Persian tenths and excludes the reserved share', () => {
+  const account = { allocationVersion: 'snapshot', advanceMovements: [
+    { id: 'm', contractId: 'old', receiptId: 'r', availableRials: '1234' },
+  ], contracts: [{ id: 'new', advance: { version: 'v', designatedRials: '50', awaitingExitRials: '1000' } }] } as unknown as CustomerAccount;
+  const draft = { originId: 'm', destination: 'new', amount: '۱۲۳٫۴' };
+  const transfer = redirectPlan(account, draft)!;
+  assert.equal(transfer.designation.amountRials, '1234');
+  assert.equal(transfer.excess, BigInt(284));
+  assert.equal(redirectPlan(account, { ...draft, amount: '۱۲۳٫۵' }), undefined);
+  assert.equal(redirectPlan(account, { ...draft, destination: '' })?.designation.release, true);
+});

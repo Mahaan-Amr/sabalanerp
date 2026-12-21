@@ -1,3 +1,4 @@
+import { amountInToman } from './sellerCommitments/money';
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
@@ -61,4 +62,14 @@ export async function releaseContractAdvanceWithin(tx: Prisma.TransactionClient,
       } });
     }
   }
+}
+
+type Value = { totalAmount: Prisma.Decimal | string | null; currency: string };
+export async function releaseOnReduction(tx: Prisma.TransactionClient, contractId: string, actorId: string,
+  previous: Value, next: Value) {
+  const prior = amountInToman(previous.totalAmount ?? '0', previous.currency);
+  const updated = amountInToman(next.totalAmount ?? '0', next.currency);
+  if (!prior || !updated || !updated.lt(prior)) return;
+  await releaseContractAdvanceWithin(tx, { contractId, actorId, kind: 'REDUCTION',
+    retainRials: BigInt(updated.mul(10).toFixed(0)) });
 }

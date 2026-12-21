@@ -7,7 +7,7 @@ export type CollectionPlan = { note: string; reminderDate: string | null; promis
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type CustomerAccount = {
   allocationVersion?: string;
-  advanceMovements?: Array<{ id: string; receiptId: string | null; creditItemId: string | null; contractId: string;
+  advanceMovements?: Array<{ id: string; availableRials?: string; originId?: string | null; receiptId: string | null; creditItemId: string | null; contractId: string;
     actorId: string; occurredAt: string; deltaRials: string; reservedDeltaRials: string; reason: string; commandKey: string }>;
   collections?: CollectionEvent[];
   reconciliation?: {

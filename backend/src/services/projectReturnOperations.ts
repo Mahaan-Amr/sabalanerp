@@ -20,7 +20,7 @@ const stockMovementBlock = 'برای موجودی این پرونده گردش �
 const stockEvidenceBlock = 'شاهد دریافت موجودی این پرونده قابل تأیید نیست.';
 const conflict = (message: string) => new ProjectReturnReceiptError(409, message);
 
-async function dependencies(tx: Tx, receipt: Receipt) {
+export async function dependencies(tx: Tx, receipt: Receipt) {
   const ids = receipt.version.items.flatMap(item => item.inventoryIdentityId ? [item.inventoryIdentityId] : []);
   const [draft, reservations, events, layers, lots] = await Promise.all([
     readLatestProjectReturnAllocationDraft(tx, receipt.version.id),
@@ -40,7 +40,7 @@ async function dependencies(tx: Tx, receipt: Receipt) {
 }
 
 export async function readProjectReturnOperationalState(tx: Tx, receipt: Receipt) {
-  if (!receipt.visit || receipt.operationStatus === 'CANCELLED') return null;
+  if (!receipt.visit || await tx.projectReturnPosting.findFirst({ where: { caseId: receipt.id } }) || receipt.operationStatus === 'CANCELLED') return null;
   const current = await dependencies(tx, receipt);
   const { hasAllocations, reservations, stockBlock } = current;
   const hasDependencies = hasAllocations || reservations.length > 0;
@@ -76,6 +76,7 @@ export async function changeProjectReturnOperation(db: PrismaClient, caseId: str
   const result = await withProjectReturnCaseTransaction(db, async tx => {
     await lockProjectReturnCase(tx, caseId);
     const receipt = await readProjectReturnReceipt(tx, caseId, 'latest');
+    if (await tx.projectReturnPosting.findFirst({ where: { caseId } })) throw conflict('تغییر پس از ثبت قطعی فقط با نسخهٔ اصلاحی مجاز است.');
     if (!receipt.visit) throw conflict('این پرونده از مسیر اصلاح پیش از ثبت قطعی قابل تغییر نیست.');
     if (receipt.version.id !== expectedVersionId) throw conflict('نسخهٔ پرونده تغییر کرده است. پرونده را دوباره باز کنید.');
     const { operationStatus: status } = receipt;

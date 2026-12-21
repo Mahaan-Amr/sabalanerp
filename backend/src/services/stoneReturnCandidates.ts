@@ -119,6 +119,7 @@ export async function loadStoneReturnCandidates(tx: Tx, receipt: Receipt, scope?
   }
   if (!invoiceRows.length) return result;
 
+  const withdrawn = (await tx.projectReturnCreditReversal.findMany()).map(row => row.creditInvoiceId);
   const [vouchers, taxes, exits, consumed] = await Promise.all([
     tx.accountingLedgerVoucher.findMany({ where: { id: { in: invoiceRows.map(row => row.ledgerVoucherId) }, status: 'POSTED' },
       select: { id: true, bookId: true, book: { select: { legalEntityId: true } }, sourceType: true, sourceId: true,
@@ -130,7 +131,7 @@ export async function loadStoneReturnCandidates(tx: Tx, receipt: Receipt, scope?
     tx.guardPhysicalExit.findMany({ where: { id: { in: distinct(invoiceRows.filter(row => row.controlEvidenceType === 'GUARD_EXIT')
       .map(row => row.controlEvidenceId)) } }, include: { allocationRevision: { include: { lines: true } } } }),
     tx.accountingReturnEvidenceConsumption.groupBy({
-      where: { originalInvoiceId: { in: invoiceRows.map(row => row.id) } },
+      where: { originalInvoiceId: { in: invoiceRows.map(row => row.id) }, creditInvoiceId: { notIn: withdrawn } },
       by: ['originalInvoiceId', 'originalLineId'], _sum: { quantity: true },
     }),
   ]);

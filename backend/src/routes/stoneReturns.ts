@@ -61,7 +61,7 @@ export const accountingStoneReturnsEdit = [
   requireFeatureAccess(FEATURES.ACCOUNTING_STONE_RETURNS, FEATURE_PERMISSIONS.EDIT),
 ];
 
-const stoneReturnPostingAccess = [
+export const stoneReturnPostingAccess = [
   ...accountingStoneReturnsEdit,
   requireFeatureAccess(FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE, FEATURE_PERMISSIONS.EDIT),
 ];
@@ -69,7 +69,7 @@ const stoneReturnPostingAccess = [
 export const hasStoneReturnEditAccess = (req: FeatureRequest & WorkspaceRequest) =>
   [req.workspacePermission, req.featurePermission].every(level => level === 'edit' || level === 'admin');
 
-async function canFinalizeStoneReturn(req: AuthRequest & FeatureRequest & WorkspaceRequest) {
+export async function canFinalizeStoneReturn(req: AuthRequest & FeatureRequest & WorkspaceRequest) {
   if (!req.user || !hasStoneReturnEditAccess(req)) return false;
   const features = await getUserFeatures(req.user.id, req.user.role);
   return features.some(({ feature, permission }) => feature === FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE

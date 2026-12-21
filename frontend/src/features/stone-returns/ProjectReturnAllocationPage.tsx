@@ -11,6 +11,7 @@ import {
   isProjectReturnAllocationEditable, projectReturnAccountingHref, projectReturnAllocationApi, projectReturnAllocationStatuses,
   type ProjectAllocationInput, type ProjectFinancialAllocationSource, type ProjectReturnAllocationReview, type ProjectReturnRateBasis,
 } from './projectReturnAllocationApi';
+import { ProjectReturnPosting } from './ProjectReturnPosting';
 import { displayExactDecimal, displayReturnToman, displayStoneReturnQuantity, stoneReturnUnitLabels, type StoneReturnSourceKey } from './stoneReturnApi';
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms } from './stoneReturnQuantityInput';
 import { ProjectReturnSettlementPreview } from './ProjectReturnSettlementPreview';
@@ -244,7 +245,7 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
     return () => { current = false; };
   }, [caseId, reload]);
 
-  const editable = review?.canAllocate === true && !review.prior?.sourceChanged
+  const editable = review?.canAllocate === true && review.postings?.[0]?.kind !== 'CANCEL' && !review.prior?.sourceChanged
     && isProjectReturnAllocationEditable(review.allocationStatus);
   const canReturn = review?.canAllocate && review.prior && !review.prior.sourceChanged && review.receipt.version.submittedAt;
   const projects = new Map(review?.receipt.version.projects.map(project => [project.projectId, project.projectName]));
@@ -293,9 +294,11 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
     busy.current = true;
     setPending(true);
     try {
-      apply(await projectReturnAllocationApi.save(caseId, {
+      await projectReturnAllocationApi.save(caseId, {
+        previousId: review.postings?.[0]?.id,
         expectedVersionId: review.receipt.version.id, expectedDraftNumber: review.draft?.number ?? 0, items,
-      }));
+      });
+      apply(await projectReturnAllocationApi.review(caseId));
       setSaved(true);
     } catch (failure) {
       const status = (failure as { response?: { status?: number } }).response?.status;
@@ -392,14 +395,15 @@ export function ProjectReturnAllocationPage({ caseId }: { caseId: string }) {
         </div>
       </ErpSection>
       {!previewBlocked && <ProjectReturnSettlementPreview preview={review.settlementPreview} />}
+      <ProjectReturnPosting key={review.draft?.id ?? review.receipt.version.id} review={review} disabled={pending || previewBlocked} reload={() => setReload(value => value + 1)} />
       {saved && <ErpInlineState kind="success" title="پیش‌نویس تخصیص ذخیره شد." />}
       {error && <ErpInlineState kind="error" title={error} action={{ label: 'بارگذاری دوباره', onClick: () => setReload(value => value + 1) }} />}
-      {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}
+      {editable && <ErpButton type="submit" label={pending ? 'در حال ذخیره…' : review.postings?.length ? 'ذخیره نسخهٔ اصلاحی' : 'ذخیره پیش‌نویس'} tone="primary" variant="solid" disabled={pending} />}
       {canReturn && <ErpButton type="button" label="ارجاع دوباره به لجستیک" tone="warning" variant="soft" disabled={pending}
         onClick={() => void returnCorrection()} />}
       {review.correctionBlocks.map(block => <ErpInlineState key={block.code} kind="stale" title={block.message} />)}
-      {review.postingBlock.code !== 'ALLOCATION_INCOMPLETE'
-        && !review.correctionBlocks.some(block => block.code === review.postingBlock.code)
+      {review.postingBlock && review.postingBlock.code !== 'ALLOCATION_INCOMPLETE'
+        && !review.correctionBlocks.some(block => block.code === review.postingBlock?.code)
         && <ErpInlineState kind="stale" title={review.postingBlock.message} />}
       <ErpSheet open={confirmReturn} onClose={() => setConfirmReturn(false)} presentation="modal" pending={pending}
         title="بازگشت پرونده به لجستیک" footer={<>

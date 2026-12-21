@@ -377,3 +377,15 @@ test('linked project correction restores original dispatch once and preserves hi
   assert.equal(projectShipmentQuantities(events,{cutoff:'2026-08-02T18:00:00.000Z'}).rows[0].quantities?.availableToLoad, '18.000');
   assert.equal(projectShipmentQuantities([...events, { ...undo, id:'again' }]).rows[0].health,'EVIDENCE_CONFLICT');
 });
+
+test('legacy return reversal must identify the verified receipt and prior draft row', () => {
+  const prior = excessReturnEvidence('legacy','8');
+  const metadata = { returnCaseId: 'case', actorId: 'accountant', legacyFinalizationId: 'saved',
+    legacyDraftRowId: prior.sourceId, reversesReturnId: prior.id };
+  const undo = excessReturnEvidence('undo','8', { sourceId: 'reverse-return:' + prior.id,
+    effectiveAt: '2026-08-03T08:00:00.000Z', metadata });
+  const events = [...excessReturnShipment, prior];
+  assert.equal(projectShipmentQuantities([...events, undo]).rows[0].health, 'CURRENT');
+  assert.equal(projectShipmentQuantities([...events, { ...undo, metadata: { ...metadata, legacyDraftRowId: 'other' } }])
+    .rows[0].health, 'EVIDENCE_CONFLICT');
+});

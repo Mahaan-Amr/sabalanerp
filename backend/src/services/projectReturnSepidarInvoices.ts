@@ -22,7 +22,7 @@ async function readReference(tx: Tx, caseId: string, draftId: string) {
   const invoices = prior ? parseSepidarInvoices(prior.invoices) : [];
   if (!invoices) throw new StoneReturnAllocationError(409, 'ارجاع ثبت‌شدهٔ سپیدار معتبر نیست.');
   return { prior, invoices, totalRial, expectedVersion: prior?.id ?? null,
-    unavailableReason: totalRial === null ? review.postingBlock.message : undefined };
+    unavailableReason: totalRial === null ? review.postingBlock?.message ?? 'مبلغ پیش‌نویس کامل نیست.' : undefined };
 }
 
 export async function getProjectReturnSepidarInvoices(db: PrismaClient, caseId: string, draftId: string) {

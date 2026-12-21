@@ -53,6 +53,7 @@ function fixture() {
       findMany: async (query: { where: { dispatchEvidenceId?: string } }) => query.where.dispatchEvidenceId ? [] : [dispatch],
       findUnique: async () => dispatch,
     },
+    projectReturnCreditReversal: { findMany: async () => [] },
     accountingReturnEvidenceConsumption: { groupBy: async () => [
       { originalInvoiceId: 'inv', originalLineId: 'source-line', _sum: { quantity: new Prisma.Decimal('5.125') } },
     ] },

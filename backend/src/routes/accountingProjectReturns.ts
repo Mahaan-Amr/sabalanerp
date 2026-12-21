@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { accountingAccessProfileFromPermission } from '../services/accountingLedgerFoundation';
+import { finalizeProjectReturn, projectReturnPostingDetails } from '../services/projectReturnPosting';
 import express from 'express';
 import { prisma } from '../lib/prisma';
 import { issueProjectReturnInvoicePdf } from '../services/projectReturnInvoicePdf';
@@ -10,7 +12,7 @@ import { ProjectReturnReceiptError, projectReturnId } from '../services/projectR
 import {
   listProjectReturnAllocationReviews, readProjectReturnAllocationReview, saveProjectReturnAllocationDraft,
 } from '../services/projectReturnAllocations';
-import { accountingStoneReturnsEdit, accountingStoneReturnsView, hasStoneReturnEditAccess, stoneReturnEndpoint } from './stoneReturns';
+import { canFinalizeStoneReturn, stoneReturnPostingAccess, accountingStoneReturnsEdit, accountingStoneReturnsView, hasStoneReturnEditAccess, stoneReturnEndpoint } from './stoneReturns';
 
 const router = express.Router();
 const readOptions = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 };
@@ -18,7 +20,7 @@ const readOptions = { isolationLevel: Prisma.TransactionIsolationLevel.Repeatabl
 router.get('/', ...accountingStoneReturnsView, stoneReturnEndpoint(async req => ({
   ...await prisma.$transaction(tx => listProjectReturnAllocationReviews(tx,
     req.query.after === undefined ? undefined : projectReturnId(req.query.after, 'صفحه')), readOptions),
-  canAllocate: hasStoneReturnEditAccess(req),
+  canFinalize: await canFinalizeStoneReturn(req), canAllocate: hasStoneReturnEditAccess(req),
 })));
 router.post('/legacy/:id/correction', ...accountingStoneReturnsEdit, stoneReturnEndpoint(req =>
   openProjectReturnCorrection(prisma, req.params.id, req.user!.id)));
@@ -27,9 +29,9 @@ router.post('/:id/correction/return', ...accountingStoneReturnsEdit, stoneReturn
 router.get('/:id', ...accountingStoneReturnsView, stoneReturnEndpoint(async req => ({
   ...await prisma.$transaction(async tx => {
     const review = await readProjectReturnAllocationReview(tx, req.params.id);
-    return { ...review, operational: await readProjectReturnOperationalState(tx, review.receipt) };
+    return { ...review, ...await projectReturnPostingDetails(tx, review), operational: await readProjectReturnOperationalState(tx, review.receipt) };
   }, readOptions),
-  canAllocate: hasStoneReturnEditAccess(req),
+  canFinalize: await canFinalizeStoneReturn(req), canAllocate: hasStoneReturnEditAccess(req),
 })));
 router.post('/:id/return-to-logistics', ...accountingStoneReturnsEdit, stoneReturnEndpoint(async req => {
   await changeProjectReturnOperation(prisma, req.params.id, req.user!.id, 'return-to-logistics', req.body ?? {});
@@ -60,9 +62,11 @@ router.get(sepidarPath, ...accountingStoneReturnsEdit, stoneReturnEndpoint(req =
   getProjectReturnSepidarInvoices(prisma, req.params.id, projectReturnId(req.params.draftId, 'پیش‌نویس'))));
 router.post(sepidarPath, ...accountingStoneReturnsEdit, stoneReturnEndpoint(req =>
   saveProjectReturnSepidarInvoices(prisma, req.params.id, projectReturnId(req.params.draftId, 'پیش‌نویس'), req.user!.id, req.body)));
-router.post('/:id/finalize', ...accountingStoneReturnsEdit, stoneReturnEndpoint(async req => {
-  const review = await prisma.$transaction(tx => readProjectReturnAllocationReview(tx, req.params.id), readOptions);
-  throw new StoneReturnAllocationError(409, review.postingBlock.message);
-}));
+router.post('/:id/finalize', ...stoneReturnPostingAccess, stoneReturnEndpoint(req =>
+  finalizeProjectReturn(prisma, req.params.id, {
+    id: req.user!.id,
+    profile: req.featurePermission === 'admin' ? 'ACCOUNTING_MANAGER' : accountingAccessProfileFromPermission(req.workspacePermission),
+    isGlobalAdmin: req.user!.role === 'ADMIN',
+  }, req.body), true));
 
 export default router;

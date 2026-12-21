@@ -264,9 +264,13 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
           const reversal = item.metadata?.reversesReturnId;
           if (reversal) {
             const prior = events.find(candidate => candidate.id === reversal);
+            const linkedLegacy = prior && !prior.metadata?.projectReturnDraftId && !item.metadata?.projectReturnDraftId
+              && typeof item.metadata?.legacyFinalizationId === 'string' && item.metadata.legacyFinalizationId.length > 0
+              && prior.sourceType === EXCESS_SHIPMENT_RETURN_SOURCE && prior.sourceId === item.metadata.legacyDraftRowId
+              && prior.metadata?.returnCaseId === item.metadata.returnCaseId && item.sourceId === 'reverse-return:' + prior.id;
             if (!prior || prior.kind !== 'EXCESS_RETURN_FINALIZED' || prior.metadata?.reversesReturnId
-              || !prior.metadata?.projectReturnDraftId || prior.metadata.projectReturnDraftId !== item.metadata?.projectReturnDraftId
-              || prior.metadata.disposition !== item.metadata?.disposition || prior.dispatchEvidenceId !== dispatchId
+              || (!linkedLegacy && (!prior.metadata?.projectReturnDraftId || prior.metadata.projectReturnDraftId !== item.metadata?.projectReturnDraftId))
+              || prior.metadata?.disposition !== item.metadata?.disposition || prior.dispatchEvidenceId !== dispatchId
               || prior.quantity !== item.quantity || prior.effectiveAt > item.effectiveAt || reversedReturns.has(prior.id)) {
               worsenHealth('EVIDENCE_CONFLICT', 'Invalid reversal of project return');
               break;

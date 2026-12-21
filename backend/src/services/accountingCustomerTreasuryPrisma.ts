@@ -68,14 +68,14 @@ const sanitizeProviderResponse = (value: unknown): Prisma.InputJsonValue => {
   };
   return json(redact(value));
 };
-const ledgerApp = (database: Database, now: Date) => createAccountingLedgerApplication(
+export const ledgerApp = (database: Database, now: Date) => createAccountingLedgerApplication(
   createAccountingLedgerPrismaRepository(database, true),
   { now: () => now, nextReference: () => `ACC-${now.getUTCFullYear()}-${randomUUID()}` },
 );
-const lineEvidence = (type: string, id: string, version: number, payload: unknown) => ({
+export const lineEvidence = (type: string, id: string, version: number, payload: unknown) => ({
   type, id, version, payload, hash: hashAccountingEvidence(payload),
 });
-const ledgerLine = (input: { accountId: string; debitRials?: bigint; creditRials?: bigint; partyId?: string;
+export const ledgerLine = (input: { accountId: string; debitRials?: bigint; creditRials?: bigint; partyId?: string;
   financialAccountId?: string; evidence: ReturnType<typeof lineEvidence>; description: string }) => ({
   accountId: input.accountId, partyId: input.partyId, financialAccountId: input.financialAccountId,
   debitRials: input.debitRials ?? 0n, creditRials: input.creditRials ?? 0n, description: input.description,
@@ -765,8 +765,9 @@ export const recognizeCustomerReturnWithin = async (
       throw new AccountingCustomerTreasuryError('ORIGINAL_TAX_INVOICE_REQUIRED', 'زنجیره صورتحساب مرجع و دفتر ثبت مرجوعی معتبر نیست.', 409);
     }
   }
+  const withdrawn = (await tx.projectReturnCreditReversal.findMany()).map(row => row.creditInvoiceId);
   const priorReturned = await tx.accountingReturnEvidenceConsumption.groupBy({ by: ['originalLineId'],
-    where: { originalInvoiceId: original.id }, _sum: { quantity: true } });
+    where: { originalInvoiceId: original.id, creditInvoiceId: { notIn: withdrawn } }, _sum: { quantity: true } });
   const returnedByLine = new Map(priorReturned.map(row => [row.originalLineId, row._sum.quantity?.toFixed() ?? '0']));
   const cumulativeByLine = new Map(returnedByLine);
   const proportionalWholeRials = (amount: Prisma.Decimal, returned: string, originalQuantity: Prisma.Decimal) => {
@@ -834,7 +835,7 @@ export const recognizeCustomerReturnWithin = async (
   const netRials = derivedLines.reduce((total, line) => total + line.netRials, 0n);
   const taxRials = derivedLines.reduce((total, line) => total + line.taxRials, 0n);
   const costRials = derivedLines.reduce((total, line) => total + line.costRials, 0n);
-  const priorCredits = await tx.accountingCommercialCustomerInvoice.aggregate({ where: { referenceInvoiceId: original.id,
+  const priorCredits = await tx.accountingCommercialCustomerInvoice.aggregate({ where: { referenceInvoiceId: original.id, id: { notIn: withdrawn },
     status: 'CREDIT_NOTE' }, _sum: { grossRials: true } });
   const standardGrossRials = netRials + taxRials;
   if (toBigInt(priorCredits._sum.grossRials ?? 0) + standardGrossRials > toBigInt(original.grossRials)) {
@@ -1261,7 +1262,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   const profile = original?.transaction?.profile ?? original?.creditSource?.profile;
   if (!original || original.reversesId || !profile || profile.partySourceId !== lockedCustomer) throw new AccountingCustomerTreasuryError('ALLOCATION_NOT_FOUND', 'تخصیص پیدا نشد.', 404);
   if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId:input.actor.id,write:true});
-  if (await tx.accountingCustomerOpenItem.findFirst({ where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: 'TRANSFER_OUT' } }))
+  if (await tx.accountingCustomerOpenItem.findFirst({ where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: { in: ['TRANSFER_OUT', 'PROJECT_RETURN_REVERSAL'] } } }))
     throw new AccountingCustomerTreasuryError('TRANSFER_REVERSAL_FORBIDDEN', 'انتقال بین مشتریان با برگشت تخصیص قابل تغییر نیست.', 409);
   if (original.creditSource?.sourceKind==='DISPATCH_CORRECTION')
     throw new AccountingCustomerTreasuryError('CORRECTION_OFFSET', 'تهاتر سند اصلاحی تنها با اصلاح فاکتور قابل تغییر است.', 409);
@@ -1564,8 +1565,8 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 /** One chronological projection owns the on-screen and exported customer balance. */
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
-  const transferVouchers = new Set(account.activityItems.filter(item => item.sourceKind === 'TRANSFER_OUT').map(item => item.ledgerVoucherId));
-  const labels: Record<string, string> = { DISPATCH_CORRECTION: 'اصلاح فروش خروج', PROJECT_RETURN: 'مرجوعی پروژه', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const transferVouchers = new Set(account.activityItems.filter(item => ['TRANSFER_OUT','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind)).map(item => item.ledgerVoucherId));
+  const labels: Record<string, string> = { DISPATCH_CORRECTION: 'اصلاح فروش خروج', PROJECT_RETURN_REVERSAL: 'اصلاح مرجوعی', PROJECT_RETURN: 'مرجوعی پروژه', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
     ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),
@@ -2262,7 +2263,7 @@ export const reconcileVatPeriodPrisma = async (database: PrismaClient, input: { 
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${input.legalEntityId}:${input.fiscalYearId}:${input.periodId}:vat`}))`;
   const vouchers = await tx.accountingLedgerVoucher.findMany({ where: { fiscalYearId: input.fiscalYearId,
     periodId: input.periodId, status: 'POSTED', book: { legalEntityId: input.legalEntityId } }, select: { id: true, contentHash: true } });
-  const invoices = await tx.accountingTaxInvoice.findMany({ where: { ledgerVoucherId: { in: vouchers.map(({ id }) => id) } }, include: { lines: true } });
+  const invoices = await tx.accountingTaxInvoice.findMany({ where: { NOT: { documentKind: 'RETURN', status: 'CANCELLED' }, ledgerVoucherId: { in: vouchers.map(({ id }) => id) } }, include: { lines: true } });
   const inputs = await tx.accountingVatInputEvidence.findMany({ where: { legalEntityId: input.legalEntityId,
     fiscalYearId: input.fiscalYearId, periodId: input.periodId } });
   if (inputs.some((item) => item.evidenceHash !== hashCustomerTreasuryEvidence({ legalEntityId: item.legalEntityId,

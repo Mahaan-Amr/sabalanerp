@@ -13,7 +13,7 @@ import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
 import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvidence';
-import CustomerAccountAnalytics from '@/features/accounting/CustomerAccountAnalytics';
+import CustomerAccountAnalytics, { AccountMeasures } from '@/features/accounting/CustomerAccountAnalytics';
 import CustomerReceiptTrace from '@/features/accounting/CustomerReceiptTrace';
 import { customerAccountInsights } from '@/features/accounting/customerAccountInsights';
 import CustomerCollections, { collectionDay, collectionReminder } from '@/features/accounting/CustomerCollections';
@@ -165,7 +165,7 @@ export default function CustomerAccountDetailPage() {
         const response = await accountingAPI.recordCustomerCollection(profileId, plan);
         setData(current => current?.profile?.id === profileId ? { ...current, collections: response.data.data } : current);
       }} />}
-      {tab === 'analytics' && <CustomerAccountAnalytics account={data} />}
+      {tab === 'analytics' && <CustomerAccountAnalytics account={data} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>
         <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={itemFilter} onChange={setItemFilter} options={[{value:'open',label:'باز'},{value:'all',label:'همه'},{value:'overdue',label:'معوق'},{value:'credit',label:'بستانکاری'}]} />
@@ -275,6 +275,7 @@ export default function CustomerAccountDetailPage() {
 
 type StatementRange = { from?: string; through?: string; asOf: string };
 type Statement = {
+  snapshot?: { at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
     receiptVoucherId: string | null; receipt: string; cheque: string; contract: string; project: string; voucher: string;
@@ -287,17 +288,20 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
 }) {
   const [from, setFrom] = useState('');
   const [through, setThrough] = useState('');
+  const [basis, setBasis] = useState('');
   const [report, setReport] = useState<{ data: Statement; range: StatementRange }>();
   const [failure, setFailure] = useState('');
   const [retry, setRetry] = useState(0);
   const rangeErrorId = useId();
-  const invalid = Boolean(from && through && from > through);
+  const invalid = Boolean((from && through && from > through) || (basis && (through > basis || from > basis)));
   useEffect(() => {
     let active = true;
     setReport(undefined);
     setFailure('');
     if (invalid) return;
-    const range = { asOf: new Date().toISOString(), from: from ? from + 'T00:00:00.000Z' : undefined,
+    const now = new Date().toISOString();
+    const cutoff = basis && basis + "T23:59:59.999Z";
+    const range = { asOf: cutoff && cutoff < now ? cutoff : now, from: from ? from + 'T00:00:00.000Z' : undefined,
       through: through ? through + 'T23:59:59.999Z' : undefined };
     accountingAPI.getCustomerStatement(profileId, range).then(response => {
       if (active) setReport({ data: response.data.data, range });
@@ -305,24 +309,25 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
       if (active) setFailure(accountingFailureMessage(reason, 'صورتحساب بارگیری نشد.'));
     });
     return () => { active = false; };
-  }, [profileId, from, through, invalid, retry]);
+  }, [profileId, from, through, basis, invalid, retry]);
 
   return <ErpSection title="ریزگردش قطعی" description="تخصیص وجه خالص مانده را تغییر نمی‌دهد.">
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
+        <ErpPersianDateField persianDigits label="تاریخ گزارش و شاخص‌ها" valueFormat="iso-date" value={basis} onChange={setBasis} disableFutureDates />
         <ErpPersianDateField persianDigits label="از تاریخ" valueFormat="iso-date" value={from} onChange={setFrom} disableFutureDates
           aria-invalid={invalid} aria-describedby={invalid ? rangeErrorId : undefined} />
         <ErpPersianDateField persianDigits label="تا تاریخ" valueFormat="iso-date" value={through} onChange={setThrough} disableFutureDates
           aria-invalid={invalid} aria-describedby={invalid ? rangeErrorId : undefined} />
       </div>
       <div className="flex flex-wrap gap-2">
-        <ErpButton label="همه تاریخ‌ها" tone="neutral" disabled={!from && !through} onClick={() => { setFrom(''); setThrough(''); }} />
+        <ErpButton label="همه تاریخ‌ها" tone="neutral" disabled={!from && !through && !basis} onClick={() => { setBasis(''); setFrom(''); setThrough(''); }} />
         {canExport && report && !invalid && <>
           <ErpButton label="PDF صورتحساب" icon={FaFilePdf} disabled={exporting} onClick={() => download('pdf', report.range)} />
           <ErpButton label="Excel صورتحساب" icon={FaFileExcel} disabled={exporting} onClick={() => download('xlsx', report.range)} />
         </>}
       </div>
-      {invalid ? <div id={rangeErrorId}><ErpInlineState kind="error" title="تاریخ پایان نمی‌تواند پیش از شروع دوره باشد." /></div>
+      {invalid ? <div id={rangeErrorId}><ErpInlineState kind="error" title="شروع و پایان دوره را به ترتیب و تا تاریخ گزارش انتخاب کنید." /></div>
         : failure ? <ErpInlineState kind="error" title={failure} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />
         : !report ? <ErpInlineState kind="empty" title="در حال بارگیری صورتحساب…" />
         : <>
@@ -332,6 +337,12 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
             { label: 'جمع بستانکار', value: accountMoney(report.data.credit) },
             { label: 'مانده پایان دوره · ' + accountBalanceLabel(report.data.closing), value: accountMoney(report.data.closing) },
           ]} />
+          {report.data.snapshot && <>
+            <p className="text-sm">مانده دفتر پایان دوره · {accountMoney(report.data.snapshot.ledgerClosing)} · {report.data.snapshot.ledgerClosing===report.data.closing?'منطبق با صورتحساب':'نیازمند بررسی'}</p>
+            <ErpDisclosure title={'شاخص‌های حساب در '+dateFa(report.data.snapshot.at)}>
+              <AccountMeasures measures={report.data.snapshot.measures} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />
+            </ErpDisclosure>
+          </>}
           <AccountCards items={report.data.rows} empty="در این دوره گردش مالی قطعی وجود ندارد" render={row =>
             <ErpCard key={row.id} className="space-y-3 p-4">
               <div className="flex flex-wrap justify-between gap-3"><strong>{row.label}</strong><span>{dateFa(row.at.slice(0, 10))}</span></div>

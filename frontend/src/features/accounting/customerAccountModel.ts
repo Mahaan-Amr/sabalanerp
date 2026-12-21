@@ -7,6 +7,10 @@ export type OperationAvailability = { status: 'CLOSED'; message: string } | { st
 export type CollectionPlan = { note: string; reminderDate: string | null; promiseDate: string | null; amountRials: string | null };
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type CustomerAccount = {
+  measures?: Array<{ key:string; label:string; amountRials:string|null; rows:Array<{
+    id:string; at:string; label:string; amountRials:string; groupId?:string|null; receiptId?:string|null; creditItemId?:string|null;
+    invoiceId?:string|null; contractId?:string|null; originId?:string|null; voucherId?:string|null; checkInstrumentId?:string|null;
+  }> }>;
   sourceKind?: 'PARTNER'|'CUSTOMER';
   allocationVersion?: string;
   replacementHistory?: Array<{ receiptId: string; checkInstrumentId: string; occurredAt: string; ledgerVoucherId: string;

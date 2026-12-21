@@ -1,3 +1,6 @@
+import { customerPosition } from './customerPosition';
+import { customerMeasures } from './customerMeasures';
+import { readCustomerReconciliation } from './customerReconciliation';
 import { requiresTripRecognition } from './salesDispatchInvoice/recognitionOwner';
 import { returnCreditBacking } from './customerCheckDishonour';
 import { pendingOpeningSources, requireVerifiedOpeningSource, usageKind } from './customerOpeningUsage';
@@ -1736,7 +1739,8 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
 type StatementQuery = { actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
 
 export async function readCustomerStatement(database: Database, input: StatementQuery) {
-  const { profile } = await resolveCustomerWorkspace(database, input.profileId,input.actorId ? {actorId:input.actorId} : undefined);
+  const resolved = await resolveCustomerWorkspace(database, input.profileId,input.actorId ? {actorId:input.actorId} : undefined);
+  const {profile} = resolved;
   if (!profile || profile.id !== input.profileId)
     throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
   const projection = await projectCustomerAccountPrisma(database, input);
@@ -1796,7 +1800,13 @@ export async function readCustomerStatement(database: Database, input: Statement
       }).join('، '),
       cheque, receiptVoucherId, receipt: voucherById.get(receiptVoucherId ?? '') ?? '', voucher: voucherById.get(row.voucherId ?? '') ?? '' };
   });
-  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end });
+  const position = await customerPosition(database,resolved,projection,input);
+  const audit = await readCustomerReconciliation(database,projection,position.checkBalances,resolved.customerId,
+    resolved.book?.id,input.asOf,[],[]);
+  const measures = customerMeasures(projection,position.contracts,position.checkBalances,audit?.ledgerRows ?? null,input.asOf);
+  const periodNet = audit?.ledgerRows?.filter(row=>row.at<=end).reduce((sum,row)=>sum+row.amountRials,0n);
+  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end },
+    { at:input.asOf.toISOString(), measures, ledgerClosing:periodNet?.toString() ?? null });
 }
 
 export const exportCustomerStatementPrisma = async (database: PrismaClient, input: StatementQuery & {

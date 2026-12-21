@@ -135,6 +135,10 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     assert.deepEqual(customerStatementMovements(projected).map(row => row.balance), ['1000', '400']);
     const exported = await exportCustomerStatementPrisma(db, { profileId, asOf: new Date(), format: 'xlsx', actorId: actor.id });
     const workbook = XLSX.read(exported.bytes);
+    const measures = XLSX.utils.sheet_to_json<Record<string,string>>(workbook.Sheets['شاخص‌ها']);
+    assert.equal(measures.length,11);
+    assert.equal(measures.find(row=>row['شاخص']==='مجموع دریافت‌ها')?.['ریال'],'600');
+    assert.equal(measures.find(row=>row['شاخص']==='مانده خالص دفتر')?.['ریال'],'400');
     const rows = XLSX.utils.sheet_to_json<Record<string, string>>(workbook.Sheets[workbook.SheetNames[0]]);
     assert.deepEqual(rows.map(row => row['مانده']), ['1000', '400']);
     const period = await exportCustomerStatementPrisma(db, { profileId, asOf: new Date(), from: new Date('2026-10-02'),
@@ -146,6 +150,7 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     assert.ok(details[0]['رسید']);
     assert.equal(totals['مانده اول دوره'], '1000');
     assert.equal(totals['مانده پایان دوره'], '400');
+    assert.equal(totals['مانده دفتر پایان دوره'],'400');
     if (process.env.CUSTOMER_WORKSPACE_QA_OUTPUT) {
       const output = process.env.CUSTOMER_WORKSPACE_QA_OUTPUT;
       await mkdir(output, { recursive: true });

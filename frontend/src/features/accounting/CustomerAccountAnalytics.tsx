@@ -1,15 +1,52 @@
 'use client';
-import { ErpEmptyState, ErpSection } from '@/components/erp';
+import { useState } from 'react';
+import { dateFa } from './accountingUi';
+import { ErpButton, ErpCard, ErpEmptyState, ErpSection } from '@/components/erp';
 import { accountMoney, type CustomerAccount } from './customerAccountModel';
 import { customerAccountInsights } from './customerAccountInsights';
 import CustomerReconciliation from './CustomerReconciliation';
 import styles from './customerAccountWorkspace.module.css';
 
-export default function CustomerAccountAnalytics({ account }: { account: CustomerAccount }) {
+export default function CustomerAccountAnalytics({ account, openEvidence, evidenceLoading }: {
+  account: CustomerAccount; openEvidence:(id:string)=>void; evidenceLoading:boolean;
+}) {
   return <div className="space-y-4">
+    <AccountMeasures measures={account.measures} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />
     {account.reconciliation && <CustomerReconciliation report={account.reconciliation} />}
     <DebtAnalysis account={account} />
   </div>;
+}
+
+export function AccountMeasures({measures,openEvidence,evidenceLoading}:{
+  measures:CustomerAccount['measures']; openEvidence:(id:string)=>void; evidenceLoading:boolean;
+}) {
+  const [selected,setSelected] = useState('net');
+  const current = measures?.find(row=>row.key===selected);
+  if (!current) return null;
+  return <ErpSection title="شاخص‌های حساب" description="رزرو بخشی از پیش‌دریافت است. مانده خالص فقط از دفتر به دست می‌آید.">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {measures?.map(metric=><div key={metric.key} data-measure={metric.key}>
+          <ErpButton className="w-full whitespace-normal" label={metric.label+' · '+(metric.amountRials===null?'نیازمند بررسی':accountMoney(metric.amountRials))}
+            onClick={()=>setSelected(metric.key)} tone={metric.key===selected?'primary':'neutral'} />
+        </div>)}
+      </div>
+      <h3 aria-live="polite" className="my-4 font-semibold">گردش {current.label}</h3>
+      {!current.rows.length && <ErpEmptyState title={current.amountRials===null?'مبلغ قابل تأیید نیست':'گردشی ثبت نشده است'} />}
+      <div className="space-y-2" data-measure-detail={current.key}>
+        {current.rows.map(row=>{
+          const voucher = row.voucherId;
+          const references = { 'رسید':row.groupId, 'جزء دریافت':row.receiptId, 'اعتبار':row.creditItemId,
+            'قرارداد':row.contractId, 'فاکتور':row.invoiceId, 'منشأ تخصیص':row.originId, 'چک':row.checkInstrumentId };
+          return <ErpCard key={row.id} className="space-y-2 p-4 text-sm">
+            <div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{row.label}</strong><strong>{accountMoney(row.amountRials)}</strong></div>
+            <p>{dateFa(row.at)}</p>
+            {Object.entries(references).map(([label,id])=>id && <p className="break-all sds-text-secondary" key={label}>{label} · <bdi>{id}</bdi></p>)}
+            {voucher &&
+              <ErpButton label="مشاهده سند" tone="neutral" disabled={evidenceLoading} onClick={()=>openEvidence(voucher)} />}
+          </ErpCard>;
+        })}
+      </div>
+    </ErpSection>;
 }
 
 function DebtAnalysis({ account }: { account: CustomerAccount }) {

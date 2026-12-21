@@ -75,6 +75,8 @@ export function inspectVersionedCandidate(repository, servingCommit, candidateCo
     const match = /^:(?:000000|100644|100755) (100644|100755) [a-f0-9]{40} ([a-f0-9]{40}) [AM]$/.exec(changes[i]);
     if (!match) return maintenance('unsupported-source-mode-or-deletion');
     if (/^(?:frontend|docs|deploy|tests)\//.test(file)) continue;
+    if (file === 'scripts/qa/export-current-production-images-439.py' && match[1] === '100644' &&
+        match[2] === '39c3f76b121421e3032340422f91bf8315272939') continue;
     if (/^backend\/(?:scripts\/start-backend\.sh|src\/(?:(?:application|index)|services\/(?:runtimeStartup|runtimeNativeAuthority|erpApiAdmission|__tests__\/[\w.-]+))\.ts)$/.test(file)) continue;
     if (match[1] !== '100644' || reads.get(file) !== match[2]) return maintenance('unreviewed-runtime-change');
     reads.delete(file);

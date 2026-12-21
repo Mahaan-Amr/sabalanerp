@@ -28,7 +28,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-    mem_limit: 512m
+    # Leave room for the ERP working set and filesystem cache during builds and migrations.
+    mem_limit: 2g
+    memswap_limit: 2560m
     cpus: 1
     logging: *local-logging
     restart: unless-stopped

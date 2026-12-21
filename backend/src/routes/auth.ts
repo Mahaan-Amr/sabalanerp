@@ -12,6 +12,12 @@ import { publishNotificationEvent } from '../services/notificationService';
 const router = express.Router();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const ALERT_DEDUP_MS = 60 * 60 * 1000;
+// A local Docker disk flush can outlast Prisma's five-second interactive transaction.
+// Keep the session, audit record and notification atomic, with no replay on an uncertain commit.
+const loginTransactionOptions =
+  process.env.NODE_ENV === 'development' && process.env.COMPOSE_PROJECT_NAME === 'sabalanerp-local'
+    ? { timeout: 20_000 }
+    : undefined;
 
 export const normalizeLoginPhone = (value: string) => value
   .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
@@ -116,7 +122,7 @@ router.post('/login', [
         },
       });
       return authoritativeSession;
-    });
+    }, loginTransactionOptions);
     res.cookie(SESSION_COOKIE, created.token, cookieOptions());
     res.cookie(DEVICE_COOKIE, created.browserProfile.publicId, { ...cookieOptions(), httpOnly: true, maxAge: 365 * 24 * 60 * 60 * 1000 });
     const { password: _password, erasedAt: _erasedAt, ...safeUser } = user;

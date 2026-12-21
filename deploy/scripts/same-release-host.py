@@ -123,7 +123,8 @@ def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False):
             compose = NATIVE_COMPOSE
             networks = {'sabalanerp_app_network'}
             if edge and name in ('nginx', 'erp-release-edge'):
-                base = '/var/lib/sabalan-blue-green/' + edge['operations'] + '/deploy/'
+                revision = edge.get('mounted', edge['operations']) if name == 'erp-release-edge' else edge['operations']
+                base = '/var/lib/sabalan-blue-green/' + revision + '/deploy/'
                 compose += ',' + base + 'docker-compose.erp-blue-green-edge.yml,' + base + 'docker-compose.erp-native-edge.yml'
                 networks.add('sabalanerp_erp_edge_ingress')
             if api:
@@ -472,6 +473,10 @@ def edge_policy():
     required = {'format', 'operations', 'observerTreeSha256', 'bootstrap', 'promote'}
     if rotating(value):
         required.update(('observer', 'observerSha256', 'qualifications'))
+        if 'mounted' in value:
+            required.update(('mounted','mountedSha256'))
+            require(re.fullmatch('[a-f0-9]{40}', value['mounted'])
+                    and re.fullmatch('[a-f0-9]{64}', value['mountedSha256']))
         require(re.fullmatch('[a-f0-9]{40}', value['observer'])
                 and re.fullmatch('[a-f0-9]{64}', value['observerSha256'])
                 and isinstance(value['qualifications'], dict) and len(value['qualifications']) <= 3
@@ -486,15 +491,18 @@ def edge_policy():
 
 def edge_identity(policy, ids, operation, worker, interrupted, rebinding):
     directory = Path('/var/lib/sabalan-blue-green') / policy['operations']
-    mounted = directory
+    original = directory
+    mounted = directory.parent / policy.get('mounted',policy['operations'])
     digest = policy['observerTreeSha256']
-    require(private_observer_tree(mounted) == digest)
+    require(private_observer_tree(original) == digest)
+    if mounted != original:
+        require(private_observer_tree(mounted) == policy['mountedSha256'])
     request = dict(bootstrap=policy['bootstrap'], promote=policy['promote'], ids=ids, operation=operation)
     if rotating(policy):
         directory = mounted.parent / policy['observer']
         digest = policy['observerSha256']
         require(private_observer_tree(directory) == digest)
-        request.update(edge=policy['operations'], qualifications=policy['qualifications'],
+        request.update(edge=mounted.name, qualifications=policy['qualifications'],
                        workerSha256=worker, interrupted=interrupted, rebinding=rebinding)
     result = subprocess.run(['/usr/bin/node', str(directory / 'deploy/scripts/erp-native-recovery.mjs'),
                              json.dumps(request)], check=True, capture_output=True, timeout=40,
@@ -505,7 +513,8 @@ def edge_identity(policy, ids, operation, worker, interrupted, rebinding):
             and all(policy[k] == observed[k] for k in ('bootstrap', 'promote'))
             and private_observer_tree(directory) == digest)
     if rotating(policy):
-        require(private_observer_tree(mounted) == policy['observerTreeSha256'])
+        require(private_observer_tree(mounted) == policy.get('mountedSha256',policy['observerTreeSha256'])
+                and private_observer_tree(original) == policy['observerTreeSha256'])
         observed['policySha256'] = pin_digest(policy)
     return observed
 

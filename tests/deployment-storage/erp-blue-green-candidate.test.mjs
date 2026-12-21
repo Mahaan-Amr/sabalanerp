@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {inspectBlueGreenCandidate, inspectVersionedCandidate} from '../../deploy/scripts/erp-blue-green-candidate.mjs';
+import {inspectBlueGreenCandidate, inspectVersionedCandidate, inspectPairedUiCandidate} from '../../deploy/scripts/erp-blue-green-candidate.mjs';
 
 test('classifies the exact source pair, including removed paths and retired predecessor graphs', async () => {
   const repository = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-release-pair-'));
@@ -20,8 +20,13 @@ test('classifies the exact source pair, including removed paths and retired pred
   try {
     git('init', '--quiet');
     const base = await commit('backend/src/index.ts', 'stable\n');
+    const paired = await commit('deploy/scripts/edge.mjs','unchanged operator');
     const ui = await commit('frontend/src/app/page.tsx','document\n');
-    assert.equal(inspectBlueGreenCandidate(repository, base, ui).route, 'blue-green-qualification');
+    assert.equal(inspectBlueGreenCandidate(repository, paired, ui).route, 'blue-green-qualification');
+    const retained = inspectPairedUiCandidate(repository,paired,ui);
+    assert.equal(retained.route,'paired-ui-qualification');
+    assert.equal(retained.backendTree,git('rev-parse',paired+':backend'));
+    assert.equal(inspectPairedUiCandidate(repository,base,ui).route,'protected-maintenance');
     const schema = await commit('backend/prisma/schema.prisma', 'changed\n');
     assert.equal(inspectVersionedCandidate(repository, ui, schema, base).route, 'protected-maintenance');
     assert.throws(() => inspectVersionedCandidate(repository, ui, schema, 'HEAD'));

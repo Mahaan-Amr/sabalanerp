@@ -20,7 +20,7 @@ const docker=(...args)=>execFileSync('/usr/bin/docker',['--host=unix:///var/run/
   env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']});
 const read=file=>readPinnedContent(root+'/'+file,undefined,{privatePlan:true,maximum:16384});
 assert.equal(process.getuid(),0);
-const {bootstrap,promote,operation,ids,edge:mounted,qualifications={}}=JSON.parse(process.argv[2]);
+const {bootstrap,promote,operation,ids,edge:mounted,qualifications={},workerSha256,interrupted,rebinding}=JSON.parse(process.argv[2]);
 assert.match(bootstrap,/^[a-f0-9]{64}$/);
 assert.match(promote,/^[a-f0-9]{64}$/);
 const base='/var/lib/sabalan-blue-green/qualification-'+bootstrap+'/';
@@ -84,7 +84,7 @@ const rendered=template.toString().replaceAll('${DOMAIN}','sabalanerp.com').repl
 assert.equal(docker('exec',nginx.Id,'cat','/etc/nginx/conf.d/default.conf'),rendered);
 assert.ok(docker('exec',nginx.Id,'nginx','-T').includes(rendered));
 const builds=head.registry.builds;
-assert.deepEqual(Object.keys(services).filter(name=>name.startsWith('backend-api-')),[]);
+const apis=new Map();
 const [app]=JSON.parse(docker('network','inspect','sabalanerp_app_network'));
 assert.deepEqual(Object.keys(app.Containers).sort(),[...ids].sort());
 const history=await store.readErpFrontendHistory();
@@ -100,15 +100,30 @@ for(const {role,decision,predecessor} of verifyErpFrontendFleet({head,history,se
   assert.deepEqual(owner.spec,spec);
   assert.equal(spec.commit,decision.candidateCommit);
   assert.equal(spec.slotId,decision.slotId);
+  if(decision.api){
+    const {erpApiCarrierPlan,verifyErpApiCarrier}=await import('./erp-api-carrier.mjs');
+    const edgeAddress=edge.NetworkSettings.Networks.sabalanerp_app_network.IPAddress;
+    const plan=erpApiCarrierPlan({buildId:spec.buildId,image:decision.api.image,
+      commit:spec.commit,workerSha256,edgeAddress});
+    const binding={...plan.binding,buildId:spec.buildId};
+    const row=services[plan.service];
+    assert.ok(row,'ERP_API_CARRIER_MISSING');
+    const observed=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted,rebinding});
+    assert.equal(observed.commit,spec.commit);
+    assert.equal(row.Config.Labels['io.sabalan.performance.source-hash'],spec.sourceHash);
+    apis.set(spec.buildId,plan);
+  }
   const birth=validatePreviewCarrier(services[role],owner,args=>docker(...args),file=>fs.readFileSync(file,'utf8'));
   assert.deepEqual(birth,JSON.parse(read('preview-carriers/'+owner.nonce+'.birth.json')));
 }
 assert.ok(builds.some(build=>build.id===head.registry.current.erp));
 if(head.generation===1)assert.equal(head.publicationSha256,adoption.publicationSha256);
+assert.deepEqual(Object.keys(services).filter(name=>name.startsWith('backend-api-')).sort(),
+  Array.from(apis.values(),plan=>plan.service).sort());
 assert.equal(head.registry.apiBindings.length,builds.length);
 for(const build of builds){
   assert.deepEqual(head.registry.apiBindings.find(b=>b.buildId===build.id),{
-    slotId:'backend_single',image:d.backendImage,manifestSha256:sha(d.backendImage+':'+d.backendCommit),
+    ...(apis.get(build.id)?.binding ?? {slotId:'backend_single',image:d.backendImage,manifestSha256:sha(d.backendImage+':'+d.backendCommit)}),
     buildId:build.id,browserManifestSha256:build.manifestSha256});
 }
 assert.equal((await store.readPublication()).publicationSha256,head.publicationSha256);

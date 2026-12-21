@@ -6,7 +6,8 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {BROWSER_SUPPORT_MS, ERP_ROUTING_FORMAT, compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
 import {servingApplicationTopology} from './serving-application-topology.mjs';
-import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
+import * as routing from './browser-release-routing.mjs';
+import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
@@ -49,7 +50,7 @@ function assertRetainedLegacyContainer(row, service, network, detached = false) 
     'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
 }
 
-export function inspectPreviewProject(rows, ids, network, native = false) {
+export function inspectPreviewProject(rows, ids, network, native = false, apiServices = new Set()) {
   assert.ok(Array.isArray(rows) && rows.length === ids.length && new Set(rows.map(row => row.Id)).size === rows.length
     && rows.every(row => ids.includes(row.Id)), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
   assert.ok(containerId.test(network.Id) && network.Name === projectNetwork && network.Scope === 'local' && network.Driver === 'bridge'
@@ -68,11 +69,11 @@ export function inspectPreviewProject(rows, ids, network, native = false) {
     } else if (retainedServices.includes(service)) {
       assertRetainedLegacyContainer(row, service, network);
     } else {
-      assert.ok(activeServices.includes(service), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
+      assert.ok(activeServices.includes(service) || apiServices.has(service), 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
       active[service] = row;
     }
   }
-  assert.ok(Object.keys(active).length <= 8, 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
+  assert.ok(Object.keys(active).length <= 8 + apiServices.size, 'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
   if (native) {
     assert.ok(seen.has('postgres'),'ERP_PREVIEW_RETAINED_POSTGRES_MISSING');
     const backend = active.backend;
@@ -299,10 +300,22 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     assert.equal(imageInspection.Config.Labels['io.sabalan.browser.build-id'], manifest.browserId);
     assert.ok(!Object.keys(imageInspection.Config.Volumes ?? {}).length, 'ERP_PREVIEW_CANDIDATE_VOLUME');
 
+    const candidateApi = manifest.format==='sabalan-qualified-erp-artifacts/v1' && routing.erpApiSlot
+      ? routing.erpApiService({slotId:routing.erpApiSlot(manifest.browserId),buildId:manifest.browserId}) : undefined;
+    const publications=path.join(repository,'.deploy-state/erp-blue-green/publications');
+    const apiServices = new Set();
+    if (candidateApi) apiServices.add(candidateApi);
+    if (fs.existsSync(path.join(publications,'published-00000001.json'))) {
+      const first=await new BrowserRoutingStore({directory:publications}).readPublication();
+      for (const binding of first.registry.apiBindings) {
+        if (binding.slotId!=='backend_single') apiServices.add(routing.erpApiService(binding));
+      }
+    }
+    assert.ok(apiServices.size<=3,'ERP_PREVIEW_API_CENSUS_CHANGED');
     let retainedPostgresId;
     function inspectProject() {
       const ids = docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=' + project]).trim().split(/\s+/);
-      assert.ok(ids.length <= 8 + retainedServices.length && ids.every(id => containerId.test(id)),
+      assert.ok(ids.length <= 8 + retainedServices.length + apiServices.size && ids.every(id => containerId.test(id)),
         'ERP_PREVIEW_COMPOSE_PROJECT_REQUIRED');
       const [network] = parse(['network','inspect',projectNetwork]);
       const rows = parse(['inspect', ...ids]);
@@ -312,7 +325,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
         retainedPostgresId ??= old.Id;
         assert.equal(old.Id,retainedPostgresId,'ERP_PREVIEW_RETAINED_POSTGRES_CHANGED');
       }
-      return inspectPreviewProject(rows, ids, network, native);
+      return inspectPreviewProject(rows, ids, network, native, apiServices);
     }
 
     let {active:current, network, retained} = inspectProject();
@@ -339,12 +352,37 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.equal(recovery.Id,manifest.recoveryPostgres,'ERP_PREVIEW_RECOVERY_POSTGRES_CHANGED');
     }
     const route = inspectBlueGreenCandidate(repository, servingCommit, manifest.commit);
-    assert.ok(route.route === 'blue-green-qualification', 'ERP_PREVIEW_PROTECTED_MAINTENANCE:' + route.reason);
+    const previousApi = publication?.registry.apiBindings.find(row=>row.buildId===serving?.id);
+    const followup = previousApi && previousApi.slotId!=='backend_single';
+    const versioned = followup ? inspectPairedUiCandidate(repository,servingCommit,manifest.commit)
+      : route.route!=='blue-green-qualification'
+        ? inspectVersionedCandidate(repository,servingCommit,manifest.commit,baselineCommit) : null;
+    if (versioned) {
+      assert.ok(publication && candidateApi && versioned.route===(followup?'paired-ui-qualification':'versioned-api-qualification'),
+        'ERP_PREVIEW_PROTECTED_MAINTENANCE:' + versioned.reason);
+    } else assert.ok(!current[candidateApi],'ERP_PREVIEW_API_UNEXPECTED');
     assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
     assert.equal(git('status','--porcelain','--untracked-files=normal'), '', 'ERP_PREVIEW_SERVING_CHECKOUT_DIRTY');
     assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
-    if (publication) assert.ok(publication.registry.apiBindings.every(binding=>binding.image===current.backend.Image), 'ERP_PREVIEW_BACKEND_CHANGED');
-    else assert.equal(baselineCommit, servingCommit);
+    const retainedApis=[];
+    if (publication) {
+      for (const binding of publication.registry.apiBindings) {
+        if (binding.slotId==='backend_single') {
+          assert.equal(binding.image,current.backend.Image,'ERP_PREVIEW_BACKEND_CHANGED');
+          continue;
+        }
+        const {verifyErpApiCarrier,erpWorkerSha256}=await import('./erp-api-carrier.mjs');
+        const service=routing.erpApiService(binding);
+        const api=verifyErpApiCarrier({row:current[service],binding,workerSha256:erpWorkerSha256(current.backend),
+          edgeAddress:current['erp-release-edge'].NetworkSettings.Networks[projectNetwork].IPAddress,
+          qaPlanSha256:target.qaPlanSha256 ?? undefined});
+        const owner=publication.registry.builds.find(build=>build.id===binding.buildId);
+        assert.equal(api.commit,current[erpFrontendService(owner.slotId,owner.id)].Config.Labels['io.sabalan.performance.source-commit']);
+        retainedApis.push(service);
+      }
+    } else assert.equal(baselineCommit, servingCommit);
+    assert.ok([...apiServices].every(role=>!current[role] || role===candidateApi || retainedApis.includes(role)),
+      'ERP_PREVIEW_API_CENSUS_CHANGED');
     if (!native) assert.equal(current.postgres.Image, manifest.recoveryPostgres);
     const database = native ? nativeCapacity(info.DockerRootDir,Boolean(current[slotService])).identity : null;
     const measure = withCandidate => {
@@ -354,7 +392,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       return sample.capacity;
     };
 
-    const preserved = ['backend',...(native ? [] : ['postgres']),'nginx',...(publication?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'])];
+    const preserved = ['backend',...retainedApis,...(native ? [] : ['postgres']),'nginx',...(publication?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'])];
     const preservedIdentities = Object.fromEntries(preserved.map(role=>[role,inspectIncarnation(current[role])]));
     const baseline = {backend:previewIncarnationEvidence(preservedIdentities.backend),postgres:database ?? previewIncarnationEvidence(preservedIdentities.postgres),
       frontend:previewIncarnationEvidence(preservedIdentities[servingService]),nginx:previewIncarnationEvidence(preservedIdentities.nginx)};
@@ -434,11 +472,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const stagedBuild = {id:observed.id,application:'erp',image,slotId,manifestSha256:observed.manifestSha256,assets:observed.assets,
       actionIds:[],retiredAt:null,supportUntil:null};
     const builds = [...(publication?.registry.builds.filter(build=>build.id!==retired.id) ?? []),retired,stagedBuild];
-    const binding = {slotId:'backend_single', image:current.backend.Image,
+    const apiImage = versioned && manifest.images.backend.archiveGraph[store==='containerd'?'index':'config'];
+    const binding = versioned ? {slotId:routing.erpApiSlot(observed.id),image:apiImage,
+      manifestSha256:createHash('sha256').update(apiImage+':'+manifest.commit).digest('hex')} : {slotId:'backend_single', image:current.backend.Image,
       manifestSha256:createHash('sha256').update(current.backend.Image + ':' + baselineCommit).digest('hex')};
     compileBrowserRoutingRegistry({format:ERP_ROUTING_FORMAT,generation:(publication?.generation ?? 1)+1,current:{erp:observed.id},
       legacy:publication?.registry.legacy ?? {erp:blue.id},builds,
-      apiBindings:builds.map(build => ({...binding,buildId:build.id,browserManifestSha256:build.manifestSha256}))});
+      apiBindings:builds.map(build => publication?.registry.apiBindings.find(row=>row.buildId===build.id) ?? ({...binding,buildId:build.id,browserManifestSha256:build.manifestSha256}))});
 
     assertLock();
     ensureNoRecovery(repository, envFile);
@@ -456,7 +496,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       : null;
     if (recovery) assert.equal(recovery.container,incarnation.id,'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
     assertLock();
-    return {...(recovery ? {recovery} : {}),format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
+    const api = versioned ? {image:apiImage,backendTree:versioned.backendTree,operationsTree:versioned.operationsTree} : null;
+    if (api && mode==='observe') {
+      const row = final[candidateApi];
+      assert.ok(row && row.Image===api.image && row.State.Health?.Status==='healthy','ERP_PREVIEW_API_MISSING');
+      assert.equal(row.Config.Labels['io.sabalan.performance.source-commit'],manifest.commit);
+    }
+    return {...(api ? {api} : {}),...(recovery ? {recovery} : {}),format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
       manifestSha256:pin, backendCommit:baselineCommit,edgeImage:current['erp-release-edge']?.Image ?? running.Image,
       publicationSha256:publication?.publicationSha256 ?? null,
       slot:{...previewIncarnationEvidence(incarnation), service:slotService,slotId, buildId:observed.id, browserManifestSha256:observed.manifestSha256,

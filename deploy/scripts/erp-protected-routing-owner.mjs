@@ -5,14 +5,14 @@ import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {BrowserRoutingPublicationLock, BrowserRoutingStore} from './browser-routing-store.mjs';
-import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
+import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {assertProtectedErpRemoteMount,protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
 import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
 import {loseErpQaAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
   verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
-import {erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback} from './erp-frontend-slots.mjs';
+import {erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback,verifyErpRestore,verifyRetiredApi} from './erp-frontend-slots.mjs';
 import {openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
 
 const project = 'sabalanerp';
@@ -175,7 +175,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   qualificationFile,qualificationSha256,retirementService,qaAuthority}) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(), 'ERP_ROUTING_NATIVE_OWNER_REQUIRED');
   assert.equal(fs.realpathSync(repository),repository);
-  assert.ok(['bootstrap','promote','rollback','observe-rollback','observe','retire-slot'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
+  assert.ok(['bootstrap','promote','rollback','observe-rollback','observe','restore','observe-restore','retire-slot'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
   const online = operation !== 'bootstrap';
   assertProtectedLock(repository);
   const target = verifyProtectedErpTarget(repository,envFile,online ? process.env : protectedQaSelectorEnvironment(process.env));
@@ -233,10 +233,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   const root = path.join(repository,directoryName);
   const routingDirectory = path.join(root,'publications');
   const confirmingRollback = operation === 'observe-rollback';
-  const observation = confirmingRollback ? {expectedRollbackFrom:expectedPublicationSha256} : {};
-  if (confirmingRollback) assert.match(expectedPublicationSha256,hash);
+  const confirmingSwitch = confirmingRollback || operation==='observe-restore';
+  const observation = confirmingSwitch ? {expectedRollbackFrom:expectedPublicationSha256} : {};
+  if (confirmingSwitch) assert.match(expectedPublicationSha256,hash);
   const initialHead = online ? await new BrowserRoutingStore({directory:routingDirectory}).readPublication(observation) : null;
-  if (online && !confirmingRollback) assert.equal(initialHead.publicationSha256,expectedPublicationSha256,'ERP_ROUTING_PREDECESSOR_CHANGED');
+  if (online && !confirmingSwitch) assert.equal(initialHead.publicationSha256,expectedPublicationSha256,'ERP_ROUTING_PREDECESSOR_CHANGED');
   const physical = initialHead?.registry.builds.map(build=>erpFrontendService(build.slotId,build.id)) ?? ['frontend'];
   assert.equal(new Set(physical).size,physical.length,'ERP_ROUTING_PHYSICAL_SLOT_REUSED');
   const hostDatabase = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
@@ -271,6 +272,15 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   assert.equal(mount('/run/sabalan-erp-edge')?.Source,path.join(root,'configuration'));
   assert.equal(mount('/run/sabalan-erp-edge').RW,false);
   assert.equal(mount('/app/erp-edge-journals')?.Source,path.join(root,'journals'));
+  if (decision.api) {
+    const scripts=mount('/opt/sabalan-edge');
+    assert.ok(scripts?.Type==='bind' && !scripts.RW,'ERP_ROUTING_EDGE_SCRIPTS_REQUIRED');
+    for (const file of ['erp-blue-green-edge-service.mjs','browser-release-routing.mjs','api-release-routing.mjs',
+      'browser-release-proxy.mjs','socket-release-proxy.mjs','release-endpoint-catalog.mjs']) {
+      const expected=createHash('sha256').update(fs.readFileSync(path.join(here,file))).digest('hex');
+      readPinnedContent(path.join(scripts.Source,file),expected,{maximum:1024**2});
+    }
+  }
   const ingressConfiguration = JSON.parse(readPinnedContent(path.join(root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
   const network = project+'_erp_edge_ingress';
   assert.deepEqual(ingressConfiguration,{domain,ingressAddress:baseline.nginx.NetworkSettings.Networks[network]?.IPAddress,
@@ -328,6 +338,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
 
   async function runPublication() {
   const {deploymentId,releaseId,targetCommit,leaseToken} = initialSession ?? {};
+  function readyFor(registry,id=registry?.current.erp) {
+    const binding = registry?.apiBindings.find(row=>row.buildId===id);
+    assert.ok(!registry || binding,'ERP_ROUTING_BACKEND_BINDINGS_CHANGED');
+    return {ready:true,runtimeRole:binding && binding.slotId!=='backend_single'?'erp-api':'standalone'};
+  }
   async function assertOperationalAuthority() {
     assertProtectedLock(repository);
     await assertRemote();
@@ -398,8 +413,9 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const markerFile = '/app/recovery-coordination/deployment-maintenance.json';
     if (online) {
       docker(['exec',baseline.nginx.Id,'sh','-ec','test ! -e "$1" && test ! -L "$1"','erp-routing',markerFile]);
+      const live = await new BrowserRoutingStore({directory:routingDirectory}).readPublication();
       const ready = publicGet(domain,'/api/ready');
-      assert.deepEqual(JSON.parse(ready),{ready:true,runtimeRole:'standalone'},'ERP_ROUTING_PUBLIC_BACKEND_NOT_READY');
+      assert.deepEqual(JSON.parse(ready),readyFor(live.registry),'ERP_ROUTING_PUBLIC_BACKEND_NOT_READY');
     } else {
       const marker = JSON.parse(docker(['exec',baseline.nginx.Id,'cat',markerFile]));
       assert.equal(marker.deploymentId,deploymentId);
@@ -438,13 +454,19 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   function publicGet(host,resource) {
     return native(repository,'curl',[...publicCurl,'--noproxy','*','--fail','--max-time','10','--silent','--show-error','https://'+host+resource]);
   }
-  const readBack = async (build,publication) => {
+  const readBack = async (build,receipt) => {
+    const publication = online ? await new BrowserRoutingStore({directory:routingDirectory}).readPublication() : null;
+    if (online) assert.equal(publication.publicationSha256,receipt.publicationSha256,'ERP_ROUTING_PUBLISHED_HEAD_CHANGED');
     const probe = (resource,buildId) => docker(['exec',baseline.nginx.Id,'wget','-q','-O','-',
       '--header','Host: '+domain,'--header','X-Forwarded-Proto: https','--header','X-Forwarded-For: 127.0.0.1',
       ...(buildId?['--header','x-deployment-id: '+buildId]:[]),'http://erp-routing-ingress:3199'+resource]);
     const page = probe('/login');
     assert.ok(page.includes('dpl='+build.id),'ERP_ROUTING_FIRST_BROWSER_NOT_OBSERVED');
-    assert.deepEqual(JSON.parse(probe('/api/ready',build.id)),{ready:true,runtimeRole:'standalone'},'ERP_ROUTING_BACKEND_NOT_OBSERVED');
+    for (const item of publication?.registry.builds ?? [build]) {
+      if (item.supportUntil && Date.parse(item.supportUntil)<=Date.now()) continue;
+      assert.deepEqual(JSON.parse(probe('/api/ready',item.id)),readyFor(publication?.registry,item.id),
+        'ERP_ROUTING_BACKEND_NOT_OBSERVED');
+    }
     if (online) {
       assert.equal(publication.registry.current.erp,build.id);
       verifyErpBrowserReadback(publication,(resource,id)=>execFileSync('/usr/bin/curl',[
@@ -453,6 +475,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         {env:nativeEnvironment,encoding:resource==='/login'?'utf8':null,maxBuffer:2*1024**2,timeout:12000}));
     }
     await assertOperationalAuthority();
+    if (online) assert.equal((await new BrowserRoutingStore({directory:routingDirectory}).readPublication()).publicationSha256,
+      receipt.publicationSha256,'ERP_ROUTING_PUBLISHED_HEAD_CHANGED');
   };
   const backend = {slotId:'backend_single',image:baseline.backend.Image,manifestSha256:createHash('sha256')
     .update(baseline.backend.Image+':'+baseline.backend.Config.Labels['io.sabalan.performance.source-commit']).digest('hex')};
@@ -490,6 +514,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.ok(row,'ERP_ROUTING_RETIREMENT_CARRIER_CHANGED');
       return [row.Id,row.Image,row.State.StartedAt,row.Config.Labels['io.sabalan.browser.build-id']];
     };
+    const apiReceipt = path.join(root,'retiring-api-'+carrier.Id+'.json');
     let remaining = head;
     if (plan.retire) {
       const build = plan.retire;
@@ -506,6 +531,15 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         try {fs.fsyncSync(dirFd);} finally {fs.closeSync(dirFd);}
       } catch(error) {if (error.code!=='EEXIST') throw error;}
       assertReceipt(record);
+      const binding=head.registry.apiBindings.find(item=>item.buildId===build.id);
+      if (binding.slotId!=='backend_single') {
+        const {erpApiService}=await import('./browser-release-routing.mjs');
+        const {installPrivate,syncDirectory}=await import('./qualified-erp-artifacts.mjs');
+        const api=service(erpApiService(binding));
+        const bytes=Buffer.from(JSON.stringify({binding,predecessor:head.publicationSha256,carrier:birth(api)})+'\n');
+        installPrivate(apiReceipt,bytes,createHash('sha256').update(bytes).digest('hex'));
+        syncDirectory(root);
+      }
       const initPid = edge.State.Pid;
       const command = '/opt/sabalan-edge/erp-blue-green-edge-service.mjs';
       const children = fs.readFileSync(`/proc/${initPid}/task/${initPid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
@@ -526,6 +560,34 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     assert.ok(after.registry.builds.every(build=>erpFrontendService(build.slotId,build.id)!==target),'ERP_ROUTING_SLOT_STILL_HELD');
     await readBack(current,after);
     validateOwnedNetwork();
+    if (proof.binding.slotId!=='backend_single') {
+      const {erpApiService}=await import('./browser-release-routing.mjs');
+      const name=erpApiService(proof.binding);
+      const record=JSON.parse(readPinnedContent(apiReceipt,undefined,{privatePlan:true,maximum:4096}));
+      assert.deepEqual(record.binding,proof.binding);
+      assert.equal(record.predecessor,proof.predecessor);
+      const api=service(name,true);
+      if (api) {
+        assert.deepEqual(record.carrier,birth(api),'ERP_ROUTING_RETIREMENT_API_CHANGED');
+        assertProtectedLock(repository);
+        lock.assertOwned();
+        // Keep the process alive until its guardian has reaped all descendants
+        // and observed SQL quiet. A lost Docker response resumes from the receipt.
+        if (api.State.Running) docker(['stop','--time','-1',api.Id]);
+        const stopped=service(name,true);
+        assert.deepEqual(record.carrier,birth(stopped),'ERP_ROUTING_RETIREMENT_API_CHANGED');
+        const coordination=baseline.backend.Mounts.find(m=>m.Destination==='/app/recovery-coordination');
+        const digest=createHash('sha256').update(proof.build.id).digest('hex');
+        const file=path.join(coordination.Source,'erp-api',digest,'deployment-runtime-native.json');
+        const claim=JSON.parse(readPinnedContent(file,undefined,{maximum:16384}));
+        verifyRetiredApi(proof.binding,record.carrier[0],stopped,claim);
+        assertProtectedLock(repository);
+        lock.assertOwned();
+        assert.equal((await store.readPublication()).publicationSha256,after.publicationSha256);
+        docker(['rm',stopped.Id]);
+        assert.equal(service(name,true),null,'ERP_ROUTING_RETIREMENT_API_STILL_PRESENT');
+      }
+    }
     const pinned = service(target,true);
     assert.deepEqual(birth(pinned),birth(carrier),'ERP_ROUTING_RETIREMENT_CARRIER_CHANGED');
     if (pinned.State.Running) docker(['stop','--time','30',pinned.Id]);
@@ -570,15 +632,43 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const prior = head.registry.builds.find(build=>build.id===head.rollbackBuildId);
     const currentCarrier = baseline[erpFrontendService(current.slotId,current.id)];
     const servingCommit = currentCarrier.Config.Labels['io.sabalan.performance.source-commit'];
+    let previousPaired = false;
+    const retainedChecks = [];
     for (const binding of head.registry.apiBindings) {
+      if (binding.slotId!=='backend_single') {
+        const owner = head.registry.builds.find(build=>build.id===binding.buildId);
+        const {erpApiService}=await import('./browser-release-routing.mjs');
+        const {verifyErpApiCarrier,erpWorkerSha256}=await import('./erp-api-carrier.mjs');
+        const name = erpApiService(binding);
+        const pinned = nativeIdentity({api:service(name)});
+        const commit = baseline[erpFrontendService(owner.slotId,owner.id)].Config.Labels['io.sabalan.performance.source-commit'];
+        const workerSha256 = erpWorkerSha256(baseline.backend);
+        const edgeAddress = edge.NetworkSettings.Networks[project+'_app_network'].IPAddress;
+        retainedChecks.push(()=>{
+          const row = service(name);
+          assert.deepEqual(nativeIdentity({api:row}),pinned,'ERP_ROUTING_RETAINED_API_CHANGED');
+          assert.equal(erpWorkerSha256(service('backend')),workerSha256,'ERP_ROUTING_WORKER_CHANGED');
+          const verified=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,
+            qaPlanSha256:target.qaPlanSha256 ?? undefined});
+          assert.equal(verified.commit,commit);
+        });
+        if (owner.image===decision.blueImage && commit===decision.servingCommit) previousPaired=true;
+        continue;
+      }
       assert.ok(binding.image===backend.image && binding.slotId===backend.slotId && binding.manifestSha256===backend.manifestSha256,
         'ERP_ROUTING_BACKEND_BINDINGS_CHANGED');
     }
+    assertCandidate = ()=>retainedChecks.forEach(check=>check());
+    assertCandidate();
     if (operation === 'retire-slot') return retireSlot({store,lock,head,current,servingCommit});
     const row = service(decision.slotService);
     assert.equal(row.Image,decision.greenImage,'ERP_ROUTING_QUALIFIED_GREEN_CHANGED');
     const pinned = nativeIdentity({green:row});
-    assertCandidate = () => assert.deepEqual(nativeIdentity({green:service(decision.slotService)}),pinned,'ERP_ROUTING_CANDIDATE_CHANGED');
+    const checkRetained = assertCandidate;
+    assertCandidate = () => {
+      checkRetained();
+      assert.deepEqual(nativeIdentity({green:service(decision.slotService)}),pinned,'ERP_ROUTING_CANDIDATE_CHANGED');
+    };
     const rollback = operation === 'rollback' || confirmingRollback;
     assert.ok((rollback || row.State.Health?.Status === 'healthy') && !row.HostConfig.PublishAllPorts && !Object.values(row.NetworkSettings.Ports).some(Boolean),
       'ERP_ROUTING_CANDIDATE_NOT_PRIVATE');
@@ -591,7 +681,39 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const green = observed.browser;
     const stagedCommit = row.Config.Labels['io.sabalan.performance.source-commit'];
     assert.equal(stagedCommit,decision.candidateCommit);
-    assert.equal(inspectBlueGreenCandidate(repository,decision.servingCommit,stagedCommit).route,'blue-green-qualification','ERP_ROUTING_INCOMPATIBLE_SOURCE');
+    let nextBackend = backend;
+    if (decision.api) {
+      const qualified = previousPaired ? inspectPairedUiCandidate(repository,decision.servingCommit,stagedCommit)
+        : inspectVersionedCandidate(repository,decision.servingCommit,stagedCommit,decision.backendCommit);
+      assert.equal(qualified.route,previousPaired?'paired-ui-qualification':'versioned-api-qualification',
+        'ERP_ROUTING_INCOMPATIBLE_SOURCE');
+      assert.deepEqual(decision.api,{image:decision.api.image,operationsTree:qualified.operationsTree,backendTree:qualified.backendTree});
+      const {erpApiCarrierPlan,verifyErpApiCarrier,erpWorkerSha256} = await import('./erp-api-carrier.mjs');
+      const workerSha256 = erpWorkerSha256(baseline.backend);
+      const edgeAddress = edge.NetworkSettings.Networks[project+'_app_network'].IPAddress;
+      const plan = erpApiCarrierPlan({buildId:green.id,image:decision.api.image,commit:stagedCommit,workerSha256,edgeAddress});
+      nextBackend = plan.binding;
+      const binding = {...nextBackend,buildId:green.id,browserManifestSha256:green.manifestSha256};
+      if (operation!=='promote') assert.deepEqual(head.registry.apiBindings.find(b=>b.buildId===green.id),binding);
+      const api = service(plan.service);
+      const apiPin = nativeIdentity({api});
+      const browserCheck = assertCandidate;
+      assertCandidate = () => {
+        browserCheck();
+        const api = service(plan.service);
+        assert.deepEqual(nativeIdentity({api}),apiPin,'ERP_ROUTING_API_CHANGED');
+        assert.equal(erpWorkerSha256(service('backend')),workerSha256,'ERP_ROUTING_WORKER_CHANGED');
+        const verified = verifyErpApiCarrier({row:api,binding,workerSha256,edgeAddress,
+          qaPlanSha256:target.qaPlanSha256 ?? undefined});
+        assert.equal(verified.commit,stagedCommit);
+        assert.equal(api.Config.Labels['io.sabalan.performance.source-hash'],decision.candidateSourceHash);
+      };
+      assertCandidate();
+    } else {
+      assert.ok(!previousPaired,'ERP_ROUTING_PAIRED_API_REQUIRED');
+      assert.equal(inspectBlueGreenCandidate(repository,decision.servingCommit,stagedCommit).route,
+        'blue-green-qualification','ERP_ROUTING_INCOMPATIBLE_SOURCE');
+    }
     if (operation === 'promote') {
       assert.equal(servingCommit,decision.servingCommit,'ERP_ROUTING_QUALIFIED_BLUE_CHANGED');
       assert.equal(current.image,decision.blueImage,'ERP_ROUTING_QUALIFIED_BLUE_CHANGED');
@@ -611,14 +733,36 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.equal(imageStore === 'classic' ? artifact.images.frontend.archiveGraph.config : artifact.images.frontend.archiveGraph.index,
         green.image,'ERP_ROUTING_CANDIDATE_IMAGE_CHANGED');
       validateInstalledApplicationGraph({...artifact.images.frontend,image:green.image},imageInspection,imageStore);
-      const record = await store.promoteErpFrontend(green,backend,expectedPublicationSha256);
-      try {await readBack(green,record);}
+      if (decision.api) {
+        const [apiImage] = JSON.parse(docker(['image','inspect',nextBackend.image]));
+        validateInstalledApplicationGraph({...artifact.images.backend,image:nextBackend.image},apiImage,imageStore);
+      }
+      const record = await store.promoteErpFrontend(green,nextBackend,expectedPublicationSha256);
+      try {await readBack(green,record);assertCandidate();}
       catch(error) {
         const returned = await store.rollbackErpFrontend(record.publicationSha256);
         await readBack(current,returned);
         throw error;
       }
       loseErpQaAcknowledgement(qaAuthority,operation);
+      return record;
+    }
+    if (operation==='restore') {
+      const expected = verifyErpRestore(head,decision);
+      assert.equal(servingCommit,decision.servingCommit);
+      assert.deepEqual(observe(currentCarrier,current.slotId).browser,current);
+      assert.deepEqual({...expected,retiredAt:null,supportUntil:null},green);
+      const previous = 'published-'+String(head.generation-1).padStart(8,'0')+'.json';
+      const expectedRollbackFrom = createHash('sha256').update(fs.readFileSync(path.join(routingDirectory,previous))).digest('hex');
+      assert.equal((await store.readPublication({expectedRollbackFrom})).publicationSha256,head.publicationSha256);
+      await readBack(current,head);
+      const record = await store.rollbackErpFrontend(expectedPublicationSha256);
+      try {await readBack(green,record);assertCandidate();}
+      catch(error) {
+        const returned = await store.rollbackErpFrontend(record.publicationSha256);
+        await readBack(current,returned);
+        throw error;
+      }
       return record;
     }
     if (confirmingRollback) {
@@ -632,13 +776,13 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       return head;
     }
     assert.equal(head.registry.current.erp,green.id,'ERP_ROUTING_CURRENT_GREEN_REQUIRED');
-    if (operation === 'observe') await readBack(green,head);
+    if (operation === 'observe' || operation==='observe-restore') await readBack(green,head);
     assert.equal(prior?.image,decision.blueImage,'ERP_ROUTING_ROLLBACK_FRONTEND_CHANGED');
     const priorCarrier = baseline[erpFrontendService(prior.slotId,prior.id)];
     assert.equal(priorCarrier.Config.Labels['io.sabalan.performance.source-commit'],decision.servingCommit);
     const original = observe(priorCarrier,prior.slotId).browser;
     assert.equal(original.manifestSha256,prior.manifestSha256,'ERP_ROUTING_RETAINED_BROWSER_CHANGED');
-    if (operation === 'observe') return head;
+    if (operation === 'observe' || operation==='observe-restore') return head;
     const record = await store.rollbackErpFrontend(expectedPublicationSha256);
     await readBack(prior,record);
     loseErpQaAcknowledgement(qaAuthority,operation);

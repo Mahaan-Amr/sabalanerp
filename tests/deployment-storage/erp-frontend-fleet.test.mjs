@@ -80,3 +80,25 @@ test('promotion retry observes the durable head, rejecting a returned or retired
   history.promotedFrontends.delete(candidate.id);
   assert.equal(erpPromotionAction(head,history,decisions[1],candidate.id),'promote');
 });
+
+test('return to a previously rolled back carrier requires a confirmed rollback of that exact image pair',async()=>{
+  const {verifyErpRestore} = await import('../../deploy/scripts/erp-frontend-slots.mjs');
+  const {head,decisions} = fleet();
+  head.registry.current.erp='erp_build_1';
+  head.rollbackBuildId='erp_build_2';
+  const restored = verifyErpRestore(head,decisions[1]);
+  assert.equal(restored.id,'erp_build_2');
+  head.rollbackBuildId='erp_build_0';
+  assert.throws(()=>verifyErpRestore(head,decisions[1]),/RESTORE/);
+});
+
+test('an expired paired API requires its own original identity and quiet guardian before removal',async()=>{
+  const {verifyRetiredApi} = await import('../../deploy/scripts/erp-frontend-slots.mjs');
+  const binding={buildId:'erp_retired',image:'api-image'};
+  const row={Id:'original',Image:'api-image',State:{Status:'exited',Running:false,ExitCode:0}};
+  const claim={format:'sabalan-runtime-native/v1',role:'erp-api',buildId:'erp_retired',phase:'QUIESCENT',
+    nativeReaped:true,databaseQuiet:true,nativeStatus:0};
+  verifyRetiredApi(binding,'original',row,claim);
+  assert.throws(()=>verifyRetiredApi(binding,'changed',row,claim),/RETIREMENT/);
+  assert.throws(()=>verifyRetiredApi(binding,'original',row,{...claim,databaseQuiet:false}),/RETIREMENT/);
+});

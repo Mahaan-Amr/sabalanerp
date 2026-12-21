@@ -14,7 +14,7 @@ const hash = input => createHash('sha256').update(input).digest('hex');
 const image = digit => 'sha256:'+digit.repeat(64);
 const bytes = value => Buffer.from(JSON.stringify(value));
 
-function rehearsal(rotating=false) {
+function rehearsal(rotating=false,versioned=false) {
   const blueBuild = 'erp_'+'b'.repeat(32);
   const greenBuild = 'erp_'+'e'.repeat(32);
   const artifact = {
@@ -33,6 +33,7 @@ function rehearsal(rotating=false) {
     backendImage:image('6'),blueImage:image('8'),greenImage:image('b'),edgeImage:image('8'),postgresImage:image('a'),
     slotId:'frontend_green',
   };
+  if (versioned) decision.api={image:image('c'),operationsTree:'a'.repeat(40),backendTree:'b'.repeat(40)};
   const service = rotating?'frontend-staging':'frontend-green';
   if (rotating) decision.slotId = 'frontend_staging_'+hash(greenBuild);
   const producer = (id,slotId,producerImage,manifestSha256) =>
@@ -42,8 +43,10 @@ function rehearsal(rotating=false) {
   const retire = record => ({...record,retiredAt:'2026-12-14T11:00:00.000Z',supportUntil:'2026-12-15T11:00:00.000Z'});
   const publication = (generation,previousPublicationSha256,current,builds) => {
     const registry = {format:ERP_ROUTING_FORMAT,generation,current:{erp:current},legacy:{erp:blueBuild},builds,
-      apiBindings:builds.map(build=>({buildId:build.id,browserManifestSha256:build.manifestSha256,slotId:'backend_single',
-        image:decision.backendImage,manifestSha256:hash(decision.backendImage+':'+decision.backendCommit)}))};
+      apiBindings:builds.map(build=>({buildId:build.id,browserManifestSha256:build.manifestSha256,
+        ...(versioned && build.id===greenBuild
+          ? {slotId:'backend_api_'+hash(build.id),image:image('c'),manifestSha256:hash(image('c')+':'+decision.candidateCommit)}
+          : {slotId:'backend_single',image:decision.backendImage,manifestSha256:hash(decision.backendImage+':'+decision.backendCommit)})}))};
     const raw = JSON.stringify({format:'sabalan-browser-publication/v1',generation,previousPublicationSha256,
       registryIdentity:browserRoutingIdentity(registry),registry});
     return {raw,sha256:hash(raw)};
@@ -59,6 +62,7 @@ function rehearsal(rotating=false) {
     ['green',decision.greenImage,decision.candidateCommit],
   ].map(([role,immutableImage,sourceCommit],index)=>[role,{id:String(index+1).repeat(64),image:immutableImage,
     sourceCommit,pid:1000+index,startedAt:'2026-12-14T10:00:00.000Z'}]));
+  if (versioned) runtime.api={...runtime.green,id:'b'.repeat(64),image:image('c')};
   if (rotating) runtime['frontend-green'] = {...runtime.blue,id:'a'.repeat(64),image:image('a')};
   const plan = {format:'sabalan-qa-rehearsal-target/v2',domain:'erp.qa.test',qaRoot:'/srv/sabalanerp-qa',
     networkNamespace:'sabalanerp-qa',networkNamespaceIdentity:'net:[145]',backupHost:'qa-backup',productionBackupHost:'prod-backup',
@@ -86,7 +90,8 @@ function rehearsal(rotating=false) {
   const run = {
     format:'sabalan-erp-native-rehearsal-evidence/v2',runId,repository:decision.repository,
     qa:{database,planSha256:hash(bytes(plan)),rawPlan:bytes(plan).toString()},
-    preview:JSON.stringify({format:'sabalan-erp-private-preview-observation/v1',servingCommit:decision.servingCommit,
+    ...(versioned ? {api:{...decision.api,workerSha256:'7'.repeat(64)}} : {}),
+    preview:JSON.stringify({api:decision.api,format:'sabalan-erp-private-preview-observation/v1',servingCommit:decision.servingCommit,
       backendCommit:decision.backendCommit,candidateCommit:decision.candidateCommit,edgeImage:decision.edgeImage,
       manifestSha256:decision.artifactManifestSha256,publicationSha256:baseline.sha256,
       slot:{...runtime.green,service,slotId:decision.slotId,buildId:greenBuild,browserManifestSha256:green.manifestSha256},
@@ -215,4 +220,19 @@ test('the third carrier needs runtime proof of the older retained producer throu
   assert.equal(enroll(fixture).slotService,'frontend-staging');
   delete fixture.run.runtime.before['frontend-green'];
   assert.throws(()=>enroll(fixture),/RETAINED/);
+});
+
+test('a shared backend rehearsal cannot certify a versioned API',()=>{
+  const fixture = rehearsal(true);
+  fixture.decision.api = {image:image('c'),backendTree:'a'.repeat(40),operationsTree:'b'.repeat(40)};
+  assert.throws(()=>enroll(fixture),/API/);
+});
+
+test('the rehearsed API stays paired through rollback with one unchanged worker',()=>{
+  const fixture = rehearsal(true,true);
+  assert.equal(enroll(fixture).api.image,image('c'));
+  const changed=structuredClone(fixture.run.runtime.before);
+  changed.api.id=changed.backend.id;
+  fixture.run.runtime.completed=changed;
+  assert.throws(()=>enroll(fixture),/READBACK_REPLACED_RUNTIME/);
 });

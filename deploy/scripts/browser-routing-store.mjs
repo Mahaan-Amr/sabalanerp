@@ -146,7 +146,8 @@ export class BrowserRoutingStore {
       const removed = new Set(retirement ? assertRetirement(previous, record.registry, rollbackBuildId,
         prior?.sha256, record.retirement) : []);
       for (const id of removed) retiredFrontends.set(id,{predecessor:prior.sha256,
-        publicationSha256:current.sha256, build:previous.builds.find(build=>build.id===id)});
+        publicationSha256:current.sha256, build:previous.builds.find(build=>build.id===id),
+        binding:previous.apiBindings.find(binding=>binding.buildId===id)});
       assertTransition(previous, record.registry, supportPromises, seenBuildIds, seenSlotIds, removed);
       rollbackFrom = null;
       if (previous?.format === ERP_ROUTING_FORMAT && previous.current.erp !== record.registry.current.erp) {

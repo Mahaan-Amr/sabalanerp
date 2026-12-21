@@ -111,3 +111,19 @@ export function erpPromotionAction({registry},history,decision,id) {
     'ERP_FRONTEND_ALREADY_PUBLISHED');
   return 'promote';
 }
+
+export function verifyErpRestore({registry,rollbackBuildId},decision) {
+  const prior = registry.builds.find(row=>row.id===rollbackBuildId);
+  const serving = registry.builds.find(row=>row.id===registry.current.erp);
+  assert.ok(prior && prior.image===decision.greenImage && prior.slotId===decision.slotId
+    && serving?.image===decision.blueImage && serving.id!==prior.id,'ERP_ROUTING_RESTORE_PAIR_CHANGED');
+  return prior;
+}
+
+export function verifyRetiredApi(binding,container,row,claim) {
+  assert.ok(row.Id===container && row.Image===binding.image && row.State.Status==='exited'
+    && !row.State.Running && row.State.ExitCode===0 && claim.format==='sabalan-runtime-native/v1'
+    && claim.role==='erp-api' && claim.buildId===binding.buildId && claim.phase==='QUIESCENT'
+    && claim.nativeReaped===true && claim.databaseQuiet===true && claim.nativeStatus===0,
+    'ERP_ROUTING_RETIREMENT_API_CHANGED');
+}

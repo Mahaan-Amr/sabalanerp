@@ -32,10 +32,10 @@ export function allocationVersion(account: Projection) {
   });
 }
 
-export async function previewAdvances(tx: Prisma.TransactionClient, contracts: Contract[], account: Projection, snapshot: string, asOf: Date) {
+export async function previewAdvances(tx: Prisma.TransactionClient, contracts: Contract[], account: Pick<Projection,"advanceMovements">, snapshot: string, asOf: Date) {
   const eligible = contracts.filter(isCommerciallyFinal);
   const contractIds = eligible.filter(row=>!row.internal).map(row => row.id);
-  const result = new Map<string, { awaitingExitRials: bigint; designatedRials: bigint; version: string; needsReview: boolean }>();
+  const result = new Map<string, { grossRials: bigint; awaitingExitRials: bigint; designatedRials: bigint; version: string; needsReview: boolean }>();
   if (!eligible.length) return result;
   const items = await tx.contractItem.findMany({ where: { contractId: { in: contractIds }, retiredAt: null },
     orderBy: { id: 'asc' }, select: { id: true, contractId: true, totalPrice: true, productType: true } });
@@ -56,7 +56,7 @@ export async function previewAdvances(tx: Prisma.TransactionClient, contracts: C
     const designatedRials = account.advanceMovements.filter(row => row.contractId === contract.id).reduce((sum, row) => sum + row.deltaRials, 0n);
     const version = hashAccountingEvidence({ snapshot, lines, needsReview, ...(contract.internal && {internal:contract.internal}), contractId: contract.id, revision: contract.commercialRevision,
       status: contract.status, gross, awaitingExitRials, designatedRials });
-    result.set(contract.id, { awaitingExitRials, designatedRials, version, needsReview });
+    result.set(contract.id, { grossRials:gross, awaitingExitRials, designatedRials, version, needsReview });
   }
   return result;
 }

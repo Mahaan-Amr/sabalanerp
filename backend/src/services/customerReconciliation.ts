@@ -146,7 +146,7 @@ export async function readCustomerReconciliation(
     && (!row.customerId || row.customerId === customerId)).map(row => [row.id, row]));
   if (!bookId || !account) {
     const recognition = matchCommercialDebts(customerId, invoices, receivables, [], []);
-    return recognition.length ? { recognition, ledgerRials: null, appliedRials: 0n, refundedRials: 0n,
+    return recognition.length ? { recognition, ledgerRows:null, ledgerRials: null, appliedRials: 0n, refundedRials: 0n,
       allocatableRials: 0n, issues: [] } : null;
   }
   const profile = account.profile;
@@ -164,16 +164,16 @@ export async function readCustomerReconciliation(
     bookId, status: { in: ['POSTED', 'REVERSED'] }, postedAt: { lte: asOf }, documentDate: { lte: asOf },
   };
   const [control, lines] = await Promise.all([
-    tx.accountingLedgerLine.aggregate({
+    tx.accountingLedgerLine.findMany({
       where: { partyId: profile.accountingPartyId, accountId: { in: controlIds }, voucher: posted },
-      _sum: { debitRials: true, creditRials: true },
+      select: { id:true, voucherId:true, debitRials:true, creditRials:true, voucher:{select:{documentDate:true,referenceNumber:true}} },
     }),
     tx.accountingLedgerLine.findMany({
       where: { voucherId: { in: [...vouchers] }, voucher: posted, financialAccountId: { not: null } },
       select: { voucherId: true, financialAccountId: true, debitRials: true, creditRials: true },
     }),
   ]);
-  const balance = (row: typeof control._sum) => BigInt(row.debitRials?.toString() ?? '0') - BigInt(row.creditRials?.toString() ?? '0');
+  const balance = (row: Pick<typeof control[number],'debitRials'|'creditRials'>) => BigInt(row.debitRials?.toString() ?? '0') - BigInt(row.creditRials?.toString() ?? '0');
   const items = account.activityItems.filter(item => item.sourceKind === 'OPENING' || (item.invoiceId && item.kind === 'RECEIVABLE'));
   const vouchersById = new Map((await tx.accountingLedgerVoucher.findMany({
     where: { ...posted, id: { in: items.flatMap(item => item.ledgerVoucherId ? [item.ledgerVoucherId] : []) } },
@@ -203,8 +203,10 @@ export async function readCustomerReconciliation(
       invoiceNumber: opening ? record?.systemInvoiceNumber ?? null : item.invoiceNumber, voucherId: item.ledgerVoucherId,
       originalRials: item.originalRials, remainingRials: item.remainingRials, ledgerRials };
   });
-  return { recognition: matchCommercialDebts(customerId, invoices, receivables, items, recognition), ...reconcileCustomer(account, {
-    netRials: controlIds.length ? balance(control._sum) : null,
+  const ledgerRows = controlIds.length ? control.map(row=>({ id:row.id, voucherId:row.voucherId, at:row.voucher.documentDate,
+    label:row.voucher.referenceNumber ?? row.voucherId, amountRials:balance(row) })) : null;
+  return { ledgerRows, recognition: matchCommercialDebts(customerId, invoices, receivables, items, recognition), ...reconcileCustomer(account, {
+    netRials: ledgerRows?.reduce((sum,row)=>sum+row.amountRials,0n) ?? null,
     flows: lines.map(line => ({ voucherId: line.voucherId, financialAccountId: line.financialAccountId!, amountRials: balance(line) })),
   }, checks) };
 }

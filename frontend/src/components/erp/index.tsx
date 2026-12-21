@@ -23,7 +23,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaArrowRight, FaChevronDown, FaCheck, FaEllipsisV, FaExclamationTriangle, FaInfoCircle, FaRedo, FaSearch, FaSort, FaSortDown, FaSortUp, FaTimes } from 'react-icons/fa';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
-import { formatNumericInputText, normalizeDigits } from '@/lib/numberFormat';
+import { formatNumericInputText, formatPersianMoneyInput, normalizeDigits } from '@/lib/numberFormat';
 import { useUnarchivedDraftRefGuard } from '@/lib/useUnarchivedDraftGuard';
 
 type IconType = React.ComponentType<{ className?: string }>;
@@ -276,11 +276,12 @@ export function ErpIconButton({ label, icon: Icon, href, onClick, tone = 'neutra
 
 export const ErpInput = React.forwardRef<
   HTMLInputElement,
-  React.InputHTMLAttributes<HTMLInputElement> & { numberFormat?: 'money' }
+  React.InputHTMLAttributes<HTMLInputElement> & { numberFormat?: 'money' | 'persian-money' }
 >(function ErpInput({ className, type, inputMode, onChange, onInput, numberFormat, value, ...props }, ref) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   React.useImperativeHandle(ref, () => inputRef.current!, []);
-  const money = numberFormat === 'money';
+  const money = numberFormat === 'money' || numberFormat === 'persian-money';
+  const formatMoney = numberFormat === 'persian-money' ? formatPersianMoneyInput : formatNumericInputText;
   const badInput = React.useRef(false);
   useUnarchivedDraftRefGuard('native-number-buffer', badInput);
   const observeValidity = (input: HTMLInputElement) => {
@@ -302,7 +303,7 @@ export const ErpInput = React.forwardRef<
             ? undefined
             : erpFieldClassName;
   return <input ref={inputRef} type={money ? 'text' : type} inputMode={money ? 'decimal' : inputMode} className={cx(controlClassName, className)} {...props}
-    value={money && value != null ? formatNumericInputText(String(value)).displayText : value}
+    value={money && value != null ? formatMoney(String(value)).displayText : value}
     onInput={event => {
       observeValidity(event.currentTarget);
       onInput?.(event);
@@ -310,13 +311,13 @@ export const ErpInput = React.forwardRef<
     onChange={event => {
       observeValidity(event.currentTarget);
       if (money) {
-        const formatted = formatNumericInputText(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+        const formatted = formatMoney(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length);
         event.currentTarget.value = formatted.canonicalText;
         onChange?.(event);
         requestAnimationFrame(() => {
           const input = inputRef.current;
           if (!input) return;
-          input.value = formatNumericInputText(input.value).displayText;
+          input.value = formatMoney(input.value).displayText;
           input.setSelectionRange(formatted.caretPosition, formatted.caretPosition);
         });
         return;

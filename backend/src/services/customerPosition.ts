@@ -3,6 +3,7 @@ import type { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import type { projectCustomerAccountPrisma } from './accountingCustomerTreasuryPrisma';
 import { allocationVersion, previewAdvances } from './customerAdvance';
 import { internalContracts } from './accountingPartnerWorkspace';
+import { commercialDeadlinePassed, isCommerciallyFinal } from './ordinaryContractLifecycle';
 import { customerCheckAt } from './accountingCustomerReceiptBalance';
 
 const amount = (value: { toString(): string }) => BigInt(value.toString());
@@ -14,6 +15,7 @@ export async function customerPosition(tx: Prisma.TransactionClient,
     const contracts = resolved.sourceKind==='PARTNER' ? await internalContracts(tx,resolved.customerId,input.asOf)
       : await tx.salesContract.findMany({ where: { customerId: resolved.customerId, partnerKind: null, partnerCaseId: null, partnerCaseLink: null, createdAt: { lte: input.asOf } },
       select: { id: true, contractNumber: true, titlePersian: true, totalAmount: true, currency: true, status: true, isInactive: true,
+        firstFinancialRecordAt: true, commercialExpiresAt: true, dispatchExpiryExempt: true,
         createdAt: true, updatedAt: true, commercialFlowVersion: true, commercialRevision: true, salesApprovalRevision: true, customerAcceptanceRevision: true,
         customerCreditAmountRials: true, customerCreditPromisedDate: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] });
     // A later ordinary contract edit invalidates the current commercial snapshot
@@ -50,7 +52,9 @@ export async function customerPosition(tx: Prisma.TransactionClient,
         ? [event.ledgerVoucherId] : []);
       return [{ check, snapshot, settlementIds }];
     });
-    return { version, contracts:datedContracts.map(contract=>({...contract,advance:advances.get(contract.id)})), checks,
+    return { version, contracts:datedContracts.map(contract=>({...contract,
+      currentFinal: isCommerciallyFinal(contract) && !commercialDeadlinePassed(contract, input.asOf),
+      advance:advances.get(contract.id)})), checks,
       checkBalances: checks.map(({check,snapshot,settlementIds})=>({id:check.id, direction:check.direction, serialNumber:check.serialNumber,
         dueAt:check.dueAt, amountRials:amount(check.amountRials), ...snapshot, settlementIds})) };
 }

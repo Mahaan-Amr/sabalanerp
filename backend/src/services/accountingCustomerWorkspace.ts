@@ -1,4 +1,5 @@
 import { customerPosition } from './customerPosition';
+import { customerExitedSales } from './customerExitedSales';
 import { customerMeasures } from './customerMeasures';
 import { replaceCheckWithin, type Replacement } from './customerCheckReplacement';
 import { advanceShares } from './customerAdvanceRelease';
@@ -171,6 +172,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),
       advanceMovements: projection?.advanceMovements.map(row => ({ ...row, availableRials: available.get(row.id) ?? 0n })) ?? [], allocationVersion: version,
+      exitedSales: await customerExitedSales(tx, projection, input.asOf),
       contracts, measures:customerMeasures(projection,contracts,checkBalances,ledgerRows,input.asOf),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,

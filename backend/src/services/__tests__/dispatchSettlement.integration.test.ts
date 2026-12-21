@@ -22,7 +22,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
         { key:'bank', kind:'BANK', amountRials:150n, financialAccountId:f.financial.id, ledgerAccountId:f.bank.id },
       ], amountRials: 450n, allocations: [], idempotencyKey: randomUUID() });
     const read = async () => readCustomerWorkspace(db, { id: party,
-      asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: actor.id });
+      openingBasisAt: new Date(), asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: actor.id });
     const before = await read();
     assert.equal(before.contracts.length, 3);
     const command = { ...common, kind: 'ALLOCATION' as const, allocations: [], amountRials: 0n, idempotencyKey: randomUUID(),
@@ -75,6 +75,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.deepEqual(invoices.map(row=>[row.netRials.toFixed(),row.taxRials.toFixed(),row.grossRials.toFixed()]),[['80','20','100'],['80','20','100']]);
     assert.deepEqual(await reconcile(),result);
     const after = await read();
+    assert.deepEqual(after.exitedSales.map(row => row.amountRials), ['100','100']);
     assert.equal(after.netBalanceRials,-250n);
     assert.equal(after.debitOpenRials,0n);
     assert.equal(after.advanceMovements.filter(row=>row.kind==='CONSUME').length,4);
@@ -166,7 +167,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const other=await db.$transaction(tx=>tripInvoiceFixture(tx,f.common.occurredAt),{timeout:60000});
     const otherParty='customer:'+other.customer.id;
     const otherRead=async()=>readCustomerWorkspace(db,{id:otherParty,userId:other.actor.id,
-      asOf:(await db.$queryRaw<{at:Date}[]>`SELECT clock_timestamp() AS at`)[0].at});
+      openingBasisAt: new Date(), asOf:(await db.$queryRaw<{at:Date}[]>`SELECT clock_timestamp() AS at`)[0].at});
     const targets:string[]=[];
     const documents:Array<{id:string;queueTurnId:string}>=[];
     for (const candidateId of other.candidates) {
@@ -216,7 +217,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
     const accountId='partner:historical-account';
     const partnerRead=async (userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,
-      asOf:(await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at});
+      openingBasisAt: new Date(), asOf:(await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at});
     await assert.rejects(partnerRead('historical-partner'),{status:403});
     const internal=await partnerRead(seeded.actorId);
     assert.deepEqual(internal.contracts.map(row=>row.id),[seeded.fixture.row.internalRecordId]);

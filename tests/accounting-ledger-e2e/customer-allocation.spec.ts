@@ -547,3 +547,36 @@ test('debt and credit filters show free funds, previous payments, allocations an
   await expect(text('رزرو فاکتور')).toBeVisible();
   expect(commands).toHaveLength(0);
 });
+
+test('overview reconciles free and assigned receipts and links each card to its own details', async ({page}) => {
+  const at = '2026-10-01';
+  const {commands} = await openWorkspace(page, data => ({
+    ...data, contracts:[{...data.contracts[0],currentFinal:true,
+      advance:{grossRials:'280000000',awaitingExitRials:'280000000',designatedRials:'100005000',version:'v'}}],
+    openItems:[],activityItems:[],receipts:[{...receipt('bank','110005000','BANK'),freeRials:'9997000',refundableRials:'9997000'}],
+    measures:[{key:'receipts',label:'دریافت',amountRials:'110005000',rows:[{id:'bank',label:'واریز نمونه',at,amountRials:'110005000'}]},
+      {key:'designated',label:'اختصاص‌یافته',amountRials:'100005000',rows:[
+        {id:'m',label:'تخصیص نمونه',contractId:'c1',at,amountRials:'100005000'}]}],
+    exitedSales:[{id:'sale',label:'فاکتور خروجی',at,amountRials:'120000'},{id:'return',label:'برگشت فروش',at,amountRials:'-20000'}],
+  }));
+  const button = (name:string) => page.getByRole('button',{name,exact:true});
+  await button('خلاصه').click();
+  await expect(page.getByText('تخصیص نمونه',{exact:true})).toBeVisible();
+  await expect(page.getByText(/^بانکی ·/).filter({visible:true})).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await assertNoHorizontalOverflow(page);
+  for (const [label,total] of [
+    ['مجموع مالی کل قراردادها','۲۸۰٬۰۰۰٬۰۰۰ ریال'],['مجموع کل دریافتی‌ها','۱۱۰٬۰۰۵٬۰۰۰ ریال'],
+    ['خالص فاکتورهای فروش خارج‌شده','۱۰۰٬۰۰۰ ریال'],['مجموع مبالغ اختصاص‌نیافته (پیش‌دریافت‌ها)','۹٬۹۹۷٬۰۰۰ ریال'],
+    ['بستانکاری مستقل آزاد','۰ تومان'],['قابل استرداد نقدی','۹۹۹٬۷۰۰ تومان'],['مبلغ قراردادهای جاری','تومان'],
+  ]) {
+    await expect(button(label)).toContainText(total);
+    await button(label).click();
+    await expect(button('بازگشت به خلاصه')).toBeVisible();
+    if (label.includes('فاکتورهای')) await expect(page.getByText('برگشت فروش',{exact:true})).toBeVisible();
+    await button('بازگشت به خلاصه').click();
+  }
+  await button('مشاهده همه جزئیات').click();
+  await expect(page.getByText('تخصیص نمونه',{exact:true})).toBeVisible();
+  expect(commands).toHaveLength(0);
+});

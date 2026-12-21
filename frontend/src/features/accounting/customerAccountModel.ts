@@ -7,6 +7,7 @@ export type OperationAvailability = { status: 'CLOSED'; message: string } | { st
 export type CollectionPlan = { note: string; reminderDate: string | null; promiseDate: string | null; amountRials: string | null };
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type CustomerAccount = {
+  exitedSales?: Array<{ id:string; label:string; amountRials:string; contractId:string|null; at:string; voucherId:string|null }>;
   measures?: Array<{ key:string; label:string; amountRials:string|null; rows:Array<{
     id:string; at:string; label:string; amountRials:string; groupId?:string|null; receiptId?:string|null; creditItemId?:string|null;
     invoiceId?:string|null; contractId?:string|null; originId?:string|null; voucherId?:string|null; checkInstrumentId?:string|null;
@@ -44,7 +45,7 @@ export type CustomerAccount = {
   creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
   capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canReverseSettlement?: boolean; canManageAccount: boolean; canRefund: boolean };
-  contracts: Array<{ advance?: { needsReview?: boolean; awaitingExitRials: string; designatedRials: string; version: string }; id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
+  contracts: Array<{ currentFinal?: boolean; advance?: { grossRials?: string; needsReview?: boolean; awaitingExitRials: string; designatedRials: string; version: string }; id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
     status: string; isInactive: boolean; createdAt: string; commercialFlowVersion: number; customerCreditAmountRials: string; customerCreditPromisedDate: string | null }>;
   financialRecords: Array<{ id: string; contractId: string | null; kind: string; status: string; amount: string; currency: string; systemInvoiceNumber: string | null;
     systemInvoiceDate?: string | null; sepidarAmount?: string | null; createdAt: string; financiallyApprovedAt: string | null }>;
@@ -54,7 +55,7 @@ export type CustomerAccount = {
   treasuryChecks: Array<{ id: string; serialNumber: string; sayadId?: string | null; receipt?: { id: string } | null; bankName: string; amountRials: string; clearedRials?: string; unpaidRials?: string; replacedRials?: string;
     dueAt: string; status: string; direction: string; events?: Array<{ sequence: number }> }>;
   openItems: AccountItem[]; activityItems: AccountItem[];
-  receipts: Array<{ id: string; pledgedRials?: string; amountRials: string; freeRials?: string; reservedRials?: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
+  receipts: Array<{ id: string; contractId?: string | null; pledgedRials?: string; amountRials: string; freeRials?: string; reservedRials?: string; effectiveAmountRials?: string; remainingRials?: string; refundableRials?: string;
     componentKind?: string; payerName?: string; receiptGroupId?: string | null; checkInstrumentId?: string | null; sourceParentId?: string | null; sourceAssetLedgerId?: string | null; source?: { type: string; id: string };
     allocatedRials: string; refundedRials: string; occurredAt: string; postedVoucherId: string;
     adjustments?: Array<{ id: string; kind: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string; reason: string; reference: string }>;

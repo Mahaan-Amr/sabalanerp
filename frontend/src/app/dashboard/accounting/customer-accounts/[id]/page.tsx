@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
-import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
+import { customerOverview, rialText, type OverviewCard } from '@/features/accounting/customerOverview';
+import { ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
@@ -41,6 +42,14 @@ export default function CustomerAccountDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string>();
   const [tab, setTab] = useState<Tab>('overview');
+  const [detailKey, setDetailKey] = useState<string>();
+  const detailAnchor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!detailKey) return;
+    detailAnchor.current?.focus({ preventScroll:true });
+    detailAnchor.current?.scrollIntoView({ block:'start' });
+  }, [detailKey]);
+  useEffect(() => { setDetailKey(undefined); }, [accountId]);
   const [search, setSearch] = useState('');
   const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string }>();
   const [allocationSource, setAllocationSource] = useState<{ keys: string[]; exclusive?: boolean; revision: number }>();
@@ -125,6 +134,28 @@ export default function CustomerAccountDetailPage() {
     if (row.totalAmount != null) { const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(row.totalAmount); if (match) totals.set(row.currency, (totals.get(row.currency) || BigInt(0)) + BigInt(match[1]) * BigInt(100) + BigInt((match[2] || '').padEnd(2, '0'))); }
     return totals;
   }, new Map<string, bigint>())).map(([currency, value]) => accountMoney(`${value / BigInt(100)}.${(value % BigInt(100)).toString().padStart(2, '0')}`, currency)).join(' + ') : '';
+  const cards = data ? customerOverview(data, contractTotals) : [];
+  const selectedCard = cards.find(card => card.key === detailKey && card.tab === tab);
+  const openCard = (card: OverviewCard) => {
+    setSearch(''); setItemSearch(''); setItemFilter(card.tab === 'items' ? 'free' : 'all');
+    setTab(card.tab); setDetailKey(card.key);
+  };
+  const balanceList = (preview:boolean) => data && <AccountCards key={preview ? "recent" : itemFilter + itemSearch} items={preview ? customerBalanceEntries(data, "all", "").slice(0, 5) : customerBalanceEntries(data, itemFilter, itemSearch)}
+          empty="قلمی پیدا نشد" render={({ key, item, title, label, amount, at, detail, overdue, voucher }) =>
+          <ErpCard key={key} className="space-y-3 p-4" tone={overdue ? 'danger' : 'neutral'}>
+            <div className="flex flex-wrap justify-between gap-3">
+              <div className="min-w-0"><strong className="break-words">{title}</strong>
+                <p className="mt-1 text-sm sds-text-secondary">{label} · {dateFa(at)}</p>
+              </div>
+              <strong>{item && 'مانده '}{accountMoney(amount)}</strong>
+            </div>
+            {detail && <p className="break-words text-sm sds-text-secondary">{detail}</p>}
+            {item && <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>مبلغ اولیه {accountMoney(item.originalRials)}</span>
+              <ErpButton label="جزئیات بدهی / اعتبار" tone="neutral" onClick={() => setItemId(item.id)} />
+            </div>}
+            {voucher && data.capabilities.canViewEvidence && <ErpButton label="مشاهده سند" tone="neutral" disabled={evidenceLoading} onClick={() => void openEvidence(voucher)} />}
+          </ErpCard>} />;
   const chequeReceipts = data ? allocatableChequeReceipts(data) : [];
   const today = collectionDay();
   const reminder = data && collectionReminder(data, today);
@@ -152,11 +183,25 @@ export default function CustomerAccountDetailPage() {
       </ErpCard>}
       {reminder && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
         action={{ label: 'پیگیری وصول', onClick: () => setTab('collections') }} />}
-      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={setTab} options={[
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={next => { setDetailKey(undefined); setTab(next); }} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
         {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
       ]} />
+      {selectedCard && <div ref={detailAnchor} tabIndex={-1} className="scroll-mt-24">
+        <ErpSection title={selectedCard.label} actions={[{ label:'بازگشت به خلاصه', onClick:() => { setDetailKey(undefined); setTab('overview'); } }]}>
+          <div className="mb-3 flex flex-wrap gap-3"><strong>{selectedCard.value}</strong>{selectedCard.toman && <span>{selectedCard.toman}</span>}</div>
+          {selectedCard.key !== 'current' && <AccountCards key={selectedCard.key} items={selectedCard.rows} empty="ردیفی برای این شاخص ثبت نشده است" render={row =>
+            <ErpCard key={row.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="min-w-0"><strong className="break-words">{row.label}</strong>
+                <p className="text-sm sds-text-secondary">{dateFa(row.at)}{row.contractId && selectedCard.key !== 'finalized' && ' · ' + contractName(row.contractId)}</p>
+              </div>
+              <strong>{rialText(row.amountRials)}</strong>
+              {row.voucherId && data.capabilities.canViewEvidence && <ErpButton label="مشاهده سند" tone="neutral" disabled={evidenceLoading} onClick={() => void openEvidence(row.voucherId!)} />}
+              {row.contractId && selectedCard.key === 'finalized' && <ErpButton label="مشاهده قرارداد" href={`/dashboard/accounting/contracts/${row.contractId}`} tone="neutral" />}
+            </ErpCard>} />}
+        </ErpSection>
+      </div>}
       <div hidden={tab !== 'allocation'}>
         {data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
           <ErpButton label="تخصیص دریافت چکی" onClick={() => openOperation('ALLOCATE_CHEQUE')} />
@@ -173,38 +218,30 @@ export default function CustomerAccountDetailPage() {
         <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={itemFilter} onChange={setItemFilter} options={[...balanceFilters]} />
         <ErpSummaryGrid columns={3} items={(data.measures ?? []).filter(metric => ['free','designated','reserved'].includes(metric.key))
           .map(metric => ({ label: metric.label, value: metric.amountRials === null ? 'نامشخص' : accountMoney(metric.amountRials) }))} />
-        <AccountCards key={itemFilter + itemSearch} items={customerBalanceEntries(data, itemFilter, itemSearch)}
-          empty="قلمی پیدا نشد" render={({ key, item, title, label, amount, at, detail, overdue, voucher }) =>
-          <ErpCard key={key} className="space-y-3 p-4" tone={overdue ? 'danger' : 'neutral'}>
-            <div className="flex flex-wrap justify-between gap-3">
-              <div className="min-w-0"><strong className="break-words">{title}</strong>
-                <p className="mt-1 text-sm sds-text-secondary">{label} · {dateFa(at)}</p>
-              </div>
-              <strong>{item && 'مانده '}{accountMoney(amount)}</strong>
-            </div>
-            {detail && <p className="break-words text-sm sds-text-secondary">{detail}</p>}
-            {item && <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>مبلغ اولیه {accountMoney(item.originalRials)}</span>
-              <ErpButton label="جزئیات بدهی / اعتبار" tone="neutral" onClick={() => setItemId(item.id)} />
-            </div>}
-            {voucher && data.capabilities.canViewEvidence && <ErpButton label="مشاهده سند" tone="neutral" disabled={evidenceLoading} onClick={() => void openEvidence(voucher)} />}
-          </ErpCard>} />
+        {balanceList(false)}
       </>}
       {tab === 'overview' && <>
-        <ErpDisclosure title="اطلاعات حساب"><ErpSummaryGrid columns={3} items={[
-          {label:'بستانکاری مستقل آزاد',value:accountMoney(data.standaloneCreditRials ?? '0')},
-          {label:'قابل استرداد نقدی',value:accountMoney(data.refundableRials ?? '0'),hint:'پس از وصول و کسر مصرف معتبر'},
-          {label:'مبلغ قراردادهای جاری',value:contractTotals || 'بدون قرارداد جاری',hint:'مبلغ قرارداد، بدهی قطعی نیست'},
-        ]} /></ErpDisclosure>
+        <ErpDisclosure title="اطلاعات حساب" expanded>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {cards.map(card => <ErpPressable key={card.key} variant="outline" aria-label={card.label}
+              className="flex h-auto min-w-0 flex-col items-start gap-2 whitespace-normal p-4 text-start" onClick={() => openCard(card)}>
+              <span className="text-sm sds-text-secondary">{card.label}</span>
+              <strong className="break-words text-lg tabular-nums">{card.value}</strong>
+              {card.toman && <span className="text-sm">{card.toman}</span>}
+              {card.hint && <span className="text-xs sds-text-muted">{card.hint}</span>}
+            </ErpPressable>)}
+          </div>
+        </ErpDisclosure>
         {data.openingReview && <ErpDisclosure title="افتتاحیه بررسی‌شده"><ErpSummaryGrid items={[
           { label: 'تاریخ مبنا', value: dateFa(data.openingReview.basisAt) }, { label: 'مانده کل تأییدشده', value: accountMoney(data.openingReview.totalRials) },
           { label: 'خالص انتقال', value: accountMoney(data.openingReview.transferRials) }, { label: 'زمان ثبت بررسی', value: dateFa(data.openingReview.createdAt) },
         ]} />{data.openingReview.evidence.review.lines.map(line => <p key={line.key} className="text-sm">{line.reference} · {accountMoney(line.amountRials)}
           {line.designate && ' · اختصاص‌یافته به قرارداد'}{data.pendingOpeningLines?.includes(line.key) && ' · در انتظار بررسی مصرف در انتساب افتتاحیه'}</p>)}
           {(data.openingAttributions?.length ?? 0) > 0 && <ErpDisclosure title="سابقه تطبیق انتساب"><div className="space-y-3">{data.openingAttributions?.map(row => <p key={row.id} className="text-sm">{dateFa(row.createdAt)} · {contractName(row.contractId)} · {row.reason} · {row.reference}</p>)}</div></ErpDisclosure>}</ErpDisclosure>}
-        <ErpSection title="بدهی‌ها و بستانکاری‌های باز" actions={[{ label: 'مشاهده همه جزئیات', onClick: () => setTab('items') }]}>
-          <AccountCards items={data.openItems.slice(0, 5)} empty="قلم مالی بازی وجود ندارد" render={item => <ErpCard key={item.id} className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><strong>{item.invoiceNumber}</strong><p className="mt-1 text-xs sds-text-secondary">{contractName(item.contractId)} · سررسید {dateFa(item.dueAt)}</p></div><ErpBadge tone={item.kind === 'CREDIT' ? 'success' : item.agingDays ? 'warning' : 'info'}>{item.kind === 'CREDIT' ? 'بستانکاری' : item.agingDays ? `${item.agingDays.toLocaleString('fa-IR')} روز از سررسید` : 'دریافتنی'}</ErpBadge></div>
-            <p className="mt-3 text-lg font-bold">{accountMoney(item.remainingRials)}</p><ErpButton label="جزئیات بدهی / اعتبار" tone="neutral" onClick={() => setItemId(item.id)} /></ErpCard>} />
+        <ErpSection title="آخرین موارد بدهی و اعتبار" actions={[{ label: 'مشاهده همه جزئیات', onClick: () => {
+          setItemFilter('all'); setItemSearch(''); setDetailKey(undefined); setTab('items');
+        } }]}>
+          {balanceList(true)}
         </ErpSection>
         {data.credit && data.customer?.trustCategory === 'SPECIAL' && <ErpSection title="اعتبار مشتری خاص"><ErpSummaryGrid columns={3} items={[
           { label: 'سقف اعتبار', value: data.credit.limitRials === null ? 'نامحدود' : accountMoney(data.credit.limitRials) }, { label: 'اعتبار مصرف‌شده', value: accountMoney(data.credit.usedRials) },
@@ -215,7 +252,7 @@ export default function CustomerAccountDetailPage() {
         </ErpSection>
       </>}
       {tab === 'contracts' && <ErpSection title="قراردادهای مشتری"><ErpField label="جستجوی قرارداد"><ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="شماره یا عنوان قرارداد" /></ErpField>
-        <div className="mt-4"><AccountCards key={search} items={data.contracts.filter(row => `${row.contractNumber} ${row.titlePersian}`.includes(search))} empty="قراردادی پیدا نشد" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><strong>قرارداد {row.contractNumber}</strong><p className="mt-1 text-sm sds-text-secondary">{row.titlePersian} · {dateFa(row.createdAt)}</p></div><div className="flex flex-wrap gap-2"><StatusBadge status={row.status} label={contractLifecycleLabel(row)} />{row.isInactive && <ErpBadge tone="neutral">غیرفعال</ErpBadge>}</div></div>
+        <div className="mt-4"><AccountCards key={search} items={data.contracts.filter(row => (selectedCard?.key !== "current" || (!row.isInactive && !["CANCELLED","EXPIRED"].includes(row.status))) && `${row.contractNumber} ${row.titlePersian}`.includes(search))} empty="قراردادی پیدا نشد" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><strong>قرارداد {row.contractNumber}</strong><p className="mt-1 text-sm sds-text-secondary">{row.titlePersian} · {dateFa(row.createdAt)}</p></div><div className="flex flex-wrap gap-2"><StatusBadge status={row.status} label={contractLifecycleLabel(row)} />{row.isInactive && <ErpBadge tone="neutral">غیرفعال</ErpBadge>}</div></div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><strong>{accountMoney(row.totalAmount, row.currency)}</strong><ErpButton label="مشاهده قرارداد و امور مالی" icon={FaEye} href={`/dashboard/accounting/contracts/${row.id}`} tone="neutral" /></div>
           {BigInt(row.customerCreditAmountRials) > BigInt(0) && <p className="mt-3 text-sm sds-text-secondary">بخش اعتباری: {accountMoney(row.customerCreditAmountRials)} · وعده پرداخت {dateFa(row.customerCreditPromisedDate)}</p>}
           <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.contractId === row.id)} title={`اقلام قطعی قرارداد ${row.contractNumber}`} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />

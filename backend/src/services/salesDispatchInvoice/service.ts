@@ -1,3 +1,5 @@
+import { reservationState, tripExited, type ReservationChange } from './reservations';
+import { sourceHash } from './source';
 import { hasManagerialLoadingAuthority } from '../managerialLoadingAuthority';
 import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { Prisma, type PrismaClient } from "@prisma/client";
@@ -309,6 +311,40 @@ export function createSalesInvoiceService(
   renderPartnerCustomerPdf?: (html: string) => Promise<Buffer>,
 ) {
   return {
+    reservation: async (ctx: InvoiceContext, loadingId: string, id: string, change?: ReservationChange) =>
+      transaction(db, async tx => {
+        if (ctx.workspace !== 'accounting' || ctx.sellerDelegation)
+          throw new SalesInvoiceError('دسترسی رزرو مجاز نیست.', 403);
+        await authorize(tx, ctx, loadingId, true);
+        await lock(tx, loadingId);
+        const invoice = await tx.salesDispatchInvoice.findFirst({ where: { id, loadingId } });
+        if (!invoice?.queueTurnId) throw new SalesInvoiceError('فاکتور سفر پیدا نشد.', 404);
+        if (change !== undefined && (!change || typeof change.idempotencyKey !== 'string'
+          || !/^[a-zA-Z0-9_-]{8,100}$/.test(change.idempotencyKey) || typeof change.reason !== 'string'
+          || change.reason.trim().length < 3 || change.reason.length > 2000))
+          throw new SalesInvoiceError('شناسه درخواست و دلیل تغییر رزرو الزامی است.', 400);
+        const state = await reservationState(tx, id, invoice.snapshot as unknown as InvoiceSource, invoice.sourceHash);
+        const previous = change && state.history.find(event =>
+          (event.payload as any).idempotencyKey === change.idempotencyKey);
+        if (previous) {
+          if (previous.actorId !== ctx.actorId || (previous.payload as any).fingerprint !== sourceHash(change))
+            throw new SalesInvoiceError('شناسه درخواست متعلق به تغییر دیگری است.');
+          return previous.payload;
+        }
+        let editable = !invoice.voidedAt && !await tripExited(tx, loadingId, invoice.queueTurnId);
+        if (editable) {
+          try { await assertLoadingSalesInvoice(tx, loadingId, invoice.queueTurnId); }
+          catch (error) {
+            if (!(error instanceof SalesInvoiceError)) throw error;
+            editable = false;
+          }
+        }
+        if (!change) return { ...state.preview, history: state.history, editable };
+        if (!editable) throw new SalesInvoiceError('تغییر رزرو فقط پیش از خروج و با فاکتور معتبر مجاز است.');
+        const result = await state.apply(ctx.actorId, change);
+        await auditSalesInvoice(tx, id, 'RESERVATION', result, ctx.actorId);
+        return result;
+      }),
     loadingIssueReceipt: async (ctx: InvoiceContext, loadingId: string, id: string, fingerprint?: string) =>
       transaction(db, async (tx) => {
         await authorize(tx, ctx, loadingId, true);
@@ -634,6 +670,11 @@ export function createSalesInvoiceService(
           },
           ctx.actorId,
         );
+        if (queueTurnId && !await tripExited(tx, loadingId, queueTurnId)) {
+          const state = await reservationState(tx, id, snapshot, hash);
+          if (state.preview.sources.length)
+            await auditSalesInvoice(tx, id, 'RESERVATION', await state.apply(ctx.actorId), ctx.actorId);
+        }
         return finish({ id, number: number.toString() });
       }, Boolean(command)),
     void: async (

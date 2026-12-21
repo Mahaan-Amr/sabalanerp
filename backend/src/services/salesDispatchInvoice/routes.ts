@@ -66,6 +66,13 @@ export function createSalesInvoiceRouter(input: {
     }),
   );
   if (input.workspace === "accounting" && input.edit) {
+    const reservation = '/loadings/:loadingId/sales-invoices/:invoiceId/reservation';
+    router.get(reservation, input.edit, handle(async (req, res) => res.json({
+      success: true, data: await service.reservation(context(req), req.params.loadingId, req.params.invoiceId),
+    })));
+    router.post(reservation, input.edit, handle(async (req, res) => res.json({
+      success: true, data: await service.reservation(context(req), req.params.loadingId, req.params.invoiceId, req.body ?? {}),
+    })));
     router.post(
       "/loadings/:loadingId/sales-invoices/:invoiceId/area-replacement",
       input.edit,

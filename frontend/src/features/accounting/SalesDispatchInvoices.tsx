@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { TripReservation } from './TripReservation';
 import api from "@/lib/api";
 import { FaBan, FaDownload, FaEye, FaFileInvoice, FaPrint, FaSync } from "react-icons/fa";
 import {
@@ -349,6 +350,8 @@ export default function SalesDispatchInvoices({
               disabled={pending}
               onClick={() => void file(invoice, true)}
             />
+            {canManage && workspace === "accounting" && invoice.queueTurnId &&
+              <TripReservation url={`${base}/${invoice.id}/reservation`} number={invoice.number} />}
             {canManage && workspace === "accounting" && invoice.status === "ISSUED" && invoice.buyerConfirmation &&
               !invoice.buyerConfirmation.decidedAt && !invoice.buyerConfirmation.linkRetired && Date.parse(invoice.buyerConfirmation.linkExpiresAt) > Date.now() && (
                 <ErpButton label="ارسال دوبارهٔ کد خریدار" variant="outline" disabled={pending}

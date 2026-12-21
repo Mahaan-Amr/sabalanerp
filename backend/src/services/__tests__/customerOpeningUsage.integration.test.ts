@@ -88,11 +88,31 @@ test('historical review preserves settlements, isolates unknown usage and retrie
     assert.equal(after.receipts.find(row => row.id === unknown.id)?.freeRials, 0n);
     await assert.rejects(recordCustomerWorkspaceTreasury(db, customer, { ...f.common, kind: 'ALLOCATION', receiptId: unknown.id, amountRials: 1n,
       allocations: [{ openItemId: after.openItems[0].id, amountRials: 1n }], idempotencyKey: randomUUID() }), { code: 'OPENING_USAGE_UNKNOWN' });
+    await recordCustomerWorkspaceTreasury(db, customer, { ...f.common, kind: 'RECEIPT', amountRials: 50n,
+      occurredAt: new Date('2026-10-02'), allocations: [], idempotencyKey: randomUUID(), parts: [{
+        key: 'independent', kind: 'CHECK', amountRials: 50n, ledgerAccountId: f.checks.id, financialAccountId: f.financial.id,
+        check: { serialNumber: 'replacement-50', bankName: 'بانک', dueAt: new Date('2026-10-25') },
+      }] });
+    const check = (await read()).receipts.find(row => row.componentKind === 'CHECK')!;
+    const replace = { ...f.common, kind: 'CHECK_REPLACE', amountRials: 50n, receiptId: check.id,
+      replacements: [{ receiptId: unknown.id, amountRials: 50n }], disposition: 'RETURNED',
+      occurredAt: new Date('2026-10-02'), allocations: [], expectedSequence: 1, idempotencyKey: randomUUID() };
+    assert.equal((await post(replace, viewer.token, 'treasury')).status, 403);
+    const held = await post(replace, owner.token, 'treasury');
+    assert.equal(held.status, 409);
+    assert.match(await held.text(), /OPENING_USAGE_UNKNOWN|مصرف قبلی/);
     const verification = { ...f.common, lineKey: 'unknown', expectedSequence: 0, usageConfirmed: true,
-      expectedSnapshotHash: after.openingSnapshotHash!, idempotencyKey: randomUUID() };
+      expectedSnapshotHash: (await read()).openingSnapshotHash!, idempotencyKey: randomUUID() };
     assert.equal((await post(verification, viewer.token, 'opening-attribution')).status, 403);
     assert.equal((await post(verification, owner.token, 'opening-attribution')).status, 200);
     assert.equal((await read()).receipts.find(row => row.id === unknown.id)?.freeRials, 50n);
+    const saved = await post(replace, owner.token, 'treasury');
+    const event = await saved.json();
+    assert.equal(saved.status, 200, JSON.stringify(event));
+    assert.deepEqual(await (await post(replace, owner.token, 'treasury')).json(), event);
+    const final = await read();
+    assert.equal(final.replacementHistory?.length, 1);
+    assert.equal(final.receipts.find(row => row.id === unknown.id)?.pledgedRials, 50n);
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve())); }
     await db.$disconnect();

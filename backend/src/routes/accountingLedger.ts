@@ -283,6 +283,10 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
   expectedAmountRials: req.body.expectedAmountRials == null ? undefined : wholeRials(req.body.expectedAmountRials),
   expectedSequence: req.body.expectedSequence == null ? undefined : Number(req.body.expectedSequence),
   ...(req.body.feeRials != null ? { feeRials: wholeRials(req.body.feeRials), feeLedgerAccountId: req.body.feeLedgerAccountId } : {}),
+  ...(req.body.kind === 'CHECK_REPLACE' ? { disposition: req.body.disposition,
+    replacements: customerCommandArray(req.body.replacements, 'دریافت‌های جایگزین').map(row => ({
+      receiptId: String(row.receiptId || ''), amountRials: wholeRials(row.amountRials),
+    })) } : {}),
   collectionLedgerId: req.body.collectionLedgerId, unpaidRials: req.body.unpaidRials == null ? undefined : wholeRials(req.body.unpaidRials),
   reversals: req.body.reversals == null ? undefined : customerCommandArray(req.body.reversals, 'برگشت مصرف').map(row => ({
     allocationId: String(row.allocationId || ''), lines: customerCommandArray(row.lines, 'ریز برگشت').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),

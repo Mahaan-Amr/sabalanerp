@@ -145,6 +145,23 @@ test('endorsement and recipient return preserve customer allocation and allow an
     await recordCustomerWorkspaceTreasury(f.db, id, { ...endorse, expectedSequence: 3, idempotencyKey: randomUUID() });
     assert.equal(await f.db.accountingPayableCheck.count(), 1);
     assert.equal(await f.db.accountingSupplierSettlementTransaction.count(), 3);
+    const cash = await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'RECEIPT', amountRials: 200n,
+      financialAccountId: f.financial.id, bankLedgerId: f.bank.id, allocations: [], idempotencyKey: randomUUID() });
+    await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'CHECK_REPLACE', receiptId, expectedSequence: 4,
+      amountRials: 200n, replacements: [{ receiptId: cash.id, amountRials: 200n }], disposition: 'SUPPLIER_PENDING',
+      allocations: [], idempotencyKey: randomUUID() });
+    current = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(current.treasuryChecks[0].status, 'ENDORSED');
+    assert.equal(current.treasuryChecks[0].replacedRials, 200n);
+    assert.deepEqual(current.reconciliation?.issues, []);
+    const returned = { ...f.common, kind: 'CHECK_RECIPIENT_RETURN' as const, receiptId, expectedSequence: 5,
+      amountRials: 0n, allocations: [], idempotencyKey: randomUUID() };
+    const saved = await recordCustomerWorkspaceTreasury(f.db, id, returned);
+    assert.deepEqual(await recordCustomerWorkspaceTreasury(f.db, id, returned), saved);
+    current = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
+    assert.equal(current.treasuryChecks[0].status, 'REPLACED');
+    assert.equal(current.netBalanceRials, -100n);
+    assert.deepEqual(current.reconciliation?.issues, []);
   } finally { await f.close(); }
 });
 test('legacy receipt resolution keeps its economic balance and explicitly restores consumed cash and cheque shares', { skip: !url, timeout: 240_000 }, async () => {

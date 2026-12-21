@@ -60,7 +60,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   await lockCustomerReceiptWithin(tx, input.receiptId);
   await requireAllocationReservationWithin(tx, input.profileId);
   const receipt = await tx.accountingTreasuryTransaction.findUnique({ where: { id: input.receiptId }, include: {
-    profile: true, checkInstrument: true, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } },
+    profile: true, checkInstrument: { include: { events: { where: { eventType: 'PARTIAL_REPLACEMENT' } } } }, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } },
     allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
   } });
   if (!receipt || receipt.profileId !== input.profileId || receipt.kind !== 'CUSTOMER_RECEIPT' || !receipt.profile || !receipt.postedVoucherId) fail('RECEIPT_NOT_FOUND', 'دریافت متعلق به این مشتری و قطعی باشد.');
@@ -74,7 +74,7 @@ export async function correctCustomerReceiptWithin(tx: Prisma.TransactionClient,
   if (current <= 0n || (input.kind === 'CORRECT_RECEIPT' && next <= 0n) || next === current) fail('INVALID_CORRECTION_AMOUNT', 'مبلغ اصلاحی معتبر و متفاوت باشد.');
   const cheque = receipt!.componentKind === 'CHECK' || receipt!.sourceType === 'CHECK_INSTRUMENT';
   if (cheque && (input.kind !== 'CANCEL_RECEIPT' || receipt!.checkInstrument?.status !== 'RECEIVED'
-    || BigInt(receipt!.checkInstrument.clearedRials.toString()) > 0n || BigInt(receipt!.checkInstrument.unpaidRials.toString()) > 0n)) fail('CHECK_CORRECTION_REQUIRES_REPLACEMENT', 'برای اصلاح چک از لغو دریافت نزد صندوق و دریافت ابزار جایگزین استفاده کنید؛ ابزار بانکی مسیر جدا دارد.');
+    || receipt!.checkInstrument.events.length || BigInt(receipt!.checkInstrument.clearedRials.toString()) > 0n || BigInt(receipt!.checkInstrument.unpaidRials.toString()) > 0n)) fail('CHECK_CORRECTION_REQUIRES_REPLACEMENT', 'برای اصلاح چک از لغو دریافت نزد صندوق و دریافت ابزار جایگزین استفاده کنید؛ ابزار بانکی مسیر جدا دارد.');
   const originalVoucher = await tx.accountingLedgerVoucher.findUnique({ where: { id: receipt!.postedVoucherId! }, include: { lines: { include: { account: true } } } });
   if (!originalVoucher || originalVoucher.status !== 'POSTED' || originalVoucher.bookId !== input.bookId || originalVoucher.documentDate > input.occurredAt
     || receipt!.adjustments.some(row => row.occurredAt > input.occurredAt)) fail('CORRECTION_DATE_INVALID', 'سند دریافت و تاریخ اصلاح منطبق نیستند.');

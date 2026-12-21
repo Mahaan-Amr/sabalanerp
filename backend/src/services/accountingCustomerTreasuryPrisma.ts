@@ -1420,6 +1420,19 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     return evidence?.obligationId && event.ledgerVoucherId
       ? [[evidence.obligationId, { voucherId: event.ledgerVoucherId, checkInstrumentId: event.checkInstrumentId }] as const] : [];
   }) ?? []));
+  const replacementHistory = receipts.flatMap(receipt => receipt.checkInstrument?.events.flatMap(event => {
+    const evidence = event.evidence as { kind?: string; amountRials: string; disposition: string; obligationId: string | null;
+      reference: string; shares: Array<{ receiptId: string; amountRials: string; applied: string }> } | null;
+    if (event.occurredAt > input.asOf || evidence?.kind !== 'CHECK_REPLACE') return [];
+    return [{ receiptId: receipt.id, checkInstrumentId: event.checkInstrumentId, occurredAt: event.occurredAt,
+      ledgerVoucherId: event.ledgerVoucherId, sequence: event.sequence, actorId: event.actorId,
+      disposition: evidence.disposition, amountRials: BigInt(evidence.amountRials), reference: evidence.reference,
+      obligationId: evidence.obligationId, shares: evidence.shares.map(row => ({ receiptId: row.receiptId,
+        amountRials: BigInt(row.amountRials), appliedRials: BigInt(row.applied) })) }];
+  }) ?? []);
+  const pledged = new Map<string, bigint>();
+  for (const event of replacementHistory) for (const row of event.shares)
+    pledged.set(row.receiptId, (pledged.get(row.receiptId) ?? 0n) + row.amountRials);
   const backingDate = input.backingDate ?? input.asOf;
   const returns = items.filter(item => item.kind === 'CREDIT' && item.invoice?.referenceInvoiceId)
     .sort((a, b) => a.postedAt.getTime() - b.postedAt.getTime() || a.id.localeCompare(b.id));
@@ -1473,7 +1486,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     pendingOpeningLines: [...new Set(held.values())],
     debitOpenRials: openItems.filter(item => item.kind === 'RECEIVABLE').reduce((sum, item) => sum + item.remainingRials, 0n),
     standaloneCreditRials: openItems.filter(item => item.kind === 'CREDIT').reduce((sum, item) => sum + item.remainingRials, 0n),
-    unallocatedCreditRials, openItems, activityItems, advanceMovements,
+    unallocatedCreditRials, openItems, activityItems, advanceMovements, replacementHistory,
     receiptHistory: allReceipts.filter(receipt => receipt.profileId === profile.id && resolvedIds.has(receipt.id)).map(receipt => ({
       id: receipt.id, sourceParentId: null, contractId: receipt.contractId, amountRials: toBigInt(receipt.amountRials), effectiveAmountRials: effectiveCustomerReceiptRials(receipt, input.asOf),
       occurredAt: accountingDate(receipt.postedVoucherId, receipt.occurredAt), postedVoucherId: receipt.postedVoucherId,
@@ -1505,6 +1518,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       resolutionOccurredAt: receipt.sourceParentId ? sourceResolutions.find(row => row.receiptId === receipt.sourceParentId)?.occurredAt : undefined,
       amountRials: toBigInt(receipt.amountRials), occurredAt: accountingDate(receipt.postedVoucherId, receipt.occurredAt), postedVoucherId: receipt.postedVoucherId,
       effectiveAmountRials, remainingRials, refundableRials, ...balance,
+      pledgedRials: pledged.get(receipt.id) ?? 0n,
       adjustments: receipt.adjustments.filter(row => row.ledgerVoucher.status === 'POSTED').map(row => ({ id: row.id, kind: row.kind,
         deltaRials: toBigInt(row.deltaRials), occurredAt: row.occurredAt, ledgerVoucherId: row.ledgerVoucherId, reason: row.reason, reference: row.reference })),
       refundedRials: refundedReceipt(receipt.id),
@@ -1528,7 +1542,7 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
   const transferVouchers = new Set(account.activityItems.filter(item => item.sourceKind === 'TRANSFER_OUT').map(item => item.ledgerVoucherId));
-  const labels: Record<string, string> = { BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const labels: Record<string, string> = { CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
     ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),

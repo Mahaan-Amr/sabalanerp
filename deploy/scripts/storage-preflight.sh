@@ -47,13 +47,13 @@ if [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -n "$(env_value SABALAN_DATABAS
 if [ "$native" = 1 ]; then
   [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] || exit 1
   case "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" in
-    forecast|private-frontend-transfer) ;;
+    forecast|private-frontend-transfer|private-erp-transfer|native-backup|native-build) ;;
     *) echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1 ;;
   esac
   for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
     case "$transport" in ''|native-postgres-v1) ;; *) exit 1 ;; esac
   done
-  observation="$(python3 -IB "$operations_root/deploy/scripts/storage-native.py" "$repo_root" "$env_file")" || exit 1
+  observation="$(python3 -IB "$operations_root/deploy/scripts/storage-native.py" check "$repo_root" "$env_file")" || exit 1
   set -f
   set -- $observation
   set +f
@@ -96,7 +96,13 @@ mount_source="$(findmnt --noheadings --output SOURCE --target "$remote_root")"
 [ "$mount_source" = "$backup_user@$backup_host:/checkpoints" ] || { echo 'STORAGE_BACKUP_MOUNT_IDENTITY_MISMATCH' >&2; exit 1; }
 storage_stage="${DEPLOYMENT_STORAGE_STAGE:-maintenance}"
 case "$storage_stage" in
-  private-frontend-transfer)
+  native-backup|native-build)
+    [ "$native" = 1 ] && [ "$topology" = erp-only ] || exit 1
+    [ "$storage_stage" != native-build ] || [ "$required_local" -gt 0 ] || exit 1
+    storage_stage=maintenance
+    storage_mode=plan
+    ;;
+  private-frontend-transfer|private-erp-transfer)
     [ "$native" = 1 ] && [ "$topology" = erp-only ] || exit 1
     storage_stage=transfer
     storage_mode=plan

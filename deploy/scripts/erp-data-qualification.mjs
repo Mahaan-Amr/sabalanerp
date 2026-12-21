@@ -16,7 +16,7 @@ export function parseNullableAddition(sql) {
 
 // Limit expansion to a single nullable field in one existing model. Compare
 // complete committed blobs so unrelated edits or appended SQL cannot ride along.
-function expansionFor(git, before, after, migration) {
+function expansionFor(git, before, after, migration, backfill) {
   const sql = git('cat-file', 'blob', after + ':backend/prisma/migrations/' + migration + '/migration.sql');
   const match = parseNullableAddition(sql);
   if (!match) return null;
@@ -37,6 +37,7 @@ function expansionFor(git, before, after, migration) {
   const body = lines.slice(start+1, end).join('\n');
   const mapped = /^ +@@map\("(\w+)"\)$/m.exec(body);
   if ((mapped?.[1] ?? model[1]) !== table || (!mapped && body.includes('@@map'))) return null;
+  if (backfill && (type !== 'TEXT' || field === 'id' || !/^ +id +(Int|String) +@id *$/m.test(body))) return null;
   return {migration, sqlSha256:createHash('sha256').update(sql).digest('hex'),
     lockTimeoutMs:1000, statementTimeoutMs:5000};
 }
@@ -77,19 +78,21 @@ export function plan(repository, servingCommit, candidateCommit, file, reviewSha
       return maintenance('unsupported-change');
     }
   }
-  const expansion = migration && schemaChanged && expansionFor(git, servingCommit, candidateCommit, migration);
+  const expansion = migration && schemaChanged && expansionFor(git, servingCommit, candidateCommit, migration, review.backfill);
   if ((migration || schemaChanged) && !expansion) return maintenance('unsupported-schema-change');
   const expected = {format:'erp-data-review/v1', servingCommit, candidateCommit, stage:expansion ? 'expand' : 'api',
     supportedClients:'all', writes:'bidirectional', worker:'serving-only'};
-  const candidateWorkers = Boolean(expansion) && isDeepStrictEqual(review,
+  const backfill = Boolean(expansion) && isDeepStrictEqual(review,
+    {...expected,format:'erp-data-review/v3',worker:'exclusive-after-publication',backfill:'id-to-text-if-null'});
+  const candidateWorkers = backfill || Boolean(expansion) && isDeepStrictEqual(review,
     {...expected,format:'erp-data-review/v2',worker:'exclusive-after-publication'});
   if (!candidateWorkers && !isDeepStrictEqual(review, expected)) return maintenance('compatibility-unproven');
   return {...identity, route:'private-data-qualification', stage:review.stage,
-    expansion, database:'shared', workerOwner:candidateWorkers?'published-epoch':servingCommit, candidateWorkers, candidateStartupMutations:false,
+    expansion, ...(backfill ? {backfill:review.backfill} : {}), database:'shared', workerOwner:candidateWorkers?'published-epoch':servingCommit, candidateWorkers, candidateStartupMutations:false,
     stages:expansion ? [
       {phase:'expand', requires:'verified-checkpoint-independent-readback-and-matching-ledger'},
       {phase:'backfill', requires:'verified-expansion-and-dual-writes', maxRowsPerTransaction:200,
-        progress:'atomic-durable-cursor', conflict:'recheck-source-and-skip-newer-writes'},
+        progress:backfill ? 'atomic-null-marker' : 'atomic-durable-cursor', conflict:'recheck-source-and-skip-newer-writes'},
       {phase:'activate', requires:'reconciled-backfill-and-bidirectional-writes'},
       {phase:'contract', route:'protected-maintenance', requires:'separate-release-after-dependents-retire'},
     ] : [{phase:'activate', requires:'bidirectional-writes'}],

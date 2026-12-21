@@ -18,7 +18,7 @@ export async function customerCompoundCommandWithin<T>(tx: Prisma.TransactionCli
   }
   const prior = await tx.accountingCustomerCommand.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
   if (prior) {
-    if (prior.profileId !== input.profileId || prior.kind !== input.kind || prior.commandHash !== commandHash)
+    if ((input.kind === 'RECEIPT' && prior.createdBy !== input.actor.id) || prior.profileId !== input.profileId || prior.kind !== input.kind || prior.commandHash !== commandHash)
       throw new AccountingCustomerTreasuryError('IDEMPOTENCY_KEY_REUSED', 'کلید فرمان برای اطلاعات دیگری استفاده شده است.', 409);
     return prior.result as T;
   }

@@ -10,7 +10,7 @@ import { createAuthoritativeSession, SESSION_COOKIE } from '../../services/ident
 
 const sourceDatabaseUrl = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
-test('cheque intake requires a Treasury grant and generic bank receipts ignore a supplied custody ledger', {
+test('cheque and atomic mixed receipts require Treasury access and preserve exact payer history on retry', {
   skip: !sourceDatabaseUrl, timeout: 240_000,
 }, async () => {
   const temporary = await createTemporaryConcurrencyDatabase({
@@ -58,6 +58,14 @@ test('cheque intake requires a Treasury grant and generic bank receipts ignore a
     assert.match((await denied.json() as { error: string }).error, /independently scoped/);
     assert.equal(await db.accountingCheckInstrument.count(), 0);
 
+    const parts = ['BANK', 'BANK', 'CASH', 'CARD', 'CHECK', 'CHECK'].map((kind, index) => ({
+      key: String(index), kind, payerName: 'پرداخت‌کننده ' + index, amountRials: '11',
+      ledgerAccountId: kind === 'CHECK' ? f.checks.id : f.bank.id, financialAccountId: f.financial.id,
+      check: kind === 'CHECK' ? { bankName: 'بانک', serialNumber: '22' + index, dueAt: '2026-12-01' } : undefined,
+    }));
+    const mixed = { ...f.common, kind: 'RECEIPT', amountRials: '66', parts, idempotencyKey: randomUUID() };
+    assert.equal((await post(treasuryRoute, mixed)).status, 403);
+
     const bank = {
       ...f.common, bookId: f.book.id, fiscalYearId: f.year.id, profileId: debt.profileId,
       financialAccountId: f.financial.id, bankAccountLedgerId: f.bank.id, customerAdvanceLedgerId: f.advance.id,
@@ -78,6 +86,25 @@ test('cheque intake requires a Treasury grant and generic bank receipts ignore a
     const replay = await post(treasuryRoute, customerReceipt);
     assert.equal(replay.status, 200, await replay.text());
     assert.equal(await db.accountingCheckInstrument.count(), 1);
+    const account = async () => {
+      const response = await fetch(base + '/customer-accounts/' + encodeURIComponent(customer), {
+        headers: { cookie: SESSION_COOKIE + '=' + token },
+      });
+      assert.equal(response.status, 200);
+      return (await response.json() as { data: { receipts: Array<{ id: string; payerName?: string; amountRials: string }> } }).data;
+    };
+    const before = await account();
+    assert.equal((await post(treasuryRoute, { ...mixed, parts: [...parts.slice(0, -1), { ...parts[5], ledgerAccountId: '' }] })).status, 409);
+    assert.equal((await account()).receipts.length, before.receipts.length);
+    const saved = await post(treasuryRoute, mixed);
+    const body = await saved.json() as { data: { receiptIds: string[] } };
+    assert.equal(saved.status, 200, JSON.stringify(body));
+    assert.deepEqual((await (await post(treasuryRoute, mixed)).json() as typeof body).data, body.data);
+    assert.equal((await post(treasuryRoute, { ...mixed, parts: [{ ...parts[0], payerName: 'دیگری' }, ...parts.slice(1)] })).status, 409);
+    const after = await account();
+    assert.equal(after.receipts.length, before.receipts.length + 6);
+    assert.equal(after.receipts.filter(row => body.data.receiptIds.includes(row.id) && row.amountRials === '11').length, 6);
+    assert.deepEqual(body.data.receiptIds.map(id => after.receipts.find(row => row.id === id)?.payerName), parts.map(part => part.payerName));
   } finally {
     try { await closeServer?.(); }
     finally {

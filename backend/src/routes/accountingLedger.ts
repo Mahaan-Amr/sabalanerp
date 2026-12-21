@@ -260,16 +260,18 @@ const customerTreasuryInput = (req: WorkspaceRequest): Parameters<typeof recordC
     allocationId: String(row.allocationId || ''), lines: customerCommandArray(row.lines, 'ریز برگشت').map(line => ({ openItemId: String(line.openItemId || ''), amountRials: wholeRials(line.amountRials) })),
   })),
   parts: req.body.parts == null ? undefined : customerCommandArray(req.body.parts, 'اجزای دریافت').map(part => ({
+    ...(part.payerName == null ? {} : { payerName: typeof part.payerName === 'string' ? part.payerName.trim() : '' }),
     key: String(part.key || ''), kind: part.kind, amountRials: wholeRials(part.amountRials), financialAccountId: String(part.financialAccountId || ''),
     ledgerAccountId: String(part.ledgerAccountId || ''), existingCheckId: part.existingCheckId || undefined, collectedLedgerAccountId: part.collectedLedgerAccountId || undefined, feeRials: part.feeRials == null ? undefined : wholeRials(part.feeRials), feeLedgerAccountId: part.feeLedgerAccountId,
     check: part.check == null ? undefined : { serialNumber: String(part.check.serialNumber || ''), bankName: String(part.check.bankName || ''), sayadId: part.check.sayadId,
       dueAt: validDate(part.check.dueAt, 'سررسید چک') },
   })),
 });
-const customerChequeAccess = requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
+const customerReceiptAccess = requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
 const customerTreasuryAccess = requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT);
 router.post('/customer-accounts/:id/treasury', ...editAccess, (req, res, next) => {
-  const authorize = req.body?.cheque === undefined ? customerTreasuryAccess : customerChequeAccess;
+  const authorize = req.body?.cheque !== undefined || (req.body?.kind === 'RECEIPT' && req.body.parts != null)
+    ? customerReceiptAccess : customerTreasuryAccess;
   return authorize(req, res, next);
 }, run(req => recordCustomerWorkspaceTreasury(prisma, req.params.id, customerTreasuryInput(req))));
 const readCustomerAllocationStatus = run(req => readCustomerAllocationCommandStatus(prisma, req.params.id, customerTreasuryInput(req)));

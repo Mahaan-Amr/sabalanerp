@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
+import { newReceiptPart, receiptPartsPayload, bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 test('bank receipt records exact rials with the configured active bank accounts only', () => {
@@ -32,4 +32,14 @@ test('bank receipt records exact rials with the configured active bank accounts 
   assert.deepEqual(bankReceiptOptions(requiresExtraDetail, '2026-01-15', 'rule').ledgerAccounts, []);
   const staleContext = { ...context, accounts: [{ ...account, dimensionRules: undefined }] };
   assert.deepEqual(bankReceiptOptions(staleContext, '2026-01-15', 'rule').ledgerAccounts, []);
+});
+
+test('ثبت ترکیبی، نام پرداخت‌کننده و کسر تومان هر جزء را مستقل نگه می‌دارد', () => {
+  const part = { ...newReceiptPart('a'), payerName: '  علی  ', amount: '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳', fee: '۰٫۱' };
+  const draft = [part, { ...part, key: 'b', payerName: 'مریم', amount: '۱' }];
+  const payload = receiptPartsPayload(draft);
+  assert.deepEqual(payload.map(row => [row.payerName, row.amountRials, row.feeRials]),
+    [['علی', '9007199254740993', '1'], ['مریم', '10', '1']]);
+  assert.throws(() => receiptPartsPayload([{ ...part, amount: '۱٫۲۵' }]), /تومان/);
+  assert.equal(receiptPartsPayload([{ ...part, amount: '۱', fee: '' }], true)[0].amountRials, '1');
 });

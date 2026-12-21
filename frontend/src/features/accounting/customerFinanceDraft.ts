@@ -1,9 +1,11 @@
+import { tomanRials } from './customerAllocationPlan';
 import { normalizeAccountAmount, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 export type ReceiptPartDraft = {
   key: string; kind: 'BANK' | 'CASH' | 'CARD' | 'CHECK'; amount: string; financialId: string; ledgerId: string;
   serial: string; bank: string; sayad: string; due: string; fee: string; feeLedgerId: string;
+  payerName?: string;
   existingCheckId?: string;
   existingCheckStatus?: string;
   existingClearedRials?: string;
@@ -39,11 +41,17 @@ export function bankReceiptPayload(options: ReturnType<typeof bankReceiptOptions
   return { amountRials, financialAccountId, bankLedgerId };
 }
 
-export function receiptPartsPayload(parts: ReceiptPartDraft[]) {
-  return parts.map(part => ({ key: part.key, kind: part.kind, amountRials: rialsInput(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
+export function receiptPartsPayload(parts: ReceiptPartDraft[], resolution = false) {
+  function amount(value: string) {
+    if (resolution) return rialsInput(value);
+    const rials = tomanRials(value);
+    if (rials === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+    return rials.toString();
+  }
+  return parts.map(part => ({ key: part.key, kind: part.kind, payerName: resolution ? undefined : part.payerName?.trim() || undefined, amountRials: amount(part.amount), financialAccountId: part.financialId, ledgerAccountId: part.ledgerId,
     existingCheckId: part.existingCheckId || undefined,
     collectedLedgerAccountId: part.collectedLedgerId || undefined,
-    feeRials: rialsInput(part.kind === 'CHECK' ? '0' : part.fee || '0'), feeLedgerAccountId: part.kind === 'CHECK' ? undefined : part.feeLedgerId || undefined,
+    feeRials: amount(part.kind === 'CHECK' ? '0' : part.fee || '0'), feeLedgerAccountId: part.kind === 'CHECK' ? undefined : part.feeLedgerId || undefined,
     check: part.kind === 'CHECK' ? { serialNumber: part.serial, bankName: part.bank, sayadId: part.sayad || undefined, dueAt: new Date(part.due).toISOString() } : undefined }));
 }
 export function openingLinesPayload(lines: OpeningLineDraft[], account: CustomerAccount, total: string) {

@@ -40,7 +40,7 @@ function preferredContextId(current: string, choices: { id: string }[]) {
 }
 
 export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, sourceSelection }: {
-  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { key: string; revision: number };
+  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { keys: string[]; exclusive?: boolean; revision: number };
 }) {
   const { user } = useAuth();
   const ownerRef = useRef(user?.id);
@@ -152,8 +152,10 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     if (!sourceSelection || !canAllocate || consumedSelection.current === sourceSelection.revision) return;
     if (locked) return;
     consumedSelection.current = sourceSelection.revision;
-    // Reopening from a receipt carries that source into an existing draft.
-    setDraft(current => ({ ...current, enabled: Array.from(new Set([...current.enabled, sourceSelection.key])) }));
+    setDraft(current => ({
+      ...current,
+      enabled: sourceSelection.exclusive ? sourceSelection.keys : Array.from(new Set([...current.enabled, ...sourceSelection.keys])),
+    }));
     setNotice(undefined);
   }, [sourceSelection, canAllocate, locked]);
   useEffect(() => {

@@ -16,8 +16,9 @@ export default function CustomerReceiptTrace({ account, onAllocate, onItem, onEv
   const shares = allocations.flatMap(allocation => allocation.lines.map((line, index) => ({ ...line, allocation, key: `${allocation.id}:${index}` })));
   return <ErpCard className="p-4 sm:p-5"><div className={styles.trace}>
     <div className="min-w-0 space-y-4"><ErpField label="دریافت"><ErpSearchableSelect value={receipt.id} onChange={event => setSelected(event.target.value)}>{account.receipts.map(row => <option key={row.id} value={row.id}>
-      {accountStatusLabels[row.componentKind || 'BANK'] || 'دریافت'} · {accountMoney(row.effectiveAmountRials ?? row.amountRials)} · {dateFa(row.occurredAt)}</option>)}</ErpSearchableSelect></ErpField>
+      {accountStatusLabels[row.componentKind || 'BANK'] || 'دریافت'} · {accountMoney(row.effectiveAmountRials ?? row.amountRials)} · {dateFa(row.occurredAt)}{row.payerName && ' · ' + row.payerName}</option>)}</ErpSearchableSelect></ErpField>
       {receipt.adjustments?.some(row => row.kind === 'CANCEL_RECEIPT') && <ErpBadge tone="neutral">لغوشده</ErpBadge>}
+      {receipt.payerName && <p>پرداخت‌کننده واقعی · {receipt.payerName}</p>}
       <strong className="block">{accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials)}</strong>
       <p className="text-sm sds-text-secondary">آزاد: {accountMoney(receiptRemainingRials(receipt))}</p>
       <ErpButton label="سند دریافت" tone="neutral" disabled={evidenceLoading} onClick={() => onEvidence(receipt.postedVoucherId)} />

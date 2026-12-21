@@ -16,7 +16,7 @@ import { requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker,
 import { accountBalanceLabel } from './customerAccountModel';
 
 export default function CustomerAccountOperationFlow({ accountId, account, kind, allocationId, initialReceiptId, onClose, onSaved }: {
-  accountId: string; account: CustomerAccount; kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string; onClose: () => void; onSaved: () => Promise<void>;
+  accountId: string; account: CustomerAccount; kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string; onClose: () => void; onSaved: (receiptIds?: string[]) => Promise<void>;
 }) {
   const [context, setContext] = useState<CustomerFinanceContext>();
   const [contextError, setContextError] = useState<string>();
@@ -29,7 +29,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [ruleId, setRuleId] = useState('');
   const [counterId, setCounterId] = useState('');
   const [bankId, setBankId] = useState('');
-  const [receiptMethod, setReceiptMethod] = useState<'BANK' | 'CHEQUE' | 'MIXED'>('BANK');
+  const [selectedMethod, setReceiptMethod] = useState<'BANK' | 'CHEQUE' | 'MIXED'>();
   const [chequeDraft, setChequeDraft] = useState(emptyChequeReceipt);
   const [financialId, setFinancialId] = useState('');
   const [source, setSource] = useState(initialReceiptId ? 'receipt:' + initialReceiptId : '');
@@ -37,6 +37,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [reason, setReason] = useState('');
   const [replacementId, setReplacementId] = useState('');
   const [reference, setReference] = useState('');
+  const [allocateAfterSave, setAllocateAfterSave] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [parts, setParts] = useState<ReceiptPartDraft[]>([newReceiptPart('first')]);
   const [opening, setOpening] = useState<CustomerAccount>();
@@ -73,6 +74,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const isResolution = kind === 'RESOLVE_RECEIPT';
   const isTreasury = ['RECEIPT', 'ALLOCATE_CHEQUE', 'REVERSE_ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_SETTLE', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
   const isCorrection = kind === 'CORRECT_RECEIPT' || kind === 'CANCEL_RECEIPT';
+  const receiptMethod = selectedMethod ?? (groupedSharesOpen ? 'MIXED' : 'BANK');
   const isMixedReceipt = kind === 'RECEIPT' && receiptMethod === 'MIXED';
   const isBankReceipt = kind === 'RECEIPT' && receiptMethod === 'BANK';
   const isChequeReceipt = kind === 'RECEIPT' && receiptMethod === 'CHEQUE';
@@ -154,7 +156,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     setError(undefined);
     let payload;
     try {
-    const componentPayload = isResolution || isMixedReceipt ? receiptPartsPayload(parts) : undefined;
+    const componentPayload = isResolution || isMixedReceipt ? receiptPartsPayload(parts, isResolution) : undefined;
     const bankReceipt = isBankReceipt ? bankReceiptPayload(bankOptions, value, financialId, bankId) : undefined;
     const chequeReceipt = isChequeReceipt ? chequeReceiptPayload(chequeDraft, chequeCandidates, date, value) : undefined;
     const normalized = chequeReceipt?.amountRials ?? bankReceipt?.amountRials ?? (componentPayload ? componentPayload.reduce((sum, row) => sum + BigInt(row.amountRials), BigInt(0)).toString() : hasAmount ? rialsInput(value, isBalance) : '0');
@@ -190,10 +192,23 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: crypto.randomUUID() };
     inFlight.current = true; setPending(true);
     try {
+      let savedIds: string[] | undefined;
       if (kind === 'ATTRIBUTION') await accountingAPI.attributeCustomerOpening(accountId, { ...payload, expectedSequence: payload.attributionSequence, idempotencyKey: request.current.key });
-      else if (isTreasury) await accountingAPI.recordCustomerWorkspaceTreasury(accountId, { ...payload, idempotencyKey: request.current.key });
+      else if (isTreasury) {
+        const response = await accountingAPI.recordCustomerWorkspaceTreasury(accountId, { ...payload, idempotencyKey: request.current.key });
+        if (kind === 'RECEIPT' && allocateAfterSave) {
+          const result = response.data.data;
+          const ids = isMixedReceipt ? result?.receiptIds : [result?.id];
+          if (!Array.isArray(ids) || ids.length !== (isMixedReceipt ? parts.length : 1)
+            || ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length) {
+            setError('شناسه‌های دریافت تأیید نشد. برای بازیابی، همین درخواست را دوباره ارسال کنید.');
+            return;
+          }
+          savedIds = ids;
+        }
+      }
       else await accountingAPI.recordCustomerAccountOperation(accountId, { ...payload, idempotencyKey: request.current.key });
-      await onSaved();
+      await onSaved(savedIds);
       onClose();
     } catch (reason) { setError(accountingFailureMessage(reason, 'عملیات ثبت نشد؛ اطلاعات را بررسی کنید و دوباره تلاش کنید.')); }
     finally { inFlight.current = false; setPending(false); }
@@ -210,7 +225,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         {kind === 'CORRECT_RECEIPT' && <ErpInlineState kind="empty" title="برای تغییر بانک از تطبیق ابزار دریافت و برای چک جایگزین یا مشتری اشتباه از لغو و ثبت مجدد با مرجع سند قبلی استفاده کنید." />}
         {kind === 'RECEIPT' && <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={receiptMethod}
           options={[{ value: 'BANK', label: 'واریز بانکی' }, { value: 'CHEQUE', label: 'چک' },
-            ...(groupedSharesOpen ? [{ value: 'MIXED' as const, label: 'ترکیبی، نقد، کارت‌خوان یا با کارمزد' }] : [])]}
+            ...(groupedSharesOpen ? [{ value: 'MIXED' as const, label: 'دریافت ترکیبی' }] : [])]}
           onChange={method => { setReceiptMethod(method); setFinancialId(''); setError(undefined); }} />}
         {chequeUnavailable && <ErpInlineState kind="stale" title="ثبت قطعی چک در حال حاضر در دسترس نیست." />}
         {!chequeUnavailable && <>
@@ -318,6 +333,8 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
             {(isCash || isBankReceipt) && <ErpField label={isBankReceipt ? 'معین بانک' : 'حساب دفترکل بانک / صندوق'} required><ErpSearchableSelect value={bankId} onChange={event => setBankId(event.target.value)} required aria-label="حساب دفترکل بانک"><option value="">انتخاب حساب</option>{(isBankReceipt ? bankOptions.ledgerAccounts : context.accounts.filter(row => row.financialAccountRequirement !== 'FORBIDDEN')).map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
           </div>
         </ErpDisclosure>}
+        {kind === 'RECEIPT' && <ErpCheckbox label="پس از ثبت به تخصیص همین دریافت بروم" checked={allocateAfterSave}
+          onChange={event => setAllocateAfterSave(event.target.checked)} />}
         <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label="اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود." />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />

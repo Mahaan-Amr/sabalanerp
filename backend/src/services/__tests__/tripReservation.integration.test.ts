@@ -21,8 +21,17 @@ test('two contracts on a repeat trip reserve once, race adjustments, void and re
           check: { serialNumber:'123456', bankName:'آزمون', dueAt:new Date('2026-12-29') } },
         { key:'bank', kind:'BANK', amountRials:150n, financialAccountId:f.financial.id, ledgerAccountId:f.bank.id },
       ], amountRials: 450n, allocations: [], idempotencyKey: randomUUID() });
-    const read = async () => readCustomerWorkspace(db, { id: party,
-      asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: actor.id });
+    const read = async () => {
+      const asOf = (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at;
+      // PostgreSQL may be slightly ahead of the host. Include committed rows
+      // without sending a future reporting date to the workspace.
+      const deadline = Date.now() + 5000;
+      while (Date.now() < asOf.getTime()) {
+        assert.ok(Date.now() < deadline, 'Database clock ahead of application by more than five seconds');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return readCustomerWorkspace(db, { id: party, asOf: new Date(), userId: actor.id });
+    };
     const before = await read();
     assert.equal(before.contracts.length, 3);
     const command = { ...common, kind: 'ALLOCATION' as const, allocations: [], amountRials: 0n, idempotencyKey: randomUUID(),

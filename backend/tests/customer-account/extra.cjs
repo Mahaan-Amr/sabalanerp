@@ -1,0 +1,46 @@
+const assert = require('node:assert/strict');
+module.exports = async ({ page, expect, save, open, counter, choose, field, button, url, read, db }) => {
+  await open('RECEIPT');
+  await button('چک').click();
+  await field('شماره چک').fill(String(Date.now()));
+  await field('بانک چک').fill('بانک آزمون');
+  await field('مبلغ چک (تومان)').fill('۱۲۳٫۴');
+  await choose('حساب مالی نگهداری چک', /بانک آزمون/);
+  await choose('معین اسناد دریافتنی نزد صندوق', /اسناد دریافتنی نزد صندوق/);
+  await button('سررسید چک').click();
+  await page.getByRole('gridcell', { name: /۱۴۰۵\/۰۷\/۲۰/ }).click();
+  const check = await save('cheque', '1234');
+  assert.equal(check.cheque.dueAt, '2026-10-12T00:00:00.000Z');
+  assert.equal((await read()).netBalanceRials, '-1234');
+  await open('RECEIPT');
+  await choose('ابزار دریافت 1', /نقد/);
+  await field('مبلغ جزء (تومان)').fill('۱۲۳٫۴');
+  await choose('حساب مالی جزء 1', /بانک آزمون/);
+  await choose('معین جزء 1', /بانک/);
+  const cash = await save('cash', '1234');
+  assert.equal(cash.parts[0].kind, 'CASH');
+  assert.equal((await read()).netBalanceRials, '-2468');
+  await open('CORRECT_RECEIPT');
+  await choose('منبع وجه', /۱۲۳٫۴/);
+  await field('مبلغ صحیح دریافت (تومان)').fill('۱۳۳٫۴');
+  await save('correct', '1334');
+  assert.equal((await read()).netBalanceRials, '-2568');
+  await open('REFUND');
+  await choose('منبع وجه', /۱۳۳٫۴/);
+  await field('مبلغ (تومان)').fill('۱۲۳٫۴');
+  await choose('حساب مالی', /بانک آزمون/);
+  await save('refund', '1234', true);
+  assert.equal((await read()).netBalanceRials, '-1334');
+  await open('SET_BALANCE');
+  await counter();
+  await field('مانده مطلوب (تومان)').fill('۱۲۳٫۴');
+  await save('set', '1234', true);
+  assert.equal((await read()).netBalanceRials, '1234');
+  for (const kind of ['DEBIT', 'CREDIT']) {
+    await open(kind);
+    await counter();
+    await field('مبلغ (تومان)').fill('۱۲۳٫۴');
+    await save(kind + '', '1234', true);
+    assert.equal((await read()).netBalanceRials, kind === 'DEBIT' ? '2468' : '1234');
+  }
+};

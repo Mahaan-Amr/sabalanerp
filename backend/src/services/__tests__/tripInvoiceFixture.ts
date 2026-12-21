@@ -10,7 +10,8 @@ import {
 import { pricedAllocationIntegrityHash } from "../pricedAllocationLedger";
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
-export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?: Date) {
+export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?: Date, priceScale = 1) {
+  const price = (amount: number) => (amount * priceScale).toFixed(12);
   const actor = await tx.user.create({
     data: {
       email: `invoice-${randomUUID()}@example.invalid`,
@@ -82,7 +83,7 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
             widthUnit: "cm",
             description: "شرح ذخیره‌شده",
             originalTotalPrice: 13,
-            totalPrice: 30,
+            totalPrice: 30 * priceScale,
             unitPrice: 11,
             tools: [{ code: "TEST-TOOL", name: "ابزار نیم‌لول",
               computedMeters: 2, pricePerMeter: 4, totalPrice: 8 },
@@ -132,7 +133,7 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
         createdBy: actor.id,
         responsibleSellerId: actor.id,
         currency: "TOMAN",
-        totalAmount: 24,
+        totalAmount: 24 * priceScale,
         contractData: json(sourceSnapshot.contractData),
       },
     });
@@ -143,8 +144,8 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
         productId: product.id,
         productRowId: rowId,
         quantity: 3,
-        unitPrice: 10,
-        totalPrice: 30,
+        unitPrice: 10 * priceScale,
+        totalPrice: 30 * priceScale,
       },
     });
     const finance = await tx.accountingFinancialRecord.create({
@@ -154,7 +155,7 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
         contractId,
         customerId: customer.id,
         status: "ISSUED",
-        amount: 24,
+        amount: 24 * priceScale,
         currency: "TOMAN",
         createdBy: actor.id,
         financiallyApprovedAt: new Date(),
@@ -173,11 +174,11 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
       ordinal: 1,
       contractedQuantity: "3",
       unit: "m2",
-      canonicalAllInTotal: "30.000000000000",
+      canonicalAllInTotal: price(30),
       discountEligible: true,
       componentEvidence: {
-        base: "30.000000000000",
-        discountBasis: "30.000000000000",
+        base: price(30),
+        discountBasis: price(30),
       },
     };
     const rowHash = approvedPricingRowIntegrityHash(rowPayload);
@@ -198,9 +199,9 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
       approvedBy: actor.id,
       schemaVersion: 1,
       currency: "TOMAN",
-      grossAmount: "30.000000000000",
-      discountAmount: "6.000000000000",
-      netAmount: "24.000000000000",
+      grossAmount: price(30),
+      discountAmount: price(6),
+      netAmount: price(24),
       sourceEvidence,
       rowHashes: [rowHash],
     };
@@ -320,9 +321,9 @@ export async function tripInvoiceFixture(tx: Prisma.TransactionClient, signedAt?
       pricingVersionId: version.id,
       pricingRowId: pricingRow.id,
       quantity: "1.250",
-      grossAmount: "12.500000000000",
-      discountAmount: "2.500000000000",
-      netAmount: "10.000000000000",
+      grossAmount: price(12.5),
+      discountAmount: price(2.5),
+      netAmount: price(10),
       consumesFinalRemainder: false,
       evidence: { ledgerSequence: 1 },
       recordedBy: actor.id,

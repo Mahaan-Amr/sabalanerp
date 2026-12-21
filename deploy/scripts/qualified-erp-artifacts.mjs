@@ -330,7 +330,7 @@ export async function readQualifiedBundle(directory, pin) {
   const raw = fs.readFileSync(manifest);
   const value = manifestFrom(raw, pin);
   for (const role of roles) await verifyArchiveBytes(archiveFile(directory, role), value.images[role].archiveGraph);
-  return { directory, raw };
+  return { directory, raw, value };
 }
 
 async function update([input, pin, host, repository, envFile, ...lane], nativeBudget) {

@@ -57,3 +57,20 @@ test('operator starts a private API with a read-only grant and shared business f
   assert.ok(!service.volumes.some(m=>m.target==='/run/sabalan-runtime'));
   assert.throws(()=>erpApiCompose({plan,backend,environment:{BACKEND_CONTROL_LOCK_FD:'9'}}));
 });
+
+test('API preparation derives performance identity from both candidate images and the measured carrier graph',async()=>{
+  const {erpApiEnvironment} = await import('../../deploy/scripts/erp-blue-green-preview.mjs');
+  const plan=erpApiCarrierPlan(inputs);
+  const backend={Config:{Env:['JWT_SECRET=sensitive','PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH='+'0'.repeat(64)]},
+    HostConfig:{},Mounts:[{Type:'volume',Name:'sabalanerp_recovery_coordination',Source:'/volumes/coord',
+      Destination:'/app/recovery-coordination',RW:true}]};
+  const sourceHash='1'.repeat(64),frontend='sha256:'+'6'.repeat(64);
+  const env=erpApiEnvironment({plan,backend,sourceHash,frontend});
+  assert.equal(env.DEPLOYMENT_BACKEND_IMAGE,image);
+  assert.equal(env.PERFORMANCE_RELEASE_FRONTEND_IMAGE,frontend);
+  assert.equal(env.PERFORMANCE_RELEASE_SOURCE_HASH,sourceHash);
+  assert.equal(env.PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH,env.PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH);
+  assert.notEqual(env.PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH,'0'.repeat(64));
+  assert.ok(!JSON.stringify(env).includes('sensitive'));
+  assert.throws(()=>erpApiEnvironment({plan,backend,sourceHash,frontend:'latest'}));
+});

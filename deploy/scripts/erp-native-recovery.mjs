@@ -107,11 +107,14 @@ for(const {role,decision,predecessor} of verifyErpFrontendFleet({head,history,se
       commit:spec.commit,workerSha256,edgeAddress});
     const binding={...plan.binding,buildId:spec.buildId};
     const row=services[plan.service];
-    assert.ok(row,'ERP_API_CARRIER_MISSING');
-    const observed=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted,rebinding});
-    assert.equal(observed.commit,spec.commit);
-    assert.equal(row.Config.Labels['io.sabalan.performance.source-hash'],spec.sourceHash);
-    apis.set(spec.buildId,plan);
+    // A disconnected preview can leave only the unpublished browser.
+    // Once published, the exact paired API must always be present.
+    if (row) {
+      const observed=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted,rebinding});
+      assert.equal(observed.commit,spec.commit);
+      assert.equal(row.Config.Labels['io.sabalan.performance.source-hash'],spec.sourceHash);
+      apis.set(spec.buildId,plan);
+    } else assert.ok(!builds.some(build=>build.id===spec.buildId),'ERP_API_CARRIER_MISSING');
   }
   const birth=validatePreviewCarrier(services[role],owner,args=>docker(...args),file=>fs.readFileSync(file,'utf8'));
   assert.deepEqual(birth,JSON.parse(read('preview-carriers/'+owner.nonce+'.birth.json')));

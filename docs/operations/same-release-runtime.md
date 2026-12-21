@@ -38,6 +38,43 @@ Partial enrollment blocks both profiles. No automatic fallback occurs on observe
 
 After a host reboot missing `/run/sabalan-policy/admitted` blocks recovery. Keep access closed pending separate protected reconciliation. Never create admission to pass this check. Local probes and on-disk configuration checks cannot certify external routing, absence of old workers or drainage of existing connections. Require independent qualification and the [host ingress safeguards](../../deploy/host-ingress/README.md).
 
+## Rotating ERP edge recovery
+
+For subsequent releases retain the original adoption receipt, qualifications, mounted tree and previous
+arms. The protected operator installs a separately reviewed observer and transport verifier. Preserve the
+installed worker owner matching the worker image. The API guardian belongs to the API image.
+
+Use a root-owned 0400 `/etc/sabalan-runtime/erp-edge.json` with format `sabalan-erp-edge-recovery/v2`.
+Keep the original `operations`, `observerTreeSha256`, `bootstrap` and `promote`. Add the reviewed
+`observer` commit and `observerSha256` tree digest matching the approved observer receipt.
+If the edge mount changed, add `mounted` and `mountedSha256` for its exact replacement.
+Set `qualifications` to an object mapping each subsequent supported or staged commit to its promotion
+SHA-256. Keep its private decision under `.deploy-state/erp-blue-green/qualifications/<commit>.json`
+with the original `.run`, `.artifact` and `.sha256` siblings. Preserve retired evidence outside the
+active map. Verify both trees, the recorded publication, the observed fleet and the exact recovery arm
+before staging.
+
+Run protected preview mode `prepare-api` under the inherited deployment lock for a paired candidate.
+It checks the unchanged worker, resolved images and browser predecessor, stages the private browser
+and starts its API without changing routing. The rehearsal recorder and the production publisher check
+the same qualified binding. A later UI-only release of a paired application needs its own API carrier
+and identical backend and operations trees. Keep the current and preceding builds plus every supported
+producer. If all three slots remain protected, defer the next switch. Use `retire-slot` only after
+the original support deadline and edge drain. Require a clean API guardian exit and SQL quiet before
+removing a paired carrier. Keep all data volumes, images, grants, receipts and recovery dependencies.
+
+Recheck and arm the exact pin after each fleet, policy or head change. If a response is lost, read the
+durable head before retrying. Use `observe` for an already published candidate and `observe-rollback`
+with the original predecessor for a return. A deliberate reversal of a confirmed return uses `restore`
+with the current hash and the same original promotion proof. Reconcile it with `observe-restore` and
+the pre-reversal hash. Verify the fresh login, every supported pinned login, asset bytes and API
+readiness. Traffic reversal preserves current writes and delivery history.
+
+During an interrupted worker restart all APIs must prove native and database quiescence. Keep ingress
+closed until the armed successor worker is healthy, each API has its own read-only grant naming the
+exact successor hash, image and container, and a fresh observation proves the full healthy fleet.
+Resume only the recorded pending successor under the original hold. Never issue grants by hand.
+
 ## Historical buyer SMS holds
 
 Only physical-exit buyer SMS intents already in `UNKNOWN` before the serving deployment started can qualify. Each needs a session, a positive attempt count and one matching pre-deployment `BUYER_EXIT_SMS_UNKNOWN` alert for the same session and SMS intent. Manual outage exits, invoice confirmations, sent timestamps, provider message IDs, missing evidence, in-flight sends and other uncertain delivery checks still block. Leave the alerts and intents intact for operator reconciliation. Never resend or edit them to enable recovery.

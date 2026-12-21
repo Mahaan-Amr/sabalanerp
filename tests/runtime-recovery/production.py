@@ -202,8 +202,9 @@ class ProductionRecovery(unittest.TestCase):
             host.identities(fleet,False,native=True,edge=edge)
 
     def test_only_enrolled_private_fleet_can_arm_without_a_postgres_container(self):
-        files = ','.join('/opt/sabalanerp/docker-compose.' + variant + '.yml'
-                         for variant in ('prod', 'native-postgres', 'host-ingress'))
+        files = ('/opt/sabalanerp/docker-compose.prod.yml,'
+                 '/etc/sabalan-runtime/docker-compose.native-postgres.yml,'
+                 '/etc/sabalan-runtime/docker-compose.host-ingress.yml')
         fleet = [dict(Id=str(i)*64, Image='sha256:'+str(i)*64, Config=dict(Labels={
             'com.docker.compose.project': 'sabalanerp', 'com.docker.compose.service': service,
             'com.docker.compose.project.config_files': files}),

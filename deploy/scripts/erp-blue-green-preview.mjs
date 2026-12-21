@@ -6,6 +6,8 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {BROWSER_SUPPORT_MS, ERP_ROUTING_FORMAT, compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
 import {servingApplicationTopology} from './serving-application-topology.mjs';
+import {erpApiCarrierPlan,erpApiCompose,erpWorkerSha256,launchErpApiCarrier,verifyErpApiCarrier} from './erp-api-carrier.mjs';
+import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import * as routing from './browser-release-routing.mjs';
 import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
@@ -258,6 +260,27 @@ function nativeCapacity(root, withCandidate) {
   return {format:'sabalan-erp-native-preview-capacity/v1',identity,capacity,releaseAdmission:false};
 }
 
+export function erpApiEnvironment({plan,backend,sourceHash,frontend,qaPlanSha256}) {
+  assert.match(frontend,imageId);
+  assert.match(sourceHash,containerId);
+  const environment = {
+    PERFORMANCE_RELEASE_COMMIT:plan.commit, PERFORMANCE_RELEASE_SOURCE_HASH:sourceHash,
+    PERFORMANCE_RELEASE_BACKEND_IMAGE:plan.image, PERFORMANCE_RELEASE_FRONTEND_IMAGE:frontend,
+    DEPLOYMENT_BACKEND_IMAGE:plan.image, DEPLOYMENT_FRONTEND_IMAGE:frontend,
+    DEPLOYMENT_RELEASE_ID:'api-'+plan.commit,
+  };
+  // Schema and policy are unchanged in both admitted envelopes. Bind the new
+  // infrastructure identity to this exact private graph without logging it.
+  const graph = erpApiCompose({plan,backend,environment,qaPlanSha256});
+  const env = graph.services[plan.service].environment;
+  delete env.PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH;
+  delete env.PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH;
+  const canonical = value => Array.isArray(value) ? value.map(canonical) :
+    value && typeof value==='object' ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])) : value;
+  const digest = createHash('sha256').update(JSON.stringify(canonical(graph))).digest('hex');
+  return {...environment,PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH:digest,PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH:digest};
+}
+
 async function preview(mode, repository, envFile, manifestFile, pin, selectedService) {
   // Remote Docker contexts and virtualized clients cannot attest these host counters.
   assert.ok(process.platform === 'linux', 'ERP_PREVIEW_NATIVE_LINUX_REQUIRED');
@@ -278,6 +301,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 
   return withHostReleaseLock(repository, async assertLock => {
     const preflight = mode === 'native-preflight';
+    const prepareApi = mode==='prepare-api';
+    if (prepareApi) assertProtectedLock(repository);
     if (preflight) assert.equal(manifest.format,'sabalan-erp-private-frontend/v1');
     else assertErpEdgeRecoveryHandoff(repository);
     const target = verifyProtectedErpTarget(repository, envFile);
@@ -361,6 +386,23 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.ok(publication && candidateApi && versioned.route===(followup?'paired-ui-qualification':'versioned-api-qualification'),
         'ERP_PREVIEW_PROTECTED_MAINTENANCE:' + versioned.reason);
     } else assert.ok(!current[candidateApi],'ERP_PREVIEW_API_UNEXPECTED');
+    if (prepareApi || versioned) {
+      assert.ok(versioned && (prepareApi || mode==='observe'),'ERP_PREVIEW_PAIRED_COMMAND_REQUIRED');
+      if (native) {
+        const policy = JSON.parse(readPinnedContent('/etc/sabalan-runtime/erp-edge.json',undefined,
+          {privatePlan:true,maximum:16384}));
+        assert.equal(policy.format,'sabalan-erp-edge-recovery/v2');
+        const sha256 = policy.qualifications[manifest.commit];
+        const file = path.join(repository,'.deploy-state/erp-blue-green/qualifications',manifest.commit+'.json');
+        const proof = verifyErpNativeQualification({file,sha256,repository,operation:'promote'});
+        assert.ok(proof.api && proof.candidateCommit===manifest.commit && proof.artifactManifestSha256===pin
+          && proof.blueImage===running.Image && proof.greenImage===image && proof.servingCommit===servingCommit
+          && proof.backendImage===current.backend.Image && proof.backendCommit===baselineCommit
+          && proof.api.backendTree===versioned.backendTree && proof.api.operationsTree===versioned.operationsTree
+          && proof.api.image===manifest.images.backend.archiveGraph[store==='containerd'?'index':'config']
+          && proof.slotService===slotService,'ERP_PREVIEW_API_QUALIFICATION_REQUIRED');
+      }
+    }
     assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
     assert.equal(git('status','--porcelain','--untracked-files=normal'), '', 'ERP_PREVIEW_SERVING_CHECKOUT_DIRTY');
     assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
@@ -371,7 +413,6 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
           assert.equal(binding.image,current.backend.Image,'ERP_PREVIEW_BACKEND_CHANGED');
           continue;
         }
-        const {verifyErpApiCarrier,erpWorkerSha256}=await import('./erp-api-carrier.mjs');
         const service=routing.erpApiService(binding);
         const api=verifyErpApiCarrier({row:current[service],binding,workerSha256:erpWorkerSha256(current.backend),
           edgeAddress:current['erp-release-edge'].NetworkSettings.Networks[projectNetwork].IPAddress,
@@ -433,7 +474,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const blue = observe(running.Id);
     if (serving) assert.ok(blue.id===serving.id && blue.manifestSha256===serving.manifestSha256,'ERP_PREVIEW_SERVING_BROWSER_CHANGED');
     let before;
-    if (mode === 'prepare') {
+    if (mode === 'prepare' || prepareApi) {
       const artifact = readPinnedContent(manifestFile,pin,{privatePlan:true,maximum:64*1024});
       const desired = previewCarrierSpec(manifest,pin,image,slotService,network.Id,publication?.publicationSha256 ?? null);
       const assertIdle = () => {
@@ -483,6 +524,31 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     assertLock();
     ensureNoRecovery(repository, envFile);
     ready();
+    if (prepareApi) {
+      const backend=current.backend;
+      const workerSha256=erpWorkerSha256(backend);
+      const edge=current['erp-release-edge'];
+      const edgeAddress=edge.NetworkSettings.Networks[projectNetwork].IPAddress;
+      const plan=erpApiCarrierPlan({buildId:observed.id,image:apiImage,commit:manifest.commit,workerSha256,edgeAddress});
+      const [apiInspection]=parse(['image','inspect',apiImage]);
+      validateInstalledApplicationGraph({...manifest.images.backend,image:apiImage},apiInspection,store);
+      const check=async()=>{
+        assertLock();
+        ensureNoRecovery(repository,envFile);
+        assertPrivatePreviewIngress(docker,current.nginx.Id,'edge');
+        const fresh=inspectProject().active;
+        assert.deepEqual(inspectIncarnation(fresh[slotService]),incarnation);
+        for (const role of preserved) assert.deepEqual(inspectIncarnation(fresh[role]),preservedIdentities[role]);
+        assert.deepEqual(inspectIncarnation(fresh['erp-release-edge']),inspectIncarnation(edge));
+        assert.equal(erpWorkerSha256(fresh.backend),workerSha256);
+        assert.equal((await new BrowserRoutingStore({directory:publications}).readPublication()).publicationSha256,
+          publication.publicationSha256,'ERP_PREVIEW_PUBLICATION_CHANGED');
+        measure(Boolean(fresh[plan.service]));
+      };
+      const environment=erpApiEnvironment({plan,backend,frontend:image,sourceHash:manifest.sourceHash,
+        qaPlanSha256:target.qaPlanSha256});
+      await launchErpApiCarrier({plan,backend,docker,environment,assertOwnership:check,repository,envFile});
+    }
     const after = measure(true);
     const observedFinal = inspectProject();
     const final = observedFinal.active;
@@ -497,10 +563,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     if (recovery) assert.equal(recovery.container,incarnation.id,'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
     assertLock();
     const api = versioned ? {image:apiImage,backendTree:versioned.backendTree,operationsTree:versioned.operationsTree} : null;
-    if (api && mode==='observe') {
+    if (api && (prepareApi || mode==='observe')) {
       const row = final[candidateApi];
       assert.ok(row && row.Image===api.image && row.State.Health?.Status==='healthy','ERP_PREVIEW_API_MISSING');
       assert.equal(row.Config.Labels['io.sabalan.performance.source-commit'],manifest.commit);
+      verifyErpApiCarrier({row,binding:{...binding,buildId:observed.id},workerSha256:erpWorkerSha256(final.backend),
+        edgeAddress:final['erp-release-edge'].NetworkSettings.Networks[projectNetwork].IPAddress,
+        qaPlanSha256:target.qaPlanSha256});
     }
     return {...(api ? {api} : {}),...(recovery ? {recovery} : {}),format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
       manifestSha256:pin, backendCommit:baselineCommit,edgeImage:current['erp-release-edge']?.Image ?? running.Image,
@@ -520,8 +589,8 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
       console.log(JSON.stringify({format,capacity,releaseAdmission}));
       return;
     }
-    assert.ok(['native-preflight','prepare','observe'].includes(mode) && [4,5].includes(args.length),
-      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
+    assert.ok(['native-preflight','prepare','prepare-api','observe'].includes(mode) && [4,5].includes(args.length),
+      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|prepare-api|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
     const result = await preview(mode, ...args);
     console.log(JSON.stringify(result));
   }).catch(error => {

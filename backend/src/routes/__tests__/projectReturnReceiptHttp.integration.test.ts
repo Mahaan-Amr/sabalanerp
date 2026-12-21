@@ -897,14 +897,14 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
       reason: replacement.reason, bookId: finance.book.id, periodId: finance.common.periodId, fiscalYearId: finance.year.id,
       documentDate: new Date(), receivableLedgerId: finance.rule.receivableAccountId,
       customerAdvanceLedgerId: finance.rule.customerAdvanceAccountId };
-    await db.accountingCommercialCustomerInvoice.create({ data: { ...priorCredit, id: note.invoiceId,
+    await db.accountingCommercialCustomerInvoice.create({ data: { ...priorCredit, id: note.invoiceId, controlEvidenceId: 'return-test-512',
       ledgerVoucherId: note.voucherId, taxInvoiceId: note.taxInvoiceId, number: 'return-test-note' } });
     await db.accountingTaxInvoice.create({ data: {
       id: note.taxInvoiceId, commercialInvoiceId: note.invoiceId, ledgerVoucherId: note.voucherId, documentKind: 'RETURN',
       referenceTaxInvoiceId: 'original-test', status: 'QUEUED', protocolVersion: 'TAXPAYER-V1', internalSerial: 'return-512',
       netRials: priorCredit.netRials, taxRials: '0', issuedAt: new Date(),
       outboxMessages: { create: { payloadHash: 'test', protocolVersion: 'TAXPAYER-V1', requestIdentity: 'test-512',
-        status: 'PROCESSING', claimedAt: new Date() } },
+        status: 'PROCESSING', availableAt: new Date(), claimedAt: new Date() } },
     } });
     const reverseTax = () => db.$transaction(tx => reverseReturnTax(tx, note, reversalVoucher, context));
     await assert.rejects(reverseTax(), /مالیاتی/);

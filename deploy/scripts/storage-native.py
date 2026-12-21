@@ -1,6 +1,8 @@
 """Identify the only native fleet eligible for a read-only storage forecast."""
 import importlib.util
 import json
+import hashlib
+import os
 from pathlib import Path
 import sys
 
@@ -12,6 +14,30 @@ from native_postgres_transport import TRANSPORT, render_graph, require
 spec = importlib.util.spec_from_file_location('host', HERE / 'same-release-host.py')
 host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
+
+
+def edge_fleet(root):
+    """Use the armed, verified publication to select the serving build, even after return."""
+    state = root / '.deploy-state'
+    host.units(True)
+    host.verify_peer_names(set(os.listdir(root / 'deploy/runtime-peer')), True)
+    pin, directory, _ = host.observe(False)
+    release = pin['release']
+    require('native' in release and 'erpEdge' in release)
+    authority = host.authority_file(state, pin)
+    require(host.readiness(pin, host.owner.read_state(authority)[0], os.listdir(directory)) == 'ARMED')
+    publications = state / 'erp-blue-green/publications'
+    host.trusted(publications, directory=True)
+    latest = max(publications.glob('published-*.json'))
+    host.trusted(latest)
+    raw = latest.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == release['erpEdge']['head'])
+    registry = json.loads(raw)['registry']
+    build, = [b for b in registry['builds'] if b['id'] == registry['current']['erp']]
+    fleet = pin['fleet']
+    carrier, = [row for name, row in fleet.items()
+                if name in ('frontend', 'frontend-green', 'frontend-staging') and row['image'] == build['image']]
+    return fleet, carrier['container']
 
 
 def observe(repository, env_file):
@@ -29,15 +55,21 @@ def observe(repository, env_file):
     require(identity['dataDirectory'] == str(pg.DATA))
     graph = render_graph(env_file, identity, root)
     require(not graph['services']['nginx'].get('ports'))
+    edge = host.edge_policy()
+    if edge:
+        roles, serving = edge_fleet(root)
     ids = host.docker('ps', '--no-trunc', '-q', '--filter',
                       'label=com.docker.compose.project=sabalanerp').decode().split()
-    require(len(ids) == 3)
+    require(len(ids) == (len(roles) if edge else 3))
     fleet = json.loads(host.docker('inspect', '--type=container', *ids))
-    roles = host.identities(fleet, False, native=True)
+    if not edge:
+        roles = host.identities(fleet, False, native=True)
+        serving = roles['frontend']['container']
     require(set(ids) == {role['container'] for role in roles.values()})
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
     # Includes the full business and recovery volume set before reading coordination state.
-    host.verify_native_mounts(services)
+    if not edge:  # Already verified by the armed observer on the edge.
+        host.verify_native_mounts(services)
     backend = services['backend']
     require(backend['HostConfig']['GroupAdd'] == [str(identity['socketGid'])])
     expected = graph['services']['backend']['environment']
@@ -53,11 +85,13 @@ def observe(repository, env_file):
             and claim['initialDatabase']['oid'] == identity['databaseOid'])
     host.probe_ingress(False)
     require(identity == pg.verify())
-    return pg.DATA, roles['backend']['container'], roles['frontend']['container']
+    require(host.edge_policy() == edge)
+    return pg.DATA, roles['backend']['container'], serving
 
 
 if __name__ == '__main__':
     try:
-        print(*observe(*sys.argv[1:]))
+        require(sys.argv[1] == 'check')
+        print(*observe(*sys.argv[2:]))
     except Exception:
         sys.exit('STORAGE_NATIVE_IDENTITY_UNPROVEN')

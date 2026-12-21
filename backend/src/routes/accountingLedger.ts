@@ -311,6 +311,7 @@ router.post(`${allocationIntentPath}/reconcile`, ...managerAccess,
     })));
 
 router.post('/customer-accounts/:id/opening-attribution', ...customerPostingAccess, run(req => attributeCustomerOpening(prisma, req.params.id, {
+  ...(req.body.usageConfirmed === true ? { usageConfirmed: true } : {}),
   lineKey: String(req.body.lineKey || ''), expectedSequence: Number(req.body.expectedSequence), expectedSnapshotHash: String(req.body.expectedSnapshotHash || ''),
   contractId: req.body.contractId || undefined, financialRecordId: req.body.financialRecordId || undefined,
   reason: String(req.body.reason || ''), reference: String(req.body.reference || ''), confirmed: req.body.confirmed === true,

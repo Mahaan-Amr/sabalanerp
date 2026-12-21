@@ -1,4 +1,5 @@
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
+import { requireVerifiedOpeningSource } from './customerOpeningUsage';
 import { designatedSourceRials } from './customerAdvanceBalance';
 import { activeCustomerRefunds } from './accountingCustomerRefund';
 import { randomUUID } from 'node:crypto';
@@ -32,6 +33,7 @@ export async function resolveCustomerReceiptWithin(tx: Prisma.TransactionClient,
     profile: true, sourceResolution: true, adjustments: { include: { ledgerVoucher: true } }, allocations: { where: { reversesId: null, reversedById: null }, include: { lines: true } },
   } });
   if (!original?.profile || original.profileId !== input.profileId || original.kind !== 'CUSTOMER_RECEIPT' || original.checkInstrumentId || original.sourceParentId || original.sourceResolution) fail('دریافت قدیمیِ فاقد تطبیق را انتخاب کنید.');
+  await requireVerifiedOpeningSource(tx, input.profileId, 'receipt:' + input.receiptId);
   if (await designatedSourceRials(tx, { receiptId: input.receiptId })) fail('ابتدا پیش‌دریافت اختصاص‌یافته را تعیین تکلیف کنید.');
   const current = effectiveCustomerReceiptRials(original!);
   if (current !== input.expectedAmountRials || current <= 0n || !input.parts.length || input.parts.reduce((sum, row) => sum + row.amountRials, 0n) !== current

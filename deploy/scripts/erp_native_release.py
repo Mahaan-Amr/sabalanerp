@@ -116,7 +116,8 @@ def enrollment(mode, bootstrap):
     if mode == 'preview' and HERE.parents[1] != stage:
         # A reviewed observer update can follow adoption. Keep the mounted
         # edge tree pinned separately and verify both trees on every use.
-        successor = BASE / 'approved-observer.json'
+        rotating = recovery.rotating(recovery.edge_policy())
+        successor = BASE / ('approved-rotation.json' if rotating else 'approved-observer.json')
         recovery.trusted(successor)
         pg.owned(successor, stat.S_ISREG, 0o400)
         receipt = json.loads(successor.read_bytes())

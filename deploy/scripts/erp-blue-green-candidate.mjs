@@ -40,6 +40,20 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
   return result('blue-green-qualification', 'frontend-only-source-change');
 }
 
+// Only for an already qualified, physically observed versioned predecessor.
+// A fresh browser receives its own API carrier with identical runtime sources.
+export function inspectPairedUiCandidate(repository,servingCommit,candidateCommit) {
+  const ui=inspectBlueGreenCandidate(repository,servingCommit,candidateCommit);
+  if (ui.route!=='blue-green-qualification') return ui;
+  const tree=(commit,dir)=>execFileSync('git',['--no-replace-objects','rev-parse','--verify',commit+':'+dir],
+    {cwd:repository,encoding:'utf8',stdio:'pipe'}).trim();
+  const backendTree=tree(servingCommit,'backend'),operationsTree=tree(servingCommit,'deploy');
+  if (backendTree!==tree(candidateCommit,'backend') || operationsTree!==tree(candidateCommit,'deploy')) {
+    return {...ui,route:'protected-maintenance',reason:'paired-runtime-changed'};
+  }
+  return {...ui,route:'paired-ui-qualification',backendTree,operationsTree,productionAdmission:false};
+}
+
 // An API carrier needs separate approval of the exact operations and runtime
 // trees. Never promote this result through the existing frontend-only lane.
 export function inspectVersionedCandidate(repository, servingCommit, candidateCommit, backendCommit) {

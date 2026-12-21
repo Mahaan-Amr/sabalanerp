@@ -146,7 +146,8 @@ export class BrowserRoutingStore {
       const removed = new Set(retirement ? assertRetirement(previous, record.registry, rollbackBuildId,
         prior?.sha256, record.retirement) : []);
       for (const id of removed) retiredFrontends.set(id,{predecessor:prior.sha256,
-        publicationSha256:current.sha256, build:previous.builds.find(build=>build.id===id)});
+        publicationSha256:current.sha256, build:previous.builds.find(build=>build.id===id),
+        binding:previous.apiBindings.find(binding=>binding.buildId===id)});
       assertTransition(previous, record.registry, supportPromises, seenBuildIds, seenSlotIds, removed);
       rollbackFrom = null;
       if (previous?.format === ERP_ROUTING_FORMAT && previous.current.erp !== record.registry.current.erp) {
@@ -154,7 +155,8 @@ export class BrowserRoutingStore {
         rollbackBuildId = previous.current.erp;
         const build = record.registry.builds.find(item => item.id === record.registry.current.erp);
         if (!previous.builds.some(item => item.id === build.id)) {
-          promotedFrontends.set(build.id, { predecessor: prior.sha256, publicationSha256: current.sha256, build });
+          promotedFrontends.set(build.id, { predecessor: prior.sha256, publicationSha256: current.sha256, build,
+            previousImage: previous.builds.find(row => row.id === previous.current.erp).image });
         }
       }
       prior = current;

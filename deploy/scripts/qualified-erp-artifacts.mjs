@@ -882,6 +882,12 @@ async function receive([repository, envFile, pin, encoded]) {
       expectedPublicationSha256:online.expectedPublicationSha256};
     if (online.reclaimSlot) {
       const retirement = await publishProtectedErpRouting({...qualification,operation:'retire-slot',retirementService:online.slotService});
+      if (fs.existsSync('/etc/sabalan-postgres/pin.json')) {
+        // Removing the expired carrier changes the armed fleet. Stop before preview
+        // until the protected operator enrolls and arms the observed successor.
+        console.log(JSON.stringify({retired:true,rearmRequired:true,publicationSha256:retirement.publicationSha256}));
+        throw Error('ERP_ROUTING_REARM_AFTER_RETIREMENT');
+      }
       qualification.expectedPublicationSha256 = retirement.publicationSha256;
     }
     command('node',[path.join(here,'erp-blue-green-preview.mjs'),'prepare',repository,envFile,savedManifest,pin,online.slotService],
@@ -921,7 +927,7 @@ async function eligibleFrontendRelease(repository,value,pin) {
   const qualificationFile = path.join(state,'qualifications',value.commit+'.json');
   const pinFile = qualificationFile+'.sha256';
   if (!fs.lstatSync(pinFile,{throwIfNoEntry:false})) return null;
-  const [{BrowserRoutingStore},{inspectBlueGreenCandidate},{verifyErpNativeQualification},{erpFrontendRotationPlan}] = await Promise.all([
+  const [{BrowserRoutingStore},{inspectBlueGreenCandidate},{verifyErpNativeQualification},{erpFrontendRotationPlan,erpPromotionAction}] = await Promise.all([
     import('./browser-routing-store.mjs'),import('./erp-blue-green-candidate.mjs'),import('./erp-edge-native-qualification.mjs'),
     import('./erp-frontend-slots.mjs'),
   ]);
@@ -937,7 +943,8 @@ async function eligibleFrontendRelease(repository,value,pin) {
   const publication = await store.readPublication();
   const serving = publication.registry.builds.find(build => build.id === publication.registry.current.erp);
   if (inspectBlueGreenCandidate(repository,decision.servingCommit,value.commit).route !== 'blue-green-qualification') return null;
-  const alreadyServing = serving.image === decision.greenImage;
+  const history = await store.readErpFrontendHistory();
+  const alreadyServing = erpPromotionAction(publication,history,decision,value.browserId)==='observe';
   let reclaimSlot = false;
   if (!alreadyServing) {
     if (serving.image !== decision.blueImage || publication.registry.builds.some(build => build.image === decision.greenImage)) return null;

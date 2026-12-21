@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 
 const serviceByColor = Object.freeze({blue:'frontend', green:'frontend-green', staging:'frontend-staging'});
@@ -33,4 +34,96 @@ export function erpFrontendRotationPlan(publication, now = Date.now()) {
       && build.supportUntil!==null && Date.parse(build.supportUntil)<=now) return {service,retire:build};
   }
   return null;
+}
+
+/** Resolve every non-bootstrap carrier to the qualification and owner record it must prove. */
+export function verifyErpFrontendFleet({head,history,services,decisions}) {
+  const {builds,current,legacy} = head.registry;
+  const plan = erpFrontendRotationPlan(head);
+  const roles = new Map(builds.map(build=>[erpFrontendService(build.slotId,build.id),build]));
+  assert.ok(builds.some(build=>build.id===current.erp),'ERP_FRONTEND_CURRENT_MISSING');
+  for (const role of roles.keys()) assert.ok(services[role],'ERP_FRONTEND_CARRIER_MISSING');
+  const carriers = [];
+  for (const role of erpFrontendServices) {
+    const row = services[role];
+    if (!row) continue;
+    const id = row.Config.Labels['io.sabalan.browser.build-id'];
+    const commit = row.Config.Labels['io.sabalan.performance.source-commit'];
+    const build = roles.get(role);
+    if (!build) {
+      assert.ok(plan?.service===role && !plan.retire && !history.promotedFrontends.has(id)
+        && !history.retiredFrontends.has(id) && id!==legacy.erp,'ERP_FRONTEND_PREVIEW_REUSE');
+      const serving = builds.find(item=>item.id===current.erp);
+      const source = services[erpFrontendService(serving.slotId,serving.id)];
+      const matches = decisions.filter(d=>d.slotId===erpFrontendSlotId(role,id) && d.greenImage===row.Image
+        && d.candidateCommit===commit && d.blueImage===serving.image
+        && d.servingCommit===source.Config.Labels['io.sabalan.performance.source-commit']);
+      assert.equal(matches.length,1,'ERP_FRONTEND_QUALIFICATION_REQUIRED');
+      carriers.push({role,decision:matches[0],predecessor:head.publicationSha256});
+      continue;
+    }
+    assert.ok(build.id===id && row.Image===build.image,'ERP_FRONTEND_CARRIER_CHANGED');
+    if (build.slotId==='frontend_blue') {
+      assert.ok(id===legacy.erp && commit===decisions[0].servingCommit && row.Image===decisions[0].blueImage,
+        'ERP_FRONTEND_BOOTSTRAP_CHANGED');
+      continue;
+    }
+    const promotion = history.promotedFrontends.get(id);
+    assert.ok(promotion && promotion.build.slotId===build.slotId && promotion.build.image===row.Image,
+      'ERP_FRONTEND_PROMOTION_MISSING');
+    const matches = decisions.filter(d=>d.candidateCommit===commit && d.slotId===build.slotId
+      && d.greenImage===row.Image && d.blueImage===promotion.previousImage);
+    assert.equal(matches.length,1,'ERP_FRONTEND_QUALIFICATION_REQUIRED');
+    carriers.push({role,decision:matches[0],predecessor:promotion.predecessor});
+  }
+  return carriers;
+}
+
+export function verifyErpBrowserReadback({registry},get,now=Date.now()) {
+  const assertPage = (page,id) => {
+    const ids = [...page.matchAll(/[?&]dpl=([a-zA-Z0-9_-]+)/g)].map(match=>match[1]);
+    assert.ok(ids.length && ids.every(value=>value===id),'ERP_ROUTING_PUBLIC_BROWSER_NOT_OBSERVED');
+  };
+  assertPage(get('/login'),registry.current.erp);
+  for (const build of registry.builds) {
+    if (build.supportUntil && Date.parse(build.supportUntil)<=now) continue;
+    const page = get('/login',build.id);
+    assertPage(page,build.id);
+    const suffix = '?dpl='+build.id;
+    const asset = build.assets.filter(item=>item.bytes>0 && item.bytes<=1024**2 && page.includes(item.path+suffix))
+      .sort((a,b)=>a.bytes-b.bytes)[0];
+    assert.ok(asset,'ERP_ROUTING_PUBLIC_ASSET_MISSING');
+    const bytes = get(asset.path+suffix,build.id);
+    assert.ok(bytes.length===asset.bytes && createHash('sha256').update(bytes).digest('hex')===asset.sha256,
+      'ERP_ROUTING_PUBLIC_ASSET_CHANGED');
+  }
+}
+
+/** A previous publication cannot turn into a second switch or an implicit maintenance fallback. */
+export function erpPromotionAction({registry},history,decision,id) {
+  const prior = history.promotedFrontends.get(id);
+  if (registry.current.erp===id) {
+    assert.ok(prior && prior.build.image===decision.greenImage && prior.build.slotId===decision.slotId
+      && prior.previousImage===decision.blueImage,'ERP_FRONTEND_PROMOTION_CHANGED');
+    return 'observe';
+  }
+  assert.ok(!prior && !history.retiredFrontends.has(id) && !registry.builds.some(build=>build.id===id),
+    'ERP_FRONTEND_ALREADY_PUBLISHED');
+  return 'promote';
+}
+
+export function verifyErpRestore({registry,rollbackBuildId},decision) {
+  const prior = registry.builds.find(row=>row.id===rollbackBuildId);
+  const serving = registry.builds.find(row=>row.id===registry.current.erp);
+  assert.ok(prior && prior.image===decision.greenImage && prior.slotId===decision.slotId
+    && serving?.image===decision.blueImage && serving.id!==prior.id,'ERP_ROUTING_RESTORE_PAIR_CHANGED');
+  return prior;
+}
+
+export function verifyRetiredApi(binding,container,row,claim) {
+  assert.ok(row.Id===container && row.Image===binding.image && row.State.Status==='exited'
+    && !row.State.Running && row.State.ExitCode===0 && claim.format==='sabalan-runtime-native/v1'
+    && claim.role==='erp-api' && claim.buildId===binding.buildId && claim.phase==='QUIESCENT'
+    && claim.nativeReaped===true && claim.databaseQuiet===true && claim.nativeStatus===0,
+    'ERP_ROUTING_RETIREMENT_API_CHANGED');
 }

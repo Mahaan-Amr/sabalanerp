@@ -193,6 +193,14 @@ async function drive(repository) {
   await assert.rejects(archive(), /CARRIER_NOT_PRIVATE/);
   assert.deepEqual(mutations, []);
   green.HostConfig.PortBindings = {};
+  const outbox = path.join(root,'journals/terminal-acks');
+  fs.mkdirSync(outbox,{mode:0o700});
+  const pending = path.join(outbox,'pending');
+  fs.writeFileSync(pending,'preserve');
+  await assert.rejects(archive(), /ERP_EDGE_PENDING_TERMINAL_ACK/);
+  assert.deepEqual(mutations, []);
+  assert.equal(fs.readFileSync(pending,'utf8'),'preserve');
+  fs.unlinkSync(pending);
   await assert.rejects(archive(), /interruption after stop/);
   assert.ok(fs.existsSync(path.join(root, 'protected-detach.json')));
   assert.equal(await archive(), true);

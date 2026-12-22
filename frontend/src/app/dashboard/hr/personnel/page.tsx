@@ -65,6 +65,7 @@ import {
   personnelListSearch,
   type PersonnelListState,
 } from "@/features/hr/personnelListState";
+import { type PersonnelHint, personnelHintAction, watchPersonnelCatchUp } from "@/features/hr/personnelCatchUp";
 import { useSocket } from "@/hooks/useSocket";
 import { useAuth } from "@/contexts/AuthContext";
 import {
@@ -110,7 +111,7 @@ export default function HrPersonnelPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { socket } = useSocket();
+  const { socket, connected } = useSocket();
   const { user } = useAuth();
   const currentUserId = user?.id || "";
   const listState = useMemo(
@@ -180,6 +181,9 @@ export default function HrPersonnelPage() {
   const lastSuccessfulView = useRef(false);
   const referenceLoaded = useRef(false);
   const loadSequence = useRef(0);
+  const scheduleSequence = useRef(0);
+  const editingSchedule = useRef(false);
+  const [hint, setHint] = useState<PersonnelHint>("idle");
   const restoredFocus = useRef<string | null>(null);
   const expanded = listState.focus || null;
   const archiveView = listState.view === "archived";
@@ -190,12 +194,32 @@ export default function HrPersonnelPage() {
   const permissionSignature = actionPermissions.join("|");
   const scheduleTarget = rows.find((person) => person.id === expanded) || null;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (mode: "full" | "check-access" = "full") => {
     const sequence = ++loadSequence.current;
-    const needsReference = !referenceLoaded.current;
+    const needsReference = mode === "full" && !referenceLoaded.current;
+    function applyAccess(authority: any) {
+      setActionPermissions(authority.actionPermissionCodes || []);
+      const personnelAccess = (authority.effectiveAccess?.features || [])
+        .find((feature: any) => feature.feature === "PERSONNEL");
+      const userAdministrationAccess = (authority.effectiveAccess?.features || [])
+        .find((feature: any) => feature.feature === "USER_ADMINISTRATION");
+      setCanEditPersonnel(["edit", "admin"].includes(personnelAccess?.permission));
+      const mayLinkUserAccounts = ["ADMIN", "MANAGER"].includes(user?.role || "")
+        && userAdministrationAccess?.permission === "admin";
+      setCanLinkUserAccounts(mayLinkUserAccounts);
+      if (!mayLinkUserAccounts) setFoundation((current: any) => ({ ...current, availableUsers: [] }));
+      return mayLinkUserAccounts;
+    }
     try {
       if (needsReference) setLoading(true);
       setResultsLoading(true);
+      if (mode === "check-access") {
+        const authority = await hrAuthorizationAPI.getMe();
+        if (sequence === loadSequence.current) {
+          applyAccess(authority.data.data);
+        }
+        return;
+      }
       setError("");
       setReferenceIssue("");
       const [peopleResult, referenceResult, authorityResult] = await Promise.allSettled([
@@ -240,7 +264,7 @@ export default function HrPersonnelPage() {
       if (authorityResult.status === "fulfilled" && authorityResult.value) {
         const authority = authorityResult.value;
         const permissions = authority.data.data.actionPermissionCodes || [];
-        setActionPermissions(permissions);
+        const mayLinkUserAccounts = applyAccess(authority.data.data);
         if (permissions.includes('VIEW_PERFORMANCE_BADGE_LIST') && people.data.data.length) {
           try {
             const badgeResponse = await personnelPerformanceAPI.badges(people.data.data.map((person: any) => person.id));
@@ -262,14 +286,6 @@ export default function HrPersonnelPage() {
         } else {
           setEvaluablePersonnelIds([]);
         }
-        const personnelAccess = (authority.data.data.effectiveAccess?.features || [])
-          .find((feature: any) => feature.feature === "PERSONNEL");
-        const userAdministrationAccess = (authority.data.data.effectiveAccess?.features || [])
-          .find((feature: any) => feature.feature === "USER_ADMINISTRATION");
-        setCanEditPersonnel(["edit", "admin"].includes(personnelAccess?.permission));
-        const mayLinkUserAccounts = ["ADMIN", "MANAGER"].includes(user?.role || "")
-          && userAdministrationAccess?.permission === "admin";
-        setCanLinkUserAccounts(mayLinkUserAccounts);
         if (mayLinkUserAccounts) {
           try {
             const usersResponse = await usersAPI.getUsers(1, 500, { status: "active" });
@@ -278,8 +294,6 @@ export default function HrPersonnelPage() {
           } catch {
             if (sequence === loadSequence.current) setFoundation((current: any) => ({ ...current, availableUsers: [] }));
           }
-        } else {
-          setFoundation((current: any) => ({ ...current, availableUsers: [] }));
         }
       } else {
         setActionPermissions([]);
@@ -305,12 +319,15 @@ export default function HrPersonnelPage() {
         });
       }
     } catch (err) {
+      if (sequence !== loadSequence.current) return;
       if ([401, 403].includes(Number((err as any)?.response?.status))) {
         setRows([]);
         setFoundation({ positions: [], availableUsers: [] });
         setActionPermissions([]);
         setCanEditPersonnel(false);
         setCanLinkUserAccounts(false);
+        scheduleSequence.current++;
+        setScheduleLoading(false);
         setScheduleData(null);
         setScheduleDirty(false);
         setForm(blankPerson());
@@ -381,24 +398,32 @@ export default function HrPersonnelPage() {
   }, [expanded, listState, pathname]);
 
   const loadSchedule = useCallback(async () => {
+    const sequence = ++scheduleSequence.current;
     if (!expanded || listState.panel !== "schedule") {
+      setScheduleLoading(false);
       setScheduleData(null);
       return;
     }
     try {
       setScheduleLoading(true);
       const response = await hrAPI.getPersonnelWorkSchedule(expanded);
-      setScheduleData(response.data.data);
+      if (sequence !== scheduleSequence.current) return;
+      // A newer server version remounts the editor. Keep edits started during the read.
+      if (!editingSchedule.current || !response.data.data.workScheduleCapabilities?.canEdit) {
+        setScheduleData(response.data.data);
+      }
     } catch (err) {
-      setScheduleData(null);
+      if (sequence !== scheduleSequence.current) return;
+      const unavailable = [401, 403, 404].includes(Number((err as any)?.response?.status));
+      if (unavailable || !editingSchedule.current) setScheduleData(null);
       setError(apiError(err));
-      if ([401, 403, 404].includes(Number((err as any)?.response?.status))) {
+      if (unavailable) {
         if (currentUserId) window.sessionStorage.removeItem(personnelScheduleDraftKey(currentUserId, expanded));
         setScheduleDirty(false);
         replaceListState({ panel: "", focus: "" });
       }
     } finally {
-      setScheduleLoading(false);
+      if (sequence === scheduleSequence.current) setScheduleLoading(false);
     }
   }, [currentUserId, expanded, listState.panel, replaceListState]);
 
@@ -406,17 +431,38 @@ export default function HrPersonnelPage() {
     void loadSchedule();
   }, [permissionSignature, loadSchedule]);
   useEffect(() => {
-    const refresh = () => {
-      void load();
-      if (listState.panel === "schedule") void loadSchedule();
-    };
+    const refresh = () => setHint("pending");
+    // Invalidation hints may have been missed while the transport was down.
+    socket?.on("connect", refresh);
     socket?.on("hr.personnel.changed", refresh);
     window.addEventListener("hr.personnel.changed", refresh);
     return () => {
+      socket?.off("connect", refresh);
       socket?.off("hr.personnel.changed", refresh);
       window.removeEventListener("hr.personnel.changed", refresh);
     };
-  }, [listState.panel, load, loadSchedule, socket]);
+  }, [socket]);
+  useEffect(() => {
+    editingSchedule.current = scheduleDirty;
+  }, [scheduleDirty]);
+
+  const exceptionalDirty = JSON.stringify(form) !== JSON.stringify(blankPerson());
+  const refreshing = resultsLoading || scheduleLoading || saving;
+  const refreshPersonnel = useCallback(async () => {
+    await Promise.all([load(), listState.panel === "schedule" && loadSchedule()]);
+  }, [listState.panel, load, loadSchedule]);
+  useEffect(() => {
+    if (refreshing || !currentUserId) return;
+    const action = personnelHintAction(hint, scheduleDirty || exceptionalDirty);
+    if (action === "check-access") {
+      setHint("deferred");
+      void load("check-access");
+      if (scheduleDirty) void loadSchedule();
+    } else if (action === "reload") {
+      setHint("idle");
+      void refreshPersonnel();
+    }
+  }, [currentUserId, hint, refreshing, scheduleDirty, exceptionalDirty, load, loadSchedule, refreshPersonnel]);
   useEffect(() => {
     if (!lastSuccessfulView.current || !showExceptionalForm || canCreateExceptionalPersonnel) return;
     setForm(blankPerson());
@@ -510,7 +556,10 @@ export default function HrPersonnelPage() {
     setExceptionalOpenedHere(true);
     router.push(`${pathname}?${query}`, { scroll: false });
   };
-  const exceptionalDirty = JSON.stringify(form) !== JSON.stringify(blankPerson());
+  useEffect(() => {
+    if (!socket || connected || !currentUserId || refreshing || hint !== "idle" || scheduleDirty || exceptionalDirty) return;
+    return watchPersonnelCatchUp(socket, refreshPersonnel);
+  }, [socket, connected, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, refreshPersonnel]);
   useEffect(() => {
     if (!exceptionalDirty) return;
     if (currentUserId) window.sessionStorage.setItem(exceptionalPersonnelDraftKey(currentUserId), JSON.stringify(form));
@@ -591,7 +640,7 @@ export default function HrPersonnelPage() {
           icon={FaUsers}
           title="فهرست پرسنل در دسترس نیست"
           description={error}
-          action={{ label: "تلاش دوباره", onClick: load }}
+          action={{ label: "تلاش دوباره", onClick: () => load() }}
         />
       </ErpPage>
     );
@@ -633,7 +682,7 @@ export default function HrPersonnelPage() {
           }),
           tone: "neutral",
         },
-        { label: "به‌روزرسانی", icon: FaSync, onClick: load, tone: "neutral" },
+        { label: "به‌روزرسانی", icon: FaSync, onClick: () => load(), tone: "neutral" },
       ]}
     >
       {error && <ErpInlineState kind="error" title={error} />}
@@ -964,7 +1013,7 @@ export default function HrPersonnelPage() {
               run={run}
               changeArchiveState={changeArchiveState}
               permanentlyDelete={permanentlyDelete}
-              onIdentitySaved={load}
+              onIdentitySaved={() => load()}
               canEditPersonnel={canEditPersonnel}
               canAccessVehicleOperations={["ADMIN", "MANAGER"].includes(user?.role || "")}
               canCreatePerformanceConsequence={actionPermissions.includes('CREATE_PERFORMANCE_CONSEQUENCE_HANDOFF')}

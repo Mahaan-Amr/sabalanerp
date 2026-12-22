@@ -21,7 +21,7 @@ export async function readOriginalBuildQuiescence(token){
  * The controller alone provisions stores, supplies real immutable slot proofs
  * and owns release admission. This factory never opens a public listener. */
 export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoints,resolveUiEndpoint,endpointCatalog,ingressTrust,applicationsByHost,
-  journals,allowIngress=()=>true,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
+  journals,terminalAcks,allowIngress=()=>true,timeoutMs=90000,bodyLimit=10*1024*1024,totalBodyLimit=32*1024*1024}) {
   if(typeof loadSnapshot!=='function')throw Error('COMMON_EDGE_SNAPSHOT_INVALID');
   const loadPairedSnapshot=async()=>{
     const snapshot=await loadSnapshot();
@@ -47,7 +47,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
   const api=createApiReleaseProxy({loadSnapshot:loadPairedSnapshot,slotEndpoints:backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost:erpHosts,
     operationJournal:journals.api,timeoutMs,bodyLimit,totalBodyLimit,admission});
   const socket=createSocketReleaseProxy({loadSnapshot:loadPairedSnapshot,slotEndpoints:backendEndpoints,endpointCatalog,ingressTrust,applicationsByHost:erpHosts,
-    operationJournal:journals.socket,timeoutMs,admission});
+    operationJournal:journals.socket,terminalAcks,timeoutMs,admission});
   const expiry=async(buildIds,publicationSha256)=>{
     const snapshot=await loadPairedSnapshot();
     if(snapshot.publicationSha256!==publicationSha256)throw fail('COMMON_EDGE_PUBLICATION_CHANGED');

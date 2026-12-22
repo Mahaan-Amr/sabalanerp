@@ -185,6 +185,11 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
     return result.value;
   });
 
+  if (runtimeRole === 'erp-api') realtimeDelivery.terminal.install(app, io, request => {
+    try { assertErpApiOwnership(); return allowErpApiRequest(request); }
+    catch { return false; }
+  });
+
   // Middleware
   app.use(observeWriteRequests(process.env.APP_COMMIT));
   app.use(createAccountingRequestObserver(process.env.APP_COMMIT));
@@ -383,6 +388,10 @@ app.use("/api/security", securityRoutes);
     }
     try {
       await prisma.$queryRaw`SELECT 1`;
+      if (runtimeRole === 'erp-api' && req.socket.remoteAddress?.replace(/^::ffff:/, '') === '127.0.0.1'
+        && realtimeDelivery.terminal.durableReady() === true) {
+        res.setHeader('X-Sabalan-Realtime-Receipts', 'durable-v1');
+      }
       res.json({ ready: true, runtimeRole });
     } catch (error) {
       res.status(503).json({ ready: false });
@@ -404,6 +413,9 @@ app.use("/api/security", securityRoutes);
   // Socket.io connection handling
   io.on("connection", (socket) => {
     if (!isProduction) console.log("User connected:", socket.id);
+    // Only server-to-client invalidations are allowed. Client application events
+    // must never reach command handlers. Engine.IO heartbeats are unaffected.
+    socket.use(() => { socket.disconnect(true); });
     socket.join(`user-${socket.data.userId}`);
 
     socket.on("disconnect", () => {

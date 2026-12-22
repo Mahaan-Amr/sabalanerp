@@ -1,10 +1,10 @@
 'use client';
 import { useCallback, useEffect, useRef } from 'react';
-import type { Socket } from 'socket.io-client';
+import type { RealtimeHints } from './useSocket';
 import { NotificationCatchup } from '@/lib/notificationCatchup';
 export { isPrivateClientScopeFailure as isNotificationScopeFailure } from '@/lib/privateClientScope';
 
-export function useNotificationCatchup(socket: Socket | null, read: () => Promise<void>, enabled = true) {
+export function useNotificationCatchup(socket: RealtimeHints | null, read: () => Promise<void>, enabled = true) {
   const active = useRef<NotificationCatchup | null>(null);
   const enabledRef = useRef(enabled);
   const refresh = useCallback(() => {

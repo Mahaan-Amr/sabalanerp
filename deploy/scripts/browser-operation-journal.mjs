@@ -51,13 +51,15 @@ export class BrowserOperationJournal {
       || (process.platform!=='win32' && ((stat.mode&0o077)!==0 || stat.uid!==process.getuid()))) fail('BROWSER_JOURNAL_DIRECTORY_UNSAFE');
   }
 
-  async #writeExclusive(file,value) {
+  async #writeExclusive(file,value,onPersisted) {
     if(!this.#rootIdentity)fail('BROWSER_JOURNAL_NOT_INITIALIZED');
     await this.#assertRoot();
     const handle=await fs.open(file,'wx',0o600);
-    try {await handle.writeFile(`${JSON.stringify(value)}\n`);await handle.sync();}
+    const bytes=JSON.stringify(value)+'\n';
+    try {await handle.writeFile(bytes);await handle.sync();}
     finally {await handle.close();}
     await this.#syncDirectory();
+    onPersisted?.(sha256(bytes));
   }
 
   async #readStrict(file) {
@@ -79,19 +81,35 @@ export class BrowserOperationJournal {
       || !['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'].includes(record.method) || !timestamp(record.startedAt)) fail('BROWSER_JOURNAL_INTENT_INVALID');
   }
 
-  async begin({registryIdentity,generation,buildId,slotId,image,manifestSha256,method}) {
+  async begin({registryIdentity,generation,buildId,slotId,image,manifestSha256,method},onPersisted) {
     const id=randomBytes(16).toString('hex');
     const record={format:'sabalan-browser-operation/v1',id,instanceId:this.#instanceId,registryIdentity,generation,
       buildId,slotId,image,manifestSha256,method,startedAt:new Date().toISOString()};
     this.#validateIntent(record,id);
-    await this.#writeExclusive(path.join(this.#directory,`${id}.intent.json`),record);
+    await this.#writeExclusive(path.join(this.#directory,`${id}.intent.json`),record,onPersisted);
     return id;
   }
 
-  async complete(id,outcome) {
+  // Startup can repersist existing evidence, never create a completion for
+  // another instance. Visibility alone is insufficient after a crash.
+  async persistEndedEvidence(id,expectedIntentHash) {
+    if(!this.#rootIdentity || !idPattern.test(id))fail('BROWSER_JOURNAL_COMPLETION_INVALID');
+    const intent=await this.#readStrict(path.join(this.#directory,`${id}.intent.json`));
+    this.#validateIntent(intent.value,id);
+    if(intent.hash!==expectedIntentHash)fail('BROWSER_JOURNAL_INTENT_CHANGED');
+    const file=path.join(this.#directory,`${id}.complete.json`);
+    const record=await this.#readStrict(file);
+    this.#validateCompletion(record.value,intent,id);
+    if(record.value.outcome!=='UPSTREAM_ENDED')fail('BROWSER_JOURNAL_COMPLETION_CONFLICT');
+    await this.#persistExistingCompletion(file,record.hash);
+    return intent.value;
+  }
+
+  async complete(id,outcome,expectedIntentHash) {
     if(!idPattern.test(id) || !['UPSTREAM_ENDED','NOT_FORWARDED'].includes(outcome)) fail('BROWSER_JOURNAL_COMPLETION_INVALID');
     const intent=await this.#readStrict(path.join(this.#directory,`${id}.intent.json`));
     this.#validateIntent(intent.value,id);
+    if(expectedIntentHash!==undefined && intent.hash!==expectedIntentHash)fail('BROWSER_JOURNAL_INTENT_CHANGED');
     if(intent.value.instanceId!==this.#instanceId) fail('BROWSER_JOURNAL_NOT_OWNED');
     const record={format:'sabalan-browser-operation-completion/v1',id,instanceId:this.#instanceId,
       intentSha256:intent.hash,outcome,completedAt:new Date().toISOString()};

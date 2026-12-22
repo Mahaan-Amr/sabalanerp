@@ -13,7 +13,7 @@ import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-imag
 import {loseErpQaAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
   verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import {erpReturnProbes,erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback,verifyErpRestore,verifyRetiredApi} from './erp-frontend-slots.mjs';
-import {openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
+import {assertTerminalAcksIdle,openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
 
 const project = 'sabalanerp';
 const directoryName = '.deploy-state/erp-blue-green';
@@ -23,6 +23,36 @@ const id = /^[a-f0-9]{64}$/;
 const image = /^sha256:[a-f0-9]{64}$/;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const nativeEnvironment = {PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL:'C'};
+
+// docker-init repeats the complete service argv. Only its direct Node child
+// (or a directly launched Node edge) can be presented for listener proof.
+export function selectErpRetirementProcess(initPid,proc=fs,expected) {
+  const changed = 'ERP_ROUTING_RETIREMENT_EDGE_PROCESS_CHANGED';
+  const command = 'node\0/opt/sabalan-edge/erp-blue-green-edge-service.mjs\0';
+  const observe = pid => {
+    assert.ok(Number.isSafeInteger(pid) && pid>0,changed);
+    const root = '/proc/'+pid;
+    const stat = proc.readFileSync(root+'/stat','utf8');
+    const fields = stat.slice(stat.lastIndexOf(') ')+2).split(' ');
+    assert.ok(stat.startsWith(pid+' (') && fields[0]!=='Z' && /^\d+$/.test(fields[19]),changed);
+    return {exe:proc.readlinkSync(root+'/exe'),cmd:proc.readFileSync(root+'/cmdline','utf8'),
+      children:proc.readFileSync(root+'/task/'+pid+'/children','utf8').trim(),
+      parent:Number(fields[1]),start:fields[19]};
+  };
+  const init = observe(initPid);
+  let pid = initPid;
+  let node = init;
+  if (init.exe==='/sbin/docker-init') {
+    assert.ok(init.cmd==='/sbin/docker-init\0--\0'+command && /^[1-9]\d*$/.test(init.children),changed);
+    pid = Number(init.children);
+    node = observe(pid);
+    assert.ok(node.parent===initPid,changed);
+  }
+  assert.ok(node.exe==='/usr/local/bin/node' && node.cmd===command && !node.children,changed);
+  const peer = {pid,initPid,initStart:init.start,nodeStart:node.start};
+  if (expected) assert.deepEqual(peer,expected,changed);
+  return peer;
+}
 
 function native(repository, program, args, input) {
   try {
@@ -572,13 +602,10 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         installPrivate(apiReceipt,bytes,createHash('sha256').update(bytes).digest('hex'));
         syncDirectory(root);
       }
-      const initPid = edge.State.Pid;
-      const command = '/opt/sabalan-edge/erp-blue-green-edge-service.mjs';
-      const children = fs.readFileSync(`/proc/${initPid}/task/${initPid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
-      const node = [initPid,...children].filter(pid=>fs.readFileSync(`/proc/${pid}/cmdline`,'utf8').split('\0').includes(command));
-      assert.equal(node.length,1,'ERP_ROUTING_RETIREMENT_EDGE_PROCESS_CHANGED');
+      const peer = selectErpRetirementProcess(edge.State.Pid);
       const channel = openNativeErpRetirementChannel({journalDirectory:path.join(root,'journals'),
-        edgePid:node[0],edgeSocketPath:'/app/erp-edge-journals/retirement.sock'});
+        edgePid:peer.pid,edgeSocketPath:'/app/erp-edge-journals/retirement.sock'});
+      selectErpRetirementProcess(edge.State.Pid,fs,peer);
       remaining = await store.retireExpiredErpFrontends([build.id],head.publicationSha256,channel);
     }
     const retired = JSON.parse(readPinnedContent(receipt,undefined,{privatePlan:true,maximum:4096}));
@@ -605,6 +632,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         lock.assertOwned();
         // Keep the process alive until its guardian has reaped all descendants
         // and observed SQL quiet. A lost Docker response resumes from the receipt.
+        // A resumed retirement can already have a publication and skip the channel.
+        assertTerminalAcksIdle(path.join(root,'journals'));
         if (api.State.Running) docker(['stop','--time','-1',api.Id]);
         const stopped=service(name,true);
         assert.deepEqual(record.carrier,birth(stopped),'ERP_ROUTING_RETIREMENT_API_CHANGED');
@@ -616,12 +645,14 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         assertProtectedLock(repository);
         lock.assertOwned();
         assert.equal((await store.readPublication()).publicationSha256,after.publicationSha256);
+        assertTerminalAcksIdle(path.join(root,'journals'));
         docker(['rm',stopped.Id]);
         assert.equal(service(name,true),null,'ERP_ROUTING_RETIREMENT_API_STILL_PRESENT');
       }
     }
     const pinned = service(target,true);
     assert.deepEqual(birth(pinned),birth(carrier),'ERP_ROUTING_RETIREMENT_CARRIER_CHANGED');
+    assertTerminalAcksIdle(path.join(root,'journals'));
     if (pinned.State.Running) docker(['stop','--time','30',pinned.Id]);
     assertProtectedLock(repository);
     lock.assertOwned();

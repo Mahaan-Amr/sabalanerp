@@ -2,12 +2,14 @@ import type { PrismaClient } from '@prisma/client';
 import { parseCookies, readAuthoritativeSession, SESSION_COOKIE } from './identitySessionService';
 import { filterCurrentlyAuthorizedNotifications } from './notificationAuthorization';
 import { readNotificationAuthorityDeadline } from './notificationAuthorityDeadline';
+import { RealtimeTerminal } from './realtimeTerminal';
 import { performance } from 'node:perf_hooks';
 
 const CLOCK_SAFETY_MS = 1000;
 type AuthorityFence = { snapshot: string; now: Date };
 
 export interface RealtimeSocket {
+  conn?: object;
   handshake: { headers: { cookie?: string }; auth?: { expectedUserId?: unknown } };
   data: { userId?: string };
   connected: boolean;
@@ -25,6 +27,7 @@ async function completeAll(tasks: Promise<unknown>[]) {
  * or client disconnect cannot stand in for completion of authorization queries.
  * Stop this group only after HTTP, recovery tasks and background producers drain. */
 export class RealtimeDeliveryLifecycle {
+  readonly terminal = new RealtimeTerminal();
   private stopping = false;
   private tasks = new Set<Promise<unknown>>();
   constructor(private database: PrismaClient, private sockets: () => Iterable<RealtimeSocket>,
@@ -52,7 +55,7 @@ export class RealtimeDeliveryLifecycle {
   }
 
   async authenticate(socket: RealtimeSocket) {
-    return this.submit(async () => {
+    return this.terminal.run(socket.conn, () => this.submit(async () => {
       const session = await this.session(socket);
       if (!session) throw new Error('REALTIME_AUTHENTICATION_REQUIRED');
       const expectedUser = socket.handshake.auth?.expectedUserId;
@@ -61,10 +64,15 @@ export class RealtimeDeliveryLifecycle {
         throw new Error('REALTIME_AUTH_CONTEXT_CHANGED');
       }
       socket.data.userId = session.userId;
-    });
+    }));
   }
 
   private async authorizedEmit(socket: RealtimeSocket, userId: string, event: string,
+    resolve: (session: NonNullable<Awaited<ReturnType<typeof readAuthoritativeSession>>>) => Promise<unknown | null>) {
+    return this.terminal.run(socket.conn, () => this.deliver(socket, userId, event, resolve));
+  }
+
+  private async deliver(socket: RealtimeSocket, userId: string, event: string,
     resolve: (session: NonNullable<Awaited<ReturnType<typeof readAuthoritativeSession>>>) => Promise<unknown | null>) {
     if (!userId) return;
     const beganAt = Date.now(), beganMonotonic = performance.now();

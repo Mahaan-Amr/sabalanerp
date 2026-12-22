@@ -74,3 +74,40 @@ test('API preparation derives performance identity from both candidate images an
   assert.ok(!JSON.stringify(env).includes('sensitive'));
   assert.throws(()=>erpApiEnvironment({plan,backend,sourceHash,frontend:'latest'}));
 });
+
+test('private carrier probe accepts only a ready ERP API with durable terminal receipts',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const {erpApiCompose}=await import('../../deploy/scripts/erp-api-carrier.mjs');
+  const plan=erpApiCarrierPlan(inputs);
+  const backend={Config:{Env:[]},HostConfig:{},Mounts:[{Type:'volume',Name:'sabalanerp_recovery_coordination',
+    Source:'/volumes/coord',Destination:'/app/recovery-coordination',RW:true}]};
+  const compose=erpApiCompose({plan,backend,environment:{PERFORMANCE_RELEASE_COMMIT:commit,DEPLOYMENT_BACKEND_IMAGE:image}});
+  const command=compose.services[plan.service].healthcheck.test;
+  assert.deepEqual(command.slice(0,3),['CMD','node','-e']);
+  const probe=async (body,version,status=200)=>{
+    let exit;
+    await runInNewContext(command[3],{AbortSignal,process:{exit:code=>{exit=code;}},fetch:async(url,options)=>{
+      assert.equal(url,'http://127.0.0.1:5000/api/ready');
+      const headers=version?{'x-sabalan-realtime-receipts':version}:{};
+      return Response.json(body,{status,headers});
+    }});
+    return exit;
+  };
+  const ready={ready:true,runtimeRole:'erp-api'};
+  assert.equal(await probe(ready),1);
+  assert.equal(await probe(ready,'durable-v1'),0);
+  assert.equal(await probe(ready,'durable-v2'),1);
+  assert.equal(await probe(ready,'durable-v1',503),1);
+  for (const change of [{ready:false},{ready:'true'},{runtimeRole:'standalone'}]) {
+    assert.equal(await probe({...ready,...change},'durable-v1'),1);
+  }
+});
+
+test('a reused carrier cannot qualify with healthy status from a legacy probe',async()=>{
+  const {verifyErpApiCarrier}=await import('../../deploy/scripts/erp-api-carrier.mjs');
+  const plan=erpApiCarrierPlan(inputs);
+  const row={Config:{Env:[],Labels:{'io.sabalan.performance.source-commit':commit},
+    Healthcheck:{Test:['CMD','node','-e','process.exit(0)']}},State:{Health:{Status:'healthy'}}};
+  assert.throws(()=>verifyErpApiCarrier({row,binding:{...plan.binding,buildId},workerSha256,edgeAddress}),
+    /ERP_API_RECEIPT_PROBE_REQUIRED/);
+});

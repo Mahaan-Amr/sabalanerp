@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {assertTerminalAcksIdle} from './erp-edge-retirement-channel.mjs';
 import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
@@ -105,6 +106,7 @@ async function main() {
     return;
   }
   const state = await inspectProtectedErpFallback(repository);
+  if (mode !== 'environment') assert.ok(state,'ERP_EDGE_PROTECTED_FALLBACK_REQUIRED');
   if (!state) return;
   if (mode === 'environment') {
     const ingress = JSON.parse(readPinnedContent(path.join(state.root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
@@ -144,6 +146,7 @@ async function main() {
     await journal.initialize();
     assert.equal((await journal.pending()).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
   }
+  assertTerminalAcksIdle(path.join(state.root,'journals'));
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {

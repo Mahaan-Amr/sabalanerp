@@ -143,3 +143,12 @@ for (const ending of ['clean','abrupt']) test('one edge keeps real old/new Socke
     if(edge && edge.status().socket.unresolved===0 && edge.status().socket.active===0)await fs.rm(root,{recursive:true});
   }
 });
+
+test('socket admission requires the exact Engine.IO raw path before selecting a producer',()=>{
+  for(const path of ['/else/../socket.io/','/%2e/socket.io/','/socket.io/extra/../']) {
+    for(const transport of ['polling','websocket']) {
+      const url=path+'?EIO=4&transport='+transport;
+      assert.throws(()=>socketRequestIdentity({url,method:'GET',headers:{}},transport==='websocket'),/SOCKET_PATH_INVALID/);
+    }
+  }
+});

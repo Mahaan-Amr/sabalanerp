@@ -13,6 +13,24 @@ const hash = /^[a-f0-9]{64}$/;
 const fail = code => {throw Object.assign(Error(code),{code});};
 const same = (left,right) => left?.dev === right?.dev && left?.ino === right?.ino;
 
+export function assertTerminalAcksIdle(journalDirectory) {
+  const outbox = path.join(journalDirectory,'terminal-acks');
+  const checked = directory => {
+    const stat = fs.lstatSync(directory,{throwIfNoEntry:false});
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(directory)!==directory
+      || (process.platform!=='win32' && (stat.uid!==process.getuid() || (stat.mode & 0o7777)!==0o700)))) {
+      fail('ERP_EDGE_TERMINAL_ACK_DIRECTORY_UNSAFE');
+    }
+    return stat;
+  };
+  const root = checked(journalDirectory);
+  if (!root) fail('ERP_EDGE_TERMINAL_ACK_DIRECTORY_UNSAFE');
+  // Older journals have no outbox. Even a torn temporary entry pins the owner.
+  const before = checked(outbox);
+  if (before && fs.readdirSync(outbox).length) fail('ERP_EDGE_PENDING_TERMINAL_ACK');
+  if (!same(root,checked(journalDirectory)) || !same(before,checked(outbox))) fail('ERP_EDGE_TERMINAL_ACK_DIRECTORY_UNSAFE');
+}
+
 function ownedJournal(journalDirectory) {
   if (process.platform !== 'linux' || !path.isAbsolute(journalDirectory) || fs.realpathSync(journalDirectory) !== journalDirectory) {
     fail('ERP_EDGE_RETIREMENT_DIRECTORY_UNPROVEN');
@@ -108,6 +126,7 @@ export async function withErpRetirementProof(authority, input, publish) {
       if (frame.nonce !== nonce) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
       if (frame.code==='COMMON_EDGE_BUILD_PENDING') throw Object.assign(Error(frame.code),{code:frame.code,counts:frame.counts});
       if (!frame.proof) fail('ERP_EDGE_RETIREMENT_PROOF_MISSING');
+      assertTerminalAcksIdle(path.dirname(channel.socketPath));
       return frame.proof;
     };
     write(socket,{operation:'fence',nonce,...input});

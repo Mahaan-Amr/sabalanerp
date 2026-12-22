@@ -224,6 +224,14 @@ test('three physical slots rotate repeatedly after native expiry while preservin
         buildId:blueId,slotId:backend.slotId,image:backend.image,manifestSha256:backend.manifestSha256,method:'POST'});
       await assert.rejects(retire([blueId],third),error=>error.code==='COMMON_EDGE_BUILD_PENDING'&&error.counts.api===1);
       await journals.api.complete(intent,'UPSTREAM_ENDED');
+      const outbox = path.join(temp,'terminal-acks');
+      await fs.mkdir(outbox,{mode:0o700});
+      const ack = path.join(outbox,'pending');
+      await fs.writeFile(ack,'preserve');
+      await assert.rejects(retire([blueId],third),/ERP_EDGE_PENDING_TERMINAL_ACK/);
+      assert.equal((await reader.readPublication()).publicationSha256,third.publicationSha256);
+      assert.equal(await fs.readFile(ack,'utf8'),'preserve');
+      await fs.unlink(ack);
       const withoutBlue = await retire([blueId],third);
       assert.equal(await request('/'),'staging');
       assert.equal(await request('/api/ready'),'backend');

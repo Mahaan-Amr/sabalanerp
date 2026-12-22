@@ -9,6 +9,10 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = /^[a-f0-9]{64}$/;
 const grantMount = '/run/sabalan-api-grants';
 const coordination = '/app/recovery-coordination';
+const apiHealthTest = ['CMD','node','-e',
+  "fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})"
+  + ".then(async r=>{const body=await r.json();process.exit(r.ok&&body.ready===true&&body.runtimeRole==='erp-api'"
+  + "&&r.headers.get('x-sabalan-realtime-receipts')==='durable-v1'?0:1)}).catch(()=>process.exit(1))"];
 
 export function erpApiCarrierPlan({buildId,image,commit,workerSha256,edgeAddress}) {
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
@@ -80,6 +84,8 @@ export function erpWorkerSha256(backend) {
 
 export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256}) {
   const {Config:config,HostConfig:host,State:state}=row;
+  // Compose --no-recreate may retain a healthy container with the older role-only probe.
+  assert.deepEqual(config.Healthcheck?.Test,apiHealthTest,'ERP_API_RECEIPT_PROBE_REQUIRED');
   const labels=config.Labels, env=envOf(row);
   const commit=labels['io.sabalan.performance.source-commit'];
   const buildId=binding.buildId;
@@ -155,7 +161,7 @@ export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {
       group_add:backend.HostConfig.GroupAdd??[],networks:['app_network'],volumes:mounts,
       labels:{'io.sabalan.browser.build-id':plan.buildId},
       environment:Object.fromEntries(Object.entries(env).map(([k,v])=>[k,v.replaceAll('$',()=>'$$')])),
-      healthcheck:{test:['CMD','node','-e',"fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(2000)}).then(async r=>process.exit(r.ok&&(await r.json()).runtimeRole==='erp-api'?0:1))"],
+      healthcheck:{test:[...apiHealthTest],
         interval:'3s',timeout:'3s',retries:10}
     }
   }};

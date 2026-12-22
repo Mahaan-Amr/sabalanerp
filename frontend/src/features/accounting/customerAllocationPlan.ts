@@ -33,7 +33,7 @@ export function allocationBalances(debt: Pick<AllocationDebt, 'advance' | 'remai
 }
 
 export type AllocationGroup = { id: string; label: string; debts: AllocationDebt[] };
-export type AllocationSource = { key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
+export type AllocationSource = { total?: bigint; date?: string; typeLabel?: string; key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
 export type AllocationDraft = { selected: string[]; enabled: string[]; amounts: Record<string, string>; budgets: Record<string, string> };
 export const emptyAllocationDraft = (): AllocationDraft => ({ selected: [], enabled: [], amounts: {}, budgets: {} });
 
@@ -70,11 +70,12 @@ export function customerAllocationData(account: CustomerAccount) {
     const check = account.treasuryChecks.find(check => check.id === (row.checkInstrumentId || row.source?.id));
     const unavailable = isCheck && !row.checkInstrumentId ? 'ابزار دریافت قدیمی باید تطبیق داده شود.'
       : isCheck && (!check || ['BOUNCED', 'RETURNED', 'CANCELLED', 'REPLACED'].includes(check.status)) ? 'اعتبار این چک برای تخصیص معتبر نیست.' : undefined;
-    return { key: `receipt:${row.id}`, receiptId: row.id, remaining: BigInt(row.freeRials ?? receiptRemainingRials(row)), unavailable,
-      label: `${accountStatusLabels[row.componentKind || (isCheck ? 'CHECK' : 'BANK')] || 'دریافت'}${check ? ` ${check.serialNumber}` : ''} · ${dateFa(row.occurredAt)}`,
+    const typeLabel = (accountStatusLabels[row.componentKind || (isCheck ? 'CHECK' : 'BANK')] || 'دریافت') + (check ? ' ' + check.serialNumber : '');
+    return { total: row.amountRials == null ? undefined : BigInt(row.amountRials), date: dateFa(row.occurredAt), typeLabel, key: `receipt:${row.id}`, receiptId: row.id, remaining: BigInt(row.freeRials ?? receiptRemainingRials(row)), unavailable,
+      label: typeLabel + ' · ' + dateFa(row.occurredAt),
       note: check ? `${check.bankName} · ${accountStatusLabels[check.status] || 'وضعیت نیازمند بررسی'} · سررسید ${dateFa(check.dueAt)}` : '' };
   });
-  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.freeRials ?? row.remainingRials), label: `بستانکاری · ${row.invoiceNumber}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
+  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt), key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.freeRials ?? row.remainingRials), label: `بستانکاری · ${row.invoiceNumber}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
   const labels = new Map<string, number>();
   for (const source of sources) labels.set(source.label, (labels.get(source.label) || 0) + 1);
   for (const source of sources) if ((labels.get(source.label) || 0) > 1) source.label += ` · مرجع ${source.receiptId || source.creditItemId}`;

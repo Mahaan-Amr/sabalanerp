@@ -214,6 +214,25 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.equal(unchanged.netBalanceRials,previous.netBalanceRials);
     assert.equal(unchanged.receipts.find(row=>row.id===substitute.id)?.freeRials,0n);
     assert.equal(unchanged.receipts.find(row=>row.id===instrument.id)?.freeRials,0n);
+    const release = { ...otherAt, kind:'RELEASE_INVOICE' as const, actor:{ ...otherAt.actor,profile:'ACCOUNTING_MANAGER' as const },
+      occurredAt:new Date(), allocationId:allocated.receipts[0].allocations[0].id, idempotencyKey:randomUUID(),
+      amountRials:40n, allocations:[{openItemId:targets[1],amountRials:40n}] };
+    const releaseShare = (input:typeof release) => recordCustomerWorkspaceTreasury(db,otherParty,input);
+    await assert.rejects(recordCustomerWorkspaceTreasury(db,otherParty,{...release,actor:{...release.actor,profile:'ACCOUNTANT'}}),{status:403});
+    await assert.rejects(releaseShare({...release,amountRials:101n,allocations:[{openItemId:targets[1],amountRials:101n}]}));
+    assert.deepEqual(await releaseShare(release),await releaseShare(release));
+    await assert.rejects(releaseShare({...release,amountRials:41n,allocations:[{openItemId:targets[1],amountRials:41n}]}));
+    const partial=await otherRead();
+    const bank=partial.receipts.find(row=>row.id===incoming.id)!;
+    assert.equal(bank.freeRials,41n);
+    assert.equal(partial.netBalanceRials,unchanged.netBalanceRials);
+    assert.deepEqual(targets.map(id=>partial.activityItems.find(r=>r.id===id)?.remainingRials),[0n,40n]);
+    const retained=bank.allocations.find(row=>!row.reversedAt)!;
+    await releaseShare({...release,allocationId:retained.id,occurredAt:new Date(),idempotencyKey:randomUUID(),
+      amountRials:60n,allocations:[{openItemId:targets[1],amountRials:60n}]});
+    const freed=await otherRead();
+    assert.equal(freed.receipts.find(row=>row.id===incoming.id)?.freeRials,101n);
+    assert.deepEqual(targets.map(id=>freed.activityItems.find(r=>r.id===id)?.remainingRials),[0n,100n]);
     const seeded=await seedHistoricalAccountingRead(db,undefined,true,{},true);
     const accountId='partner:historical-account';
     const partnerRead=async (userId:string)=>readCustomerWorkspace(db,{id:accountId,userId,

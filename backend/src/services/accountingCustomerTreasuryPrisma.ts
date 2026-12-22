@@ -1244,7 +1244,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   projectReturnDraftId?: string; allocationId: string; reason: string; reference?: string; bookId: string; fiscalYearId: string; periodId: string;
   customerAdvanceLedgerId: string; receivableLedgerId: string; documentDate: Date;
   idempotencyKey: string; correlationId: string; actor: CustomerTreasuryActor;
-}) => customerTransaction(database, async (tx) => {
+}, releaseLine?: { openItemId: string; amountRials: bigint }) => customerTransaction(database, async (tx) => {
   requireCustomerReversalManager(input.actor);
   if (input.reason.trim().length < 8) throw new AccountingCustomerTreasuryError('REVERSAL_REASON_REQUIRED', 'دلیل برگشت تخصیص الزامی است.', 400);
   const source = await tx.accountingSettlementAllocation.findUnique({
@@ -1283,7 +1283,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
     if (input.actor.profile === 'VIEWER') throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   }
   if (original.transaction && original.transaction.kind !== 'CUSTOMER_RECEIPT') throw new AccountingCustomerTreasuryError('REFUND_REVERSAL_REQUIRES_CORRECTION', 'اصلاح استرداد باید همراه با برگشت سند پرداخت انجام شود.', 409);
-  const payload = { reversesAllocationId: original.id, reason: input.reason.trim(), ...(input.reference ? { reference: input.reference.trim() } : {}), originalLines: original.lines.map((line) => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) };
+  const payload = { ...(releaseLine ? { releaseLine } : {}), reversesAllocationId: original.id, reason: input.reason.trim(), ...(input.reference ? { reference: input.reference.trim() } : {}), originalLines: original.lines.map((line) => ({ openItemId: line.openItemId, amountRials: line.amountRials.toString() })) };
   const evidence = lineEvidence('SETTLEMENT_ALLOCATION_REVERSAL', original.id, 1, payload);
   // A direct treasury command supplies account IDs. Only the exact opposite
   // entries of the posted settlement may reopen this customer's debts.
@@ -1301,7 +1301,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   }
   const groupedReceipt = original.treasuryTransactionId !== null
     && (original.parentCommandKey !== null || original.sourcePlanHash !== null);
-  if (original.reversedBy && (groupedCredit || groupedReceipt)) {
+  if (original.reversedBy && (releaseLine || groupedCredit || groupedReceipt)) {
     const voucher = original.reversedBy.ledgerVoucherId ? await tx.accountingLedgerVoucher.findUnique({
       where: { id: original.reversedBy.ledgerVoucherId },
     }) : null;

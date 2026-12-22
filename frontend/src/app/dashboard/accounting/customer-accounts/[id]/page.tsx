@@ -14,14 +14,11 @@ import { cancellationBlocker, operationBlocker, relatedReceiptDocuments } from '
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import { balanceFilters, customerBalanceEntries, type BalanceFilter } from '@/features/accounting/customerBalanceEntries';
-import { allocatableRials, customerAllocationData } from '@/features/accounting/customerAllocationPlan';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
 import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvidence';
 import CustomerAccountAnalytics, { AccountMeasures } from '@/features/accounting/CustomerAccountAnalytics';
 import CustomerReceiptTrace from '@/features/accounting/CustomerReceiptTrace';
-import { customerAccountInsights } from '@/features/accounting/customerAccountInsights';
 import CustomerCollections, { collectionDay, collectionReminder } from '@/features/accounting/CustomerCollections';
-import workspaceStyles from '@/features/accounting/customerAccountWorkspace.module.css';
 import CustomerAllocationWorkspace from '@/features/accounting/CustomerAllocationWorkspace';
 
 type Tab = 'collections' | 'overview' | 'allocation' | 'items' | 'contracts' | 'records' | 'receipts' | 'statement' | 'analytics';
@@ -185,7 +182,6 @@ export default function CustomerAccountDetailPage() {
   const chequeReceipts = data ? allocatableChequeReceipts(data) : [];
   const today = collectionDay();
   const reminder = data && collectionReminder(data, today);
-  const insight = data ? customerAccountInsights(data) : undefined;
   return <ErpPage appearance="glass" title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
     headerDetails={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.sourceKind==='PARTNER' ? 'حساب داخلی همکار' : data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
       {data.customer?.cardDeletedAt && <ErpBadge tone="neutral">پرونده تاریخی</ErpBadge>}<span>{data.customer?.workNumber || data.customer?.homeNumber}</span></div>}
@@ -202,11 +198,6 @@ export default function CustomerAccountDetailPage() {
         {(operations.length > 0 || data.capabilities.canExport) && <ErpButton label="سایر عملیات" tone="neutral" onClick={() => setOperationsOpen(true)} />}
         <ErpButton label="به‌روزرسانی" icon={FaSync} tone="neutral" onClick={() => void load()} />
       </div>
-      {tab !== 'allocation' && <ErpCard className={workspaceStyles.summary}>
-        <div className={workspaceStyles.balance}><span className="text-xs sds-text-secondary">مانده · {accountBalanceLabel(data.netBalanceRials)}</span><strong>{accountMoney(data.netBalanceRials)}</strong></div>
-        <div><span className="text-sm sds-text-secondary">بدهی باز قطعی</span><strong>{accountMoney(data.debitOpenRials ?? data.receivableRials)}</strong>{insight && BigInt(insight.overdueRials) > BigInt(0) && <ErpBadge tone="danger">{accountMoney(insight.overdueRials)} معوق</ErpBadge>}</div>
-        <div><span className="text-sm sds-text-secondary">دریافت آماده تخصیص</span><strong className={workspaceStyles.success}>{accountMoney(allocatableRials(customerAllocationData(data).sources).toString())}</strong></div>
-      </ErpCard>}
       {reminder && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
         action={{ label: 'پیگیری وصول', onClick: () => setTab('collections') }} />}
       <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={next => { if (detailKey) setItemFilter("all"); setDetailKey(undefined); setTab(next); }} options={[

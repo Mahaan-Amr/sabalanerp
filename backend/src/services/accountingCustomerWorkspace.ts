@@ -24,7 +24,7 @@ import { customerCreditBalance } from './specialCustomerCredit';
 import { customerOpeningSnapshot, isSepidarOpeningClearingAccount, reconcileCustomerOpening, type CustomerOpeningReview } from './accountingCustomerOpening';
 import { requireSepidarCustomerOpeningWithin } from './sepidarCustomerOpeningAdmission';
 import { recordCustomerReceiptPartsWithin, type CustomerReceiptPart } from './accountingCustomerReceiptParts';
-import { correctCustomerReceiptWithin, type CustomerReceiptAllocationReversal } from './accountingCustomerReceiptCorrection';
+import { reverseReceiptConsumptionWithin, correctCustomerReceiptWithin, type CustomerReceiptAllocationReversal } from './accountingCustomerReceiptCorrection';
 import { recordCustomerCheckBankWithin } from './accountingCustomerCheckBank';
 import { customerCompoundCommandWithin } from './accountingCustomerCommand';
 import { recordCustomerCheckEndorsementWithin } from './accountingCustomerCheckEndorsement';
@@ -251,7 +251,7 @@ export async function readCustomerAllocationCommandStatus(database: PrismaClient
 }
 
 export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id: string, input: {
-  kind: 'RECEIPT' | 'ALLOCATION' | 'REVERSE_ALLOCATION' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_REPLACE' | 'CHECK_SETTLE' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN'; amountRials: bigint; occurredAt: Date;
+  kind: 'RECEIPT' | 'ALLOCATION' | 'REVERSE_ALLOCATION' | 'RELEASE_INVOICE' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_REPLACE' | 'CHECK_SETTLE' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN'; amountRials: bigint; occurredAt: Date;
   periodId: string; postingRuleId: string; financialAccountId?: string; bankLedgerId?: string; receiptId?: string; creditItemId?: string;
   allocationId?: string; allocations: Array<{ openItemId: string; amountRials: bigint }>;
   parts?: Array<CustomerReceiptPart & { existingCheckId?: string }>;
@@ -266,7 +266,7 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
   expectedSequence?: number; collectionLedgerId?: string; unpaidRials?: bigint; feeRials?: bigint; feeLedgerAccountId?: string;
   reason: string; reference: string; confirmed: boolean; idempotencyKey: string; actor: CustomerTreasuryActor;
 }) {
-  if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات خزانه معتبر نیست.', 400);
+  if (!['RECEIPT', 'ALLOCATION', 'REVERSE_ALLOCATION', 'RELEASE_INVOICE', 'CORRECT_RECEIPT', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات خزانه معتبر نیست.', 400);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim()) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date() || input.idempotencyKey.length < 8) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات و کلید مستقل فرمان معتبر باشند.', 400);
@@ -428,6 +428,23 @@ export async function recordCustomerWorkspaceTreasury(database: PrismaClient, id
     }
     const allocation = await tx.accountingSettlementAllocation.findUnique({ where: { id: input.allocationId || '' }, include: { transaction: true, creditSource: true } });
     if ((allocation?.transaction?.profileId ?? allocation?.creditSource?.profileId) !== profile.id) return fail('ALLOCATION_NOT_FOUND', 'تخصیص متعلق به این مشتری نیست.', 404);
+    if (input.kind === 'RELEASE_INVOICE') {
+      const line = input.allocations[0];
+      if (!allocation?.transaction || input.allocations.length !== 1 || !line?.openItemId ||
+          line.amountRials <= 0n || line.amountRials !== input.amountRials || input.sourceAllocations)
+        return fail('INVALID_INVOICE_RELEASE', 'یک سهم معتبر از دریافت فاکتور را انتخاب کنید.', 400);
+      const target = await tx.accountingCustomerOpenItem.findFirst({
+        where: { id: line.openItemId, profileId: profile.id, kind: 'RECEIVABLE',
+          OR: [{ invoiceId: { not: null } }, { sourceKind: 'DISPATCH_CORRECTION' }] }, select: { id: true },
+      });
+      if (!target) return fail('INVALID_INVOICE_RELEASE', 'فاکتور متعلق به این حساب نیست.', 409);
+      const reversal = await reverseReceiptConsumptionWithin(tx, { ...context, occurredAt, profileId: profile.id,
+        receiptId: allocation.transaction.id, reversals: [{ allocationId: allocation.id, lines: [line] }],
+        reason: input.reason.trim(), reference: input.reference.trim(), customerAdvanceLedgerId: rule.customerAdvanceAccountId,
+        receivableLedgerId: rule.receivableAccountId }, true);
+      if (!reversal) return fail('INVALID_INVOICE_RELEASE', 'آزادسازی ثبت نشد.', 409);
+      return { id: reversal.id };
+    }
     return reverseCustomerAllocationPrisma(tx, { ...context, allocationId: allocation!.id, reason: input.reason.trim(), reference: input.reference.trim(), documentDate: input.occurredAt,
       customerAdvanceLedgerId: rule.customerAdvanceAccountId, receivableLedgerId: rule.receivableAccountId });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });

@@ -61,6 +61,7 @@ test('workspace preserves every operation, historical view and permission while 
     await field.click();
     await page.getByRole('button', { name: 'ماه قبل' }).click();
     await page.getByRole('gridcell').nth(index).click();
+    await expect(page.getByRole('dialog',{name:'انتخاب تاریخ شمسی'})).toHaveCount(0);
   }
   for (const field of [start, end]) {
     await expect(field).toHaveAttribute('aria-invalid', 'true');

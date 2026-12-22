@@ -9,7 +9,9 @@ import { accountingFailureMessage, dateFa } from './accountingUi';
 import type { CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
-import { allocatableRials, allocationBalances, redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
+import CustomerAccountOperationFlow from './CustomerAccountOperationFlow';
+import { allocationTotals, assignedShares, type InvoiceRelease } from './customerAssigned';
+import { allocationBalances, redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
 import styles from './customerAllocation.module.css';
 
@@ -87,6 +89,18 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const mounted = useRef(true);
   const contextSequence = useRef(0);
   const consumedSelection = useRef<number>();
+  const totals = useMemo(() => allocationTotals(account, data), [account, data]);
+  const assigned = useMemo(() => assignedShares(account), [account]);
+  const [release, setRelease] = useState<{ allocationId:string; invoice?:InvoiceRelease }>();
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  async function refreshRelease() {
+    try {
+      await onRefresh();
+      setRefreshFailed(false);
+      setDraft(emptyAllocationDraft());
+      setNotice('آزادسازی ثبت شد و مانده‌ها به‌روز شدند.');
+    } catch { setRefreshFailed(true); }
+  }
   const plan = useMemo(() => customerAllocationPlan(data, draft), [data, draft]);
   const [redirect, setRedirect] = useState<RedirectDraft>();
   const move = redirect && redirectPlan(account, redirect);
@@ -97,7 +111,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const validPlan = redirect ? Boolean(move) : plan.valid;
   const retainedCommand = uncertain || posted ? request.current?.command : undefined;
   const remoteOnly = recovered && draft.selected.length === 0 && !retainedCommand?.designations?.[0]?.originId;
-  const locked = pending || uncertain || posted || storageState !== 'ready';
+  const locked = refreshFailed || pending || uncertain || posted || storageState !== 'ready';
   useUnarchivedDraftGuard('customer-allocation', review || locked || draft.selected.length > 0 || draft.enabled.length > 0 || Object.keys(draft.amounts).length > 0 || Object.keys(draft.budgets).length > 0 || Boolean(reasonInput || referenceInput) || date !== todayTehran());
   const canAllocate = account.capabilities.canManageTreasury;
   const { periods: matchingPeriods, rules: matchingRules } = accountingContextAt(context, date);
@@ -282,7 +296,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       else if (state !== 'COMMITTED') throw new Error('ALLOCATION_INTENT_UNAVAILABLE');
       assertOwner();
       if (!mounted.current) return;
-      setUncertain(false); setPosted(true); setNotice(`تخصیص ${tomanMoney(allocationCommandTotal(command))} ثبت شد.`);
+      setUncertain(false); setPosted(true); setNotice(`${command.designations?.[0]?.release ? 'آزادسازی' : command.designations?.[0]?.originId ? 'انتقال' : 'تخصیص'} ${tomanMoney(allocationCommandTotal(command))} ثبت شد.`);
       saved = true;
     } catch (failure) {
       if (!mounted.current) return;
@@ -396,7 +410,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
             {!matchingPeriods.length && <ErpInlineState kind="permission" title="برای این تاریخ دوره مالی بازی وجود ندارد." />}
             {!matchingRules.length && <ErpInlineState kind="permission" title="برای این تاریخ قاعده ثبت معتبر وجود ندارد." />}
           </ErpDisclosure>
-          {redirect && <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label="مبلغ بدهی‌ها و سهم دقیق منابع را بررسی و تأیید می‌کنم." />}
+          {redirect && <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label={redirect.destination ? "مبلغ و مقصد انتقال را تأیید می‌کنم." : "مبلغ آزادسازی را تأیید می‌کنم."} />}
         </fieldset>);
   const footer = <>
     {draft.selected.length > 0 && !redirect && !uncertain && !posted && canAllocate && <div className="grid gap-3 p-4">
@@ -437,9 +451,9 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   return <section aria-label="تخصیص به بدهی‌های مشتری" className={styles.workspace}>
     <h2 className={styles.heading}>تخصیص به قرارداد، فاکتور و تعهدات مالی قبلی</h2>
     <ErpSummaryGrid columns={3} items={[
-      { label: 'بدهی باز', value: tomanMoney(data.debts.filter(row => !row.advance).reduce((sum, row) => sum + row.remaining, ZERO)) },
-      { label: 'منابع قابل تخصیص', value: tomanMoney(allocatableRials(data.sources)) },
-      { label: 'تخصیص این‌بار', value: tomanMoney(plan.total) },
+      { label: 'قراردادهای باز', value: totals.contracts === null ? 'نیازمند بررسی' : tomanMoney(totals.contracts) },
+      { label: 'فاکتورهای باز', value: tomanMoney(totals.invoices) },
+      { label: 'منابع قابل تخصیص', value: tomanMoney(totals.receipts) },
     ]} />
     {notice && <ErpInlineState kind="success" title={notice} />}
     {storageState === 'blocked' && <ErpInlineState kind="error" title={reconciliationId ? 'درخواست معلق این مشتری باید تعیین تکلیف شود.' : 'دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.'}
@@ -456,18 +470,19 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
           const used = sourceUse(source.key);
           return <ErpCard key={source.key} className={styles.sourceRow}>
             <div className={styles.identity}>
-              <ErpCheckbox checked={selected} disabled={!canAllocate || locked || Boolean(source.unavailable)} label={source.label}
+              <span className={styles.hint}>نوع دریافت</span>
+              <ErpCheckbox aria-label={source.label} checked={selected} disabled={!canAllocate || locked || Boolean(source.unavailable)} label={source.typeLabel ?? source.label}
                 onChange={event => changeDraft({ ...draft, enabled: event.target.checked ? [...draft.enabled, source.key] : draft.enabled.filter(key => key !== source.key) })} />
               {source.note && <p className={styles.hint}>{source.note}</p>}
               {source.unavailable && <p className={styles.error}>{source.unavailable}</p>}
             </div>
-            <div><span className={styles.hint}>موجودی آزاد</span><strong>{tomanMoney(source.remaining)}</strong></div>
-            <div><span className={styles.hint}>سهم این‌بار</span><strong>{tomanMoney(used)}</strong></div>
-            <div><span className={styles.hint}>مانده پس از تخصیص</span><strong>{tomanMoney(source.remaining - used)}</strong></div>
+            <div><span className={styles.hint}>تاریخ</span><strong>{source.date}</strong></div>
+            <div><span className={styles.hint}>مبلغ کل</span><strong>{source.total == null ? '—' : tomanMoney(source.total)}</strong></div>
+            <div><span className={styles.hint}>مبلغ قابل استفاده</span><strong>{tomanMoney(source.unavailable ? ZERO : source.remaining)}</strong></div>
             {selected && <div className={styles.limit}><ErpField label="سقف مصرف این منبع · تومان" error={plan.sourceErrors[source.key]}>
               <ErpInput numberFormat="persian-money" aria-label={`سقف ${source.label}`} disabled={!canAllocate || locked || Boolean(source.unavailable)} value={draft.budgets[source.key] ?? tomanInput(source.remaining)}
                 onChange={event => changeDraft({ ...draft, budgets: { ...draft.budgets, [source.key]: event.target.value } })} />
-            </ErpField></div>}
+            </ErpField><span className={styles.hint}>سهم این‌بار {tomanMoney(used)} · مانده پس از تخصیص {tomanMoney(source.remaining - used)}</span></div>}
           </ErpCard>;
         })}
         {plan.enabledSources.length > 0 && <div className={styles.sourceTotals} aria-live="polite">
@@ -477,17 +492,29 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         </div>}
       </div>
     </ErpDisclosure>
-    {Boolean(account.advanceMovements?.length) && <ErpDisclosure title="گردش پیش‌دریافت قراردادها">
-      {account.advanceMovements?.map(row => <div key={row.id} className={styles.source}>
-        <strong>قرارداد {account.contracts.find(contract => contract.id === row.contractId)?.contractNumber ?? row.contractId} · {dateFa(row.occurredAt)}</strong>
-        <span>{row.receiptId ? 'دریافت' : 'بستانکاری'} {row.receiptId ?? row.creditItemId} · تغییر اختصاص {tomanMoney(BigInt(row.deltaRials))} · تغییر رزرو {tomanMoney(BigInt(row.reservedDeltaRials))}</span>
-        <p className={styles.hint}>شناسه گردش {row.id}{row.originId && ` · گردش مبنا ${row.originId}`}</p>
-        <p className={styles.hint}>{row.reason} · ثبت‌کننده {row.actorId} · شناسه عملیات {row.commandKey}</p>
-        {BigInt(row.availableRials ?? '0') > ZERO && <ErpButton disabled={!canAllocate || locked || draft.selected.length > 0}
-          label={`انتقال یا آزادسازی · قابل استفاده ${tomanMoney(BigInt(row.availableRials!))}`} onClick={() => {
-            setReason(undefined); setReference(undefined); setRedirect({ originId: row.id, amount: '', destination: '' }); setConfirmed(false);
-            setReview(true); setError(undefined); void loadContext();
-          }} />}
+    {refreshFailed && <ErpInlineState kind="stale" title="آزادسازی ثبت شد. مانده‌ها باید به‌روز شوند."
+      action={{label:'به‌روزرسانی مانده‌ها', onClick:() => void refreshRelease()}} />}
+    {release && <CustomerAccountOperationFlow accountId={accountId} account={account} kind="REVERSE_ALLOCATION"
+      allocationId={release.allocationId} invoiceRelease={release.invoice}
+      onClose={() => setRelease(undefined)} onSaved={refreshRelease} />}
+    {assigned.length > 0 && <ErpDisclosure title={`قراردادها و فاکتورهای تخصیص‌یافته · ${assigned.length.toLocaleString('fa-IR')} سهم`}>
+      {assigned.map(row => <div key={row.key} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+        <div><strong>{row.label}</strong><p className={styles.hint}>تخصیص {dateFa(row.at)} · منبع {row.source}</p></div>
+        <div><strong>{tomanMoney(row.amount)}</strong>
+          {row.originId && row.available < row.amount && <p className={styles.hint}>رزرو شده {tomanMoney(row.amount - row.available)}</p>}
+        </div>
+        {row.available > ZERO && canAllocate && (row.originId || account.capabilities.canReverseSettlement) &&
+          <ErpButton disabled={locked || draft.selected.length > 0} label={row.originId ? 'آزادسازی یا انتقال' : row.invoiceRelease ? 'آزادسازی دریافت' : 'برگشت اعتبار'}
+            onClick={() => {
+              setError(undefined); setNotice(undefined);
+              if (!row.originId) {
+                setRelease({ allocationId:row.invoiceRelease?.allocationId ?? row.creditAllocationId!, invoice:row.invoiceRelease });
+                return;
+              }
+              setReason(undefined); setReference(row.originId); setConfirmed(false);
+              setRedirect({ originId:row.originId, amount:tomanInput(row.available), destination:'' });
+              setReview(true); void loadContext();
+            }} />}
       </div>)}
     </ErpDisclosure>}
     <CustomerAllocationTable groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />
@@ -508,7 +535,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       footer={<div className="flex flex-wrap gap-2"><ErpButton label="بازگشت و ویرایش" tone="neutral" disabled={pending} onClick={closeReview} />
         {posted ? <ErpButton label="به‌روزرسانی مانده‌ها" variant="solid" disabled={pending} onClick={() => void refreshPosted()} />
           : uncertain ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate || !durableRequest.current} onClick={() => void checkRecoveredStatus()} />
-          : <ErpButton label={pending ? 'در حال ثبت…' : 'ثبت قطعی تخصیص'} variant="solid" disabled={!redirect || pending || !canAllocate || !validPlan || !validEvidence || !confirmed} onClick={() => void save()} />}
+          : <ErpButton label={pending ? 'در حال ثبت…' : redirect?.destination ? 'ثبت انتقال' : 'ثبت آزادسازی'} variant="solid" disabled={!redirect || pending || !canAllocate || !validPlan || !validEvidence || !confirmed} onClick={() => void save()} />}
         {uncertain && durableRequest.current && <ErpButton label="لغو درخواست تخصیص" tone="neutral" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus('cancel')} />}
         {!remoteOnly && uncertain && durableRequest.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
       </div>}>
@@ -530,7 +557,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
             {account.contracts.filter(row => row.advance && row.id !== origin?.contractId).map(row =>
               <option key={row.id} value={row.id}>انتقال به قرارداد {row.contractNumber} · {row.titlePersian}</option>)}
           </ErpSearchableSelect></ErpField>
-          <ErpField label="مبلغ جابه‌جایی · تومان" error={redirect.amount && !move ? 'مبلغ مثبت و در محدوده قابل استفاده وارد کنید.' : undefined}>
+          <ErpField label={redirect.destination ? 'مبلغ انتقال · تومان' : 'مبلغ آزادسازی · تومان'} error={redirect.amount && !move ? 'مبلغ مثبت و در محدوده قابل استفاده وارد کنید.' : undefined}>
             <ErpInput numberFormat="persian-money" value={redirect.amount} onChange={event => {
               setRedirect({ ...redirect, amount: event.target.value }); setConfirmed(false);
             }} />

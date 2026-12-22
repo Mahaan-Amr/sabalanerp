@@ -14,15 +14,17 @@
 .sourceRow { display: grid; align-items: center; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .875rem; gap: .75rem; overflow-wrap: anywhere; }
 .sourceRow:has(input:checked) { border-color: var(--sds-accent); background: var(--sds-accent-soft); }
 .sourceRow strong { display: block; font-size: .9rem; font-variant-numeric: tabular-nums; }
-.identity, .limit { grid-column: 1 / -1; min-width: 0; }
+.identity, .limit { min-width: 0; }
+.limit { grid-column: 1 / -1; }
 .identity label { min-height: 44px; }
 .sourceTotals { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; font-size: .875rem; }
 .sourceTotals strong { margin-inline-start: .4rem; }
 @container (min-width: 32rem) {
-  .sourceRow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sourceRow { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @container (min-width: 48rem) {
-  .sourceRow { grid-template-columns: 2fr repeat(3, 1fr) 1.45fr; }
+  .sourceRow { grid-template-columns: 1.2fr 1.5fr 1fr 1fr; }
+  .sourceRow:has(input:checked) { grid-template-columns: 1.2fr 1.5fr 1fr 1fr 1.5fr; }
   .identity { grid-column: 1; }
   .limit { grid-column: 5; }
 }

@@ -23,7 +23,8 @@ const fail = (code: string, message: string): never => { throw new AccountingCus
 export async function reverseReceiptConsumptionWithin(tx: Prisma.TransactionClient, input: {
   profileId: string; receiptId: string; reversals: CustomerReceiptAllocationReversal[]; bookId: string; fiscalYearId: string; periodId: string;
   customerAdvanceLedgerId: string; receivableLedgerId: string; occurredAt: Date; reason: string; reference: string; idempotencyKey: string; actor: CustomerTreasuryActor;
-}) {
+}, invoiceRelease = false) {
+  if (invoiceRelease && (input.reversals.length !== 1 || input.reversals[0].lines.length !== 1)) fail('ALLOCATION_REVERSAL_INVALID', 'یک ردیف فاکتور انتخاب کنید.');
   if (new Set(input.reversals.map(row => row.allocationId)).size !== input.reversals.length) fail('ALLOCATION_REVERSAL_INVALID', 'تخصیص برگشتی تکراری است.');
   const context = { bookId: input.bookId, fiscalYearId: input.fiscalYearId, periodId: input.periodId,
     customerAdvanceLedgerId: input.customerAdvanceLedgerId, receivableLedgerId: input.receivableLedgerId,
@@ -31,7 +32,7 @@ export async function reverseReceiptConsumptionWithin(tx: Prisma.TransactionClie
   for (const selected of input.reversals) {
     // The allocation owner reverses a whole immutable revision; unchanged amounts are re-applied in the same transaction.
     const original = await tx.accountingSettlementAllocation.findUnique({ where: { id: selected.allocationId }, include: { lines: true } });
-    if (!original || original.treasuryTransactionId !== input.receiptId || original.reversesId || original.reversedById) fail('ALLOCATION_REVERSAL_INVALID', 'تخصیص منتخب متعلق به دریافت و فعال نیست.');
+    if (!original || original.treasuryTransactionId !== input.receiptId || original.reversesId || (!invoiceRelease && original.reversedById)) fail('ALLOCATION_REVERSAL_INVALID', 'تخصیص منتخب متعلق به دریافت و فعال نیست.');
     if (new Set(selected.lines.map(row => row.openItemId)).size !== selected.lines.length || !selected.lines.length) fail('ALLOCATION_REVERSAL_INVALID', 'ریز مصرف برگشتی معتبر نیست.');
     const remaining = original!.lines.map(line => {
       const reduction = selected.lines.find(row => row.openItemId === line.openItemId)?.amountRials ?? 0n;
@@ -41,9 +42,14 @@ export async function reverseReceiptConsumptionWithin(tx: Prisma.TransactionClie
     if (selected.lines.some(line => line.amountRials <= 0n || !original!.lines.some(row => row.openItemId === line.openItemId))) fail('ALLOCATION_REVERSAL_INVALID', 'بدهی و مبلغ برگشتی منطبق نیست.');
     const voucher = original!.ledgerVoucherId ? await tx.accountingLedgerVoucher.findUnique({ where: { id: original!.ledgerVoucherId } }) : null;
     if (!voucher || voucher.documentDate > input.occurredAt) fail('CORRECTION_DATE_INVALID', 'اصلاح نباید پیش از تخصیص وابسته ثبت شود.');
-    await reverseCustomerAllocationPrisma(tx, { ...context, allocationId: original!.id, idempotencyKey: `${input.idempotencyKey}:reverse:${original!.id}` });
+    const reversal = await reverseCustomerAllocationPrisma(tx, { ...context, allocationId: original!.id,
+      idempotencyKey: invoiceRelease ? input.idempotencyKey : `${input.idempotencyKey}:reverse:${original!.id}` },
+      invoiceRelease ? selected.lines[0] : undefined);
+    // A replay must validate the original reversal evidence but never recreate the retained shares.
+    if (original!.reversedById) return reversal;
     if (remaining.length) await allocateCustomerReceiptPrisma(tx, { ...context, treasuryTransactionId: input.receiptId,
       allocations: remaining, idempotencyKey: `${input.idempotencyKey}:keep:${original!.id}` });
+    if (invoiceRelease) return reversal;
   }
 }
 

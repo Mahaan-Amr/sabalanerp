@@ -56,7 +56,9 @@ async function openWorkspace(page: Page, transform = (data: typeof fixture) => d
     }
     if (route.request().method() !== 'GET') {
       commands.push(route.request().postDataJSON());
-      return route.fulfill({ json: { success: true, data: groupedResult(route.request().postDataJSON()) } });
+      const command = route.request().postDataJSON();
+      if (command.kind === 'RELEASE_INVOICE') return route.fulfill({json:{success:true,data:{id:'released'}}});
+      return route.fulfill({ json: { success: true, data: groupedResult(command) } });
     }
     return route.fulfill({ json: { success: true, data: new URL(route.request().url()).pathname.endsWith('/context') ? context : transform(fixture) } });
   });
@@ -524,7 +526,7 @@ test('debt and credit filters show free funds, previous payments, allocations an
   }));
   const choose = (name:string) => page.getByRole('button',{name,exact:true}).click();
   await choose('بدهی و اعتبار');
-  await expect(page.getByText('دریافت آماده تخصیص',{exact:true}).locator('..')).toContainText('۹۹۹٬۷۰۰');
+  await expect(page.getByText(/دریافت آماده تخصیص|بدهی باز قطعی|مانده · بستانکار/)).toHaveCount(0);
   const text = (label:string) => page.getByText(label,{exact:true}).filter({visible:true});
   await expect(text('تخصیص نخست')).toBeVisible();
   await expect(text('تخصیص دوم')).toBeVisible();
@@ -598,4 +600,70 @@ test('overview reconciles free and assigned receipts and links each card to its 
   await button('بدهی و اعتبار').click();
   await expect(page.getByText('تخصیص نمونه',{exact:true})).toBeVisible();
   expect(commands).toHaveLength(0);
+});
+
+test('assigned receipts show the three independent balances and release only the selected invoice share', async ({page}) => {
+  const sale = {...debts[0],sourceKind:'SALE',invoiceId:'posted',remainingRials:'60000',originalRials:'100000'};
+  const {workspace,commands} = await openWorkspace(page,data=>({...data,
+    capabilities:{...data.capabilities,canReverseSettlement:true},
+    contracts:[{...data.contracts[0],advance:{awaitingExitRials:'280000000',grossRials:'280000000',designatedRials:'5000',version:'v'}}],
+    openItems:[sale,debts[2],credit], activityItems:[sale,debts[2],credit], allocationVersion:'a'.repeat(64),
+    receipts:[{...receipt('bank','110000000','BANK'),freeRials:'109955000',allocations:[
+      {id:'share',createdAt:'2026-10-04',reversedAt:null,ledgerVoucherId:'v',lines:[{openItemId:'d1',amountRials:'40000'}]}]}],
+    advanceMovements:[{id:'advance',createdAt:'2026-10-03',occurredAt:'2026-10-02',receiptId:'bank',contractId:'c1',
+      kind:'DESIGNATE',deltaRials:'5000',availableRials:'3000',reservedDeltaRials:'0'}],
+  }));
+  for (const [label,amount] of [['قراردادهای باز','۲۷٬۹۹۹٬۵۰۰'],['فاکتورهای باز','۶٬۰۰۰'],['منابع قابل تخصیص','۱۰٬۹۹۵٬۵۰۰']]) {
+    await expect(workspace.getByText(label,{exact:true}).locator('..')).toContainText(amount);
+  }
+  await expect(workspace.getByText('مبلغ کل',{exact:true}).first().locator('..')).toContainText('۱۱٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByText('مبلغ قابل استفاده',{exact:true}).first().locator('..')).toContainText('۱۰٬۹۹۵٬۵۰۰');
+  await workspace.getByRole('button',{name:/قراردادها و فاکتورهای تخصیص‌یافته/}).click();
+  await workspace.getByRole('button',{name:'آزادسازی یا انتقال'}).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/قابل استفاده ۳۰۰ تومان/).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await workspace.getByRole('button',{name:'آزادسازی دریافت',exact:true}).click();
+  await expect(dialog).toHaveAccessibleName('آزادسازی دریافت فاکتور');
+  const field = dialog.getByRole('textbox',{name:/مبلغ آزادسازی/});
+  await field.fill('4001');
+  await dialog.getByRole('textbox',{name:/دلیل/}).fill('اصلاح سهم فاکتور آزمایشی');
+  await dialog.getByRole('checkbox').check();
+  await expect(dialog.getByRole('button',{name:'ثبت قطعی'})).toBeDisabled();
+  await field.fill('1250');
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button',{name:'ثبت قطعی'}).click();
+  await expect(workspace.getByText(/آزادسازی ثبت شد/)).toBeVisible();
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({kind:'RELEASE_INVOICE',allocationId:'share',amountRials:'12500',
+    allocations:[{openItemId:'d1',amountRials:'12500'}]});
+});
+
+test('contract release refreshes available receipts and open balance, invoice reversal needs manager', async ({page}) => {
+  let released = false;
+  const {workspace}=await openWorkspace(page,data=>({...data,allocationVersion:'a'.repeat(64),
+    contracts:[{...data.contracts[0],advance:{awaitingExitRials:'10000',designatedRials:released?'3000':'5000',version:'b'.repeat(64)}}],
+    activityItems:[{...debts[0],sourceKind:'SALE'}],
+    receipts:[{...receipt('bank','11000','BANK'),freeRials:released?'7000':'5000',allocations:[
+      {id:'share',createdAt:'2026-10-04',reversedAt:null,ledgerVoucherId:'v',lines:[{openItemId:'d1',amountRials:'1000'}]}]}],
+    advanceMovements:[{id:'advance',createdAt:'2026-10-03',occurredAt:'2026-10-02',receiptId:'bank',contractId:'c1',
+      kind:'DESIGNATE',deltaRials:'5000',availableRials:released?'3000':'5000',reservedDeltaRials:'0'},
+      ...(released ? [{id:'release',originId:'advance',deltaRials:'-2000',kind:'RELEASE'}] : [])],
+  }));
+  await page.route('**/api/accounting/ledger/customer-accounts/*/treasury',route=>{
+    const command=route.request().postDataJSON();
+    expect(command.designations).toMatchObject([{originId:'advance',release:true,amountRials:'2000',contractId:'c1',receiptId:'bank'}]);
+    released=true;
+    return route.fulfill({json:{success:true,data:{id:command.idempotencyKey,allocationIds:[],movementIds:['release']}}});
+  });
+  await workspace.getByRole('button',{name:/قراردادها و فاکتورهای تخصیص‌یافته/}).click();
+  await expect(workspace.getByRole('button',{name:'آزادسازی دریافت',exact:true})).toHaveCount(0);
+  await workspace.getByRole('button',{name:'آزادسازی یا انتقال'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByRole('textbox',{name:/مبلغ آزادسازی/}).fill('200');
+  await dialog.getByRole('textbox',{name:/دلیل/}).fill('آزادسازی بخشی از پیش دریافت');
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button',{name:'ثبت آزادسازی'}).click();
+  await expect(workspace.getByText('منابع قابل تخصیص',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
+  await expect(workspace.getByText('قراردادهای باز',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
 });

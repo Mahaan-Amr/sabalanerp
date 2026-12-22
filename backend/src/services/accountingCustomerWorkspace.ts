@@ -1,3 +1,4 @@
+import { customerSalesTerms } from './customerSalesTerms';
 import { customerPosition } from './customerPosition';
 import { customerExitedSales } from './customerExitedSales';
 import { customerMeasures } from './customerMeasures';
@@ -144,7 +145,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       ? await committedCreditAllocationIds(tx, resolved.profile.id, creditAllocations.filter(row => !row.reversedAt).map(row => row.id))
       : new Set<string>();
     const contractIds = contracts.map(row => row.id);
-    const [financialRecords, receivables, payments, chequeReceiptCandidates] = await Promise.all([
+    const [financialRecords, receivables, payments, chequeReceiptCandidates, salesTerms] = await Promise.all([
       tx.accountingFinancialRecord.findMany({ where: scope.financial({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, customerId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
           systemInvoiceDate: true, sepidarAmount: true, createdAt: true, financiallyApprovedAt: true }, orderBy: { createdAt: 'desc' } }),
@@ -153,6 +154,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       tx.accountingPaymentStatus.findMany({ where: scope.payment({ OR: [{ contractId: { in: contractIds } }, { receivable: { customerId: resolved.customerId } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, method: true, createdAt: true, amount: true, currency: true, status: true, checkStatus: true, checkNumber: true, checkDueDate: true, occurredAt: true }, orderBy: { createdAt: 'desc' } }),
       resolved.profile ? listCustomerChequeReceiptCandidates(tx, resolved.profile.id, resolved.profile.legalEntityId, input.asOf) : [],
+      customerSalesTerms(tx, resolved.sourceKind === "PARTNER" ? [] : contracts.filter(row => !row.historyUnavailable).map(row => row.id), input.asOf),
     ]);
     const audit = await readCustomerReconciliation(tx, projection,
       checkBalances,
@@ -181,7 +183,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),
       advanceMovements: projection?.advanceMovements.map(row => ({ ...row, availableRials: available.get(row.id) ?? 0n })) ?? [], allocationVersion: version,
       exitedSales: await customerExitedSales(tx, projection, input.asOf),
-      contracts, measures:customerMeasures(projection,contracts,checkBalances,ledgerRows,input.asOf),
+      contracts: contracts.map(row => ({ ...row, salesTerms: salesTerms.get(row.id) })), measures:customerMeasures(projection,contracts,checkBalances,ledgerRows,input.asOf),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,
       treasuryChecks: checks.map(({ check, snapshot, history }) => ({ ...check, history, status: snapshot.status, replacedRials: snapshot.replacedRials,

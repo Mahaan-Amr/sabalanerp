@@ -728,3 +728,28 @@ test('a pending request older than the release is explained and canceled without
   await expect(workspace.getByText(/زمان درخواست از آخرین گردش/)).toHaveCount(0);
   expect(commands).toHaveLength(0);
 });
+
+test('sales payment terms stay grouped by contract and separate from receipts', async ({page})=>{
+  const {commands}=await openWorkspace(page,data=>({...data,contracts:[
+    {...data.contracts[0],salesTerms:{historical:false,rows:[
+      {paymentMethod:'CHECK',amount:'253280000',currency:'تومان',checkNumber:'00123',checkOwnerName:'صاحب نمونه',
+        paymentDate:'2027-01-04T20:30:00Z',handoverDate:'2026-12-21T20:30:00Z',installments:[]},
+      {paymentMethod:'CASH',cashType:'SHIBA',amount:'1500000000',currency:'IRR',notes:'واریز نمونه',installments:[]},
+      {paymentMethod:'CASH',cashType:'CARD',amount:'100000000',currency:'IRT',installments:[]},
+    ]}},
+    {...data.contracts[1],salesTerms:{historical:true,rows:[{paymentMethod:'SELLER_CREDIT',amount:'900',currency:'IRT',
+      installments:[{installmentNumber:1,amount:'900',dueDate:'2027-01-04T20:30:00Z'}]}]}},
+  ]}));
+  await page.getByRole('button',{name:'خلاصه',exact:true}).click();
+  const region=page.getByRole('region',{name:'روش پرداخت قراردادها'});
+  const contracts=region.getByRole('article');
+  await expect(contracts).toHaveCount(2);
+  for(const detail of ['۱۰۰۱۸۵','۲۵۳٬۲۸۰٬۰۰۰ تومان','تحویل چک ۱۴۰۵/۱۰/۰۱','شماره چک ۰۰۱۲۳','صاحب نمونه','نقدی (شبا)','۱۵۰٬۰۰۰٬۰۰۰ تومان','واریز نمونه','نقدی (کارتخوان)'])
+    await expect(contracts.first()).toContainText(detail);
+  await expect(contracts.last()).toContainText('نسخه بایگانی');
+  await expect(contracts.last()).toContainText('قسط ۱');
+  await expect(contracts.last()).not.toContainText('صاحب نمونه');
+  await setViewportAndZoom(page,{width:390,height:844});
+  await assertNoHorizontalOverflow(page);
+  expect(commands).toHaveLength(0);
+});

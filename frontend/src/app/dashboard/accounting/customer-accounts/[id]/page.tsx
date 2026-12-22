@@ -11,6 +11,7 @@ import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accoun
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
 import { accountBalanceLabel, accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, scopedChequeOperation, freeReceiptRials, refundableReceiptRials, type AccountOperationKind, type CustomerAccount } from '@/features/accounting/customerAccountModel';
 import { cancellationBlocker, operationBlocker, relatedReceiptDocuments } from '@/features/accounting/customerReceiptCancellation';
+import CustomerContractTerms from '@/features/accounting/CustomerContractTerms';
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import { balanceFilters, customerBalanceEntries, type BalanceFilter } from '@/features/accounting/customerBalanceEntries';
@@ -255,6 +256,7 @@ export default function CustomerAccountDetailPage() {
             })}
           </div>
         </ErpSection>
+        <CustomerContractTerms contracts={data.contracts} />
         <AccountHistory key={accountId} account={data} busy={evidenceLoading} open={openEvidence} />
         {data.openingReview && <ErpDisclosure title="افتتاحیه بررسی‌شده"><ErpSummaryGrid items={[
           { label: 'تاریخ مبنا', value: dateFa(data.openingReview.basisAt) }, { label: 'مانده کل تأییدشده', value: accountMoney(data.openingReview.totalRials) },

@@ -45,7 +45,11 @@ export type CustomerAccount = {
   creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
   capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canReverseSettlement?: boolean; canManageAccount: boolean; canRefund: boolean };
-  contracts: Array<{ currentFinal?: boolean; advance?: { grossRials?: string; needsReview?: boolean; awaitingExitRials: string; designatedRials: string; version: string }; id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
+  contracts: Array<{ salesTerms?: { historical: boolean; rows: Array<{
+    paymentMethod: string | null; cashType: string | null; amount: string | null; currency: string;
+    paymentDate: string | null; handoverDate: string | null; checkNumber: string | null; checkOwnerName: string | null;
+    notes: string | null; installments: Array<{ installmentNumber: number; amount: string; dueDate: string; notes: string | null }>;
+  }> }; currentFinal?: boolean; advance?: { grossRials?: string; needsReview?: boolean; awaitingExitRials: string; designatedRials: string; version: string }; id: string; contractNumber: string; titlePersian: string; totalAmount: string | null; currency: string;
     status: string; isInactive: boolean; createdAt: string; commercialFlowVersion: number; customerCreditAmountRials: string; customerCreditPromisedDate: string | null }>;
   financialRecords: Array<{ id: string; contractId: string | null; kind: string; status: string; amount: string; currency: string; systemInvoiceNumber: string | null;
     systemInvoiceDate?: string | null; sepidarAmount?: string | null; createdAt: string; financiallyApprovedAt: string | null }>;

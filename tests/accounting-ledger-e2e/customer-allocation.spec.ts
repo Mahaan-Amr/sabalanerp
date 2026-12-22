@@ -97,8 +97,9 @@ test('after canceling a local key, the workspace discovers another pending serve
   const review = await prepareDirectAllocation(page);
   await page.getByRole('button', { name: 'ثبت تخصیص', exact: true }).click();
   await review.getByRole('button', { name: 'لغو درخواست تخصیص', exact: true }).click();
-  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toBeDisabled();
   await workspace.getByRole('button', { name: 'ادامه بررسی درخواست قبلی', exact: true }).click();
+  await expect(workspace.getByText('درخواست تخصیص لغو شد.')).toHaveCount(0);
+  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toHaveCount(0);
   await expect(review.getByText(other.reference, { exact: true })).toBeVisible();
   expect(commands).toHaveLength(0);
 });
@@ -127,7 +128,7 @@ test('a closed server capability prevents a new allocation draft', async ({ page
   const { workspace, commands } = await openWorkspace(page, data => data, 'CLOSED');
   await expect(workspace.getByText('ثبت تخصیص گروهی در حال حاضر در دسترس نیست.', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('checkbox', { name: /^نقدی/ })).toBeDisabled();
-  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toBeDisabled();
+  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toHaveCount(0);
   expect(commands).toHaveLength(0);
 });
 
@@ -185,8 +186,8 @@ async function prepareDirectAllocation(page: Page) {
 
 test('accountant reviews several debts and sources in the approved editable table before one confirmed rial command', async ({ page }) => {
   const { workspace, commands } = await openWorkspace(page);
-  await expect(workspace.getByText('بدهی قطعی قابل تخصیص ندارد', { exact: true })).toBeVisible();
   await workspace.getByRole('checkbox', { name: /^نقدی/ }).check();
+  await expect(workspace.getByText('بدهی قطعی قابل تخصیص ندارد', { exact: true })).toBeVisible();
   await workspace.getByRole('checkbox', { name: /^چک/ }).check();
   await workspace.getByRole('checkbox', { name: 'بستانکاری · تخفیف توافقی', exact: true }).check();
   await workspace.getByRole('checkbox', { name: 'انتخاب فاکتور ۹۸۷', exact: true }).check();
@@ -371,7 +372,7 @@ test('unavailable browser storage refuses a new allocation before any command is
   await page.addInitScript(() => { Object.defineProperty(window, 'indexedDB', { get() { throw new Error('storage unavailable'); } }); });
   const { workspace, commands } = await openWorkspace(page);
   await expect(workspace.getByText('دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.')).toBeVisible();
-  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toBeDisabled();
+  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toHaveCount(0);
   expect(commands).toHaveLength(0);
 });
 
@@ -475,13 +476,14 @@ test('an unavailable cheque cannot fund a plan and removing treasury authority d
   await page.route('**/api/accounting/ledger/customer-accounts/profile', route => route.fulfill({ json: { success: true, data: { ...fixture, capabilities: { ...fixture.capabilities, canManageTreasury: false } } } }));
   await page.reload();
   await page.getByRole('button', { name: 'تخصیص', exact: true }).click();
-  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toBeDisabled();
+  await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toHaveCount(0);
   for (const checkbox of await workspace.getByRole('checkbox').all()) await expect(checkbox).toBeDisabled();
   expect(commands).toHaveLength(0);
 });
 
 test('the approved table keeps hidden selections explicit and remains usable in both themes, mobile and 200 percent zoom', async ({ page }) => {
   const { workspace, commands } = await openWorkspace(page);
+  await workspace.getByRole('checkbox', { name: /^نقدی/ }).check();
   await workspace.getByRole('checkbox', { name: 'انتخاب هزینه حمل مستقل', exact: true }).check();
   await workspace.getByRole('searchbox').fill('۱۰۰۱۸۵');
   await workspace.getByRole('button', { name: 'انتخاب همه بدهی‌ها', exact: true }).click();
@@ -666,4 +668,63 @@ test('contract release refreshes available receipts and open balance, invoice re
   await dialog.getByRole('button',{name:'ثبت آزادسازی'}).click();
   await expect(workspace.getByText('منابع قابل تخصیص',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
   await expect(workspace.getByText('قراردادهای باز',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
+});
+
+test('destinations follow checked receipts and reallocation after a release uses the current instant', async ({page}) => {
+  const started = Date.now();
+  const {workspace}=await openWorkspace(page,data=>({...data,allocationVersion:'a'.repeat(64),
+    contracts:[{...data.contracts[0],advance:{awaitingExitRials:'280000000',designatedRials:'0',version:'b'.repeat(64)}}],
+    receipts:[receipt('bank','5000','BANK')],
+    advanceMovements:[{id:'release',kind:'RELEASE',receiptId:'bank',contractId:'c1',deltaRials:'-5000',
+      reservedDeltaRials:'0',occurredAt:new Date(started-1000).toISOString(),createdAt:new Date(started-1000).toISOString()}],
+  }));
+  const posted:any[]=[];
+  await page.route('**/api/accounting/ledger/customer-accounts/*/treasury',route=>{
+    const command=route.request().postDataJSON();
+    posted.push(command);
+    return route.fulfill({json:{success:true,data:{id:command.idempotencyKey,allocationIds:[],movementIds:['advance']}}});
+  });
+  const bank=workspace.getByRole('checkbox',{name:/^بانکی/});
+  const destination=workspace.getByRole('checkbox',{name:/انتخاب پیش‌دریافت قرارداد/});
+  const amount=workspace.getByRole('textbox',{name:/تخصیص پیش‌دریافت قرارداد/});
+  const submit=workspace.getByRole('button',{name:'ثبت تخصیص',exact:true});
+  await expect(bank).toBeEnabled();
+  await expect(workspace.getByRole('searchbox')).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  await bank.check();
+  await destination.check();
+  await amount.fill('500');
+  await bank.uncheck();
+  await expect(destination).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  await bank.check();
+  await expect(destination).not.toBeChecked();
+  await expect(amount).toHaveValue('');
+  await destination.check();
+  await amount.fill('500');
+  await submit.click();
+  await expect(workspace.getByText(/تخصیص ۵۰۰ تومان ثبت شد/)).toBeVisible();
+  await expect(submit).toHaveCount(0);
+  expect(posted).toHaveLength(1);
+  expect(Date.parse(posted[0].occurredAt)).toBeGreaterThanOrEqual(started);
+  expect(posted[0].designations).toMatchObject([{receiptId:'bank',amountRials:'5000',contractId:'c1'}]);
+});
+
+test('a pending request older than the release is explained and canceled without posting',async ({page})=>{
+  const command={
+    kind:'ALLOCATION',amountRials:'0',allocations:[],sourceAllocations:[{receiptId:'cash',allocations:[{openItemId:'d1',amountRials:'5000'}]}],
+    occurredAt:'2026-10-01T00:00:00.000Z',periodId:'period',postingRuleId:'rule',reason:'تخصیص با مدرک مشتری',
+    reference:'نامه تخصیص',confirmed:true,idempotencyKey:'11c890ec-4697-418e-8bd7-08d502cb1100',
+  };
+  const {workspace,commands}=await openWorkspace(page,data=>({...data,advanceMovements:[
+    {id:'release',kind:'RELEASE',receiptId:'cash',contractId:'c1',deltaRials:'-5000',reservedDeltaRials:'0',
+      occurredAt:'2026-10-01T09:55:41.000Z',createdAt:'2026-10-01T09:55:41.000Z'}]}),command);
+  await expect(workspace.getByText(/زمان درخواست از آخرین گردش/)).toBeVisible();
+  await workspace.getByRole('button',{name:'ادامه بررسی درخواست قبلی'}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog.getByText(/زمان درخواست از آخرین گردش/)).toBeVisible();
+  await dialog.getByRole('button',{name:'لغو درخواست تخصیص'}).click();
+  await expect(workspace.getByText('درخواست تخصیص لغو شد.')).toBeVisible();
+  await expect(workspace.getByText(/زمان درخواست از آخرین گردش/)).toHaveCount(0);
+  expect(commands).toHaveLength(0);
 });

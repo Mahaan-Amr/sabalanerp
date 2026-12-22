@@ -110,6 +110,15 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const reference = referenceInput ?? (redirect ? '' : sourceKeys.join('، '));
   const validPlan = redirect ? Boolean(move) : plan.valid;
   const retainedCommand = uncertain || posted ? request.current?.command : undefined;
+  const hasSource = plan.enabledSources.some(source => !source.unavailable && source.remaining > ZERO);
+  const predatesMovement = (command: Omit<AllocationCommand, 'idempotencyKey'>) => {
+    const sources = [...command.sourceAllocations, ...(command.designations ?? [])];
+    return account.advanceMovements?.some(row => Date.parse(row.occurredAt) > Date.parse(command.occurredAt)
+      && sources.some(source => (source.receiptId && source.receiptId === row.receiptId)
+        || (source.creditItemId && source.creditItemId === row.creditItemId)));
+  };
+  const staleTime = uncertain && retainedCommand && predatesMovement(retainedCommand);
+  const timeWarning = 'زمان درخواست از آخرین گردش منبع قدیمی‌تر است. ابتدا وضعیت را بررسی کنید. اگر درخواست معلق است، آن را لغو کنید و با تاریخ امروز دوباره ثبت کنید.';
   const remoteOnly = recovered && draft.selected.length === 0 && !retainedCommand?.designations?.[0]?.originId;
   const locked = refreshFailed || pending || uncertain || posted || storageState !== 'ready';
   useUnarchivedDraftGuard('customer-allocation', review || locked || draft.selected.length > 0 || draft.enabled.length > 0 || Object.keys(draft.amounts).length > 0 || Object.keys(draft.budgets).length > 0 || Boolean(reasonInput || referenceInput) || date !== todayTehran());
@@ -164,6 +173,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         }
         assertOwner();
         if (saved) {
+          setNotice(undefined);
           if (saved.owner !== owner || !matchesAllocationAccount(saved.accountId, accountId, customerId, account.profile?.id)) throw new Error('ALLOCATION_OWNER_CHANGED');
           const command = saved.command as unknown as AllocationCommand;
           durableRequest.current = saved;
@@ -216,6 +226,11 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
 
   function changeDraft(next: AllocationDraft) {
     if (locked || !canAllocate) return;
+    if (!next.enabled.length && draft.enabled.length) {
+      next = emptyAllocationDraft();
+      setSearch('');
+      setReason(undefined); setReference(undefined);
+    }
     setDraft(next); setConfirmed(false); setError(undefined); setNotice(undefined);
   }
   const needsContext = canAllocate && draft.selected.length > 0 && !locked && !redirect;
@@ -262,14 +277,18 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       const payload = { kind: 'ALLOCATION' as const, amountRials: '0', allocations: [] as never[], sourceAllocations,
         ...(account.allocationVersion ? { allocationVersion: account.allocationVersion } : {}),
         ...(designations.length ? { designations: JSON.parse(JSON.stringify(designations)) as AllocationCommand['designations'] } : {}),
-        // An invoice reservation may have been adjusted earlier today.
-        occurredAt: move && date === todayTehran() ? new Date().toISOString() : new Date(`${date}T00:00:00.000Z`).toISOString(),
+        // A receipt may have been released or partially consumed earlier today.
+        occurredAt: date === todayTehran() ? new Date().toISOString() : new Date(`${date}T00:00:00.000Z`).toISOString(),
         periodId, postingRuleId: ruleId, reason: reason.trim(), reference: reference.trim(), confirmed: true };
+      if (predatesMovement(payload)) {
+        setNotice(undefined); setError('تاریخ تخصیص پیش از آخرین گردش منبع است. تاریخ عملیات را اصلاح کنید.');
+        return;
+      }
       const fingerprint = JSON.stringify(payload);
       if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, command: { ...payload, idempotencyKey: crypto.randomUUID() } };
     }
     if (!request.current) return;
-    inFlight.current = true; setPending(true); setError(undefined);
+    inFlight.current = true; setPending(true); setError(undefined); setNotice(undefined);
     let saved = false;
     try {
       const owner = ownerRef.current, bookId = account.bookId, customerId = account.customerId;
@@ -358,6 +377,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         });
         durableRequest.current = undefined; request.current = undefined;
         setUncertain(false); setRecovered(false); setConfirmed(false); setReview(false); setRedirect(undefined); setNotice('درخواست تخصیص لغو شد.');
+        if (staleTime) setDate(todayTehran());
         setStorageState('checking');
         setDiscoveryRevision(value => value + 1);
       }
@@ -455,12 +475,12 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       { label: 'فاکتورهای باز', value: tomanMoney(totals.invoices) },
       { label: 'منابع قابل تخصیص', value: tomanMoney(totals.receipts) },
     ]} />
-    {notice && <ErpInlineState kind="success" title={notice} />}
+    {notice && !uncertain && <ErpInlineState kind="success" title={notice} />}
     {storageState === 'blocked' && <ErpInlineState kind="error" title={reconciliationId ? 'درخواست معلق این مشتری باید تعیین تکلیف شود.' : 'دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.'}
       action={reconciliationId ? { label: 'تعیین تکلیف درخواست معلق', onClick: () => setReconciliationOpen(true) } : undefined} />}
     {storageState === 'closed' && <ErpInlineState kind="stale" title="ثبت تخصیص گروهی در حال حاضر در دسترس نیست." />}
     {!canAllocate && <ErpInlineState kind="permission" title="دسترسی ثبت تخصیص برای این حساب ندارید." />}
-    {uncertain && <ErpInlineState kind="error" title="نتیجه درخواست قبلی هنوز مشخص نیست؛ پیش‌نویس آن حفظ شده است." action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
+    {uncertain && <ErpInlineState kind="error" title={staleTime ? timeWarning : "نتیجه درخواست قبلی هنوز مشخص نیست؛ پیش‌نویس آن حفظ شده است."} action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
     {posted && <ErpInlineState kind="stale" title="تخصیص ثبت شده است؛ مانده‌ها باید بازخوانی شوند." action={{ label: 'به‌روزرسانی مانده‌ها', onClick: () => void refreshPosted() }} />}
     <ErpDisclosure title={`منابع قابل تخصیص · ${draft.enabled.length.toLocaleString('fa-IR')} منبع انتخاب‌شده`} expanded>
       <div className={styles.sourceBudgets}>
@@ -517,7 +537,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
             }} />}
       </div>)}
     </ErpDisclosure>}
-    <CustomerAllocationTable groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />
+    {hasSource && <CustomerAllocationTable groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />}
     {plan.error && <ErpInlineState kind="error" title={plan.error} action={unusableSelectedSource ? { label: 'حذف منابع بدون مانده', disabled: locked || !canAllocate,
       onClick: () => changeDraft({ ...draft, enabled: draft.enabled.filter(key => data.sources.some(row => row.key === key && !row.unavailable)) }) } : undefined} />}
     {!review && error && <ErpInlineState kind="error" title={error} />}
@@ -537,10 +557,11 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
           : uncertain ? <ErpButton label="بررسی وضعیت درخواست" variant="solid" disabled={pending || !canAllocate || !durableRequest.current} onClick={() => void checkRecoveredStatus()} />
           : <ErpButton label={pending ? 'در حال ثبت…' : redirect?.destination ? 'ثبت انتقال' : 'ثبت آزادسازی'} variant="solid" disabled={!redirect || pending || !canAllocate || !validPlan || !validEvidence || !confirmed} onClick={() => void save()} />}
         {uncertain && durableRequest.current && <ErpButton label="لغو درخواست تخصیص" tone="neutral" disabled={pending || !canAllocate} onClick={() => void checkRecoveredStatus('cancel')} />}
-        {!remoteOnly && uncertain && durableRequest.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
+        {!remoteOnly && !staleTime && uncertain && durableRequest.current && <ErpButton label="تلاش دوباره همان درخواست" tone="neutral" disabled={pending || !canAllocate} onClick={() => void save()} />}
       </div>}>
       <div className={styles.review}>
         {error && <ErpInlineState kind="error" title={error} />}
+        {staleTime && <ErpInlineState kind="stale" title={timeWarning} />}
         {retainedCommand?.designations?.[0]?.originId && <strong>
           {retainedCommand.designations[0].release ? 'آزادسازی از قرارداد' : 'انتقال به قرارداد'} {account.contracts.find(row => row.id === retainedCommand.designations?.[0]?.contractId)?.contractNumber}
         </strong>}

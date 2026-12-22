@@ -68,7 +68,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [supplierRetry, setSupplierRetry] = useState(0);
   const supplierItemsPending = kind === 'CHECK_ENDORSE' && Boolean(supplierId) && !supplierItems;
   const [refundShares, setRefundShares] = useState<ShareDraft>({});
-  const request = useRef<{ fingerprint: string; key: string }>();
+  const request = useRef<{ fingerprint: string; key: string; occurredAt: string }>();
   const inFlight = useRef(false);
   const groupedSharesOpen = context?.sourceShareWrites?.status === 'AVAILABLE';
   const isCheckBank = kind === 'CHECK_DEPOSIT' || kind === 'CHECK_SETTLE';
@@ -244,7 +244,13 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     if (kind === 'OPENING' && !payload.openingReview) throw new Error('تطبیق افتتاحیه را بارگیری کنید.');
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'اطلاعات معتبر نیست.'); return; }
     const fingerprint = JSON.stringify(payload);
-    if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: crypto.randomUUID() };
+    if (request.current?.fingerprint !== fingerprint) {
+      const now = new Date();
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(now);
+      request.current = { fingerprint, key: crypto.randomUUID(),
+        occurredAt: (invoiceRelease || isChequeAllocation) && date === today ? now.toISOString() : payload.occurredAt };
+    }
+    payload.occurredAt = request.current.occurredAt;
     inFlight.current = true; setPending(true);
     try {
       let savedIds: string[] | undefined;

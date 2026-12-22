@@ -28,7 +28,7 @@ export async function customerPosition(tx: Prisma.TransactionClient,
       id: true, serialNumber: true, sayadId: true, bankName: true, amountRials: true, clearedRials: true,
       unpaidRials: true, receipt: { select: { id: true } }, dueAt: true, status: true, direction: true,
       _count: { select: { events: true } },
-      events: { select: { sequence: true, eventType: true, occurredAt: true, evidence: true, ledgerVoucherId: true } },
+      events: { select: { sequence: true, createdAt: true, eventType: true, occurredAt: true, evidence: true, ledgerVoucherId: true } },
     } satisfies Prisma.AccountingCheckInstrumentSelect;
     type WorkspaceCheque = Prisma.AccountingCheckInstrumentGetPayload<{ select: typeof chequeSelect }>;
     const treasuryChecks = await (resolved.profile ? tx.accountingCheckInstrument.findMany({
@@ -50,7 +50,8 @@ export async function customerPosition(tx: Prisma.TransactionClient,
       const settlementIds = events.flatMap(event => event.ledgerVoucherId &&
         (event.eventType === 'CLEARED' || (event.evidence as { kind?: string } | null)?.kind === 'CHECK_SETTLE')
         ? [event.ledgerVoucherId] : []);
-      return [{ check, snapshot, settlementIds }];
+      return [{ check, snapshot, settlementIds, history: events.map(({ sequence, eventType, occurredAt, createdAt, ledgerVoucherId }) =>
+        ({ sequence, eventType, occurredAt, createdAt, ledgerVoucherId })) }];
     });
     return { version, contracts:datedContracts.map(contract=>({...contract,
       currentFinal: isCommerciallyFinal(contract) && !commercialDeadlinePassed(contract, input.asOf),

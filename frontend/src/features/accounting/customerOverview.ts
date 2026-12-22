@@ -6,7 +6,7 @@ export type OverviewLine = {
   contractId?: string | null; voucherId?: string | null;
 };
 export type OverviewCard = {
-  key: 'finalized' | 'netReceipts' | 'exited' | 'unassigned'; label: string; tab: OverviewTab; rows: OverviewLine[]; value: string;
+  key: 'finalized' | 'netReceipts' | 'exited' | 'unpaid' | 'unassigned'; label: string; tab: OverviewTab; rows: OverviewLine[]; value: string;
 };
 const zero = BigInt(0);
 export const rialText = (value: string) => BigInt(value).toLocaleString('fa-IR') + ' ریال';
@@ -33,6 +33,12 @@ export function customerOverview(account: CustomerAccount): OverviewCard[] {
     const free = freeReceiptRials(receipt);
     if (BigInt(free) > zero) unassigned.push({ ...row, amountRials:free });
   }
+  const unpaid = account.openItems.flatMap(item => {
+    if (item.kind !== 'RECEIVABLE' || BigInt(item.remainingRials) <= zero ||
+        !(item.invoiceId || item.correctionInvoiceId || item.sourceKind === 'SALE' || item.sourceKind === 'DISPATCH_CORRECTION')) return [];
+    return [{ id: item.id, label: item.invoiceNumber, at: item.postedAt, contractId: item.contractId,
+      voucherId: item.ledgerVoucherId, amountRials: item.remainingRials }];
+  });
   function card(key: OverviewCard['key'], label: string, tab: OverviewTab, rows: OverviewLine[], available = true): OverviewCard {
     const total = rows.reduce((sum, row) => sum + BigInt(row.amountRials), zero);
     return { key, label, tab, rows, value: available ? rialText(String(total)) : 'نیازمند بررسی' };
@@ -40,8 +46,9 @@ export function customerOverview(account: CustomerAccount): OverviewCard[] {
   return [
     card('finalized', 'قراردادها', 'contracts', finalized,
       finalized.length === eligible.length && metric('finalized')?.amountRials !== null),
-    card('netReceipts', 'دریافت‌ها', 'receipts', net, receipts?.amountRials != null),
     card('exited', 'فاکتورهای فروش', 'records', account.exitedSales ?? [], !!account.exitedSales),
-    card('unassigned', 'پیش‌دریافت', 'items', unassigned),
+    card('netReceipts', 'دریافت‌ها', 'receipts', net, receipts?.amountRials != null),
+    card('unpaid', 'فاکتورهای تسویه‌نشده', 'items', unpaid),
+    card('unassigned', 'پیش‌دریافت‌ها', 'items', unassigned),
   ];
 }

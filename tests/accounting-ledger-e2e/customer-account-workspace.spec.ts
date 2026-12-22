@@ -30,7 +30,7 @@ test('workspace preserves every operation, historical view and permission while 
   const receipt = {...fixture.receipts[0],allocatedRials:'200',allocations:[{id:'allocation',createdAt:'2026-01-03',reversedAt:null,ledgerVoucherId:'allocation-voucher',lines:[{openItemId:'debt-1',amountRials:'200'}]}]};
   await page.route('**/api/accounting/ledger/customer-accounts/**', route => {
     if(route.request().method() !== 'GET') financialWrites++;
-    return route.fulfill({json:{success:true,data:{...fixture,receipts:[receipt],capabilities:restricted ? {canExport:false,canManageTreasury:false,canManageAccount:false,canRefund:false}:fixture.capabilities}}});
+    return route.fulfill({json:{success:true,data:{...fixture,receipts:[receipt],capabilities:restricted ? {canExport:false,canManageTreasury:false,canManageAccount:false,canRefund:false}:{...fixture.capabilities,canReverseSettlement:true}}}});
   });
   await page.route('**/api/accounting/ledger/customer-profiles/profile-1/statement*', route =>
     route.fulfill({ json: { success: true, data: { opening: '0', debit: '1000', credit: '0', closing: '1000', rows: fixture.movements } } }));
@@ -64,7 +64,7 @@ test('workspace preserves every operation, historical view and permission while 
   }
   for (const field of [start, end]) {
     await expect(field).toHaveAttribute('aria-invalid', 'true');
-    await expect(field).toHaveAccessibleDescription('تاریخ پایان نمی‌تواند پیش از شروع دوره باشد.');
+    await expect(field).toHaveAccessibleDescription('شروع و پایان دوره را به ترتیب و تا تاریخ گزارش انتخاب کنید.');
   }
   await page.getByRole('button', { name: 'همه تاریخ‌ها' }).click();
   await expect(end).not.toHaveAttribute('aria-invalid', 'true');
@@ -95,9 +95,9 @@ test('eye action opens readable customer workspace and carries the selected cust
   await expect(page.getByText('صورتحساب و ریزگردش', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'مشاهده حساب مشتری' }).click();
   await expect(page.getByRole('heading', { name: fixture.displayName, exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'قراردادها', exact: false }).click();
+  await page.getByRole('button', { name: 'قراردادها ۱', exact: true }).click();
   await expect(page.getByText('یادداشت', { exact: true })).toBeVisible();
-  await expect(page.getByRole('strong').filter({ hasText: '۱۰۰ تومان' })).toBeVisible();
+  await expect(page.getByRole('link', {name:'مشاهده قرارداد و امور مالی'}).locator('..').getByRole('strong').filter({ hasText: '۱۰۰ تومان' })).toBeVisible();
   await page.getByRole('button', { name: 'دریافت‌ها و چک‌ها', exact: true }).click();
   await expect(page.getByText('برگشت‌خورده', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'پیگیری در خزانه' })).toHaveAttribute('href', '/dashboard/accounting/treasury?checkId=treasury-check-1');

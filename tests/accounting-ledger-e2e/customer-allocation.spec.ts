@@ -553,7 +553,9 @@ test('overview reconciles free and assigned receipts and links each card to its 
   const {commands} = await openWorkspace(page, data => ({
     ...data, contracts:[{...data.contracts[0],currentFinal:true,
       advance:{grossRials:'280000000',awaitingExitRials:'280000000',designatedRials:'100005000',version:'v'}}],
-    openItems:[],activityItems:[],receipts:[{...receipt('bank','110005000','BANK'),freeRials:'9997000',refundableRials:'9997000'}],
+    movements:Array.from({length:16},(_,i)=>({id:String(i),label:'رویداد ' + i,at,
+      recordedAt:new Date(Date.UTC(2026,10,1,i)).toISOString(),debit:'0',credit:'1000',balance:'0',voucherId:null,contractId:null})),
+    openItems:[{...debts[0],sourceKind:'SALE',originalRials:'100000',remainingRials:'70000'},debts[2]],activityItems:[],receipts:[{...receipt('bank','110005000','BANK'),freeRials:'9997000',refundableRials:'9997000'}],
     measures:[{key:'receipts',label:'دریافت',amountRials:'110005000',rows:[{id:'bank',label:'واریز نمونه',at,amountRials:'110005000'}]},
       {key:'designated',label:'اختصاص‌یافته',amountRials:'100005000',rows:[
         {id:'m',label:'تخصیص نمونه',contractId:'c1',at,amountRials:'100005000'}]}],
@@ -561,10 +563,18 @@ test('overview reconciles free and assigned receipts and links each card to its 
   }));
   const button = (name:string) => page.getByRole('button',{name,exact:true});
   await button('خلاصه').click();
-  await expect(page.getByText('تخصیص نمونه',{exact:true})).toBeVisible();
-  await expect(page.getByText(/^بانکی ·/).filter({visible:true})).toBeVisible();
+  const history = page.getByRole('region',{name:'تاریخچه حساب'});
+  await expect(history.getByRole('article')).toHaveCount(5);
+  await expect(history.getByRole('article').first()).toContainText('رویداد 15');
+  await button('مشاهده همه').click();
+  await expect(history.getByRole('article')).toHaveCount(15);
+  await button('بعدی').click();
+  await expect(history).toContainText('رویداد 0');
+  await button('نمایش پنج مورد اخیر').click();
+  await expect(history.getByRole('article')).toHaveCount(5);
+  await expect(page.getByText(/آخرین گردش‌ها|آخرین موارد بدهی و اعتبار/)).toHaveCount(0);
   const stats = page.getByRole('group',{name:'شاخص‌های حساب'});
-  for (const [width,columns] of [[1742,4],[390,2]]) {
+  for (const [width,columns] of [[1742,5],[390,2]]) {
     await page.setViewportSize({width,height:844});
     await assertNoHorizontalOverflow(page);
     const positions = await stats.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left));
@@ -572,20 +582,20 @@ test('overview reconciles free and assigned receipts and links each card to its 
     await stats.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
     await stats.screenshot({path:test.info().outputPath('overview-' + width + '.png')});
   }
-  await expect(stats.getByRole('button')).toHaveCount(4);
+  await expect(stats.getByRole('button')).toHaveCount(5);
   await expect(stats).not.toContainText('تومان');
   for (const [label,total] of [
-    ['قراردادها','۲۸۰٬۰۰۰٬۰۰۰ ریال'],['دریافت‌ها','۱۱۰٬۰۰۵٬۰۰۰ ریال'],
-    ['فاکتورهای فروش','۱۰۰٬۰۰۰ ریال'],['پیش‌دریافت','۹٬۹۹۷٬۰۰۰ ریال'],
+    ['قراردادها','۲۸۰٬۰۰۰٬۰۰۰ ریال'],['فاکتورهای فروش','۱۰۰٬۰۰۰ ریال'],
+    ['دریافت‌ها','۱۱۰٬۰۰۵٬۰۰۰ ریال'],['فاکتورهای تسویه‌نشده','۷۰٬۰۰۰ ریال'],['پیش‌دریافت‌ها','۹٬۹۹۷٬۰۰۰ ریال'],
   ]) {
     const card = stats.getByRole('button',{name:label,exact:true});
     await expect(card).toHaveText(label + total);
     await card.click();
     await expect(button('بازگشت به خلاصه')).toBeVisible();
-    if (label.includes('فاکتورهای')) await expect(page.getByText('برگشت فروش',{exact:true})).toBeVisible();
+    if (label === 'فاکتورهای فروش') await expect(page.getByText('برگشت فروش',{exact:true})).toBeVisible();
     await button('بازگشت به خلاصه').click();
   }
-  await button('مشاهده همه جزئیات').click();
+  await button('بدهی و اعتبار').click();
   await expect(page.getByText('تخصیص نمونه',{exact:true})).toBeVisible();
   expect(commands).toHaveLength(0);
 });

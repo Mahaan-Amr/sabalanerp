@@ -149,9 +149,9 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
         select: { id: true, contractId: true, customerId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
           systemInvoiceDate: true, sepidarAmount: true, createdAt: true, financiallyApprovedAt: true }, orderBy: { createdAt: 'desc' } }),
       tx.accountingReceivable.findMany({ where: scope.receivable({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
-        select: { id: true, contractId: true, invoiceRecordId: true, customerId: true, originalAmount: true, remainingAmount: true, paidAmount: true, currency: true, dueDate: true, status: true }, orderBy: { dueDate: 'asc' } }),
+        select: { id: true, contractId: true, invoiceRecordId: true, customerId: true, createdAt: true, originalAmount: true, remainingAmount: true, paidAmount: true, currency: true, dueDate: true, status: true }, orderBy: { dueDate: 'asc' } }),
       tx.accountingPaymentStatus.findMany({ where: scope.payment({ OR: [{ contractId: { in: contractIds } }, { receivable: { customerId: resolved.customerId } }], createdAt: { lte: input.asOf } }),
-        select: { id: true, contractId: true, method: true, amount: true, currency: true, status: true, checkStatus: true, checkNumber: true, checkDueDate: true, occurredAt: true }, orderBy: { createdAt: 'desc' } }),
+        select: { id: true, contractId: true, method: true, createdAt: true, amount: true, currency: true, status: true, checkStatus: true, checkNumber: true, checkDueDate: true, occurredAt: true }, orderBy: { createdAt: 'desc' } }),
       resolved.profile ? listCustomerChequeReceiptCandidates(tx, resolved.profile.id, resolved.profile.legalEntityId, input.asOf) : [],
     ]);
     const audit = await readCustomerReconciliation(tx, projection,
@@ -166,8 +166,16 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const openingAttributions = openingReview ? await tx.accountingCustomerOpeningAttribution.findMany({ where: { openingReviewId: openingReview.id }, orderBy: [{ lineKey: 'asc' }, { sequence: 'desc' }] }) : [];
     const opening = resolved.book && resolved.sourceKind==='CUSTOMER' ? await customerOpeningSnapshot(tx, { customerId: resolved.customerId, profileId: resolved.profile?.id,
       bookId: resolved.book.id, basisAt: input.openingBasisAt ?? openingReview?.basisAt ?? input.asOf }) : null;
+    const statement = projection ? customerStatementMovements(projection) : [];
+    // History follows posting time, while statements retain their accounting dates.
+    const voucherIds = [...new Set(statement.flatMap(row => row.voucherId ? [row.voucherId] : []))];
+    const postings = voucherIds.length ? await tx.accountingLedgerVoucher.findMany({
+      where: { id: { in: voucherIds } }, select: { id: true, postedAt: true },
+    }) : [];
+    const posted = new Map(postings.map(row => [row.id, row.postedAt]));
+    const movements = statement.map(row => ({ ...row, recordedAt: row.voucherId ? posted.get(row.voucherId) : null }));
     return { ...projection,
-      sourceKind:resolved.sourceKind,partyWritable,...customerOperations(resolved.book), movements: projection ? customerStatementMovements(projection) : [], credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
+      sourceKind:resolved.sourceKind,partyWritable,...customerOperations(resolved.book), movements, credit, profile: projection?.profile ?? null, customerId: resolved.customerId, displayName: resolved.displayName,
       customer: resolved.customer, bookId: resolved.book?.id ?? null, receivableRials, unallocatedCreditRials,
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),
@@ -176,7 +184,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       contracts, measures:customerMeasures(projection,contracts,checkBalances,ledgerRows,input.asOf),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,
       reconciliation,
-      treasuryChecks: checks.map(({ check, snapshot }) => ({ ...check, status: snapshot.status, replacedRials: snapshot.replacedRials,
+      treasuryChecks: checks.map(({ check, snapshot, history }) => ({ ...check, history, status: snapshot.status, replacedRials: snapshot.replacedRials,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
         unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: snapshot.sequence === null ? [] : [{ sequence: snapshot.sequence }] })),
       openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: !projection?.activityItems.some(item=>item.id===row.creditItemId && item.sourceKind==='DISPATCH_CORRECTION') && creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && ['TRANSFER_OUT','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind))) })),
